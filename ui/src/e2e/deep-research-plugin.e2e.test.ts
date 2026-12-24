@@ -250,9 +250,20 @@ suite.define(() => {
       const original = await gateway.waitForRequest(method("start"));
       expect(original.params).toMatchObject({ request: { question: questionA } });
       await pw(pane.getByRole("button", { name: "Retry pending start" })).toBeVisible();
+      const offline = pane.getByText("Offline · Last observed snapshot. Actions are disabled.");
+      await pane.evaluate((element) => element.setAttribute("data-first-mount", ""));
+      const firstMount = page.locator(".deep-research-pane[data-first-mount]");
       await gateway.setOnline(false);
-      await pw(pane).toHaveCount(0);
+      await pw(offline).toBeVisible();
+      await pw(input).toHaveValue(questionA);
+      await pw(pane.getByRole("button", { name: "Retry pending start" })).toBeDisabled();
       await gateway.setOnline(true);
+      await pw(offline).toHaveCount(0);
+      await pw(firstMount).toHaveCount(1);
+      await evaluateControlUiContext(page, (app) =>
+        app.gateway.connect({ sessionKey: app.gateway.snapshot.sessionKey }),
+      );
+      await pw(firstMount).toHaveCount(0);
       await pw(input).toHaveValue(questionA);
       await pw(pane.getByRole("button", { name: "Retry pending start" })).toBeEnabled();
       expect(await gateway.getRequests(method("start"))).toHaveLength(1);
@@ -549,17 +560,15 @@ suite.define(() => {
         ).toBe(true);
         await page.setViewportSize({ width: 1440, height: 1000 });
         await gateway.setOnline(false);
-        const unavailable = page.getByText(
-          "The plugin that owns this tab is not active on the connected gateway, or it did not provide a panel.",
-          { exact: true },
-        );
-        await pw(unavailable).toBeVisible();
-        await pw(pane).toHaveCount(0);
-        await capture("desktop-offline", page.locator("openclaw-app"), [unavailable]);
+        const offline = pane.getByText("Offline · Last observed snapshot. Actions are disabled.");
+        await pw(offline).toBeVisible();
+        await pw(pane.getByText("Report ready", { exact: true })).toBeVisible();
+        await pw(pane.getByRole("button", { name: "Start research", exact: true })).toBeDisabled();
+        await capture("desktop-offline", page.locator("openclaw-app"), [offline]);
         await gateway.setOnline(true);
         await pw(pane).toBeVisible();
         await pw(pane.getByText("Report ready", { exact: true })).toBeVisible();
-        await pw(unavailable).toBeHidden();
+        await pw(offline).toHaveCount(0);
         expect((await gateway.getRequests(method("start"))).length).toBe(3);
         await gateway.setMethodResponse(
           method("list"),
