@@ -1,0 +1,4 @@
+{
+  "name": "openclaw-sms-signalwire",
+  "postStartCommand": "bash .devcontainer/start-openclaw.sh"
+}
