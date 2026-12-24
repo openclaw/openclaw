@@ -41,6 +41,7 @@ import { compactionEstimateLimit } from "../../sessions/context-token-pressure.j
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { classifyCompactionReason, isBenignCompactionSkipResult } from "../compact-reasons.js";
 import { runContextEngineMaintenance } from "../context-engine-maintenance.js";
+import { hasOpenAICompletionsOutputLimitOverride } from "../extra-params.js";
 import { log } from "../logger.js";
 import {
   getProviderPromptState,
@@ -82,6 +83,7 @@ type EmbeddedRunOverflowRecoveryOutcome =
 
 type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
   requestModel?: Pick<Model, "id" | "provider" | "api" | "baseUrl" | "input">;
+  requestModelSelection?: { provider: string; modelId: string };
   adoptServingContextWindow: (
     route: Pick<Model, "id" | "api" | "baseUrl">,
     tokens: number,
@@ -361,6 +363,14 @@ export async function recoverEmbeddedRunOverflow(
     requestModel?.api === "openai-completions" &&
     (getModelProviderRequestRouteFacts(requestModel)?.capabilities.usesExplicitProxyLikeEndpoint ??
       resolveProviderRequestPolicy(requestModel).usesExplicitProxyLikeEndpoint) &&
+    !hasOpenAICompletionsOutputLimitOverride(
+      {
+        cfg: input.runParams.config,
+        ...(input.requestModelSelection ?? { provider, modelId: model }),
+        agentId: input.sessionAgentId,
+      },
+      { ...input.runParams.streamParams },
+    ) &&
     input.adoptServingContextWindow(requestModel, reportedWindow);
   if (windowAdopted && input.attemptCompactionCount === 0) {
     markBoundaryOutputQuotaRetry(input.runParams.runId);

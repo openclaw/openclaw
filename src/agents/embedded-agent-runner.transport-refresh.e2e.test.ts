@@ -45,7 +45,8 @@ vi.doMock("./runtime-plugins.js", () => ({
 }));
 const { ModelRegistry } = await import("./sessions/model-registry.js");
 const { runEmbeddedAgent } = await import("./embedded-agent-runner/run.js");
-const { readRecordedModelServingContextLimit } = await import("./model-serving-context.js");
+const { readRecordedModelServingContextLimit, recordModelServingContextLimit } =
+  await import("./model-serving-context.js");
 const preparedModelRuntime = await import("./prepared-model-runtime.js");
 const { refreshPreparedModelRuntimeSnapshots } = preparedModelRuntime;
 const { log } = await import("./embedded-agent-runner/logger.js");
@@ -295,6 +296,35 @@ it.each([
   } else {
     expect(server.requests[1]?.maxTokens).toBeLessThanOrEqual(servingWindow - inputTokens);
   }
+});
+
+it("uses the configured quota after leaving an endpoint with a cached window", async () => {
+  const route = "overflow-cached-refresh";
+  const before = `${oldUrl}/${route}`;
+  const after = `${currentUrl}/${route}`;
+  const limits = { ...modelLimits, contextTokens: modelLimits.contextWindow };
+  const initial = config(false, { baseUrl: before, limits });
+  const current = config(true, { baseUrl: after, limits });
+  const server = createCompletionsServer(before);
+  await publish(initial);
+  recordModelServingContextLimit(
+    { id: "chat", api: "openai-completions", baseUrl: before, tokens: servingWindow },
+    "local-fixture",
+  );
+  attempt
+    .mockImplementationOnce(async (params) => {
+      await server.runAttempt(params);
+      await publish(current);
+      return failure(params.sessionId);
+    })
+    .mockImplementation(server.runAttempt);
+
+  const result = await runStoredSession(initial, route);
+
+  expect(result.payloads?.[0]?.text).toBe("recovered");
+  expect(server.requests.map(({ baseUrl }) => baseUrl)).toEqual([before, after]);
+  expect(server.requests[0]?.maxTokens).toBeLessThanOrEqual(servingWindow - inputTokens);
+  expect(server.requests[1]?.maxTokens).toBe(modelLimits.maxTokens);
 });
 
 it("records an overflow only on the endpoint that rejects the request after refresh", async () => {

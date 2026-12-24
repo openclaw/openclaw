@@ -11,7 +11,7 @@ import {
 } from "../../admitted-run-context.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../../model-auth-markers.js";
 import { hasSyntheticLocalProviderAuthConfig } from "../../model-auth-provider-config.js";
-import { withModelServingContextWindow } from "../../model-serving-context.js";
+import { readModelServingContextWindow } from "../../model-serving-context.js";
 import { withPreparedModelRuntimePluginGenerationScope } from "../../prepared-model-runtime-generation-scope.js";
 import {
   acquirePreparedModelRuntimeSnapshot,
@@ -78,7 +78,11 @@ export async function prepareEmbeddedRunRuntime(
     type ServingRoute = Pick<ProviderRuntimeModel, "id" | "api" | "baseUrl">;
     const isSameRoute = (left: ServingRoute, right: ServingRoute) =>
       left.id === right.id && left.api === right.api && left.baseUrl === right.baseUrl;
-    let servingWindow: { route: ServingRoute; tokens: number } | undefined;
+    const initialServingWindow = readModelServingContextWindow(initialSnapshot.effectiveModel);
+    let servingWindow: { route: ServingRoute; tokens: number } | undefined =
+      initialServingWindow === undefined
+        ? undefined
+        : { route: initialSnapshot.effectiveModel, tokens: initialServingWindow };
     const snapshot = () => {
       const current = transport.snapshot();
       const admitted = transport === initial ? current : initial.snapshot();
@@ -93,13 +97,7 @@ export async function prepareEmbeddedRunRuntime(
         attemptedEndpoint = effectiveModel.baseUrl;
         attemptedProfile = current.lastProfileId;
       }
-      const narrowed =
-        servingWindow !== undefined &&
-        isSameRoute(servingWindow.route, effectiveModel) &&
-        servingWindow.tokens < (admitted.contextTokenBudget ?? 0)
-          ? servingWindow.tokens
-          : undefined;
-      return {
+      const result = {
         ...current,
         effectiveModel,
         attemptedThinking,
@@ -110,12 +108,32 @@ export async function prepareEmbeddedRunRuntime(
         authoredContextTokenCap: admitted.authoredContextTokenCap,
         contextWindowInfo: admitted.contextWindowInfo,
         outerContextTokenMeta: admitted.outerContextTokenMeta,
-        ...(narrowed !== undefined && {
-          effectiveModel: withModelServingContextWindow(effectiveModel, narrowed),
-          contextTokenBudget: narrowed,
-          contextWindowInfo: { tokens: narrowed, source: "model" as const },
-          outerContextTokenMeta: { contextTokens: narrowed, contextTokensSource: undefined },
-        }),
+      };
+      if (
+        servingWindow === undefined ||
+        !isSameRoute(servingWindow.route, effectiveModel) ||
+        admitted.contextTokenBudget === undefined
+      ) {
+        return result;
+      }
+      const { tokens } = servingWindow;
+      if (tokens >= admitted.contextTokenBudget) {
+        return effectiveModel.contextTokens !== undefined && effectiveModel.contextTokens > tokens
+          ? { ...result, effectiveModel: { ...effectiveModel, contextTokens: tokens } }
+          : result;
+      }
+      return {
+        ...result,
+        effectiveModel: {
+          ...effectiveModel,
+          contextWindow: tokens,
+          ...(effectiveModel.contextTokens !== undefined && {
+            contextTokens: Math.min(effectiveModel.contextTokens, tokens),
+          }),
+        },
+        contextTokenBudget: tokens,
+        contextWindowInfo: { tokens, source: "model" as const },
+        outerContextTokenMeta: { contextTokens: tokens, contextTokensSource: undefined },
       };
     };
     const hasStaticConfiguredTransport = (config: typeof params.config) =>

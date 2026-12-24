@@ -140,6 +140,12 @@ it.each([
     baseUrl: "https://api.openai.com/v1",
     retriesWithSmallerQuota: false,
   },
+  {
+    provider: "fixed-quota-proxy",
+    baseUrl: "http://127.0.0.1:1/fixed-quota/v1",
+    retriesWithSmallerQuota: false,
+    extraParams: { extra_body: { max_tokens: 32_768 } },
+  },
 ])("recovers a smaller server window at $baseUrl", async (route) => {
   const manager = SessionManager.inMemory("/tmp/workspace");
   await manager.appendMessageAsync(makeUserMessage("Earlier request", 1));
@@ -152,6 +158,15 @@ it.each([
   await manager.appendMessageAsync(makeUserMessage("Continue", 3));
   const runId = `run-smaller-window-${route.provider}`;
   await withRecovery(manager, runId, async (input) => {
+    if (route.extraParams) {
+      input.runParams.config = {
+        agents: {
+          defaults: {
+            models: { [`${route.provider}/fixture-model`]: { params: route.extraParams } },
+          },
+        },
+      };
+    }
     const compact = vi.fn<ContextEngine["compact"]>(async () => ({
       ok: true,
       compacted: true,
@@ -162,6 +177,7 @@ it.each([
     const prepareCompactedTranscriptRetry = vi.fn(async () => {});
     const recovery: RecoveryParams = {
       ...input,
+      modelSelection: { ...input.modelSelection, provider: route.provider },
       attempt: makeAttemptResult({ messagesSnapshot: manager.buildSessionContext().messages }),
       promptError: new Error("Context window exceeded: maximum context length is 40960 tokens."),
       requestModel: {

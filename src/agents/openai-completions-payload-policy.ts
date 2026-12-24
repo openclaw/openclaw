@@ -27,7 +27,7 @@ function shouldStripOpenAICompletionsStore(model: Parameters<StreamFn>[0]): bool
   return !capabilities.usesKnownNativeOpenAIRoute;
 }
 
-function resolveExtraBodyRecord(
+export function resolveExtraBodyRecord(
   value: unknown,
   param: "extra_body" | "chat_template_kwargs",
 ): Record<string, unknown> | undefined {
