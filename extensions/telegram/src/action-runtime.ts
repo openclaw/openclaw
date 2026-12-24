@@ -420,6 +420,8 @@ export async function handleTelegramAction(
       text: content,
       ...(mediaUrls.length > 0 ? { mediaUrls } : {}),
       ...(asVoice === true ? { audioAsVoice: true } : {}),
+      // Only marks speech; the text stays out so history and hooks do not save it.
+      ...(readStringParam(params, "spokenText") ? { spokenText: "" } : {}),
       ...(asVideoNote ? { videoAsNote: true } : {}),
       ...(location ? { location } : {}),
       ...(pin ? { delivery: { pin } } : {}),
