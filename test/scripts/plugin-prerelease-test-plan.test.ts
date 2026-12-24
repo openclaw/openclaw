@@ -507,6 +507,37 @@ export const createExtensionTestShards = () => [{
     expect(valid.status, valid.stderr).toBe(0);
   });
 
+  it("uses four workers only for all-memory hourly extension batches", () => {
+    const targetRoot = tempDirs.make("openclaw-plugin-workers-");
+    const scriptsRoot = join(targetRoot, "scripts", "lib");
+    mkdirSync(scriptsRoot, { recursive: true });
+    symlinkSync(join(process.cwd(), "node_modules"), join(targetRoot, "node_modules"), "dir");
+    writeFileSync(
+      join(scriptsRoot, "plugin-prerelease-test-plan.mjs"),
+      `export const assertPluginPrereleaseTestPlanComplete = () => ({ staticChecks: [], dockerLanes: [] });`,
+    );
+    writeFileSync(
+      join(scriptsRoot, "extension-test-plan.mjs"),
+      `export const DEFAULT_EXTENSION_TEST_SHARD_COUNT = 2;
+export const createExtensionTestShards = () => [["memory-core"], ["memory-lancedb", "fixture"]]
+  .map((extensionIds, index) => ({
+    index, checkName: "extensions-" + index, extensionIds,
+    planGroups: [{ config: "fixture.config.ts", roots: extensionIds.map(id => "extensions/" + id) }],
+  }));`,
+    );
+    const { result, output } = runPluginManifest("independent", "schedule", "", targetRoot);
+    expect(result.status, result.stderr).toBe(0);
+    const matrix = output
+      .split("\n")
+      .find((line) => line.startsWith("plugin_prerelease_extension_matrix="));
+    expect(
+      JSON.parse(expectDefined(matrix, "hourly extension matrix").split("=")[1]!).include,
+    ).toEqual([
+      expect.objectContaining({ extensions_csv: "memory-core", vitest_max_workers: 4 }),
+      expect.objectContaining({ extensions_csv: "memory-lancedb,fixture", vitest_max_workers: 1 }),
+    ]);
+  });
+
   it("keeps hourly extension coverage with its complete release owner and required result", () => {
     const workflow = readPluginPrereleaseWorkflow();
     const context = {
