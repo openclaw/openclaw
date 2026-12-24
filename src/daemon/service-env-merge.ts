@@ -47,14 +47,15 @@ export function resolveWindowsServiceCommandProfile(
   };
 }
 
-function projectWindowsServiceEnv(
+export function mergeServiceProcessEnv(
   ...sources: Array<GatewayServiceEnv | undefined>
-): GatewayServiceEnv {
+): Record<string, string> {
+  const merged = mergeProcessEnv(sources);
+  if (process.platform !== "win32") {
+    return merged;
+  }
   return Object.fromEntries(
-    Object.entries(mergeProcessEnv(sources, "win32")).map(([key, value]) => [
-      key.toUpperCase(),
-      value,
-    ]),
+    Object.entries(merged).map(([key, value]) => [key.toUpperCase(), value]),
   );
 }
 
@@ -71,7 +72,7 @@ export function mergeGatewayServiceEnv(
   if (!command || command.foreignServiceAccount !== undefined) {
     return baseEnv;
   }
-  const callerEnv = windows ? projectWindowsServiceEnv(baseEnv) : baseEnv;
+  const callerEnv = windows ? mergeServiceProcessEnv(baseEnv) : baseEnv;
   const payloadEnv = {
     ...callerEnv,
     OPENCLAW_HOME: undefined,
@@ -79,8 +80,8 @@ export function mergeGatewayServiceEnv(
     OPENCLAW_PROFILE: undefined,
     OPENCLAW_CONFIG_PATH: undefined,
   };
-  const merged = windows
-    ? projectWindowsServiceEnv(payloadEnv, command.environment)
+  const merged: GatewayServiceEnv = windows
+    ? mergeServiceProcessEnv(payloadEnv, command.environment)
     : { ...payloadEnv, ...command.environment };
   if (windows) {
     const profile = resolveWindowsServiceCommandProfile(command);

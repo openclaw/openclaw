@@ -325,6 +325,7 @@ export async function resolveUpdateCommandTarget(
       let packageInstallTarget: ResolvedGlobalInstallTarget | undefined;
       let installedPackageName: string;
       let packageAlreadyCurrent = false;
+      let targetMetadata: Awaited<ReturnType<typeof fetchNpmPackageTargetStatus>> | undefined;
       let packageTargetSchemaVersions: OpenClawSchemaVersions | undefined;
       let packageRuntimeTarget: Parameters<typeof resolvePackageRuntimePreflight>[0]["target"];
       let packageUnpackedSize: number | undefined;
@@ -497,7 +498,6 @@ export async function resolveUpdateCommandTarget(
               tag: targetTag,
               env: packageInstallEnv,
             });
-          let targetMetadata: Awaited<ReturnType<typeof fetchNpmPackageTargetStatus>> | undefined;
           if (installedUpdate?.installedTarget) {
             tag = installedUpdate.installedTarget;
             packageInstallSpec = tag;
@@ -716,6 +716,9 @@ export async function resolveUpdateCommandTarget(
         packageInstallTarget,
         packageAlreadyCurrent,
         packageTargetSchemaVersions,
+        ...(targetMetadata?.nodeLauncherTransport
+          ? { nodeLauncherTransport: targetMetadata.nodeLauncherTransport }
+          : {}),
         packageRuntimeTarget,
         managedServiceRootRedirect,
         managedServiceRoot,

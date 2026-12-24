@@ -833,8 +833,12 @@ async function runCliWithPreparedOutputMode(
         };
       } else {
         const service = await import("./run-main-service-installation.js");
+        const preview =
+          normalizedInvocation.primary === "update" && hasFlag(normalizedArgv, "--dry-run");
         options.serviceInstallation.installation =
-          await service.inspectCliGatewayServiceInstallation(process.env);
+          await service.inspectCliGatewayServiceInstallation(process.env, {
+            requireLoaded: preview && process.platform === "linux",
+          });
       }
     }
     const db = await import("./database-engine-selection.js");

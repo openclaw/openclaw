@@ -40,8 +40,8 @@ import {
 import { assertSystemdServiceAccount } from "./systemd-service-identity.js";
 import {
   SYSTEMD_FILESYSTEM_MAPPINGS,
-  canResolveSystemdStateFromHost,
   readSystemdAccountHome,
+  readSystemdStateEnvironment,
   usesHostFilesystem,
 } from "./systemd-state-identity.js";
 import {
@@ -136,12 +136,8 @@ async function readSystemdManagerCommand(
   const unavailable = () => new Error("Effective systemd service command could not be inspected.");
   const inspection = opts?.requireLoaded ? opts.loadForInspection : undefined;
   opts?.checkDeadline?.();
-  const { query, binding, destination, close } = await createSystemdCommandQuery(
-    env,
-    unitName,
-    opts,
-    unavailable,
-  );
+  const { query, binding, destination, close, inspectStateIdentity } =
+    await createSystemdCommandQuery(env, unitName, opts, unavailable);
   let effectiveExecutable: string | undefined;
   try {
     const assertAbsentWithoutLoading = async (): Promise<null> => {
@@ -379,6 +375,9 @@ async function readSystemdManagerCommand(
     const snapshot = await buildSystemdCommandSnapshot({
       programArguments,
       workingDirectory: workingDirectory.replace(/^!/, ""),
+      inheritedEnvironment: inspectStateIdentity
+        ? await readSystemdStateEnvironment(query, destination, unitPath, systemScope)
+        : undefined,
       inlineEnvironment,
       environmentFileSpecs: fileSpecs,
       checkDeadline: opts?.checkDeadline,
@@ -386,6 +385,12 @@ async function readSystemdManagerCommand(
       failOnUnavailable: opts?.requireEffective,
     });
     const remaining = opts?.checkDeadline?.();
+    if (inspectStateIdentity && !systemScope && !snapshot.environment?.HOME?.trim()) {
+      const base = snapshot.environment?.OPENCLAW_STATE_DIR || snapshot.environment?.OPENCLAW_HOME;
+      if (!path.posix.isAbsolute(base?.trim() ?? "")) {
+        snapshot.stateIdentityUnverified = true;
+      }
+    }
     if (
       systemScope &&
       typeof user === "string" &&
@@ -400,10 +405,6 @@ async function readSystemdManagerCommand(
       } else {
         snapshot.environment = { ...snapshot.environment, HOME: home };
       }
-    }
-    if (systemScope && opts?.inspectStateIdentity && !snapshot.stateIdentityUnverified) {
-      snapshot.stateIdentityUnverified =
-        !(await canResolveSystemdStateFromHost(query, destination, unitPath)) || undefined;
     }
     effectiveExecutable = execution[0];
     return {

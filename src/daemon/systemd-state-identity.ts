@@ -1,6 +1,8 @@
 import path from "node:path";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { stateDirectoryEnvironmentKeys } from "../config/state-dir.js";
 import { execFileUtf8 } from "./exec-file.js";
+import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
 import type { SystemdBusQuery } from "./systemd-bus-query.js";
 
 export async function readSystemdAccountHome(
@@ -48,11 +50,14 @@ export function usesHostFilesystem(values: unknown[]) {
   );
 }
 
-export async function canResolveSystemdStateFromHost(
+const stateKeys = new Set<string>([...stateDirectoryEnvironmentKeys, "OPENCLAW_CONFIG_PATH"]);
+
+export async function readSystemdStateEnvironment(
   query: SystemdBusQuery,
   destination: string,
   unitPath: string,
-): Promise<boolean> {
+  systemScope: boolean,
+): Promise<Record<string, string> | null> {
   try {
     const isolation = await query(
       [
@@ -68,6 +73,18 @@ export async function canResolveSystemdStateFromHost(
       ],
       ["s", ...Object.values(SYSTEMD_FILESYSTEM_MAPPINGS), "b", "s", "as"],
     );
+    const passEnvironment = isolation?.[11];
+    if (
+      isolation?.length !== 12 ||
+      isolation[0] !== "" ||
+      !usesHostFilesystem(isolation.slice(1, 9)) ||
+      isolation[9] !== false ||
+      (isolation[10] !== "no" && isolation[10] !== "read-only") ||
+      !isStringArray(passEnvironment) ||
+      (systemScope && passEnvironment.some((name) => stateKeys.has(name)))
+    ) {
+      return null;
+    }
     const managerEnvironment = (
       await query(
         [
@@ -80,21 +97,31 @@ export async function canResolveSystemdStateFromHost(
         ["as"],
       )
     )?.[0];
-    const selectsState = (value: string) =>
-      /^(?:HOME|USERPROFILE|OPENCLAW_(?:HOME|STATE_DIR|PROFILE|CONFIG_PATH))(?:=|$)/u.test(value);
-    const passEnvironment = isolation?.[11];
-    return (
-      isolation?.length === 12 &&
-      isolation[0] === "" &&
-      usesHostFilesystem(isolation.slice(1, 9)) &&
-      isolation[9] === false &&
-      (isolation[10] === "no" || isolation[10] === "read-only") &&
-      isStringArray(passEnvironment) &&
-      !passEnvironment.some(selectsState) &&
-      isStringArray(managerEnvironment) &&
-      !managerEnvironment.some(selectsState)
-    );
-  } catch {
-    return false;
+    if (!isStringArray(managerEnvironment)) {
+      return null;
+    }
+    const inherited: Record<string, string> = {};
+    for (const assignment of managerEnvironment) {
+      const separator = assignment.indexOf("=");
+      if (separator <= 0) {
+        return null;
+      }
+      const key = assignment.slice(0, separator);
+      if (stateKeys.has(key)) {
+        if (systemScope) {
+          return null;
+        }
+        inherited[key] = assignment.slice(separator + 1);
+      } else if (
+        !systemScope &&
+        /^(?:NODE_OPTIONS|OPENCLAW_WRAPPER|OPENCLAW_CONTAINER)=.+/u.test(assignment)
+      ) {
+        return null;
+      }
+    }
+    return inherited;
+  } catch (error) {
+    assertServiceInspectionFallbackAllowed(error);
+    return null;
   }
 }

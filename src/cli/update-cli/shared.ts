@@ -141,6 +141,13 @@ export function normalizeTag(value?: string | null): string | null {
 
 export { readPackageName, readPackageVersion };
 
+export function resolvePinnedPackageVersion(tag: string | null) {
+  return (
+    tag &&
+    resolveExpectedInstalledVersionFromSpec(DEFAULT_PACKAGE_NAME, `${DEFAULT_PACKAGE_NAME}@${tag}`)
+  );
+}
+
 export async function resolveTargetVersion(
   tag: string,
   timeoutMs?: number,
@@ -149,10 +156,7 @@ export async function resolveTargetVersion(
   if (!canResolveRegistryVersionForPackageTarget(tag)) {
     return { version: null };
   }
-  const direct = resolveExpectedInstalledVersionFromSpec(
-    DEFAULT_PACKAGE_NAME,
-    `${DEFAULT_PACKAGE_NAME}@${tag}`,
-  );
+  const direct = resolvePinnedPackageVersion(tag);
   if (direct) {
     return { version: direct };
   }

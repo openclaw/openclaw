@@ -70,6 +70,11 @@ can differ.
 
 Run these on the node machine, with the same profile and state directory (`OPENCLAW_STATE_DIR`) as the node.
 
+On a node-only package install, `openclaw update --dry-run --tag <version>` shows
+which version the node service would start after a successful update. Look for
+**Next node start** in the notes (also in `--json`). If OpenClaw cannot verify
+the service or its runtime, the preview says `unknown`. It changes nothing.
+
 **Service, with `openclaw` installed.** Run the last command even if the update fails, because the node stays offline until you do:
 
 ```bash

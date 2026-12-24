@@ -10,9 +10,11 @@ import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import {
   assertGlobalUpdateOwner,
   requestUpdateDowngradeConfirmation,
+  resolvePinnedPackageVersion,
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
 import { findSystemServicePackageUnit } from "../cli/update-cli/update-command-admit-service-account.js";
+import type { resolveUpdateCommandTarget } from "../cli/update-cli/update-command-target.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import {
@@ -30,11 +32,13 @@ import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
+import { isMainPackageTarget } from "../infra/update-global.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
+import { previewNodeRuntime } from "../node-host/installed-version-selection.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-cache.js";
@@ -45,6 +49,8 @@ import { updateSystemServicePackage } from "./cli-system-service.js";
 import {
   checkUpdateInstallationSlot,
   detectUpdateInstall,
+  isNodeOnlyUpdateInstallation,
+  readNodeOnlyPendingTrial,
   resolveInstalledPackageFrontend,
   resolveUpdateInstallationIdentity,
   UnverifiedForegroundUpdateOwnerError,
@@ -270,6 +276,33 @@ async function delegateInstalledPackageUpdate(
     process.stdout.write(result.stdout);
   }
   return true;
+}
+
+export async function previewPackageConversion(
+  env: NodeJS.ProcessEnv,
+  owned: boolean,
+  fromPackage: boolean,
+  target: NonNullable<Awaited<ReturnType<typeof resolveUpdateCommandTarget>>>,
+  notes?: string[],
+) {
+  const { root, explicitTag, targetVersion } = target;
+  const toPackage = target.updateInstallKind === "package";
+  const convert =
+    !owned &&
+    (fromPackage || toPackage) &&
+    !target.packageAlreadyCurrent &&
+    !isMainPackageTarget(explicitTag) &&
+    !(await findSystemServicePackageUnit(env, root));
+  const pinned = resolvePinnedPackageVersion(explicitTag);
+  const exact =
+    fromPackage && toPackage && !target.previewFrontend && pinned === targetVersion && pinned;
+  const nodeOnly = owned
+    ? exact && (await readNodeOnlyPendingTrial(root, env))
+    : (convert || exact) && (await isNodeOnlyUpdateInstallation(env));
+  if (nodeOnly && exact && notes) {
+    notes.push(await previewNodeRuntime(env, exact, target));
+  }
+  return convert && !nodeOnly;
 }
 
 export async function tryRunSystemServicePackageUpdate(
