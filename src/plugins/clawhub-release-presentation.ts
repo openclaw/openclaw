@@ -236,12 +236,20 @@ export async function recoverInstalledClawHubRelease(
         continue;
       }
       const artifact = asRecord(release.artifact);
-      const digest =
-        lookup.artifactKind === "npm-pack"
-          ? artifact.kind === "npm-pack"
-            ? artifact.sha256
-            : undefined
-          : release.sha256hash;
+      let digest = release.sha256hash;
+      if (lookup.artifactKind === "npm-pack") {
+        const clawpack = asRecord(release.clawpack);
+        if (artifact.kind === "npm-pack") {
+          digest = artifact.sha256;
+        } else if (clawpack.available === true) {
+          digest = clawpack.sha256;
+        } else if (artifact.kind === "legacy-zip" || clawpack.available === false) {
+          // ZIP-only publications cannot be the installed npm pack.
+          continue;
+        } else {
+          return undefined;
+        }
+      }
       if (
         lookup.artifactKind !== "npm-pack" &&
         digest == null &&

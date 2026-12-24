@@ -9,6 +9,7 @@ import type { McpServerConfig } from "../config/types.mcp.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as clawhubClient from "../infra/clawhub-client.js";
 import * as bundleMcp from "./bundle-mcp.js";
+import { joinLocalPluginDetail } from "./catalog-discovery.js";
 import { parseClawHubReleasePresentation } from "./clawhub-release-presentation.js";
 import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "./installed-plugin-index-record-reader.js";
@@ -281,7 +282,7 @@ describe("managed plugin inspection", () => {
           officialCatalog: { entries: [] },
           prepareReleaseFor: { origin: "local", identity: id },
         });
-      await Promise.all([prepare(), prepare()]);
+      const [first, concurrent] = await Promise.all([prepare(), prepare()]);
       const calls = request.mock.calls.length;
       const refreshed = await listManagedPlugins({
         config: {},
@@ -304,6 +305,19 @@ describe("managed plugin inspection", () => {
         version: published,
         recommendedPrompts: ["Plan an itinerary."],
       };
+      for (const local of [first, concurrent]) {
+        const plugin = local.plugins[0];
+        if (!plugin) {
+          throw new Error("Missing installed mirror row");
+        }
+        const joined = joinLocalPluginDetail({ plugin, local, inspection: result });
+        expect(joined.detail.recommendedPrompts).toEqual(["Plan an itinerary."]);
+        expect(plugin).toMatchObject({
+          name: "Release Maps",
+          version: published,
+          clawhubRelease: verified,
+        });
+      }
       expect(result.plugin.clawhubRelease).toEqual(verified);
       expect(refreshed.plugins[0]?.clawhubRelease).toEqual(verified);
       expect(request).toHaveBeenCalledWith(

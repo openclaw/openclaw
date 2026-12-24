@@ -432,3 +432,43 @@ it.each(["1.2.3", "1.2.5"])(
     }
   },
 );
+
+it.each(["legacy-zip", "npm-pack"])(
+  "checks only eligible npm-pack candidates alongside a digestless %s",
+  async (kind) => {
+    const digest = "a".repeat(64);
+    const read = vi.spyOn(client, "fetchClawHubJson").mockImplementation(async ({ path }) => {
+      if (path?.endsWith("/versions")) {
+        return { items: [{ version: "1.2.5" }, { version: "1.2.3" }], nextCursor: null };
+      }
+      if (!path?.includes("/versions/")) {
+        return { package: { ...pkg, stats: { versions: 2 } } };
+      }
+      const selected = path.split("/").at(-1);
+      return {
+        package: pkg,
+        version: {
+          version: selected,
+          artifact: selected === "1.2.5" ? { kind: "npm-pack", sha256: digest } : { kind },
+          pluginManifestSummary: summary,
+        },
+      };
+    });
+    try {
+      const result = await recoverInstalledClawHubRelease({
+        baseUrl: registry,
+        packageName,
+        integrity: digest,
+        pinned: false,
+        artifactKind: "npm-pack",
+      });
+      if (kind === "legacy-zip") {
+        expect(result).toMatchObject({ version: "1.2.5", displayName: "Release title" });
+      } else {
+        expect(result).toBeUndefined();
+      }
+    } finally {
+      read.mockRestore();
+    }
+  },
+);

@@ -235,8 +235,9 @@ export const listManagedPlugins = withManagedPluginCache(
       >
     >();
     let categoryTargetCount = 0;
-    const releases: Promise<void>[] = [];
-    const plugins = metadata.index.plugins.map((record): ManagedPluginCatalogEntry => {
+    const buildInstalledEntry = async (
+      record: (typeof metadata.index.plugins)[number],
+    ): Promise<ManagedPluginCatalogEntry> => {
       const enabled = isEnabled(record.pluginId);
       const manifest = metadata.byPluginId.get(record.pluginId);
       const localCatalog = normalizeManifestCatalog(manifest?.catalog);
@@ -281,13 +282,27 @@ export const listManagedPlugins = withManagedPluginCache(
         hostedListingAuthoritative && catalog?.featured === true
           ? normalizeFeaturedAt(officialEntry?.featuredAt)
           : undefined;
-      const presentation = resolveInstalledPluginPresentation({
+      const remoteIcon = resolveInstalledPluginClawHubIconSource({ installRecord, clawhubPackage });
+      const discoveryClawHubPackage =
+        remoteIcon?.baseUrl === discoveryRegistry ? remoteIcon.packageName : undefined;
+      const presentationInput = {
         record,
         manifest,
         installRecord,
         officialEntry,
         hostedListingAuthoritative,
-      });
+      };
+      let presentation = resolveInstalledPluginPresentation(presentationInput);
+      const releaseTarget = params.prepareReleaseFor;
+      if (
+        presentation.legacyRelease &&
+        releaseTarget &&
+        releaseTarget.identity ===
+          (releaseTarget.origin === "local" ? record.pluginId : discoveryClawHubPackage)
+      ) {
+        await prepareInstalledClawHubRelease(presentation.legacyRelease);
+        presentation = resolveInstalledPluginPresentation(presentationInput);
+      }
       const plugin: ManagedPluginCatalogEntry = {
         id: record.pluginId,
         ...presentation.plugin,
@@ -308,9 +323,6 @@ export const listManagedPlugins = withManagedPluginCache(
       if (record.packageName) {
         plugin.packageName = record.packageName;
       }
-      const remoteIcon = resolveInstalledPluginClawHubIconSource({ installRecord, clawhubPackage });
-      const discoveryClawHubPackage =
-        remoteIcon?.baseUrl === discoveryRegistry ? remoteIcon.packageName : undefined;
       if (discoveryClawHubPackage) {
         plugin.clawhubPackage = discoveryClawHubPackage;
       }
@@ -318,15 +330,6 @@ export const listManagedPlugins = withManagedPluginCache(
         plugin.clawhubFamily = presentation.clawhubBundle
           ? "bundle-plugin"
           : installRecord.clawhubFamily;
-      }
-      const releaseTarget = params.prepareReleaseFor;
-      if (
-        presentation.legacyRelease &&
-        releaseTarget &&
-        releaseTarget.identity ===
-          (releaseTarget.origin === "local" ? plugin.id : discoveryClawHubPackage)
-      ) {
-        releases.push(prepareInstalledClawHubRelease(presentation.legacyRelease));
       }
       if (
         params.runtimeVersion &&
@@ -412,8 +415,8 @@ export const listManagedPlugins = withManagedPluginCache(
         }
       }
       return plugin;
-    });
-    await Promise.all(releases);
+    };
+    const plugins = await Promise.all(metadata.index.plugins.map(buildInstalledEntry));
     const toolBrandPluginIds = new Set<string>();
     await Promise.all(
       [...installedToolBrandSources].map(async ([pluginId, source]) => {
