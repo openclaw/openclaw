@@ -1853,7 +1853,7 @@ const enSettings = {
         notifications: { title: "Notifications", hint: "Show desktop alerts for agent activity." },
         accessibility: {
           title: "Accessibility",
-          hint: "Control apps on your Mac. Full access lets OpenClaw click and type across apps.",
+          hint: "Lets OpenClaw click and type in your apps.",
         },
         eventPosting: {
           title: "Mouse and keyboard control",

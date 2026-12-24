@@ -534,7 +534,7 @@ it("shows mouse and keyboard control only when it needs a separate step", async 
     { id: "accessibility", status: "notDetermined" },
     { id: "eventPosting", status: "notDetermined" },
   ];
-  const { page, render } = await setup(snapshot, permissionsTag);
+  const { capability, page, render } = await setup(snapshot, permissionsTag);
   expect(page.textContent).not.toContain("Mouse and keyboard control");
 
   snapshot.permissions.entries[0] = { id: "accessibility", status: "granted" };
@@ -544,6 +544,8 @@ it("shows mouse and keyboard control only when it needs a separate step", async 
   snapshot.permissions.entries[1] = { id: "eventPosting", status: "limited" };
   render(snapshot);
   expect(row(page, "Mouse and keyboard control").textContent).toContain("Limited");
+  clickRow(page, "Mouse and keyboard control");
+  expect(capability.openSystemSettings).toHaveBeenCalledExactlyOnceWith("eventPosting");
 
   snapshot.permissions.entries[1] = { id: "eventPosting", status: "granted" };
   render(snapshot);

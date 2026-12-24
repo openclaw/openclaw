@@ -15,8 +15,6 @@ macOS ties each permission to the app's code signature, bundle identifier, and p
 
 Open **Dashboard → Settings → This Mac → Permissions** in the macOS app to check each permission, request access, or open the right System Settings pane. The page also controls location access and precision.
 
-Full **Accessibility** access can also grant mouse and keyboard control (Event Posting). If **Mouse and keyboard control** still appears after you grant full access, quit and reopen OpenClaw.
-
 ## When a tool needs permission
 
 If a tool needs a missing permission, the command stops with `PERMISSION_MISSING`. The Control UI conversation shows a card that names the Mac and what is missing. Follow the card's button:
@@ -81,9 +79,9 @@ If you already granted it to `node`, remove that entry in **System Settings → 
 
 ## Separate Computer Control grants
 
-Full Computer Control needs Accessibility, Event Posting, and Screen Recording. macOS grants each one separately.
+Full Computer Control needs **Accessibility**, **Screen Recording**, and mouse and keyboard control (Event Posting). If **Mouse and keyboard control** still appears after you grant full Accessibility access, quit and reopen OpenClaw.
 
-On macOS 27 or later, **Limited** under **Event Posting** means Peekaboo can use Accessibility for background clicks. Check which apps you approved in **System Settings → Privacy & Security → System & App Protection Override**. Choose **Ask First** to approve access when prompted. Keyboard input, double-clicks, and screen-coordinate clicks still require full Event Posting access.
+On macOS 27 or later, **Limited** under **Mouse and keyboard control** means Peekaboo can use Accessibility for background clicks. Check which apps you approved in **System Settings → Privacy & Security → System & App Protection Override**. Choose **Ask First** to approve access when prompted. Keyboard input, double-clicks, and screen-coordinate clicks still require full mouse and keyboard control.
 
 If OpenClaw reports **Accessibility grant may be stale**, select OpenClaw under **System Settings -> Privacy & Security -> Accessibility**, remove it with **-**, and re-add `/Applications/OpenClaw.app`. Then quit and reopen OpenClaw.
 
