@@ -255,7 +255,9 @@ export function chromeReachabilityFailureDiagnostic(
         : error.kind === "protocol"
           ? ("websocket_health_command_failed" as const)
           : ("websocket_handshake_failed" as const)
-      : classifyChromeVersionError(error).code;
+      : classification.kind === "dns"
+        ? ("dns_resolution_failed" as const)
+        : classifyChromeVersionError(error).code;
   const message =
     classification.kind === "dns"
       ? renderCdpResolverCause(error)
