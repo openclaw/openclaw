@@ -600,7 +600,12 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           resolvedModelSelection.modelSource === "payload" ? selectedProfileId : undefined;
         const legacyProfileId = jobProfileId
           ? undefined
-          : resolveCronLegacyPinnedProfileId(input.job, provider, selectedProfileId);
+          : resolveCronLegacyPinnedProfileId(input.job, provider, {
+              cfg: admittedConfig,
+              agentId,
+              modelId: model,
+              configuredProfileId: selectedProfileId,
+            });
         const selectAuth = (configuredProfileId: string | undefined) =>
           resolveCronAuthSelection({
             agentId,

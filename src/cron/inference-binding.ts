@@ -1,24 +1,22 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveSessionAuthProfilePreference } from "../agents/auth-profiles/selection-preference.js";
 import { FailoverError } from "../agents/failover/error.js";
 import type { CronStoredJob } from "./types.js";
 
 export type CronInferenceBinding = Readonly<Record<string, unknown>>;
 
-export function normalizeCronInferenceBinding(value: unknown): CronInferenceBinding | undefined {
-  return isRecord(value) ? value : undefined;
-}
-
 export function resolveCronLegacyPinnedProfileId(
   job: Pick<CronStoredJob, "inferenceBinding"> | undefined,
   provider: string,
-  configuredProfileId?: string,
+  model?: Omit<Parameters<typeof resolveSessionAuthProfilePreference>[0], "provider">,
 ): string | undefined {
   const binding = job?.inferenceBinding;
   const savedChatGPT =
     binding?.source === "auto" &&
     binding.provider === "openai" &&
-    binding.authRequirement === "subscription";
-  return (binding?.source === "user" || (savedChatGPT && !configuredProfileId)) &&
+    binding.authRequirement === "subscription" &&
+    model &&
+    !resolveSessionAuthProfilePreference({ ...model, provider });
+  return (binding?.source === "user" || savedChatGPT) &&
     binding.provider === provider &&
     typeof binding.profileId === "string" &&
     binding.profileId.trim()
