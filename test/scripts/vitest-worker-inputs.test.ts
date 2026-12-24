@@ -65,8 +65,6 @@ function prepareCompilerFixture(directory: string, extraEntries: string[] = []) 
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(path.join(sourceRoot, name), target);
   }
-  // Resolve real tools from an ancestor without scanning unrelated workspace packages
-  // that can change between the cold build and the warm cache lookup.
   fs.symlinkSync(
     fs.realpathSync("node_modules"),
     path.join(directory, "node_modules"),
