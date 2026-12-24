@@ -240,6 +240,7 @@ type ExecAllowlistContext = {
   shellGrant?: AllowAlwaysPattern;
   remotePaths?: "caller" | "node";
   preparedPatterns?: readonly AllowAlwaysPattern[];
+  windowsPosixParent?: boolean;
 };
 
 function normalizeSkillBinResolvedPath(value: string | undefined): string | null {
@@ -743,7 +744,9 @@ async function resolveSegmentAllowlistMatch(params: {
     ? await matchShellPath(
         script.posix
           ? invocationRules.filter(
-              (entry) => entry.source !== "allow-always" || entry.pattern === script.trustPath,
+              (entry) =>
+                (!script.unprovenArguments || !entry.argPattern) &&
+                (entry.source !== "allow-always" || entry.pattern === script.trustPath),
             )
           : invocationRules,
         script.argv[0],
@@ -849,7 +852,11 @@ async function evaluateShellWrapperInlineCommand(params: {
 
   const matches: ExecAllowlistEntry[] = [];
   for (const group of analysis.chains ?? [analysis.segments]) {
-    const result = await evaluateSegments(group, params.context, params.inlineDepth);
+    const result = await evaluateSegments(
+      group,
+      { ...params.context, windowsPosixParent: params.posix },
+      params.inlineDepth,
+    );
     if (!result.allowlistSatisfied) {
       return null;
     }
@@ -1261,7 +1268,7 @@ async function isTrustedSystemExecutable(
 
 type ShellScriptContext = Pick<
   ExecAllowlistContext,
-  "cwd" | "env" | "platform" | "enforcePlannedArgv" | "transportArgv"
+  "cwd" | "env" | "platform" | "enforcePlannedArgv" | "transportArgv" | "windowsPosixParent"
 >;
 
 async function matchRetainedShellLaunchers(
@@ -1338,8 +1345,8 @@ async function resolveShellScriptCandidate(
     return undefined;
   }
   const { token, index, posix } = operand;
+  const interpreter = segment.resolution?.execution;
   if (posix) {
-    const interpreter = segment.resolution?.execution;
     const verified = isWindowsPlatform(context.platform ?? process.platform)
       ? await isInstalledGitShell(interpreter)
       : await isTrustedSystemExecutable(
@@ -1351,13 +1358,29 @@ async function resolveShellScriptCandidate(
       return undefined;
     }
   }
+  const nativeWindowsEntry =
+    posix &&
+    isWindowsPlatform(context.platform ?? process.platform) &&
+    !(
+      context.windowsPosixParent &&
+      source.argv[0] === interpreter?.rawExecutable &&
+      path
+        .basename(path.dirname(path.dirname(interpreter?.resolvedRealPath ?? "")))
+        .toLowerCase() === "usr"
+    );
+  if (nativeWindowsEntry && /[*?[\]{}]/u.test(token)) {
+    return undefined;
+  }
+  const unprovenArguments =
+    nativeWindowsEntry && segment.argv.slice(index + 1).some((arg) => /[*?[\]{}]/u.test(arg));
   const base = cwd?.trim() ? cwd : process.cwd();
   const candidate = posix
     ? resolveExecFilePath(token, base)
     : path.resolve(base, expandHomePrefix(token));
   const oneShot =
     posix &&
-    ((operand.terminator !== undefined && !["--", "-b", "+b"].includes(operand.terminator)) ||
+    (unprovenArguments ||
+      (operand.terminator !== undefined && !["--", "-b", "+b"].includes(operand.terminator)) ||
       segment.argv.some(
         (arg, i) =>
           (!arg.trim() && (i <= index || !isWindowsPlatform(context.platform))) ||
@@ -1386,7 +1409,7 @@ async function resolveShellScriptCandidate(
     return undefined;
   }
   const argv: [string, ...string[]] = [candidate, ...segment.argv.slice(index + 1)];
-  return { argv, trustPath, posix, oneShot, launcherMatches };
+  return { argv, trustPath, posix, oneShot, unprovenArguments, launcherMatches };
 }
 
 type ShellWrapperPositionalArgvCandidate = {

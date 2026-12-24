@@ -34,7 +34,14 @@ it("uses POSIX literal words when installed Git Bash delegates an inline grant",
   fs.mkdirSync(runtime, { recursive: true });
   const shell = path.join(bin, "bash.exe");
   const tool = path.join(root, "tool.exe");
-  for (const file of [shell, tool, path.join(runtime, "bash.exe"), path.join(cmd, "git.exe")]) {
+  const script = path.join(root, "argv.sh");
+  for (const file of [
+    shell,
+    tool,
+    script,
+    path.join(runtime, "bash.exe"),
+    path.join(cmd, "git.exe"),
+  ]) {
     fs.writeFileSync(file, "", { mode: 0o755 });
   }
   using roots = vi.spyOn(windowsInstallRoots, "getWindowsProgramFilesRoots");
@@ -93,6 +100,59 @@ it("uses POSIX literal words when installed Git Bash delegates an inline grant",
         (await evaluateExecAllowlist({ ...context, allowlist: [outer] })).allowlistSatisfied,
         word,
       ).toBe(true);
+    }
+    for (const receiver of [shell, path.join(runtime, "bash.exe")]) {
+      for (const word of ["*.txt", "s?mple.txt", "[s]ample.txt", "{sample,other}.txt", "ok"]) {
+        const inner = [receiver, script, word];
+        const argv = [shell, "-c", inner.map((arg) => `'${arg.replaceAll("\\", "/")}'`).join(" ")];
+        const analysis = {
+          ok: true,
+          segments: [
+            { raw: argv.join(" "), argv, resolution: makeMockCommandResolution({ execution }) },
+          ],
+        };
+        const context = { cwd: root, platform: "win32", safeBins: new Set<string>(), analysis };
+        for (const [granted, expected] of [
+          [[script, word], word === "ok" || receiver !== shell],
+          [inner, true],
+          [argv, true],
+        ] as const) {
+          const rule = {
+            pattern: granted[0],
+            argPattern: buildCwdBoundHashedArgPattern([...granted], root, "win32"),
+            source: "allow-always" as const,
+          };
+          expect(
+            (await evaluateExecAllowlist({ ...context, allowlist: [rule] })).allowlistSatisfied,
+            JSON.stringify(granted),
+          ).toBe(expected);
+        }
+        const direct = await analyzeArgvCommand({ argv: inner, cwd: root });
+        const scriptRule = {
+          pattern: script,
+          argPattern: buildCwdBoundHashedArgPattern([script, word], root, "win32"),
+          source: "allow-always" as const,
+        };
+        expect(
+          (await evaluateExecAllowlist({ ...context, analysis: direct, allowlist: [scriptRule] }))
+            .allowlistSatisfied,
+          JSON.stringify(inner),
+        ).toBe(word === "ok");
+        expect(
+          (
+            await evaluateExecAllowlist({
+              ...context,
+              analysis: direct,
+              allowlist: [{ pattern: script }],
+            })
+          ).allowlistSatisfied,
+          JSON.stringify(inner),
+        ).toBe(true);
+        expect(
+          await resolveAllowAlwaysPatternEntries({ ...context, segments: direct.segments }),
+          JSON.stringify(inner),
+        ).toHaveLength(word === "ok" ? 1 : 0);
+      }
     }
   });
 });
