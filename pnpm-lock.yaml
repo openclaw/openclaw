@@ -299,6 +299,9 @@ importers:
       '@openclaw/proxyline':
         specifier: 0.4.3
         version: 0.4.3(undici@8.14.1)
+      '@opentelemetry/api':
+        specifier: 1.9.1
+        version: 1.9.1
       '@opentelemetry/semantic-conventions':
         specifier: 1.44.0
         version: 1.44.0

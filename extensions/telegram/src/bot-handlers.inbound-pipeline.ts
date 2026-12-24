@@ -429,7 +429,8 @@ export function createTelegramInboundPipeline({
       ) {
         debounceEntry.hydrateMedia = hydrateMedia;
       } else {
-        const hydration = await hydrateMedia(resolveMediaRuntime());
+        using mediaRuntime = resolveMediaRuntime();
+        const hydration = await hydrateMedia(mediaRuntime);
         if (hydration.kind === "retry") {
           recordTelegramMessageProcessingResult({
             kind: "failed-retryable",
