@@ -106,8 +106,21 @@ export function createPluginDetailReads(options: {
       if (!isCurrent()) {
         return;
       }
+      const verified = patch.release?.plugin.clawhubRelease;
+      const prior =
+        ownedDetail.release?.plugin.clawhubRelease ??
+        matchingClawHubRelease(plugin, verified?.packageName);
       ownedDetail = { ...ownedDetail, ...patch };
       setState({ detail: ownedDetail });
+      // Another client may have prepared the release before our first inspection.
+      if (
+        verified &&
+        plugin.hasIcon &&
+        (prior?.packageName !== verified.packageName || prior.version !== verified.version) &&
+        isCurrent()
+      ) {
+        options.refreshInstalledIcon(plugin.id);
+      }
     };
     const tools =
       isGatewayMethodAdvertised({ hello: gateway.snapshot?.hello }, "tools.catalog") === true
@@ -196,9 +209,6 @@ export function createPluginDetailReads(options: {
           release = recovered;
           const recoveredCatalog = catalogForInstall(catalogDetail ?? initialCatalog);
           publish({ inspection: prepared, release, catalog: recoveredCatalog });
-          if (plugin.hasIcon && isCurrent()) {
-            options.refreshInstalledIcon(plugin.id);
-          }
           if (!localCatalog && release.plugin.version !== requestedVersion && !recoveredCatalog) {
             catalogDetail = await loadCatalog(release.plugin.version);
           }

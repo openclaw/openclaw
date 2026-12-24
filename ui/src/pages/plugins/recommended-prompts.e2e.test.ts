@@ -867,11 +867,17 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
-  it.each(["mirror", "missing embedded release", "no saved version"] as const)(
-    "publishes local Settings details before recovering the installed release: %s",
+  it.each([
+    "mirror",
+    "missing embedded release",
+    "no saved version",
+    "first inspection prepared",
+  ] as const)(
+    "refreshes local Settings artwork when the verified release arrives: %s",
     async (scenario) => {
       const context = await newContext();
       const page = await context.newPage();
+      const alreadyPrepared = scenario === "first inspection prepared";
       const mirror = scenario === "mirror";
       const versionless = scenario === "no saved version";
       const localId = "local_Y2FsZW5kYXItcGx1cw";
@@ -913,7 +919,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         methodResponses: {
           ...responses(plugin),
           "plugins.list": inventory([plugin]),
-          "plugins.inspect": local,
+          "plugins.inspect": alreadyPrepared ? recovered : local,
           "plugins.catalog.get": mirror
             ? {
                 cases: [
@@ -976,6 +982,20 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       try {
         await page.goto(new URL("/new", server.baseUrl).href);
         await waitForControlUiRoute(page, { routeId: "new-session" });
+        if (alreadyPrepared) {
+          // Another client has prepared this release since this browser loaded inventory.
+          await gateway.deferNext("plugins.inspect");
+          const original = page.waitForResponse(isIcon);
+          await navigate(page, "/settings/plugins/calendar-plus");
+          await gateway.waitForRequest("plugins.inspect");
+          expect((await original).ok()).toBe(true);
+          const refreshed = page.waitForResponse(isIcon, { timeout: 5000 });
+          await gateway.resolveDeferred("plugins.inspect");
+          await page.getByText("Verified installed release details", { exact: true }).waitFor();
+          expect((await refreshed).ok()).toBe(true);
+          expect(await gateway.getRequests("plugins.inspect")).toHaveLength(1);
+          return;
+        }
         const params = {
           id: plugin.catalogId,
           ...(!mirror && plugin.version ? { version: plugin.version } : {}),
