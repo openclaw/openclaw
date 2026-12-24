@@ -73,11 +73,17 @@ describe("channel schema error ownership", () => {
 
   it.each([
     [{ sharePointFolder: "Team:Reports" }, "channels.msteams.sharePointFolder"],
+    [{ sharePointFolder: "\uD800Reports" }, "channels.msteams.sharePointFolder"],
     [
       { accounts: { support: { sharePointFolder: "CON" } } },
       "channels.msteams.accounts.support.sharePointFolder",
     ],
+    [
+      { accounts: { support: { sharePointFolder: "Team:Reports" } } },
+      "channels.msteams.accounts.support.sharePointFolder",
+    ],
     [{ sharePointFolder: "Team Reports" }, undefined],
+    [{ sharePointFolder: "Équipe 📁" }, undefined],
   ])("validates Microsoft Teams SharePoint folder names in %j", (msteams, rejectedPath) => {
     const result = validateConfigObjectRawWithPlugins(
       { channels: { msteams } },
@@ -90,7 +96,28 @@ describe("channel schema error ownership", () => {
     }
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.issues.map((issue) => issue.path)).toEqual([rejectedPath]);
+      expect(result.issues).toEqual([
+        expect.objectContaining({
+          path: rejectedPath,
+          message: expect.stringContaining(
+            'for example "Bot Uploads". It cannot contain / \\ " * : < > ? |, end with a period or start with ~. Leave it unset or blank to use OpenClawShared.',
+          ),
+        }),
+      ]);
+    }
+  });
+
+  it("keeps field help off Microsoft Teams SharePoint folder type errors", () => {
+    const result = validateConfigObjectRawWithPlugins(
+      { channels: { msteams: { sharePointFolder: 42 } } },
+      { pluginMetadataSnapshot: { manifestRegistry: { plugins: [], diagnostics: [] } } },
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.issues).toHaveLength(1);
+      expect(result.issues[0]?.path).toBe("channels.msteams.sharePointFolder");
+      expect(result.issues[0]?.message).not.toContain("OpenClawShared");
     }
   });
 });

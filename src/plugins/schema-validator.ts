@@ -176,6 +176,7 @@ export type JsonSchemaValidationError = {
   additionalProperties?: string[];
   allowedValues?: string[];
   allowedValuesHiddenCount?: number;
+  pattern?: string;
 };
 
 export function parseJsonSchemaIssuePath(
@@ -290,6 +291,8 @@ function formatValidationErrors(
     const allowedValuesSummary = getAllowedValuesSummary(error);
     const additionalProperty = resolveAdditionalProperty(error);
     const additionalProperties = resolveAdditionalProperties(error);
+    const pattern =
+      error.keyword === "pattern" ? readNonBlankString(error.params?.pattern) : undefined;
     const baseValuePath = Pointer.Indices(error.instancePath ?? "");
     const basePath = normalizeErrorPath(baseValuePath);
     return (missingProperties.length ? missingProperties : [undefined]).map((missingProperty) => {
@@ -320,6 +323,9 @@ function formatValidationErrors(
       if (allowedValuesSummary) {
         formattedError.allowedValues = allowedValuesSummary.values;
         formattedError.allowedValuesHiddenCount = allowedValuesSummary.hiddenCount;
+      }
+      if (pattern !== undefined) {
+        formattedError.pattern = pattern;
       }
       return formattedError;
     });

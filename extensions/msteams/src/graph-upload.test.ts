@@ -297,6 +297,10 @@ const SHAREPOINT_INVALID_FOLDERS = [
   " ~Reports",
   "a\nb.",
   " a_VTI_b ",
+  "\uD800",
+  "Reports\uD83D",
+  "\uDC01Reports",
+  "Team\uDBFF\uDBFFReports",
 ];
 
 const SHAREPOINT_VALID_FOLDERS = [
@@ -309,6 +313,7 @@ const SHAREPOINT_VALID_FOLDERS = [
   ["desktop.ini.bak", "desktop.ini.bak"],
   ["Forms Archive", "Forms%20Archive"],
   ["vti_Reports", "vti_Reports"],
+  ["Reports \u{1F4C1}", "Reports%20%F0%9F%93%81"],
 ] as const;
 
 describe("graph upload helpers", () => {

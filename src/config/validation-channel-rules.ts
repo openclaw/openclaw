@@ -146,12 +146,12 @@ export function collectChannelDmPolicyDependencyWarnings(
   return warnings;
 }
 
-export function appendChannelSchemaEnumHint(
+export function appendChannelSchemaValueHint(
   message: string,
   error: JsonSchemaValidationError,
   hints: Readonly<Record<string, unknown>> | undefined,
 ): string {
-  if (!hints || !error.allowedValues || !error.valuePath) {
+  if (!hints || (!error.allowedValues && error.pattern === undefined) || !error.valuePath) {
     return message;
   }
   const path = error.valuePath;
@@ -193,7 +193,7 @@ export function collectRawBundledChannelConfigIssues(
           error,
           ["channels", channelId],
           config.channels[channelId],
-          appendChannelSchemaEnumHint("invalid config: " + message, error, entry.uiHints),
+          appendChannelSchemaValueHint("invalid config: " + message, error, entry.uiHints),
         ),
       );
     }
