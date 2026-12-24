@@ -67,7 +67,7 @@ const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
 let unconfirmedStartups = 0;
 const starting = new Set<AbortSignal>();
 const launching = new Set<AbortSignal>();
-let memoryRecheck: NodeJS.Timeout | undefined;
+let admissionRecheck: NodeJS.Timeout | undefined;
 const requiredCleanupWaits = new WeakMap<
   AbortSignal,
   ReturnType<typeof captureAgentCleanupScope>
@@ -235,16 +235,15 @@ function admitWaitingStarts(): void {
     }
     try {
       const result = tryReserveSlot(next.context, next.signal, next.foreground);
-      if (result === "capacity") {
-        makeRoomForWaiters(eligible);
-        return;
-      }
-      if (result === "memory") {
-        memoryRecheck ??= setTimeout(() => {
-          memoryRecheck = undefined;
+      if (result !== "reserved") {
+        if (result === "capacity") {
+          makeRoomForWaiters(eligible);
+        }
+        admissionRecheck ??= setTimeout(() => {
+          admissionRecheck = undefined;
           admitWaitingStarts();
         }, IDLE_RETIREMENT_GRACE_MS);
-        memoryRecheck.unref();
+        admissionRecheck.unref();
         return;
       }
     } catch (error) {
@@ -255,8 +254,8 @@ function admitWaitingStarts(): void {
     waiters.splice(waiters.indexOf(next), 1);
     next.ready.resolve();
   }
-  clearTimeout(memoryRecheck);
-  memoryRecheck = undefined;
+  clearTimeout(admissionRecheck);
+  admissionRecheck = undefined;
   if (!unconfirmedExits.size || performance.now() >= exitRecheckUntil) {
     clearTimeout(exitRecheck);
     exitRecheck = undefined;
@@ -578,8 +577,8 @@ async function closeRecord(
 }
 
 export async function disposeAllCliLiveSessions(): Promise<void> {
-  clearTimeout(memoryRecheck);
-  memoryRecheck = undefined;
+  clearTimeout(admissionRecheck);
+  admissionRecheck = undefined;
   exitRecheckUntil = 0;
   clearTimeout(exitRecheck);
   exitRecheck = undefined;

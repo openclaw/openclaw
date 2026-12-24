@@ -558,6 +558,39 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  it.each(["resume", "stop"] as const)(
+    "rechecks a plugin that becomes idle without another turn event: %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const { context: owner } = await createExecution();
+      const [first] = await fillLiveSessions(owner);
+      assert(first);
+      const controller = new AbortController();
+      const { context } = await createExecution({ abortSignal: controller.signal });
+      context.params.trigger = "user";
+      const launched = vi.fn();
+      const result = runTurn(context, launched, { liveSession: true }).catch(
+        (error: unknown) => error,
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(100);
+        expect(launched).not.toHaveBeenCalled();
+        if (outcome === "stop") {
+          controller.abort();
+          expect(await result).toMatchObject({ name: "AbortError" });
+        }
+        vi.spyOn(first.handle, "isIdle").mockReturnValue(true);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(launched).toHaveBeenCalledTimes(outcome === "resume" ? 1 : 0);
+        expect(first.close).toHaveBeenCalledTimes(outcome === "resume" ? 1 : 0);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        controller.abort();
+        await result;
+      }
+    },
+  );
+
   it("gives idle CLI slots to uncancelled user turns first without counting the wait as silence", async () => {
     vi.useFakeTimers();
     const { context: owner } = await createExecution();

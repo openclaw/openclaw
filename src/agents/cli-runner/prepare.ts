@@ -1283,7 +1283,7 @@ async function prepareCliRunContextWithinReadFence(
       execute,
     });
     const { liveSession: _liveSession, ...processPerTurnBackend } = preparedBackend.backend;
-    const backend = isSideQuestion
+    const backend: PreparedCliRunContext["preparedBackend"]["backend"] = isSideQuestion
       ? { ...processPerTurnBackend, sessionMode: "none" as const }
       : params.disableCliLiveSession
         ? processPerTurnBackend
