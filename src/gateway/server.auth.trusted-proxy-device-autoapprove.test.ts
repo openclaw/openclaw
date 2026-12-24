@@ -783,13 +783,11 @@ test("keeps a person's browser sign-in when the list of allowed users changes ar
   await allow(["operator@example.com", "added@example.com"]);
   const beforeRetry = await stored();
   const outdated = await connect(WITH_APPROVALS, savedToken);
-  expect(outdated).toMatchObject({ ok: false, retryable: true });
-  const approvedScopes = outdated.approvedScopes as string[];
-  expect(approvedScopes.toSorted()).toEqual(READ_WRITE);
+  expect(outdated).toMatchObject({ ok: false, retryable: true, approvedScopes: READ_WRITE });
   const someoneElse = await connect(WITH_APPROVALS, savedToken, undefined, "added@example.com");
   expect(someoneElse).toMatchObject({ ok: false, approvedScopes: undefined });
   expect(await stored()).toEqual(beforeRetry);
-  expect(await connect(approvedScopes)).toMatchObject({ ok: true, deviceToken });
+  expect(await connect(READ_WRITE)).toMatchObject({ ok: true, deviceToken });
   expect(await connect(WITH_APPROVALS, savedToken)).toMatchObject({ ok: true, deviceToken });
 
   const beforeProxyChange = await stored();
