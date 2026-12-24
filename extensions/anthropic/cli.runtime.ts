@@ -809,6 +809,7 @@ export async function* executeClaudeCli(
           throw turn.error ?? new Error("Claude CLI closed during startup.");
         }
         await transport.initialize();
+        capability?.markReady?.(session.handle);
       }
       await context.prepareCredentialUse?.();
       context.assertCurrent?.();

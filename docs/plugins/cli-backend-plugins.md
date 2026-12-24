@@ -275,7 +275,9 @@ paired-node commands and manual compaction directly.
   Reuse a compatible process. Otherwise, await `liveSession.restart()` before
   spawning. It can wait for cleanup and a slot. If it rejects or `ctx.abortSignal`
   is aborted, do not spawn or register. `register()` rejects replacements during
-  cleanup, even after child exit.
+  cleanup, even after child exit. After the process confirms initialization,
+  call `liveSession.markReady?.(handle)` to release startup headroom. Without
+  confirmation, OpenClaw keeps that allowance through the first turn.
 
 For a bundled or official plugin's bidirectional process, use the shared
 [`createOwnedStdioProcess` owner](/plugins/sdk-overview/infrastructure#owned-stdio-processes)

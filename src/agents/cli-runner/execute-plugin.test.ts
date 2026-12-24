@@ -640,7 +640,7 @@ describe("plugin-owned CLI execution host boundary", () => {
       first.params.trigger = "user";
       second.params.trigger = "user";
       const release = createDeferred();
-      const registered = vi.fn();
+      let markReady: (() => void) | undefined;
       const launched = vi.fn();
       const primary = runPlugin(
         first,
@@ -656,7 +656,7 @@ describe("plugin-owned CLI execution host boundary", () => {
           liveSession.register(handle);
           activeSessions.add(handle);
           liveSession.activate(handle);
-          registered();
+          markReady = () => liveSession.markReady?.(handle);
           await release.promise;
           yield SUCCESS_RESULT;
         },
@@ -665,10 +665,15 @@ describe("plugin-owned CLI execution host boundary", () => {
       const secondary = runTurn(second, launched, { liveSession: true });
       try {
         await vi.advanceTimersByTimeAsync(1_100);
-        expect(registered).toHaveBeenCalledOnce();
+        assert(markReady);
         expect(launched).not.toHaveBeenCalled();
         if (outcome === "cancel") {
           controller.abort();
+          expect(markReady).toThrow();
+        } else {
+          markReady();
+          await vi.advanceTimersByTimeAsync(1);
+          expect(launched).toHaveBeenCalledOnce();
         }
       } finally {
         release.resolve();

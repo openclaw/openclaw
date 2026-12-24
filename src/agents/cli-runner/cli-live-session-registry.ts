@@ -914,6 +914,12 @@ export function createCliLiveSessionCapability(params: {
       liveSessions.set(ownerKey, record);
       params.onActivated?.();
     },
+    markReady: (handle) => {
+      requireRegisteredRecord(handle);
+      if (handle === startedHandle && launching.delete(params.abortSignal)) {
+        admitWaitingStarts();
+      }
+    },
     remove: (handle) => {
       const record = liveSessions.get(ownerKey);
       if (record?.handle !== handle) {

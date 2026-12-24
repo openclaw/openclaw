@@ -255,6 +255,23 @@ describe("Claude native stdio boundary", () => {
       gate.resolve();
     }
   });
+  it("reports startup readiness only after initialize succeeds and not on warm reuse", async () => {
+    const context = await createContext("revoked-initialize");
+    const markReady = vi.fn();
+    context.liveSession.markReady = markReady;
+    const first = runDetail(context);
+    try {
+      await receipts.waitFor(fixtureFile(context, "initialize.ready"), "ready");
+      expect(markReady).not.toHaveBeenCalled();
+    } finally {
+      await releaseFixture(context, "initialize");
+    }
+    const detail = await first;
+    expect(markReady).toHaveBeenCalledExactlyOnceWith(context.liveSession.current());
+    await expectWarmResume(context, detail);
+    expect(markReady).toHaveBeenCalledOnce();
+  });
+
   it.each(["failed", "pending"])("retires %s OpenClaw MCP startup", async (status) => {
     const context = await createContext();
     context.env.CLAUDE_FIXTURE_MCP_SERVERS = JSON.stringify([{ name: "openclaw", status }]);
