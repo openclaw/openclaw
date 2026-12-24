@@ -312,28 +312,61 @@ describe("imported PR source refresh", () => {
       }
     },
   );
-  it("restages a refresh whose sandbox staging failed on a held index lock", async () => {
-    const f = await fixture();
-    await f.invoke();
-    const upstreamGit = (...args: string[]) => f.local!.git("-C", f.upstream, ...args);
-    await upstreamGit("checkout", f.pr.base.ref);
-    await fs.writeFile(path.join(f.upstream, "live-base.txt"), "new live target contents\n");
-    await upstreamGit("add", "live-base.txt");
-    await upstreamGit("commit", "-m", "Advance the target branch");
-    const liveBase = await upstreamGit("rev-parse", "HEAD");
-    const refresh = () => f.invoke({ action: "refresh_base", pullRequestUrl: undefined });
-    const lock = path.join(await f.guestGit("rev-parse", "--absolute-git-dir"), "index.lock");
-    await fs.writeFile(lock, "");
-    await expect(refresh()).rejects.toThrow("index.lock");
-    await fs.rm(lock);
-    await refresh();
-    expect(await f.guestGit("rev-parse", "refs/openclaw/review-base")).toBe(liveBase);
-    expect(await f.guestGit("show", ":live-base.txt")).toBe("new live target contents");
-    expect(
-      await f.guestGit("diff", "--cached", "--name-only", "refs/openclaw/review-base"),
-    ).not.toContain("live-base.txt");
-    expect(f.writes).toEqual([]);
-  });
+  it.each(["index lock", "inventory response"])(
+    "restages a refresh after losing its %s",
+    async (fault) => {
+      const f = await fixture();
+      await f.invoke();
+      const upstreamGit = (...args: string[]) => f.local!.git("-C", f.upstream, ...args);
+      await upstreamGit("checkout", f.pr.base.ref);
+      await fs.writeFile(path.join(f.upstream, "live-base.txt"), "new live target contents\n");
+      await upstreamGit("add", "live-base.txt");
+      await upstreamGit("commit", "-m", "Advance the target branch");
+      const liveBase = await upstreamGit("rev-parse", "HEAD");
+      const refresh = () => f.invoke({ action: "refresh_base", pullRequestUrl: undefined });
+      const index = await f.guestGit("write-tree");
+      const lock = path.join(await f.guestGit("rev-parse", "--absolute-git-dir"), "index.lock");
+      const backend = f.sandbox.backend!;
+      const run = backend.runShellCommand.bind(backend);
+      let lost = false;
+      const interruption = vi
+        .spyOn(backend, "runShellCommand")
+        .mockImplementation(async (command) => {
+          const result = await run(command);
+          if (
+            fault === "inventory response" &&
+            !lost &&
+            command.script.includes("git ls-files --cached")
+          ) {
+            expect(result.code).toBe(0);
+            lost = true;
+            throw new Error("lost inventory response");
+          }
+          return result;
+        });
+      if (fault === "index lock") {
+        await fs.writeFile(lock, "");
+      }
+      try {
+        await expect(refresh()).rejects.toThrow(
+          fault === "index lock" ? "index.lock" : "lost inventory response",
+        );
+      } finally {
+        interruption.mockRestore();
+        if (fault === "index lock") {
+          await fs.rm(lock);
+        }
+      }
+      expect(await f.guestGit("write-tree")).toBe(index);
+      expect(await refresh()).toMatchObject({ status: "current" });
+      expect(await f.guestGit("rev-parse", "refs/openclaw/review-base")).toBe(liveBase);
+      expect(await f.guestGit("show", ":live-base.txt")).toBe("new live target contents");
+      expect(
+        await f.guestGit("diff", "--cached", "--name-only", "refs/openclaw/review-base"),
+      ).not.toContain("live-base.txt");
+      expect(f.writes).toEqual([]);
+    },
+  );
 
   it("refuses an unrelated bot-authored PR when the linked account has no commit credit", async () => {
     const f = await fixture({ priorPublication: true });

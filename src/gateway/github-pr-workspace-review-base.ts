@@ -1,7 +1,15 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import type { SandboxBackendHandle } from "../agents/sandbox/backend-handle.types.js";
+import type { WorktreeGitPolicy } from "../agents/worktrees/checkout-git-config.js";
 import { createGitHubPublicationGitError } from "./github-publication-git-error.js";
 
+const PREPARATION_FAILURE =
+  "Source integration is saved, but sandbox review-base preparation failed. Resolve the reported Git error, then retry before tests and Auto Review.";
+
 export async function importSandboxReviewBase(params: {
+  host: { root: string; git: Pick<WorktreeGitPolicy, "worker"> };
   sandbox: {
     containerWorkdir: string;
     backend?: Pick<SandboxBackendHandle, "runShellCommand">;
@@ -11,7 +19,7 @@ export async function importSandboxReviewBase(params: {
   pack: Buffer;
   signal?: AbortSignal;
 }) {
-  const { sandbox, reviewCommit, sourcePaths, pack, signal } = params;
+  const { host, sandbox, reviewCommit, sourcePaths, pack, signal } = params;
   const stage = sourcePaths !== undefined;
   const run = async (script: string, stdin?: Buffer) => {
     const result = await sandbox.backend!.runShellCommand({
@@ -23,7 +31,7 @@ export async function importSandboxReviewBase(params: {
     });
     if (result.code !== 0) {
       throw createGitHubPublicationGitError(
-        "Source integration is saved, but sandbox review-base preparation failed. Resolve the reported Git error, then retry before tests and Auto Review.",
+        PREPARATION_FAILURE,
         "review-base preparation",
         { ...result, signal: null, killed: false, termination: "exit" },
         0,
@@ -32,9 +40,33 @@ export async function importSandboxReviewBase(params: {
     return result;
   };
   const selected: string[] = [];
+  let sparseRules: Buffer | undefined;
+  let ignoreCase = "false";
   if (sourcePaths) {
     const inventory = await run(READ_REVIEW_PATHS);
-    for (const entry of inventory.stdout.toString("utf8").split("\0")) {
+    const sparseEnd = inventory.stdout.indexOf(0);
+    const caseEnd = inventory.stdout.indexOf(0, sparseEnd + 1);
+    const rulesEnd = inventory.stdout.indexOf(0, caseEnd + 1);
+    const sparse = inventory.stdout.toString("utf8", 0, sparseEnd) || "false";
+    ignoreCase = inventory.stdout.toString("utf8", sparseEnd + 1, caseEnd) || "false";
+    if (
+      sparseEnd < 0 ||
+      caseEnd < 0 ||
+      rulesEnd < 0 ||
+      !["true", "false"].includes(sparse) ||
+      !["true", "false"].includes(ignoreCase)
+    ) {
+      throw new Error(
+        "The sandbox Git source inventory is invalid; saved work was preserved. Retry PR preparation.",
+      );
+    }
+    if (sparse === "true") {
+      sparseRules = inventory.stdout.subarray(caseEnd + 1, rulesEnd);
+    }
+    for (const entry of inventory.stdout
+      .subarray(rulesEnd + 1)
+      .toString("utf8")
+      .split("\0")) {
       if (entry[1] === " " && entry[0] !== "S") {
         const name = entry.slice(2);
         if (sourcePaths.has(name)) {
@@ -43,25 +75,91 @@ export async function importSandboxReviewBase(params: {
       }
     }
   }
-  const paths = selected.map((name) => `${name}\0`).join("");
-  const header = paths.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll("\0", "\\0000");
+  let paths: Buffer = Buffer.from(
+    selected
+      .toSorted()
+      .map((name) => `${name}\0`)
+      .join(""),
+  );
+  if (sparseRules !== undefined && paths.length) {
+    const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-review-rules-"));
+    try {
+      const rulesFile = path.join(temporary, "sparse-checkout");
+      await fs.writeFile(rulesFile, sparseRules, { mode: 0o600 });
+      const result = await host.git.worker.buffered(
+        host.root,
+        [
+          "-c",
+          "core.sparseCheckout=true",
+          "-c",
+          `core.ignoreCase=${ignoreCase}`,
+          "sparse-checkout",
+          "check-rules",
+          "--no-cone",
+          "--rules-file",
+          rulesFile,
+          "-z",
+        ],
+        {
+          input: paths,
+          signal,
+          timeoutMs: 60_000,
+          maxOutputBytes: { stdout: paths.length, stderr: 64 * 1024 },
+        },
+      );
+      if (result.code !== 0 || result.error || result.termination !== "exit") {
+        throw createGitHubPublicationGitError(
+          PREPARATION_FAILURE,
+          "sparse path selection",
+          result,
+          60_000,
+        );
+      }
+      paths = result.stdout;
+    } finally {
+      await fs.rm(temporary, { recursive: true, force: true });
+    }
+  }
+  const header = paths
+    .toString("utf8")
+    .replaceAll("\\", "\\\\")
+    .replaceAll("\n", "\\n")
+    .replaceAll("\0", "\\0000");
   await run(IMPORT_REVIEW_BASE, Buffer.concat([Buffer.from(`${header}\n`), pack]));
 }
 
-export const SANDBOX_GIT = String.raw`set -eu
+const SANDBOX_GIT_WORKSPACE = String.raw`set -eu
 export GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0
 git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 cd "$1"
 test "$(git rev-parse --show-toplevel)" = "$(pwd -P)"
+`;
+
+const REQUIRE_NO_SANDBOX_MERGE = String.raw`
 if git rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
   printf '%s\n' 'Finish the pending sandbox Git merge, then retry PR preparation.' >&2
   exit 1
 fi
 `;
 
+export const SANDBOX_GIT = SANDBOX_GIT_WORKSPACE + REQUIRE_NO_SANDBOX_MERGE;
+
 const READ_REVIEW_PATHS =
-  SANDBOX_GIT +
+  SANDBOX_GIT_WORKSPACE +
   String.raw`
+# A retry treats an installed ref as finished staging, so drop it until staging succeeds;
+# without it the retry restages.
+git update-ref -d refs/openclaw/review-base
+` +
+  REQUIRE_NO_SANDBOX_MERGE +
+  String.raw`
+sparse=$(git config --bool core.sparseCheckout || test "$?" = 1)
+ignore_case=$(git config --bool core.ignoreCase || test "$?" = 1)
+printf '%s\0%s\0' "$sparse" "$ignore_case"
+if test "$sparse" = true; then
+  cat "$(git rev-parse --git-path info/sparse-checkout)"
+fi
+printf '\0'
 git ls-files --cached --others --exclude-standard -t -z
 `;
 
@@ -81,20 +179,12 @@ for parent in $(git cat-file -p "$base" | sed -n '/^$/q; s/^parent //p'); do
     break
   fi
 done
-# A retry treats an installed ref as finished staging, so drop it until staging succeeds;
-# without it the retry restages.
 if test "$3" != preserve; then
-  git update-ref -d refs/openclaw/review-base
-  sparse=$(git config --bool core.sparseCheckout || test "$?" = 1)
-  if test "$sparse" = true && test -s "$temporary/paths"; then
-    git sparse-checkout check-rules -z < "$temporary/paths" > "$temporary/included"
-    mv "$temporary/included" "$temporary/paths"
-  fi
   if test -s "$temporary/paths"; then
     filters=$(git config --name-only --get-regexp '^filter\..*\.(clean|smudge|process|required)$' || test "$?" = 1)
     set -- -c core.hooksPath=/dev/null -c core.fsmonitor=false
     for key in $filters; do set -- "$@" -c "$key="; done
-    git "$@" --literal-pathspecs add -A --pathspec-from-file="$temporary/paths" --pathspec-file-nul
+    git "$@" update-index --add --remove --replace -z --stdin < "$temporary/paths"
   fi
 fi
 git update-ref refs/openclaw/review-base "$base"

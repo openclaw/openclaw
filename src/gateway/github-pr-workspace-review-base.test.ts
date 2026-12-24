@@ -3,11 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { withWorktreeGitConfig } from "../agents/worktrees/checkout-git-config.js";
+import { runGitBuffered, runGitBytes } from "../agents/worktrees/git.js";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { runCommandBuffered } from "../process/exec.js";
 import { importSandboxReviewBase } from "./github-pr-workspace-review-base.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
-const env = {
+const env: NodeJS.ProcessEnv = {
   ...process.env,
   GIT_CONFIG_GLOBAL: os.devNull,
   GIT_CONFIG_SYSTEM: os.devNull,
@@ -19,8 +22,8 @@ const env = {
 
 async function fixture() {
   const root = temporary.make("review-base-staging-");
-  const command = (argv: string[], input?: Buffer | string) =>
-    runCommandBuffered(argv, { cwd: root, env, input, timeoutMs: 10_000 });
+  const command = (argv: string[], input?: Buffer | string, extraEnv?: NodeJS.ProcessEnv) =>
+    runCommandBuffered(argv, { cwd: root, env: { ...env, ...extraEnv }, input, timeoutMs: 10_000 });
   const git = async (...args: string[]) => {
     const result = await command(["git", ...args]);
     expect(result.code, result.stderr.toString()).toBe(0);
@@ -41,7 +44,7 @@ async function fixture() {
       : ["tab\tfile.txt", "line\nfile.txt", "colon:file.txt", "back\\slash.txt", "café.txt"]),
   ];
   const removed = "removed.txt";
-  const omitted = "omitted.txt";
+  const omitted = "omitted/source.txt";
   await git("init", "--quiet");
   for (const name of [...source, removed, omitted]) {
     await write(name, "original source\n");
@@ -51,6 +54,20 @@ async function fixture() {
   const reviewCommit = await git("rev-parse", "HEAD");
   const packed = await command(["git", "pack-objects", "--stdout", "--revs"], `${reviewCommit}\n`);
   expect(packed.code, packed.stderr.toString()).toBe(0);
+  const native = await command(["sh", "-c", "command -v git"]);
+  expect(native.code).toBe(0);
+  const bin = path.join(temporary.make("review-base-old-guest-"), "bin");
+  await fs.mkdir(bin);
+  await fs.writeFile(
+    path.join(bin, "git"),
+    [
+      "#!/bin/sh",
+      'case "$*" in *"sparse-checkout check-rules"*) echo "error: unsupported guest Git subcommand check-rules" >&2; exit 129 ;; esac',
+      `exec ${quoteCliArg(native.stdout.toString().trim())} "$@"`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
   const sandbox = {
     containerWorkdir: root,
     backend: {
@@ -62,6 +79,7 @@ async function fixture() {
         const result = await command(
           ["sh", "-c", params.script, "review-base-fixture", ...(params.args ?? [])],
           params.stdin,
+          { PATH: `${bin}${path.delimiter}${env.PATH ?? ""}` },
         );
         if (result.code === null) {
           throw new Error("Fixture shell did not exit");
@@ -71,21 +89,31 @@ async function fixture() {
     },
   };
   const install = (sourcePaths?: ReadonlySet<string>) =>
-    importSandboxReviewBase({ sandbox, reviewCommit, sourcePaths, pack: packed.stdout });
+    withWorktreeGitConfig(root, true, {}, (policy) =>
+      importSandboxReviewBase({
+        sandbox,
+        reviewCommit,
+        sourcePaths,
+        pack: packed.stdout,
+        host: { root, git: policy },
+      }),
+    );
   return { root, git, command, write, source, removed, omitted, reviewCommit, install, sandbox };
 }
 
-it.each([false, true])(
-  "stages admitted source without injected skill overlays (sparse=%s)",
+it.each(["full", "non-cone", "cone"])(
+  "stages admitted source without injected skill overlays (checkout=%s)",
   async (sparse) => {
     const f = await fixture();
-    if (sparse) {
+    if (sparse === "cone") {
+      await f.git("sparse-checkout", "set", "--cone", "skills/source", ".agents/skills/source");
+    } else if (sparse === "non-cone") {
       await f.git(
         "sparse-checkout",
         "set",
         "--no-cone",
         "/*",
-        "!/omitted.txt",
+        "!/omitted/",
         "!/excluded/",
         "!/skills/injected/",
         "!/.agents/skills/injected/",
@@ -120,7 +148,7 @@ it.each([false, true])(
       expect(await f.git("show", `:${name}`)).toBe("updated source");
     }
     expect(await f.git("show", `:${added}`)).toBe("new source");
-    if (sparse) {
+    if (sparse !== "full") {
       expect(await f.git("ls-files", "--", excluded)).toBe("");
     } else {
       expect(await f.git("show", `:${excluded}`)).toBe("new excluded source");
@@ -132,7 +160,7 @@ it.each([false, true])(
     for (const name of overlays) {
       expect(await fs.readFile(path.join(f.root, name), "utf8")).toBe("injected skill\n");
     }
-    if (sparse) {
+    if (sparse !== "full") {
       expect(await f.git("config", "--bool", "core.sparseCheckout")).toBe("true");
       await expect(fs.stat(path.join(f.root, f.omitted))).rejects.toMatchObject({ code: "ENOENT" });
     }
@@ -147,27 +175,51 @@ it.each([false, true])(
   },
 );
 
-it("finishes staging and the retry checkpoint before returning the pack response", async () => {
+it.each(["inventory", "pack"])(
+  "preserves the retry checkpoint after losing the %s response",
+  async (phase) => {
+    const f = await fixture();
+    await f.write("source.txt", "updated before lost response\n");
+    await f.git("update-ref", "refs/openclaw/review-base", f.reviewCommit);
+    const shell = f.sandbox.backend.runShellCommand.bind(f.sandbox.backend);
+    const interrupted = vi
+      .spyOn(f.sandbox.backend, "runShellCommand")
+      .mockImplementation(async (params) => {
+        const result = await shell(params);
+        if (phase === "pack" ? params.stdin : params.script.includes("git ls-files --cached")) {
+          expect(result.code).toBe(0);
+          throw new Error("lost sandbox response");
+        }
+        return result;
+      });
+    try {
+      await expect(f.install(new Set(f.source))).rejects.toThrow("lost sandbox response");
+    } finally {
+      interrupted.mockRestore();
+    }
+    if (phase === "inventory") {
+      expect(
+        (await f.command(["git", "rev-parse", "--verify", "--quiet", "refs/openclaw/review-base"]))
+          .code,
+      ).toBe(1);
+      await f.install(new Set(f.source));
+    }
+    expect(await f.git("rev-parse", "refs/openclaw/review-base")).toBe(f.reviewCommit);
+    expect(await f.git("show", ":source.txt")).toBe("updated before lost response");
+  },
+);
+
+it("stages an admitted file-to-directory replacement without unadmitted children", async () => {
   const f = await fixture();
-  await f.write("source.txt", "updated before lost response\n");
-  const shell = f.sandbox.backend.runShellCommand.bind(f.sandbox.backend);
-  const interrupted = vi
-    .spyOn(f.sandbox.backend, "runShellCommand")
-    .mockImplementation(async (params) => {
-      const result = await shell(params);
-      if (params.stdin) {
-        expect(result.code).toBe(0);
-        throw new Error("lost sandbox pack response");
-      }
-      return result;
-    });
-  try {
-    await expect(f.install(new Set(f.source))).rejects.toThrow("lost sandbox pack response");
-  } finally {
-    interrupted.mockRestore();
-  }
-  expect(await f.git("rev-parse", "refs/openclaw/review-base")).toBe(f.reviewCommit);
-  expect(await f.git("show", ":source.txt")).toBe("updated before lost response");
+  await fs.unlink(path.join(f.root, "source.txt"));
+  await f.write("source.txt/readme.md", "admitted child\n");
+  await f.write("source.txt/local.txt", "unadmitted child\n");
+  await f.install(new Set(["source.txt", "source.txt/readme.md"]));
+  expect(await f.git("ls-files", "--", "source.txt")).toBe("source.txt/readme.md");
+  expect(await f.git("show", ":source.txt/readme.md")).toBe("admitted child");
+  expect(await fs.readFile(path.join(f.root, "source.txt/local.txt"), "utf8")).toBe(
+    "unadmitted child\n",
+  );
 });
 
 it("explains a pending sandbox merge without changing its work or index", async () => {
@@ -208,6 +260,10 @@ it("retains bounded and redacted Git diagnostics", async () => {
   const token = `ghp_${"x".repeat(36)}`;
   const diagnostic = `\u001b[31mfatal: synthetic staging failure\u001b[0m\nhttps://example.test/private?token=${token}\nGH_TOKEN=${token}\n${"é".repeat(2048)}`;
   const failure = await importSandboxReviewBase({
+    host: {
+      root: "/unused-fixture",
+      git: { worker: { buffered: runGitBuffered, text: runGitBytes } },
+    },
     sandbox: {
       containerWorkdir: "/unused-fixture",
       backend: {

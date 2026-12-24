@@ -656,8 +656,8 @@ async function installReviewBase(
   }
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-review-base-"));
   try {
-    const pack = await withWorktreeGitConfig(owner.worktree.path, true, { signal }, (git) =>
-      git.withContentEnvironment((baseEnv) =>
+    await withWorktreeGitConfig(owner.worktree.path, true, { signal }, async (git) => {
+      const pack = await git.withContentEnvironment((baseEnv) =>
         prepareWorkerWorkspaceGitPack({
           root: owner.worktree.path,
           baseCommit: reviewCommit,
@@ -665,22 +665,23 @@ async function installReviewBase(
           signal: signal ?? new AbortController().signal,
           baseEnv,
         }),
-      ),
-    );
-    if ((await fs.stat(pack)).size > MAX_RECONCILIATION_PACK_BYTES) {
-      throw new Error(
-        "The selected review base exceeds the sandbox transfer limit; saved integration is retained.",
       );
-    }
-    const sourcePaths = stage
-      ? await withLocalWorkspaceProjection(owner, (state) => state.canonicalPaths())
-      : undefined;
-    await importSandboxReviewBase({
-      sandbox,
-      reviewCommit,
-      sourcePaths,
-      pack: await fs.readFile(pack),
-      signal,
+      if ((await fs.stat(pack)).size > MAX_RECONCILIATION_PACK_BYTES) {
+        throw new Error(
+          "The selected review base exceeds the sandbox transfer limit; saved integration is retained.",
+        );
+      }
+      const sourcePaths = stage
+        ? await withLocalWorkspaceProjection(owner, (state) => state.canonicalPaths())
+        : undefined;
+      await importSandboxReviewBase({
+        host: { root: owner.worktree.path, git },
+        sandbox,
+        reviewCommit,
+        sourcePaths,
+        pack: await fs.readFile(pack),
+        signal,
+      });
     });
     return { mode: "local" as const, base: reviewCommit };
   } finally {
