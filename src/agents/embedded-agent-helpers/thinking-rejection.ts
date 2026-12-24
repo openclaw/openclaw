@@ -23,10 +23,10 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
   }
   const error = parseApiErrorInfo(envelope) ?? params.rejection;
   const raw = error ? (error.message ?? "") : envelope;
-  // A bounded body can truncate before the code or type. Use the projected
-  // labels for missing signals, never to infer an effort or an offer.
-  const code = error?.code ?? params.errorCode;
-  const type = error?.type ?? params.errorType;
+  // A parsed attempt owns its own labels. Falling through to the wrapper
+  // can hide its offer. Projected labels still survive a truncated body.
+  const code = error ? error.code : params.errorCode;
+  const type = error ? error.type : params.errorType;
   if (
     (error?.upstreamStatus !== undefined && isRetryableProviderHttpStatus(error.upstreamStatus)) ||
     (code && /^[45]\d{2}$/.test(code) && isRetryableProviderHttpStatus(Number(code))) ||

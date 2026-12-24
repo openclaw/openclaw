@@ -522,6 +522,27 @@ it.each([
     },
   ],
   [
+    "proxy status with a numeric upstream error",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [{ status: 400, details: { error: { ...structuredEffort, code: 503 } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "proxy label with an upstream effort rejection",
+    {
+      second: {
+        message: "All target providers failed.",
+        code: "server_error",
+        attempts: [{ status: 400, details: { error: structuredEffort } }],
+      },
+      outcome: "blocked",
+    },
+  ],
+  [
     "earlier transient proxy attempt",
     {
       second: {

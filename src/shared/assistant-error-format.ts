@@ -322,17 +322,19 @@ function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
     : typeof payload.message === "string"
       ? readStringField(payload, "error")
       : undefined;
-  const code = errorCode ?? readStringField(payload, "code");
+  // A proxy may report a validation status and a separate upstream
+  // failure code. Keep both so neither can mask the other.
+  const providerCode = error?.code ?? payload.code;
+  const code = isErrorStatus(providerCode)
+    ? String(providerCode)
+    : (errorCode ?? readStringField(payload, "code"));
   // A proxy can reject different parameters on successive attempts. Keep
   // the parameter on the same object as the selected message.
   const message = readStringField(error, "message");
   const param = readStringField(message === undefined ? payload : error, "param");
-  // Keep the selected upstream status separate from the proxy's HTTP status.
-  // Some providers put a numeric status in the selected error's code.
-  const upstreamStatus = [attemptStatus, error?.code, payload.code].find(isErrorStatus);
   return {
     httpCode,
-    ...(upstreamStatus === undefined ? {} : { upstreamStatus }),
+    ...(isErrorStatus(attemptStatus) ? { upstreamStatus: attemptStatus } : {}),
     type: type ?? readStringField(payload, "type"),
     ...(code === undefined ? {} : { code }),
     ...(param === undefined ? {} : { param }),
