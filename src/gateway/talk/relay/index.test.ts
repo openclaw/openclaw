@@ -1053,7 +1053,10 @@ describe("talk realtime gateway relay", () => {
     };
   }
 
-  async function createForcedRunRelay(overrides: Partial<RealtimeVoiceBridge> = {}) {
+  async function createSteeredRunRelay(
+    overrides: Partial<RealtimeVoiceBridge> = {},
+    start: "forced" | "native" = "forced",
+  ) {
     vi.useFakeTimers();
     const sendUserMessage = vi.fn();
     const fixture = await createRunRelay(
@@ -1062,9 +1065,17 @@ describe("talk realtime gateway relay", () => {
     );
     const request = fixture.captured.request;
     request?.onTranscript?.("user", "Start the original task", true);
+    if (start === "native") {
+      consultCall(request, "native-original", "native-original", "Start the original task");
+    }
     await vi.advanceTimersByTimeAsync(250);
     const callId = String(fixture.eventsOf("toolCall")[0]?.callId);
-    expect(callId).toMatch(/^forced-consult:/);
+    if (start === "native") {
+      expect(callId).toBe("native-original");
+      expect(fixture.eventsOf("toolCall")[0]?.forced).not.toBe(true);
+    } else {
+      expect(callId).toMatch(/^forced-consult:/);
+    }
     await registerRun(fixture.session, callId);
     return {
       ...fixture,
@@ -1246,36 +1257,57 @@ describe("talk realtime gateway relay", () => {
     }
   });
 
-  it("cancels the forced consult owner when a matching native call is cancelled", async () => {
-    const submitToolResult = vi.fn();
-    const { captured, ...fixture } = await createRunRelay(
-      { submitToolResult },
-      { register: false },
-    );
-    const relay = relaySessions.get(fixture.session.relaySessionId);
-    const forcedConsult = relay?.harness.forcedConsults.prepare("status?", { id: "forced-call" });
-    if (!relay || !forcedConsult) {
-      throw new Error("missing forced consult fixture");
-    }
-    relay.harness.forcedConsults.markStarted(forcedConsult);
-    await Promise.resolve();
-    consultCall(captured.request, "native-call", "native-call", "status?");
-    await registerRun(fixture.session, forcedConsult.id, "run-1", "agent:main:main");
+  it.each([false, true])(
+    "cancels the forced consult owner when a matching native call is cancelled (buffered reply: %s)",
+    async (buffered) => {
+      const submitToolResult = vi.fn();
+      const { captured, ...fixture } = await createRunRelay(
+        {
+          submitToolResult,
+          supportsToolResultSuppression: false,
+          supportsToolResultContinuation: false,
+        },
+        { register: false, forceAgentConsult: true },
+      );
+      const relay = relaySessions.get(fixture.session.relaySessionId);
+      const forcedConsult = relay?.harness.forcedConsults.prepare("status?", { id: "forced-call" });
+      if (!relay || !forcedConsult) {
+        throw new Error("missing forced consult fixture");
+      }
+      relay.harness.forcedConsults.markStarted(forcedConsult);
+      await Promise.resolve();
+      consultCall(captured.request, "native-call", "native-call", "status?");
+      await registerRun(fixture.session, forcedConsult.id, "run-1", "agent:main:main");
+      if (buffered) {
+        fixture.bridge.isConnected.mockReturnValue(false);
+        captured.request?.onTranscript?.("user", "What is the number?", true);
+        emitAgentEvent({
+          runId: "run-1",
+          stream: "assistant",
+          data: { completedText: "forty-two" },
+        });
+        expect(submitToolResult).toHaveBeenCalledExactlyOnceWith(
+          "native-call",
+          { result: "forty-two" },
+          undefined,
+        );
+      }
 
-    providerEvent(captured.request, "tool.call.cancelled", { itemId: "native-call" });
+      providerEvent(captured.request, "tool.call.cancelled", { itemId: "native-call" });
 
-    expect(fixture.abortController.signal.aborted).toBe(true);
-    expect(relay.harness.forcedConsults.isCancelled(forcedConsult)).toBe(true);
-    expect(fixture.eventsOf("toolCallCancelled")).toEqual([
-      expect.objectContaining({
-        relaySessionId: fixture.session.relaySessionId,
-        type: "toolCallCancelled",
-        callId: forcedConsult.id,
-      }),
-    ]);
-    expect(submitResult(fixture.session, forcedConsult.id, { result: "late" })).toBeUndefined();
-    expect(submitToolResult).not.toHaveBeenCalled();
-  });
+      expect(fixture.abortController.signal.aborted).toBe(true);
+      expect(relay.harness.forcedConsults.isCancelled(forcedConsult)).toBe(true);
+      expect(fixture.eventsOf("toolCallCancelled")).toEqual([
+        expect.objectContaining({
+          relaySessionId: fixture.session.relaySessionId,
+          type: "toolCallCancelled",
+          callId: forcedConsult.id,
+        }),
+      ]);
+      expect(submitResult(fixture.session, forcedConsult.id, { result: "late" })).toBeUndefined();
+      expect(submitToolResult).toHaveBeenCalledTimes(buffered ? 1 : 0);
+    },
+  );
 
   it("ignores provider replay and cancellation after accepted completion", async () => {
     const submitToolResult = vi.fn();
@@ -1664,6 +1696,7 @@ describe("talk realtime gateway relay", () => {
     ["reconnect", "offline", ["forty-two", "Original task complete"]],
     ["transport reconnect", "offline", ["forty-two", "Original task complete"]],
     ["resume pending request", "resume", ["forty-two", "Original task complete"]],
+    ["resume owned response", "resume", ["forty-two", "Original task complete"]],
     ["stop during reconnect", "offline", []],
     ["rejected reply", "idle", ["Original task complete"]],
     ["queued rejected reply", "held", ["Original task complete"]],
@@ -1672,7 +1705,7 @@ describe("talk realtime gateway relay", () => {
     const reconnect = phase === "offline" || phase === "resume";
     const rejected = mode.includes("rejected");
     const immediate = phase === "idle";
-    const fixture = await createForcedRunRelay({ supportsToolResultSuppression: false });
+    const fixture = await createSteeredRunRelay({ supportsToolResultSuppression: false });
     const { request, sendUserMessage } = fixture;
     const received = vi.fn();
     sendUserMessage.mockImplementation((text: string) => {
@@ -1708,6 +1741,12 @@ describe("talk realtime gateway relay", () => {
     }
     segment("progress", "Checking the number");
     expect(received).toHaveBeenCalledOnce();
+    if (mode === "resume owned response") {
+      request?.onTranscript?.("assistant", "An earlier line", false);
+      expect(relaySessions.get(fixture.session.relaySessionId)?.outputOwnership.phase).toBe(
+        "owned",
+      );
+    }
     if (phase === "offline" || immediate) {
       await fixture.responseDone();
     }
@@ -1755,8 +1794,40 @@ describe("talk realtime gateway relay", () => {
     expect(fixture.eventsOf("error")).toHaveLength(rejected ? 1 : 0);
   });
 
+  it.each([
+    { continuation: false, stopped: false },
+    { continuation: true, stopped: false },
+    { continuation: false, stopped: true },
+    { continuation: true, stopped: true },
+  ])(
+    "delivers or stops native-started replies (continuation=$continuation, stopped=$stopped)",
+    async ({ continuation, stopped }) => {
+      const fixture = await createSteeredRunRelay(
+        { supportsToolResultSuppression: false, supportsToolResultContinuation: continuation },
+        "native",
+      );
+      fixture.request?.onTranscript?.("user", "What is the number?", true);
+      fixture.emit("assistant", { completedText: "forty-two" });
+      const sent = () => [
+        ...fixture.sentTexts(),
+        ...fixture.bridge.submitToolResult.mock.calls.map(([, result]) => JSON.stringify(result)),
+      ];
+      expect(sent().filter((text) => text.includes("forty-two"))).toHaveLength(1);
+      const cancellation = stopped ? fixture.cancel("user") : undefined;
+      const final = fixture.submit({ result: "Original task complete" });
+      await fixture.responseDone(stopped ? "cancelled" : "completed");
+      await Promise.all([cancellation, final]);
+      await fixture.responseDone();
+      expect(sent().filter((text) => text.includes("Original task complete"))).toHaveLength(
+        stopped ? 0 : 1,
+      );
+      expect(fixture.abortController.signal.aborted).toBe(stopped);
+      expect(fixture.bridge.close).not.toHaveBeenCalled();
+    },
+  );
+
   it("reports native settlement failure without rejecting accepted input", async () => {
-    const fixture = await createForcedRunRelay({ supportsToolResultSuppression: false });
+    const fixture = await createSteeredRunRelay({ supportsToolResultSuppression: false });
     fixture.request?.onTranscript?.("user", "What is the number?", true);
     consultCall(fixture.request, "native-item", "native-followup", "What is the number?");
     await registerRun(fixture.session, "native-followup", "run-followup");
@@ -1850,7 +1921,7 @@ describe("talk realtime gateway relay", () => {
   );
 
   it("delivers the original final after a response-create rejection", async () => {
-    const fixture = await createForcedRunRelay({ supportsToolResultContinuation: true });
+    const fixture = await createSteeredRunRelay({ supportsToolResultContinuation: true });
     const request = fixture.request;
     request?.onTranscript?.("user", "What is the number?", true);
     fixture.emit("assistant", { completedText: "Earlier reply", assistantMessageIndex: 0 });
@@ -1874,7 +1945,7 @@ describe("talk realtime gateway relay", () => {
   });
 
   it("keeps completed CLI reply boundaries across cumulative snapshots", async () => {
-    const fixture = await createForcedRunRelay();
+    const fixture = await createSteeredRunRelay();
     fixture.request?.onTranscript?.("user", "What is the number?", true);
     fixture.emit("assistant", { itemId: "cli-source", text: "forty-two", delta: "forty-two" });
     fixture.emit("assistant", { completedText: "forty-two", assistantMessageIndex: 0 });
