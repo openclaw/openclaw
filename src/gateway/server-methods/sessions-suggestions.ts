@@ -292,6 +292,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
       client,
       context,
       req,
+      takeSessionInterventionDecision,
       isWebchatConnect,
       signal,
       sessionMutationAuthorization,
@@ -504,6 +505,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
                 isWebchatConnect,
                 respond: captureResponse,
                 sessionMutationAuthorization: chatAuthorization,
+                takeSessionInterventionDecision,
                 sessionMutationCommitGuard: assertRequestCurrent,
                 context,
               });
@@ -518,6 +520,8 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
           } catch (error) {
             respondSuggestionDispatchError(respond, error);
             return;
+          } finally {
+            takeSessionInterventionDecision?.()?.();
           }
           if (!dispatched.ok) {
             if (!(await releaseClaim())) {

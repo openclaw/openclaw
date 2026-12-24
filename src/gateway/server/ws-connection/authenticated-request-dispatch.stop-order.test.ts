@@ -1279,11 +1279,19 @@ it.each([
   ["chat.steerNow", pendingSteer, "chat.abort", exactStop, "settlement"],
   ["chat.steerNow", queuedSteer, "sessions.abort", { key }, "settlement"],
   ["chat.steerNow", queuedSteer, "chat.abort", exactStop, "settlement"],
-  ["chat.send", { ...send, queueMode: "steer" }, "sessions.abort", { key }, "start"],
-  ["chat.send", { ...send, queueMode: "interrupt" }, "sessions.abort", { key }, "start"],
+  ["chat.send", { ...send, queueMode: "steer" }, "sessions.abort", { key }, "decision"],
+  ["chat.send", { ...send, queueMode: "interrupt" }, "sessions.abort", { key }, "decision"],
+  ["sessions.steer", { key, message: "correct" }, "sessions.abort", { key }, "decision"],
+  [
+    "sessions.steerActive",
+    { ...pendingSteer, runId: "running" },
+    "chat.abort",
+    exactStop,
+    "decision",
+  ],
   ["chat.send", { ...send, queueMode: "followup" }, "sessions.abort", { key }, "pass"],
-  ["session.suggestions.resolve", resolveSuggestion("send"), "sessions.abort", { key }, "start"],
-  ["session.suggestions.resolve", resolveSuggestion("send"), "chat.abort", exactStop, "start"],
+  ["session.suggestions.resolve", resolveSuggestion("send"), "sessions.abort", { key }, "decision"],
+  ["session.suggestions.resolve", resolveSuggestion("send"), "chat.abort", exactStop, "decision"],
   ["session.suggestions.resolve", resolveSuggestion("queue"), "sessions.abort", { key }, "pass"],
   ["session.suggestions.resolve", resolveSuggestion("queue"), "chat.abort", exactStop, "pass"],
   ["session.suggestions.resolve", resolveSuggestion("edit"), "sessions.abort", { key }, "pass"],
@@ -1298,13 +1306,15 @@ it.each([
     const preparation = createEnteredGate();
     const applying = createEnteredGate();
     const starts: string[] = [];
-    handle.mockImplementation(async ({ req, respond }) => {
+    let decide: (() => void) | undefined;
+    handle.mockImplementation(async ({ req, respond, takeSessionInterventionDecision }) => {
       if (req.id.startsWith("hold-")) {
         respond(true);
         await preparation.hold();
       } else {
         starts.push(req.id);
         if (req.id === "input") {
+          decide = takeSessionInterventionDecision?.();
           await applying.hold();
         }
       }
@@ -1324,16 +1334,91 @@ it.each([
       await applying.entered;
       await dispatch("applying", "health");
       const after = starts.slice(starts.indexOf("parked") + 1);
-      expect
-        .soft(after)
-        .toEqual(["observe", "input", ...(order === "start" ? ["stop"] : []), "applying"]);
+      expect.soft(after).toEqual(["observe", "input", "applying"]);
+      if (order === "decision") {
+        expect(decide).toBeTypeOf("function");
+        decide?.();
+        await dispatch("decided", "health");
+        expect(starts.slice(-2)).toEqual(["stop", "decided"]);
+      }
     } finally {
+      decide?.();
       preparation.release();
       applying.release();
       await Promise.all(requests);
     }
     if (order === "settlement") {
       expect(starts.at(-1)).toBe("stop");
+    }
+  },
+);
+
+it.each([
+  "idle",
+  "owner declined",
+  "detached",
+  "unrelated exact",
+  "ended",
+  "embedded exact",
+] as const)(
+  "bounds a started intervention to its original turn and decision (%s)",
+  async (scenario) => {
+    await registerObservedRun(
+      scenario === "idle" ? "idle" : scenario === "embedded exact" ? "embedded" : "running",
+    );
+    const dispatch = browser("viewer", {
+      buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
+    });
+    const handler = createEnteredGate();
+    let decide: (() => void) | undefined;
+    const starts: string[] = [];
+    handle.mockImplementation(async ({ req, takeSessionInterventionDecision }) => {
+      starts.push(req.id);
+      if (req.id === "input") {
+        if (scenario !== "owner declined") {
+          decide = takeSessionInterventionDecision?.();
+        }
+        await handler.hold();
+        if (scenario === "owner declined") {
+          throw new Error("declined before dispatch handoff");
+        }
+      }
+    });
+    const input = dispatch("input", "session.suggestions.resolve", resolveSuggestion("send"));
+    await handler.entered;
+    const exact =
+      scenario === "unrelated exact"
+        ? "another-run"
+        : scenario === "embedded exact"
+          ? "embedded"
+          : undefined;
+    await dispatch("ordinary", "chat.send", send);
+    const stop = dispatch("stop", "sessions.abort", { key, runId: exact });
+    try {
+      await dispatch("marker", "health");
+      const passes = scenario === "idle" || scenario === "unrelated exact";
+      expect(starts).toEqual(["input", "ordinary", ...(passes ? ["stop"] : []), "marker"]);
+      if (scenario === "idle") {
+        expect(decide).toBeUndefined();
+      } else if (scenario === "ended") {
+        getRpcSource("running")!.input.claim!.operation!.complete();
+      } else if (scenario === "owner declined" || scenario === "detached") {
+        handler.release();
+        await input;
+        if (scenario === "detached") {
+          await dispatch("returned", "health");
+          expect(starts).not.toContain("stop");
+          decide?.();
+        }
+      } else {
+        decide?.();
+      }
+      await stop;
+      expect(starts).toContain("stop");
+    } finally {
+      decide?.();
+      handler.release();
+      await Promise.all([input, stop]);
     }
   },
 );

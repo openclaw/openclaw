@@ -25,6 +25,7 @@ import {
 } from "../../../sessions/session-controller.rpc-sources.js";
 import {
   findSessionControllerEntry,
+  getOperationBackendRunIds,
   hasReplyOperationExecutionStarted,
 } from "../../../sessions/session-controller.state.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
@@ -274,6 +275,7 @@ type BrowserRequestStart = {
   dependsOnExact?: boolean;
   release?: () => void;
   onStart?: () => void;
+  takeSessionInterventionDecision?: () => (() => void) | undefined;
   onQueueClearApplied?: () => void;
   onLabelCommitted?: () => void;
 };
@@ -284,6 +286,7 @@ type BrowserReceipt = {
   targets?: BrowserQueueTarget[];
   scopedStop?: boolean;
   executingExact?: boolean;
+  interventionTurn?: ReturnType<typeof liveSessionTurn>;
   labelStore?: string | null;
   waitsOnlyForObservers?: (parked: Set<BrowserReceipt>) => boolean;
   refreshExact?: () => boolean;
@@ -398,11 +401,11 @@ function browserQueueTarget(
   return target;
 }
 
-function hasExecutingSessionTurn(
+function liveSessionTurn(
   cfg: OpenClawConfig,
   target: BrowserQueueTarget,
   resolveGatewayContext: GatewayContextResolver | undefined,
-): boolean {
+) {
   try {
     const projection = getSessionRowProjection(resolveGatewayContext?.());
     const scope = captureSessionTarget({
@@ -413,16 +416,15 @@ function hasExecutingSessionTurn(
     });
     const owner = findSessionControllerEntry(target.key, scope, MAX_LIVE_STOP_OWNER_CANDIDATES);
     const operation = owner?.active;
-    return Boolean(
-      owner?.target?.agentId === target.agentId &&
+    return owner?.target?.agentId === target.agentId &&
       operation &&
       !operation.result &&
       !operation.abortSignal.aborted &&
-      captureGatewayScopeMatcher(resolveGatewayContext)(operation) &&
-      hasReplyOperationExecutionStarted(operation),
-    );
+      captureGatewayScopeMatcher(resolveGatewayContext)(operation)
+      ? operation
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -634,6 +636,7 @@ export function createBrowserStopOrder() {
     if (!policy.preparation && (!effect || startOnly)) {
       mutations.add(receipt);
     }
+    let decisionOwned = false;
     const release = () => {
       if (pendingStarts.delete(receipt)) {
         dependencies.length = 0;
@@ -644,7 +647,7 @@ export function createBrowserStopOrder() {
         notifyQueueChanged?.();
       }
     };
-    const waiting = (parked?: Set<BrowserReceipt>) =>
+    const waiting = (parked?: Set<BrowserReceipt>, onTurnWait?: () => void) =>
       dependencies.some((earlier) => {
         if (
           !before.has(earlier) ||
@@ -654,11 +657,32 @@ export function createBrowserStopOrder() {
         ) {
           return false;
         }
-        if (!dependsOnExact) {
-          return true;
+        const turn = earlier.interventionTurn;
+        if (
+          turn &&
+          (!stop ||
+            turn.result ||
+            turn.abortSignal.aborted ||
+            (typeof params?.runId === "string" &&
+              !(
+                request.method === "sessions.abort" &&
+                getOperationBackendRunIds(turn)?.has(params.runId)
+              ) &&
+              getRpcSourceForGateway(params.runId, resolveGatewayContext)?.input.claim
+                ?.operation !== turn))
+        ) {
+          return false;
         }
-        earlier.refreshExact?.();
-        return overlaps(earlier);
+        if (dependsOnExact) {
+          earlier.refreshExact?.();
+          if (!overlaps(earlier)) {
+            return false;
+          }
+        }
+        if (turn) {
+          onTurnWait?.();
+        }
+        return true;
       });
     const steersPendingInput = request.method === "chat.steerNow";
     const queueMode =
@@ -667,7 +691,12 @@ export function createBrowserStopOrder() {
         : request.method === "session.suggestions.resolve"
           ? sessionSuggestionQueueMode(params?.resolution)
           : undefined;
-    const needsLiveTurn = steersPendingInput || queueMode === "steer" || queueMode === "interrupt";
+    const intervenes =
+      queueMode === "steer" ||
+      queueMode === "interrupt" ||
+      request.method === "sessions.steer" ||
+      request.method === "sessions.steerActive";
+    const needsLiveTurn = steersPendingInput || intervenes;
     let queued = false;
     if ((scopedWrite && !needsLiveTurn) || (effect === "messages" && receipt.targets)) {
       receipt.waitsOnlyForObservers = (parked) =>
@@ -696,13 +725,16 @@ export function createBrowserStopOrder() {
               !receipt.config ||
               (!receipt.refreshExact && params?.runId !== undefined)
             ) {
-              return waiting();
+              return waiting(undefined, onExecutionWait);
             }
+            const turn =
+              !receipt.refreshExact &&
+              liveSessionTurn(receipt.config, target, resolveGatewayContext);
             const executing = receipt.refreshExact
               ? receipt.executingExact
-              : hasExecutingSessionTurn(receipt.config, target, resolveGatewayContext);
+              : turn && hasReplyOperationExecutionStarted(turn);
             if (!executing) {
-              const blocked = waiting();
+              const blocked = waiting(undefined, onExecutionWait);
               if (!blocked || dependsOnExact) {
                 return blocked;
               }
@@ -723,7 +755,7 @@ export function createBrowserStopOrder() {
                 parked.add(earlier);
               }
             }
-            if (waiting(parked)) {
+            if (waiting(parked, onExecutionWait)) {
               return true;
             }
             if (!executing) {
@@ -735,15 +767,41 @@ export function createBrowserStopOrder() {
       onStart: () => {
         const queuedExact = receipt.refreshExact?.();
         receipt.refreshExact = undefined;
-        if (removesQueuedInput || queuedExact || writesLabel || steersPendingInput) {
+        if (intervenes && receipt.targets?.[0] && receipt.config) {
+          receipt.interventionTurn = liveSessionTurn(
+            receipt.config,
+            receipt.targets[0],
+            resolveGatewayContext,
+          );
+        }
+        if (
+          removesQueuedInput ||
+          queuedExact ||
+          writesLabel ||
+          steersPendingInput ||
+          receipt.interventionTurn
+        ) {
           receipt.started = true;
         } else {
           release();
         }
       },
+      takeSessionInterventionDecision: intervenes
+        ? () => {
+            if (!receipt.interventionTurn || decisionOwned || !pendingStarts.has(receipt)) {
+              return undefined;
+            }
+            decisionOwned = true;
+            return release;
+          }
+        : undefined,
       onLabelCommitted: writesLabel ? release : undefined,
       onQueueClearApplied: removesQueuedInput || receipt.refreshExact ? release : undefined,
-      release,
+      release: () => {
+        if (!decisionOwned) {
+          release();
+        }
+      },
     };
   };
 }

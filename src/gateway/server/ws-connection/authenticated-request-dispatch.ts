@@ -617,6 +617,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                 requestEntry: entry,
                 onSessionQueueClearApplied: browserStart?.onQueueClearApplied,
                 onSessionLabelCommitted: browserStart?.onLabelCommitted,
+                takeSessionInterventionDecision: browserStart?.takeSessionInterventionDecision,
                 preparationSignal: req.method === "chat.send" ? client.connectionSignal : undefined,
                 prepareDispatchCurrent:
                   req.method === "gateway.suspend.prepare" && waitForConnectWork

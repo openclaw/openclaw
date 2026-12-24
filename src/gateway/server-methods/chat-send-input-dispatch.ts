@@ -116,10 +116,12 @@ export async function handleChatSendWithStorage(
   const { request, session, admission } = setup;
   const requestAuthority = readGatewayRequestMutationAuthority(handlerOptions);
   admission.setPendingInputCleanup(() => releaseSessionAuthorization?.());
+  const finishDecision = handlerOptions.takeSessionInterventionDecision?.();
   using admittedCleanup = {
     dispatched: false,
     [Symbol.dispose]() {
       if (!this.dispatched) {
+        finishDecision?.();
         admission.cleanupAdmittedRun();
       }
     },
@@ -551,6 +553,7 @@ export async function handleChatSendWithStorage(
     }
     const beginCapturedMessageInjection = createChatSendMessageInjectionStarter({
       diagnostics,
+      finishDecision,
       operatorAuthority: admission.operatorAuthority,
       target: messageInjectionTarget,
       sourceRef: admission.sourceRef,
@@ -668,6 +671,7 @@ export async function handleChatSendWithStorage(
       }),
       externalAuthorityAdmission,
       injection: {
+        finishDecision,
         beginCapturedMessageInjection,
         replyContextFieldsPromise,
       },
@@ -694,6 +698,7 @@ export async function handleChatSendWithStorage(
     dispatchHandoff?.finish();
     admittedCleanup.dispatched = true;
   } catch (err) {
+    finishDecision?.();
     setupFailure = err;
     dashboardAuthority?.release();
     releaseBeforeDispatch?.();

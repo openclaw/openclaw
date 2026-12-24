@@ -472,6 +472,7 @@ export type GatewayRequestOptions = {
   prepareDispatchCurrent?: () => Promise<void>;
   onSessionQueueClearApplied?: () => void;
   onSessionLabelCommitted?: () => void;
+  takeSessionInterventionDecision?: () => (() => void) | undefined;
   /**
    * In-process Gateway lifetime guard composed into durable session mutations.
    * @deprecated For approval persistence use api.runtime.gateway.request with host-bound authority;
