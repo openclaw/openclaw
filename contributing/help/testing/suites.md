@@ -13,7 +13,7 @@ Select proof using the canonical
 Use the commands below for the suite you need:
 
 - Focused test: `pnpm test <file> --maxWorkers=1`
-- Failed PR CI tests: `pnpm test:ci-failed <pr>`; execute the selection with `--run`
+- Failed PR CI tests: `pnpm test:ci-failed <pr>` to classify failures
 - Watch loop: `pnpm test:watch`
 - Full suite: `pnpm test`; higher worker cap: `pnpm test:max`
 - Informational coverage: `pnpm test:coverage`
@@ -56,12 +56,8 @@ dependency bootstrap remains independent of Vitest.
 The QA site requires Docker and source (the npm tarball omits QA Lab); the VM
 runner requires Multipass. See [QA runners](qa-runners.md).
 
-PR CI owns broad proof. After CI fails, run `pnpm test:ci-failed <pr>` and read
-the pre-existing/new/unknown classification. Fix new failures and investigate
-unknown ones, then use `pnpm test:ci-failed <pr> --run` until the selected tests
-pass locally and push once. Do not run the full local suite or use
-`gh run rerun` to chase green. Pre-existing failures follow the
-[failure-table landing rule](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures).
+PR CI owns broad proof. Follow [CI failure handling](../../../.agents/skills/openclaw-testing/SKILL.md#ci-failures)
+for permitted hosts, targeted reruns and pre-existing failures.
 See [failed CI test selection](https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/pr-tooling.md#rerun-failed-ci-tests)
 for targets, classification, and command options.
 

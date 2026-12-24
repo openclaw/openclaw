@@ -231,7 +231,9 @@ export function observeTranscriptOffset(
     publish({ type: "input", event, touching: owner.state.touching });
   };
   const publishReaderIntent = (towardEnd?: boolean) => {
-    owner.endAnchor.clear();
+    if (towardEnd !== undefined) {
+      owner.endAnchor.clear();
+    }
     owner.onReaderScroll(towardEnd);
     if (towardEnd && owner.canFollowEnd()) {
       owner.endAnchor.capture(element, CHAT_TRANSCRIPT_END_THRESHOLD_PX);

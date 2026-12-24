@@ -58,7 +58,7 @@ export function resolveWorkerRetryProfile(
   const { profileId, providerId, profileSnapshot, nodeDeviceId } = environment;
   const { configured, requiredProfile, sandboxExec } = options;
   if (!sandboxExec || workerInferencePlacement(environment) !== "worker") {
-    return profileSnapshot;
+    return { ...profileSnapshot, executionMode: "remote-exec" };
   }
   const settings = profileSnapshot.settings;
   const recordedDevice =

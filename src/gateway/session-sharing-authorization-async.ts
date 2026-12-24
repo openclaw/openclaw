@@ -21,7 +21,10 @@ import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-st
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
-import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
+import {
+  waitForAgentDatabaseWriteAdmission,
+  waitForAgentInputAdmission,
+} from "../state/agent-database-preparation-context.js";
 import {
   isUserProfileCatalogReady,
   prepareUserProfileCatalog,
@@ -33,7 +36,6 @@ import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
 import { errorShapeFromError } from "./error-shape.js";
 import {
   admitSessionPrincipalScope,
-  assertOpenClawIdAccessRemains,
   decideOperatorAdmission,
   prepareOperatorAdmission,
   refuseSessionPrincipalAccess,
@@ -182,6 +184,7 @@ export async function prepareSessionPrincipalRunAuthority(
       admitted = await restoreSessionOperatorSource({
         context: params.context,
         profileId: params.profileId,
+        identity,
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         storePath: params.storePath,
@@ -194,10 +197,6 @@ export async function prepareSessionPrincipalRunAuthority(
     }
     const bindSessionScope = recap || admitted !== undefined;
     if (!admitted) {
-      if (identity) {
-        await assertOpenClawIdAccessRemains(identity, getConfig());
-        assertCurrent();
-      }
       const facts = {
         kind: "person",
         operation: params.operation,
@@ -467,6 +466,8 @@ export async function resolveSessionMutationAuthorizationAsync({
     chatParams?.intent === undefined &&
     chatMessage?.ok === true &&
     isAbortRequestText(chatMessage.message);
+  const chatStartup =
+    params.method === "chat.send" && !stopCommand ? params.context.agentDatabaseStartup : undefined;
   using phases = observeDiagnosticsTimelinePhases("sessionAuthority.profiles");
   const preparedProfiles = await prepareSessionSharingProfiles(params.client);
   preparationSignal?.throwIfAborted();
@@ -529,11 +530,9 @@ export async function resolveSessionMutationAuthorizationAsync({
         release();
         return { error: input.error };
       }
-      if (params.method === "chat.send" && !stopCommand) {
-        await waitForAgentInputAdmission(input.agentId, {
-          cfg,
-          sessionKey: target.sessionKey,
-          owner: params.context.agentDatabaseStartup,
+      if (chatStartup?.hasPendingAgents) {
+        await waitForAgentDatabaseWriteAdmission(input.agentId, {
+          owner: chatStartup,
           signal: preparationSignal,
         });
         preparationSignal?.throwIfAborted();
@@ -663,6 +662,18 @@ export async function resolveSessionMutationAuthorizationAsync({
     }
     if (authorization.release) {
       creationReleases.push(authorization.release);
+    }
+    const admitted = authorization.admittedTarget;
+    if (chatMessage?.ok && chatStartup?.hasPendingAgents && admitted) {
+      await waitForAgentInputAdmission(admitted.agentId, {
+        cfg,
+        sessionKey: admitted.sessionKey,
+        owner: chatStartup,
+        signal: preparationSignal,
+        rejectWhileAccessUnavailable: true,
+      });
+      preparationSignal?.throwIfAborted();
+      params.assertInvocationCurrent?.();
     }
     const prepareWorkerGrant = authorization.prepareWorkerGrant;
     if (prepareWorkerGrant) {

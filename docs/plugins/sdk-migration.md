@@ -26,7 +26,7 @@ These broad import surfaces are removed. Plugins that import them no longer load
 | `api.registerEmbeddedExtensionFactory(...)`                                          | [Agent tool-result middleware](/plugins/sdk-migration/how-to-migrate#migrate-embedded-tool-result-extensions-to-middleware) |
 | Channel-branded provider helpers                                                     | Generic SDK subpaths. Bundled plugins keep provider helpers in their own `api.ts`, `contract-api.ts`, or `runtime-api.ts`   |
 
-Documented plugin behavior normally changes through a compatibility adapter, diagnostics, docs, and a deprecation window; see the [compatibility policy](/plugins/sdk-migration/compatibility-policy). The [three session-controller changes](#session-keyed-harness-registration) below are immediate, with no aliases. Not every SDK build entrypoint is a public plugin API.
+Deprecated plugin behavior normally keeps working through a compatibility window; see the [compatibility policy](/plugins/sdk-migration/compatibility-policy). The [three session-controller changes](#session-keyed-harness-registration) below are immediate, with no aliases.
 
 `ChatCommandDefinition.category` still accepts `"docks"`, shown under **Tools**. Use `"tools"` in new definitions.
 
@@ -61,7 +61,7 @@ api.on("before_prompt_build", () => ({
 }));
 ```
 
-Both hooks accept `prependContext` and `appendContext`. Ordinary `before_prompt_build` also accepts `systemPrompt`, `prependSystemContext`, `appendSystemContext`, and `toolsAllow`; authorized enrichment uses only the context fields. None of them rewrites stored history. Message arrays are fresh per dispatch, and handlers in one dispatch share array edits in priority order. Clone the data if you need a mutable copy. See [Prompt and session hooks](/plugins/hooks/prompt-and-session).
+Both hooks accept `prependContext` and `appendContext`. Ordinary `before_prompt_build` also accepts `systemPrompt`, `prependSystemContext`, `appendSystemContext`, and `toolsAllow`; authorized enrichment uses only the context fields. None of them rewrites stored history. Clone the data if you need a mutable copy. See [Prompt and session hooks](/plugins/hooks/prompt-and-session).
 
 ## MCP result compatibility window
 
@@ -91,7 +91,7 @@ function readSummary(result: CallToolResult): string | undefined {
 
 Standalone session-keyed `setActiveEmbeddedRun(...)` calls throw `AgentHarnessPreflightError` with code `SESSION_CONTROLLER_ADMISSION_REQUIRED`. Register native runs from the host-provided, admitted harness attempt. A session key, agent ID, or plugin-created operation does not grant admission.
 
-Registration accepts only the five public identity arguments and returns a cleanup function for that run. The optional `replyOperation` refers to the same admitted controller and does not authorize standalone registration. Host-owned detached work can carry a session key for policy, but cannot own that session's turn, queue, or Stop. See [Harness attempt runtime](/plugins/sdk-agent-harness/attempt-runtime).
+Registration accepts only the five public identity arguments and returns a cleanup function for that run. The optional `replyOperation` does not authorize standalone registration. See [Harness attempt runtime](/plugins/sdk-agent-harness/attempt-runtime).
 
 ### Gateway session control
 
@@ -166,7 +166,7 @@ Remove `mirror` from calls to `sendDurableMessageBatch` and `withDurableMessageS
 
 `session.key` names the conversation whose turn produced the send; a send back to it is not recorded twice. For proactive or scheduled sends with no producing turn, pass the destination as `session.policyKey` (for example with `buildOutboundSessionContext({ policySessionKey })`). Otherwise the send adds no history row.
 
-`mirror` and the `DeliveryMirror` type stay source-compatible with the 2026.10.1 SDK until the next Plugin SDK major, which needs explicit breaking-release approval. Legacy calls warn once per plugin and process. The field is ignored, including `mirror.sessionKey`.
+`mirror` and the `DeliveryMirror` type stay source-compatible until the next Plugin SDK major. The field is ignored, including `mirror.sessionKey`, and legacy calls warn once per plugin and process.
 
 ### Session reset freshness
 
@@ -176,89 +176,85 @@ Await `runtime.channel.session.resolveEntryResetFreshnessAsync(...)` to decide w
 
 ## Where each topic lives
 
+<a id="how-to-migrate" />
+<a id="migrate-runtime-config-load%2Fwrite-helpers" />
+<a id="migrate-embedded-tool-result-extensions-to-middleware" />
+<a id="migrate-approval-native-handlers-to-capability-facts" />
+<a id="audit-windows-wrapper-fallback-behavior" />
+<a id="find-deprecated-imports" />
+<a id="replace-with-focused-imports" />
+<a id="replace-broad-infra-runtime-imports" />
+<a id="migrate-channel-route-helpers" />
+<a id="build-and-test" />
+
 ### Migration steps
 
-[How to migrate a plugin](/plugins/sdk-migration/how-to-migrate) — the ordered migration steps.
+[How to migrate a plugin](/plugins/sdk-migration/how-to-migrate) has the steps and the async replacements for config, sessions, approvals, bindings, auth profiles, and tool results.
 
-- [Await personal model-account operations](/plugins/sdk-migration/how-to-migrate#await-personal-model-account-operations)
-- [Await session transcript persistence](/plugins/sdk-migration/how-to-migrate#await-session-transcript-persistence)
-- [Await extension session changes](/plugins/sdk-migration/how-to-migrate#await-extension-session-changes)
-- [Await provider replay metadata](/plugins/sdk-migration/how-to-migrate#await-provider-replay-metadata)
-- <a id="how-to-migrate" />[How to migrate](/plugins/sdk-migration/how-to-migrate#how-to-migrate)
-- <a id="migrate-runtime-config-load%2Fwrite-helpers" />[Migrate runtime config load/write helpers](/plugins/sdk-migration/how-to-migrate#migrate-runtime-config-load%2Fwrite-helpers)
-- <a id="migrate-embedded-tool-result-extensions-to-middleware" />[Migrate embedded tool-result extensions to middleware](/plugins/sdk-migration/how-to-migrate#migrate-embedded-tool-result-extensions-to-middleware)
-- <a id="migrate-approval-native-handlers-to-capability-facts" />[Migrate approval-native handlers to capability facts](/plugins/sdk-migration/how-to-migrate#migrate-approval-native-handlers-to-capability-facts)
-- <a id="audit-windows-wrapper-fallback-behavior" />[Audit Windows wrapper fallback behavior](/plugins/sdk-migration/how-to-migrate#audit-windows-wrapper-fallback-behavior)
-- <a id="find-deprecated-imports" />[Find deprecated imports](/plugins/sdk-migration/how-to-migrate#find-deprecated-imports)
-- <a id="replace-with-focused-imports" />[Replace with focused imports](/plugins/sdk-migration/how-to-migrate#replace-with-focused-imports)
-- <a id="replace-broad-infra-runtime-imports" />[Replace broad `infra-runtime` imports](/plugins/sdk-migration/how-to-migrate#replace-broad-infra-runtime-imports)
-- <a id="migrate-channel-route-helpers" />[Migrate channel route helpers](/plugins/sdk-migration/how-to-migrate#migrate-channel-route-helpers)
-- <a id="build-and-test" />[Build and test](/plugins/sdk-migration/how-to-migrate#build-and-test)
+<a id="import-path-reference" />
+<a id="retained-channel-facade-mappings" />
 
 ### Import paths
 
-[Import path reference](/plugins/sdk-migration/import-paths) — which typed-public subpath replaces each legacy import.
+[Import path reference](/plugins/sdk-migration/import-paths) maps each legacy import to its public subpath.
 
-- <a id="import-path-reference" />[Import path reference](/plugins/sdk-migration/import-paths#import-path-reference)
-- <a id="retained-channel-facade-mappings" />[Removed channel facade mappings](/plugins/sdk-migration/import-paths#retained-channel-facade-mappings)
+<a id="removed-compatibility-surfaces" />
+<a id="process-global-api-provider-publication" />
+<a id="deactivate-hook-alias" />
+<a id="private-testing-barrel" />
+<a id="migration-reference" />
+<a id="command-auth" />
+<a id="mention" />
+<a id="channel-runtime-shim-and-channel-actions-helpers" />
+<a id="web" />
+<a id="plaintext" />
+<a id="subagent-spawning" />
+<a id="provider" />
+<a id="thinking" />
+<a id="external" />
+<a id="provider-1" />
+<a id="memory" />
+<a id="memory-embedding-provider-api" />
+<a id="raw" />
+<a id="subagent-session-messages-types-renamed" />
+<a id="removed-session-and-transcript-file-apis" />
+<a id="agent" />
+<a id="embedded" />
+<a id="openclawschematype" />
+<a id="runtime-tasks-flow" />
 
 ### Removed surfaces and replacements
 
-[Removed surfaces and replacements](/plugins/sdk-migration/removed-surfaces) — what was removed, and the replacement for each legacy API.
+[Removed surfaces and replacements](/plugins/sdk-migration/removed-surfaces) lists each removed or renamed hook, helper, and type, including the [Tasks and TaskFlow APIs](/plugins/sdk-migration/removed-surfaces#tasks-and-taskflow-apis-removed).
 
-- [Heartbeat executor and wake helpers](/plugins/sdk-migration/removed-surfaces#heartbeat-executor-and-wake-helpers)
-- <a id="removed-compatibility-surfaces" />[Removed compatibility surfaces](/plugins/sdk-migration/removed-surfaces#removed-compatibility-surfaces)
-- <a id="process-global-api-provider-publication" />[Process-global API-provider publication](/plugins/sdk-migration/removed-surfaces#process-global-api-provider-publication)
-- <a id="deactivate-hook-alias" />[Deactivate hook alias](/plugins/sdk-migration/removed-surfaces#deactivate-hook-alias)
-- <a id="private-testing-barrel" />[Private testing barrel](/plugins/sdk-migration/removed-surfaces#private-testing-barrel)
-- <a id="migration-reference" />[Migration reference](/plugins/sdk-migration/removed-surfaces#migration-reference)
-- <a id="command-auth" />[`command-auth` help builders -> `command-status`](/plugins/sdk-migration/removed-surfaces#command-auth-help-builders-command-status)
-- <a id="mention" />[Mention gating helpers -> `resolveInboundMentionDecision`](/plugins/sdk-migration/removed-surfaces#mention-gating-helpers-resolveinboundmentiondecision)
-- <a id="channel-runtime-shim-and-channel-actions-helpers" />[Channel runtime shim and channel actions helpers](/plugins/sdk-migration/removed-surfaces#channel-runtime-shim-and-channel-actions-helpers)
-- <a id="web" />[Web search provider `tool()` helper -> `createTool()` on the plugin](/plugins/sdk-migration/removed-surfaces#web-search-provider-tool-helper-createtool-on-the-plugin)
-- <a id="plaintext" />[Plaintext channel envelopes -> `BodyForAgent`](/plugins/sdk-migration/removed-surfaces#plaintext-channel-envelopes-bodyforagent)
-- <a id="subagent-spawning" />[`subagent_spawning` hook -> core thread binding](/plugins/sdk-migration/removed-surfaces#subagent-spawning-hook-core-thread-binding)
-- <a id="provider" />[Provider discovery types -> provider catalog types](/plugins/sdk-migration/removed-surfaces#provider-discovery-types-provider-catalog-types)
-- <a id="thinking" />[Thinking policy hooks -> `resolveThinkingProfile`](/plugins/sdk-migration/removed-surfaces#thinking-policy-hooks-resolvethinkingprofile)
-- <a id="external" />[External auth providers -> `contracts.externalAuthProviders`](/plugins/sdk-migration/removed-surfaces#external-auth-providers-contracts-externalauthproviders)
-- <a id="provider-1" />[Provider env-var lookup -> `setup.providers[].envVars`](/plugins/sdk-migration/removed-surfaces#provider-env-var-lookup-setup-providers-envvars)
-- <a id="memory" />[Memory plugin registration -> `registerMemoryCapability`](/plugins/sdk-migration/removed-surfaces#memory-plugin-registration-registermemorycapability)
-- <a id="memory-embedding-provider-api" />[Memory embedding provider API](/plugins/sdk-migration/removed-surfaces#memory-embedding-provider-api)
-- <a id="raw" />[Raw channel send results -> `OutboundDeliveryResult`](/plugins/sdk-migration/removed-surfaces#raw-channel-send-results-outbounddeliveryresult)
-- <a id="subagent-session-messages-types-renamed" />[Subagent session messages types renamed](/plugins/sdk-migration/removed-surfaces#subagent-session-messages-types-renamed)
-- <a id="removed-session-and-transcript-file-apis" />[Removed session and transcript file APIs](/plugins/sdk-migration/removed-surfaces#removed-session-and-transcript-file-apis)
-- <a id="agent" />[Agent harness attempt params -> V2 host-capability contract](/plugins/sdk-migration/removed-surfaces#agent-harness-attempt-params-v2-host-capability-contract)
-- <a id="embedded" />[Embedded extension factories -> agent tool-result middleware](/plugins/sdk-migration/removed-surfaces#embedded-extension-factories-agent-tool-result-middleware)
-- <a id="openclawschematype" />[`OpenClawSchemaType` alias -> `OpenClawConfig`](/plugins/sdk-migration/removed-surfaces#openclawschematype-alias-openclawconfig)
+<a id="talk-and-realtime-voice-migration" />
 
 ### Talk and voice
 
-[Talk and realtime voice migration](/plugins/sdk-migration/talk) — the unified Talk session API and its method map.
+[Talk and realtime voice migration](/plugins/sdk-migration/talk) covers the unified Talk session API and its method map.
 
-- <a id="talk-and-realtime-voice-migration" />[Talk and realtime voice migration](/plugins/sdk-migration/talk#talk-and-realtime-voice-migration)
+<a id="compatibility-policy" />
+<a id="retained-helper-contracts" />
+<a id="harness-attempt-result-migration" />
+<a id="model-provider-result-compatibility" />
+<a id="memory-read-missing-results" />
+<a id="config-record-migrations" />
+<a id="plugin-state-migration-declarations" />
+<a id="authstorage-sqlite-migration" />
+<a id="published-channel-setup-compatibility" />
+<a id="channel-setup-input-field-compatibility" />
+<a id="verifying-readers" />
+<a id="media-legacy-projection" />
 
 ### Compatibility records
 
-[Compatibility policy and records](/plugins/sdk-migration/compatibility-policy) — what is retained, why, and on what condition it can be removed.
+[Compatibility policy and records](/plugins/sdk-migration/compatibility-policy) says what each retained API still does and when it can be removed.
 
-- <a id="compatibility-policy" />[Compatibility policy](/plugins/sdk-migration/compatibility-policy#compatibility-policy)
-- <a id="retained-helper-contracts" />[Retained helper contracts](/plugins/sdk-migration/compatibility-policy#retained-helper-contracts)
-- <a id="harness-attempt-result-migration" />[Harness attempt result migration](/plugins/sdk-migration/compatibility-policy#harness-attempt-result-migration)
-- <a id="model-provider-result-compatibility" />[Model-provider result compatibility](/plugins/sdk-migration/compatibility-policy#model-provider-result-compatibility)
-- <a id="memory-read-missing-results" />[Memory read missing results](/plugins/sdk-migration/compatibility-policy#memory-read-missing-results)
-- <a id="config-record-migrations" />[Config record migrations](/plugins/sdk-migration/compatibility-policy#config-record-migrations)
-- <a id="plugin-state-migration-declarations" />[Plugin state migration declarations](/plugins/sdk-migration/compatibility-policy#plugin-state-migration-declarations)
-- <a id="authstorage-sqlite-migration" />[AuthStorage SQLite migration](/plugins/sdk-migration/compatibility-policy#authstorage-sqlite-migration)
-- <a id="published-channel-setup-compatibility" />[Published channel setup compatibility](/plugins/sdk-migration/compatibility-policy#published-channel-setup-compatibility)
-- <a id="channel-setup-input-field-compatibility" />[Channel setup input field compatibility](/plugins/sdk-migration/compatibility-policy#channel-setup-input-field-compatibility)
-- <a id="verifying-readers" />[Verifying readers](/plugins/sdk-migration/compatibility-policy#verifying-readers)
-- <a id="media-legacy-projection" />[Media legacy projection](/plugins/sdk-migration/compatibility-policy#media-legacy-projection)
+<a id="removal-timeline" />
 
 ### Timeline
 
-[Removal timeline](/plugins/sdk-migration/removal-timeline) — when deprecated surfaces become eligible for removal.
-
-- <a id="removal-timeline" />[Removal timeline](/plugins/sdk-migration/removal-timeline#removal-timeline)
+[Removal timeline](/plugins/sdk-migration/removal-timeline) has the removal dates.
 
 ## Related
 
@@ -269,7 +265,3 @@ Await `runtime.channel.session.resolveEntryResetFreshnessAsync(...)` to decide w
 - [Plugin Internals](/plugins/architecture) - architecture deep dive
 - [Plugin Manifest](/plugins/manifest) - manifest schema reference
 - [Plugin hooks](/plugins/hooks) - typed and custom hook surfaces
-
-<a id="runtime-tasks-flow" />
-
-For the removed Tasks and TaskFlow surfaces, see [Tasks and TaskFlow API removal](/plugins/sdk-migration/removed-surfaces#tasks-and-taskflow-apis-removed).

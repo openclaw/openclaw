@@ -85,38 +85,25 @@ it.each<ReplyPayload | undefined>([
 });
 
 it.each([
-  { summaryRefused: undefined, text: "/new or a larger model" },
-  { summaryRefused: true, text: "Context trimmed because the summarizer refused" },
+  { notifyUser: false, notices: [] },
   {
-    summaryRefused: undefined,
-    historyDropped: true,
-    text: "Older conversation history was not in view",
+    notifyUser: true,
+    notices: ["🧹 Compacting context...", expect.stringContaining("degraded summary")],
   },
 ])(
-  "returns degraded warnings without a dispatcher (refused=$summaryRefused)",
-  async ({ summaryRefused, historyDropped, text }) => {
+  "returns degraded warnings without a dispatcher according to notifyUser=$notifyUser",
+  async ({ notifyUser, notices }) => {
     const result = await runEmptyDirectReply({
       payloads: [{ text: "continued answer" }],
       agentEvents: [
         { stream: "compaction", data: { phase: "start" } },
-        {
-          stream: "compaction",
-          data: {
-            phase: "end",
-            completed: true,
-            qualityDegraded: true,
-            summaryRefused,
-            historyDropped,
-          },
-        },
+        { stream: "compaction", data: { phase: "end", completed: true, qualityDegraded: true } },
       ],
+      config: { agents: { defaults: { compaction: { notifyUser } } } },
     });
-    expect(result).toEqual([
-      expect.objectContaining({
-        text: expect.stringContaining(text),
-        isCompactionNotice: true,
-      }),
-      expect.objectContaining({ text: "continued answer" }),
+    expect([result].flat().map((payload) => payload?.text)).toEqual([
+      ...notices,
+      "continued answer",
     ]);
   },
 );

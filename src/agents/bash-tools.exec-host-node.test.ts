@@ -156,7 +156,8 @@ vi.mock("../infra/command-analysis/inline-eval.js", () => ({
   detectInterpreterInlineEvalArgv: inlineEvalMock,
 }));
 
-vi.mock("../infra/node-shell.js", () => ({
+vi.mock("../infra/node-shell.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/node-shell.js")>()),
   buildNodeShellCommand: vi.fn(() => ["/bin/sh", "-lc", "bun ./script.ts"]),
 }));
 

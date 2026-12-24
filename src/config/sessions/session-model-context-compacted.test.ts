@@ -4,6 +4,7 @@ import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import { SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
   executeSqliteQuerySync,
@@ -1124,6 +1125,7 @@ it("skips compacted history for messages and admitted-key seed reads while prese
       unchanged,
       bounded,
       wider,
+      fork,
     ] = await readWorker(
       {
         scope,
@@ -1141,6 +1143,7 @@ it("skips compacted history for messages and admitted-key seed reads while prese
           { mode: "messages", scope: other },
           { scope: other, limits },
           { scope: other, limits: { ...limits, maxEvents: 128 } },
+          { scope: other, mode: "fork" },
         ],
       },
       async (index) => {
@@ -1189,6 +1192,9 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     );
     expect(bounded!.json).toBe(expectedModel);
     expect(wider!.json).toBe(expectedModel);
+    const replayed = (json: string) => buildSessionContext(JSON.parse(json).events).messages;
+    expect(replayed(fork!.json)).toEqual(replayed(expectedModel));
+    expect(fork!.navigationRows).toBeLessThan(20);
     expect(bounded!.rows).toBeLessThan(30);
     expect(wider!.rows).toBeLessThan(30);
     expect(cold!.rows).toBeGreaterThan(80);

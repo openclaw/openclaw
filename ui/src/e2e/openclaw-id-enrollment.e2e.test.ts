@@ -118,6 +118,8 @@ suite.define(() => {
           expiresAtMs: Date.now() + 120_000,
         };
         const confirmed = Promise.withResolvers<void>();
+        const expired = Promise.withResolvers<void>();
+        let approvals = 0;
         await installMockGateway(
           page,
           {
@@ -148,6 +150,16 @@ suite.define(() => {
             requestHandlers: {
               "openclawId.enrollment.pending": async () => ({ pending: device }),
               "openclawId.enrollment.approve": async () => {
+                if (++approvals === 1) {
+                  await expired.promise;
+                  return {
+                    __mockError: {
+                      code: "INVALID_REQUEST",
+                      message: "Synthetic expired approval",
+                      details: { code: "approval_expired" },
+                    },
+                  };
+                }
                 await confirmed.promise;
                 return { ok: true };
               },
@@ -171,6 +183,17 @@ suite.define(() => {
             animations: "disabled",
           });
         }
+        expired.resolve();
+        await dialog.getByText("Your approval expired", { exact: false }).waitFor();
+        await dialog.getByText(device.code).waitFor();
+        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          await page.screenshot({
+            path: `${suite.artifactDir}/owner-first-approve-again.png`,
+            animations: "disabled",
+          });
+        }
+        await dialog.getByRole("checkbox", { name: /same code/ }).check();
+        await dialog.getByRole("button", { name: "Approve device", exact: true }).click();
         confirmed.resolve();
         await dialog.getByText("Device approved", { exact: false }).waitFor();
       },

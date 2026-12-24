@@ -176,6 +176,7 @@ export type ExecApprovalRequestPayload = {
   host?: string | null;
   security?: string | null;
   ask?: string | null;
+  /** @deprecated Approval notes are ignored. */
   acceptsNote?: boolean;
   warningText?: string | null;
   streamProposal?: StreamApprovalProposal;

@@ -21,7 +21,7 @@ import type { PluginCompatibilityNotice } from "../plugins/status.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
 import { expectCallCount, expectNoCalls } from "../test-utils/mock-call-assertions.js";
-import type { WizardPrompter, WizardSelectParams } from "./prompts.js";
+import { WizardNavigationError, type WizardPrompter, type WizardSelectParams } from "./prompts.js";
 import {
   expectSavedSetupCredential,
   modelConfigWithApiKey,
@@ -806,6 +806,54 @@ describe("runSetupWizard", () => {
     },
   );
 
+  it("keeps the old workspace if creation fails after confirmation", async () => {
+    const current = await makeCaseDir("fleet-current-");
+    const workspace = path.join(current, "next");
+    readInitialConfig({
+      agents: { defaults: { workspace: current }, entries: { main: {} } },
+    });
+    const confirm = async () => {
+      await fs.writeFile(workspace, "occupied");
+      return true;
+    };
+    await expect(
+      runWizard({ workspace }, createRuntime(), buildWizardPrompter({ confirm })),
+    ).rejects.toMatchObject({ code: "EEXIST" });
+    expect(persistedWizardConfigs()).toEqual([]);
+  });
+
+  it("exits with an error when the requested Gateway service setup failed", async () => {
+    finalizeSetupWizard.mockResolvedValueOnce({
+      launchedTui: false,
+      requestedServiceFailed: true,
+    });
+    const runtime = createRuntime();
+
+    await runWizard({ installDaemon: true }, runtime);
+
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it("acknowledges a promoted import before exiting on a requested service failure", async () => {
+    const acknowledgePromotion = vi.fn(async () => {});
+    runSetupMigrationImport.mockResolvedValueOnce({
+      kind: "no-imported-inference",
+      acknowledgePromotion,
+    });
+    finalizeSetupWizard.mockResolvedValueOnce({
+      launchedTui: false,
+      requestedServiceFailed: true,
+    });
+    const runtime = createRuntime({ throwsOnExit: true });
+
+    await expect(
+      runWizard({ importSource: "~/.hermes", flow: undefined, installDaemon: true }, runtime),
+    ).rejects.toThrow("exit:1");
+
+    expect(acknowledgePromotion).toHaveBeenCalledOnce();
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
   it("persists the optional memory choice before classic setup finalization", async () => {
     runMemorySetupFlow.mockImplementationOnce(async (config) => ({
       ...config,
@@ -998,6 +1046,7 @@ describe("runSetupWizard", () => {
           mode: "local",
           gatewayPort: port,
           gatewayBind: "lan",
+          gatewayBindDisplay: "loopback",
           gatewayAuth: "password",
           gatewayPassword: password,
           ...(flow === "advanced" ? { gatewayToken: token, tailscale: "off" } : {}),
@@ -1021,6 +1070,7 @@ describe("runSetupWizard", () => {
           ...vi.mocked(runtime.error).mock.calls.flat(),
         ].join("\n");
         expect(visibleOutput).toContain(String(port));
+        expect(visibleOutput).toContain("Gateway bind: Loopback (127.0.0.1)");
         expect(visibleOutput).not.toContain("Keeping your current gateway settings:");
         expect(visibleOutput).not.toContain(password);
       }
@@ -1069,13 +1119,18 @@ describe("runSetupWizard", () => {
     }
   });
 
-  it("reuses the saved retry credential when a later Fix keeps the current auth", async () => {
+  it("reuses the saved retry credential after Back and Keep current config", async () => {
     const stateDir = await makeCaseDir("kept-auth-profile-retry-");
     const agentDir = path.join(stateDir, "agent");
     prepareMockAuthProfilesIn(agentDir);
     queueAuthChoices(agentDir, "test-original-key", "test-kept-retry-key");
+    applyAuthChoice.mockImplementationOnce(async ({ prompter }) => {
+      await prompter.text({ message: "Enter a different provider's key" });
+      throw new Error("Unexpected provider answer");
+    });
     promptAuthChoiceGrouped
       .mockResolvedValueOnce("demo-provider")
+      .mockResolvedValueOnce("gemini-api-key")
       .mockResolvedValueOnce("__keep-current");
     queueCredentialVerification(agentDir, "test-original-key");
     queueCredentialVerification(agentDir, "test-kept-retry-key", {
@@ -1088,13 +1143,25 @@ describe("runSetupWizard", () => {
       modelRef: "openai/gpt-5.5",
       latencyMs: 300,
     });
-    const select = vi.fn(async () => "fix") as unknown as WizardPrompter["select"];
-    const prompter = buildWizardPrompter({ confirm: vi.fn(async () => true), select });
+    const prompter = buildWizardPrompter(
+      {
+        confirm: async () => true,
+        text: async ({ message, initialValue, navigation }) => {
+          if (message !== "Enter a different provider's key") {
+            return initialValue ?? "";
+          }
+          expect(navigation?.canGoBack).toBe(true);
+          throw new WizardNavigationError("back");
+        },
+      },
+      { defaultSelect: "fix" },
+    );
 
     try {
       await runWizard({ authChoice: "demo-provider" }, createRuntime(), prompter);
 
-      expectCallCount(2, applyAuthChoice, promptAuthChoiceGrouped);
+      expectCallCount(3, applyAuthChoice, promptAuthChoiceGrouped);
+      expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Provider setup failed");
       expect(verifySetupInferenceConfig).toHaveBeenCalledTimes(3);
       const selected = expectSavedSetupCredential(
         verifiedConfig(2),

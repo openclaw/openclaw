@@ -1408,6 +1408,8 @@ const enSettings = {
       replace: "Replace",
       replaceNamed: "Replace API key",
       replaceFor: "Replace the API key for {account}",
+      shared: "Shared with all agents",
+      agentOnly: "Only for {agent}",
       configAndAccount: "Provider settings and {account}",
       saved: "API key saved.",
       outsideOrder: "{name} is saved but hasn’t been tested. OpenClaw won’t use it automatically.",
@@ -1851,11 +1853,13 @@ const enSettings = {
         notifications: { title: "Notifications", hint: "Show desktop alerts for agent activity." },
         accessibility: {
           title: "Accessibility",
-          hint: "Control UI elements when an action requires it.",
+          hint: "Full access lets OpenClaw click and type in your apps.",
         },
         eventPosting: {
-          title: "Event Posting",
-          hint: "Send keyboard and pointer input when a computer action requires it.",
+          title: "Mouse and keyboard control",
+          hint: "After you grant full Accessibility access, quit and reopen OpenClaw.",
+          limitedHint:
+            "OpenClaw can click in approved apps. Typing requires full Accessibility access.",
         },
         screenRecording: {
           title: "Screen Recording",
@@ -2321,6 +2325,9 @@ const enSettings = {
         "Enter a CSS width such as 960px, 82%, min(1280px, 82%), or calc(100% - 2rem).",
       showTaskProgress: "Show task progress cards",
       showTaskProgressHint: "Show task progress in chat Details and embedded composers.",
+      githubLinks: "Open GitHub links in",
+      githubReader: "OpenClaw reader",
+      githubWebsite: "GitHub",
       openLinksExternally: "Open links outside OpenClaw",
       openLinksExternallyHint: "Use your browser instead of the OpenClaw built-in browser.",
       collapseTaskProgress: "Collapse task progress by default on desktop",
@@ -2525,32 +2532,23 @@ const enSettings = {
       unsuccessful: "Couldn’t switch to Knowledge",
       retry: "Try again",
       check: "Check your memory import",
+      refresh: "The switch was saved. Reload this page to see the import.",
       description:
         "Knowledge helps your agent remember more. Even in a fresh chat, it can recall facts you’ve corrected.",
       guide: "How Knowledge works",
       importDetails:
         "Each agent uses its own model to import saved memories. Your original notes stay in place.",
       privateChats: "Past private chats aren’t searched automatically.",
-      pending:
-        "Keep this page open while each agent imports its memories. This can take a few minutes.",
       restart:
         "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
-      paths:
-        "Memory Core is still on. This import can’t include extra files or folders and can’t skip notes you’ve excluded from search.",
       sessions:
         "Memory Core is still on. This import doesn’t include conversation history. Keep Memory Core to search past conversations.",
       notes:
         "Memory Core is still on. This import copies text notes, but some memories use other file types. Keep Memory Core to search them.",
-      deferred: "Knowledge couldn’t start.",
-      incomplete: "The import couldn’t finish. Try again when your agents are available.",
-      restored: "Memory Core is back on. {reason} Your originals are safe.",
-      restorePending: "{reason} Your original memories are safe.",
       switch: "Switch to Knowledge",
       switching: "Switching to Knowledge…",
       failed:
         "Couldn’t confirm the switch. Check your memory settings before trying again. Your originals are safe.",
-      importFailed:
-        "We couldn’t confirm that Memory Core was restored. Check your memory settings. {reason}",
     },
     tabs: {
       overview: "Overview",

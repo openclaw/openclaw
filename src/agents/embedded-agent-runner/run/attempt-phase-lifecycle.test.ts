@@ -539,6 +539,7 @@ describe("embedded attempt phase lifecycle state", () => {
         sessionKey: target.sessionKey,
         modelProviderId: "test",
         modelId: "model",
+        agentHarnessId: "openclaw",
         modelContextWindowTokens: 180_000,
         authProfileId: "profile-1",
         toolNames: ["read"],

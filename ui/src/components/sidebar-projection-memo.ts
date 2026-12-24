@@ -1,4 +1,3 @@
-import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { personalSessionPinKeys } from "../app-navigation.ts";
 import { isSessionRouteId, type RouteId } from "../app-route-paths.ts";
@@ -26,6 +25,7 @@ import {
 } from "./app-sidebar-route-selection.ts";
 import type { SidebarSessionCatalog } from "./app-sidebar-session-catalogs.ts";
 import { findActiveSidebarLineageRow } from "./app-sidebar-session-lookup.ts";
+import type { SidebarNarration } from "./app-sidebar-session-narration.ts";
 import {
   buildSidebarSessionNavigationState,
   type SidebarSessionNavigationState,
@@ -74,9 +74,8 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   readonly sessionsShowSystem: boolean;
   readonly sessionsShowPreview: boolean;
   readonly sidebarEntries: readonly string[];
+  readonly narration: Pick<SidebarNarration, "read"> | null;
   readonly sidebarLiveActivity: boolean;
-  readonly sidebarNarrationLines: ReadonlyMap<string, string>;
-  readonly sidebarObserverDigests: ReadonlyMap<string, SessionObserverDigest>;
   readonly collapsedSessionSections: ReadonlySet<string>;
   readonly sessionOwnershipVisibility: { readonly filters: boolean };
   readonly sessionOrganizer: {
@@ -345,8 +344,6 @@ export function memoizedSidebarSections(
       context?.gateway.snapshot.client,
       host.sidebarLiveActivity,
       host.sessionsShowPreview,
-      host.sidebarNarrationLines,
-      host.sidebarObserverDigests,
       host.sessionProjection.revision,
     ],
     () => {
@@ -425,8 +422,7 @@ export function memoizedSidebarSections(
         subtitle: {
           sidebarLiveActivity: host.sidebarLiveActivity,
           showPreview: host.sessionsShowPreview,
-          narrationLines: host.sidebarNarrationLines,
-          observerDigests: host.sidebarObserverDigests,
+          activity: host.narration?.read(),
         },
       });
     },
@@ -561,9 +557,10 @@ function sidebarRouteInputs(host: SidebarProjectionHost, stableSelection: boolea
 
 /**
  * Every global input of the sidebar structural pass (SidebarAgentRowsStructure): scope,
- * filters, grouping, sort, main keys and saved pins. Rows, their archive and deletion state
- * and the Gateway pin clock stay out; the structure rechecks those per row. Child-window state (loaded, failed) is
- * read live by isChildSessionVisible on every tree pass, so it stays out too.
+ * filters, grouping, sort, main keys, saved pins, and the session owner's sidebar facts
+ * (archive, deletion, prepared work, pull requests, root moves). Rows and the snooze clocks
+ * stay out; the structure checks those itself. Child-window state (loaded, failed) is read
+ * by isChildSessionVisible during tree passes, so it keys the tree (sidebarTreeInputs).
  */
 export function sidebarStructureInputs(
   host: SidebarProjectionHost,
@@ -598,6 +595,26 @@ export function sidebarStructureInputs(
     host.sessionProjection.createdOrderRevision,
     owners?.map((owner) => `${owner.id}\0${owner.label ?? ""}`).join("\n"),
     host.sidebarEntries,
+    context?.sessions.sidebarFactsRevision,
+  ];
+}
+
+/**
+ * Every global input of a sidebar tree node besides the structure and the tree parameters:
+ * what row projection and child visibility read outside the row. A change re-projects every
+ * row once; a row change re-projects that row and its ancestors.
+ */
+export function sidebarTreeInputs(host: SidebarProjectionHost) {
+  const data = host.sessionData;
+  const context = host.sessionDataContext;
+  return [
+    context?.agentSelection.state.selectedId,
+    context?.gateway.snapshot.assistantAgentId,
+    context?.gateway.snapshot.selfUser?.id,
+    host.storedOutboxes,
+    data.loadedChildSessionKeys,
+    data.childSessionErrorsByParent,
+    i18n.getLocale(),
   ];
 }
 

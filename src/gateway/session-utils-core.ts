@@ -313,6 +313,23 @@ export function resolveSessionChildOwners(params: {
   return result;
 }
 
+export function isSessionChildOf(
+  params: Parameters<typeof resolveSessionChildOwners>[0],
+  owner: string,
+): boolean {
+  const { key, entry } = params;
+  if (key === owner) {
+    return false;
+  }
+  if (
+    normalizeOptionalString(entry.parentSessionKey) !== owner &&
+    normalizeOptionalString(entry.spawnedBy) !== owner
+  ) {
+    return resolveSessionChildController(key, entry) === owner;
+  }
+  return resolveSessionChildOwners(params).includes(owner);
+}
+
 export function sessionEntryChildOwnersChanged(
   key: string,
   previous: SessionEntry,

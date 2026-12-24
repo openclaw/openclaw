@@ -31,7 +31,6 @@ Copies in the turn are sent when a thread starts, resumes after a restart, or co
 Edits apply on the next turn. OpenClaw reloads an idle thread with the new instructions and keeps its history. While a background command or subagent uses the thread, and in incognito conversations, OpenClaw adds the new text as a message instead.
 
 - Older persona text and instructions stay in the history.
-- Right after automatic compaction, one request can still use the older text on connections without a relay.
 - A new subagent without inherited history can get the older text.
 - Incognito conversations can't accept other policy changes. Start a new one.
 

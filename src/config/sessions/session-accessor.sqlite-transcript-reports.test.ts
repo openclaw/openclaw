@@ -306,12 +306,12 @@ describe("SQLite report payload selection", () => {
     }
   }
 
-  it("validates an unconditional report without projecting the message branch", async () => {
+  it("bounds yield reads to the index, header and last message on a linear transcript", async () => {
     await seedEvents(
       Array.from({ length: 20 }, (_, index) =>
         messageEvent(`row-${index}`, index ? `row-${index - 1}` : null, {
           role: "user",
-          content: index === 5 ? body : "ok",
+          content: body,
         }),
       ),
     );
@@ -342,16 +342,35 @@ describe("SQLite report payload selection", () => {
       appendParentId: "opaque",
       suppressed: false,
       latest: undefined,
-      eventRows: 4,
+      eventRows: 3,
     });
   });
 
-  it("validates the first stored header when checking the tail first", async () => {
+  it("uses the first stored header even when a later header is obsolete", async () => {
     await seedEvents([
       { ...header, version: 1 },
       messageEvent("latest", null, { role: "user", content: "ok" }),
     ]);
     expect(prepareYieldReport().appendParentId).toBe("latest");
+  });
+
+  it("checks earlier records after compaction even with a message at the end", async () => {
+    const db = await seedEvents([
+      messageEvent("root", null, { role: "user", content: "start" }),
+      {
+        type: "compaction",
+        id: "summary",
+        parentId: "root",
+        firstKeptEntryId: "root",
+        summary: "summary",
+        tokensBefore: 1,
+      },
+      messageEvent("tail", "summary", { role: "user", content: body }),
+    ]);
+    db.prepare(
+      "UPDATE transcript_events SET event_json = '{' WHERE session_id = ? AND seq = 1",
+    ).run(scope.sessionId);
+    expect(prepareYieldReport).toThrow(SyntaxError);
   });
 
   it("keeps the selected append parent when the last record is a leaf", async () => {
@@ -824,6 +843,8 @@ describe("SQLite report payload selection", () => {
           }),
           scope.sessionId,
         );
+        await expectReport({ ...custom(() => statusReport("yield")), customTypes: [] });
+        expect((await loadTranscriptEvents(scope)).at(-1)).toMatchObject({ parentId: "tail" });
       } else {
         insertEvent(db, 6, { type: "session", id: "later", version: 1 });
         await expect(appendSessionTranscriptReport(scope, report)).resolves.toMatchObject({

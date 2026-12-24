@@ -44,10 +44,9 @@ suite.define(() => {
         await expectBrowser(composer).toBeEnabled();
         const send = main.locator("button.chat-send-btn--send");
         await expectBrowser(send).toBeVisible();
-        await expectBrowser(
-          page.getByText("Applying session settings", { exact: true }),
-        ).toHaveCount(0);
         await expectBrowser(composer).toHaveValue(prompt);
+        const interrupted = page.getByText("The update was interrupted.");
+        await expectBrowser(interrupted).toBeVisible();
         await expectBrowser(page.locator(".chat-queue__item")).toHaveCount(0);
         await expectBrowser(send).toBeEnabled();
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
@@ -56,6 +55,7 @@ suite.define(() => {
         const request = await gateway.waitForRequest("chat.send");
         expect(request.params).toMatchObject({ sessionKey, message: prompt });
         await expectBrowser(composer).toHaveValue("");
+        await expectBrowser(interrupted).toHaveCount(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       },
     );

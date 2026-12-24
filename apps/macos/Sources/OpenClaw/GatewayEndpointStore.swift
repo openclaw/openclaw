@@ -558,9 +558,11 @@ actor GatewayEndpointStore {
                 } catch is CancellationError {
                 } catch {
                     guard await self.sourceIsCurrent(source, generation: generation) else { return }
+                    let issue = await MainActor.run { MacOpenClawIDConnectionIssue.current(error) }
                     self.setState(.unavailable(
                         mode: .remote,
-                        reason: "This Mac can’t reach its claw over OpenClaw ID yet. Check that the claw is online " +
+                        reason: issue?.message ??
+                            "This Mac can’t reach its claw over OpenClaw ID yet. Check that the claw is online " +
                             "and that this Mac is still allowed on its Access page."))
                 }
                 return

@@ -220,7 +220,11 @@ export function registerNativeDeviceDispatchTests({
           expect.any(String),
           expect.objectContaining({ assertCurrent: expect.any(Function) }),
         );
-        expect(ensureNodeWorkerBundle).toHaveBeenCalledOnce();
+        expect(ensureNodeWorkerBundle).not.toHaveBeenCalled();
+        expect(store.list()[0]?.bootstrapReceipt).toMatchObject({
+          bundleHash: BUNDLE_ARTIFACT.bundleHash,
+          installKind: "bundle",
+        });
         expect(bootstrapWorker).not.toHaveBeenCalled();
         config.cloudWorkers.profiles["dedicated-native"].settings.inference = "worker";
         expect(store.list()[0]?.profileSnapshot.settings).toEqual({

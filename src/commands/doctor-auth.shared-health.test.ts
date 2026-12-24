@@ -10,6 +10,7 @@ import {
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -129,6 +130,31 @@ describe("Doctor shared auth health", () => {
           fixHint: recoveryHint,
         }),
       );
+    });
+  });
+
+  it.each([
+    [undefined, undefined, "openclaw"],
+    [undefined, "demo", "openclaw"],
+    ["work", undefined, "openclaw --profile work"],
+    ["default", undefined, "openclaw --profile default"],
+  ])("keeps account inspection scoped (%s, %s)", async (profile, hint, cli) => {
+    await withFleet(async (state, cfg) => {
+      const agentDir = state.agentDir("alpha");
+      profiles({}, agentDir);
+      writePersistedAuthProfileStateRaw(
+        { version: 1, order: { "provider's plan": ["missing"] } },
+        agentDir,
+      );
+
+      await withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: hint }, async () => {
+        const finding = expect.objectContaining({
+          requirement: "missing_ordered_profile",
+          fixHint: `Inspect available accounts with ${cli} models auth list --agent alpha --provider 'provider'\\''s plan'. Restore the missing credential or explicitly change the saved account order.`,
+        });
+        expect(await collectAuthProfileHealthFindings({ cfg })).toContainEqual(finding);
+        expect(await inspect(cfg)).toContainEqual(finding);
+      });
     });
   });
 
