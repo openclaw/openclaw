@@ -584,6 +584,27 @@ it.each([
     },
   ],
   [
+    "a matching final attempt supplies the missing 503 code",
+    {
+      second: {
+        message: JSON.stringify({
+          attempts: [{ status: 422, details: { error: structuredEffort } }],
+        }),
+        attempts: [{ status: 422, details: { error: { ...structuredEffort, code: 503 } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "a rejected service tier only mentions effort",
+    {
+      second: {
+        message: "Invalid service tier with reasoning effort high. Summaries are optional.",
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
     "the selected account error only describes the requested effort",
     {
       second: {

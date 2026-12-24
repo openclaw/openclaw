@@ -338,8 +338,8 @@ export function captureApiRejection(
   const attached = asOptionalRecord(sdk?.error) ?? sdk;
   const sources = Array.isArray(attached?.attempts) ? [sdk, detached] : [detached, sdk];
   // The SDK may render the entire proxy body, or a JSON message inside it.
-  // The first matching proxy owns the offer. A second matching diagnostic
-  // can still supply a missing upstream HTTP failure.
+  // The first matching proxy owns the offer. Another rendering of that
+  // final attempt can have a more complete set of failure labels.
   const rendered = readDiagnostic(actual);
   const statuses: unknown[] = [];
   let selectedProxy = false;
@@ -375,19 +375,27 @@ export function captureApiRejection(
     if (!selectedProxy || isNonValidationStatus(info.upstreamStatus)) {
       statuses.push(info.upstreamStatus);
     }
+    // A matching wrapper alone cannot identify an attempt. Keep its status
+    // above, but never take labels from another message or rejected field.
+    const prior = proxy && !selectedProxy ? undefined : result.rejection;
     if (
-      selectedProxy ||
-      (!proxy &&
-        !info.param &&
-        !info.code &&
-        !info.type &&
-        !isNonValidationStatus(info.upstreamStatus))
+      selectedProxy &&
+      (!proxy ||
+        !prior?.message ||
+        prior.message !== info.message ||
+        (prior.param && info.param && prior.param !== info.param))
     ) {
       continue;
     }
-    // A matching SDK body and exception can each supply a missing field.
-    // A proxy's final attempt owns all three, even when it omitted one.
-    const prior = proxy ? undefined : result.rejection;
+    if (
+      !proxy &&
+      !info.param &&
+      !info.code &&
+      !info.type &&
+      !isNonValidationStatus(info.upstreamStatus)
+    ) {
+      continue;
+    }
     const param = prior?.param ?? info.param;
     const code = prior?.code ?? info.code ?? (proxy ? undefined : result.errorCode);
     const type = prior?.type ?? info.type ?? (proxy ? undefined : result.errorType);

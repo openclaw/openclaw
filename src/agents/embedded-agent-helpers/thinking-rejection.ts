@@ -22,41 +22,39 @@ const EFFORT_CONTROL =
   /(?<![\w./-])(?:think(?:ing)?(?:[._]|\s+)(?:value|level|budget)|(?:chat_template_kwargs\.)?reasoning(?:[._]|\s+)(?:effort|level|budget))(?![\w/-]|\.[\w/-])/i;
 const SUMMARY = /\b(?:(?:reasoning|thinking)(?:[._]|\s+))?summar(?:y|ies)\b/i;
 
-function explicitlyRejectsEffort(text: string, afterSummary: boolean) {
+function requiresReasoningInClause(text: string) {
   // After splitting on a summary, "cannot be disabled for reasoning..."
   // still describes that summary. Start at the next reasoning subject.
   const start = text.search(/\b(?:requires )?reasoning/i);
-  if (start >= 0 && isReasoningConstraintErrorMessage(text.slice(start))) {
-    return true;
-  }
-  const effort = text.search(EFFORT_CONTROL);
-  if (effort < 0) {
-    return false;
-  }
-  // "Invalid effort for summaries" rejects effort. "Summary is invalid
-  // for this effort" rejects the summary instead.
-  const prefix = text.slice(0, effort);
-  return (
-    (!afterSummary && /\b(?:unsupported|invalid|unrecognized)\b/i.test(prefix)) ||
-    /\b(?:unsupported|invalid|unrecognized)(?:\s+(?:value(?: for)?|field|parameter))?[\s:'"`]*$/i.test(
-      prefix,
-    ) ||
-    /\b(?:not allowed|not supported|unsupported|invalid|unrecognized)\b/i.test(text.slice(effort))
-  );
+  return start >= 0 && isReasoningConstraintErrorMessage(text.slice(start));
 }
 
-function effortSubject(message: string) {
-  if (!SUMMARY.test(message)) {
-    return message;
+function explicitlyRejectsEffort(text: string) {
+  const effort = EFFORT_CONTROL.exec(text);
+  if (!effort) {
+    return false;
   }
-  // A summary can describe the current effort in a separate sentence.
-  // Only a clause rejecting effort or requiring reasoning owns the retry.
-  return message
-    .split(/(?<=[.!?,;])\s+/)
-    .flatMap((part) =>
-      part.split(SUMMARY).filter((text, index) => explicitlyRejectsEffort(text, index > 0)),
+  // Match the target of "invalid parameter" or "unsupported value for".
+  // An unrelated parameter can mention the current effort as context.
+  const before = text.slice(0, effort.index).replace(/[\s:'"`\\]+$/, "");
+  if (
+    /\b(?:unsupported|invalid|unrecognized|unknown|unexpected)(?:\s+(?:model )?(?:parameter|field|option|(?:keyword )?argument|value))?$/i.test(
+      before,
+    ) ||
+    /\b(?:invalid|unsupported) value(?::?\s+\S+)? for$/i.test(before) ||
+    /\bvalue:?\s+\S+ is not supported with the$/i.test(before)
+  ) {
+    return true;
+  }
+  // "Effort is invalid" names the control. "X for this effort is
+  // invalid" names X, even when the message goes on to list values.
+  const after = text.slice(effort.index + effort[0].length);
+  return (
+    !/\b(?:with|for|using|of)(?: (?:this|the|your|current|requested))?$/i.test(before) &&
+    /^["'`\\]*[\s:=]*(?:(?:["'`][^"'`]+["'`]|[\w.-]+)\s+)?(?:is\s+)?(?:not allowed|not supported|unsupported|invalid|unrecognized)\b/i.test(
+      after,
     )
-    .join(" ");
+  );
 }
 
 export function readThinkingRejection(params: Partial<ApiRejection>) {
@@ -101,9 +99,9 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
   const parent = !param || /^(?:reasoning|think(?:ing)?)$/i.test(param);
   // Scope the rejected control without rewriting an offer that mentions
   // summaries, such as "Supported values are: 'low' (summaries optional)".
-  const subject = parent ? effortSubject(message) : message;
-  const requiresReasoning = isReasoningConstraintErrorMessage(subject);
-  if (EFFORT_CONTROL.test(parent ? subject : param)) {
+  const clauses = message.split(/(?<=[.!?,;])\s+/).flatMap((part) => part.split(SUMMARY));
+  const requiresReasoning = clauses.some(requiresReasoningInClause);
+  if (parent ? clauses.some(explicitlyRejectsEffort) : EFFORT_CONTROL.test(param)) {
     // Responses names the control with a dot. Use the same rejection rule
     // without giving it Completions-specific configuration advice.
     if (

@@ -473,6 +473,11 @@ describe("pickFallbackThinkingLevel", () => {
   });
 
   it.each([
+    "Invalid service tier with reasoning effort high. Summaries are optional.",
+    "Invalid service tier with reasoning effort high. Supported values are: low.",
+    "Unsupported region for reasoning.effort 'high'.",
+    "The requested service tier for this reasoning effort is not supported.",
+    "Reasoning effort high. Invalid response format.",
     "The reasoning effort is high. Reasoning summaries are unsupported.",
     "Reasoning effort is enabled. The summary is not supported.",
     "The reasoning effort is high. Unsupported summary. Supported values are: 'low'.",
@@ -520,6 +525,9 @@ describe("pickFallbackThinkingLevel", () => {
     "Invalid value for 'reasoning.effort' with reasoning summaries enabled.",
     "Invalid value 'off' for reasoning.effort. Reasoning summaries are optional.",
     "Invalid model parameter: reasoning_effort. Summaries are optional.",
+    "Unsupported value: 'off' is not supported with the 'reasoning_effort' parameter.",
+    "Invalid reasoning effort for this service tier.",
+    "Unsupported reasoning effort when service tier is set. Summaries are optional.",
     "Reasoning effort 'off' is not supported with reasoning summaries.",
   ])("keeps an explicit effort offer alongside a summary reference (%s)", (prefix) => {
     const error = {
