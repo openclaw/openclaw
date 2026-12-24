@@ -36,7 +36,7 @@ function recoverRateLimit(scenario: Parameters<typeof recoverAfterTransportDrop>
 
 async function fetchRateLimit(
   pluginId: "openrouter" | "zai",
-  error: { code: string | number; message: string },
+  error: { code: string | number; message: string; type?: string; detail?: string },
   retryAfter?: string,
 ) {
   const { default: plugin } = await loadBundledPluginFacade<{
@@ -184,6 +184,18 @@ it.each([
     const fixture = await recoverRateLimit({ assistant, providerOwner: provider });
     expect(fixture.recovery.action).toBe("proceed");
     expect(sleepWithAbort).not.toHaveBeenCalled();
+  },
+);
+
+it.each([{ type: "insufficient_quota" }, { detail: "Insufficient balance" }])(
+  "preserves structured billing on an empty Z.AI 429 (%j)",
+  async (evidence) => {
+    const { assistant, provider } = await fetchRateLimit("zai", {
+      code: "1113",
+      message: "",
+      ...evidence,
+    });
+    expect(classifyAssistantFailoverReason(assistant, { providerOwner: provider })).toBe("billing");
   },
 );
 

@@ -78,7 +78,10 @@ function isCodeOnly429(text: string, code: string): boolean {
     return (
       isRecord(error) &&
       (error.code === code || error.code === Number(code)) &&
-      (error.message == null || (typeof error.message === "string" && !error.message.trim()))
+      Object.entries(error).every(
+        ([key, value]) =>
+          key === "code" || value == null || (typeof value === "string" && !value.trim()),
+      )
     );
   } catch {
     return false;
@@ -91,7 +94,7 @@ function withPlanWindowErrors(streamFn: StreamFn): StreamFn {
       transformProviderStreamMessages(
         stream,
         (message) => {
-          if (message.stopReason !== "error") {
+          if (message.stopReason !== "error" || message.errorType?.trim()) {
             return;
           }
           const code = message.errorCode?.trim();
