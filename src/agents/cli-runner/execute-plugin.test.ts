@@ -594,6 +594,31 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(started).toHaveBeenCalledOnce();
   });
 
+  it("rechecks a one-off process exit once for a waiting conversation without overbooking", async () => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution();
+    const [first] = await fillLiveSessions(owner);
+    assert(first);
+    vi.spyOn(first.handle, "isIdle").mockReturnValue(true);
+    const confirmed = createDeferred();
+    const exit = vi
+      .spyOn(first.handle, "waitForExit")
+      .mockRejectedValueOnce(new Error("uncertain"))
+      .mockReturnValueOnce(confirmed.promise);
+    const { context } = await createExecution();
+    const started = vi.fn();
+    const waiting = runTurn(context, started, { liveSession: true });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(started).not.toHaveBeenCalled();
+      expect(exit).toHaveBeenCalledTimes(2);
+    } finally {
+      confirmed.resolve();
+      await waiting;
+    }
+    expect(started).toHaveBeenCalledOnce();
+  });
+
   it("rechecks host memory after a slot opens and releases a failed reservation", async () => {
     const { context: owner } = await createExecution();
     const busy = await fillLiveSessions(owner);

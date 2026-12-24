@@ -33,7 +33,6 @@ import { buildHarnessHostRequester } from "../harness/host-requester.js";
 import { runStructuredInput } from "../harness/structured-input-execution.js";
 import { compileStructuredInputQuestions } from "../harness/structured-input.js";
 import {
-  restartCliLiveSession,
   createCliLiveSessionCapability,
   createSessionLimitError,
   finishCliLiveSessionTurn,
@@ -476,19 +475,16 @@ export async function executePluginOwnedProcess(params: {
     params.setOnCompactionActiveChange?.(() => reportOutstandingWork());
 
     watchdog.reset();
-    if (
-      params.liveSession &&
-      (params.forceNewSession ||
-        (Boolean(params.context.preparedBackend.backend.resumeArgs?.length) && !params.useResume))
-    ) {
-      if (params.liveSession.requiredGeneration) {
-        throw new Error("The required CLI live session cannot be replaced by a fresh process.");
-      }
-      await restartCliLiveSession(params.context, signal);
-    }
     if (params.liveSession) {
-      if (!params.liveSession.requiredGeneration) {
-        await prepareCliLiveSessionStart(params.context, signal, onSlotWait);
+      const forceNewSession =
+        params.forceNewSession ||
+        (Boolean(params.context.preparedBackend.backend.resumeArgs?.length) && !params.useResume);
+      if (params.liveSession.requiredGeneration) {
+        if (forceNewSession) {
+          throw new Error("The required CLI live session cannot be replaced by a fresh process.");
+        }
+      } else {
+        await prepareCliLiveSessionStart(params.context, signal, onSlotWait, forceNewSession);
       }
       signal.throwIfAborted();
       liveSession = createCliLiveSessionCapability({

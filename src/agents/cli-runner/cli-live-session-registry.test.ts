@@ -370,6 +370,30 @@ describe("generic plugin-owned live session registry", () => {
     },
   );
 
+  it("counts pending exit against the internal deadline without reserving a late slot", async () => {
+    const original = await registeredOwner({ deferExit: true });
+    original.session.close("idle");
+    const next = await createOwner({ sessionId: original.sessionId });
+    next.context.params.trigger = "event";
+    vi.useFakeTimers();
+    const settled = vi.fn();
+    const waiting = next.reserve().then(() => settled("started"), settled);
+    try {
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: "cli_live_session_limit" }),
+      );
+    } finally {
+      original.exited.resolve();
+      await closeCliLiveSession(original.context, "restart");
+      await waiting;
+      vi.useRealTimers();
+    }
+    expect(() => next.register()).toThrow("requires a reserved slot");
+  });
+
   it("requires fresh exit confirmation for a replacement after process ownership is lost", async () => {
     const cleanup = vi.fn(async () => {});
     const original = await registeredOwner({ cleanup });

@@ -56,6 +56,8 @@ const slotDeadlines = new WeakMap<OperationalRunInstanceRef, number>();
 const waiters: Array<{
   signal: AbortSignal;
   foreground: boolean;
+  waitingForExit: boolean;
+  recheckedExit?: boolean;
   ready: Deferred;
 }> = [];
 
@@ -96,28 +98,42 @@ function tryReserveSlot(signal: AbortSignal, foreground: boolean): boolean {
   return true;
 }
 
+function makeRoomForWaiters(): void {
+  const uncertain = Array.from(retiringSessions).filter(([, record]) => record.exitUnconfirmed);
+  if (retiringSessions.size - uncertain.length >= waiters.length) {
+    return;
+  }
+  const idle = Array.from(liveSessions.values()).find(({ handle }) => handle.isIdle());
+  if (idle) {
+    idle.handle.close("idle");
+    return;
+  }
+  if (uncertain.length === 0) {
+    return;
+  }
+  const demand = waiters.find(
+    (entry) => !entry.waitingForExit && !entry.signal.aborted && !entry.recheckedExit,
+  );
+  if (demand) {
+    demand.recheckedExit = true;
+    for (const [key, record] of uncertain) {
+      void settleRetirement(key, record);
+    }
+  }
+}
+
 function admitWaitingStarts(): void {
   while (waiters.length > 0) {
-    const index = Math.max(
-      0,
-      waiters.findIndex((entry) => entry.foreground),
-    );
-    const next = waiters[index];
-    if (!next || next.signal.aborted) {
-      waiters.splice(index, 1);
-      continue;
-    }
-    if (!tryReserveSlot(next.signal, next.foreground)) {
-      const pending = Array.from(retiringSessions.values()).filter(
-        (record) => !record.exitUnconfirmed,
-      );
-      if (pending.length < waiters.length) {
-        const idle = Array.from(liveSessions.values()).find(({ handle }) => handle.isIdle());
-        idle?.handle.close("idle");
-      }
+    const eligible = waiters.filter((entry) => !entry.waitingForExit && !entry.signal.aborted);
+    const next = eligible.find((entry) => entry.foreground) ?? eligible[0];
+    if (!next) {
       return;
     }
-    waiters.splice(index, 1);
+    if (!tryReserveSlot(next.signal, next.foreground)) {
+      makeRoomForWaiters();
+      return;
+    }
+    waiters.splice(waiters.indexOf(next), 1);
     next.ready.resolve();
   }
 }
@@ -126,17 +142,19 @@ export async function prepareCliLiveSessionStart(
   context: PreparedCliRunContext,
   signal: AbortSignal,
   onWait?: (waiting: boolean) => void,
+  forceNewSession = false,
 ): Promise<void> {
   signal.throwIfAborted();
   const key = buildCliLiveSessionKey(context);
+  if (forceNewSession && !retiringSessions.has(key)) {
+    await restartCliLiveSession(context, signal);
+  }
   if (liveSessions.has(key) || starting.has(signal)) {
     return;
   }
-  if (retiringSessions.has(key)) {
-    await restartCliLiveSession(context, signal);
-  }
+  const retiring = retiringSessions.get(key);
   const foreground = isForegroundStart(context);
-  if (waiters.length === 0 && tryReserveSlot(signal, foreground)) {
+  if (!retiring && waiters.length === 0 && tryReserveSlot(signal, foreground)) {
     return ensureCliLiveSessionMemory(context, signal);
   }
   const instance = context.params.admittedRunContext.operationalRunInstance;
@@ -145,9 +163,21 @@ export async function prepareCliLiveSessionStart(
   if (!foreground && deadline <= now) {
     throw createSessionLimitError(context);
   }
-  const entry = { signal, foreground, ready: createDeferredCore() };
+  const entry = {
+    signal,
+    foreground,
+    waitingForExit: Boolean(retiring),
+    ready: createDeferredCore(),
+  };
   waiters.push(entry);
-  admitWaitingStarts();
+  if (retiring) {
+    void settleRetirement(key, retiring).then(() => {
+      entry.waitingForExit = false;
+      admitWaitingStarts();
+    }, entry.ready.reject);
+  } else {
+    admitWaitingStarts();
+  }
   if (!starting.has(signal)) {
     if (!foreground) {
       slotDeadlines.set(instance, deadline);
