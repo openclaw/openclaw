@@ -17,8 +17,7 @@ import {
 import { projectCodexModelHistory } from "./codex-model-history.js";
 import {
   buildCodexSelectedHistoryItems,
-  codexToolOmissionNotice,
-  omitCompletedCodexToolExchanges,
+  omitLargeCodexToolResults,
 } from "./context-engine-history-items.js";
 import {
   CodexContextAttachmentError,
@@ -154,33 +153,27 @@ export async function prepareCodexContextEngineHistory(params: {
   const projection = await renderProjection(projectionDecision.project);
   const buildSeed = (
     seedMessages: AgentMessage[],
-    options: { tokenBudget?: number; attachments?: boolean; notice?: string } = {},
+    options: { tokenBudget?: number; attachments?: boolean } = {},
   ) =>
     buildCodexSelectedHistoryItems({
       messages: seedMessages,
       tokenBudget: options.tokenBudget ?? params.historyTokenBudget,
       prepareFileContext:
         options.attachments === false ? undefined : projectionParams.prepareFileContext,
-      notice: options.notice,
     });
-  const buildToolOmittedSeed = async (seedMessages: AgentMessage[]) => {
+  const buildShortenedSeed = async (seedMessages: AgentMessage[]) => {
     try {
       return await buildSeed(seedMessages, { attachments: false });
     } catch (error) {
       const omitted =
         error instanceof CodexContextAttachmentError
-          ? omitCompletedCodexToolExchanges(seedMessages)
+          ? omitLargeCodexToolResults(seedMessages)
           : undefined;
       // A failed read keeps the allowance error: any other one starts a turn without these rows.
       if (!omitted || !(await params.areToolCallsSettled(omitted.calls).catch(() => false))) {
         throw error;
       }
-      return await buildSeed(omitted.messages, {
-        attachments: false,
-        notice: codexToolOmissionNotice(omitted.exchanges),
-      }).catch((retryError: unknown) => {
-        throw retryError instanceof CodexContextAttachmentError ? error : retryError;
-      });
+      return await buildSeed(omitted.messages, { attachments: false });
     }
   };
   // A switch view is delivered only when the renderer fits it, restored media included, within
@@ -246,7 +239,7 @@ export async function prepareCodexContextEngineHistory(params: {
         throw error;
       })) ??
       (await buildSwitchSeed(missed, false)) ??
-      (await buildToolOmittedSeed(missed)))
+      (await buildShortenedSeed(missed)))
     : configured && selection?.prefixLength !== undefined && !projectionDecision.project
       ? await buildSeed(messages.slice(selection.prefixLength))
       : undefined;

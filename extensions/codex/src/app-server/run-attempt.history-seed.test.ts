@@ -10,7 +10,7 @@ import { expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import {
   buildCodexSelectedHistoryItems,
-  omitCompletedCodexToolExchanges,
+  omitLargeCodexToolResults,
 } from "./context-engine-history-items.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 import {
@@ -642,7 +642,9 @@ async function appendLargeToolExchange(
   options: {
     answer?: boolean;
     unansweredCall?: boolean;
-    extraResult?: { toolName?: string; isError: boolean; details: Record<string, unknown> };
+    extraResult?: { toolName?: string; details?: Record<string, unknown>; text: string };
+    largeResult?: { toolName?: string; details: Record<string, unknown> };
+    largeText?: string;
     conflictingDetails?: Record<string, unknown>;
     commentaryAfterResult?: Record<string, unknown>;
     answerFields?: Record<string, unknown>;
@@ -658,7 +660,12 @@ async function appendLargeToolExchange(
   await appendSqliteHistoryMessage(params, {
     ...previous("", later + 1),
     content: [
-      { type: "toolCall", id: "lookup", name: "read", arguments: { path: "LOOKUP_ARGUMENT.txt" } },
+      {
+        type: "toolCall",
+        id: "lookup",
+        name: options.largeResult?.toolName ?? "read",
+        arguments: { path: "LOOKUP_ARGUMENT.txt" },
+      },
       ...(options.unansweredCall || options.extraResult
         ? [
             {
@@ -677,8 +684,9 @@ async function appendLargeToolExchange(
     role: "toolResult" as const,
     toolCallId: "lookup",
     toolName: "read",
-    content: [{ type: "text" as const, text: `LARGE_RESULT ${"r".repeat(145_000)}` }],
+    content: [{ type: "text" as const, text: options.largeText ?? "r".repeat(145_000) }],
     isError: false,
+    ...options.largeResult,
     timestamp: later + 3,
   };
   await appendSqliteHistoryMessage(params, lookup);
@@ -694,9 +702,10 @@ async function appendLargeToolExchange(
     await appendSqliteHistoryMessage(params, {
       role: "toolResult",
       toolCallId: "pending",
-      toolName: "read",
-      content: [{ type: "text", text: "SECOND_RESULT" }],
-      ...options.extraResult,
+      toolName: options.extraResult.toolName ?? "read",
+      content: [{ type: "text", text: options.extraResult.text }],
+      details: options.extraResult.details,
+      isError: false,
       timestamp: later + 3.25,
     });
   }
@@ -714,12 +723,22 @@ async function appendLargeToolExchange(
   }
 }
 
-it("resumes with completed oversized tool exchanges as visible text and an omission notice", async () => {
+/** The note `exec` and `process` add for processes a finished command left running. */
+const processNote = (...sessions: number[]) =>
+  `Still running: ${sessions.map((id) => `pid 4${id} (${"n".repeat(200)}) as session p${id}`).join(", ")}. process kill <session> stops one; their later output is discarded.`;
+
+it("resumes without the oversized output of a completed tool exchange", async () => {
   const params = await sqliteSeedParams();
   const harness = selectedHarness();
   await runTurn(params, harness, "codex-first");
   const before = await readCodexAppServerBinding(params.sessionFile);
-  await appendLargeToolExchange(params);
+  // A finished command names a process it left running before its output, or after it once polled.
+  const foreground = processNote(1);
+  const background = processNote(2);
+  const output = `${"r".repeat(2_000)}LARGE_RESULT${"r".repeat(143_000)}`;
+  await appendLargeToolExchange(params, {
+    largeText: `${foreground}\n\n${output}\n${background}`,
+  });
   params.contextTokenBudget = 32_000;
   const resumed = await runTurn(params, harness, "codex-resume");
   expect(resumed.some(({ method }) => method === "thread/start")).toBe(false);
@@ -733,12 +752,18 @@ it("resumes with completed oversized tool exchanges as visible text and an omiss
       isJsonObject(item) && Array.isArray(item.content) ? item.content : [],
     ),
   );
-  for (const visible of ["TOOL_HEAVY_QUESTION", "PROGRESS_UPDATE", "TOOL_HEAVY_ANSWER"]) {
+  for (const visible of [
+    "TOOL_HEAVY_QUESTION",
+    "tool call: read",
+    "PROGRESS_UPDATE",
+    foreground,
+    `Output omitted to fit the history allowance: ${foreground.length + background.length + 143_015} characters`,
+    background,
+    "TOOL_HEAVY_ANSWER",
+  ]) {
     expect(delivered.split(visible)).toHaveLength(2);
   }
-  expect(delivered).toContain("Tool calls and results from 1 completed tool exchange");
   expect(delivered).not.toContain("LARGE_RESULT");
-  expect(delivered).not.toContain("tool call: read");
   const after = await readCodexAppServerBinding(params.sessionFile);
   expect(after?.historyCoveredThrough).not.toEqual(before?.historyCoveredThrough);
   const saved = JSON.stringify(await readTranscriptMessagesByIdentity(params));
@@ -763,29 +788,52 @@ function mixedAnswer(...blocks: string[]) {
   };
 }
 
-it("resumes after a created goal when an answer contains both commentary and final text", async () => {
+const pendingSend = {
+  runId: "run-1",
+  status: "timeout",
+  error: "target is waiting",
+  sentBeforeError: true,
+  delivery: { status: "pending" },
+};
+
+// Only the text says that most of this work is unfinished, so it has to reach the thread.
+it.each([
+  ["sessions_send", pendingSend, JSON.stringify(pendingSend)],
+  [
+    "tool_call",
+    { tool: { name: "sessions_send" }, result: { details: pendingSend } },
+    `${"d".repeat(6_600)} ${JSON.stringify(pendingSend)}`,
+  ],
+  ["exec", { status: "running" }, "Command still running (session process-1)."],
+  ["transcripts", { sessionId: "capture-1" }, "Transcripts started: capture-1"],
+  ["spawn_agent", undefined, "agent-1"],
+])("replays a short %s receipt beside an omitted result", async (toolName, details, text) => {
   const params = await sqliteSeedParams();
   const harness = selectedHarness();
   await runTurn(params, harness, "codex-first");
   await appendLargeToolExchange(params, {
-    extraResult: { toolName: "create_goal", isError: false, details: { status: "created" } },
+    extraResult: { toolName, details, text },
     answerFields: mixedAnswer("[[reply_to_current]] TOOL_HEAVY_ANSWER"),
   });
   params.contextTokenBudget = 32_000;
-  const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-resume")));
+  const delivered = historyText(
+    selectedItems(await runTurn(params, harness, "codex-resume")).flatMap((item) =>
+      isJsonObject(item) && Array.isArray(item.content) ? item.content : [],
+    ),
+  );
+  expect(delivered.split(text)).toHaveLength(2);
   expect(delivered).toContain("STILL_ANALYZING");
   expect(delivered).toContain("TOOL_HEAVY_ANSWER");
-  expect(delivered).toContain("completed tool exchange");
-  expect(delivered).not.toContain("LARGE_RESULT");
+  expect(delivered).toContain("Output omitted");
+  expect(delivered).not.toContain("r".repeat(1_001));
 });
 
 it.each([
   [
-    "a dispatched poll that is still running",
+    "the output of a dispatched poll that is still running",
     {
-      extraResult: {
+      largeResult: {
         toolName: "dispatch_action",
-        isError: false,
         details: { tool: { name: "process" }, result: { details: { status: "running" } } },
       },
     },
@@ -817,13 +865,19 @@ it.each([
   ["a tagged silent final", { answerFields: mixedAnswer("<final>NO_REPLY</final>") }],
   ["a split tagged silent final", { answerFields: mixedAnswer("<final>NO_", "REPLY</final>") }],
   ["silence after reasoning", { answerFields: mixedAnswer("<think>checking</think>NO_REPLY") }],
+  ["the output of a running command", { largeResult: { details: { status: "running" } } }],
   [
-    "a missing result placeholder",
-    { extraResult: { isError: true, details: { reason: "missing_tool_result" } } },
+    "a long receipt whose target can still reply",
+    { largeResult: { toolName: "sessions_send", details: pendingSend } },
   ],
   [
-    "a retained process",
-    { extraResult: { isError: false, details: { status: "running", processId: "process-1" } } },
+    "a long list of children that are still running",
+    {
+      largeResult: {
+        toolName: "sessions_yield",
+        details: { status: "already_pending", pendingChildren: [{ childSessionKey: "child" }] },
+      },
+    },
   ],
   ["a call that never got its result", { unansweredCall: true }],
   [
@@ -892,6 +946,14 @@ it.each([
     "a settled result followed by a running one for the same call",
     { conflictingDetails: { status: "running", processId: "process-1" } },
   ],
+  [
+    "a note before the output that names more live processes than the kept start holds",
+    { largeText: `${processNote(1, 2, 3, 4, 5)}\n\n${"r".repeat(145_000)}` },
+  ],
+  [
+    "a note after the output that names more live processes than the kept end holds",
+    { largeText: `${"r".repeat(145_000)}\n${processNote(1, 2, 3, 4, 5)}\n` },
+  ],
 ] as const)("still fails an oversized tool exchange with %s", async (_case, options) => {
   const params = await sqliteSeedParams();
   const harness = selectedHarness();
@@ -947,6 +1009,7 @@ it.each([
   [true, { toolName: "other", details: { result: { details: { status: "running" } } } }],
   [true, { details: { persistedDetailsTruncated: true, originalDetailKeys: ["diff"] } }],
   [false, { details: { persistedDetailsTruncated: true, status: "running" } }],
+  [false, { details: { persistedDetailsTruncated: true, status: "already_pending" } }],
   [
     false,
     {
@@ -956,6 +1019,10 @@ it.each([
         status: "failed",
       },
     },
+  ],
+  [
+    false,
+    { details: { persistedDetailsTruncated: true, originalDetailKeys: ["completed", "pending"] } },
   ],
   [
     false,
@@ -976,7 +1043,13 @@ it.each([
   ],
   [false, { details: { persistedDetailsTruncated: true } }],
   [false, dispatchedResult({ status: "running" })],
+  [false, { details: pendingSend }],
+  [false, dispatchedResult(pendingSend)],
+  [false, { details: { completed: [], pending: ["run-1"] } }],
+  [true, { details: { completed: [{ runId: "run-1" }], pending: [] } }],
   [false, { details: { status: "approval-pending" } }],
+  [false, { details: { status: "yielded" } }],
+  [false, dispatchedResult({ status: "already_pending" })],
   [false, { details: { status: "interrupted", reason: "sessions_yield" } }],
   [false, { isError: true, details: { reason: "missing_tool_result" } }],
   [false, { isError: true, details: { openclawSyntheticMissingToolResult: true } }],
@@ -1017,7 +1090,7 @@ it("checks every saved result of the requested call across pages", async () => {
   expect(await settled([["call", 4]])).toBe(false);
 });
 
-it("omits tool details only from exchanges that completed with a visible answer", () => {
+it("shortens only oversized results of exchanges that completed with a visible answer", () => {
   const call = (id: string, timestamp: number, text = "") => ({
     ...assistantMessage(text, timestamp),
     content: [
@@ -1026,11 +1099,11 @@ it("omits tool details only from exchanges that completed with a visible answer"
     ],
     stopReason: "toolUse" as const,
   });
-  const result = (id: string, timestamp: number) => ({
+  const result = (id: string, timestamp: number, chars = 8_001) => ({
     role: "toolResult" as const,
     toolCallId: id,
     toolName: "read",
-    content: [{ type: "text" as const, text: "RESULT" }],
+    content: [{ type: "text" as const, text: "r".repeat(chars) }],
     isError: false,
     timestamp,
   });
@@ -1042,33 +1115,56 @@ it("omits tool details only from exchanges that completed with a visible answer"
     model: "automation-result",
   };
   const literal = assistantMessage("NO_REPLY\nNO_REPLY", 5);
+  const shortened = {
+    ...result("a", 3),
+    content: [
+      {
+        type: "text",
+        text: `${"r".repeat(1_000)}\n[Output omitted to fit the history allowance: 6001 characters. The saved transcript keeps it in full.]\n${"r".repeat(1_000)}`,
+      },
+    ],
+  };
+  for (const end of [[literal], [scheduled, answer]]) {
+    const before = [question, call("a", 2, "CHECKING")];
+    expect(omitLargeCodexToolResults([...before, result("a", 3), ...end])).toEqual({
+      messages: [...before, shortened, ...end],
+      calls: new Set(["2:a"]),
+    });
+  }
+  // A note about live processes has to survive whole, wherever it falls.
+  const unconfirmed =
+    "OpenClaw could not confirm that every process started by this command stopped. Use background: true for long-running services.";
+  for (const note of [processNote(1), unconfirmed]) {
+    for (const [before, after, kept] of [
+      [1_000 - note.length, 9_000, true],
+      [1_001 - note.length, 9_000, false],
+      [4_000, 4_000, false],
+      [9_000, 1_000 - note.length, true],
+      [9_000, 1_001 - note.length, false],
+    ] as const) {
+      const text = `${"r".repeat(before)}${note}${"r".repeat(after)}`;
+      const replayed = omitLargeCodexToolResults([
+        question,
+        call("a", 2),
+        { ...result("a", 3), content: [{ type: "text", text }] },
+        answer,
+      ]);
+      expect(JSON.stringify(replayed ?? "").includes(note)).toBe(kept);
+      expect(replayed !== undefined).toBe(kept);
+    }
+  }
+  // Ids can repeat across turns, and a result at the limit stays whole.
+  const kept = [call("a", 6), result("a", 7, 8_000), answer];
   expect(
-    omitCompletedCodexToolExchanges([question, call("a", 2), result("a", 3), literal])?.messages,
-  ).toEqual([question, literal]);
-  expect(
-    omitCompletedCodexToolExchanges([question, call("a", 2), result("a", 3), scheduled, answer])
-      ?.messages,
-  ).toEqual([question, scheduled, answer]);
-  const reused = [question, call("a", 2), result("a", 3), assistantMessage("ONE", 4)];
-  expect(
-    omitCompletedCodexToolExchanges([
-      ...reused,
+    omitLargeCodexToolResults([
+      question,
+      call("a", 2),
+      result("a", 3),
+      assistantMessage("ONE", 4),
       userMessage("AGAIN", 5),
-      call("a", 6),
-      result("a", 7),
-      answer,
+      ...kept,
     ]),
-  ).toMatchObject({ exchanges: 2, calls: new Set(["2:a", "6:a"]) });
-  const omitted = omitCompletedCodexToolExchanges([
-    question,
-    call("a", 2, "CHECKING"),
-    result("a", 3),
-    answer,
-  ]);
-  expect(omitted?.exchanges).toBe(1);
-  expect(JSON.stringify(omitted?.messages)).not.toContain("toolCall");
-  expect(JSON.stringify(omitted?.messages)).not.toContain("RESULT");
-  expect(JSON.stringify(omitted?.messages)).toContain("CHECKING");
+  ).toMatchObject({ messages: expect.arrayContaining(kept), calls: new Set(["2:a"]) });
   for (const rows of [
     ...[
       "[[reply_to_current]]",
@@ -1077,6 +1173,7 @@ it("omits tool details only from exchanges that completed with a visible answer"
       "<think>working</think>",
     ].map((text) => [question, call("a", 2), result("a", 3), assistantMessage(text, 9)]),
     [question, answer],
+    [question, call("a", 2), result("a", 3, 8_000), answer],
     [question, call("a", 2), call("a", 3), result("a", 4), result("a", 5), answer],
     [question, call("a", 2), result("a", 3), result("a", 4), answer],
     [question, call("a", 2), userMessage("STEER", 3), result("a", 4), answer],
@@ -1084,7 +1181,7 @@ it("omits tool details only from exchanges that completed with a visible answer"
     [question, result("a", 3), answer],
     [question, call("a", 2), result("a", 3), { ...answer, stopReason: "error" }],
   ]) {
-    expect(omitCompletedCodexToolExchanges(rows as AgentMessage[])).toBeUndefined();
+    expect(omitLargeCodexToolResults(rows as AgentMessage[])).toBeUndefined();
   }
 });
 

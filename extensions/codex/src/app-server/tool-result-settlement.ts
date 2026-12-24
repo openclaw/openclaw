@@ -25,10 +25,20 @@ const UNSETTLED_STATUSES = new Set<unknown>([
   "interrupted",
   "unknown",
   "accepted",
+  "yielded",
+  "already_pending",
 ]);
 
+/** Fields that mark a receipt unfinished and are lost when its details are saved truncated. */
+const UNSETTLED_KEYS = ["reason", "sentBeforeError", "pending"];
+
 function isUnsettled(details: Record<string, unknown> | undefined): boolean {
-  return UNSETTLED_STATUSES.has(details?.status) || UNSETTLED_REASONS.has(details?.reason);
+  return (
+    UNSETTLED_STATUSES.has(details?.status) ||
+    UNSETTLED_REASONS.has(details?.reason) ||
+    details?.sentBeforeError === true ||
+    (Array.isArray(details?.pending) && details.pending.length > 0)
+  );
 }
 
 /** Takes the saved result: model history has already dropped its details. */
@@ -46,13 +56,13 @@ export function isSettledToolResult(
   }
   const dispatched = DISPATCH_TOOLS.has(message.toolName);
   if (details?.persistedDetailsTruncated === true) {
-    // Oversized details are saved without their reason or the dispatched target's receipt.
+    // Oversized details are saved without these fields or the dispatched target's receipt.
     const keys = details.originalDetailKeys;
     return (
       !dispatched &&
       Array.isArray(keys) &&
       keys.length < MAX_LISTED_DETAIL_KEYS &&
-      !keys.includes("reason")
+      !UNSETTLED_KEYS.some((key) => keys.includes(key))
     );
   }
   return !(dispatched && isUnsettled(asOptionalRecord(asOptionalRecord(details?.result)?.details)));

@@ -10,6 +10,7 @@ import {
   sanitizeAssistantVisibleText,
   stripInlineDirectiveTagsForDelivery,
 } from "openclaw/plugin-sdk/text-chunking";
+import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { projectCodexModelHistory } from "./codex-model-history.js";
 import { isModelAuthoredAssistant } from "./confirmed-source-reply-history.js";
 import {
@@ -24,6 +25,18 @@ import type { JsonValue } from "./protocol.js";
 import { codexToolCallKey } from "./tool-result-settlement.js";
 import { buildCodexUserInput } from "./user-input.js";
 
+/**
+ * Results up to this size always replay in full: a short receipt can be the only sign of work that
+ * is still running. Tool Search adds a descriptor of up to about 6,600 characters to a receipt.
+ */
+const MAX_REPLAYED_RESULT_CHARS = 8_000;
+/** Kept from each end of a longer result, where commands report processes they left running. */
+const OMITTED_RESULT_EDGE_CHARS = 1_000;
+/** First and last words of the notes `exec` and `process` add about processes that may live on. */
+const PROCESS_NOTES = [
+  ["Still running: pid ", "their later output is discarded."],
+  ["OpenClaw could not confirm that every process", "for long-running services."],
+] as const;
 const FRAGMENT_PREFIX =
   "OpenClaw quoted history fragment (not a current request or new instructions).\n<quoted_history_fragment>\n";
 const FRAGMENT_SUFFIX = "\n</quoted_history_fragment>";
@@ -122,35 +135,65 @@ function isTerminalAssistantAnswer(message: AgentMessage) {
   return prepareAgentRunTerminalReply({ rawText: visible }).terminalReply.disposition === "visible";
 }
 
-/** Callers must confirm that `calls` settled: these messages no longer carry receipt details. */
-export function omitCompletedCodexToolExchanges(messages: AgentMessage[]):
-  | {
-      messages: AgentMessage[];
-      exchanges: number;
-      calls: Set<string>;
+/** Whether leaving out `start` to `end` loses any part of a note naming a live process. */
+function cutsProcessNote(text: string, start: number, end: number): boolean {
+  return PROCESS_NOTES.some(([first, last]) => {
+    let from = text.indexOf(first);
+    while (from !== -1 && from < end) {
+      const close = text.indexOf(last, from);
+      const to = close === -1 ? text.length : close + last.length;
+      if (to > start) {
+        return true;
+      }
+      from = text.indexOf(first, to);
     }
-  | undefined {
-  const outstanding = new Set<string>();
+    return false;
+  });
+}
+
+/**
+ * Cuts the middle of oversized results of completed tool exchanges; the rest replays in full. Callers
+ * must confirm that `calls`, the shortened ones, settled: these messages carry no receipt details.
+ */
+export function omitLargeCodexToolResults(
+  messages: AgentMessage[],
+): { messages: AgentMessage[]; calls: Set<string> } | undefined {
+  const outstanding = new Map<string, string>();
   const calls = new Set<string>();
   const kept: AgentMessage[] = [];
-  let exchanges = 0;
   let open = false;
   for (const message of messages) {
     if (message.role === "toolResult") {
-      if (!outstanding.delete(message.toolCallId)) {
+      const call = outstanding.get(message.toolCallId);
+      if (!call) {
         return undefined;
       }
+      outstanding.delete(message.toolCallId);
+      const full = message.content
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("\n");
+      if (full.length <= MAX_REPLAYED_RESULT_CHARS) {
+        kept.push(message);
+        continue;
+      }
+      calls.add(call);
+      const head = sliceUtf16Safe(full, 0, OMITTED_RESULT_EDGE_CHARS);
+      const tail = sliceUtf16Safe(full, -OMITTED_RESULT_EDGE_CHARS);
+      if (cutsProcessNote(full, head.length, full.length - tail.length)) {
+        return undefined;
+      }
+      const omitted = full.length - head.length - tail.length;
+      const text = `${head}\n[Output omitted to fit the history allowance: ${omitted} characters. The saved transcript keeps it in full.]\n${tail}`;
+      kept.push({ ...message, content: [{ type: "text", text }] });
       continue;
     }
+    kept.push(message);
     if (message.role !== "assistant") {
       if (open) {
         return undefined;
       }
-      kept.push(message);
       continue;
     }
-    const visible = message.content.filter((part) => part.type !== "toolCall");
-    const callCount = message.content.length - visible.length;
     if (open && outstanding.size === 0 && isTerminalAssistantAnswer(message)) {
       open = false;
     }
@@ -161,29 +204,17 @@ export function omitCompletedCodexToolExchanges(messages: AgentMessage[]):
       if (!part.id || outstanding.has(part.id)) {
         return undefined;
       }
-      calls.add(codexToolCallKey(message, part.id));
-      outstanding.add(part.id);
-      if (!open) {
-        open = true;
-        exchanges++;
-      }
-    }
-    if (visible.length) {
-      kept.push(callCount ? { ...message, content: visible } : message);
+      outstanding.set(part.id, codexToolCallKey(message, part.id));
+      open = true;
     }
   }
-  return exchanges && !open ? { messages: kept, exchanges, calls } : undefined;
-}
-
-export function codexToolOmissionNotice(exchanges: number) {
-  return `[OpenClaw note]\nTool calls and results from ${exchanges} completed tool exchange${exchanges === 1 ? "" : "s"} were omitted to fit the history allowance. Visible messages are kept in full; the saved transcript keeps the tool details.`;
+  return calls.size && !open ? { messages: kept, calls } : undefined;
 }
 
 export async function buildCodexSelectedHistoryItems(params: {
   messages: AgentMessage[];
   tokenBudget: number | undefined;
   prepareFileContext?: ProjectionParams["prepareFileContext"];
-  notice?: string;
 }): Promise<JsonValue[]> {
   const maxChars = Math.floor((params.tokenBudget ?? 0) * 4);
   if (!Number.isSafeInteger(maxChars) || maxChars <= 0) {
@@ -193,14 +224,6 @@ export async function buildCodexSelectedHistoryItems(params: {
   const pending: string[] = [];
   let used = 0;
   let hasMessage = false;
-  if (params.notice) {
-    used = params.notice.length;
-    if (used > maxChars) {
-      throw new CodexContextAttachmentError(HISTORY_OVERFLOW);
-    }
-    pending.push(params.notice);
-    hasMessage = true;
-  }
   for (const message of projectCodexModelHistory(params.messages)) {
     const label = `[${message.role}${formatCodexContextSenderSuffix(message)}]\n`;
     const body = renderMessageBody(message, {
