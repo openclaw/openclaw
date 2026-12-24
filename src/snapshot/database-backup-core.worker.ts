@@ -228,7 +228,7 @@ export async function capturePostgresSchema(params: {
   }
 }
 
-export function assertPostgresRestoreVersion(
+function assertPostgresRestoreVersion(
   descriptor: PortDescriptor,
   manifest: PostgresExportEnvelope,
 ) {
