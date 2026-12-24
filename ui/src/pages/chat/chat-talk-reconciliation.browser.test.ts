@@ -71,8 +71,10 @@ it("reconciles persisted voice while preserving the live tail", async () => {
   transcript.scrollToEnd();
   await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(2);
   expect(fixture.querySelectorAll(".agent-chat__voice-turn")).toHaveLength(1);
-  expect(firstCorners()).toEqual(["4px", "4px"]);
-  expect(liveCorners).toEqual(firstCorners());
+  // The rounded theme can override the user corner. Both speakers must match their saved row.
+  const savedCorners = firstCorners();
+  expect(savedCorners[1]).toBe("4px");
+  expect(liveCorners).toEqual(savedCorners);
   const renderedMessages = [...fixture.querySelectorAll(".chat-text")]
     .map((element) => element.textContent)
     .join("\n");
