@@ -453,6 +453,9 @@ export function getChatSessionProjection(
     }
     const retained: SessionProjectionEntry[] = [];
     for (const entry of current.entries.slice(0, cardIndex + 1)) {
+      if (entry.pending) {
+        continue;
+      }
       retained.push(
         isLocalPresentationMessage(entry.message) || !entry.live
           ? entry

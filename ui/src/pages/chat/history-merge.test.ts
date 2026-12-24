@@ -945,3 +945,42 @@ it("keeps the card below a still-pending send when history adds another client's
 
   expect(owner.chatMessages.indexOf(pendingSend)).toBeLessThan(indexOfId("usage-card-1"));
 });
+
+it("keeps a prior-branch pending send out of the rebuilt transcript when the leaf advances", () => {
+  const owner = emptyPane();
+  const scope: SessionProjectionScope = {
+    sessionKey: "agent:main:shared",
+    sessionId: "shared-session",
+    activeLeafEntryId: "leaf-1",
+  };
+  const card = {
+    role: "system",
+    content: "Usage cost (partial)",
+    timestamp: 1,
+    __openclaw: { id: "usage-card-1", localPresentation: true },
+  };
+  const pendingSend = message("user", "pending-send", { idempotencyKey: "run-9:user" });
+  const indexOfId = (id: string) =>
+    owner.chatMessages.findIndex((msg) => readSessionMessageIdentity(msg)?.id === id);
+  const indexOfSend = () =>
+    owner.chatMessages.findIndex(
+      (msg) => readSessionMessageIdentity(msg)?.idempotencyKey === "run-9:user",
+    );
+
+  snapshot(owner, [persistedMessage("user", "row-one", "srv-1", 1)], { scope });
+  reduceChat(owner, { type: "sendPending", runId: "run-9", message: pendingSend });
+  publishMessages(owner, [...owner.chatMessages, card], { scope });
+  expect(indexOfSend()).toBeLessThan(indexOfId("usage-card-1"));
+
+  snapshot(
+    owner,
+    [
+      persistedMessage("user", "row-one", "srv-1", 1),
+      persistedMessage("user", "other-branch", "srv-2", 2),
+    ],
+    { scope: { ...scope, activeLeafEntryId: "leaf-2" } },
+  );
+
+  expect(indexOfSend()).toBe(-1);
+  expect(indexOfId("usage-card-1")).toBeGreaterThan(-1);
+});
