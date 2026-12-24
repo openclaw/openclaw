@@ -390,6 +390,36 @@ describe("Gateway update run watcher", () => {
       expect(events).toEqual(["finished-started", "finished-sent", "activating-sent"]);
     });
 
+    it("sends once when the same finished run is read again while waiting", async () => {
+      const { prepared, waiting, wait } = startDuringStartup();
+      const first = finishedRun();
+      ledger.run = first;
+      wakeUpdateRunWatcher(first.runId);
+      await waiting.promise;
+      const reread = { ...first };
+      ledger.run = reread;
+      wakeUpdateRunWatcher(first.runId);
+      await vi.waitFor(() => expect(wait).toHaveBeenCalledTimes(2));
+      const laterSent = createDeferredCore();
+      ledger.notice.mockImplementation(async (run) => {
+        if (run.runId !== first.runId) {
+          laterSent.resolve();
+        }
+      });
+      prepared.resolve();
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      const later = beginRun();
+      later.phase = "activating";
+      later.origin = { sessionKey: "agent:main:main" };
+      wakeUpdateRunWatcher(later.runId);
+      await laterSent.promise;
+      const sent = ledger.notice.mock.calls.map(([run]) => run);
+      expect(sent.map((run) => run.runId)).toEqual([first.runId, later.runId]);
+      expect(sent[0]).toBe(reread);
+    });
+
     it("stops waiting when the Gateway stops", async () => {
       const { waiting, warn } = startDuringStartup();
       ledger.run = finishedRun();
