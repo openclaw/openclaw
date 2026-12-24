@@ -18,7 +18,7 @@ import {
 } from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { listFailedActivePluginIds } from "../plugins/runtime.js";
+import { listEnabledPluginsNotLoaded } from "../plugins/runtime.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
@@ -127,7 +127,7 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
             );
           }
         }
-        step.settlePluginConvergence &&= listFailedActivePluginIds().length === 0;
+        step.settlePluginConvergence &&= listEnabledPluginsNotLoaded().length === 0;
         getAsyncWorkSignal()?.throwIfAborted();
         step.endedAtMs = Date.now();
       } catch (error) {
@@ -168,14 +168,18 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
 }
 
 async function attachInstallerGitWrapper(previous: string, prefix: string): Promise<void> {
-  const { error } = await retireStandaloneGitWrapper({
-    previousRoot: path.resolve(prefix, previous),
-    replacementRoot: path.join(prefix, "openclaw"),
-  }).catch((e: unknown) => ({
-    error: `Could not attach the installer Git wrapper to the release launcher: ${String(e)}`,
-  }));
-  if (error) {
-    log.warn(error);
+  try {
+    const { error } = await retireStandaloneGitWrapper({
+      previousRoot: path.resolve(prefix, previous),
+      replacementRoot: path.join(prefix, "openclaw"),
+    });
+    if (error) {
+      log.warn(error);
+    }
+  } catch (error) {
+    log.warn(
+      `Could not attach the installer Git wrapper to the release launcher: ${String(error)}`,
+    );
   }
 }
 
@@ -200,13 +204,11 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       );
       await attachInstallerGitWrapper(trial.previous, prefix);
       await settleOwedServiceDefinition(trial.runId);
-      const failedPlugins = listFailedActivePluginIds();
-      if (failedPlugins.length > 0) {
-        await recordUpdateRunStepAsync(trial.runId, {
-          step: "warning:plugins-not-loaded",
-          status: "completed",
-          detail: `Plugins not loaded after the update: ${failedPlugins.join(", ")}. Run \`${formatCliCommand("openclaw plugins doctor")}\` to see why.`,
-        }).catch((e: unknown) => log.warn(`Could not record failed plugins: ${String(e)}`));
+      const failedPlugins = listEnabledPluginsNotLoaded().join(", ");
+      if (failedPlugins) {
+        const detail = `Run \`${formatCliCommand("openclaw plugins doctor")}\` to see why these plugins did not load after the update: ${failedPlugins}`;
+        const row = { step: "warning:plugins-not-loaded", status: "completed", detail } as const;
+        await recordUpdateRunStepAsync(trial.runId, row).catch((e: unknown) => log.warn(String(e)));
       }
     }
     if (!trial.reported) {

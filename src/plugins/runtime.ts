@@ -515,10 +515,10 @@ export function getActivePluginRegistry(): PluginRegistry | null {
   return state.activeRegistry;
 }
 
-/** Enabled plugins that failed to load in the serving registry. */
-export function listFailedActivePluginIds(): string[] {
+/** Enabled plugins that are not serving, including those refused before registration. */
+export function listEnabledPluginsNotLoaded(): string[] {
   return (getActivePluginRegistry()?.plugins ?? []).flatMap((plugin) =>
-    plugin.status === "error" && plugin.activated === true ? [plugin.id] : [],
+    plugin.status === "error" && plugin.enabled ? [plugin.id] : [],
   );
 }
 

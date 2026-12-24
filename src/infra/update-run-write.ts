@@ -98,6 +98,7 @@ export function applyUpdateRunStep(
       "recovery-artifact-cleanup",
       "warning:recovery-artifact-cleanup",
       "warning:release-cleanup",
+      "warning:plugins-not-loaded",
       "diagnostic:recovery-artifact-cleanup",
       "finalize:owed:service-definition",
       "plugins",

@@ -1614,24 +1614,36 @@ it.each([
   },
 );
 
-it.each(["succeeded", "rolled-back"] as const)(
-  "names enabled plugins that did not load after a %s update",
-  async (status) => {
+it.each([
+  ["succeeded", false],
+  ["succeeded", true],
+  ["rolled-back", false],
+] as const)(
+  "names enabled plugins that did not load after a %s update (already settled: %s)",
+  async (status, settled) => {
     await useState("openclaw-trial-plugin-errors-");
     openOpenClawStateDatabase({ env: process.env });
     const registry = createEmptyPluginRegistry();
     registry.plugins.push(
-      createPluginRecord({ id: "broken", status: "error", activated: true, error: "boom" }),
-      createPluginRecord({ id: "off", status: "error", activated: false, error: "boom" }),
-      createPluginRecord({ id: "working", status: "loaded", activated: true }),
+      createPluginRecord({ id: "broken", status: "error", error: "boom" }),
+      createPluginRecord({ id: "too-old", status: "error", activated: false, error: "too old" }),
+      createPluginRecord({ id: "off", status: "error", enabled: false, error: "boom" }),
+      createPluginRecord({ id: "disabled", status: "disabled", enabled: false }),
+      createPluginRecord({ id: "working", status: "loaded" }),
     );
     setActivePluginRegistry(registry);
     try {
       const run = await writes.createUpdateRunAsync({ trigger: "cli" });
-      await writeTrial({
+      const trial: Trial = {
         ...trialFor(run.runId, status === "succeeded" ? "committed" : "rolled-back"),
+        reported: settled,
         outcome: { status, at: Date.now() },
-      });
+      };
+      await writeTrial(trial);
+      if (settled) {
+        await settleTrialHistory(trial);
+        expect((await getUpdateRunAsync(run.runId))?.finishedAtMs).not.toBeNull();
+      }
       const work = new AsyncWorkScope();
       await work.run(bootReady);
       await Promise.all(backgroundWork);
@@ -1641,7 +1653,7 @@ it.each(["succeeded", "rolled-back"] as const)(
       expect(updateRunWarningMessages(finished!.steps)).toEqual(
         status === "succeeded"
           ? [
-              "Plugins not loaded after the update: broken. Run `openclaw plugins doctor` to see why.",
+              "Run `openclaw plugins doctor` to see why these plugins did not load after the update: broken, too-old",
             ]
           : [],
       );
@@ -1651,14 +1663,45 @@ it.each(["succeeded", "rolled-back"] as const)(
   },
 );
 
-it.each([true, false])(
-  "keeps plugin convergence owed while an enabled plugin is not loaded (broken=%s)",
-  async (broken) => {
+it("keeps the diagnostic command when the plugin list exceeds the step text limit", async () => {
+  await useState("openclaw-trial-plugin-limit-");
+  openOpenClawStateDatabase({ env: process.env });
+  const registry = createEmptyPluginRegistry();
+  for (let index = 0; index < 100; index += 1) {
+    registry.plugins.push(createPluginRecord({ id: `broken-plugin-${index}`, status: "error" }));
+  }
+  setActivePluginRegistry(registry);
+  try {
+    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    await writeTrial({
+      ...trialFor(run.runId, "committed"),
+      outcome: { status: "succeeded", at: Date.now() },
+    });
+    const work = new AsyncWorkScope();
+    await work.run(bootReady);
+    await Promise.all(backgroundWork);
+    await work.drain();
+    const [message] = updateRunWarningMessages((await getUpdateRunAsync(run.runId))!.steps);
+    expect(message).toContain("Run `openclaw plugins doctor` to see why");
+    expect(message).toContain("broken-plugin-0");
+    expect(message).not.toContain("broken-plugin-99");
+  } finally {
+    resetPluginRuntimeStateForTest();
+  }
+});
+
+it.each([
+  { broken: true, activated: true },
+  { broken: true, activated: false },
+  { broken: false, activated: true },
+])(
+  "keeps plugin convergence owed while an enabled plugin is not loaded ($broken, $activated)",
+  async ({ broken, activated }) => {
     await useState("openclaw-trial-plugin-owed-");
     openOpenClawStateDatabase({ env: process.env });
     const registry = createEmptyPluginRegistry();
     registry.plugins.push(
-      createPluginRecord({ id: "example", status: broken ? "error" : "loaded", activated: true }),
+      createPluginRecord({ id: "example", status: broken ? "error" : "loaded", activated }),
     );
     setActivePluginRegistry(registry);
     try {
