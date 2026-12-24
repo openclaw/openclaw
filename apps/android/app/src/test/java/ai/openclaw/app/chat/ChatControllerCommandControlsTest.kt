@@ -325,7 +325,10 @@ class ChatControllerCommandControlsTest {
           chatControllerTestSetup {
             respond("sessions.create") { paramsJson ->
               val firstUnsupported =
-                json.parseToJsonElement(paramsJson.orEmpty()).jsonObject.keys.firstOrNull { it in unsupported }
+                json
+                  .parseToJsonElement(paramsJson.orEmpty())
+                  .jsonObject.keys
+                  .firstOrNull { it in unsupported }
               if (firstUnsupported != null) {
                 throw GatewayRequestRejected(
                   ErrorShape(
