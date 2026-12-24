@@ -116,7 +116,7 @@ function activeProviderFromTalk(talk: TalkConfig): string | undefined {
   if (!provider || isBlockedObjectKey(provider.toLowerCase())) {
     return undefined;
   }
-  return talk.providers ? findNormalizedProviderKey(talk.providers, provider) : provider;
+  return providerIds.length > 0 ? findNormalizedProviderKey(talk.providers, provider) : provider;
 }
 
 export function resolveConfiguredTalkSpeechProviderId(
