@@ -18,7 +18,6 @@ import { mcpCallToolResultSchema } from "./mcp-sdk-compatibility.js";
 const TASK_META_KEY = `openclaw/mcpTask:${randomUUID()}`;
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const MIN_POLL_INTERVAL_MS = 500;
-const MAX_POLL_INTERVAL_MS = 60_000;
 const UNREACHABLE_SERVER_GRACE_MS = 5 * 60_000;
 const JSON_RPC_INTERNAL_ERROR = -32603;
 const CANCEL_CONFIRMATION_MS = 10_000;
@@ -165,10 +164,7 @@ export function createFollowedMcpTask(params: {
         }
         try {
           await sleepWithAbort(
-            Math.min(
-              Math.max(task.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS, MIN_POLL_INTERVAL_MS),
-              MAX_POLL_INTERVAL_MS,
-            ),
+            Math.max(task.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS, MIN_POLL_INTERVAL_MS),
             ended,
           );
           if (lostAccess()) {

@@ -320,13 +320,12 @@ function prepareExecExitWake(
     ? `MCP job ${status === "completed" ? "finished" : "did not return a result"} (${session.id}, ${duration})`
     : `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${duration})`;
   const recent = session.tail;
-  const output =
-    session.mcpTask && session.hasNonWhitespaceOutput
-      ? wrapExternalContent(recent.trim(), { source: "api" })
-      : recent.trim();
+  const present = (text: string) =>
+    text && session.mcpTask ? wrapExternalContent(text, { source: "api" }) : text;
+  const output = present(recent.trim());
   let summary = output ? `${header}:\n${output}` : `${header} with no output.`;
   if (!output && session.hasNonWhitespaceOutput) {
-    const earlier = tail(session.aggregated.trimEnd()).trimStart();
+    const earlier = present(tail(session.aggregated.trimEnd()).trimStart());
     const log = session.outputFile
       ? renderExecOutputFile(session.outputFile)
       : renderExecDroppedOutputNote(session).trimEnd() || "Use process log for the full output.";

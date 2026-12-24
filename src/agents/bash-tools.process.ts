@@ -238,7 +238,7 @@ export function collectFinishedProcess(
     details: finishedSessionDetails(finished.id, finished),
     acknowledge: () => {
       delivery.acknowledge();
-      acknowledgeFinished(finished, reader);
+      acknowledgeFinished(finished, reader, !outputDropped);
     },
   };
 }
@@ -308,7 +308,11 @@ function processOutputResult(
 function acknowledgeFinished(
   finished: ProcessSession,
   reader: Pick<ProcessToolDefaults, "agentId" | "sessionKey" | "runId"> | undefined,
+  complete: boolean,
 ): void {
+  if (finished.mcpTask && (!complete || finished.mcpTaskImages)) {
+    return;
+  }
   const unreported = finished.mcpTask && !hasDeliveredExit(finished);
   acknowledgeNotifyOnExitFrom(finished, reader);
   if (unreported && hasDeliveredExit(finished) && reader?.runId) {
@@ -657,7 +661,7 @@ export function createProcessTool(
           });
           return ended
             ? attachInternalToolResultAcknowledgement(result, () =>
-                acknowledgeFinished(record, defaults),
+                acknowledgeFinished(record, defaults, slice.trim() === record.aggregated.trim()),
               )
             : result;
         }
