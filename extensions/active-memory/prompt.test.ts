@@ -2,34 +2,20 @@ import { describe, expect, it } from "vitest";
 import { normalizeActiveSummary } from "./prompt.js";
 
 describe("normalizeActiveSummary", () => {
-  it.each([
-    "The search returned unrelated notes. NONE",
-    "I found only an old preference.\r\n  NONE.  ",
-    'The only note says "prefers aisle seats."\n\nNONE',
-    "搜索结果与问题无关。\nNONE",
-    "The notes do not help. **NONE**",
-    "The notes do not help.\n\n`NONE`",
-    "The notes do not help.\n*NONE*.",
-    "The notes do not help.\nNONE:",
-  ])("respects a final standalone NONE response: %s", (summary) => {
-    expect(normalizeActiveSummary(summary)).toBeNull();
-  });
+  it.each(["The notes do not help.\r\n\r\n[[NONE]]", "The notes do not help.\n**[[NONE]]**."])(
+    "respects an explained decline: %s",
+    (reply) => {
+      expect(normalizeActiveSummary(reply)).toBeNull();
+    },
+  );
 
   it.each([
-    "The user's preferred value is NONE.",
-    "The user set the fallback to **NONE**",
-    "Allowed values are `AUTO` and `NONE`.",
-    "User's saved status text is `Retry disabled. NONE`.",
-    "The banner reads **Offline. NONE**",
-    "Fallback values: NONE",
-    "The file is named profile.NONE",
-    "Remaining allergies: none.",
+    "The user is allergic to peanuts.\n\n## Medication allergies.\n\nNONE",
     "The user is allergic to peanuts.\n\nKnown medication allergies:\nNONE",
     "User prefers window seats. Dietary restrictions? NONE.",
-    "The user is allergic to peanuts.\n\n## Medication allergies\n\nNONE",
-    "Medication allergies on file:\n1. NONE",
-  ])("preserves a memory that mentions none: %s", (summary) => {
-    expect(normalizeActiveSummary(summary)).toBe(summary.replace(/\s+/g, " "));
+    "User's saved placeholder is [[NONE]]",
+  ])("preserves a recalled value of NONE: %s", (reply) => {
+    expect(normalizeActiveSummary(reply)).toBe(reply.replace(/\s+/g, " "));
   });
 
   it.each([

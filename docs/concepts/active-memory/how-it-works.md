@@ -25,7 +25,8 @@ flowchart LR
 The deep-recall sub-agent can call only the configured memory recall tools (see
 [Memory tools](/concepts/active-memory/memory-tools#memory-tools)). If the connection between the query and
 available memory is weak, it returns `NONE` and the main reply proceeds without
-extra context. Intentional no-intent skips and unavailable recall add only a
+extra context. If the sub-agent explains itself first, it ends the reply with
+`[[NONE]]` on its own line, which counts as the same answer. Intentional no-intent skips and unavailable recall add only a
 fixed, bounded outcome note.
 
 Active memory is a conversational enrichment feature, not a platform-wide

@@ -38,10 +38,11 @@ promptAppend: "Prefer stable long-term preferences over one-off events."
 `config.promptOverride` replaces the default prompt entirely (conversation
 context is still appended afterward). Not recommended unless deliberately
 testing a different recall contract — the default prompt is tuned to return
-either `NONE` or compact user-fact context for the main model:
+either `NONE` or compact user-fact context for the main model. A reply that
+contains other text counts as no memory only when its last line is `[[NONE]]`:
 
 ```json5
-promptOverride: "You are a memory search agent. Return NONE or one compact user fact."
+promptOverride: "You are a memory search agent. Return NONE or one compact user fact. If you explain a NONE, end with [[NONE]] on its own line."
 ```
 
 ## Transcript persistence
