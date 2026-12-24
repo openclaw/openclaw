@@ -30,12 +30,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { codexAppInventoryResponse } from "./app-inventory.test-helpers.js";
 import * as clientCleanup from "./attempt-client-cleanup.js";
 import { codexTestTurnIds, nativeCommandItem } from "./codex-app-server.test-fixtures.js";
-import { unavailableStatus } from "./computer-use-status.js";
-import * as computerUse from "./computer-use.js";
-import {
-  resolveCodexComputerUseConfig,
-  resolveCodexSupervisionAppServerRuntimeOptions,
-} from "./config.js";
+import { createComputerUseRequest } from "./computer-use.test-support.js";
+import { resolveCodexSupervisionAppServerRuntimeOptions } from "./config.js";
 import * as elicitationBridge from "./elicitation-bridge.js";
 import { CodexEphemeralTurn } from "./ephemeral-turn.js";
 import { CodexNativeToolLifecycleProjector } from "./event-projector-native-tool-lifecycle.js";
@@ -165,6 +161,27 @@ function pendingSide() {
   const turnStarted = createDeferred<void>();
   const client = useClient({ completeTurn: false, onTurnStart: turnStarted.resolve });
   return { client, turnStarted };
+}
+
+function scriptComputerUse(
+  client: ReturnType<typeof createFakeClient>,
+  setup: Parameters<typeof createComputerUseRequest>[0],
+) {
+  const request = createComputerUseRequest(setup);
+  scriptRequests(client, {
+    "plugin/list": (params) => request("plugin/list", params),
+    "plugin/read": (params) => request("plugin/read", params),
+    "mcpServerStatus/list": (params) => request("mcpServerStatus/list", params),
+    "thread/start": (params) => request("thread/start", params),
+    "mcpServer/tool/call": (params) => request("mcpServer/tool/call", params),
+    "thread/unsubscribe": (params) =>
+      isJsonObject(params) &&
+      typeof params.threadId === "string" &&
+      params.threadId.startsWith("computer-use-probe-thread-")
+        ? request("thread/unsubscribe", params)
+        : {},
+  });
+  return request;
 }
 
 function blockedTool(message?: string) {
@@ -933,66 +950,123 @@ describe("runCodexAppServerSideQuestion", () => {
     },
   );
 
-  it("keeps Computer Use consent for its native plugin on a side question", async () => {
-    const { client, turnStarted } = pendingSide();
-    const readiness = vi.spyOn(computerUse, "ensureCodexComputerUse").mockResolvedValue({
-      ...unavailableStatus(resolveCodexComputerUseConfig({}), "check_failed", "fixture"),
-      ready: true,
+  it.each([
+    {
+      label: "implicit enablement",
+      computerUse: { autoInstall: true },
+      pluginName: "computer-use",
+      mcpServerName: "computer-use",
+      marketplaceName: "desktop-tools",
+    },
+    {
+      label: "unified Computer Use",
+      computerUse: {
+        enabled: true,
+        pluginName: "unified-computer-use",
+        mcpServerName: "cua_repl",
+        marketplaceName: "openai-bundled",
+      },
       pluginName: "unified-computer-use",
       mcpServerName: "cua_repl",
       marketplaceName: "openai-bundled",
-    });
-    const requestApproval = vi.fn(async () => ({ id: "plugin:side-computer-use" }));
-    const waitForApproval = vi.fn(async () => ({
-      decision: "allow-once" as const,
-      terminalReason: undefined,
-    }));
-    const run = runSide(
-      { hostCapabilities: { ...TEST_HOST_CAPABILITIES, requestApproval, waitForApproval } },
-      {
-        pluginConfig: {
-          appServer: { mode: "yolo" },
-          codexPlugins: { enabled: true, plugins: {} },
-          computerUse: { enabled: true, marketplaceName: "openai-bundled" },
+    },
+  ])(
+    "limits side-question Computer Use consent to the ready plugin with $label",
+    async ({ computerUse, pluginName, mcpServerName, marketplaceName }) => {
+      const { client, turnStarted } = pendingSide();
+      scriptComputerUse(client, {
+        installed: true,
+        pluginName,
+        mcpServerName,
+        localMarketplace: {
+          name: marketplaceName,
+          path: `/marketplaces/${marketplaceName}/.agents/plugins/marketplace.json`,
         },
-      },
-    );
-    await waitForTurn(turnStarted.promise, run);
-    try {
-      emitItem(client, "started", {
-        type: "mcpToolCall",
-        id: "side-desktop",
-        server: "cua_repl",
-        tool: "show",
-        arguments: {},
-        status: "inProgress",
-        pluginId: "unified-computer-use@openai-bundled",
       });
-      await expect(
-        client.handleRequest({
-          id: "side-desktop-approval",
-          method: "mcpServer/elicitation/request",
-          params: {
-            ...codexTestTurnIds("side-thread"),
-            serverName: "cua_repl",
-            mode: "form",
-            message: "Allow desktop access?",
+      const requestApproval = vi.fn(async () => ({ id: "plugin:side-computer-use" }));
+      const waitForApproval = vi.fn(async () => ({
+        decision: "allow-once" as const,
+        terminalReason: undefined,
+      }));
+      const run = runSide(
+        { hostCapabilities: { ...TEST_HOST_CAPABILITIES, requestApproval, waitForApproval } },
+        {
+          pluginConfig: {
+            appServer: { mode: "yolo" },
+            codexPlugins: { enabled: true, plugins: {} },
+            computerUse,
           },
-        }),
-      ).resolves.toMatchObject({ action: "accept" });
-      expect(readiness).toHaveBeenCalledWith(
-        expect.objectContaining({
-          overrides: { autoInstall: false, strictReadiness: false },
-        }),
+        },
       );
-      expect(requestApproval).toHaveBeenCalledOnce();
-      expect(waitForApproval).toHaveBeenCalledOnce();
-    } finally {
-      completeSide(client);
-      await expect(run).resolves.toEqual({ text: "Side answer." });
-      readiness.mockRestore();
-    }
-  });
+      await waitForTurn(turnStarted.promise, run);
+      try {
+        for (const [marketplace, action] of [
+          ["other-marketplace", "decline"],
+          [marketplaceName, "accept"],
+        ]) {
+          const item = {
+            type: "mcpToolCall",
+            id: `side-desktop-${marketplace}`,
+            server: mcpServerName,
+            tool: "show",
+            arguments: {},
+            pluginId: `${pluginName}@${marketplace}`,
+          };
+          emitItem(client, "started", { ...item, status: "inProgress" });
+          await expect(
+            client.handleRequest({
+              id: `side-desktop-approval-${marketplace}`,
+              method: "mcpServer/elicitation/request",
+              params: {
+                ...codexTestTurnIds("side-thread"),
+                serverName: mcpServerName,
+                mode: "form",
+                message: "Allow desktop access?",
+              },
+            }),
+          ).resolves.toMatchObject({ action });
+          emitItem(client, "completed", { ...item, status: "completed" });
+        }
+        expect(requestApproval).toHaveBeenCalledOnce();
+        expect(waitForApproval).toHaveBeenCalledOnce();
+      } finally {
+        completeSide(client);
+        await expect(run).resolves.toEqual({ text: "Side answer." });
+      }
+    },
+  );
+
+  it.each([
+    {
+      label: "missing installation",
+      setup: { installed: false },
+      strictReadiness: false,
+      reason: "plugin_not_installed",
+    },
+    {
+      label: "failed strict readiness",
+      setup: { installed: true, liveTestFailures: 2 },
+      strictReadiness: true,
+      reason: "live_test_failed",
+    },
+  ])(
+    "refuses Computer Use side questions on $label",
+    async ({ setup, strictReadiness, reason }) => {
+      const client = useClient();
+      const request = scriptComputerUse(client, setup);
+      await expect(
+        runSide({}, { pluginConfig: { computerUse: { autoInstall: true, strictReadiness } } }),
+      ).rejects.toMatchObject({
+        cause: { status: expect.objectContaining({ reason }) },
+        userMessage: expect.stringContaining("/codex computer-use status"),
+      });
+      expect(client.request.mock.calls.map(([method]) => method)).not.toContain("thread/fork");
+      expect(client.request.mock.calls.map(([method]) => method)).not.toContain("plugin/install");
+      expect(
+        vi.mocked(request).mock.calls.filter(([method]) => method === "mcpServer/tool/call"),
+      ).toHaveLength(strictReadiness ? 2 : 0);
+    },
+  );
 
   it("routes a remote-exec side question through the injected sandbox environment", async () => {
     const client = createPendingClient();

@@ -31,7 +31,11 @@ import {
   isCodexAppServerIndeterminateRequestCancellationError,
   type CodexAppServerClient,
 } from "./client.js";
-import { ensureCodexComputerUse, type CodexComputerUseStatus } from "./computer-use.js";
+import {
+  CodexComputerUseSetupError,
+  ensureCodexComputerUse,
+  type CodexComputerUseStatus,
+} from "./computer-use.js";
 import { readCodexEffectiveConfig } from "./config-layer-policy.js";
 import {
   canUseCodexModelBackedApprovalsReviewerForModel,
@@ -780,13 +784,35 @@ export async function runCodexAppServerSideQuestion(
                 if (computerUseConfig.enabled) {
                   computerUse = await ensureCodexComputerUse({
                     client: forkClient,
+                    request: (method, requestParams, options) => {
+                      if (method === "thread/unsubscribe") {
+                        return forkClient.request(method, requestParams, options);
+                      }
+                      const scoped = currentRequestOptions();
+                      return forkClient.request(method, requestParams, {
+                        ...scoped,
+                        timeoutMs: Math.min(
+                          options?.timeoutMs ?? scoped.timeoutMs,
+                          scoped.timeoutMs,
+                        ),
+                      });
+                    },
                     pluginConfig,
                     config: params.cfg,
                     agentDir: params.agentDir,
                     timeoutMs: appServer.requestTimeoutMs,
                     signal: runAbortController.signal,
                     assertCurrent: assertCurrentBinding,
-                    overrides: { autoInstall: false, strictReadiness: false },
+                    overrides: { enabled: true, autoInstall: false },
+                  }).catch((error: unknown) => {
+                    if (error instanceof CodexComputerUseSetupError) {
+                      throw new CodexSideQuestionUnavailableError(error.message, {
+                        cause: error,
+                        userMessage:
+                          "Computer Use isn’t ready for this side question. Run /codex computer-use status, or ask in the chat to run its normal setup.",
+                      });
+                    }
+                    throw error;
                   });
                 }
               }

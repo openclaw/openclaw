@@ -74,7 +74,7 @@ After changing Computer Use config, use `/new` or `/reset` in the affected chat 
 
 With this config:
 
-- OpenClaw checks Computer Use before each Codex-mode turn that has the native Codex tools. If it is missing, OpenClaw installs or re-enables the plugin from a marketplace Codex has already discovered. If the MCP server still is not available, the turn fails before the thread starts.
+- OpenClaw checks Computer Use before each Codex-mode turn that has the native Codex tools. Normal turns can install or re-enable the plugin from a marketplace Codex has already discovered. Side questions require the plugin to be ready. If the MCP server is unavailable, the turn fails before the thread starts.
 - Turns without native tools, such as turns in an active [OpenClaw sandbox](/plugins/codex-harness/approval-and-sandbox#approval-and-sandbox-modes), skip the check and install. Skipping does not disable a Computer Use plugin already installed in the Codex home.
 - For isolated agent homes, OpenClaw also installs the signed Computer Use service app from your desktop app and verifies its signature. It does not change user-scoped homes or an explicit `CODEX_HOME`.
 

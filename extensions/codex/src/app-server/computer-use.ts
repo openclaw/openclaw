@@ -61,7 +61,7 @@ import {
 
 export type { CodexComputerUseStatus } from "./computer-use-status.js";
 
-class CodexComputerUseSetupError extends Error {
+export class CodexComputerUseSetupError extends Error {
   readonly status: CodexComputerUseStatus;
 
   constructor(status: CodexComputerUseStatus) {
