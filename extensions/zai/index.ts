@@ -45,8 +45,8 @@ const PROVIDER_ID = "zai";
 const PROVIDER_ALIASES = Object.entries(manifest.modelCatalog.aliases)
   .filter(([, target]) => target.provider === PROVIDER_ID)
   .map(([alias]) => alias);
+const RETRY_AFTER_SUFFIX = /; Retry-After: \S+ seconds$/;
 const PLAN_WINDOW_CODES = new Set([
-  "1113",
   "1308",
   "1309",
   "1310",
@@ -103,7 +103,7 @@ function withPlanWindowErrors(streamFn: StreamFn): StreamFn {
           if (!code || !PLAN_WINDOW_CODES.has(code)) {
             return;
           }
-          const text = message.errorMessage?.replace(/; Retry-After: \S+ seconds$/, "");
+          const text = message.errorMessage?.replace(RETRY_AFTER_SUFFIX, "");
           const detail = /^429\b:?\s*(.*)$/s.exec(text ?? "")?.[1];
           if (detail === undefined || !isPlanWindowDetail(detail, code)) {
             return;
@@ -368,6 +368,15 @@ export default defineSingleProviderPluginEntry({
         preserveExisting: true,
         synthesize: true,
       }),
+    classifyFailoverReason: ({ code, status, errorMessage }) => {
+      if (code?.trim() !== "1113") {
+        return undefined;
+      }
+      return status === 429 ||
+        (status === undefined && errorMessage.replace(RETRY_AFTER_SUFFIX, "") === "429")
+        ? "billing"
+        : undefined;
+    },
     matchesPrimaryResponseContextOverflow: (code) => code === "1261",
     matchesContextOverflowError: ({ code, status, errorMessage, provider }) => {
       const route = normalizeLowercaseStringOrEmpty(provider);

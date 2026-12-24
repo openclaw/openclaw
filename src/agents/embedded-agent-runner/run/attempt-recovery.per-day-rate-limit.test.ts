@@ -36,7 +36,7 @@ function recoverRateLimit(scenario: Parameters<typeof recoverAfterTransportDrop>
 
 async function fetchRateLimit(
   pluginId: "openrouter" | "zai",
-  error: { code: string | number; message: string; type?: string; detail?: string },
+  error: { code: string | number; message?: string; type?: string; detail?: string },
   retryAfter?: string,
 ) {
   const { default: plugin } = await loadBundledPluginFacade<{
@@ -199,17 +199,23 @@ it("skips retries for a China-region Z.AI enterprise expiry over HTTP", async ()
 });
 
 it.each([
-  { message: "", type: "insufficient_quota" },
-  { message: "", detail: "Insufficient balance" },
-  { message: "   ", detail: "Insufficient balance" },
-])("preserves structured billing on a blank Z.AI 429 (%j)", async (evidence) => {
-  const { assistant, provider } = await fetchRateLimit("zai", { code: "1113", ...evidence });
+  { code: "1113" },
+  { code: "1113", message: "" },
+  { code: 1113, message: "   " },
+  { code: 1113, message: "   ", retryAfter: "1" },
+  { code: "1113", message: "", type: "insufficient_quota" },
+  { code: "1113", message: "", detail: "Insufficient balance" },
+  { code: "1113", message: "   ", detail: "Insufficient balance" },
+])("classifies Z.AI HTTP 429 code 1113 as billing (%j)", async ({ retryAfter, ...error }) => {
+  const { assistant, provider } = await fetchRateLimit("zai", error, retryAfter);
   expect(classifyAssistantFailoverReason(assistant, { providerOwner: provider })).toBe("billing");
+  const fixture = await recoverRateLimit({ assistant, providerOwner: provider });
+  expect(fixture.recovery.action).toBe("proceed");
+  expect(sleepWithAbort).not.toHaveBeenCalled();
 });
 
 it.each([
   ["1308", "proceed", 0],
-  ["1113", "proceed", 0],
   ["1314", "proceed", 0],
   ["1316", "proceed", 0],
   ["1302", "retry", 1],
@@ -241,7 +247,7 @@ it.each([
   ["1308", '429 {"code":"1308"}'],
   ["1308", '429 {"code":"1308"}; Retry-After: 30 seconds'],
   ["1314", "429 status code (no body); Retry-After: 0.5 seconds"],
-  ["1113", '429: {"code":1113}'],
+  ["1316", '429: {"code":1316}'],
   [
     "1314",
     "429 Your enterprise package has expired. Please contact your enterprise administrator.",
