@@ -97,6 +97,26 @@ async function writeSource(root: string, body: string) {
   return file;
 }
 
+it("preserves pre-1970 fractional timestamps and file contents", async () => {
+  const source = await writeSource(tempDirs.make("backup-fractional-mtime-"), "historical content");
+  const mtime = new Date(-500);
+  await fs.utimes(source, mtime, mtime);
+  expect((await fs.stat(source)).mtimeMs).toBe(-500);
+
+  const chunks: Buffer[] = [];
+  await collectArchive(source, chunks);
+  const entries: Array<{ path: string; body: string; mtime: number | undefined }> = [];
+  await tar.list({
+    input: Buffer.concat(chunks),
+    async onEntry(entry) {
+      entries.push({ path: entry.path, body: await entry.text(), mtime: entry.mtime?.getTime() });
+    },
+  });
+  expect(entries).toEqual([{ path: "payload", body: "historical content", mtime: -500 }]);
+  expect(await fs.readFile(source, "utf8")).toBe("historical content");
+  expect((await fs.stat(source)).mtimeMs).toBe(-500);
+});
+
 it("archives a source whose exact file ID exceeds Number precision", async () => {
   const source = path.join(tempDirs.make("backup-exact-identity-"), "payload.txt");
   const payload = "exact file identity";

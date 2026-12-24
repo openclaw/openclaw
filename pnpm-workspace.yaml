@@ -78,7 +78,7 @@ overrides:
   qs: 6.17.1
   node-domexception: "npm:@nolyfill/domexception@1.0.28"
   typebox: 1.4.5
-  tar: 8.0.5
+  tar: 8.1.2
   tough-cookie: 6.0.2
   "tsdown>rolldown-plugin-dts": 0.28.8
   # Keep both Lit analyzers on the same classic compiler until they support native TS7.
