@@ -535,13 +535,17 @@ it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
     await runCleanup(scope !== "reset", quietRuntime(), scope === "full uninstall");
 
     if (!windows) {
-      for (const file of [launcher, entry, node]) {
+      for (const file of [launcher, node]) {
         await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
       }
     } else {
       expect(await fs.readFile(launcher)).toEqual(content);
-      expect(await fs.readFile(entry, "utf8")).toBe("cli");
       expect(await fs.readFile(node, "utf8")).toBe("runtime");
+    }
+    if (windows || (process.platform === "darwin" && scope !== "full uninstall")) {
+      expect(await fs.readFile(entry, "utf8")).toBe("cli");
+    } else {
+      await expect(fs.stat(entry)).rejects.toMatchObject({ code: "ENOENT" });
     }
     for (const file of [state.configPath, other, otherRuntime]) {
       await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
