@@ -28,9 +28,10 @@ export function mapThinkingLevel(providerLevel?: ProviderThinkLevel): ThinkingLe
 
 export function prepareEmbeddedThinking(
   level: ThinkLevel | undefined,
-  model: ThinkingCatalogEntry | Model,
+  target: ThinkingCatalogEntry | Model | ((level?: ThinkLevel) => ProviderThinkLevel | undefined),
 ) {
-  const providerThinkingLevel = mapThinkingLevelForProvider(level, model);
+  const providerThinkingLevel =
+    typeof target === "function" ? target(level) : mapThinkingLevelForProvider(level, target);
   return {
     providerThinkingLevel,
     agentCoreThinkingLevel: mapThinkingLevel(providerThinkingLevel),

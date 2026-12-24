@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import {
   createDiagnosticTraceContext,
   freezeDiagnosticTraceContext,
@@ -21,7 +20,6 @@ import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { MissingProviderAuthError } from "../model-auth.js";
-import { projectRuntimeThinkingEntry } from "../model-thinking-compat.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import { applyPreparedRuntimeAuthToModel } from "../provider-request-config.js";
 import { protectPreparedProviderRuntimeAuth } from "../provider-runtime-auth-protection.js";
@@ -41,7 +39,7 @@ import {
   resolveCompactionFailure,
 } from "./compact-reasons.js";
 import type { CompactEmbeddedAgentSessionParams } from "./compact.types.js";
-import { resolveEmbeddedCompactionThinkingLevel } from "./compaction-runtime-context.js";
+import { prepareEmbeddedCompactionThinking } from "./compaction-runtime-context.js";
 import {
   prepareCompactionHarnessAuth,
   resolveCompactionRuntimeSelection,
@@ -329,12 +327,9 @@ export async function prepareDirectCompactionAttempt(
   } catch (err) {
     return { ok: false as const, result: fail(formatErrorMessage(err), err) };
   }
-  const thinkLevel = resolveEmbeddedCompactionThinkingLevel({
+  const thinking = prepareEmbeddedCompactionThinking({
     config: params.config,
-    provider: runtimeModel.provider,
-    modelId: runtimeModel.id,
-    compactionThinkingDefault: runtimeModel.compactionThinkingDefault,
-    catalog: [projectRuntimeThinkingEntry(runtimeModel)],
+    model: runtimeModel,
     agentId: runtimePolicyAgentId,
     sessionKey: runtimePolicySessionKey,
     agentRuntime: preparedHarnessRuntime,
@@ -404,8 +399,7 @@ export async function prepareDirectCompactionAttempt(
         contextConfigProvider,
         modelId,
         preparedHarnessRuntime,
-        thinkLevel,
-        attemptedThinking: new Set<ThinkLevel>(),
+        thinking,
         fail,
         authStorage,
         modelRegistry,
