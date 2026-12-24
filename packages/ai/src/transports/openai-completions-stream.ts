@@ -641,6 +641,9 @@ export async function processCompletionsStream(
   if (!finishReason && (directMode || options?.sawStreamDONE?.() === false)) {
     throw new Error("Stream ended without finish_reason");
   }
+  // Managed streams can end on a clean [DONE] without a finish_reason; settle
+  // there too so a call that only ever carried `null` keeps its typed error.
+  normalizeToolCallDeltas.settle();
   flushGemmaToolCallRecoverer();
   flushReasoningTagTextPartitioner();
   appendRecoveredParts(deepSeekToolCallRecoverer?.flush() ?? []);
