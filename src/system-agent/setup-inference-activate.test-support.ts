@@ -440,6 +440,7 @@ export async function fixture(
       | "apiKey"
       | "signal"
       | "onActivationCompletion"
+      | "onCredentialSaved"
       | "modelTarget"
       | "modelRef"
       | "automaticSetup"

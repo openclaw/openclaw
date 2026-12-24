@@ -249,7 +249,8 @@ export function createOpenRouterOAuthAuthMethod(): ProviderAuthMethod {
 async function loginOpenRouterFree(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   const result = await loginOpenRouterOAuth(ctx);
   return {
-    // A free start is only a trial until a model replies, so it never replaces a key saved earlier.
+    // A free start is only a trial until a model replies, so it never replaces the ordinary key.
+    // This slot belongs to the free start: signing in again replaces the previous trial.
     profiles: result.profiles.map(({ credential }) => ({
       profileId: OPENROUTER_FREE_PROFILE_ID,
       credential,

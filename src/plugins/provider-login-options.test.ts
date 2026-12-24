@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeProviderAuthChoices } from "./manifest-setup-normalizers.js";
 import type { ProviderAuthChoiceMetadata } from "./provider-auth-choices.js";
 import {
+  isProviderCliLoginChoiceStartable,
+  isProviderLoginChoiceStartable,
   listProviderLoginOptions,
   resolveProviderChannelLoginChoice,
   sortProvidersForLogin,
@@ -81,6 +83,13 @@ describe("provider login choices", () => {
         choice: { choiceId: "browser" },
       });
     }
+  });
+
+  it("starts a free choice from setup but not from a login command", () => {
+    const free = choice({ appGuidedAuth: "oauth", onboardingFree: true });
+    expect(isProviderLoginChoiceStartable(free)).toBe(true);
+    expect(isProviderCliLoginChoiceStartable(free)).toBe(false);
+    expect(isProviderCliLoginChoiceStartable(choice())).toBe(true);
   });
 
   it("orders login methods without mutating declarations", () => {

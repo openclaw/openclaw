@@ -90,9 +90,11 @@ export function hasProviderModelSignIn(
 }
 
 export function isProviderCliLoginChoiceStartable(choice: ProviderAuthChoiceMetadata): boolean {
+  // A login command only saves a connection, so a free start there would leave the old model active.
   return (
-    isProviderLoginChoiceStartable(choice) ||
-    (isEligible(choice) && choice.methodId === "api-key" && choice.appGuidedSecret === true)
+    !choice.onboardingFree &&
+    (isProviderLoginChoiceStartable(choice) ||
+      (isEligible(choice) && choice.methodId === "api-key" && choice.appGuidedSecret === true))
   );
 }
 
