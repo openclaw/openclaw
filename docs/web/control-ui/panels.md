@@ -23,6 +23,7 @@ panel docks right or bottom and can expand over the chat. Drag tabs to reorder
 them. Each session remembers its own layout in this browser. For shortcuts, see
 [Side panel keyboard shortcuts](/web/control-ui/settings#side-panel-keyboard-shortcuts).
 
+On iPad, **Panels** opens a drawer below the chat in either orientation.
 On phones, use the **Panels** button. The selected tool fills the conversation area.
 
 - **Details** shows task progress, pull requests, and automations. **Pause all**

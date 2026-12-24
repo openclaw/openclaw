@@ -8,6 +8,7 @@ import {
   CUSTODIAN_PANEL_TOGGLE_EVENT,
   HOME_PANEL_TOGGLE_EVENT,
 } from "../components/panel-toggle-contract.ts";
+import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiSessionUrl,
@@ -344,6 +345,11 @@ suite.define(() => {
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, WORK_SESSION_KEY));
       const draft = page.locator("main .agent-chat__composer-combobox textarea:visible");
       await expect.poll(() => draft.count()).toBe(1);
+      await selectChatLayoutAction(page, "Side panel");
+      const panels = page.locator(".chat-mobile-host:visible");
+      const top = await panels.evaluate((node) => node.getBoundingClientRect().top);
+      expect(top).toBeGreaterThan((await draft.boundingBox())!.y);
+      await selectChatLayoutAction(page, "Minimize side panel");
       await draft.fill("Keep the original schedule");
       const latest = page.getByRole("button", { name: "Scroll to latest" });
       await page.locator("main .chat-thread:visible").hover();
