@@ -71,6 +71,9 @@ export function prepareSessionForkContext(
         estimateCompactionHistoryTokens(projected.slice(firstBudgeted)) <= read.maxTokens,
     };
   }
+  if (read === "history") {
+    return {};
+  }
   if (read === "token-pressure") {
     return { tokenPressure: measureSessionForkTokenPressure(branch) };
   }

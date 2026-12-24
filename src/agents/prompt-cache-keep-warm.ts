@@ -498,7 +498,7 @@ async function readPlan(
   let view = await nextView(contextMessages);
   if (!view && (copiedChat || (!interactive && summaryCandidate))) {
     sourceMessages = (
-      await SessionManager.openModelContextAsync(scope, { signal })
+      await SessionManager.openModelContextAsync(scope, { signal, forkRead: "history" })
     ).buildSessionContext().messages;
     view = await nextView(sourceMessages);
   }
@@ -1077,8 +1077,9 @@ async function processCandidate(
     foreignHeld &&
     series.compaction &&
     !(await series.nextView(
-      (await SessionManager.openModelContextAsync(target, { signal })).buildSessionContext()
-        .messages,
+      (
+        await SessionManager.openModelContextAsync(target, { signal, forkRead: "history" })
+      ).buildSessionContext().messages,
     ))
   ) {
     state.held.discard(key, held);

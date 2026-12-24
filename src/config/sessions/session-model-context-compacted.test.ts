@@ -684,6 +684,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (
       [
         "compaction",
+        "prefix-model",
         "fence",
         "anchor",
         "branch",
@@ -1208,6 +1209,96 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     expect(seed!.rows).toBeLessThan(30);
     expect(seed!.admittedKeyQueries).toBeGreaterThan(0);
     expect(seed!.unboundedAdmittedKeyQueries).toBe(0);
+  }));
+
+it("skips compacted history before the first reply after a compaction", () =>
+  withOpenClawTestState({ label: "compacted-before-reply" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "before-reply",
+      sessionKey: "agent:main:before-reply",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          const add = (id: string, event: Record<string, unknown>) => {
+            append({ id, parentId, timestamp, ...event });
+            parentId = id;
+          };
+          const message = (id: string, value: Record<string, unknown>) =>
+            add(id, { type: "message", message: { timestamp: 1, ...value } });
+          const compact = (id: string, firstKeptEntryId: string) =>
+            add(id, { type: "compaction", summary: id, firstKeptEntryId, tokensBefore: 1000 });
+          const source = { role: "assistant", provider: "openai" };
+          add("thinking", { type: "thinking_level_change", thinkingLevel: "high" });
+          for (let turn = 0; turn < 80; turn++) {
+            message(`user-${turn}`, { role: "user", content: `Question ${turn}` });
+            message(`assistant-${turn}`, { ...source, model: "earlier", content: "Answer" });
+          }
+          message("kept-user", { role: "user", content: "Read the file" });
+          message("kept-call", {
+            ...source,
+            model: "latest",
+            content: [{ type: "toolCall", id: "kept", name: "read", arguments: {} }],
+          });
+          message("kept-result", {
+            role: "toolResult",
+            toolCallId: "kept",
+            toolName: "read",
+            content: [{ type: "text", text: "Kept output" }],
+          });
+          compact("first-compaction", "kept-user");
+          message("answer", { ...source, model: "latest", content: "Done" });
+          message("mirror", {
+            role: "assistant",
+            provider: "openclaw",
+            model: "delivery-mirror",
+            content: "Done",
+          });
+          compact("second-compaction", "second-compaction");
+          add("wake", { type: "custom_message", customType: "wake", content: "Wake" });
+        },
+      },
+    ]);
+    const through = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: "mirror" });
+    assert(through);
+    const limits = { maxBytes: 65_536, maxEvents: 64 };
+    const requests: CompactedContextWorkerInput["requests"] = [
+      { limits },
+      { mode: "fork" },
+      { mode: "fork", through },
+      { through, limits },
+      { mode: "messages" },
+    ];
+    const actual = await readWorker({ scope, requests });
+    const replay = (json: string) => {
+      const { events } = JSON.parse(json);
+      return {
+        context: buildSessionContext(events),
+        latest: events.findLast((event: { type: string }) => event.type === "message")?.id,
+      };
+    };
+    const full = (request: (typeof requests)[number]) =>
+      JSON.stringify(readSessionTranscriptModelContext(scope, request.through, request.limits));
+    expect(actual[0]!.json).toBe(full(requests[0]!));
+    expect(replay(actual[1]!.json)).toEqual(replay(full(requests[1]!)));
+    expect(replay(actual[1]!.json)).toMatchObject({
+      context: { thinkingLevel: "high", model: { provider: "openai", modelId: "latest" } },
+      latest: "mirror",
+    });
+    expect(replay(actual[2]!.json)).toEqual(replay(full(requests[2]!)));
+    expect(actual[2]!.json).toContain("Kept output");
+    expect(actual[3]!.json).toBe(full(requests[3]!));
+    expect(actual[4]!.json).toBe(JSON.stringify(readMessages(scope)));
+    for (const result of actual) {
+      expect(result.navigationRows).toBeLessThan(20);
+    }
   }));
 
 it("keeps the inference source when a delivery mirror displaces the reply from the page", () =>

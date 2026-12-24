@@ -134,7 +134,8 @@ export function readCompactedModelContextNavigation(
       ) {
         return undefined;
       }
-      const boundary = readLatestActiveBoundaryMetadata(projection, "context", fence?.beforeRawSeq);
+      const beforeSeq = fence?.beforeRawSeq ?? (through && through.rawSeq + 1);
+      const boundary = readLatestActiveBoundaryMetadata(projection, "context", beforeSeq);
       if (boundary?.event_type !== "compaction") {
         return undefined;
       }
@@ -412,18 +413,42 @@ export function readCompactedModelContextNavigation(
       if (window.some((row) => row.event_type === "thinking_level_change")) {
         thinking = undefined;
       }
-      const carried = [...(thinking ? [thinking] : []), ...pending.values()].toSorted(
-        (left, right) => left.active_position - right.active_position,
-      );
       const rows = new Map([[seq, boundaryRow]]);
-      const retained = [...carried, ...window];
-      const missing = retained.filter((row) => row.event_seq !== seq);
-      for (const batch of chunkItems(missing, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
-        const sequences = batch.map((row) => row.event_seq);
-        for (const row of readRows(-1, lastSeq, sequences)) {
-          rows.set(row.entry.seq, row);
+      const loadRows = (identities: typeof window) => {
+        for (const batch of chunkItems(identities, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
+          const sequences = batch.map((row) => row.event_seq);
+          for (const row of readRows(-1, lastSeq, sequences)) {
+            rows.set(row.entry.seq, row);
+          }
+        }
+      };
+      loadRows(window);
+      // Before the first reply after a compaction, the model (and a fork's latest message)
+      // is still named by an earlier row. Walk back to it instead of reading everything.
+      const earlier = new Map(pending);
+      const isMessage = (entry: ContextEntry) => entry.type === "message";
+      for (const matches of [isModelContextSource, ...(kind === "fork" ? [isMessage] : [])]) {
+        if ([...rows.values()].some(({ entry }) => matches(entry))) {
+          continue;
+        }
+        const candidates = activeRows
+          .where("active.active_position", "<", start)
+          .where("identity.event_type", "in", ["message", "model_change"])
+          .clearOrderBy()
+          .orderBy("active.active_position", "desc");
+        for (const row of iterateSqliteQuerySync(database.db, candidates)) {
+          const [candidate] = readRows(row.event_seq - 1, row.event_seq);
+          if (candidate && matches(candidate.entry)) {
+            earlier.set(row.event_id!, row);
+            break;
+          }
         }
       }
+      const carried = [...(thinking ? [thinking] : []), ...earlier.values()].toSorted(
+        (left, right) => left.active_position - right.active_position,
+      );
+      loadRows(carried);
+      const retained = [...carried, ...window];
       const fenceParent = fence ? rows.get(window.at(-1)!.event_seq)?.entry : undefined;
       if (
         fence &&
@@ -432,7 +457,6 @@ export function readCompactedModelContextNavigation(
       ) {
         return undefined;
       }
-      let hasModel = false;
       const ids = new Set(retained.map((row) => row.event_id));
       const entries: ContextEntry[] = [];
       for (const identity of retained) {
@@ -456,11 +480,10 @@ export function readCompactedModelContextNavigation(
         if (placement?.resultEntryIds.some((id) => !ids.has(id))) {
           return undefined;
         }
-        hasModel ||= identity.active_position >= start && isModelContextSource(entry);
         entry.parentId = entries.at(-1)?.id ?? null;
         entries.push(entry);
       }
-      if (!hasModel || (kind === "fork" && !window.some((row) => row.event_type === "message"))) {
+      if (!entries.some(isModelContextSource) || (kind === "fork" && !entries.some(isMessage))) {
         return undefined;
       }
       if (token !== undefined && !reusePrefix && pending.size === 0 && prefixes) {
