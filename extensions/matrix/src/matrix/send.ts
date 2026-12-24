@@ -1,4 +1,5 @@
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
 import { loadOutboundMediaFromUrl, readMediaDurationMs } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
@@ -14,7 +15,11 @@ import {
 } from "./delivery-plan.js";
 import { buildPollStartContent, ORG_POLL_START } from "./poll-types.js";
 import { buildMatrixReactionContent } from "./reaction-common.js";
-import { buildMatrixMessageRelation, resolveMatrixReplyToEventId } from "./relations.js";
+import {
+  buildMatrixMessageRelation,
+  resolveMatrixReplyToEventId,
+  resolveMatrixThreadRootId,
+} from "./relations.js";
 import type { MatrixClient, MatrixRawEvent } from "./sdk.js";
 import { chunkMatrixText, prepareMatrixSingleText } from "./send/chunking.js";
 import {
@@ -52,6 +57,36 @@ export { resolveMatrixMentionsForBody } from "./send/formatting.js";
 export { resolveMatrixRoomId } from "./send/targets.js";
 
 type MatrixClientResolveOpts = Parameters<typeof withResolvedMatrixControlClient>[0];
+
+async function sendToMatrixThread<T>(
+  client: MatrixClient,
+  roomId: string,
+  threadId: string | null,
+  send: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await send();
+  } catch (error) {
+    const rootId =
+      threadId && asOptionalObjectRecord(error)?.httpStatus === 400
+        ? await client
+            .getEvent(roomId, threadId)
+            .then((event) =>
+              event.event_id === threadId && (!event.room_id || event.room_id === roomId)
+                ? resolveMatrixThreadRootId(event.content)
+                : undefined,
+            )
+            .catch(() => undefined)
+        : undefined;
+    if (!rootId || !/^\$\S+$/u.test(rootId) || rootId === threadId) {
+      throw error;
+    }
+    throw new Error(
+      `${formatErrorMessage(error)}. ${threadId} is a message inside a thread. Use threadId ${rootId} instead.`,
+      { cause: error },
+    );
+  }
+}
 
 function resolvePreviousThreadId(previousEvent: unknown): string | undefined {
   const content = asOptionalObjectRecord(asOptionalObjectRecord(previousEvent)?.content);
@@ -245,24 +280,26 @@ export async function sendMessageMatrix(
       const acceptedContents: string[] = [];
       let lastMessageId = "";
       for (const planned of plannedEvents) {
-        const eventId = await client.sendMessage(
-          roomId,
-          planned.content,
-          planned.transactionId || undefined,
-          durableIdentity
-            ? async (dispatch) => {
-                await persistMatrixDeliveryPlan({
-                  identity: durableIdentity,
-                  accountId: opts.accountId,
-                  roomId,
-                  transactionScopeId: transactionScopeId!,
-                  wireEventType: dispatch.eventType,
-                  events: plannedEvents,
-                  dispatch,
-                });
-                await opts.onPlatformSendDispatch?.();
-              }
-            : opts.onPlatformSendDispatch,
+        const eventId = await sendToMatrixThread(client, roomId, threadId, () =>
+          client.sendMessage(
+            roomId,
+            planned.content,
+            planned.transactionId || undefined,
+            durableIdentity
+              ? async (dispatch) => {
+                  await persistMatrixDeliveryPlan({
+                    identity: durableIdentity,
+                    accountId: opts.accountId,
+                    roomId,
+                    transactionScopeId: transactionScopeId!,
+                    wireEventType: dispatch.eventType,
+                    events: plannedEvents,
+                    dispatch,
+                  });
+                  await opts.onPlatformSendDispatch?.();
+                }
+              : opts.onPlatformSendDispatch,
+          ),
         );
         lastMessageId = eventId || lastMessageId;
         if (!eventId) {
@@ -337,7 +374,9 @@ export async function sendPollMatrix(
         ? { ...pollContent, "m.relates_to": buildMatrixMessageRelation({ threadId }) }
         : { ...pollContent };
       pollPayload["m.mentions"] = mentions;
-      const eventId = await client.sendEvent(roomId, ORG_POLL_START, pollPayload);
+      const eventId = await sendToMatrixThread(client, roomId, threadId, () =>
+        client.sendEvent(roomId, ORG_POLL_START, pollPayload),
+      );
 
       return {
         eventId: eventId ?? "unknown",
