@@ -39,6 +39,7 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
+import { stageSessionPendingInput } from "./session-accessor.pending-inputs.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import {
   resolveSqliteTranscriptScope,
@@ -49,6 +50,8 @@ import {
   ensureTranscriptSessionRoot,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { listSessionPendingInputs } from "./session-pending-input-history.js";
+import { createUserPendingInput } from "./session-pending-input.test-support.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { withHistoryDatabase } from "./session-transcript-worker-scopes.js";
 import { createTranscriptEventInserter } from "./transcript-payload.js";
@@ -246,7 +249,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
     expect(rollbacks()).toHaveLength(1);
   });
 
-  it("traces saved chat.history pages and both chat.message.get paths through the transcript worker", async () => {
+  it("traces saved and pending chat.history reads and both chat.message.get paths", async () => {
     const database = openOpenClawAgentDatabase({ agentId: "main" });
     const sessionId = randomUUID();
     const scope = {
@@ -292,6 +295,24 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
       const read = () => readChatHistoryPage(historyParams(scope, entry));
       const page = await runWithDiagnosticTraceContext(trace, read);
       expect(page.pagination?.totalMessages).toBe(1);
+      const receipt = await stageSessionPendingInput(
+        scope,
+        createUserPendingInput(
+          "pending-history",
+          "private pending message",
+          "pending-history:user",
+        ),
+      );
+      try {
+        const pending = () => listSessionPendingInputs(scope);
+        const inputs = await runWithDiagnosticTraceContext(trace, pending);
+        expect(inputs).toMatchObject({ total: 1, items: [{ id: receipt?.inputId }] });
+        expect(JSON.stringify(inputs)).not.toContain(exported.traceId);
+        expect(await pending()).toEqual(inputs);
+      } finally {
+        receipt?.finish("interrupted", "failed");
+        await receipt?.settled?.();
+      }
       for (const binding of [undefined, { "claude-cli": { sessionId: "saved-cli" } }]) {
         const lookup = () =>
           readChatHistoryMessageById({
@@ -303,14 +324,14 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
       }
       await read();
       await waitForDiagnosticEventsDrained();
-      expect(reads).toEqual(["rpc", "message-by-id", "rpc-message"]);
+      expect(reads).toEqual(["rpc", "pending-input", "message-by-id", "rpc-message"]);
       for (const batch of batches) {
         expect(batch.traceparent).toBe(formatDiagnosticTraceparent(exported));
         expect(batch.statements).toContainEqual(
           expect.objectContaining({ operation: "SELECT", store: "agent", outcome: "ok" }),
         );
       }
-      expect(JSON.stringify(batches)).not.toContain("private saved page");
+      expect(JSON.stringify(batches)).not.toMatch(/private saved page|private pending message/);
       expect(JSON.stringify(page)).not.toContain(exported.traceId);
     } finally {
       clearRuntimeConfigSnapshot();

@@ -56,12 +56,14 @@ export const startHostedWorker = serveOwnedWorkerTasks(
   async (input, channel, control): Promise<TranscriptReply | UsageCostWorkerReply> => {
     // SAFETY: The paired runtime constructs this request; the SQLite snapshot validates admission.
     const request = input as SessionTranscriptWorkerRequest | UsageCostWorkerInput;
-    const readStartedAt =
-      request.kind === "history-page" && request.timed ? readSharedClockMs() : undefined;
-    const postgres: PostgresOperationTrace | undefined =
-      request.kind === "history-page" && request.postgresTrace
-        ? { trace: request.postgresTrace, batch: { statements: [], dropped: 0 } }
+    const history =
+      request.kind === "history-page" || request.kind === "session-pending-input-history"
+        ? request
         : undefined;
+    const readStartedAt = history?.timed ? readSharedClockMs() : undefined;
+    const postgres: PostgresOperationTrace | undefined = history?.postgresTrace
+      ? { trace: history.postgresTrace, batch: { statements: [], dropped: 0 } }
+      : undefined;
     const stampReply = (reply: TranscriptReply): TranscriptReply =>
       readStartedAt === undefined
         ? reply

@@ -402,7 +402,8 @@ export type SessionHistoryWorkerInput =
   | SessionReactionsWorkerInput
   | SessionMembershipFactsWorkerInput
   | SessionProgressCardWorkerInput
-  | PendingInputHistoryWorkerInput
+  | (PendingInputHistoryWorkerInput &
+      Pick<SessionTranscriptHistoryWorkerInput, "timed" | "postgresTrace">)
   | PendingInputOrphansWorkerInput
   | SessionPendingInputReceiptsWorkerInput
   | PendingInputSourceWorker.Input
@@ -757,7 +758,9 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readProgressCard: SessionHistoryReader<"session-progress-card", "card">;
     readConversationDelivery: SessionHistoryReader<"conversation-delivery", "record">;
     readPendingInputSource: PendingInputSourceWorker.Reader;
-    readPendingInputHistory: SessionHistoryReader<"session-pending-input-history", "snapshot">;
+    readPendingInputHistory: (
+      input: Omit<PendingInputHistoryWorkerInput, "database" | "kind">,
+    ) => Promise<PendingInputHistorySnapshot>;
     readPendingInputOrphans: SessionHistoryReader<"session-pending-input-orphans", "targets">;
     readPendingInputReceipts: SessionHistoryReader<"session-pending-input-receipts", "receipts">;
     readVoiceSessions: SessionHistoryReader<"voice-sessions">;

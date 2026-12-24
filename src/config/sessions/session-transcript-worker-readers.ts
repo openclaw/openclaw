@@ -7,6 +7,7 @@ import type { WorkerTaskResponse } from "../../infra/worker-task-pool.types.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { CombinedSessionStoreTopologyRequest } from "./combined-store.types.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
+import { observeSessionHistoryRead } from "./session-history-read-spans.js";
 import { decodeSessionTranscriptWorkerReadError } from "./session-history-worker-errors.js";
 import type { SessionStoreReadCandidate } from "./session-store-read-candidates.js";
 import type {
@@ -21,6 +22,7 @@ import type { SessionTranscriptHydrationChunk } from "./session-transcript-hydra
 import { SESSION_SEARCH_COLD_FILTER_BATCH_SIZE } from "./session-transcript-search-policy.js";
 import {
   MAX_SESSION_ROW_FACTS_KEYS,
+  type SessionHistoryReadTiming,
   type SessionHistoryWorkerInput,
   type SessionHistoryWorkerDatabase,
   type SessionHistoryWorkerPreparedInput,
@@ -544,11 +546,37 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-progress-card", ...input }),
     (value) => value.card,
   ),
-  readPendingInputHistory: reader(
-    "session-pending-input-history",
-    (input) => ({ kind: "session-pending-input-history", ...input }),
-    (value) => value.snapshot,
-  ),
+  async readPendingInputHistory(input) {
+    const kind = "session-pending-input-history";
+    const observation = observeSessionHistoryRead("pending-input");
+    let timing: SessionHistoryReadTiming | undefined;
+    let outcome: "ok" | "error" = "error";
+    try {
+      const snapshot = await this.runRequest(
+        () => ({
+          kind,
+          query: input.query,
+          source: input.source,
+          env: { ...input.env },
+          ...(observation && { timed: true as const, postgresTrace: observation.postgresTrace }),
+        }),
+        JSON.stringify(input).length * 2,
+        (value) => value.snapshot,
+        undefined,
+        undefined,
+        {
+          diagnosticOperation: kind,
+          onReadTiming: (value) => {
+            timing = value;
+          },
+        },
+      );
+      outcome = "ok";
+      return snapshot;
+    } finally {
+      observation?.finish(outcome, timing, true);
+    }
+  },
   readPendingInputOrphans: reader(
     "session-pending-input-orphans",
     (input) => ({ kind: "session-pending-input-orphans", ...input }),
