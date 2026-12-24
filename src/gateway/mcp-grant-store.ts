@@ -164,6 +164,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   admittedRunContext?: AdmittedRunContext;
   personalToolParticipants?: ReplyTurnParticipants;
   withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
+  withSkillEnv?: <T>(run: () => T) => T;
   requestScope?: PluginRuntimeGatewayRequestScope;
   messageActionTurnCapability?: string;
   memoryAudience?: MemoryAudience;
@@ -283,6 +284,7 @@ export function mintMcpLoopbackClientGrant(
     | "admissionClosed"
     | "toolPolicyConfig"
     | "withExecRequestTurn"
+    | "withSkillEnv"
     | "skillsSnapshot"
   > & { toolPolicyConfig?: OpenClawConfig },
 ): McpLoopbackClientGrant {
@@ -376,6 +378,7 @@ export function bindMcpLoopbackClientGrantAdmission(params: {
 export function activateMcpLoopbackClientGrantCapture(params: {
   token: string;
   runtimeOwnerToken: string;
+  withSkillEnv?: StoredMcpLoopbackClientGrant["withSkillEnv"];
   captureKey: string;
   userTurnEntryId?: string;
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
@@ -398,6 +401,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   let activeGrant = {
     ...grant,
     activeCaptureKey: captureKey,
+    withSkillEnv: params.withSkillEnv,
     workspaceBindings: new Map<string, McpWorkspaceBinding>(),
     userTurnEntryId: params.userTurnEntryId,
     getCurrentUserMessages: params.getCurrentUserMessages,
@@ -470,6 +474,7 @@ export function deactivateMcpLoopbackClientGrantCapture(params: {
   }
   const {
     activeCaptureKey: _activeCaptureKey,
+    withSkillEnv: _withSkillEnv,
     workspaceBindings: _workspaceBindings,
     userTurnEntryId: _userTurnEntryId,
     getCurrentUserMessages: _getCurrentUserMessages,
@@ -500,6 +505,7 @@ export function transferMcpLoopbackClientGrant(params: {
   }
   const {
     activeCaptureKey: _activeCaptureKey,
+    withSkillEnv: _withSkillEnv,
     workspaceBindings: _workspaceBindings,
     assertCaptureCurrent: _assertCaptureCurrent,
     admissionClosed: _admissionClosed,
@@ -578,6 +584,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       throw new Error("question creator MCP grant is no longer active");
     }
   });
+  const { withExecRequestTurn, withSkillEnv } = grant;
   const issueCronRequesterGrant = grant.cronRequesterGrantIssuer;
   const withCronManagementToolConstruction = grant.withCronManagementToolConstruction;
   return {
@@ -593,14 +600,16 @@ export function resolveMcpLoopbackClientGrant(params: {
     admittedRunContext,
     personalToolParticipants: grant.personalToolParticipants,
     requestScope: grant.requestScope,
-    withExecRequestTurn: grant.withExecRequestTurn
-      ? <T>(run: () => Promise<T>): Promise<T> => {
-          if (!isCurrent()) {
-            throw new Error("MCP exec request grant ended");
+    withExecRequestTurn:
+      withExecRequestTurn || withSkillEnv
+        ? <T>(run: () => Promise<T>): Promise<T> => {
+            if (!isCurrent()) {
+              throw new Error("MCP exec request grant ended");
+            }
+            const invoke = () => (withExecRequestTurn ? withExecRequestTurn(run) : run());
+            return withSkillEnv ? withSkillEnv(invoke) : invoke();
           }
-          return grant.withExecRequestTurn!(run);
-        }
-      : undefined,
+        : undefined,
     messageActionTurnCapability: grant.messageActionTurnCapability || undefined,
     memoryAudience: grant.memoryAudience,
     observeMemoryImport: grant.observeMemoryImport,

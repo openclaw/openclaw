@@ -31,6 +31,11 @@ export function withIsolatedSkillEnv<T>(run: () => T): T {
   return runWithAsyncStore(skillEnvScope, new Map(), run);
 }
 
+export function bindIsolatedSkillEnv() {
+  const entries = skillEnvScope.getStore();
+  return entries ? <T>(run: () => T) => runWithAsyncStore(skillEnvScope, entries, run) : undefined;
+}
+
 function activeSkillEnvEntries() {
   return skillEnvScope.getStore() ?? sharedSkillEnvEntries;
 }

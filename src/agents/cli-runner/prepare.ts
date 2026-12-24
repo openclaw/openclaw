@@ -40,6 +40,7 @@ import {
   normalizeAgentId,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
+import { bindIsolatedSkillEnv } from "../../skills/runtime/env-overrides.js";
 import { resolveUserPath } from "../../utils.js";
 import { readRunOperatorAuthority } from "../admitted-run-context.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
@@ -1101,6 +1102,7 @@ async function prepareCliRunContextWithinReadFence(
           token: activeToken,
           runtimeOwnerToken: runtime.ownerToken,
           captureKey,
+          withSkillEnv: bindIsolatedSkillEnv(),
           userTurnEntryId: params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
           getCurrentUserMessages,
           assertCurrent,
