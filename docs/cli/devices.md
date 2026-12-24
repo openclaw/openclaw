@@ -155,7 +155,9 @@ A browser can show a code for you to approve. This does not verify who the perso
 ## Doctor pairing findings
 
 - **Pending request:** review it as described above. It does not mean that existing access is broken.
-- **Missing scopes, missing token, changed identity, or old token:** run the command that Doctor prints. For missing scopes, reconnect the device, review the new request, and approve it.
+- **Missing scopes, missing token, or changed identity:** run the command that Doctor prints. For missing scopes, reconnect the device, review the new request, and approve it.
+- **Old local token:** before you run other commands on the device, reconnect with the Gateway token or password from a client that uses all the scopes Doctor lists. For a device with `operator.admin`, `openclaw tui` does this. The first client to connect sets the saved scopes, so a read-only command would save too few.
+- **Local scopes that differ from the Gateway:** rotate the token with the command that Doctor prints, then reconnect as for an old local token. Reconnecting without rotating does not change the saved scopes.
 - **Old node token with operator scopes:** run this as an administrator, then restart the node:
 
   ```bash
