@@ -8,22 +8,18 @@ title: "Configuration — tools and custom providers"
 sidebarTitle: "Tools and custom providers"
 ---
 
-`tools.*` config keys and custom provider / base-URL setup. For agents, channels, and other top-level config keys, see [Configuration reference](/gateway/configuration-reference).
+Which tools an agent can use, how they behave, and how to add your own model providers. For other keys, see [Configuration reference](/gateway/configuration-reference).
 
 ## What each page covers
 
 - [Configuration — tool policy](/gateway/config-tools/tool-policy) — tool profiles, tool groups, the sandbox tool gate, `tools.codeMode`, and the `allow`/`deny`, `byProvider`, `toolsBySender`, and `elevated` layers.
 - [Configuration — GitHub identity for agent tools](/gateway/config-tools/github-identity) — `tools.github`: the shared managed `gh` identity, token refresh, and the execution boundaries that receive it.
-- [Configuration — built-in tool settings](/gateway/config-tools/built-in-tools) — `tools.exec`, `tools.loopDetection`, `tools.web`, `tools.media`, and `tools.updatePlan`.
+- [Configuration — built-in tool settings](/gateway/config-tools/built-in-tools) — `tools.exec`, `tools.openclaw` delegation approvals, `tools.loopDetection`, `tools.web`, `tools.media`, and `tools.updatePlan`.
 - [Configuration — cross-agent, session, and subagent tools](/gateway/config-tools/sessions-and-subagents) — `tools.agentToAgent`, `tools.sessions` visibility, `tools.sessions_spawn` attachments, and `agents.defaults.subagents`.
 - [Configuration — custom providers and base URLs](/gateway/config-tools/custom-providers) — `models.providers` registration, base-URL trust, and the provider field reference.
 - [Configuration — provider examples](/gateway/config-tools/provider-examples) — worked configurations for Cerebras, Kimi, llama.cpp, LM Studio, MiniMax, Moonshot, OpenCode, Synthetic, and Z.AI.
 
 ## Where each section moved
-
-Every heading this page used to publish keeps its anchor here, so an existing
-link such as `/gateway/config-tools#tools-agenttoagent` still resolves. Each
-entry points at the page that now holds the content.
 
 - <a id="tools" />[Tools](/gateway/config-tools/tool-policy)
 - <a id="tool-profiles" />[Tool profiles](/gateway/config-tools/tool-policy#tool-profiles)

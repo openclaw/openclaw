@@ -7,6 +7,7 @@ import {
   createCronServiceWithStateForTest,
   setupCronServiceSuite,
 } from "./service.test-harness.js";
+import { waitForCronRunQueue } from "./service/run-queue.js";
 import { onTimer } from "./service/timer.test-support.js";
 import { loadCronStore, saveCronStore } from "./store.js";
 import type { CronJob } from "./types.js";
@@ -46,7 +47,9 @@ it.each(["startup", "reload"] as const)(
     try {
       sql.calibrate();
       await cron.start();
-      if (phase !== "startup") {
+      if (phase === "startup") {
+        await waitForCronRunQueue(state);
+      } else {
         currentOwner = undefined;
         expect(cron.getDefaultAgentId()).toBeUndefined();
         expect((await cron.listPage({ agentId: "main" })).jobs).toEqual([]);

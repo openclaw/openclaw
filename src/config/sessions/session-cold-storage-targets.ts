@@ -1,12 +1,14 @@
+import { resolve } from "node:path";
 import { prepareOpenClawAgentDatabaseRegistrySnapshotRead } from "../../state/openclaw-agent-db-registry-listing.js";
-import { createOpenClawAgentDatabasePathMatcher } from "../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawConfig } from "../types.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
+import type { SessionStoreTargetInventoryResult } from "./session-store-target-inventory.js";
+import { captureSessionStoreTargetInventory } from "./session-store-target-routing.js";
 import {
-  prepareSessionStoreTargetInventory,
-  type SessionStoreTargetInventoryResult,
-} from "./session-store-target-inventory.js";
-import { withSessionHistoryWorkerReadCandidates } from "./session-transcript-worker-resources.js";
+  prepareSessionStoreCandidatesInWorker,
+  withSessionHistoryWorkerReadCandidates,
+} from "./session-transcript-worker-resources.js";
 import { listConfiguredSessionStoreAgentIds } from "./targets.js";
 
 export async function withSessionColdStorageInventory<T>(
@@ -18,57 +20,105 @@ export async function withSessionColdStorageInventory<T>(
     assertCurrent: () => void,
   ) => T | Promise<T>,
   assertCallerCurrent?: () => void,
+  signal?: AbortSignal,
 ) {
-  const prepared = prepareSessionStoreTargetInventory(
-    config,
-    listConfiguredSessionStoreAgentIds(config),
-    process.env,
-    "configured",
-  );
-  const { env, candidates } = prepared;
+  const capture = (agentIds: readonly string[]) =>
+    captureSessionStoreTargetInventory(config, agentIds, process.env, "configured");
+  let captured = capture(listConfiguredSessionStoreAgentIds(config));
+  const { env } = captured;
   const context = captureOpenClawStateReadWorkerContext({ env });
   const registryRead = prepareOpenClawAgentDatabaseRegistrySnapshotRead({ env });
-  const source = createOpenClawAgentDatabasePathMatcher();
-  for (const candidate of candidates) {
-    source(candidate.path, candidate.path);
-  }
   const assertCurrent = () => {
+    signal?.throwIfAborted();
     assertCallerCurrent?.();
     context.maintenanceScope?.assertAdmission();
     context.admission.assertCurrent();
-    if (!source.isCurrent()) {
-      throw new Error(
-        kind === "status"
-          ? "Session store changed while reading cold storage status. Retry the request."
-          : "Session store changed during cold maintenance",
-      );
-    }
   };
-  const result = await withSessionHistoryWorkerReadCandidates(candidates, async (discovery) => {
-    const assertDiscoveryCurrent = () => {
-      assertCurrent();
-      registryRead.assertCurrent();
-      discovery.assertCurrent();
-    };
-    const registry = await registryRead.read();
-    assertDiscoveryCurrent();
-    const inventory = await discovery.readTargetInventory({
-      ...prepared,
-      registeredDatabases:
-        registry.result.status === "available"
-          ? registry.result.entries
-          : { status: "unavailable" },
-    });
-    assertDiscoveryCurrent();
-    if (inventory.kind === "session-target-registry-required") {
-      throw new Error(
-        kind === "status"
-          ? "Cold storage inventory did not receive its registry snapshot"
-          : "Cold maintenance did not receive its registry snapshot",
+  assertCurrent();
+  // SAFETY: the inventory request always returns its captured selection with qualified candidates.
+  let prepared = (
+    await prepareSessionStoreCandidatesInWorker({ inventory: true, ...captured }, undefined, signal)
+  ).inventory!;
+  if (kind === "maintenance") {
+    const absent = new Set(
+      prepared.candidates.flatMap((candidate) =>
+        candidate.identity && !candidate.identity.key.startsWith("file:")
+          ? [resolve(candidate.path)]
+          : [],
+      ),
+    );
+    const present = captured.agentIds.filter((agentId) => {
+      const target = resolveUnsuffixedSqliteTargetFromSessionStorePath(
+        captured.paths.get(agentId)!.configured,
       );
+      return !(target.agentId && absent.has(target.path));
+    });
+    if (present.length < captured.agentIds.length) {
+      captured = capture(present);
+      // SAFETY: the inventory request always returns its captured selection with qualified candidates.
+      prepared = (
+        await prepareSessionStoreCandidatesInWorker(
+          { inventory: true, ...captured },
+          undefined,
+          signal,
+        )
+      ).inventory!;
     }
-    return operation(inventory, env, assertDiscoveryCurrent);
-  });
+  }
+  assertCurrent();
+  registryRead.assertCurrent();
+  const { candidates } = prepared;
+  const result = await withSessionHistoryWorkerReadCandidates(
+    candidates,
+    async (discovery) => {
+      const assertDiscoveryCurrent = () => {
+        assertCurrent();
+        registryRead.assertCurrent();
+        discovery.assertCurrent();
+      };
+      const registry = await registryRead.read(signal);
+      assertDiscoveryCurrent();
+      const inventory = await discovery.readTargetInventory({
+        ...prepared,
+        registeredDatabases:
+          registry.result.status === "available"
+            ? registry.result.entries
+            : { status: "unavailable" },
+      });
+      assertDiscoveryCurrent();
+      if (inventory.kind === "session-target-registry-required") {
+        throw new Error(
+          kind === "status"
+            ? "Cold storage inventory did not receive its registry snapshot"
+            : "Cold maintenance did not receive its registry snapshot",
+        );
+      }
+      return operation(inventory, env, assertDiscoveryCurrent);
+    },
+    undefined,
+    signal,
+  );
+  try {
+    await prepareSessionStoreCandidatesInWorker(
+      {
+        validate: {
+          candidates,
+          sources: candidates.flatMap(({ path, identity }) =>
+            identity ? [{ path, identity }] : [],
+          ),
+        },
+      },
+      undefined,
+      signal,
+    );
+  } catch (error) {
+    throw new Error(
+      kind === "status"
+        ? "Session store changed while reading cold storage status. Retry the request."
+        : "Session store changed during cold maintenance",
+      { cause: error },
+    );
+  }
   assertCurrent();
   registryRead.assertCurrent();
   return { result, assertCurrent };
@@ -77,6 +127,7 @@ export async function withSessionColdStorageInventory<T>(
 export async function prepareSessionColdStorageTargets(
   config: OpenClawConfig,
   assertCallerCurrent?: () => void,
+  signal?: AbortSignal,
 ) {
   const { result: stores, assertCurrent } = await withSessionColdStorageInventory(
     config,
@@ -84,18 +135,28 @@ export async function prepareSessionColdStorageTargets(
     (inventory, env) =>
       inventory.agents.flatMap(({ result, reads }) =>
         result.available
-          ? result.targets.map((target, index) => ({
-              databaseOptions: {
-                ...reads[index]!.database,
-                // Archive paths and restore cooldowns retain the configured SQLite locator.
-                path: reads[index]!.target.storePath,
-                env,
-              },
-              ownerStorePath: target.storePath,
-            }))
+          ? result.targets.flatMap((target, index) => {
+              const read = reads[index]!;
+              if (!read.readIdentity.key.startsWith("file:")) {
+                return [];
+              }
+              return [
+                {
+                  databaseOptions: {
+                    ...read.database,
+                    path: read.target.storePath,
+                    env,
+                  },
+                  ownerStorePath: target.storePath,
+                  readIdentity: read.readIdentity,
+                  readCustody: read.readCustody,
+                },
+              ];
+            })
           : [],
       ),
     assertCallerCurrent,
+    signal,
   );
   return { stores, assertCurrent };
 }

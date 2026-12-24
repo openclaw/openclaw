@@ -106,9 +106,11 @@ describe("shell visual viewport", () => {
       expect(keyboard()).toBe(true);
       resize({ height: 440, offsetTop: 70 }, "scroll");
       expect(height()).toBe("510px");
+      expect(root.style.getPropertyValue("--shell-visible-height")).toBe("440px");
       expect(keyboard()).toBe(true);
       resize({ height: 844, offsetTop: 0 });
       expect(height()).toBe("844px");
+      expect(root.style.getPropertyValue("--shell-visible-height")).toBe("844px");
       expect(inset()).toBe("");
       expect(keyboard()).toBe(false);
       expect(input.matches(":focus")).toBe(true);
@@ -140,7 +142,6 @@ describe("shell visual viewport", () => {
     });
     disconnect = connectShellViewport();
     const input = editor();
-    // Without a keyboard there is no uncovered layout area to pan into.
     expect(drag(input, -40)).toBe(false);
     resize({ height: 480 });
 
@@ -151,7 +152,6 @@ describe("shell visual viewport", () => {
     thread.scrollTop = 0;
     expect(drag(message, 40)).toBe(true);
     expect(drag(input, -40, 500)).toBe(false);
-    // Safari panned the header away; dragging down must still bring it back.
     resize({ height: 440, offsetTop: 70 }, "scroll");
     expect(drag(input, 40)).toBe(false);
     expect(drag(input, -40)).toBe(true);
@@ -163,7 +163,6 @@ describe("shell visual viewport", () => {
   it("captures focus before a content-resizing keyboard and restores its inset", () => {
     disconnect = connectShellViewport();
     editor();
-    // The browser can resize both viewports before the first focus frame.
     vi.stubGlobal("innerHeight", 480);
     resize({ height: 480 });
     expect(height()).toBe("480px");
@@ -190,12 +189,70 @@ describe("shell visual viewport", () => {
     expect(inset()).toBe("0px");
   });
 
+  it("uses the layout height while the display handoff reports an invalid height", () => {
+    disconnect = connectShellViewport();
+    editor();
+    for (const heightDuringSwitch of [0, -82]) {
+      resize({ height: heightDuringSwitch });
+      expect(height()).toBe("844px");
+      expect(keyboard()).toBe(false);
+      expect(inset()).toBe("");
+    }
+    resize({ height: 451 });
+    expect(keyboard()).toBe(true);
+    expect(height()).toBe("451px");
+  });
+
+  it("refreshes a clipped standalone landscape viewport once per rotation and restores cover", () => {
+    const meta = document.createElement("meta");
+    meta.name = "viewport";
+    const original = "width=device-width, viewport-fit=cover, interactive-widget=resizes-content";
+    meta.content = original;
+    document.head.append(meta);
+    try {
+      let clipped = false;
+      vi.stubGlobal("matchMedia", () => ({ matches: clipped }));
+      disconnect = connectShellViewport();
+      clipped = true;
+      vi.stubGlobal("innerHeight", 587);
+      resize({ height: 587 });
+      expect(meta.content).toBe(original);
+      window.dispatchEvent(new Event("orientationchange"));
+      flush();
+      expect(meta.content).toContain("viewport-fit=contain");
+      vi.stubGlobal("innerHeight", 669);
+      resize({ height: 669, offsetTop: -82 });
+      expect(meta.content).toBe(original);
+      expect(height()).toBe("669px");
+      const input = editor();
+      resize({ height: 337, offsetTop: 0 });
+      expect(meta.content).toBe(original);
+      input.blur();
+      resize({ height: 587 });
+      expect(meta.content).toContain("viewport-fit=contain");
+      flush();
+      expect(meta.content).toBe(original);
+      window.dispatchEvent(new Event("orientationchange"));
+      resize({ scale: 2 });
+      expect(meta.content).toBe(original);
+      window.dispatchEvent(new Event("orientationchange"));
+      resize({ scale: 1 });
+      disconnect();
+      disconnect = undefined;
+      expect(meta.content).toBe(original);
+      expect(frames.size).toBe(0);
+    } finally {
+      meta.remove();
+    }
+  });
+
   it("leaves pinch zoom and panning to the browser, including while focused", () => {
     disconnect = connectShellViewport();
     editor();
     resize({ height: 480 });
     resize({ height: 422, scale: 2, offsetTop: 50 });
     expect(height()).toBe("");
+    expect(root.style.getPropertyValue("--shell-visible-height")).toBe("");
     expect(inset()).toBe("");
     resize({ height: 480, scale: 1, offsetTop: 0 });
     expect(height()).toBe("480px");
@@ -214,6 +271,7 @@ describe("shell visual viewport", () => {
     disconnect();
     expect(frames.size).toBe(0);
     expect(height()).toBe("");
+    expect(root.style.getPropertyValue("--shell-visible-height")).toBe("");
     expect(inset()).toBe("");
     expect(keyboard()).toBe(false);
     resize({ height: 300 });
@@ -231,6 +289,7 @@ describe("shell visual viewport", () => {
     editor();
     window.dispatchEvent(new Event("resize"));
     expect(height()).toBe("");
+    expect(root.style.getPropertyValue("--shell-visible-height")).toBe("");
     expect(inset()).toBe("");
     expect(frames.size).toBe(0);
   });

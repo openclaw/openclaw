@@ -413,7 +413,7 @@ it("persists monotonic ACKs and their terminal fence through the gate without ho
 });
 
 it("keeps the maintenance inventory usable across non-local turn bookkeeping", async () => {
-  const requested = input("maintenance-bookkeeping");
+  const requested = { ...input("maintenance-bookkeeping"), executionMode: "worker-turn" as const };
   const active = await advancePlacementFixtureToActive(placements, database, requested, {
     environmentId: "maintenance-bookkeeping-environment",
   });
@@ -501,7 +501,6 @@ it.each(["committed", "unknown"] as const)(
     expect(await pendingResults(claim)).toMatchObject([
       { claimId: claim.claimId, gatewayInstanceId: placements.workspaceResultInstanceId() },
     ]);
-    // Fixture recovery settles the retained fence; an unknown ACK cannot release it.
     await settleResult(claim);
   },
 );
@@ -736,7 +735,6 @@ it("keeps a later same-byte native claim authoritative when the old release repl
     return receive(slot, reply, owner);
   });
   const releasing = placements.releaseTurn(claim);
-  // Commit receipts and command replies arrive on separate ports.
   const [deliver] = await Promise.all([replyArrived.promise, releaseCommitted.promise]);
   let pendingDelivery: (() => void) | undefined = deliver;
   let next: Awaited<ReturnType<typeof placements.prepareTurnClaimAuthority>> | undefined;
@@ -873,7 +871,7 @@ it.each(["prepare", "release"] as const)(
       expect(placements.validateWorkspaceResultClaim(next)).toBe(true);
       if (operation === "prepare") {
         await expect(placements.prepareWorkspaceResultClaim(previous)).rejects.toThrow(
-          "workspace result authority changed",
+          "workspace result changed",
         );
       } else {
         await placements.releaseTurnIfOwned(previous);

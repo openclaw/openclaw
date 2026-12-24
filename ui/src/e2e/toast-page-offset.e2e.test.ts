@@ -4,15 +4,83 @@ import { expect as expectBrowser } from "playwright/test";
 import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { closeChatDetails, openChatDetails } from "./chat-details.test-support.ts";
 import {
   controlUiSessionUrl,
   createSessionManagementE2eSuite,
   installMockGateway,
 } from "./session-management.test-support.ts";
+import { createUpdateRunFixture } from "./update-run.test-support.ts";
 
 const suite = createSessionManagementE2eSuite(true);
 
 suite.define(() => {
+  it("keeps session notices in the top right when Details opens", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 800 }, reducedMotion: "reduce", colorScheme: "dark" },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          methodResponses: {
+            "progressCard.get": {
+              card: {
+                sessionKey: "agent:main:main",
+                revision: 1,
+                updatedAt: 1,
+                markdown:
+                  "Checked the release notes and verified the links. The draft is ready for review.",
+              },
+            },
+          },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
+        await openChatDetails(page);
+        await page.evaluate(`(async () => {
+          const { showToast } = await import("/src/lib/toast.ts");
+          showToast({
+            placement: "top-right",
+            severity: "success",
+            durationMs: 60_000,
+            avatar: { id: "main", name: "Assistant" },
+            message: "Review the release checklist and update the project notes",
+            actionLabel: "Open session",
+            actionHref: "/chat/main/review",
+            onAction: () => {},
+          });
+        })()`);
+        const toast = page.locator(".app-toast-lane--top-right > .app-toast");
+        await expectBrowser(toast).toBeVisible();
+        const right = () =>
+          toast.evaluate((element) => window.innerWidth - element.getBoundingClientRect().right);
+        await expect.poll(right).toBeCloseTo(20, 0);
+        await toast.getByRole("link", { name: "Open session" }).hover();
+        await closeChatDetails(page);
+        expect(await right()).toBeCloseTo(20, 0);
+      },
+    );
+  });
+
+  it("keeps a running update inside both phone gutters", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, reducedMotion: "reduce", locale: "en-US" },
+      async ({ page }) => {
+        const initial = createUpdateRunFixture();
+        const run = { ...initial, origin: { ...initial.origin, noticeSurface: "app" as const } };
+        await installMockGateway(page, {
+          methodResponses: {
+            "update.status": { activeRun: run },
+            "update.runs.get": { run },
+          },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
+        const toast = page.locator(".app-toast-lane--top-right > .app-toast");
+        await expectBrowser(toast).toContainText("Updating OpenClaw…");
+        const bounds = await toast.boundingBox();
+        expect(bounds?.x).toBeCloseTo(12, 0);
+        expect(bounds?.width).toBeCloseTo(366, 0);
+      },
+    );
+  });
+
   it.each([390, 1200])("only reserves the session toolbar on session pages at %ipx", (width) =>
     suite.withPage(
       { viewport: { width, height: 844 }, reducedMotion: "reduce" },

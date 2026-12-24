@@ -15,7 +15,8 @@ import type {
 } from "./protocol.js";
 
 const CODEX_APP_INVENTORY_CACHE_TTL_MS = 60 * 60 * 1_000;
-// Codex app/read rejects metadata requests containing more than 100 app IDs.
+const CODEX_APP_READINESS_RETRY_INTERVAL_MS = 60_000;
+const CODEX_APP_THREAD_CACHE_KEY_SEPARATOR = ":thread:";
 const CODEX_APP_READ_BATCH_LIMIT = 100;
 const MAX_SERIALIZED_ERROR_MESSAGE_LENGTH = 500;
 
@@ -37,7 +38,6 @@ export type CodexAppInventoryCacheKeyInput = {
 export type CodexAppInventorySnapshot = {
   apps: CodexAppServerRequestResult<"app/read">["apps"];
   installedApps: readonly v2.InstalledApp[];
-  /** Absent for complete inventory; present for plugin-targeted snapshots. */
   targetAppIds?: readonly string[];
   expiresAtMs: number;
 };
@@ -51,6 +51,7 @@ export type CodexAppInventoryCacheRead = {
 
 type CacheEntry = CodexAppInventorySnapshot & {
   invalidated: boolean;
+  lastForcedRefresh?: { atMs: number; targetAppIds: ReadonlySet<string> };
 };
 
 type RefreshParams = {
@@ -58,6 +59,7 @@ type RefreshParams = {
   request: CodexAppInventoryRequest;
   nowMs?: number;
   forceRefetch?: boolean;
+  reuseRecentForcedRefresh?: boolean;
   suppressRefresh?: boolean;
   targetAppIds?: readonly string[];
 };
@@ -65,6 +67,7 @@ type RefreshParams = {
 type InFlightRefresh = {
   promise: Promise<CodexAppInventorySnapshot>;
   targetAppIds: ReadonlySet<string>;
+  forceRefetch: boolean;
 };
 
 export class CodexAppInventoryCache {
@@ -92,11 +95,13 @@ export class CodexAppInventoryCache {
     };
   }
 
-  /** Marks a key stale until its next successful refresh. */
   invalidate(key: string): void {
-    const entry = this.entries.get(key);
-    if (entry) {
-      entry.invalidated = true;
+    const threadPrefix = `${key}${CODEX_APP_THREAD_CACHE_KEY_SEPARATOR}`;
+    for (const [entryKey, entry] of this.entries) {
+      if (entryKey === key || entryKey.startsWith(threadPrefix)) {
+        entry.invalidated = true;
+        entry.lastForcedRefresh = undefined;
+      }
     }
   }
 
@@ -105,10 +110,27 @@ export class CodexAppInventoryCache {
     this.inFlight.clear();
   }
 
-  /** Forces or joins an immediate refresh for a cache key. */
   async refreshNow(params: RefreshParams): Promise<CodexAppInventorySnapshot> {
+    const entry = this.entries.get(params.key);
+    const nowMs = resolveDateTimestampMs(params.nowMs);
+    if (
+      params.reuseRecentForcedRefresh &&
+      entry &&
+      !entry.invalidated &&
+      isFutureDateTimestampMs(entry.expiresAtMs, { nowMs }) &&
+      entry.lastForcedRefresh &&
+      nowMs >= entry.lastForcedRefresh.atMs &&
+      nowMs - entry.lastForcedRefresh.atMs < CODEX_APP_READINESS_RETRY_INTERVAL_MS &&
+      doesRefreshCover(entry.lastForcedRefresh, params)
+    ) {
+      return entry;
+    }
     const existing = this.inFlight.get(params.key);
-    if (existing && !params.forceRefetch && doesInFlightRefreshCover(existing, params)) {
+    if (
+      existing &&
+      (!params.forceRefetch || (params.reuseRecentForcedRefresh && existing.forceRefetch)) &&
+      doesRefreshCover(existing, params)
+    ) {
       return existing.promise;
     }
 
@@ -117,6 +139,7 @@ export class CodexAppInventoryCache {
     const currentRefresh = {
       promise,
       targetAppIds: targetAppIdSet(params.targetAppIds),
+      forceRefetch: params.forceRefetch === true,
     };
     this.inFlight.set(params.key, currentRefresh);
     try {
@@ -139,14 +162,9 @@ export class CodexAppInventoryCache {
         try {
           await previousRefresh;
           previousRefreshSucceeded = true;
-        } catch {
-          // A failed narrow read does not seed Codex; let the broader read
-          // retry independently and perform the cold refresh when required.
-        }
+        } catch {}
       }
       const inventory = await readInstalledApps(params.request, {
-        // A missing thread-local entry does not mean Codex's shared snapshot is
-        // cold. Honor an explicit reuse request; unspecified cold reads still seed it.
         forceRefresh:
           params.forceRefetch === true ||
           (params.forceRefetch !== false &&
@@ -166,11 +184,13 @@ export class CodexAppInventoryCache {
           : {}),
         expiresAtMs,
       };
-      // Invalidation during a pending read is best effort; the next refresh or TTL
-      // repairs a snapshot that raced an install or cache clear.
       this.entries.set(params.key, {
         ...resolvePublishedInventorySnapshot(this.entries.get(params.key), snapshot, nowMs),
         invalidated: false,
+        lastForcedRefresh:
+          params.forceRefetch === true
+            ? { atMs: nowMs, targetAppIds: targetAppIdSet(params.targetAppIds) }
+            : this.entries.get(params.key)?.lastForcedRefresh,
       });
       return snapshot;
     } catch (error) {
@@ -184,14 +204,6 @@ export class CodexAppInventoryCache {
   }
 }
 
-/**
- * Publish policy for refreshed snapshots. A complete refresh replaces the
- * entry, but a targeted refresh only rewrites its own target rows in place —
- * replacing the whole entry with a narrow snapshot makes agents that share
- * the runtime identity see each other's plugin apps vanish and force a hosted
- * connector refresh per turn. The refreshed snapshot stays authoritative for
- * its target set, so target rows it no longer returns are deleted.
- */
 function resolvePublishedInventorySnapshot(
   existing: CodexAppInventorySnapshot | undefined,
   snapshot: CodexAppInventorySnapshot,
@@ -200,10 +212,6 @@ function resolvePublishedInventorySnapshot(
   if (!snapshot.targetAppIds?.length || !existing) {
     return snapshot;
   }
-  // Merging preserves rows the refresh never re-read, which is only safe while
-  // the existing entry is within TTL. An expired entry is replaced outright so
-  // freshness restarts from this refresh; keeping expired rows would pin the
-  // entry stale no matter how many targeted refreshes cover it.
   if (!isFutureDateTimestampMs(existing.expiresAtMs, { nowMs })) {
     return snapshot;
   }
@@ -211,8 +219,6 @@ function resolvePublishedInventorySnapshot(
   const { targetAppIds: snapshotTargetAppIds, ...snapshotBase } = snapshot;
   return {
     ...snapshotBase,
-    // Freshness belongs to the still-valid prior fetch: the merge must not
-    // renew rows it never re-read.
     expiresAtMs: existing.expiresAtMs,
     apps: mergeRefreshedRows(existing.apps, snapshot.apps, refreshedTargetIds),
     installedApps: mergeRefreshedRows(
@@ -220,7 +226,6 @@ function resolvePublishedInventorySnapshot(
       snapshot.installedApps,
       refreshedTargetIds,
     ),
-    // A merge into a complete entry keeps the entry complete (no targetAppIds).
     ...(existing.targetAppIds?.length
       ? {
           targetAppIds: Array.from(
@@ -231,7 +236,6 @@ function resolvePublishedInventorySnapshot(
   };
 }
 
-/** Replaces refreshed target rows in place, deletes vanished ones, appends new ones. */
 function mergeRefreshedRows<Row extends { id: string }>(
   existingRows: readonly Row[],
   refreshedRows: readonly Row[],
@@ -255,7 +259,10 @@ function targetAppIdSet(appIds: readonly string[] | undefined): Set<string> {
   return new Set(appIds?.filter(Boolean).map(codexAppIdentityKey) ?? []);
 }
 
-function doesInFlightRefreshCover(existing: InFlightRefresh, params: RefreshParams): boolean {
+function doesRefreshCover(
+  existing: Pick<InFlightRefresh, "targetAppIds">,
+  params: RefreshParams,
+): boolean {
   if (existing.targetAppIds.size === 0) {
     return true;
   }
@@ -283,6 +290,15 @@ export function serializeCodexAppInventoryError(error: unknown): Record<string, 
 }
 
 export const defaultCodexAppInventoryCache = new CodexAppInventoryCache();
+
+export function resolveCodexPluginThreadAppCacheKey(params: {
+  appCacheKey: string;
+  threadId?: string;
+}): string {
+  return params.threadId
+    ? `${params.appCacheKey}${CODEX_APP_THREAD_CACHE_KEY_SEPARATOR}${encodeURIComponent(params.threadId)}`
+    : params.appCacheKey;
+}
 
 export function buildCodexAppInventoryCacheKey(
   input: CodexAppInventoryCacheKeyInput,

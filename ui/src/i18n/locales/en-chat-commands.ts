@@ -7,7 +7,10 @@ const catalog = {
     commands: {
       arguments: "Command arguments",
       menu: "Slash commands",
-      optionCount: "{count} options",
+      devicesDescription: "Add an SSH machine to this request",
+      sshMachine: "SSH machine “{name}”",
+      agentsDescription: "List available agents",
+      usageDescription: "Show token and context usage for this session",
       clearDescription: "Clear this conversation",
       redirectDescription: "Restart the agent’s reply with a new message",
       steerDescription: "Guide the agent’s current reply",

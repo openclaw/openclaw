@@ -11,7 +11,10 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { readPreparedSessionEntryChange } from "./session-accessor.sqlite-entry-cache-publication.js";
+import {
+  bindPreparedSessionEntryPublication,
+  readPreparedSessionEntryChange,
+} from "./session-accessor.sqlite-entry-cache-publication.js";
 import { readSessionEntryCache } from "./session-accessor.sqlite-entry-cache.js";
 import { readCommittedSessionEntryCache } from "./session-accessor.sqlite-entry-cache.test-support.js";
 import { writeSessionEntryPatchInDatabase } from "./session-accessor.sqlite-entry-mutation.js";
@@ -24,7 +27,8 @@ import {
 import { loadExactSessionEntry } from "./session-accessor.sqlite-entry.js";
 import { replaceSessionOwnerInTransaction } from "./session-accessor.sqlite-owner.js";
 import { recordSessionParticipant } from "./session-accessor.sqlite-participants.native.js";
-import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-state.js";
+import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-publication.js";
+import * as sessionStatus from "./session-accessor.sqlite-status.js";
 import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.kernel.js";
 import type { SessionEntry } from "./types.js";
 
@@ -79,6 +83,28 @@ function patchEntry(
   });
 }
 
+it("reads a prepared entry without copying a sharing projection", () => {
+  const sessionKey = "agent:main:prepared-entry";
+  const entry: SessionEntry = {
+    sessionId: "prepared-entry",
+    updatedAt: 10,
+    inheritedToolAllow: ["read"],
+  };
+  const change = {};
+  bindPreparedSessionEntryPublication(change, {
+    kind: "metadata",
+    sharingChange: "changed",
+    prepared: {
+      source: { identity: "entry-db", incarnation: "first", filename: "db", birthtime: undefined },
+      entries: new Map([[sessionKey, entry]]),
+    },
+  });
+  using clone = vi.spyOn(globalThis, "structuredClone");
+  const publication = readPreparedSessionEntryChange(change, sessionKey);
+  expect(clone).not.toHaveBeenCalled();
+  expect(publication?.entry).toBe(entry);
+});
+
 it("publishes canonical side metadata through cold, warm, and field-only writes", () =>
   withEntryFixture("cache-metadata", async ({ scope, database, write: writeFields }) => {
     let published: ReturnType<typeof readPreparedSessionEntryChange>;
@@ -112,7 +138,10 @@ it("publishes canonical side metadata through cold, warm, and field-only writes"
         scope,
       );
     try {
+      using decode = vi.spyOn(sessionStatus, "parseSessionEntryJson");
       write("cold");
+      expect(decode).toHaveBeenCalledTimes(1);
+      expect(published?.entry).not.toHaveProperty("skillsSnapshot");
       expectAbsentMetadata(published?.entry);
       expectAbsentMetadata(published?.fullEntry);
       expect(published?.fullEntry?.skillsSnapshot?.prompt).toBe("saved prompt");
@@ -169,7 +198,6 @@ it("skips unchanged entry and snapshot writes while retaining current transcript
           ).entry,
         scope,
       );
-    // Settle the initial transcript observation before measuring unchanged rows.
     await patch({});
     const writeTables = new Map<string, "nodes" | "windows" | "snapshots">([
       ["session_nodes", "nodes"],
@@ -249,7 +277,9 @@ it.each(["entry", "target"] as const)(
       recordSessionParticipant(scope, { identity: { type: "agent", id: "first" }, promptedAt: 10 });
       const addSideTables = (member: string) => {
         database.db
-          .prepare("INSERT INTO session_members VALUES (?, ?, 'fixture', 10)")
+          .prepare(
+            "INSERT INTO session_members (session_key, identity_id, added_by, added_at) VALUES (?, ?, 'fixture', 10)",
+          )
           .run(scope.sessionKey, member);
         database.db
           .prepare(
@@ -387,7 +417,6 @@ it.each(["entry", "target"] as const)(
           expect(sql.counts.windows).toBe(windowsBeforePatch);
           const { window: appendedWindow, transcriptWatermark: appendedWatermark } =
             appendedMutation.postimages?.get(key) ?? {};
-          // The session header precedes the first appended message.
           expect(appendedWatermark).toEqual({ generation: expect.any(String), maxSeq: 1 });
           const appendedPublication = publish(appendedMutation);
           expect(appendedPublication.projection?.get(key)?.activitySummaryWatermark).toEqual(

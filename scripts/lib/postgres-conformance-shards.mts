@@ -1,79 +1,51 @@
 import { isTestFileTarget } from "./changed-path-facts.mjs";
 
 const DATABASE_ENGINE_TARGET = "src/infra/database-engine";
-const postgresConformanceTargets = [
+const additionalPostgresConformanceTargets = [
+  "extensions/clickclack/src/discussions/service-open.agent-storage.test.ts",
   "extensions/workboard",
   "extensions/logbook/src/postgres-store.test.ts",
-  "extensions/logbook/src/store-transport.postgres.test.ts",
-  "extensions/clickclack/src/discussions/revoked-channel-store.postgres.test.ts",
-  "extensions/imessage/src/monitor/recovery-cursor.postgres.test.ts",
-  "extensions/matrix/src/matrix/account-state.postgres.test.ts",
   "extensions/team-reports/src/postgres-store.test.ts",
-  "extensions/team-reports/src/store-recovery.postgres.test.ts",
   "src/infra/postgres-sync",
   DATABASE_ENGINE_TARGET,
-  "src/agents/agent-deletion-recovery-hold.postgres.test.ts",
-  "src/agents/worktrees/capacity.postgres.test.ts",
-  "src/commands/database-prepare-state.postgres.test.ts",
-  "src/commands/doctor/cron/legacy-repair.postgres.test.ts",
-  "src/commands/doctor-database-diagnostics.postgres.test.ts",
-  "src/commands/doctor/auth-alias-migration.postgres.test.ts",
-  "src/commands/startup-client-credentials.postgres.test.ts",
-  "src/config/sessions/session-cold-storage-selection.postgres.test.ts",
-  "src/config/sessions/session-accessor.sqlite-lifecycle-artifacts.postgres.test.ts",
-  "src/config/sessions/session-accessor.sqlite-maintenance-age.postgres.test.ts",
-  "src/config/sessions/session-accessor.sqlite-read-hold.postgres.test.ts",
-  "src/config/sessions/session-turn-resident.postgres.test.ts",
-  "src/config/sessions/session-turn-commit.postgres.test.ts",
-  "src/infra/client-credential-migration.postgres.test.ts",
-  "src/infra/client-credential-startup.gateway.postgres.test.ts",
-  "src/infra/state-migrations.plugin-doctor-context.postgres.test.ts",
-  "src/infra/gateway-lock-recovery.postgres.test.ts",
+  "src/state/openclaw-state-lease-heartbeat.test.ts",
   "src/infra/exec-approvals-native.test.ts",
   "src/infra/client-credential-update.test.ts",
-  "src/infra/update-candidate-state.postgres.test.ts",
   "src/infra/update-managed-service-handoff-engine.test.ts",
-  "src/snapshot/postgres-generation.postgres.test.ts",
-  "src/state/openclaw-state-db.postgres.test.ts",
-  "src/state/openclaw-state-db-open.postgres.test.ts",
-  "src/state/openclaw-agent-creation-operations-migration.postgres.test.ts",
-  "src/state/openclaw-agent-db.postgres.test.ts",
-  "src/state/openclaw-agent-doctor-media.postgres.test.ts",
-  "src/state/openclaw-agent-db-engine.postgres.test.ts",
-  "src/talk/client-voice-session-entry.postgres.test.ts",
-  "extensions/memory-core/src/memory/manager-embedding-cache.postgres.test.ts",
-  "extensions/memory-core/src/memory/manager-embedding-cache-rebuild.postgres.test.ts",
-  "extensions/memory-core/src/memory/manager-source-index-kernel.postgres.test.ts",
-  "extensions/memory-core/src/memory/manager-duplicate-chunks.postgres.test.ts",
-  "extensions/memory-core/src/memory/manager-publication.postgres.test.ts",
-  "extensions/memory-core/src/memory/manager-search.postgres.test.ts",
-  "extensions/memory-core/src/tools.postgres.test.ts",
-  "extensions/memory-core/src/standing-intents.postgres.test.ts",
-  "extensions/memory-core/src/memory-forget.postgres.test.ts",
-  "src/gateway/server-database-engine.postgres.test.ts",
-  "src/gateway/server-handoff-sentinel.socket.postgres.test.ts",
-  "src/transcripts/meeting-chronology.postgres.test.ts",
+  "src/channels/message/ingress-monitor.scheduling.test.ts",
+  "src/gateway/github-publication-runtime.test.ts",
+  "src/plugin-state/plugin-state-worker.test.ts",
 ] as const;
 
-/** Preserve inventory order while the runner owns filesystem discovery. */
-export function resolvePostgresConformanceTargets(
-  databaseEngineTests: readonly string[],
-): string[] {
-  return postgresConformanceTargets.flatMap((target) =>
-    target === DATABASE_ENGINE_TARGET ? databaseEngineTests : [target],
+export function resolvePostgresConformanceTargets(testFiles: readonly string[]): string[] {
+  const targets = additionalPostgresConformanceTargets.flatMap((target) =>
+    target === DATABASE_ENGINE_TARGET
+      ? testFiles.filter(
+          (file) => file.startsWith(`${DATABASE_ENGINE_TARGET}/`) && file.endsWith(".test.ts"),
+        )
+      : [target],
   );
+  return [
+    ...targets,
+    ...testFiles.filter(
+      (file) =>
+        file.endsWith(".postgres.test.ts") &&
+        !targets.some((target) => file === target || file.startsWith(`${target}/`)),
+    ),
+  ];
 }
 
-/** Changed paths include deleted tests, so ownership must not depend on existence. */
 export function isPostgresConformanceTestTarget(file: string): boolean {
   return (
     isTestFileTarget(file) &&
-    postgresConformanceTargets.some((target) =>
-      isTestFileTarget(target)
-        ? file === target
-        : file.startsWith(`${target}/`) &&
-          (target !== DATABASE_ENGINE_TARGET || file.endsWith(".test.ts")),
-    )
+    (((file.startsWith("src/") || file.startsWith("extensions/")) &&
+      file.endsWith(".postgres.test.ts")) ||
+      additionalPostgresConformanceTargets.some((target) =>
+        isTestFileTarget(target)
+          ? file === target
+          : file.startsWith(`${target}/`) &&
+            (target !== DATABASE_ENGINE_TARGET || file.endsWith(".test.ts")),
+      ))
   );
 }
 
@@ -85,7 +57,6 @@ type PostgresConformanceTimings = {
   files: Record<string, { group: string; seconds: number }>;
 };
 
-/** Measured metadata prices work; the runner's target inventory still selects it. */
 export function createPostgresConformanceEstimator(
   timings: PostgresConformanceTimings,
   sizeOf: (file: string) => number,
@@ -97,7 +68,6 @@ export function createPostgresConformanceEstimator(
       seconds: timing.seconds,
       size: sizeOf(file),
     }))
-    // Cold Vitest orders files by size, not by measured duration.
     .toSorted((a, b) => b.size - a.size || a.file.localeCompare(b.file));
   return (targets: readonly string[]) => {
     if (targets.length === 0) {
@@ -111,8 +81,9 @@ export function createPostgresConformanceEstimator(
         continue;
       }
       owners.forEach((target) => known.add(target));
+      const workerCount = group === "cli-process" ? 1 : timings.workers;
       const workers =
-        groups.get(group) ?? Array.from({ length: timings.workers }, () => ({ seconds: 0 }));
+        groups.get(group) ?? Array.from({ length: workerCount }, () => ({ seconds: 0 }));
       const lightest = workers.reduce((a, b) => (a.seconds <= b.seconds ? a : b));
       lightest.seconds += seconds;
       groups.set(group, workers);
@@ -120,7 +91,6 @@ export function createPostgresConformanceEstimator(
     const preparation = targets.some((target) => timings.runtimeTargets.includes(target))
       ? timings.preparationSeconds.runtime
       : timings.preparationSeconds.base;
-    // Configuration processes run sequentially; only files inside each share workers.
     return (
       preparation +
       [...groups].reduce(
@@ -135,13 +105,15 @@ export function createPostgresConformanceEstimator(
   };
 }
 
-/** Minimize the tail, breaking ties by total work so shared setup stays shared. */
 export function assignPostgresConformanceShards(
   targets: readonly string[],
   count: number,
   estimate: (targets: readonly string[]) => number,
 ): string[][] {
-  const shards = Array.from({ length: count }, () => ({ targets: new Array<string>(), weight: 0 }));
+  const shards = Array.from({ length: count }, () => ({
+    targets: new Array<string>(),
+    weight: 0,
+  }));
   const ordered = targets
     .map((target) => ({ target, weight: estimate([target]) }))
     .toSorted((a, b) => b.weight - a.weight || a.target.localeCompare(b.target));

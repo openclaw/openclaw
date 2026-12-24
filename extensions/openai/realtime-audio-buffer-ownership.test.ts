@@ -86,7 +86,6 @@ describe("OpenAI realtime queued audio buffer ownership", () => {
     "%s preserves each reusable producer frame until the real WebSocket is ready",
     (kind) =>
       withRealtimeProvider(kind, [0x7f, 0x7f, 0x41, 0x41], (bridge) => {
-        // Each view contains a complete PCM16 sample; worker batching may merge frames.
         const producerView = Buffer.alloc(2 * 1024 * 1024, 0x7f).subarray(0, 2);
         bridge.sendAudio(producerView);
         producerView.fill(0x41);

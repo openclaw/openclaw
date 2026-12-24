@@ -1,6 +1,4 @@
-/** Immutable decision facts for action boundaries without an owner-native record. */
-
-import { sql, type Selectable } from "kysely";
+import type { Selectable } from "kysely";
 import { validateDecisionReceiptV1 } from "../../packages/gateway-protocol/src/audit-run-validators.js";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/schema/audit-run.js";
 import {
@@ -19,6 +17,7 @@ import {
   type OpenClawStateDatabaseOptions,
 } from "../state/openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "../state/openclaw-state-feature-schema-ensure.js";
+import { createAuditRetentionPruner } from "./audit-retention-cache.js";
 
 type ExecutionDecisionDatabase = Pick<
   OpenClawStateKyselyDatabase,
@@ -46,6 +45,7 @@ const EXECUTION_DECISION_FACT_MAX_ROWS = 250_000;
 const EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS = 1_024;
 const EXECUTION_DECISION_FACT_SUMMARY_MAX_ROWS = 128;
 const EXECUTION_DECISION_SELECTOR_PREFIX = "decision-fact:";
+const EXECUTION_DECISION_CURSOR_RETAINED_ERROR = "execution decision cursor is no longer retained";
 
 const ensureExecutionDecisionFactSchema = createOpenClawStateSchemaEnsurer({
   table: "execution_decision_facts",
@@ -176,43 +176,83 @@ function deleteExpiredDecisionFacts(db: EngineConnection, now: number, limit: nu
   );
 }
 
-function pruneDecisionFactsAfterInsert(
-  db: EngineConnection,
-  now: number,
-  limits: { maxRows: number; pruneBatchRows: number },
-): void {
+function readDecisionFactCount(db: EngineConnection): number {
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    decisionDb(db)
+      .selectFrom("execution_decision_facts")
+      .select((eb) => eb.fn.countAll<number>().as("count")),
+  );
+  return normalizeSqliteNumber(row?.count ?? null) ?? 0;
+}
+
+function readOldestDecisionFactOccurredAt(db: EngineConnection): number | undefined {
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    decisionDb(db)
+      .selectFrom("execution_decision_facts")
+      .select((eb) => eb.fn.min<number | null>("occurred_at").as("oldest")),
+  );
+  return normalizeSqliteNumber(row?.oldest ?? null);
+}
+
+function deleteOverflowDecisionFacts(db: EngineConnection, limit: number) {
   const kysely = decisionDb(db);
-  const expired = deleteExpiredDecisionFacts(db, now, limits.pruneBatchRows);
-  const remaining = Math.max(0, limits.pruneBatchRows - Number(expired.numAffectedRows ?? 0n));
-  if (remaining === 0) {
-    return;
-  }
-  // The first overflow tuple bounds a range scan without materializing retained IDs.
-  const overflowBoundary = kysely
-    .selectFrom("execution_decision_facts")
-    .select(["occurred_at", "receipt_id"])
-    .orderBy("occurred_at", "desc")
-    .orderBy("receipt_id", "desc")
-    .offset(limits.maxRows)
-    .limit(1)
-    .$asTuple("occurred_at", "receipt_id");
   const overflowIds = kysely
     .selectFrom("execution_decision_facts")
     .select("receipt_id")
-    .where((eb) => eb(eb.refTuple("occurred_at", "receipt_id"), "<=", overflowBoundary))
     .orderBy("occurred_at", "asc")
     .orderBy("receipt_id", "asc")
-    .limit(remaining);
-  executeSqliteQuerySync(
+    .limit(limit);
+  return executeSqliteQuerySync(
     db,
-    kysely.deleteFrom("execution_decision_facts").where("receipt_id", "in", overflowIds),
+    kysely
+      .deleteFrom("execution_decision_facts")
+      .where("receipt_id", limit === 1 ? "=" : "in", overflowIds),
   );
 }
 
-/** Record one immutable fact only when its action owner has no native durable record. */
+const decisionFactRetentionPruner = createAuditRetentionPruner({
+  retentionMs: EXECUTION_DECISION_FACT_RETENTION_MS,
+  readRowCount: readDecisionFactCount,
+  readOldestTimestamp: readOldestDecisionFactOccurredAt,
+  deleteExpired: (db, now, limit) =>
+    Number(deleteExpiredDecisionFacts(db, now, limit).numAffectedRows ?? 0n),
+  deleteOverflow: (db, limit) =>
+    Number(deleteOverflowDecisionFacts(db, limit).numAffectedRows ?? 0n),
+});
+
+export function pruneExecutionDecisionFactsAfterBatchInDatabase(
+  db: EngineConnection,
+  insertedCount: number,
+  minOccurredAt: number,
+  options: Pick<ExecutionDecisionFactOptions, "now" | "limits"> = {},
+): void {
+  if (insertedCount <= 0) {
+    return;
+  }
+  const baseLimits = options.limits ?? {
+    maxRows: EXECUTION_DECISION_FACT_MAX_ROWS,
+    pruneBatchRows: EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS,
+  };
+  decisionFactRetentionPruner.pruneAfterInsert(
+    db,
+    options.now ?? Date.now(),
+    minOccurredAt,
+    {
+      maxRows: baseLimits.maxRows,
+      pruneBatchRows: baseLimits.pruneBatchRows * insertedCount,
+    },
+    insertedCount,
+  );
+}
+
 export function recordExecutionDecisionFactInDatabase(
   receipt: unknown,
-  options: ExecutionDecisionFactOptions & { database: OpenClawStateDatabase },
+  options: ExecutionDecisionFactOptions & {
+    database: OpenClawStateDatabase;
+    deferPrune?: boolean;
+  },
 ): "inserted" | "existing" {
   if (!validateDecisionReceiptV1(receipt)) {
     throw new Error("execution decision fact must match DecisionReceiptV1");
@@ -230,6 +270,7 @@ export function recordExecutionDecisionFactInDatabase(
     throw new Error("execution decision fact exceeds 16 KiB");
   }
   ensureExecutionDecisionFactSchema(options);
+  decisionFactRetentionPruner.prepare(opened.db);
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
       const kysely = decisionDb(db);
@@ -272,14 +313,17 @@ export function recordExecutionDecisionFactInDatabase(
           receipt_json: receiptJson,
         })),
       );
-      pruneDecisionFactsAfterInsert(
-        db,
-        options.now ?? Date.now(),
-        options.limits ?? {
-          maxRows: EXECUTION_DECISION_FACT_MAX_ROWS,
-          pruneBatchRows: EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS,
-        },
-      );
+      if (!options.deferPrune) {
+        decisionFactRetentionPruner.pruneAfterInsert(
+          db,
+          options.now ?? Date.now(),
+          receipt.occurredAt,
+          options.limits ?? {
+            maxRows: EXECUTION_DECISION_FACT_MAX_ROWS,
+            pruneBatchRows: EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS,
+          },
+        );
+      }
       return "inserted" as const;
     },
     options,
@@ -296,16 +340,6 @@ function retainedDecisionFactsForContextQuery(
     .selectFrom("execution_decision_facts")
     .where("context_id", "=", contextId)
     .where("occurred_at", ">=", now - EXECUTION_DECISION_FACT_RETENTION_MS);
-}
-
-function executionDecisionPayloadBytes() {
-  return /* kysely-allow-raw: SQLite byte length excludes oversized retained receipt JSON before materialization. */ sql<number>`length(CAST(execution_decision_facts.receipt_json AS BLOB))`;
-}
-
-function executionDecisionBoundedPayload() {
-  return /* kysely-allow-raw: one page snapshot returns bounded payload bytes beside the owning cursor. */ sql<
-    string | null
-  >`CASE WHEN length(CAST(execution_decision_facts.receipt_json AS BLOB)) <= ${EXECUTION_DECISION_FACT_MAX_BYTES} THEN execution_decision_facts.receipt_json ELSE NULL END`;
 }
 
 function executionDecisionSelectorId(row: ExecutionDecisionMetadataRow): string {
@@ -336,7 +370,7 @@ function retainedDecisionFactMetadata(params: {
       )
     : undefined;
   if (params.after && !boundary) {
-    throw new Error("execution decision cursor is no longer retained");
+    throw new Error(EXECUTION_DECISION_CURSOR_RETAINED_ERROR);
   }
   return executeSqliteQuerySync(
     params.db,
@@ -368,10 +402,19 @@ function retainedDecisionFactMetadata(params: {
         "occurred_at",
         "receipt_bytes",
       ])
-      .select([
-        executionDecisionPayloadBytes().as("payload_bytes"),
-        executionDecisionBoundedPayload().as("bounded_receipt_json"),
-      ])
+      .select((eb) => {
+        const payloadBytes = eb.fn<number>("octet_length", ["receipt_json"]);
+        return [
+          payloadBytes.as("payload_bytes"),
+          eb
+            .case()
+            .when(payloadBytes, "<=", EXECUTION_DECISION_FACT_MAX_BYTES)
+            .then(eb.ref("receipt_json"))
+            .else(null)
+            .end()
+            .as("bounded_receipt_json"),
+        ];
+      })
       .orderBy("occurred_at", "asc")
       .orderBy("receipt_id", "asc")
       .$if(params.offset !== undefined, (query) => query.offset(params.offset!))
@@ -415,7 +458,6 @@ function projectDecisionMetadata(
     : unknownDecisionReceipt(metadata, "decision_fact_record_corrupt", "decision.fact.valid");
 }
 
-/** Summarize at most 128 owner rows; the 129th makes coverage explicitly unknown. */
 export function summarizeExecutionDecisionFactsForContextInDatabase(
   db: EngineConnection,
   params: {
@@ -440,8 +482,6 @@ export function summarizeExecutionDecisionFactsForContextInDatabase(
   if (count === 0) {
     return { count: 0, missingEvidence: [] };
   }
-  // Whole-set coverage stays conservative without parsing an unbounded
-  // collection of retained JSON receipts on the Gateway event loop.
   if (count > EXECUTION_DECISION_FACT_SUMMARY_MAX_ROWS) {
     return {
       count,
@@ -506,6 +546,9 @@ export function pageExecutionDecisionFactsForContextInDatabase(
   },
 ): ExecutionDecisionFactPage {
   if (!tableExists(db, "execution_decision_facts")) {
+    if (params.after) {
+      throw new Error(EXECUTION_DECISION_CURSOR_RETAINED_ERROR);
+    }
     return { entries: [], receipts: [] };
   }
   const metadataRows = retainedDecisionFactMetadata({
@@ -536,7 +579,6 @@ export function pageExecutionDecisionFactsForContextInDatabase(
   };
 }
 
-/** Delete one bounded batch without creating the optional table. */
 export function pruneExpiredExecutionDecisionFactsInDatabase(params: {
   now?: number;
   database: OpenClawStateDatabaseOptions & { database: OpenClawStateDatabase };
@@ -547,14 +589,16 @@ export function pruneExpiredExecutionDecisionFactsInDatabase(params: {
     return 0;
   }
   return runOpenClawStateWriteTransaction(
-    ({ db }) =>
-      Number(
+    ({ db }) => {
+      decisionFactRetentionPruner.invalidate(db);
+      return Number(
         deleteExpiredDecisionFacts(
           db,
           params.now ?? Date.now(),
           EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS,
         ).numAffectedRows ?? 0n,
-      ),
+      );
+    },
     { ...databaseOptions, database },
     { operationLabel: "audit.execution-decision.maintenance" },
   );

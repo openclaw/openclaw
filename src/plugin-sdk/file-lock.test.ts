@@ -112,7 +112,6 @@ describe("acquireFileLock", () => {
     "does not grant stale removal for %s policy",
     async (staleRecovery) => {
       const bytes = await writeLock(lockPath);
-      // JavaScript consumers can supply policies outside the TypeScript union.
       const runtimeOptions = JSON.parse(`{"staleRecovery":"${staleRecovery}"}`);
       await expect(acquire({ ...staleOptions, ...runtimeOptions })).rejects.toMatchObject({
         code: FILE_LOCK_STALE_ERROR_CODE,
@@ -171,7 +170,6 @@ describe("acquireFileLock", () => {
       acquire({
         ...ownerOptions,
         assertResourceUnborrowed: () => {
-          // Reject only after the real lock sidecar contains its owner payload.
           if (existsSync(lockPath) && readFileSync(lockPath, "utf8").length > 0) {
             throw guardError;
           }
@@ -190,14 +188,13 @@ describe("acquireFileLock", () => {
     const opened: Awaited<ReturnType<typeof fs.open>>[] = [];
     vi.spyOn(fs, "open").mockImplementation(async (...args) => {
       const handle = await open(...args);
-      if (args[1] === "wx") {
+      vi.spyOn(handle, "writeFile").mockImplementation(async () => {
         opened.push(handle);
-        vi.spyOn(handle, "writeFile").mockRejectedValue(writeError);
-      }
+        throw writeError;
+      });
       return handle;
     });
 
-    // Inject the failure at the real JavaScript FileHandle write boundary.
     await withEnvAsync({ FS_SAFE_NATIVE_MODE: "off" }, async () => {
       await expect(acquire({ retries, stale: 100 })).rejects.toThrow(writeError);
     });
@@ -207,6 +204,7 @@ describe("acquireFileLock", () => {
       await expect(handle.stat()).rejects.toMatchObject({ code: "EBADF" });
     }
     await missing(lockPath);
+    expect(await fs.readdir(tempDir)).toEqual([]);
   });
 
   it("reclaims a definitely stale retired lock sidecar", async () => {

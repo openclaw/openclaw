@@ -206,7 +206,6 @@ function buildQaEvidenceProvider(
   if (provider.kind === "live") {
     return {
       ...providerShape,
-      // A live run can know its provider even when its selected models differ.
       id: split?.provider ?? (params.providerId?.trim() || params.providerMode),
       live: true,
       auth: params.providerMode,
@@ -338,7 +337,6 @@ export function collectQaEvidenceArtifacts(summary: QaEvidenceSummaryJson) {
   ];
 }
 
-/** Only the invocation owner can supply bindings; this constructor invents none. */
 export function buildQaOccurrenceEvidenceSummary(
   params: QaEvidenceSummaryInput<QaEvidenceSummaryV3Entry> & {
     occurrences: QaEvidenceOccurrence[];
@@ -391,7 +389,6 @@ export function projectQaEvidenceScenarioOutcomes(
       continue;
     }
     const selectedId = occurrence.scenario.resultOccurrenceId;
-    // An unresolved first scheduled instance must not disappear behind a later pass.
     outcomes.push({
       scenarioId: occurrence.parentCell.scenarioId,
       scenarioInstanceId: occurrence.id,

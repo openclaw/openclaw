@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-/** Legacy transcript classification and provider repair shared by Doctor and its import spool. */
 import {
   hasInternalRuntimeContext,
   stripInternalRuntimeContext,

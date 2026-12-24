@@ -56,7 +56,6 @@ class WakeRequestError extends Error {
   constructor(
     readonly statusCode: number,
     message: string,
-    /** Body-limit rejections own the connection, so their answer goes through the transport. */
     readonly closeAfterResponse = false,
   ) {
     super(message);
@@ -208,9 +207,6 @@ export async function startRaftGatewayAccount(
           sendJson(response, 401, { error: "unauthorized" });
           return;
         }
-        // Raft drains runtime activity after each wake pass. OpenClaw has no
-        // portable Raft activity events to export, but must acknowledge an
-        // empty batch so the bridge's current protocol remains healthy.
         sendJson(response, 200, {
           schema: RAFT_ACTIVITY_DRAIN_SCHEMA,
           events: [],
@@ -232,9 +228,6 @@ export async function startRaftGatewayAccount(
       if (containsMessageContent(payload)) {
         throw new WakeRequestError(400, "Wake payload must not include message content.");
       }
-      // Raft owns wake metadata and its schema evolution. OpenClaw accepts only
-      // content-free hints, then discards the payload so it cannot reach agent state.
-      // Hash delivery identities before durable retention because Raft can retry accepted wakes.
       ctx.setStatus({
         ...ctx.getStatus(),
         accountId: ctx.accountId,
@@ -253,7 +246,6 @@ export async function startRaftGatewayAccount(
             await dispatchRaftWake(ctx);
           },
         );
-        // The account FIFO settles each replay claim before admitting the next.
         return result.kind === "processed";
       });
       sendJson(response, 202, {
@@ -301,8 +293,6 @@ export async function startRaftGatewayAccount(
   try {
     const port = await listenLoopback(server);
     const endpoint = `http://${BRIDGE_HOST}:${port}${WAKE_PATH}`;
-    // Raft owns the fixed bridge command. OpenClaw passes profile/loopback
-    // endpoint/token as separate argv/env fields; wake payloads never reach argv.
     bridge = spawn(
       "raft",
       [
@@ -373,7 +363,6 @@ export async function startRaftGatewayAccount(
     stopped = true;
     requestBridgeStop();
     closeServer(server, sockets);
-    // Admission is closed; join dispatch and its replay settlement before retiring the account.
     await wakeQueue.enqueue(ctx.accountId, async () => {});
     ctx.setStatus({
       accountId: ctx.accountId,

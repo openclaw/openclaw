@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -17,7 +16,7 @@ import { createManagedHandoffLeaseStore } from "../../infra/update-managed-servi
 import { MANAGED_HANDOFF_RUNTIME_ENTRY } from "../../infra/update-managed-service-handoff-runtime-assets.js";
 import { stageManagedHandoffRuntime } from "../../infra/update-managed-service-handoff-runtime.js";
 import { createUpdateRun, getUpdateRun } from "../../infra/update-run-ledger.js";
-import { renderUpdateRunReport } from "../../infra/update-run-report.js";
+import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import { writeFixtureJson } from "../cli-fixtures.test-support.js";
@@ -97,7 +96,6 @@ it.each([
       });
       process.send("assigned");
       `;
-  // The helper really acquires and assigns the lease; no borrowed-owner method is mocked.
   const helper = trial.releaseDenied
     ? undefined
     : spawn(process.execPath, ["-e", helperCode], {
@@ -125,15 +123,9 @@ it.each([
         lease: { owner, helper: { pid: helper.pid }, executor: { pid: process.pid } },
       });
     }
-    const reportPath = path.join(root, "state", "update-reports", `${run.runId}.md`);
-    let savedAtPublication: string | undefined;
-    const captureReport = () => {
-      savedAtPublication ??= readFileSync(reportPath, "utf8");
-    };
-    const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(captureReport);
-    const human = vi.spyOn(defaultRuntime, "log").mockImplementation(captureReport);
+    const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    const human = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
-    // Observe publication through the real filesystem.
     const renamed = vi.spyOn(fs, "rename");
     const result = resultFixture(undefined, {
       status: "error",
@@ -174,7 +166,6 @@ it.each([
               );
             }
             if (trial.releaseDenied) {
-              // Only final lease deletion is denied; admission and inner unwind stay real.
               withDatabase(databasePath, (db) =>
                 db.exec(
                   "CREATE TRIGGER deny_terminal_release BEFORE DELETE ON managed_update_handoffs BEGIN SELECT RAISE(FAIL, 'fixture final lease delete denied'); END",
@@ -193,7 +184,6 @@ it.each([
     ).length;
     const recorded = getUpdateRun(run.runId, { env });
     expect(exit).toBeInstanceOf(ExitError);
-    expect(savedAtPublication).toContain("OpenClaw update failed");
     const unsettled = trial.revoked || trial.releaseDenied;
     expect(exit).toMatchObject({ code: unsettled ? 1 : 7 });
     expect(statusAtPublication).toBe("running");
@@ -207,19 +197,15 @@ it.each([
       expect(output).toHaveBeenCalledOnce();
       expect(output.mock.calls[0]?.[0]).toMatchObject({
         status: "error",
-        reportPath,
         reason: unsettled ? "update-executor-settlement-failed" : "global-install-failed",
       });
     } else {
       expect(output).not.toHaveBeenCalled();
       expect(recorded).toBeDefined();
-      const report = renderUpdateRunReport(recorded!);
-      expect(
-        human.mock.calls.filter(([line]) => String(line).includes(report.headline)),
-      ).toHaveLength(1);
+      const summary = renderUpdateRunSummary(recorded!);
+      expect(human.mock.calls.filter(([line]) => String(line).includes(summary))).toHaveLength(1);
     }
     expect(recorded?.status).toBe("failed");
-    // Direct release denial retains the local lease; borrowing retains the helper's lease.
     expect(store.read(root)).toMatchObject({
       kind: "current",
       lease: trial.releaseDenied

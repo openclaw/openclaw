@@ -1,14 +1,17 @@
 /* @vitest-environment jsdom */
 
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import type { ApprovalHistoryResult } from "../../../../packages/gateway-protocol/src/schema/approvals.js";
 import type {
   ExecApprovalGrantsListResult,
   ExecApprovalStandingGrant,
 } from "../../../../packages/gateway-protocol/src/schema/exec-approvals.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { i18n } from "../../i18n/index.ts";
+import * as toast from "../../lib/toast.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
@@ -26,6 +29,7 @@ const operatorHello = (scopes?: string[], recoveryScope?: string) =>
   ({ auth: { role: "operator", scopes, recoveryScope } }) as ApplicationGatewaySnapshot["hello"];
 const grantReply = (name: string) => ({ grants: [standingGrant(name)] });
 const emptyHistory = () => Promise.resolve({ items: [] });
+afterEach(() => vi.restoreAllMocks());
 const historyReply = (id: string, time: number, nextCursor?: string) => ({
   items: [terminal(id, time)],
   ...(nextCursor ? { nextCursor } : {}),
@@ -128,7 +132,6 @@ beforeEach(() => i18n.setLocale("en"));
 it("refreshes retained timestamps with locale and accepted history, not grants or loading", async () => {
   const NativeDateTimeFormat = Intl.DateTimeFormat;
   let timeZone = "UTC";
-  // Both rendering paths use native formatting with a simulated OS timezone.
   vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (locales, options) {
     return new NativeDateTimeFormat(locales, { ...options, timeZone });
   });
@@ -227,6 +230,42 @@ it("loads and revokes standing grants while approval history is unavailable", as
   expect(p.button()).toBeNull();
 });
 
+it("keeps revocations and retry feedback independent for different grants", async () => {
+  const first = createDeferred<unknown>();
+  const second = createDeferred<unknown>();
+  const revoke = replyOnce(first.promise, second.promise, { outcome: "revoked" });
+  const p = createPage({
+    grants: () => ({
+      grants: [
+        standingGrant("Daily report"),
+        { ...standingGrant("Weekly digest"), grantId: "grant-2" },
+      ],
+    }),
+    revoke,
+  });
+  await p.waitText(grantsTable, "Weekly digest");
+  const [a, b] = p.page.querySelectorAll<HTMLButtonElement>(".standing-grants__revoke");
+  a!.click();
+  a!.click();
+  flush();
+  expectButton(a!, true, "Revoking");
+  expectButton(b!, false, "Revoke");
+  b!.click();
+  flush();
+  expect(revoke).toHaveBeenCalledTimes(2);
+  expect(p.request).toHaveBeenCalledWith("exec.approval.grants.revoke", { grantId: "grant-2" });
+  second.reject(new Error("Weekly digest failed"));
+  await p.waitText(".standing-grants__row:nth-child(2)", "Weekly digest failed");
+  expectButton(a!, true, "Revoking");
+  first.resolve({ outcome: "revoked" });
+  await p.waitText(".standing-grants__row:first-child", "Revoked");
+  expect(b!.closest("li")?.textContent).toContain("Weekly digest failed");
+  expectButton(b!, false, "Revoke");
+  b!.click();
+  await p.waitText(".standing-grants__row:nth-child(2)", "Revoked");
+  expect(p.page.querySelector('[role="alert"]')).toBeNull();
+});
+
 it("keeps history and grants through a blip without allowing offline actions", async () => {
   const refreshedHistory = createDeferred<ApprovalHistoryResult>();
   const p = createPage({
@@ -249,6 +288,19 @@ it("keeps history and grants through a blip without allowing offline actions", a
   p.updateGateway({ client: createTestGatewayClient(p.request), phase: "reconnecting" });
   expect(p.page.textContent).not.toContain("echo fresh");
   expect(p.page.textContent).not.toContain("Retained automation");
+});
+
+it("keeps a confirmed empty history while a resolved approval refreshes it", async () => {
+  const pending = createDeferred<ApprovalHistoryResult>();
+  const p = createPage({ history: replyOnce({ items: [] }, pending.promise) });
+  const message = "No resolved approvals in the last 30 days.";
+  await waitForSolid(() => expect(p.page.textContent).toContain(message));
+  p.resolveApproval();
+  flush();
+  expect(p.page.textContent).toContain(message);
+  expect(p.query(".settings-loading-skeleton")).toBeNull();
+  pending.resolve(historyReply("fresh", 2_000));
+  await p.waitText(historyTable, "echo fresh");
 });
 
 it("does not claim an empty history when the load failed", async () => {
@@ -288,11 +340,15 @@ it.each(["failure", "resolved event"])("retains history during %s", async (outco
   if (outcome === "failure") {
     moreRead.reject(new Error("History unavailable"));
     await waitForSolid(() => {
-      expect(p.text('[role="alert"]')).toContain("History unavailable");
+      expect(p.text('.data-table-pagination [role="alert"]')).toContain("History unavailable");
       expectRow("false");
-      expect(more.disabled).toBe(false);
+      expectButton(more, false, "Retry");
     });
-    p.button('[role="alert"] button')!.click();
+    more.click();
+    expect(request).toHaveBeenLastCalledWith(
+      "approval.history",
+      expect.objectContaining({ cursor: "next" }),
+    );
   } else {
     p.resolveApproval("newest");
     expect(request).toHaveBeenCalledTimes(2);
@@ -301,10 +357,16 @@ it.each(["failure", "resolved event"])("retains history during %s", async (outco
   }
   flush();
   expect(p.query('[role="alert"]')).toBeNull();
-  retryRead.resolve({ items: [terminal("newest", 3_000), terminal("retained", 2_000)] });
-  await p.waitText(historyTable, "echo newest");
+  if (outcome === "failure") {
+    retryRead.resolve(historyReply("older", 1_000));
+    await p.waitText(historyTable, "echo older");
+    expect(table.querySelector("li")).toBe(row);
+  } else {
+    retryRead.resolve({ items: [terminal("newest", 3_000), terminal("retained", 2_000)] });
+    await p.waitText(historyTable, "echo newest");
+    expect(table.querySelector("li")?.textContent).toContain("echo newest");
+  }
   await waitForSolid(() => expectRow("false"));
-  expect(table.querySelector("li")?.textContent).toContain("echo newest");
   expect(p.query(historyTable)).toBe(table);
 });
 
@@ -399,6 +461,49 @@ it.each([
   },
 );
 
+it.each([
+  { kind: "confirmed pre-dispatch refusal", correlated: true, startTimeout: true },
+  { kind: "uncorrelated lookalike", correlated: false, startTimeout: true },
+  { kind: "correlated reply without a start receipt", correlated: true, startTimeout: false },
+])("separates revoke feedback for $kind", async ({ correlated, startTimeout }) => {
+  const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const message = "The server could not start the request within 30 seconds. Please try again.";
+  const error = new GatewayRequestError({
+    code: "UNAVAILABLE",
+    message,
+    retryable: true,
+    ...(startTimeout ? { details: { reason: "request-start-timeout" } } : {}),
+  });
+  if (correlated) {
+    retainGatewayResponsePayload(error, undefined);
+  }
+  const pending = createDeferred<never>();
+  const page = createPage({
+    grants: async () => grantReply("Display grant"),
+    revoke: () => pending.promise,
+  });
+  await page.waitText(".standing-grants__row", "Display grant");
+  const revoke = page.button(".standing-grants__revoke")!;
+  revoke.click();
+  flush();
+  expectButton(revoke, true, "Revoking");
+  expect(notify).not.toHaveBeenCalled();
+  pending.reject(error);
+  await waitForSolid(() => expectButton(revoke, false, "Revoke"));
+
+  if (correlated && startTimeout) {
+    expect(notify).toHaveBeenCalledExactlyOnceWith({ severity: "error", message });
+    expect(page.query('.standing-grants__row [role="alert"]')).toBeNull();
+  } else {
+    expect(notify).not.toHaveBeenCalled();
+    expect(page.text('.standing-grants__row [role="alert"]')).toContain(message);
+  }
+  expect(page.text(".standing-grants__row")).toContain("Until revoked");
+  expect(
+    page.request.mock.calls.filter(([method]) => method === "exec.approval.grants.revoke"),
+  ).toEqual([["exec.approval.grants.revoke", { grantId: "grant-1" }]]);
+});
+
 it("retries a failed revoke without losing the row or accepting a stale ledger refresh", async () => {
   const pendingRefresh = createDeferred<ExecApprovalGrantsListResult>();
   const grant = grantReply("Nightly backup");
@@ -409,7 +514,6 @@ it("retries a failed revoke without losing the row or accepting a stale ledger r
   const p = createPage({ grants, revoke });
   await p.waitText(grantsTable, "Nightly backup");
   const button = p.button()!;
-  const row = button.closest("tr");
   expect(p.text(grantsTable)).toContain("id -un");
   expect(button.getAttribute("aria-label")).toBe("Revoke: Nightly backup — id -un");
   p.resolveApproval("another-approval");
@@ -425,7 +529,6 @@ it("retries a failed revoke without losing the row or accepting a stale ledger r
     expect(button.disabled).toBe(false);
     expect(button.textContent?.trim()).toBe("Revoke");
   });
-  expect(p.button()?.closest("tr")).toBe(row);
   button.click();
   flush();
   retryRevoke.resolve({ outcome: "revoked" });
@@ -441,7 +544,13 @@ it("retries a failed revoke without losing the row or accepting a stale ledger r
 it("discloses one entry's fields and omits missing ones", async () => {
   const { resolver: _resolver, source: _source, ...bare } = terminal("bare", 1_000);
   const p = createPage({
-    history: () => Promise.resolve({ items: [terminal("full", 2_000), { ...bare, source: {} }] }),
+    history: () =>
+      Promise.resolve({
+        items: [
+          { ...terminal("full", 2_000), reason: "malformed-verdict" },
+          { ...bare, source: {}, reason: "no-route" },
+        ],
+      }),
   });
   await p.waitText(historyTable, "echo bare");
   const [full, sparse] = p.page.querySelectorAll<HTMLElement>(`${historyTable} li`);
@@ -462,6 +571,9 @@ it("discloses one entry's fields and omits missing ones", async () => {
     "Reason",
   ]);
   expect(full!.querySelector("dl")?.textContent).toContain("agent:main:test");
+  expect(full!.querySelector("dl > div:last-child dd")?.textContent).toBe(
+    "Approval response not accepted",
+  );
   expect(sparse!.querySelector("dl")).toBeNull();
 
   toggle(sparse!).click();
@@ -470,6 +582,10 @@ it("discloses one entry's fields and omits missing ones", async () => {
     "Kind",
     "Reason",
   ]);
+
+  expect(sparse!.querySelector("dl > div:last-child dd")?.textContent).toBe(
+    "No place to send the approval request",
+  );
 
   toggle(full!).click();
   flush();

@@ -15,6 +15,7 @@ import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-stor
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import {
   getCurrentPluginMetadataSnapshot,
   setGatewayPluginMetadataSnapshot,
@@ -80,6 +81,52 @@ describe("runtime recovery", () => {
     registries.push(registry);
     return registry;
   }
+
+  it("prepares inbound bundled plugin fingerprints off the main thread", async () => {
+    expect(isMainThread).toBe(true);
+    const bundled = makePluginLoaderTempDir();
+    const plugin = writePlugin({
+      id: "bundled-inbound",
+      dir: path.join(bundled, "bundled-inbound"),
+      filename: "index.cjs",
+      registration: "",
+    });
+    fs.writeFileSync(path.join(plugin.dir, "resource.txt"), "bundled resource");
+    const input = {
+      config: {
+        plugins: {
+          allow: [plugin.id],
+          entries: { [plugin.id]: { enabled: true } },
+          slots: { memory: "none" },
+        },
+      },
+    };
+    await withEnvAsync(
+      { OPENCLAW_BUNDLED_PLUGINS_DIR: bundled, OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined },
+      async () => {
+        await using cache = createPluginCache();
+        await withPluginCache(cache, async () => {
+          const metadata = loadPluginMetadataSnapshot(input);
+          using observer = observeMainThreadFs();
+          const registry = await createPreparedInboundRegistryLoader()(input, metadata);
+          expect(registry.plugins.find(({ id }) => id === plugin.id)).toMatchObject({
+            origin: "bundled",
+            status: "loaded",
+          });
+          expect(
+            observer
+              .stacks()
+              .filter(
+                ({ stack }) =>
+                  stack.includes("plugin-runtime-artifact-fingerprint") ||
+                  stack.includes("captureBundledEntryIdentitySync"),
+              )
+              .map(({ api, calls }) => ({ api, calls })),
+          ).toEqual([]);
+        });
+      },
+    );
+  });
 
   function resolveProbe(registry: PluginRegistry) {
     const tool = registry.tools
@@ -171,7 +218,7 @@ describe("runtime recovery", () => {
             expect(await oldTool.execute("previous", {})).toMatchObject({
               content: [{ text: "original:1" }],
             });
-            const recovery = capturePluginRuntimeRecovery(oldRecord)!;
+            const recovery = (await capturePluginRuntimeRecovery(oldRecord))!;
             try {
               await disposePluginRegistryInstances(previous);
               const candidate = withPluginCache(operationCache, () =>
@@ -216,7 +263,7 @@ describe("runtime recovery", () => {
 
                 const loadInbound = createPreparedInboundRegistryLoader();
                 for (let pass = 0; pass < 2; pass++) {
-                  const inbound = withPluginRuntimeRegistryScope(restored, () =>
+                  const inbound = await withPluginRuntimeRegistryScope(restored, () =>
                     loadInbound({ ...context, allowGatewaySubagentBinding: true }, metadata),
                   );
                   expect(inbound).toBe(restored);
@@ -260,7 +307,7 @@ describe("runtime recovery", () => {
     );
     const config = pluginFixtureConfig(plugin, { config: { fail: false } });
     const options = { config, runtimeSideEffects: true };
-    let recovery: ReturnType<typeof capturePluginRuntimeRecovery>;
+    let recovery: Awaited<ReturnType<typeof capturePluginRuntimeRecovery>>;
     const stop = (registry: PluginRegistry) =>
       createHookRunner(registry, { catchErrors: false }).runGatewayStop(
         { reason: "plugin replacement" },
@@ -268,7 +315,7 @@ describe("runtime recovery", () => {
       );
     try {
       const old = load(options);
-      recovery = capturePluginRuntimeRecovery(old.plugins[0]!);
+      recovery = await capturePluginRuntimeRecovery(old.plugins[0]!);
       const manifestRegistry = getPluginRuntimeLoadContext(old)!.manifestRegistry;
       await stop(old);
       await disposePluginRegistryInstances(old);
@@ -465,7 +512,7 @@ describe("module recovery", () => {
       const nativeShadow = fs.realpathSync(oldModule.nativePath);
       fs.writeFileSync(path.join(root, "native.so"), "replacement native bytes");
       expect(oldModule.native()).toBe("original native bytes");
-      const recovery = capture(instance, captures);
+      const recovery = await capture(instance, captures);
       fs.writeFileSync(entry, "throw new Error('replacement code must not run during recovery');");
       await instance.dispose();
       fs.rmSync(root, { recursive: true });
@@ -485,8 +532,7 @@ describe("module recovery", () => {
       expectIdentity(restoredModule.nativeDependencyPath(), dependencyIdentity);
       expect(() => oldModule.next()).toThrow();
 
-      // Recovery remains recoverable itself after another failed update.
-      const again = capture(restored, captures);
+      const again = await capture(restored, captures);
       await restored.dispose();
       const final = newInstance();
       withPluginSourceCaptureDirectory(captures, () => again.bind(final));
@@ -519,7 +565,7 @@ describe("module recovery", () => {
   it("releases unused recovery custody without disturbing the active loader", async () => {
     const { entry, captures, instance } = fixture();
     const before = fs.readdirSync(captures);
-    const recovery = capture(instance, captures);
+    const recovery = await capture(instance, captures);
     expect(fs.readdirSync(captures).length).toBeGreaterThan(before.length);
     await recovery.dispose();
     await recovery.dispose();
@@ -533,10 +579,10 @@ describe("module recovery", () => {
     expect((instance.loadModule(entry) as FixtureModule).dependency()).toBe("original dependency");
     instance.quiesce();
     fs.writeFileSync(entry, "throw new Error('changed disk bytes must not become recovery');");
-    const recovery = capture(instance, captures);
+    const recovery = await capture(instance, captures);
     expect(() => instance.loadModule(entry)).toThrow(/reloaded or disabled/);
     const disposing = instance.dispose();
-    expect(() => instance.captureModuleLoaderRecovery()).toThrow(/reloaded or disabled/);
+    await expect(instance.captureModuleLoaderRecovery()).rejects.toThrow(/reloaded or disabled/);
     await disposing;
     fs.rmSync(root, { recursive: true });
     const restored = newInstance(instance.pluginId);
@@ -575,7 +621,38 @@ describe("module recovery", () => {
     writeEntry(1);
     expect(getSharedPluginCodeReloadWarning(load())).toBeUndefined();
     resetPluginCache();
+    expect(getSharedPluginCodeReloadWarning(load())).toBeUndefined();
+    resetPluginCache();
     writeEntry(2);
+    expect(getSharedPluginCodeReloadWarning(load())).toBe(
+      "Bundled plugin code remains loaded. Restart the Gateway to load edited code.",
+    );
+  });
+
+  it("still detects non-entry edits on reload for bundled plugins with state operations", () => {
+    const root = temp.make("bundled-operation-drift-");
+    const entry = path.join(root, "index.cjs");
+    const helperDir = path.join(root, "src");
+    const helper = path.join(helperDir, "handler.cjs");
+    fs.mkdirSync(helperDir, { recursive: true });
+    fs.writeFileSync(entry, "exports.handler = require('./src/handler.cjs');");
+    fs.writeFileSync(path.join(root, "state-operation-api.cjs"), "exports.ok = true;");
+    fs.writeFileSync(helper, "module.exports = { version: 1 };");
+    const load = () => {
+      const created = newInstance("bundled-operation-drift", {
+        origin: "bundled",
+        source: entry,
+        rootDir: root,
+      });
+      created.loadModule(entry);
+      return created;
+    };
+
+    expect(getSharedPluginCodeReloadWarning(load())).toBeUndefined();
+    resetPluginCache();
+    expect(getSharedPluginCodeReloadWarning(load())).toBeUndefined();
+    resetPluginCache();
+    fs.writeFileSync(helper, "module.exports = { version: 2 };");
     expect(getSharedPluginCodeReloadWarning(load())).toBe(
       "Bundled plugin code remains loaded. Restart the Gateway to load edited code.",
     );
@@ -603,7 +680,7 @@ describe("module recovery", () => {
       const oldCallback = (previous.loadModule(entry) as BundledModule).register();
       expect(oldCallback()).toBe(1);
       expect(getSharedPluginCodeReloadWarning(previous)).toBeUndefined();
-      const recovery = previous.captureModuleLoaderRecovery();
+      const recovery = await previous.captureModuleLoaderRecovery();
       await previous.dispose();
       fs.rmSync(root, { recursive: true });
 
@@ -616,7 +693,7 @@ describe("module recovery", () => {
       expect(oldCallback).toThrow(/reloaded or disabled/);
       expect(restoredCallback()).toBe(2);
 
-      const secondRecovery = restored.captureModuleLoaderRecovery();
+      const secondRecovery = await restored.captureModuleLoaderRecovery();
       await restored.dispose();
       const final = newInstance(previous.pluginId);
       secondRecovery.bind(final);
@@ -656,7 +733,6 @@ describe("main-thread inspection authority", () => {
   const providers = (registry: PluginRegistry) =>
     registry.providers.map(({ provider }) => `${provider.id}:${provider.label}`).toSorted();
 
-  /** Writes a global native ESM plugin and runs cold main-thread inspections against it. */
   async function withInstalledEsmPlugin(
     files: Record<string, string>,
     run: (fixture: {
@@ -797,11 +873,20 @@ export function register(api) {
         await install(npmInstall("sha512-authority", "2026-10-20T00:00:00.000Z"));
         const inventory = publish();
         const prepareArtifact = preparation.preparePluginGenerationArtifact;
+        let concurrentCapture: ReturnType<typeof createDeferredCore<void>> | undefined;
+        let preparedContenders = 0;
         const prepare = vi
           .spyOn(preparation, "preparePluginGenerationArtifact")
           .mockImplementation(async (...args) => {
+            const gate = concurrentCapture;
             const prepared = await prepareArtifact(...args);
             vi.spyOn(prepared.artifact, "disposeAsync");
+            if (gate) {
+              if (++preparedContenders === 2) {
+                gate.resolve();
+              }
+              await gate.promise;
+            }
             return prepared;
           });
         const retired = await inspect("main");
@@ -836,11 +921,20 @@ export function register(api) {
         expect(providers(neighbor.registry)).toEqual(["fixture-provider:Fixture"]);
 
         const beforeConcurrent = prepare.mock.calls.length;
-        const [left, right] = await Promise.all([inspect("concurrent"), inspect("concurrent")]);
+        const gate = createDeferredCore();
+        concurrentCapture = gate;
+        const [left, right] = await Promise.all([
+          inspect("concurrent"),
+          inspect("concurrent"),
+        ]).finally(() => {
+          concurrentCapture = undefined;
+          gate.resolve();
+        });
         expect(slot.evaluations).toBe(3);
         const contenders = await Promise.all(
           prepare.mock.results.slice(beforeConcurrent).map(({ value }) => value),
         );
+        expect(contenders).toHaveLength(2);
         expect(
           contenders.filter(
             (contender) => vi.mocked(contender.artifact.disposeAsync).mock.calls.length > 0,
@@ -873,8 +967,6 @@ export function register(api) {
     );
   }, 120_000);
 
-  // Editable global installs (local or archive sources) and reinstalled npm packages must
-  // expose edited sources, including imported helpers, to the next cold inspection.
   it.each([
     {
       name: "an editable archive install",

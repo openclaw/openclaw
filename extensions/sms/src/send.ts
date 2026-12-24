@@ -49,7 +49,8 @@ function createSmsMessageReceipt(params: { results: SmsSendResult[]; kind: SmsMe
         ...(result.status ? { status: result.status } : {}),
       },
     })),
-    threadId: params.results[0]?.to,
+    // No threadId: SMS has no threads, and core reads a receipt threadId as the reply's
+    // thread placement, so the recipient number would mark it as sent to another thread.
     kind: params.kind,
   });
   if (params.kind === "media") {
@@ -113,8 +114,6 @@ function prepareSmsTextChunks(params: { text: string; configuredLimit: number })
     ir,
     limit: Math.min(params.configuredLimit, TWILIO_MESSAGE_BODY_MAX_LENGTH),
     assistantTranscriptRoleMessageBoundaries: true,
-    // A soft split can promote mid-line prose to a new SMS boundary. Re-run
-    // the semantic annotation while measuring so the marker stays in-budget.
     renderChunk: (chunk) =>
       chunk.annotations?.some((annotation) => annotation.type === "assistant_transcript_role")
         ? `${SMS_ASSISTANT_TRANSCRIPT_ROLE_PREFIX}${chunk.text}`
@@ -166,8 +165,6 @@ async function sendSmsMessages(
           ...(message.text !== undefined ? { text: message.text } : {}),
           ...(message.mediaUrls !== undefined ? { mediaUrls: message.mediaUrls } : {}),
           onPlatformSendDispatch: async () => {
-            // Twilio validates locally before this callback and performs HTTP after it.
-            // Only failures before a persisted dispatch marker are proven safe to replay.
             await params.onPlatformSendDispatch?.();
             platformDispatchStarted = true;
           },
@@ -191,10 +188,7 @@ async function sendSmsMessages(
               messageSid: result.sid,
               errorType: error instanceof Error ? error.name : typeof error,
             });
-        } catch {
-          // The provider send already succeeded; unavailable logging cannot turn
-          // observation persistence into a resend or user-visible send failure.
-        }
+        } catch {}
       }
       results.push(result);
       await params.onDeliveryResult?.(
@@ -243,8 +237,6 @@ export async function prepareSmsMediaAttempt(params: {
     if (error instanceof PlatformMessageNotDispatchedError) {
       throw error;
     }
-    // Hosting completes before Twilio's POST boundary. Preserve that proof so
-    // durable recovery cannot mistake a staging failure for an unknown send.
     throw new PlatformMessageNotDispatchedError(
       `SMS media preparation failed before Twilio dispatch: ${formatErrorMessage(error)}`,
       { cause: error },

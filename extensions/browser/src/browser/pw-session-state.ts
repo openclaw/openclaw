@@ -3,28 +3,32 @@ import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { parseFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import type { ConsoleMessage, Dialog, Frame, Page, Request, Response } from "playwright-core";
+import type { ConsoleMessage, Dialog, Frame, Page } from "playwright-core";
+import { getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
+import {
+  currentBrowserObservationSource,
+  currentBrowserObservationTargetId,
+} from "./cdp-observation-source.js";
 import { saveBrowserDownload } from "./pw-download-capture.js";
 import {
   MAX_CONSOLE_MESSAGES,
-  MAX_NETWORK_REQUESTS,
   MAX_PAGE_ERRORS,
   MAX_RECENT_DIALOGS,
   OBSERVED_DIALOG_TIMEOUT_MS,
   pageStates,
   type ArmedDialogResponse,
   type BrowserObservedDialogRecord,
-  type BrowserObservedState,
+  type RetainedBrowserObservedState,
   type BrowserConsoleMessage,
+  type ObservedEntry,
   type PageState,
   type PendingObservedDialog,
   type RoleRefs,
   type RoleRefsCacheEntry,
   BrowserObservedDialogBlockedError,
 } from "./pw-session-contracts.js";
+import { cachedPageTargetId } from "./pw-session-page-target.js";
 
-// Best-effort cache to make role refs stable even if Playwright returns a different Page object
-// for the same CDP target across requests.
 const roleRefsByTarget = new Map<string, RoleRefsCacheEntry>();
 const MAX_ROLE_REFS_CACHE = 50;
 const MAX_OBSERVED_PAGE_TEXT_CHARS = 2_048;
@@ -78,8 +82,6 @@ export function storeRoleRefsForTarget(opts: {
   }
   bindRoleRefsTarget(opts.page, opts.cdpUrl, targetId);
   const key = targetKey(opts.cdpUrl, targetId);
-  // A selector cannot preserve frame identity across replacement Page objects.
-  // Frame-scoped refs remain local and require a fresh snapshot after reconnect.
   if (opts.frameSelector) {
     roleRefsByTarget.delete(key);
     return;
@@ -90,7 +92,6 @@ export function storeRoleRefsForTarget(opts: {
 
 function clearRoleRefs(state: PageState): void {
   if (state.roleRefsTargetKey) {
-    // A delayed event from an older wrapper may evict newer refs; a snapshot repairs it.
     roleRefsByTarget.delete(state.roleRefsTargetKey);
   }
   state.roleRefs = undefined;
@@ -140,9 +141,6 @@ export function ensurePageState(page: Page): PageState {
   const state: PageState = {
     console: [],
     errors: [],
-    requests: new Map(),
-    requestIds: new WeakMap(),
-    nextRequestId: 0,
     armIdUpload: 0,
     armIdDownload: 0,
     downloadWaiterDepth: 0,
@@ -153,13 +151,28 @@ export function ensurePageState(page: Page): PageState {
   };
   pageStates.set(page, state);
 
+  const privateEntry = () => {
+    const requests = getOptionalBrowserStateRuntime()?.loginRequests;
+    if (!requests?.size) {
+      return false;
+    }
+    const targetId = cachedPageTargetId(page) ?? currentBrowserObservationTargetId();
+    return !targetId || requests.has(targetId);
+  };
   page.on("console", (msg: ConsoleMessage) => {
+    for (const arg of msg.args()) {
+      void arg.dispose().catch(() => {});
+    }
+    if (privateEntry()) {
+      return;
+    }
     const location = msg.location();
-    const entry: BrowserConsoleMessage = {
+    const entry: ObservedEntry<BrowserConsoleMessage> = {
       type: truncateObservedPageText(msg.type()),
       text: truncateObservedPageText(msg.text()),
       timestamp: new Date().toISOString(),
       location: { ...location, url: truncateObservedPageText(location.url) },
+      observationSource: currentBrowserObservationSource("console"),
     };
     state.console.push(entry);
     if (state.console.length > MAX_CONSOLE_MESSAGES) {
@@ -167,59 +180,32 @@ export function ensurePageState(page: Page): PageState {
     }
   });
   page.on("pageerror", (err: Error) => {
+    if (privateEntry()) {
+      return;
+    }
     state.errors.push({
       message: truncateObservedPageText(err.message || String(err)),
       name: err.name ? truncateObservedPageText(err.name) : undefined,
       stack: err.stack ? truncateObservedPageText(err.stack) : undefined,
       timestamp: new Date().toISOString(),
+      observationSource: currentBrowserObservationSource("error"),
     });
     if (state.errors.length > MAX_PAGE_ERRORS) {
       state.errors.shift();
     }
   });
-  page.on("request", (req: Request) => {
-    state.nextRequestId += 1;
-    const id = `r${state.nextRequestId}`;
-    state.requestIds.set(req, id);
-    state.requests.set(id, {
-      id,
-      timestamp: new Date().toISOString(),
-      method: req.method(),
-      url: truncateObservedPageText(req.url()),
-      resourceType: req.resourceType(),
-    });
-    pruneMapToMaxSize(state.requests, MAX_NETWORK_REQUESTS);
-  });
-  page.on("response", (resp: Response) => {
-    const id = state.requestIds.get(resp.request());
-    const rec = id ? state.requests.get(id) : undefined;
-    if (!rec) {
-      return;
-    }
-    rec.status = resp.status();
-    rec.ok = resp.ok();
-  });
-  page.on("requestfailed", (req: Request) => {
-    const id = state.requestIds.get(req);
-    const rec = id ? state.requests.get(id) : undefined;
-    if (!rec) {
-      return;
-    }
-    const failureText = req.failure()?.errorText;
-    rec.failureText = failureText ? truncateObservedPageText(failureText) : undefined;
-    rec.ok = false;
-  });
   page.on("dialog", (dialog: Dialog) => {
     state.nextObservedDialogId += 1;
     const type = dialog.type();
-    const defaultValue = dialog.defaultValue();
+    const privateDialog = privateEntry();
     const pending: PendingObservedDialog = {
       id: `d${state.nextObservedDialogId}`,
       type,
-      message: dialog.message(),
+      message: privateDialog ? "" : dialog.message(),
       openedAt: new Date().toISOString(),
       dialog,
-      ...(type === "prompt" ? { defaultValue } : {}),
+      observationSource: currentBrowserObservationSource("dialog"),
+      ...(!privateDialog && type === "prompt" ? { defaultValue: dialog.defaultValue() } : {}),
     };
     state.pendingDialogs.push(pending);
 
@@ -246,10 +232,18 @@ export function ensurePageState(page: Page): PageState {
     }
     const actionCapture = state.actionDownloadCapture;
     const managedSave = saveBrowserDownload(download, actionCapture);
-    managedSave.catch(() => {});
+    managedSave.catch(() => {
+      const unreported = state.unreportedDownloads;
+      const index = unreported?.findIndex((entry) => entry.saved === managedSave) ?? -1;
+      if (index >= 0) {
+        unreported?.splice(index, 1);
+      }
+    });
     download.path = async () => (await managedSave).path;
     if (actionCapture) {
       actionCapture.lastEventAtMs = performance.now();
+    } else {
+      (state.unreportedDownloads ??= []).push({ download, saved: managedSave });
     }
     actionCapture?.pending.push(managedSave);
     for (const finish of actionCapture?.waiters.splice(0) ?? []) {
@@ -287,7 +281,7 @@ export function ensurePageState(page: Page): PageState {
   return state;
 }
 
-export function getObservedBrowserStateForPage(page: Page): BrowserObservedState {
+export function getObservedBrowserStateForPage(page: Page): RetainedBrowserObservedState {
   const state = ensurePageState(page);
   return serializeObservedBrowserState(state);
 }
@@ -298,7 +292,7 @@ export async function respondToObservedDialogOnPage(opts: {
   accept: boolean;
   promptText?: string;
   closedBy?: "agent" | "armed";
-}): Promise<BrowserObservedDialogRecord> {
+}): Promise<ObservedEntry<BrowserObservedDialogRecord>> {
   const state = ensurePageState(opts.page);
   const pending = resolvePendingDialogForResponse({
     state,
@@ -316,10 +310,8 @@ export async function respondToObservedDialogOnPage(opts: {
 export function markObservedDialogsHandledRemotelyForPage(
   page: Page,
   dialogs: readonly BrowserObservedDialogRecord[],
-): BrowserObservedState {
+): RetainedBrowserObservedState {
   const state = ensurePageState(page);
-  // A late action completion owns only the dialogs that interrupted it. A newer
-  // dialog may already be pending while the earlier action's guard settles.
   const ids = new Set(dialogs.map((dialog) => dialog.id));
   const pending = state.pendingDialogs.filter((dialog) => ids.has(dialog.id));
   state.pendingDialogs = state.pendingDialogs.filter((dialog) => !ids.has(dialog.id));
@@ -381,9 +373,9 @@ export function createObservedDialogAbortSignalForPage(opts: {
 
 function recordClosedDialog(
   state: PageState,
-  dialog: BrowserObservedDialogRecord,
+  dialog: ObservedEntry<BrowserObservedDialogRecord>,
   closedBy: NonNullable<BrowserObservedDialogRecord["closedBy"]>,
-): BrowserObservedDialogRecord {
+): ObservedEntry<BrowserObservedDialogRecord> {
   const record = { ...serializeDialogRecord(dialog), closedAt: new Date().toISOString(), closedBy };
   state.recentDialogs.push(record);
   while (state.recentDialogs.length > MAX_RECENT_DIALOGS) {
@@ -392,19 +384,22 @@ function recordClosedDialog(
   return record;
 }
 
-function serializeDialogRecord(dialog: BrowserObservedDialogRecord): BrowserObservedDialogRecord {
+function serializeDialogRecord(
+  dialog: ObservedEntry<BrowserObservedDialogRecord>,
+): ObservedEntry<BrowserObservedDialogRecord> {
   return {
     id: dialog.id,
     type: dialog.type,
     message: dialog.message,
     ...(dialog.defaultValue !== undefined ? { defaultValue: dialog.defaultValue } : {}),
     openedAt: dialog.openedAt,
+    observationSource: dialog.observationSource,
     ...(dialog.closedAt !== undefined ? { closedAt: dialog.closedAt } : {}),
     ...(dialog.closedBy !== undefined ? { closedBy: dialog.closedBy } : {}),
   };
 }
 
-function serializeObservedBrowserState(state: PageState): BrowserObservedState {
+function serializeObservedBrowserState(state: PageState): RetainedBrowserObservedState {
   return {
     dialogs: {
       pending: state.pendingDialogs.map(serializeDialogRecord),
@@ -437,7 +432,7 @@ async function settleObservedDialog(params: {
   accept: boolean;
   promptText?: string;
   closedBy: NonNullable<BrowserObservedDialogRecord["closedBy"]>;
-}): Promise<BrowserObservedDialogRecord> {
+}): Promise<ObservedEntry<BrowserObservedDialogRecord>> {
   const { state, pending } = params;
   state.pendingDialogs = state.pendingDialogs.filter((dialog) => dialog.id !== pending.id);
 

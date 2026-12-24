@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { applyBoardFixtureOps } from "../../test-helpers/board-fixture.tsx";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import "./board-view.tsx";
 import {
   boardWidget,
@@ -12,10 +13,7 @@ import {
   snapshot,
 } from "./board-view.test-support.ts";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 describe("openclaw-board-view retention", () => {
   it("keeps active and retained frames quiet for unrelated Gateway publications", async () => {

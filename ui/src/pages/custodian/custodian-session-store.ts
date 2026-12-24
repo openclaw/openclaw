@@ -1,9 +1,10 @@
 import type { SystemAgentChatParams, SystemAgentChatResult } from "@openclaw/gateway-protocol";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { sameRouteLocation } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { CustodianTurnAdmission } from "../../components/custodian-alert-contract.ts";
 import { t } from "../../i18n/index.ts";
-import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
+import { firstRunChatTarget } from "../../lib/sessions/first-run-welcome.ts";
 import { initialWizardValue } from "../model-setup/state.ts";
 import { CustodianAutoSetup } from "./custodian-auto-setup.ts";
 import { CustodianInputDrafts } from "./custodian-input-drafts.ts";
@@ -25,6 +26,7 @@ import {
 import * as eventNudgeState from "./event-nudge.ts";
 import type { CustodianSendOutcome } from "./event-nudge.ts";
 import {
+  canCallCustodianChat,
   custodianChatParams,
   custodianFailure,
   hasCustodianUserInput,
@@ -34,6 +36,7 @@ import {
   createCustodianMessage,
   createCustodianReplyMessage,
   custodianErrorMessage,
+  dismissCustodianQuestion,
   CustodianTranscriptLoader,
   hasUnresolvedCustodianQuestion,
   retireCustodianQuestions,
@@ -42,7 +45,6 @@ import {
 
 const SYSTEM_AGENT_CHAT_TIMEOUT_MS = 190_000;
 
-/** One process-local conversation owner shared by the full page and dock surface. */
 export class CustodianSessionStore {
   messages: CustodianMessage[] = [];
   sending = false;
@@ -79,6 +81,8 @@ export class CustodianSessionStore {
   private variant: CustodianSessionVariant = "caretaker";
   private sessionVariant: CustodianSessionVariant | null = null;
   private sessionId = loadCustodianSessionId();
+  private catchUpPending = false;
+  private rejoinBarrierPending = false;
   private requestEpoch = 0;
   private requestAbort: AbortController | null = null;
   private nextMessageId = 1;
@@ -103,7 +107,6 @@ export class CustodianSessionStore {
     if (!contextChanged && this.variant === variant) {
       return;
     }
-    // Subscriptions may publish synchronously, so install the requested mode first.
     this.variant = variant;
     if (contextChanged) {
       this.gatewayCleanup?.();
@@ -112,15 +115,12 @@ export class CustodianSessionStore {
       this.context = context;
       this.inputDrafts.connect(context, () => this.emit());
       const recover = this.transcript.watchAvailability(() => void this.refreshTranscriptIfIdle());
-      // Every Gateway transition retires conversation requests and reconciles reconnect recovery synchronously.
       this.gatewayCleanup = context.gateway.subscribe(() => {
-        // Reconnect hydration supersedes the queued availability recovery.
         recover();
         this.synchronizeClient();
         this.synchronizeHealthNudge();
         this.emit();
       });
-      // Agent receipts reconcile configured inference and conversation admission before another turn can start.
       this.agentCleanup = context.agents.subscribe(() => {
         this.synchronizeClient();
         this.synchronizeHealthNudge();
@@ -135,10 +135,10 @@ export class CustodianSessionStore {
             this.healthNudgeSource.pending = false;
           }
           this.eventNudge = eventNudgeState.classifyCustodianHealthNudge(event.payload);
+          this.emit();
         } else if (event.event === "tick") {
           this.synchronizeHealthNudge();
         }
-        this.emit();
       });
     }
     this.synchronizeClient();
@@ -263,7 +263,6 @@ export class CustodianSessionStore {
     questionReply = this.hasUnresolvedQuestion(),
     admission?: CustodianTurnAdmission,
   ): Promise<CustodianSendOutcome> {
-    // Trim decides emptiness only; sensitive values may carry meaningful whitespace.
     const input = text ?? this.input;
     const message = this.sensitive ? input : input.trim();
     const client = this.activeClient;
@@ -280,7 +279,6 @@ export class CustodianSessionStore {
       if (admission && (!admission.isCurrent() || !admission.admit())) {
         return false;
       }
-      // Explicit actions do not submit the operator's unsent composer draft.
       if (text === undefined) {
         this.input = "";
       }
@@ -352,26 +350,8 @@ export class CustodianSessionStore {
     this.context?.navigate("channels");
   }
 
-  async dismissQuestion(message: CustodianMessage): Promise<void> {
-    const question = message.question;
-    if (!question) {
-      return;
-    }
-    if (question.skipAction === "exit") {
-      this.exitSetup();
-      return;
-    }
-    const outcome = await this.send(
-      question.isOther ? t("optionCard.skip") : "cancel",
-      t("optionCard.skip"),
-      true,
-    );
-    if (outcome !== "rejected" && this.messages.includes(message)) {
-      this.dismissedQuestions = new Set(this.dismissedQuestions).add(
-        `${message.id}:${question.id}`,
-      );
-      this.emit();
-    }
+  dismissQuestion(message: CustodianMessage): Promise<void> {
+    return dismissCustodianQuestion(this, message, () => this.emit());
   }
 
   answerQuestion(message: CustodianMessage, label: string): Promise<CustodianSendOutcome> {
@@ -417,11 +397,28 @@ export class CustodianSessionStore {
     );
   }
 
-  exitSetup(destination: "chat" | "model-setup" | "profile" = "chat"): void {
-    // Leaving setup revokes navigation authority from every in-flight reply.
-    // The destination surface separately decides whether to retain or rotate context.
+  async exitSetup(destination: "chat" | "model-setup" | "profile" = "chat"): Promise<void> {
     this.revokeNavigationAuthority();
-    navigateFromCustodianSetup(this.context, destination, this.configuredInferenceState);
+    const context = this.context;
+    if (
+      context &&
+      destination === "chat" &&
+      this.variant === "onboarding" &&
+      this.configuredInferenceState === "ready"
+    ) {
+      const epoch = this.requestEpoch;
+      const location = context.router.getState().location;
+      const welcome = await firstRunChatTarget(context);
+      if (
+        epoch !== this.requestEpoch ||
+        !sameRouteLocation(context.router.getState().location, location)
+      ) {
+        return;
+      }
+      context.navigate("chat", welcome?.options);
+    } else {
+      navigateFromCustodianSetup(context, destination, this.configuredInferenceState);
+    }
   }
 
   private revokeNavigationAuthority(): void {
@@ -456,6 +453,7 @@ export class CustodianSessionStore {
     this.sessionClient = client;
     this.sessionOwnershipKey = this.sessionOwner.key(this.context?.gateway ?? null);
     this.sessionStarted = true;
+    this.catchUpPending = false;
     void this.initializeSession(client, this.initialChatParams(), loadTranscript);
   }
 
@@ -473,8 +471,18 @@ export class CustodianSessionStore {
       return;
     }
     this.retryParams = null;
-    // The gateway may already have acted, so keep the warning without retaining replayable text.
     this.abandonedTurnOutcomeUnknown = true;
+  }
+
+  private catchUp(client: GatewayBrowserClient): void {
+    this.catchUpPending = false;
+    const abandoned = this.abandonedTurnOutcomeUnknown;
+    if (!this.rejoinBarrierPending && !this.questionReplyUncertain && !abandoned) {
+      void this.refreshTranscriptIfIdle();
+      return;
+    }
+    this.rejoinBarrierPending = true;
+    void this.initializeSession(client, this.initialChatParams(), !abandoned);
   }
 
   private restartVolatileSession(client: GatewayBrowserClient): void {
@@ -494,11 +502,11 @@ export class CustodianSessionStore {
     const snapshot = context.gateway.snapshot;
     const isMember = snapshot.hello?.auth.roleAllowsAdmin === false;
     const client = snapshot.phase === "connected" ? snapshot.client : null;
-    const chatSupported =
-      client !== null &&
-      canCallGatewayMethod(snapshot, "openclaw.chat", "operator.admin", {
-        requireAdvertisement: false,
-      });
+    const chatSupported = canCallCustodianChat(snapshot);
+    const accessError =
+      !chatSupported && this.variant === "new-agent"
+        ? t(isMember ? "custodian.adminAccessRequired" : "custodian.accessRequired")
+        : null;
     const ownershipKey = this.sessionOwner.key(context.gateway);
     this.autoSetup.synchronize(context, this.variant === "onboarding", ownershipKey);
     const configuredInferenceState = this.autoSetup.configuredInferenceState;
@@ -515,12 +523,17 @@ export class CustodianSessionStore {
       !clientReplaced &&
       !ownershipChanged &&
       this.chatAvailable === (chatSupported && configuredInferenceState !== "unresolved") &&
+      (!client || chatSupported || this.error === accessError) &&
       !inferenceStateChanged
     ) {
       return;
     }
     const requestWasPending = this.sending && this.retryParams !== null;
     const pendingParams = requestWasPending ? this.retryParams : null;
+    if (requestWasPending) {
+      this.rejoinBarrierPending = this.catchUpPending = true;
+      this.abandonPendingUserTurn(pendingParams);
+    }
     if (client !== this.activeClient || ownershipChanged) {
       this.transcript.clearRecovery();
     }
@@ -529,10 +542,9 @@ export class CustodianSessionStore {
     this.sending = false;
     this.chatAvailable = false;
     if (variantChanged || ownershipChanged) {
-      // A different operator gets a new server owner binding; route changes retain
-      // the stable companion id but rebuild their visible transcript projection.
       if (ownershipChanged) {
         this.replaceSessionId();
+        this.rejoinBarrierPending = false;
       }
       [this.eventNudge, this.eventNudgePending] = [null, null];
       this.eventNudgeClosed = false;
@@ -540,43 +552,20 @@ export class CustodianSessionStore {
       this.sessionStarted = false;
       this.clearConversation();
     } else if (client && (clientReplaced || reconnected)) {
-      if (!chatSupported) {
-        this.sessionStarted = false;
-        this.abandonPendingUserTurn(pendingParams);
-        this.error = t(isMember ? "custodian.adminAccessRequired" : "custodian.accessRequired");
-        return;
-      }
-      this.chatAvailable = true;
-      this.abandonPendingUserTurn(pendingParams);
       this.requestAbort?.abort();
       this.requestAbort = null;
       this.sessionClient = client;
       this.sessionOwnershipKey = ownershipKey;
-      if (this.questionReplyUncertain || this.abandonedTurnOutcomeUnknown) {
-        // A SUBMITTED reply with an unknown outcome blocks the idle refresh by
-        // design; only a full rejoin can settle it — the Gateway session owns
-        // whether the answer was consumed and which control is live now, and
-        // its projection re-renders the authoritative state. A merely displayed
-        // unanswered card keeps its state; the session still awaits it.
-        this.questionReplyUncertain = false;
-        this.wizardInputPending = false;
-        this.abandonedTurnOutcomeUnknown = false;
-        void this.initializeSession(client, this.initialChatParams());
-      } else {
-        void this.refreshTranscriptIfIdle();
-      }
-      return;
-    } else if (requestWasPending) {
-      if (pendingParams?.message === undefined) {
-        this.error = t("custodian.connectionChanged");
-      }
-      this.abandonPendingUserTurn(pendingParams);
+      this.catchUpPending = true;
     }
     if (!client) {
       return;
     }
     if (!chatSupported) {
-      this.error = t(isMember ? "custodian.adminAccessRequired" : "custodian.accessRequired");
+      if (this.catchUpPending) {
+        this.sessionStarted = false;
+      }
+      this.error = accessError;
       return;
     }
     if (configuredInferenceState === "unresolved") {
@@ -589,8 +578,10 @@ export class CustodianSessionStore {
       return;
     }
     if (this.sessionStarted) {
-      if (!this.retryParams) {
-        this.error = requestWasPending ? this.error : null;
+      if (this.catchUpPending) {
+        this.catchUp(client);
+      } else if (!this.retryParams) {
+        this.error = null;
       }
       return;
     }
@@ -646,7 +637,6 @@ export class CustodianSessionStore {
     this.error = null;
     this.transcript.reset();
     this.inferenceState = "unverified";
-    // Initial metadata may arrive after a local draft; only replacement owners clear it.
     if (!preserveDraft) {
       this.inputDrafts.ordinary = { value: "" };
     }
@@ -667,9 +657,7 @@ export class CustodianSessionStore {
     const canRequest = () =>
       client === this.activeClient &&
       context.gateway.snapshot.client === client &&
-      canCallGatewayMethod(context.gateway.snapshot, "openclaw.chat", "operator.admin", {
-        requireAdvertisement: false,
-      });
+      canCallCustodianChat(context.gateway.snapshot);
     if (!canRequest()) {
       return "rejected";
     }
@@ -690,7 +678,6 @@ export class CustodianSessionStore {
         }
         return "rejected";
       }
-      // Admission publishes the turn; dispatch before observers can rotate its owner.
       const pending = client.request<SystemAgentChatResult>("openclaw.chat", params, {
         timeoutMs: SYSTEM_AGENT_CHAT_TIMEOUT_MS,
         onSent: () => {
@@ -707,32 +694,47 @@ export class CustodianSessionStore {
       this.replaceSessionId(result.sessionId);
       this.inputDrafts.resetPrompt(this, result.sensitive === true);
       this.wizardInputPending = result.wizardInputPending === true;
-      this.retryParams = null;
       this.inferenceState = "ready";
-      this.wizardValue = result.step ? initialWizardValue(result.step) : undefined;
-      const message = createCustodianReplyMessage(this.nextMessageId, result);
-      this.nextMessageId += 1;
+      if (this.rejoinBarrierPending && !hasCustodianUserInput(params)) {
+        const refreshed = await this.refreshTranscriptHistory(client, epoch);
+        if (epoch !== this.requestEpoch || client !== this.activeClient) {
+          return "sent";
+        }
+        this.questionReplyUncertain = false;
+        if (refreshed) {
+          this.rejoinBarrierPending = this.abandonedTurnOutcomeUnknown = false;
+        } else {
+          this.transcript.deferRecovery();
+        }
+      }
+      this.retryParams = null;
+      const step = result.step;
+      this.wizardValue = step ? initialWizardValue(step) : undefined;
+      if (step?.type === "text" && !step.sensitive && params.wizardAnswer?.stepId === step.id) {
+        this.wizardValue = params.wizardAnswer.value;
+      }
+      const message = createCustodianReplyMessage(this.nextMessageId++, result);
       this.messages = [...this.messages, message];
       if (result.handoff?.kind === "model-accounts") {
-        this.exitSetup("profile");
+        await this.exitSetup("profile");
       } else if (result.action === "open-agent") {
         const handoff = await performCustodianAgentHandoff({
           context,
           ...(result.agentId ? { agentId: result.agentId } : {}),
           hatchDraft: result.agentDraft === "hatch",
+          firstRun: this.variant === "onboarding",
           isCurrent: () => epoch === this.requestEpoch && client === this.activeClient,
         });
         if (handoff === "exit-setup") {
-          this.exitSetup();
+          this.revokeNavigationAuthority();
+          navigateFromCustodianSetup(context, "chat", this.configuredInferenceState);
         }
       } else if (result.action === "exit") {
-        this.exitSetup();
+        await this.exitSetup();
       }
       return "sent";
     } catch (error) {
       if (epoch === this.requestEpoch && client === this.activeClient) {
-        // Only a known-unsent turn may restore its unchanged draft; newer edits,
-        // receipts, sensitive input and replacement conversations stay untouched.
         if (delivery === "unsent" && rollbackUnsent) {
           rollbackUnsent();
         }
@@ -740,11 +742,9 @@ export class CustodianSessionStore {
         const { inferenceUnavailable, sessionInvalidated } = custodianFailure(error);
         if (inferenceUnavailable) {
           this.inferenceState = "unverified";
-          // Recheck the runtime without replaying a user turn that may have reached the Gateway.
           this.retryParams = this.initialChatParams();
         }
         if (sessionInvalidated && hasCustodianUserInput(params)) {
-          // Retained transcript rows are display context only; the next turn needs a fresh id.
           this.restartVolatileSession(client);
           this.error = t("custodian.sessionRestarted", { error: custodianErrorMessage(error) });
         } else if (sessionInvalidated) {
@@ -754,7 +754,6 @@ export class CustodianSessionStore {
         }
       }
       if (hasCustodianUserInput(params) && this.retryParams === params) {
-        // User turns have no idempotency key and are never replayed after an ambiguous failure.
         this.retryParams = null;
       }
       return eventNudgeState.classifyCustodianSendFailure(error, delivery);

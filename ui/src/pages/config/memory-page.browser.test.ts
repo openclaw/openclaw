@@ -26,7 +26,7 @@ function mountMemory(settings = false) {
         <section class="content-header content-header--page hub-page-header hub-page-header--stacked"
           style="transition: none">
           <div class="hub-page-header__title">Memory</div>
-          <div class="hub-page-header__tabs">Overview Memories Dreams Settings</div>
+          <div class="hub-page-header__tabs">Overview Memories Settings</div>
           <div class="hub-page-header__actions">Agent</div>
         </section>
         <div class="memory-page__panel" ${settings ? "" : 'style="height: 200px"'}>
@@ -42,7 +42,11 @@ const expectFixed = (before: number, after: number) =>
   expect(Math.abs(after - before)).toBeLessThanOrEqual(layoutTolerancePx);
 
 describe.skipIf(!hasBrowserLayout)("Memory page browser layout", () => {
-  it("keeps the header and every tab panel on one column", () => {
+  it("keeps the header and every tab panel on one column", async ({ onTestFinished }) => {
+    const { page } = await import("vitest/browser");
+    const viewport = { width: innerWidth, height: innerHeight };
+    onTestFinished(() => page.viewport(viewport.width, viewport.height));
+    await page.viewport(1280, 900);
     const find = mountMemory(true);
     const edges = (element: HTMLElement) => {
       const box = element.getBoundingClientRect();

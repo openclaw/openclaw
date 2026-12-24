@@ -1,10 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { WebSocket } from "ws";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { captureNodePairingGeneration } from "../infra/device-pairing-node-state.js";
 import { approveNodePairing, requestNodePairing } from "../infra/device-pairing-node.js";
 import {
@@ -32,10 +29,8 @@ vi.mock("../infra/device-pairing-node-state.js", async (importOriginal) => {
   return {
     ...actual,
     resolveCurrentPairedDeviceNodeBinding: async (nodeId: string) => {
-      // Capture before awaiting to distinguish dispatch from background notifications.
       const caller = new Error().stack ?? "";
       const current = await actual.resolveCurrentPairedDeviceNodeBinding(nodeId);
-      // Interleave after the real lookup, before the registry's synchronous authority check.
       await pairingHook.afterResolve?.(nodeId, caller);
       return current;
     },
@@ -216,11 +211,11 @@ test("delivers node commands and node requests during an unrelated pending pairi
   }
 
   for (const path of ["node-registry-private", "request-authorization"] as const) {
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
     const dispatchSettled = createDeferred();
     const authorized =
-      createDeferred<
+      createTestCheckpoint<
         Awaited<ReturnType<typeof requestAuthorization.authorizeGatewayRequestPreDispatch>>
       >();
     const originalInvoke = nodeInvokeReadiness.invokeNodeWithReadinessRetry;
@@ -261,7 +256,7 @@ test("delivers node commands and node requests during an unrelated pending pairi
         { lastSeenAtMs: path === "node-registry-private" ? 2 : 3, lastSeenReason: path },
         generation,
       );
-      await awaitGateBeforeSettlement(entered.promise, mutation, "pairing mutation was not held");
+      await entered.waitBefore(mutation, "pairing mutation was not held");
     });
     try {
       if (path === "node-registry-private") {
@@ -274,7 +269,6 @@ test("delivers node commands and node requests during an unrelated pending pairi
           ]),
           signal,
         );
-        // Receiving the frame before releasing the writer proves delivery during the mutation.
         expect.soft(nodeA.received).toHaveLength(1);
         const answered = frame ? answerSnapshot(nodeA, frame) : undefined;
         release.resolve();
@@ -283,16 +277,12 @@ test("delivers node commands and node requests during an unrelated pending pairi
         expect.soft(result.ok, result.error?.message).toBe(true);
       } else {
         const requested = nodeA.client.request("node.event", unsupportedEvent);
-        const authorization = await withinTest(
-          awaitGateBeforeSettlement(
-            authorized.promise,
-            requested,
-            "node request settled before authorization",
-          ),
+        const authorization = await authorized.waitBefore(
+          requested,
+          "node request settled before authorization",
           signal,
         );
         expect.soft(authorization.error).toBeNull();
-        // The handler performs another pairing lookup, which legitimately waits for this lock.
         release.resolve();
         await expect.soft(withinTest(requested, signal)).resolves.toEqual(unsupportedResult);
       }
@@ -312,19 +302,11 @@ test.each(["token revoke", "token rotate", "unpair", "node reapproval"] as const
   "refuses a node whose pairing changes during dispatch preparation: %s",
   async (change) => {
     const node = await connectPairedNode(`publication-${change.replaceAll(" ", "-")}`);
-    const held = createDeferred();
-    const release = createDeferred();
-    afterNextResolution(node.nodeId, "node-registry-private", async () => {
-      held.resolve();
-      await release.promise;
-    });
+    const heldGate = createEnteredGate();
+    afterNextResolution(node.nodeId, "node-registry-private", heldGate.wait);
     const invoked = invokeCanvasSnapshot(node.nodeId, `publication-${change}`);
     try {
-      await awaitGateBeforeSettlement(
-        held.promise,
-        invoked,
-        "invoke settled before pairing lookup",
-      );
+      await heldGate.waitForEntry(invoked, "invoke settled before pairing lookup");
       if (change === "node reapproval") {
         const previous = await captureNodePairingGeneration(node.nodeId);
         expect(previous).not.toBeNull();
@@ -355,14 +337,13 @@ test.each(["token revoke", "token rotate", "unpair", "node reapproval"] as const
         expect(changed.ok, changed.error?.message).toBe(true);
       }
     } finally {
-      release.resolve();
+      heldGate.release();
     }
     const result = await invoked;
     expect(result.ok).toBe(false);
     expect(result.error?.message).toBe("node pairing changed while invocation was active");
     expect(node.received).toEqual([]);
     if (change === "node reapproval") {
-      // Reapproval refreshes the live session, while the old prepared invoke remains refused.
       await expect(node.client.request("node.event", unsupportedEvent)).resolves.toEqual(
         unsupportedResult,
       );

@@ -84,8 +84,6 @@ describe("operator approval execution identity", () => {
       END;
     `);
 
-    // The injected trigger is deliberately noncanonical; worker admission rejects it.
-    // Exercise the same native transaction directly to prove parent/child atomicity.
     expect(() =>
       insertOperatorApprovalNative({
         approval: approval("atomic"),
@@ -154,8 +152,6 @@ describe("operator approval execution identity", () => {
     ]);
     await closeDatabase();
 
-    // The pinned reader predates companion identities. Its original decoder and
-    // decision transition reopen through the current shared database owner.
     expect(readOlder()).toMatchObject({
       outcome: "found",
       record: { status: "pending", decision: null },

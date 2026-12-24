@@ -20,6 +20,7 @@ import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
 } from "./helpers/openclaw-test-instance.js";
+import { waitForFile } from "./helpers/process-wait.js";
 
 const PLUGIN_ID = "cron-registry-owner-proof";
 const SCHEDULE_METHOD = `${PLUGIN_ID}.schedule`;
@@ -29,6 +30,7 @@ const WORKER_WORKSPACE_MARKER = "WORKER_WORKSPACE_CRON_OWNER_MARKER";
 const OWNER_FIRE = "CRON_OWNER_SURVIVAL_FIRE";
 const PINNED_FIRE = "CRON_PINNED_LATE_FIRE";
 const E2E_TIMEOUT_MS = 180_000;
+const REQUEST_TIMEOUT_MS = 30_000;
 const WAIT_OPTIONS = { timeout: 45_000, interval: 50 } as const;
 
 type MockModelRequest = { body: Record<string, unknown> };
@@ -67,7 +69,7 @@ async function startMockModelServer() {
   return { baseUrl: server.baseUrl, requests, stop: server.close };
 }
 
-async function writeBundledSchedulerPlugin(bundledRoot: string): Promise<void> {
+async function writeBundledSchedulerPlugin(bundledRoot: string, readyPath: string): Promise<void> {
   await writeRestartPlugin(
     path.join(bundledRoot, PLUGIN_ID),
     {
@@ -79,11 +81,15 @@ async function writeBundledSchedulerPlugin(bundledRoot: string): Promise<void> {
   id: ${JSON.stringify(PLUGIN_ID)},
   register(api) {
     const scheduleSessionTurn = api.session.workflow.scheduleSessionTurn;
-    const cronReady = new Promise((resolve) => {
-      api.on("cron_reconciled", () => resolve());
+    let reconciled = false;
+    api.on("cron_reconciled", () => {
+      reconciled = true;
+      require("node:fs").writeFileSync(${JSON.stringify(readyPath)}, "");
     });
     api.registerGatewayMethod(${JSON.stringify(SCHEDULE_METHOD)}, async ({ params, respond }) => {
-      await cronReady;
+      if (!reconciled) {
+        throw new Error("Scheduling through an unreconciled registry");
+      }
       const { name, message, sessionKey } = params;
       const handle = await scheduleSessionTurn({
         sessionKey,
@@ -155,13 +161,14 @@ it(
   async () => {
     const fixtureDir = await mkdtemp(path.join(tmpdir(), "openclaw-cron-owner-e2e-"));
     cleanupDirs.push(fixtureDir);
+    const readyPath = path.join(fixtureDir, "cron-ready");
     const bundledRoot = path.join(fixtureDir, "bundled");
     const mainWorkspace = path.join(fixtureDir, "workspace-main");
     const workerWorkspace = path.join(fixtureDir, "workspace-worker");
     await Promise.all([
       mkdir(mainWorkspace, { recursive: true }),
       mkdir(workerWorkspace, { recursive: true }),
-      writeBundledSchedulerPlugin(bundledRoot),
+      writeBundledSchedulerPlugin(bundledRoot, readyPath),
     ]);
     await Promise.all([
       writeFile(path.join(mainWorkspace, "AGENTS.md"), `${MAIN_WORKSPACE_MARKER}\n`),
@@ -177,6 +184,7 @@ it(
       skills: [],
     });
     const config = {
+      gateway: { resources: { profile: "lean" } },
       plugins: {
         enabled: true,
         allow: [PLUGIN_ID],
@@ -226,13 +234,15 @@ it(
       token: instance.gatewayToken,
       role: "operator",
       scopes: ["operator.admin", "operator.read", "operator.write"],
-      requestTimeoutMs: 30_000,
+      requestTimeoutMs: REQUEST_TIMEOUT_MS,
     });
     const scheduledIds: string[] = [];
     const schedule = async (name: string, message: string) => {
       const sessionKey = `agent:main:cron-${name}`;
       const params = { name, message, sessionKey };
-      const result = await client.request<ScheduleResult>(SCHEDULE_METHOD, params);
+      const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+      await waitForFile(readyPath, signal);
+      const result = await client.request<ScheduleResult>(SCHEDULE_METHOD, params, { signal });
       const id = requireHandle(result, { pluginId: PLUGIN_ID, sessionKey, kind: "session-turn" });
       scheduledIds.push(id);
       return id;
@@ -272,8 +282,6 @@ it(
       const ownerId = await schedule("owner-survival", OWNER_FIRE);
       await activate("worker", "ACTIVATE_WORKER_REGISTRY");
 
-      // The attached Gateway handler still closes over the pinned startup registry API.
-      // Scheduling here proves non-active pinned registries remain live during workspace churn.
       const pinnedId = await schedule("pinned-late", PINNED_FIRE);
       await expectRecurringRuns(1);
       await activate("main", "REACTIVATE_MAIN_REGISTRY");

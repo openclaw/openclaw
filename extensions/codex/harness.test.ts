@@ -1,4 +1,4 @@
-import { chmod, writeFile } from "node:fs/promises";
+import { chmod, mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { AgentHarnessSupportContext } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
@@ -69,7 +69,7 @@ function makeHarness(
   });
 }
 
-const supportHarness = makeHarness();
+const supportHarness = makeHarness({ pluginConfig: { appServer: { command: "/fixture/codex" } } });
 function supports(context: Partial<AgentHarnessSupportContext>) {
   return supportHarness.supports({ provider: "openai", requestedRuntime: "codex", ...context });
 }
@@ -113,19 +113,30 @@ const isolatedTask = {
 describe("Codex agent harness supports()", () => {
   const harness = supportHarness;
 
-  it("rejects a missing managed native binary without declaring explicit fallback", async () => {
+  it("refreshes native binary presence on activation after install and removal", async () => {
     const originalPlatform = process.platform;
     const originalArch = process.arch;
     Object.defineProperty(process, "platform", { value: "linux" });
     Object.defineProperty(process, "arch", { value: "riscv64" });
-    vi.stubEnv("PATH", "/missing-codex-path");
+    const nativeDir = sessionDirs.make();
+    vi.stubEnv("PATH", nativeDir);
     vi.stubEnv("OPENCLAW_CODEX_APP_SERVER_BIN", "");
     setManagedCodexPluginRoot("/missing-codex-plugin");
     try {
-      expect(supports({})).toEqual({
+      const context = { provider: "openai", requestedRuntime: "codex" } as const;
+      const missing = makeHarness();
+      const unavailable = {
         supported: false,
         reason: expect.stringContaining("native Codex app-server binary"),
-      });
+      };
+      const available = { supported: true, priority: 100 };
+      expect(missing.supports(context)).toEqual(unavailable);
+      expect(missing.routeSupport?.availability).toEqual(unavailable);
+      const workerStateDir = sessionDirs.make();
+      const workerRuntimeDir = path.join(workerStateDir, "codex-runtime");
+      vi.stubEnv("OPENCLAW_STATE_DIR", workerStateDir);
+      await mkdir(workerRuntimeDir);
+      await writeFile(path.join(workerRuntimeDir, "version"), "a".repeat(64), { mode: 0o600 });
       for (const appServer of [
         { command: "/custom/codex" },
         { transport: "websocket", url: "ws://127.0.0.1:4501" },
@@ -140,16 +151,22 @@ describe("Codex agent harness supports()", () => {
         ).toEqual({ supported: true, priority: 100 });
       }
       vi.stubEnv("OPENCLAW_CODEX_APP_SERVER_BIN", "/custom/env-codex");
-      expect(supports({})).toEqual({ supported: true, priority: 100 });
+      expect(makeHarness().supports(context)).toEqual(available);
 
-      const nativeDir = sessionDirs.make();
       const native = path.join(nativeDir, "codex");
+      vi.stubEnv("OPENCLAW_CODEX_APP_SERVER_BIN", "");
       await writeFile(native, "\u007fELF native artifact fixture");
       await chmod(native, 0o755);
-      vi.stubEnv("OPENCLAW_CODEX_APP_SERVER_BIN", "");
-      vi.stubEnv("PATH", nativeDir);
-      // Source-built native executables need no published platform package.
-      expect(supports({})).toEqual({ supported: true, priority: 100 });
+      expect(missing.supports(context)).toEqual(unavailable);
+      const installed = makeHarness();
+      expect(installed.supports(context)).toEqual(available);
+      expect(installed.routeSupport?.availability).toEqual(available);
+
+      await unlink(native);
+      expect(installed.supports(context)).toEqual(available);
+      const removed = makeHarness();
+      expect(removed.supports(context)).toEqual(unavailable);
+      expect(removed.routeSupport?.availability).toEqual(unavailable);
     } finally {
       Object.defineProperty(process, "platform", { value: originalPlatform });
       Object.defineProperty(process, "arch", { value: originalArch });
@@ -158,11 +175,30 @@ describe("Codex agent harness supports()", () => {
     }
   });
 
-  it("keeps computer-control denies out of the native-surface exemption", () => {
-    expect(harness.conversationToolPolicySafeDenyTools).toContain("image_generate");
-    for (const name of ["browser", "computer", "mobile_ui", "nodes", "screen"]) {
-      expect(harness.conversationToolPolicySafeDenyTools).not.toContain(name);
-    }
+  it.each([
+    { appServer: { transport: "stdio" }, supported: true },
+    { appServer: { transport: "stdio", args: ["app-server", "proxy"] }, supported: false },
+    { appServer: { transport: "websocket", url: "ws://localhost:7100" }, supported: false },
+    { appServer: { transport: "unix", homeScope: "user" }, supported: true },
+  ])("checks recording ownership for $appServer", ({ appServer, supported }) => {
+    const runtime = makeHarness({ pluginConfig: { appServer } });
+    expect(runtime.routeSupport).toMatchObject({
+      [Symbol.for("openclaw.internal.recording-account.v1")]: supported ? undefined : "chatgpt",
+    });
+  });
+
+  it("uses the effective configuration to report the recording account requirement", () => {
+    const shared = { transport: "websocket", url: "ws://localhost:7100" };
+    const owned = { transport: "stdio", command: "fixture" };
+    const runtime = makeHarness({ pluginConfig: { appServer: shared } });
+    const resolve = runtime.routeSupport?.resolveRecordingAccount;
+    expect(runtime.routeSupport?.resolveRecordingAccount?.()).toBe("chatgpt");
+    expect(
+      resolve?.({ plugins: { entries: { codex: { config: { appServer: owned } } } } }),
+    ).toBeUndefined();
+    expect(resolve?.({ plugins: { entries: { codex: { config: { appServer: shared } } } } })).toBe(
+      "chatgpt",
+    );
   });
 
   it.each([
@@ -520,8 +556,6 @@ describe("Codex agent harness reset()", () => {
 
 describe("Codex agent harness dispose()", () => {
   it("runs this build's shared-client disposer and ignores a bare-name one", async () => {
-    // The disposer slot is keyed by plugin version like the client table: an old build's
-    // harness must close that build's clients even after a newer build's module evaluated.
     const versionedSlot = Symbol.for(
       `openclaw.codexAppServerClientDisposer@${codexPluginPackage.version}`,
     );

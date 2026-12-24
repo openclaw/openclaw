@@ -1,4 +1,5 @@
 import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
+import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import {
   assembleHarnessContextEngine,
   CODEX_APP_SERVER_CONTEXT_ENGINE_HOST,
@@ -6,35 +7,51 @@ import {
   formatErrorMessage,
   resolveAgentHarnessBeforePromptBuildResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  type ContextHandoffRecord,
+  selectNativeSwitchHistory,
+} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   buildCodexSystemPromptReport,
+  buildCodexThreadModelReport,
   prependCodexOpenClawPromptContext,
   resolveCodexDeliveryHintPreservedInputRange,
 } from "./attempt-context.js";
 import { isNonEmptyString } from "./attempt-workspace-context.js";
+import type { CodexNativeModelContext } from "./client-workspace-state.js";
+import { projectCodexModelHistory } from "./codex-model-history.js";
 import { reserveCodexHistoryBudget } from "./context-engine-history-items.js";
 import { prepareCodexContextEngineHistory } from "./context-engine-history.js";
 import {
   CODEX_TURN_START_TEXT_INPUT_MAX_CHARS,
   fitCodexProjectedContextForTurnStart,
   CodexContextAttachmentError,
-  isCodexDurableCustomMessage,
   projectContextEngineAssemblyForCodex,
   resolveProjectionPromptBudgetTokens,
   type CodexProjectedImageGroup,
 } from "./context-engine-projection.js";
-import { joinPresentSections } from "./developer-instruction-sections.js";
+import { joinPresentSections, renderCodexThreadPolicy } from "./developer-instruction-sections.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
 import type { CodexAttemptContext } from "./run-attempt-context.js";
 import { estimateCodexAppServerProjectedTurnTokens } from "./run-attempt-lifecycle.js";
-import { resolveCodexShiftedPromptRanges } from "./run-attempt-prompt-ranges.js";
+import {
+  hasCodexContinuity,
+  resolveCodexPromptContinuity,
+  selectFreshHistory,
+  selectCodexStaleBindingDelta,
+} from "./run-attempt-prompt-continuity.js";
+import {
+  bindCodexFrozenPrompt,
+  resolveCodexShiftedPromptRanges,
+} from "./run-attempt-prompt-ranges.js";
 import { prependCurrentInboundContext } from "./run-attempt-state.js";
 import { rotateOversizedCodexAppServerStartupBinding } from "./startup-binding.js";
+import type { PreparedCodexThreadPrompt } from "./thread-configuration-options.js";
 import type { CodexAppServerThreadLifecycleBinding } from "./thread-lifecycle-types.js";
+import { hasAuthoredCodexBaseInstructions } from "./thread-prompt.js";
 import { resolveCodexProjectionStartupBinding } from "./thread-restricted-resume.js";
 import { buildCodexHistoryProvenancePrefix, buildTurnCollaborationMode } from "./turn-params.js";
-import { readMirrorIdentity } from "./upstream-prompt-provenance.js";
 
 export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   const {
@@ -75,13 +92,12 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     sandbox,
   } = connection;
   const { toolBridge } = attemptTools;
+  const collaboration = buildTurnCollaborationMode(params).settings;
   const isTelegram = (params.messageChannel ?? params.messageProvider) === "telegram";
   const usesSelectedHistory = Boolean(
     activeContextEngine ||
     (!usesSupervisionConnection && params.hostCapabilities.prepareBoundedSeed),
   );
-  // An authored exact-model cap is operator policy, not native capacity discovery.
-  // Supervised native sessions keep their existing independent ownership.
   const configuredContextBudget =
     usesSelectedHistory &&
     !usesSupervisionConnection &&
@@ -105,7 +121,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         })
       : undefined;
   connection.assertCurrent();
-  // A copied spawn transcript promises completed tool evidence to this child.
   const preserveForkedToolResults = Boolean(
     forkedSession?.sessionId === params.sessionId &&
     forkedSession.createdVia === "spawn" &&
@@ -114,6 +129,10 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     forkedSession.forkSource?.sessionKey === forkedSession.parentSessionKey &&
     forkedSession.forkSource.sessionId !== params.sessionId,
   );
+  // Tool payloads reach Codex only here; elsewhere calls and results both render empty.
+  const preserveToolPayloads = Boolean(
+    params.continuation || params.pluginRuntimeRefreshMessages || preserveForkedToolResults,
+  );
   let contextImageGroups: CodexProjectedImageGroup[] = [];
   let turnContextImageGroups: CodexProjectedImageGroup[] = [];
   const assertProjectionCurrent = () => {
@@ -121,23 +140,24 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     connection.assertCurrent();
     connection.runAbortController.signal.throwIfAborted();
   };
-  const inputAttachmentNote = await connection.prepareInputAttachments({
-    maxChars: Math.max(
-      0,
-      CODEX_TURN_START_TEXT_INPUT_MAX_CHARS -
-        (nativeHistoryProvenancePrefix?.length ?? 0) -
-        params.prompt.length -
-        2,
-    ),
-    assertCurrent: assertProjectionCurrent,
-    signal: connection.runAbortController.signal,
-  });
+  const inputAttachmentNote = (
+    await connection.prepareInputAttachments({
+      maxChars: Math.max(
+        0,
+        CODEX_TURN_START_TEXT_INPUT_MAX_CHARS -
+          (nativeHistoryProvenancePrefix?.length ?? 0) -
+          params.prompt.length -
+          2,
+      ),
+      assertCurrent: assertProjectionCurrent,
+      signal: connection.runAbortController.signal,
+    })
+  )?.text;
   assertProjectionCurrent();
   const admittedMessage =
     params.userTurnTranscriptRecorder?.message ??
     (await params.userTurnTranscriptRecorder?.resolveMessage());
   assertProjectionCurrent();
-  // A refreshed native thread receives the original admitted user as historical context.
   const currentUserTurnIdempotencyKey = params.pluginRuntimeRefreshMessages
     ? undefined
     : admittedMessage?.idempotencyKey;
@@ -175,15 +195,45 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       );
     }
   };
-  const applyContinuityProjection = async (messages: typeof historyState.messages) => {
+  // A switch or fallback into Codex seeds a bounded history; the transcript is unchanged. The
+  // turn's reply records the view, so the run's later fresh threads keep it.
+  let contextHandoff: ContextHandoffRecord | undefined;
+  const selectSwitchView = (messages: AgentMessage[], maxBytes?: number) => {
+    if (params.continuation || params.pluginRuntimeRefreshMessages) {
+      return undefined;
+    }
+    return selectNativeSwitchHistory({
+      messages: messages.filter(
+        (message) =>
+          !currentUserTurnIdempotencyKey ||
+          Reflect.get(message, "idempotencyKey") !== currentUserTurnIdempotencyKey,
+      ),
+      route: `${params.provider}/${params.modelId}`,
+      sessionKey: contextSessionKey,
+      historyTool: availableToolNames().includes("sessions_history"),
+      searchTool: availableToolNames().includes("sessions_search"),
+      contextTokens: effectiveContextTokenBudget ?? params.model.contextWindow,
+      config: params.config,
+      ...(maxBytes !== undefined && { maxBytes }),
+    });
+  };
+  const switchHistory = (messages: AgentMessage[]) => {
+    const view = selectSwitchView(messages);
+    contextHandoff = view?.record;
+    return view?.messages;
+  };
+  const applyContinuityProjection = async (
+    messages = selectFreshHistory(projectCodexModelHistory(historyState.messages, admittedMessage)),
+  ) => {
     const projection = await projectContextEngineAssemblyForCodex({
-      assembledMessages: [...messages, ...(params.continuation?.messages ?? [])],
+      assembledMessages: projectCodexModelHistory(
+        [...(switchHistory(messages) ?? messages), ...(params.continuation?.messages ?? [])],
+        admittedMessage,
+      ),
+      sourceReplyHistory: [...historyState.messages, ...(params.continuation?.messages ?? [])],
       prompt: params.prompt,
       maxRenderedContextChars: codexContinuityProjectionMaxChars,
-      toolPayloadMode:
-        params.continuation || params.pluginRuntimeRefreshMessages || preserveForkedToolResults
-          ? "preserve"
-          : "elide",
+      toolPayloadMode: preserveToolPayloads ? "preserve" : "elide",
       prepareFileContext,
       currentUserTurnIdempotencyKey,
       currentUserMessage: admittedMessage,
@@ -199,8 +249,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     | (() => ReturnType<typeof projectContextEngineAssemblyForCodex>)
     | undefined;
   let contextEngineBootstrapPromptApplied = false;
-  // A before_prompt_build `systemPrompt` replaces OpenClaw's base and developer policy,
-  // so once one is known, configured history budgets reserve it instead.
   let replacedSystemPromptForBudget: string | undefined;
   const applySelectedHistoryProjection = async (
     decisionStartupBinding: typeof mutable.startupBinding,
@@ -217,7 +265,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
               ? [replacedSystemPromptForBudget]
               : [openClawBaseInstructions, baseDeveloperInstructions]),
             refreshableInstructions,
-            buildTurnCollaborationMode(params).settings.developer_instructions ?? undefined,
+            collaboration.developer_instructions ?? undefined,
             JSON.stringify(toolBridge.specs),
           ),
           prompt: joinPresentSections(
@@ -244,7 +292,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
               sandboxed: sandbox?.enabled === true,
               modelId: effectiveRuntimeModelId,
               contextEngineHostSupport: CODEX_APP_SERVER_CONTEXT_ENGINE_HOST,
-              // Without a seed capability, retain the older host's bounded assembly.
               runtimeId: params.hostCapabilities.prepareBoundedSeed ? "codex" : undefined,
               providerId: effectiveRuntimeProviderId,
               requestedModelId: usesSupervisionConnection ? undefined : params.requestedModelId,
@@ -258,6 +305,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       if (!assembled) {
         throw new Error("context engine assemble returned no result");
       }
+      const reusedThreadId = decisionStartupBinding?.threadId;
       const history = await prepareCodexContextEngineHistory({
         assembled,
         runtimeParams,
@@ -265,9 +313,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         toolSpecs: toolBridge.specs,
         hasContinuation: Boolean(params.continuation),
         continuationMessages: params.continuation?.messages,
-        preserveToolPayload: Boolean(
-          params.continuation || params.pluginRuntimeRefreshMessages || preserveForkedToolResults,
-        ),
+        preserveToolPayload: preserveToolPayloads,
         projectionParams: {
           prompt: params.prompt,
           maxRenderedContextChars: codexContextProjectionMaxChars,
@@ -277,6 +323,23 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
           imageHistory,
         },
         historyTokenBudget: historyBudget?.tokenBudget,
+        switchHistory: selectSwitchView,
+        recordSwitch: (record) => {
+          contextHandoff = record;
+        },
+        // A custom context engine owns what a reused thread receives.
+        missedHistory:
+          (activeContextEngine?.info.id ?? "legacy") === "legacy" && reusedThreadId
+            ? (messages) =>
+                selectCodexStaleBindingDelta(
+                  messages,
+                  {
+                    threadId: reusedThreadId,
+                    historyCoveredThrough: decisionStartupBinding?.historyCoveredThrough,
+                  },
+                  { toolResults: true },
+                )
+            : undefined,
         baseDeveloperInstructions,
         assertCurrent: assertProjectionCurrent,
       });
@@ -332,15 +395,23 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     try {
       await applySelectedHistoryProjection(projectionStartupBinding);
     } catch (error) {
-      // A configured allowance may reject history only because it still reserves the
-      // base. The prompt hook below may replace that base, so it settles the rejection.
       if (!configuredContextBudget || !(error instanceof CodexContextAttachmentError)) {
         throw error;
       }
       deferredHistoryRejection = error;
     }
   }
-  // Refresh changes the transport prompt, but retains the admitted request's recorder.
+  const { initialNativeThreadId } = connection;
+  let nativeThreadAction: "started" | "resumed" | "forked" | undefined;
+  const resolveContinuity = () =>
+    resolveCodexPromptContinuity({
+      initialNativeThreadId,
+      nativeThreadAction,
+      currentNativeThreadId: mutable.startupBinding?.threadId,
+      historyIncluded:
+        promptState.noEngineContinuityProjectionApplied || contextEngineBootstrapPromptApplied,
+    });
+  let reportedContinuity: ReturnType<typeof resolveContinuity> | undefined;
   const buildPromptFromCurrentInputs = () =>
     resolveAgentHarnessBeforePromptBuildResult({
       currentUserMessage:
@@ -362,17 +433,21 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       toolAuthority: {
         fingerprint: params.toolAuthorityFingerprint,
         activeToolNames: availableToolNames,
-        // Shipped prompt-hook capabilities revalidate synchronously after awaits.
         assertActive: connection.assertLegacyCurrent,
       },
+      continuity: (reportedContinuity = resolveContinuity()),
+      execContext: {
+        execOverrides: params.execOverrides,
+        bashElevated: params.bashElevated,
+        toolNames: () => toolBridge.callableTools.map((tool) => tool.name),
+      },
     });
+  const applyFrozenPrompt = bindCodexFrozenPrompt(params);
   const decorateCodexTurnPromptText = (
-    promptBuildResult: {
-      prompt: string;
-      promptInputRange?: { start: number; end: number };
-    },
+    promptBuild: Parameters<typeof applyFrozenPrompt>[1],
     includeWorkspaceReferences = true,
   ) => {
+    const promptBuildResult = applyFrozenPrompt(promptState.promptText, promptBuild);
     const turnPromptText = prependCodexOpenClawPromptContext(
       promptBuildResult.prompt,
       buildOpenClawPromptContext(includeWorkspaceReferences),
@@ -383,10 +458,8 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       },
     );
     const projectedRanges = resolveCodexShiftedPromptRanges({
-      prompt: promptBuildResult.prompt,
-      promptInputRange: promptBuildResult.promptInputRange,
+      ...promptBuildResult,
       turnPromptText,
-      promptText: promptState.promptText,
       promptContextRange: promptState.promptContextRange,
     });
     const preservedRange =
@@ -407,7 +480,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       (projectedRanges.contextRange
         ? projectedRanges.contextRange.end - projectedRanges.contextRange.start
         : 0);
-    // Optional paths may consume projected history, never current inbound or hook context.
     const attachmentNote =
       inputAttachmentNote && requiredInputChars + inputAttachmentNote.length + 2 <= inputLimit
         ? inputAttachmentNote
@@ -437,31 +509,29 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   };
   let parentLocalEgress = false;
   let inferenceInstructions: string | undefined;
-  // Observability view of OpenClaw-managed developer instructions; not the complete
-  // native/provider prompt. Reuse registered relay text so diagnostics include every
-  // relay component. Hook context is already in that text, so only native policy
-  // precedes it. These projections must never feed native thread requests.
+  let threadDeveloperInstructions: string | undefined;
+  let baseInDeveloperCarrier = false;
   const buildRenderedCodexDeveloperInstructions = () =>
-    inferenceInstructions !== undefined
-      ? joinPresentSections(
-          turnState.promptBuild.threadDeveloperInstructions ??
-            turnState.promptBuild.developerInstructions,
-          inferenceInstructions,
-        )
-      : joinPresentSections(
-          turnState.promptBuild.developerInstructions,
-          refreshableInstructions,
-          buildTurnCollaborationMode(params).settings.developer_instructions ?? undefined,
-        );
-  // Reports, hooks, trajectory, and history budgets also count the pinned base. The
-  // rotation fuse does not: native token counts already include it. Until the thread
-  // lifecycle reports the base it placed, this is the pre-startup estimate.
+    joinPresentSections(
+      renderCodexThreadPolicy(
+        baseInDeveloperCarrier ? reportedOpenClawBaseInstructions : undefined,
+        threadDeveloperInstructions ??
+          joinPresentSections(
+            inferenceInstructions !== undefined
+              ? (turnState.promptBuild.threadDeveloperInstructions ??
+                  turnState.promptBuild.developerInstructions)
+              : turnState.promptBuild.developerInstructions,
+            refreshableInstructions,
+          ),
+      ),
+      inferenceInstructions ?? collaboration.developer_instructions ?? undefined,
+    );
   let reportedOpenClawBaseInstructions = firstPromptBuild.systemPromptReplaced
     ? undefined
     : openClawBaseInstructions;
   const buildRenderedCodexInstructions = () =>
     joinPresentSections(
-      reportedOpenClawBaseInstructions,
+      baseInDeveloperCarrier ? undefined : reportedOpenClawBaseInstructions,
       buildRenderedCodexDeveloperInstructions(),
     );
   const rebuildCodexPromptBuildFromCurrentProjection = async (preserveInstructions = false) => {
@@ -476,9 +546,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     turnState.codexTurnPromptText = decorateCodexTurnPromptText(nextPromptBuild);
   };
   if (configuredContextBudget && firstPromptBuild.systemPromptReplaced) {
-    // Selection ran before the hook replaced the base. Reselect against the replacement;
-    // configured selection never renders history into the prompt, so the hook only runs
-    // again when a deferred rejection left it an unprojected prompt.
     const hookPromptText = promptState.promptText;
     replacedSystemPromptForBudget = firstPromptBuild.developerInstructions;
     await applySelectedHistoryProjection(projectionStartupBinding);
@@ -491,36 +558,11 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   const applyResumeStaleBindingContinuityProjection = async (
     binding: NonNullable<typeof mutable.startupBinding>,
   ) => {
-    const cutoff = Date.parse(binding.historyCoveredThrough ?? "");
-    const nativeThreadPrefix = `codex-app-server:${binding.threadId}:`;
-    const newerVisibleMessages = historyState.messages.filter((message) => {
-      if (
-        message.role !== "user" &&
-        message.role !== "assistant" &&
-        !isCodexDurableCustomMessage(message)
-      ) {
-        return false;
-      }
-      const mirrorIdentity = readMirrorIdentity(message);
-      const timestamp =
-        typeof message.timestamp === "number"
-          ? message.timestamp
-          : typeof message.timestamp === "string"
-            ? Date.parse(message.timestamp)
-            : Number.NaN;
-      return (
-        !(
-          "idempotencyKey" in message &&
-          typeof message.idempotencyKey === "string" &&
-          message.idempotencyKey.startsWith(nativeThreadPrefix)
-        ) &&
-        // Origin alone does not imply coverage: temporary threads and host-admitted
-        // user rows belong in the unseen delta. Unqualified rows rely on the cutoff.
-        !mirrorIdentity?.startsWith(nativeThreadPrefix) &&
-        Number.isFinite(timestamp) &&
-        timestamp > (Number.isFinite(cutoff) ? cutoff : 0)
-      );
-    });
+    const newerVisibleMessages = selectCodexStaleBindingDelta(
+      projectCodexModelHistory(historyState.messages, admittedMessage),
+      binding,
+      { toolResults: preserveToolPayloads },
+    );
     if (newerVisibleMessages.length === 0) {
       return false;
     }
@@ -546,23 +588,10 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     }
     return await applyResumeStaleBindingContinuityProjection(binding);
   };
-  const applyNoContextEngineContinuityProjection = async (
+  const applyThreadContinuityProjection = async (
     action: "started" | "resumed" | "forked",
     binding?: NonNullable<typeof mutable.startupBinding>,
   ) => {
-    // A bounded history can retain an answer after its user turn falls outside the window.
-    // Fresh threads need that text (or summaries), but tool-only suffixes are not continuity.
-    // Resumed bindings hand off only newer local conversation and durable notes.
-    const hasContinuity = historyState.messages.some(
-      (message) =>
-        message.role === "user" ||
-        isCodexDurableCustomMessage(message) ||
-        (action === "started" &&
-          (message.role === "compactionSummary" ||
-            message.role === "branchSummary" ||
-            (message.role === "assistant" &&
-              message.content.some((part) => part.type === "text" && part.text.trim())))),
-    );
     if (usesSelectedHistory) {
       if (configuredContextBudget !== undefined) {
         return false;
@@ -574,8 +603,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       ) {
         return false;
       }
-      // Policy can select a successor after assembly chose native reuse. Replay that
-      // admitted snapshot, including attachments, without another engine assembly.
       const projection = await preparedBootstrapProjection();
       assertProjectionCurrent();
       contextImageGroups = projection.imageGroups ?? [];
@@ -585,10 +612,13 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       return true;
     }
     if (params.continuation) {
-      await applyContinuityProjection(action === "started" ? historyState.messages : []);
+      await applyContinuityProjection(action === "started" ? undefined : []);
       return true;
     }
-    if (!hasContinuity && !params.pluginRuntimeRefreshMessages?.length) {
+    if (
+      !hasCodexContinuity(historyState.messages, action === "started") &&
+      !params.pluginRuntimeRefreshMessages?.length
+    ) {
       return false;
     }
     if (action === "resumed" && precomputedStaleBindingContinuityProjectionApplied) {
@@ -604,10 +634,20 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       return applyResumeStaleBindingContinuityProjection(binding);
     }
     if (action === "started") {
-      await applyContinuityProjection(historyState.messages);
+      await applyContinuityProjection();
       return true;
     }
     return false;
+  };
+  const applyNoContextEngineContinuityProjection = async (
+    action: "started" | "resumed" | "forked",
+    binding?: NonNullable<typeof mutable.startupBinding>,
+  ) => {
+    nativeThreadAction = action;
+    return (
+      (await applyThreadContinuityProjection(action, binding)) ||
+      resolveContinuity().state !== reportedContinuity?.state
+    );
   };
   const precomputedStaleBindingContinuityProjectionApplied =
     await precomputeNoContextEngineStaleBindingProjection();
@@ -647,7 +687,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       precomputedStaleBindingContinuityProjectionApplied &&
       !inactiveThreadBootstrapBindingForcedFreshStart;
     if (staleBindingContinuityForcedFreshStart) {
-      await applyContinuityProjection(historyState.messages);
+      await applyContinuityProjection();
     }
     if (usesSelectedHistory) {
       promptState.contextEngineProjection = undefined;
@@ -663,6 +703,11 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     });
   };
   await rotateStartupBindingForProjectedTurn();
+  let instructionSources: CodexAppServerThreadLifecycleBinding["preparedInstructionSources"];
+  let instructionWorkspace = appServer.remoteWorkspaceRoot;
+  let nativeModelContext: CodexNativeModelContext | undefined;
+  let preparedProfile: PreparedCodexThreadPrompt["modelProfile"];
+  let threadModel: ReturnType<typeof buildCodexThreadModelReport> | undefined;
   const buildSystemPromptReport = (omitWorkspaceReferences = false) =>
     buildCodexSystemPromptReport({
       attempt: params,
@@ -675,6 +720,15 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       skillsPrompt: skillsInstructions ? (params.skillsSnapshot?.prompt ?? "") : "",
       tools: toolBridge.availableSpecs,
       sourceTools: toolBridge.availableTools,
+      nativeModelContext,
+      threadModel,
+      instructionSources,
+      remoteWorkspace: instructionWorkspace
+        ? {
+            localWorkspaceRoot: connection.resolvedWorkspace,
+            remoteWorkspaceRoot: instructionWorkspace,
+          }
+        : undefined,
     });
   const systemPromptReport = buildSystemPromptReport();
   let workspaceReferencesIncluded = true;
@@ -682,6 +736,9 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     context,
     get contextImageGroups() {
       return turnContextImageGroups;
+    },
+    get contextHandoff() {
+      return contextHandoff;
     },
     nativeHistoryProvenancePrefix,
     turnState,
@@ -692,14 +749,32 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         workspaceReferencesIncluded = include;
       }
     },
+    setThreadDeveloperInstructions: (
+      instructions: string,
+      modelProfile: PreparedCodexThreadPrompt["modelProfile"],
+    ) => {
+      preparedProfile = modelProfile;
+      threadModel = undefined;
+      threadDeveloperInstructions = instructions;
+      Object.assign(systemPromptReport, buildSystemPromptReport(!workspaceReferencesIncluded));
+    },
     setInferenceInstructions: (instructions: string) => {
       inferenceInstructions = instructions;
       parentLocalEgress = !usesSupervisionConnection;
       Object.assign(systemPromptReport, buildSystemPromptReport(!workspaceReferencesIncluded));
     },
-    /** Pending supervision probes its native model during startup, after the estimate. */
     adoptThreadBaseInstructions: (thread: CodexAppServerThreadLifecycleBinding) => {
+      threadModel = buildCodexThreadModelReport(thread, preparedProfile);
       reportedOpenClawBaseInstructions = thread.preparedOpenClawBaseInstructions;
+      instructionSources = thread.preparedInstructionSources;
+      instructionWorkspace = sandbox?.enabled ? thread.cwd : appServer.remoteWorkspaceRoot;
+      baseInDeveloperCarrier = hasAuthoredCodexBaseInstructions({
+        nativeConfig: thread.preparedEffectiveConfig,
+      });
+      Object.assign(systemPromptReport, buildSystemPromptReport(!workspaceReferencesIncluded));
+    },
+    setNativeModelContext: (next: CodexNativeModelContext) => {
+      nativeModelContext = next;
       Object.assign(systemPromptReport, buildSystemPromptReport(!workspaceReferencesIncluded));
     },
     buildRenderedCodexInstructions,

@@ -26,8 +26,8 @@ export function prepareChatSendAdmissionContext(params: {
       runId: clientRunId,
       sessionKey,
       agentId: selectedAgent.agentId ?? agentId,
-      provider: resolvedSessionModel.provider,
-      model: resolvedSessionModel.model,
+      provider: resolvedSessionModel?.provider ?? null,
+      model: resolvedSessionModel?.model ?? null,
       hasAttachments: normalizedAttachments.length > 0,
       hasExplicitOrigin: explicitOrigin !== undefined,
       hasConnectedClient: client?.connect !== undefined,
@@ -44,7 +44,6 @@ export function prepareChatSendAdmissionContext(params: {
   };
 }
 
-/** Reuse request preparation; final ordered admission checks this lifecycle binding. */
 export async function prepareChatSendAcpMetadata(
   { session, diagnostics }: ChatSendAdmissionParams,
   currentSelection?: { binding: AcpSessionEntryExpectation; canonicalKey: string },
@@ -76,13 +75,11 @@ export function prepareChatSendAcpRefresh(
     return undefined;
   }
   const binding = latest.entry ? captureAcpSessionEntryBinding(latest.entry) : null;
-  // The request snapshot may precede a queued same-ID lifecycle change.
   return isDeepStrictEqual(prepared.binding, binding)
     ? undefined
     : () => prepareChatSendAcpMetadata(params, { binding, canonicalKey: latest.canonicalKey });
 }
 
-/** Check the captured target assertion and settle admission failure before responding. */
 export function assertChatSendSessionTargetOrRespond(params: {
   assertSessionTargetCurrent: () => void;
   cleanup: () => void;

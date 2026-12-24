@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   closeDefaultRetainedNativeWorkerSource,
@@ -55,9 +56,6 @@ it("inspects the selected graph without acquiring original bytes on the caller t
       "import './dependency.mjs'; import 'missing-inspection-package'; throw new Error('must not execute');",
     "dependency.mjs": "export const value = 42;",
   });
-  for (let i = 0; i < 128; i++) {
-    fs.writeFileSync(path.join(rootDir, `${i}.txt`), "payload".repeat(1024));
-  }
   const identity = fs.statSync(entryFile, { bigint: true });
   const read = fs.readSync;
   let sourceReads = 0;
@@ -128,9 +126,11 @@ it("keeps source digests and native admission for every selected owner", async (
               expect(receipt?.nativeArtifacts[fixture.filename]?.contentHash).toMatch(
                 /^[a-f0-9]{64}$/,
               );
-              expect(
+              expectBytesEqual(
                 fs.readFileSync(receipt!.nativeArtifacts[fixture.filename]!.capturedPath),
-              ).toEqual(fixture.bytes);
+                fixture.bytes,
+                fixture.filename,
+              );
               expect(
                 persisted?.plugins[position]?.sourceAdmissions?.[`${fixture.root}\0`]?.sourceDigest,
               ).toBe(expected.sourceDigests[entries[position]!.pluginId]);

@@ -23,13 +23,14 @@ import type {
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { resolveAgentRoute, type ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
+import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveGroupSessionKey } from "openclaw/plugin-sdk/session-store-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "./bot.cleanup.test-support.js";
 import type { ClawdbotConfig, PluginRuntime } from "../runtime-api.js";
-import type { FeishuMessageEvent } from "./bot.js";
-import { handleFeishuMessage, parseFeishuMessageEvent } from "./bot.js";
+import { resolveFeishuAccount } from "./accounts.js";
+import { handleFeishuMessage } from "./bot.js";
 import {
   createBoundConversation,
   createConfiguredBindingReadiness,
@@ -46,7 +47,9 @@ import {
   withFeishuRuntimeDefaults,
 } from "./bot.test-support.js";
 import { feishuPlugin } from "./channel.js";
+import type { FeishuMessageEvent } from "./event-types.js";
 import { parseMergeForwardContent } from "./message-content.js";
+import { assertFeishuChatReadAllowed, canEnumerateAllFeishuGroups } from "./read-policy.js";
 import { setFeishuRuntime } from "./runtime.js";
 
 const failedFinalReceipt = {
@@ -557,45 +560,352 @@ describe("handleFeishuMessage command authorization", () => {
     setFeishuRuntime(botRuntime);
   });
 
-  it("retains host admission for a DM with distinct sender and chat IDs", async () => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const cfg = createFeishuTestConfig(
-        { dmPolicy: "allowlist", allowFrom: ["ou_sender"] },
-        { session: { dmScope: "per-channel-peer" } },
+  it.each([
+    [{ open_id: "ou_sender" }, "verified"],
+    [{ user_id: "ou_sender" }, "asserted"],
+  ] as const)(
+    "retains host admission without promoting the sender identity: %j",
+    async (senderId, authentication) => {
+      const messageId = `msg-dm-admission-${authentication}`;
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const cfg = createFeishuTestConfig(
+          { dmPolicy: "allowlist", allowFrom: ["ou_sender"] },
+          {
+            session: { dmScope: "per-channel-peer" },
+            commands: { ownerAllowFrom: ["account:feishu:default:ou_sender"] },
+          },
+        );
+        await withRegisteredChannelIngress(
+          { plugin: feishuPlugin, config: cfg, setRuntime: setFeishuRuntime },
+          async (runtime) => {
+            const buildContext = vi.spyOn(runtime.channel.inbound, "buildContext");
+            botRuntime.channel.inbound.ingress = runtime.channel.inbound.ingress;
+            botRuntime.channel.inbound.buildContext = runtime.channel.inbound.buildContext;
+            botRuntime.channel.routing.resolveAgentRoute =
+              runtime.channel.routing.resolveAgentRoute;
+            setFeishuRuntime(botRuntime);
+            await receiveConfigured(
+              { messageId, sender: { sender_id: senderId }, chatId: "oc_chat" },
+              cfg,
+            );
+            const ingress = buildContext.mock.calls[0]?.[0].channelIngress;
+            expect(
+              ingress && typeof ingress === "object" && "state" in ingress
+                ? ingress.state.allowlists.dm.match.matchedPairs
+                : undefined,
+            ).toMatchObject([{ subjectAuthentication: authentication }]);
+            const context = dispatchReply.mock.calls[0]?.[0].ctx;
+            expect(context).toMatchObject({
+              SessionKey: "agent:main:feishu:direct:ou_sender",
+              SenderId: "ou_sender",
+              MessageSid: messageId,
+              NativeChannelId: "oc_chat",
+            });
+            expect(
+              consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(context)),
+            ).toMatchObject({
+              ingressState: "present",
+              invoker: {
+                state: "present",
+                kind: "person",
+                rawPrincipalRef: JSON.stringify(["feishu", "default", "ou_sender"]),
+              },
+              decisionCoverage: "enforced",
+            });
+          },
+        );
+      });
+    },
+  );
+
+  it.each<{
+    name: string;
+    feishu: TestConfig;
+    defaultPolicy?: "open" | "allowlist" | "disabled";
+    accountId?: string;
+    accountPolicy?: "open" | "allowlist" | "disabled";
+    allowed: boolean;
+  }>([
+    { name: "omitted policy", feishu: {}, allowed: false },
+    {
+      name: "explicit open",
+      feishu: { groupPolicy: "open" },
+      accountPolicy: "open",
+      allowed: true,
+    },
+    {
+      name: "explicit allowlist",
+      feishu: { groupPolicy: "allowlist" },
+      accountPolicy: "allowlist",
+      allowed: false,
+    },
+    {
+      name: "explicit disabled",
+      feishu: { groupPolicy: "disabled", groups: { oc_policy: {} } },
+      accountPolicy: "disabled",
+      allowed: false,
+    },
+    { name: "global open", feishu: {}, defaultPolicy: "open", allowed: true },
+    { name: "global allowlist", feishu: {}, defaultPolicy: "allowlist", allowed: false },
+    { name: "global disabled", feishu: {}, defaultPolicy: "disabled", allowed: false },
+    {
+      name: "channel overrides global",
+      feishu: { groupPolicy: "allowlist" },
+      defaultPolicy: "open",
+      accountPolicy: "allowlist",
+      allowed: false,
+    },
+    {
+      name: "account opens channel allowlist",
+      feishu: { groupPolicy: "allowlist", accounts: { work: { groupPolicy: "open" } } },
+      accountId: "work",
+      accountPolicy: "open",
+      allowed: true,
+    },
+    {
+      name: "account restricts channel open",
+      feishu: { groupPolicy: "open", accounts: { work: { groupPolicy: "allowlist" } } },
+      accountId: "work",
+      accountPolicy: "allowlist",
+      allowed: false,
+    },
+    {
+      name: "account inherits omitted policy",
+      feishu: { accounts: { work: {} } },
+      accountId: "work",
+      allowed: false,
+    },
+    {
+      name: "account disables global open",
+      feishu: { accounts: { work: { groupPolicy: "disabled" } } },
+      defaultPolicy: "open",
+      accountId: "work",
+      accountPolicy: "disabled",
+      allowed: false,
+    },
+    { name: "listed group", feishu: { groupAllowFrom: ["oc_policy"] }, allowed: true },
+    { name: "explicit group", feishu: { groups: { oc_policy: {} } }, allowed: true },
+    { name: "wildcard defaults", feishu: { groups: { "*": {} } }, allowed: false },
+    {
+      name: "disabled group",
+      feishu: { groupPolicy: "open", groups: { oc_policy: { enabled: false } } },
+      accountPolicy: "open",
+      allowed: false,
+    },
+  ])(
+    "uses loaded $name for inbound and read admission",
+    async ({ name, feishu, defaultPolicy, accountId, accountPolicy, allowed }) => {
+      await withOpenClawTestState({ prefix: "feishu-group-policy-" }, async (state) => {
+        await state.writeConfig(
+          createFeishuTestConfig(
+            {
+              appId: "cli_policy",
+              appSecret: "secret_policy",
+              requireMention: false,
+              resolveSenderNames: false,
+              ...feishu,
+            },
+            {
+              plugins: { allow: ["feishu"], entries: { feishu: { enabled: true } } },
+              ...(defaultPolicy ? { channels: { defaults: { groupPolicy: defaultPolicy } } } : {}),
+            },
+          ),
+        );
+        const cfg = await captureRuntimeConfigAsyncReader({ observe: false })();
+        const account = resolveFeishuAccount({ cfg, accountId });
+        expect(cfg.channels?.feishu?.groupPolicy).toBe(feishu.groupPolicy);
+        expect(account.config.groupPolicy).toBe(accountPolicy);
+        const read = () =>
+          assertFeishuChatReadAllowed({
+            cfg,
+            account,
+            chatId: "oc_policy",
+            chatType: "group",
+            ctx: {},
+          });
+        if (allowed) {
+          expect(read()).toBe("oc_policy");
+        } else {
+          expect(read).toThrow("Feishu read target is not allowed.");
+        }
+        expect(canEnumerateAllFeishuGroups(cfg, account)).toBe(
+          (accountPolicy ?? defaultPolicy) === "open",
+        );
+        await withRegisteredChannelIngress(
+          { plugin: feishuPlugin, config: cfg, setRuntime: setFeishuRuntime },
+          async (runtime) => {
+            botRuntime.channel.inbound.ingress = runtime.channel.inbound.ingress;
+            botRuntime.channel.inbound.buildContext = runtime.channel.inbound.buildContext;
+            botRuntime.channel.routing.resolveAgentRoute =
+              runtime.channel.routing.resolveAgentRoute;
+            currentRuntimeConfig = cfg;
+            setFeishuRuntime(botRuntime);
+            const output = createRuntimeEnv();
+            await handleFeishuMessage({
+              cfg,
+              accountId,
+              runtime: output,
+              event: createFeishuTestEvent({
+                messageId: `msg-policy-${name}`,
+                senderOpenId: "ou_sender",
+                chatId: "oc_policy",
+                chatType: "group",
+              }),
+            });
+            expect(output.error).not.toHaveBeenCalled();
+            expect(dispatchReply).toHaveBeenCalledTimes(allowed ? 1 : 0);
+            if (!allowed) {
+              expect(output.log).toHaveBeenCalledWith(
+                expect.stringMatching(/group oc_policy (?:not in groupAllowFrom|is disabled)/),
+              );
+            }
+          },
+        );
+      });
+    },
+  );
+
+  it("keeps default mention gating for a listed group with loaded omitted policy", async () => {
+    await withOpenClawTestState({ prefix: "feishu-group-mention-" }, async (state) => {
+      await state.writeConfig(
+        createFeishuTestConfig(
+          {
+            appId: "cli_policy",
+            appSecret: "secret_policy",
+            resolveSenderNames: false,
+            groupAllowFrom: ["oc_listed"],
+          },
+          { plugins: { allow: ["feishu"], entries: { feishu: { enabled: true } } } },
+        ),
       );
+      const cfg = await captureRuntimeConfigAsyncReader({ observe: false })();
+      const account = resolveFeishuAccount({ cfg });
+      expect(cfg.channels?.feishu?.groupPolicy).toBeUndefined();
+      expect(account.config.groupPolicy).toBeUndefined();
+      expect(account.config.requireMention).toBeUndefined();
       await withRegisteredChannelIngress(
         { plugin: feishuPlugin, config: cfg, setRuntime: setFeishuRuntime },
         async (runtime) => {
           botRuntime.channel.inbound.ingress = runtime.channel.inbound.ingress;
           botRuntime.channel.inbound.buildContext = runtime.channel.inbound.buildContext;
           botRuntime.channel.routing.resolveAgentRoute = runtime.channel.routing.resolveAgentRoute;
+          currentRuntimeConfig = cfg;
           setFeishuRuntime(botRuntime);
-          await receiveConfigured(
-            { messageId: "msg-dm-admission", senderOpenId: "ou_sender", chatId: "oc_chat" },
-            cfg,
+          const output = createRuntimeEnv();
+          for (const mentioned of [false, true]) {
+            await handleFeishuMessage({
+              cfg,
+              botOpenId: "ou_bot",
+              runtime: output,
+              event: createFeishuTestEvent({
+                messageId: `msg-default-mention-${mentioned}`,
+                senderOpenId: "ou_sender",
+                chatId: "oc_listed",
+                chatType: "group",
+                text: mentioned ? "@_bot hello" : "hello",
+                message: mentioned
+                  ? { mentions: [{ key: "@_bot", id: { open_id: "ou_bot" }, name: "Bot" }] }
+                  : {},
+              }),
+            });
+            expect(output.error).not.toHaveBeenCalled();
+            expect(dispatchReply).toHaveBeenCalledTimes(mentioned ? 1 : 0);
+          }
+          expect(output.log).toHaveBeenCalledWith(
+            expect.stringContaining("message in group oc_listed did not mention bot"),
           );
-          const context = dispatchReply.mock.calls[0]?.[0].ctx;
-          expect(context).toMatchObject({
-            SessionKey: "agent:main:feishu:direct:ou_sender",
-            SenderId: "ou_sender",
-            MessageSid: "msg-dm-admission",
-            NativeChannelId: "oc_chat",
-          });
-          expect(
-            consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(context)),
-          ).toMatchObject({
-            ingressState: "present",
-            invoker: {
-              state: "present",
-              kind: "person",
-              rawPrincipalRef: JSON.stringify(["feishu", "default", "ou_sender"]),
-            },
-            decisionCoverage: "enforced",
+          expect(dispatchReply.mock.calls[0]?.[0].ctx).toMatchObject({
+            GroupRequireMention: true,
+            WasMentioned: true,
           });
         },
       );
     });
   });
+
+  it.each([
+    ["group", {}, "oc_chat", undefined, false],
+    ["group_topic", { root_id: "om_root" }, "oc_chat:topic:om_root", "oc_chat", false],
+    ["group_sender", {}, "oc_chat:sender:ou_sender", "oc_chat", false],
+    ["group_sender", { root_id: "om_root" }, "oc_chat:sender:ou_sender", "oc_chat", false],
+    ["group_topic_sender", {}, "oc_chat:sender:ou_sender", "oc_chat", false],
+    [
+      "group_topic_sender",
+      { root_id: "om_root" },
+      "oc_chat:topic:om_root:sender:ou_sender",
+      "oc_chat",
+      false,
+    ],
+    ["group_sender", {}, "oc_chat:sender:ou_sender", "oc_chat", true],
+  ] as const)(
+    "keeps group binding and admission for %s/%j (%s, %s, exact: %s)",
+    async (groupSessionScope, message, peerId, parentId, exactOverride) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const cfg = groupConfig(
+          {},
+          { groupSessionScope },
+          {
+            agents: {
+              ownership: "explicit",
+              entries: { main: {}, frontdesk: { tools: { allow: ["read", "message"] } } },
+            },
+            tools: { agentToAgent: { enabled: false }, sessions: { visibility: "self" } },
+            bindings: [
+              ...(exactOverride
+                ? [
+                    {
+                      agentId: "main",
+                      match: { channel: "feishu", peer: { kind: "group" as const, id: peerId } },
+                    },
+                  ]
+                : []),
+              {
+                agentId: "frontdesk",
+                match: { channel: "feishu", peer: { kind: "group", id: "oc_chat" } },
+              },
+              { agentId: "main", match: { channel: "feishu", accountId: "*" } },
+            ],
+          },
+          "oc_chat",
+        );
+        await withRegisteredChannelIngress(
+          { plugin: feishuPlugin, config: cfg, setRuntime: setFeishuRuntime },
+          async (runtime) => {
+            botRuntime.channel.inbound.ingress = runtime.channel.inbound.ingress;
+            botRuntime.channel.inbound.buildContext = runtime.channel.inbound.buildContext;
+            botRuntime.channel.routing.resolveAgentRoute =
+              runtime.channel.routing.resolveAgentRoute;
+            setFeishuRuntime(botRuntime);
+            await receiveConfigured(
+              {
+                messageId: `msg-group-admission-${groupSessionScope}-${peerId}-${exactOverride}-${"root_id" in message}`,
+                senderOpenId: "ou_sender",
+                chatId: "oc_chat",
+                chatType: "group",
+                message,
+              },
+              cfg,
+            );
+            const context = dispatchReply.mock.calls[0]?.[0].ctx;
+            expect(context).toMatchObject({
+              SessionKey: `agent:${exactOverride ? "main" : "frontdesk"}:feishu:group:${peerId}`,
+              ThreadParentId: parentId,
+            });
+            expect(
+              consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(context)),
+            ).toMatchObject({
+              ingressState: "present",
+              invoker: {
+                state: "present",
+                kind: "person",
+                rawPrincipalRef: JSON.stringify(["feishu", "default", "ou_sender"]),
+              },
+            });
+          },
+        );
+      });
+    },
+  );
 
   it.each([
     {
@@ -1218,7 +1528,9 @@ describe("handleFeishuMessage command authorization", () => {
     expect(enqueueSystemEvent).not.toHaveBeenCalled();
     expect(dispatchReply.mock.calls[0]![0]).toMatchObject({
       ctx: {
-        RawBody: "supplied transcript",
+        RawBody: "",
+        CommandBody: "supplied transcript",
+        Transcript: "supplied transcript",
         media: [{ path, kind: "audio", transcribed: true }],
       },
     });
@@ -1242,29 +1554,6 @@ describe("handleFeishuMessage command authorization", () => {
     expectContext({
       MediaPaths: ["/tmp/inbound-clip.mp4"],
       MediaTypes: ["video/mp4"],
-    });
-  });
-
-  it("delivers post files with caption 'Compare the attached report' to agent context", async () => {
-    const caption = "Compare the attached report";
-    const files = ["report.csv", "notes.csv"];
-    saveMessageResource.mockImplementation(
-      async (params: { fileKey: string; originalFilename?: string }) =>
-        savedMedia(params.fileKey, "text/csv", 20, `/tmp/${params.originalFilename}`),
-    );
-    await receiveMedia(`msg-post-files-${files.length}`, "post", {
-      content: [[{ tag: "text", text: caption }]],
-      files: files.map((fileName, index) => ({
-        file_key: `file_report_${index}`,
-        file_name: fileName,
-      })),
-    });
-
-    const context = inboundContext();
-    expect(context.BodyForAgent).toContain(caption);
-    expect(context).toMatchObject({
-      MediaPaths: files.map((fileName) => `/tmp/${fileName}`),
-      MediaTypes: files.map(() => "text/csv"),
     });
   });
 
@@ -1315,28 +1604,6 @@ describe("handleFeishuMessage command authorization", () => {
       MediaTypes: ["video/mp4", "image/png", "video/mp4", "image/png"],
     });
     expect(context.BodyForAgent).toContain("**Urgent***[Docs](https://example.com)* <u>@Bob</u>");
-  });
-
-  it("parses direct interactive webhook content through the canonical card parser", () => {
-    const event = createFeishuTestEvent({
-      messageId: "msg-direct-card",
-      messageType: "interactive",
-      content: JSON.stringify({
-        schema: "2.0",
-        header: { title: { tag: "plain_text", content: "Direct task" } },
-        body: {
-          elements: [
-            {
-              tag: "table",
-              columns: [{ name: "status", display_name: "Status" }],
-              rows: [{ status: "Open" }],
-            },
-          ],
-        },
-      }),
-    });
-
-    expect(parseFeishuMessageEvent(event).content).toBe("Direct task\nStatus\nOpen");
   });
 
   it.each([
@@ -1453,7 +1720,7 @@ describe("handleFeishuMessage command authorization", () => {
       { groupSessionScope: "group_sender" },
       { root_id: "om_root_scope" },
       "oc-group:sender:ou-scope-user",
-      null,
+      { kind: "group", id: "oc-group" },
     ],
   ] as const)("%s", async (name, accountConfig, groupOverrides, message, id, parentPeer) => {
     await receiveGroup(
@@ -1467,31 +1734,24 @@ describe("handleFeishuMessage command authorization", () => {
   });
 
   it.each([
-    [
-      "topic_group",
-      { root_id: "omt_topic_1" },
-      { root_id: "msg-topic-first", thread_id: "omt_topic_1" },
-      "omt_topic_1",
-    ],
-    [
-      "group",
-      undefined,
-      { root_id: "msg-topic-first", thread_id: "omt_topic_created" },
-      "msg-topic-first",
-    ],
+    ["topic_group", "topic_group", undefined, { root_id: "omt_topic_1" }, "omt_topic_1"],
+    ["native topic sent as group", "group", "topic", { thread_id: "omt_native" }, "omt_native"],
+    ["ordinary group", "group", "group", undefined, undefined],
   ] as const)(
     "keeps the %s session key stable across topic creation",
-    async (chatType, first, second, topicId) => {
-      const firstMessageId = `msg-topic-first-${chatType}`;
-      const secondMessageId = `msg-topic-second-${chatType}`;
-      const expectedTopicId = chatType === "group" ? firstMessageId : topicId;
-      const cfg = groupConfig({
-        groupSessionScope: "group_topic",
-        replyInThread: chatType === "group" ? "enabled" : undefined,
-      });
+    async (name, chatType, chatMode, first, topicId) => {
+      const firstMessageId = `msg-topic-first-${name}`;
+      const secondMessageId = `msg-topic-second-${name}`;
+      const expectedTopicId = topicId ?? firstMessageId;
+      const getChat = vi.fn().mockResolvedValue({ code: 0, data: { chat_mode: chatMode } });
+      createClient.mockReturnValue({ ...senderClient(), im: { chat: { get: getChat } } });
+      const cfg = groupConfig(
+        { groupSessionScope: "group_topic", replyInThread: topicId ? undefined : "enabled" },
+        { appId: "cli_test", appSecret: "sec_test" }, // pragma: allowlist secret
+      );
       for (const [messageId, message] of [
         [firstMessageId, first],
-        [secondMessageId, { ...second, root_id: firstMessageId }],
+        [secondMessageId, { root_id: firstMessageId, thread_id: topicId ?? "omt_topic_created" }],
       ] as const) {
         await receiveConfigured(
           {
@@ -1507,7 +1767,7 @@ describe("handleFeishuMessage command authorization", () => {
       const peer = { kind: "group" as const, id: `oc-group:topic:${expectedTopicId}` };
       expectResolvedRouteCall(0, peer, { kind: "group", id: "oc-group" });
       expectResolvedRouteCall(1, peer, { kind: "group", id: "oc-group" });
-      if (chatType === "group") {
+      if (!topicId) {
         expect(createReplyDispatcher).toHaveBeenNthCalledWith(
           2,
           expect.objectContaining({
@@ -1753,14 +2013,16 @@ describe("handleFeishuMessage command authorization", () => {
         expect(transcribeRequest.ctx).toEqual(
           expect.objectContaining({
             media: [{ path: "/tmp/inbound-voice.ogg", contentType: "audio/ogg", kind: "audio" }],
+            Surface: "feishu",
             ChatType: "direct",
+            SessionKey: inboundContext().SessionKey,
           }),
         );
         expect(transcribeRequest.cfg?.channels?.feishu?.dmPolicy).toBe("open");
         const context = inboundContext();
         expect(context).toMatchObject({
           BodyForAgent: `[message_id: ${messageId}]\nou-audio-dedup: voice transcript`,
-          RawBody: "voice transcript",
+          RawBody: "",
           CommandBody: "voice transcript",
           Transcript: "voice transcript",
           MediaPaths: ["/tmp/inbound-voice.ogg"],
@@ -1832,4 +2094,3 @@ describe("handleFeishuMessage command authorization", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

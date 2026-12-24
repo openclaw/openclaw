@@ -7,7 +7,6 @@ import type { SessionEntryListScope } from "./session-accessor.types.js";
 import { listSessionTranscriptInstances } from "./session-history-read.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
 
-/** Read transcript identities in the existing history worker. */
 export async function listSessionTranscriptInstancesInWorker(
   scope: Omit<SessionEntryListScope, "sessionKeys"> = {},
   options: SessionTranscriptInstanceListOptions = {},

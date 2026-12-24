@@ -56,12 +56,9 @@ it("loads session backfill execution only for the first valid request", async ()
       agentId: "main",
       workspaceDir: "/tmp/main-workspace",
       applied: false,
-      rem: false,
       days: [],
       candidateCount: 0,
       stagedEntries: 0,
-      writtenDiaryEntries: 0,
-      replacedDiaryEntries: 0,
     },
     continuation: { advanced: false, hasMore: false },
   });

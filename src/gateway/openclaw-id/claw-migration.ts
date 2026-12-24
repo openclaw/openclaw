@@ -1,11 +1,3 @@
-// One-time upgrade of a claw record written before the allowlist model. Older records
-// kept certificate chains, a growing `revoked` fingerprint list and the owner-signed
-// Revocations published to Discovery. The allowlist keeps current state only, so the
-// upgrade drops that history, records who approved each owner device and starts every
-// inactivity clock at the upgrade. Records from before granted capabilities were stored
-// take each owner device's caps from its stored certificate. Records from before owner
-// reset was removed (OCF-319) drop the root epoch, root history, rotations and freeze:
-// a claw's root never changes now.
 import {
   fingerprint,
   type AuthorityState,
@@ -17,7 +9,6 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { StoredClaw } from "./claw-store.js";
 
-// The pre-allowlist shapes this upgrade reads.
 type LegacyOwnerDevice = { cert: SignedStatement<"OwnerDeviceCert">; chain_fps?: KeyFingerprint[] };
 type LegacyAuthority = Omit<AuthorityState, "anchor" | "owner_devices" | "members"> & {
   anchor: AuthorityState["anchor"] & { root_epoch?: number };
@@ -34,10 +25,6 @@ type LegacyClaw = Omit<StoredClaw, "authority"> & {
   discovery: StoredClaw["discovery"] & { published_revocations?: number };
 };
 
-/**
- * True when `record` was written before the allowlist model, before owner devices carried
- * their granted caps, or before root epochs were removed, and must be upgraded.
- */
 export function needsAllowlistUpgrade(record: StoredClaw): boolean {
   const legacy: LegacyClaw = record;
   return (
@@ -58,7 +45,18 @@ export function needsAllowlistUpgrade(record: StoredClaw): boolean {
   );
 }
 
-// A statement without the retired `chain` member (signatures never covered it).
+export function upgradeNodeCollections(record: StoredClaw): StoredClaw {
+  const state = record.authority;
+  if (!state || (state.nodes !== undefined && state.node_invites !== undefined)) {
+    return record;
+  }
+  return {
+    ...record,
+    authority: { ...state, nodes: state.nodes ?? {}, node_invites: state.node_invites ?? {} },
+    discovery: { ...record.discovery, publish_pending: true },
+  };
+}
+
 function withoutChain<T extends SignedStatement>(statement: T): T {
   // SAFETY: a legacy statement may carry `chain`; reading an absent optional member is harmless.
   const { chain: _chain, ...rest } = statement as T & { chain?: unknown };
@@ -66,8 +64,6 @@ function withoutChain<T extends SignedStatement>(statement: T): T {
   return rest as T;
 }
 
-// Owner devices as allowlist entries. A device whose chain held a revoked key was
-// already inactive; it is dropped rather than carried over.
 async function upgradeOwnerDevices(
   authority: LegacyAuthority,
   now: number,
@@ -92,7 +88,6 @@ async function upgradeOwnerDevices(
   return devices;
 }
 
-// Members with an inactivity clock for every peer key, starting now when unknown.
 function upgradeMembers(authority: LegacyAuthority, now: number): AuthorityState["members"] {
   return Object.fromEntries(
     Object.entries(authority.members).map(([account, member]) => {
@@ -106,10 +101,6 @@ function upgradeMembers(authority: LegacyAuthority, now: number): AuthorityState
   );
 }
 
-/**
- * Upgrades a legacy record. The result republishes to Discovery (a snapshot without
- * `revoked`, and a descriptor without `rotations` whose binding has no `chain`).
- */
 export async function upgradeToAllowlist(record: StoredClaw, now: number): Promise<StoredClaw> {
   const legacy: LegacyClaw = record;
   const {

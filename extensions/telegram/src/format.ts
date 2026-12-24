@@ -25,6 +25,7 @@ import {
   escapeTelegramHtmlAttr,
   findTelegramHtmlEntityEnd,
   prepareTelegramHtmlTextSplitter,
+  TELEGRAM_TIME_TAG_ATTRS_PATTERN,
   type TelegramHtmlTextSplitter,
 } from "./format-html.js";
 import { parseHtmlAttrs } from "./rich-blocks-html.js";
@@ -43,12 +44,9 @@ function buildTelegramLink(
   context: { origin: "authored" | "linkify" },
 ) {
   const href = link.href.trim();
-  // Telegram rich links reject local or relative hrefs; keep the label visible
-  // instead of letting one unsupported link drop the whole message.
   if (link.start === link.end || !/^(?:https?:\/\/|tg:\/\/|mailto:|tel:|#)/i.test(href)) {
     return null;
   }
-  // Suppress auto-linkified file references (e.g. README.md → http://README.md)
   const label = text.slice(link.start, link.end);
   if (context.origin === "linkify" && isAutoLinkedFileRef(href, label)) {
     return null;
@@ -129,7 +127,6 @@ function continuesEnclosingOrderedList(lines: readonly string[], index: number):
 }
 
 function preserveTelegramListBoundarySpacing(markdown: string): string {
-  // Preserve literal fence examples and indented code when separating prose lists.
   let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
   let previousLine = "";
   let previousOffset = 0;
@@ -159,9 +156,6 @@ function parseTelegramLegacyMarkdown(markdown: string, tableMode?: MarkdownTable
     headingStyle: "none",
     blockquotePrefix: "",
     tableMode: tableMode === "block" ? "code" : tableMode,
-    // buildTelegramLink already collapses unsupported hrefs (file:, data:, ...)
-    // to their label; let the parser tokenize them instead of leaking raw
-    // `[label](href)` source when markdown-it's own scheme denylist rejects it.
     allowAllLinkSchemes: true,
   });
 }
@@ -175,7 +169,8 @@ export function markdownToTelegramHtml(
 }
 
 const HTML_MODE_TAG_PATTERN = /^<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([^<>]*)>$/;
-const ESCAPED_HTML_TAG_PATTERN = /&lt;(\/?)([a-zA-Z][a-zA-Z0-9-]*)(.*?)&gt;/g;
+const ESCAPED_HTML_TAG_PATTERN =
+  /&lt;(\/?)([a-zA-Z][a-zA-Z0-9-]*)(?![a-zA-Z0-9-])((?:(?!&[lg]t;).)*)&gt;/g;
 const TELEGRAM_HTML_ANCHOR_PATTERN =
   /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a\s*>/gi;
 const TELEGRAM_HTML_BREAK_PATTERN = /<br\s*\/?>/gi;
@@ -203,7 +198,7 @@ const TELEGRAM_ATTR_HTML_TAG_PATTERNS = new Map([
   ["a", /^\s+href="[^"]+"\s*$/],
   ["span", /^\s+class="tg-spoiler"\s*$/],
   ["tg-emoji", /^\s+emoji-id="[^"]+"\s*$/],
-  ["tg-time", /^\s+unix="[1-9]\d*"(?:\s+format="(?:r|w?[dD]?[tT]?)")?\s*$/],
+  ["tg-time", TELEGRAM_TIME_TAG_ATTRS_PATTERN],
   ["blockquote", /^(\s+expandable)?\s*$/],
 ]);
 const TELEGRAM_CODE_LANGUAGE_ATTR_PATTERN = /^\s+class="language-[^"]+"\s*$/;
@@ -225,9 +220,15 @@ function isSupportedTelegramHtmlTag(closing: boolean, name: string, attrs: strin
   return pattern !== undefined && (closing ? attrs.trim() === "" : pattern.test(attrs));
 }
 
+type AuthoredTelegramTags = {
+  open: Array<{ name: string; ordinal: number }>;
+  nextOrdinal: number;
+  unmatched?: ReadonlySet<number>;
+};
+
 function preserveTelegramHtmlTag(
   rawTag: string,
-  openTags: string[],
+  tags: AuthoredTelegramTags,
   escapeTag: (rawTag: string) => string,
 ): string {
   const match = HTML_MODE_TAG_PATTERN.exec(rawTag);
@@ -237,22 +238,37 @@ function preserveTelegramHtmlTag(
   const closing = match[1] === "/";
   const tagName = normalizeLowercaseStringOrEmpty(match[2]);
   const attrs = match[3] ?? "";
-  if (!closing && tagName === "code" && TELEGRAM_CODE_LANGUAGE_ATTR_PATTERN.test(attrs)) {
-    openTags.push(tagName);
-    return openTags.includes("pre") ? rawTag : "<code>";
-  }
-  if (!isSupportedTelegramHtmlTag(closing, tagName, attrs)) {
+  const languageCode =
+    !closing && tagName === "code" && TELEGRAM_CODE_LANGUAGE_ATTR_PATTERN.test(attrs);
+  if (!languageCode && !isSupportedTelegramHtmlTag(closing, tagName, attrs)) {
     return escapeTag(rawTag);
   }
   if (closing) {
-    return popLastTagName(openTags, tagName) ? rawTag : escapeTag(rawTag);
+    const index = tags.open.findLastIndex((tag) => tag.name === tagName);
+    if (index < 0) {
+      return escapeTag(rawTag);
+    }
+    tags.open.splice(index, 1);
+    return rawTag;
   }
-  openTags.push(tagName);
-  return rawTag;
+  const ordinal = tags.nextOrdinal++;
+  if (tags.unmatched?.has(ordinal)) {
+    return escapeTag(rawTag);
+  }
+  tags.open.push({ name: tagName, ordinal });
+  return languageCode && !tags.open.some((tag) => tag.name === "pre") ? "<code>" : rawTag;
 }
 
-// A `<` followed by another `<` before any `>` is text (`a < b <i>c</i>`): the
-// `>` closes the later tag, which must not be escaped along with it.
+function balanceAuthoredTelegramTags(render: (tags: AuthoredTelegramTags) => string): string {
+  const tags: AuthoredTelegramTags = { open: [], nextOrdinal: 0 };
+  const html = render(tags);
+  if (tags.open.length === 0) {
+    return html;
+  }
+  const unmatched = new Set(tags.open.map((tag) => tag.ordinal));
+  return render({ open: [], nextOrdinal: 0, unmatched });
+}
+
 function findTelegramHtmlTagEnd(text: string, start: number): number {
   for (let index = start + 1; index < text.length; index += 1) {
     if (text[index] === ">") {
@@ -266,25 +282,26 @@ function findTelegramHtmlTagEnd(text: string, start: number): number {
 }
 
 function escapeUnsupportedTelegramHtml(text: string): string {
-  let result = "";
-  const openTags: string[] = [];
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index]!;
-    const end =
-      char === "&"
-        ? findTelegramHtmlEntityEnd(text, index)
-        : char === "<"
-          ? findTelegramHtmlTagEnd(text, index)
-          : -1;
-    if (end === -1) {
-      result += char === "&" || char === "<" || char === ">" ? escapeTelegramHtml(char) : char;
-      continue;
+  return balanceAuthoredTelegramTags((tags) => {
+    let result = "";
+    for (let index = 0; index < text.length; index += 1) {
+      const char = text[index]!;
+      const end =
+        char === "&"
+          ? findTelegramHtmlEntityEnd(text, index)
+          : char === "<"
+            ? findTelegramHtmlTagEnd(text, index)
+            : -1;
+      if (end === -1) {
+        result += char === "&" || char === "<" || char === ">" ? escapeTelegramHtml(char) : char;
+        continue;
+      }
+      const raw = text.slice(index, end + 1);
+      result += char === "&" ? raw : preserveTelegramHtmlTag(raw, tags, escapeTelegramHtml);
+      index = end;
     }
-    const raw = text.slice(index, end + 1);
-    result += char === "&" ? raw : preserveTelegramHtmlTag(raw, openTags, escapeTelegramHtml);
-    index = end;
-  }
-  return result;
+    return result;
+  });
 }
 
 export function resolveTelegramHtmlVisibleText(html: string): string {
@@ -294,7 +311,6 @@ export function resolveTelegramHtmlVisibleText(html: string): string {
 }
 
 export function countTelegramHtmlVisibleCharacters(html: string): number {
-  // Telegram limits UTF-16 caption characters after stripping markup and decoding entities.
   return resolveTelegramHtmlVisibleText(html).length;
 }
 
@@ -326,26 +342,26 @@ export function telegramHtmlToPlainTextFallback(html: string): string {
   return resolveTelegramHtmlVisibleText(withPlainLinks);
 }
 
-function promoteEscapedSupportedTelegramTags(text: string, openTags: string[]): string {
+function promoteEscapedSupportedTelegramTags(text: string, tags: AuthoredTelegramTags): string {
   ESCAPED_HTML_TAG_PATTERN.lastIndex = 0;
   return text.replace(
     ESCAPED_HTML_TAG_PATTERN,
     (match, closing: string, name: string, attrs: string) =>
-      preserveTelegramHtmlTag(`<${closing}${name}${attrs}>`, openTags, () => match),
+      preserveTelegramHtmlTag(`<${closing}${name}${attrs}>`, tags, () => match),
   );
 }
 
 function renderSupportedTelegramHtml(html: string): string {
-  const openEscapedTags: string[] = [];
   const promoted = html.includes("&lt;")
-    ? transformUnprotectedTelegramHtmlText(html, ["code", "pre"], (text) =>
-        promoteEscapedSupportedTelegramTags(text, openEscapedTags),
+    ? balanceAuthoredTelegramTags((tags) =>
+        transformUnprotectedTelegramHtmlText(html, ["code", "pre"], (text) =>
+          promoteEscapedSupportedTelegramTags(text, tags),
+        ),
       )
     : html;
   return protectTelegramAssistantTranscriptRoleHeaders(promoted);
 }
 
-/** Project authored rich tags, leaving entity-escaped examples and code literal. */
 function downgradeRichBlockTags(text: string, markdown: boolean): string {
   if (!text.includes("<")) {
     return text;
@@ -422,7 +438,6 @@ function downgradeRichBlockTags(text: string, markdown: boolean): string {
           append(markdown ? indent.replaceAll(" ", "&#32;") : indent);
           items.push(parts.length);
           const marker = list?.name === "ol" ? `${list.next++}. ` : "• ";
-          // Entity-encode generated prefixes so Markdown cannot renumber or de-indent them.
           append(markdown ? marker.replace(/^\d/, (digit) => `&#${digit.charCodeAt(0)};`) : marker);
         }
         break;
@@ -481,8 +496,6 @@ function normalizeTelegramLegacyHtmlTables(html: string): string {
   TELEGRAM_RICH_HTML_TABLE_PATTERN.lastIndex = 0;
   return html.replace(TELEGRAM_RICH_HTML_TABLE_PATTERN, (tableHtml, offset: number) => {
     nextTag ??= tags.next();
-    // Table offsets increase in the original HTML. Keep the next tag pending
-    // so each table sees its exact code context without rescanning earlier tags.
     while (!nextTag.done && nextTag.value.start < offset) {
       const { name, closing } = nextTag.value;
       if (name === "code" || name === "pre") {
@@ -605,7 +618,6 @@ function splitTelegramHtmlChunksRaw(html: string, normalizedLimit: number): stri
         continue;
       }
       if (current.length > 0 && (splitAt <= start || splitAt - start > available)) {
-        // Discard empty tag overhead, suppressing only active scopes that block the next payload.
         suppressedTagNames.push(...openTags.map((tag) => tag.name));
         openTags.length = 0;
         resetCurrent();

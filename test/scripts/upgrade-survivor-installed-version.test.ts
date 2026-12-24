@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { packUpgradeCandidate } from "./upgrade-survivor-candidate.test-support.js";
 import { readUpgradeSurvivorPaths } from "./upgrade-survivor-paths.test-support.js";
 import {
   readJson,
@@ -80,7 +81,6 @@ describe.skipIf(process.platform === "win32")(
           join(paths.binDir, "openclaw"),
           `#!/bin/sh\nprintf '%s\\n' "$*" >> "$FIXTURE_CALLS"\nprintf '%s\\n' '${installed}'\n`,
         );
-        // Exercise the real install/admission phase with inert package-manager and CLI boundaries.
         const result = run(
           `
   trap - DEBUG EXIT ERR
@@ -113,10 +113,9 @@ describe.skipIf(process.platform === "win32")(
       ["future-swapped", "2026.9.99-first-hop.0", 1, "2026.9.99-first-hop.0"],
     ])(
       "reports %s package bytes (%s) and preserves exit %s",
-      (packageState, installedVersion, exitCode, target) => {
+      async (packageState, installedVersion, exitCode, target) => {
         const { home, paths, state, tmp, calls, run } = installedFixture(baselineVersion);
         const redactor = join(home, "redactor.mjs");
-        // Unit diagnostics use the current source owner without loading a built SDK graph.
         writeFileSync(
           redactor,
           `import { tsImport } from ${JSON.stringify(resolve("node_modules/tsx/dist/esm/api/index.mjs"))};
@@ -127,9 +126,11 @@ export const { redactSensitiveText } = await tsImport(${JSON.stringify(resolve("
         const targetVersion = target ?? candidateVersion;
         const beforeUpdate = packageState === "not-started";
         const failurePhase = beforeUpdate ? "install-baseline" : "update-candidate";
-        const targetPackage = join(home, target ? "future.tgz" : "candidate.tgz");
-        // Inject the package-swap/finalization fault at the executable boundary.
-        // The real update owner, package reader, assertions and exit summary still run.
+        const targetPackage = await packUpgradeCandidate(
+          home,
+          target ? "future.tgz" : "candidate.tgz",
+          { version: targetVersion, buildId: `test-${targetVersion}` },
+        );
         writeExecutable(
           entrypoint,
           `#!/usr/bin/env node
@@ -188,6 +189,14 @@ if (args[0] === 'update') {
           15_000,
         );
         expect(result.status, result.stderr).toBe(exitCode);
+        expect(result.stdout.includes("package-update-command launch attempted")).toBe(
+          !beforeUpdate,
+        );
+        if (!beforeUpdate) {
+          expect(result.stdout).toContain(
+            `package-update-command wrapper-exit=${exitCode} elapsed=`,
+          );
+        }
         const summary = readJson(paths.summaryJson);
         expect(summary).toMatchObject({
           status: "failed",
@@ -210,7 +219,6 @@ if (args[0] === 'update') {
         }
         expect(readFileSync(paths.updateErr, "utf8")).toContain("target Doctor fixture failed");
         const observedCalls = readJsonLines<string[]>(calls);
-        // Keep the existing failure probe; version discovery must add no CLI calls.
         expect(observedCalls.map((args) => args[0])).toEqual(["update", "config"]);
         const update = observedCalls[0];
         expect(update?.slice(update.indexOf("--tag"), update.indexOf("--tag") + 2)).toEqual([

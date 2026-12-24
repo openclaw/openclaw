@@ -9,8 +9,6 @@ export async function clearGatewayMaintenanceHandles(
   if (!maintenance) {
     return;
   }
-  // Maintenance startup can race shutdown. Join every owner before discarding
-  // its state directory and SQLite handles, including when another stop fails.
   const results = await Promise.allSettled(
     [maintenance.stopPeriodicTasks, maintenance.skillUsageCleanup].map(
       async (stop) => await stop(),

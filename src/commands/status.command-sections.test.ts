@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import * as terminalTable from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import type { HealthSummary } from "./health.js";
 import { pluginHealthError } from "./health.test-fixtures.js";
 import { buildStatusCommandReportLines } from "./status.command-report.js";
@@ -26,10 +27,7 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   vi.spyOn(terminalTable, "renderTable").mockReturnValue("table");
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function report(overrides: Parameters<typeof createStatusCommandReportDataParams>[0]) {
   const lines = await buildStatusCommandReportLines(createStatusCommandReportDataParams(overrides));
@@ -133,6 +131,14 @@ it("classifies a mixed channel report through the real health formatter", async 
         failed: { ...account, probe: { ok: false, error: "sync rejected" } },
         unknown: { ...account, healthState: "unknown" },
         unconfigured: { ...account, configured: false },
+        explicit: { ...account, configured: false, statusState: "unconfigured" },
+        priorError: {
+          ...account,
+          configured: false,
+          statusState: "unconfigured",
+          lastError: "prior sync failure",
+        },
+        unconfiguredError: { ...account, statusState: "unconfigured-error" },
         disabled: { ...account, enabled: false, lastError: "previous start failed" },
         linked: { accountId: "default", linked: true },
         unlinked: { accountId: "default", linked: false },
@@ -148,6 +154,9 @@ it("classifies a mixed channel report through the real health formatter", async 
     { Item: "failed", Status: "WARN", Detail: "failed (unknown) - sync rejected" },
     { Item: "unknown", Status: "WARN", Detail: "unknown" },
     { Item: "unconfigured", Status: "OFF", Detail: "not configured" },
+    { Item: "explicit", Status: "OFF", Detail: "unconfigured" },
+    { Item: "priorError", Status: "OFF", Detail: "unconfigured (prior sync failure)" },
+    { Item: "unconfiguredError", Status: "WARN", Detail: "unconfigured-error" },
     { Item: "disabled", Status: "OFF", Detail: "disabled (previous start failed)" },
     { Item: "linked", Status: "LINKED", Detail: "linked" },
     { Item: "unlinked", Status: "UNLINKED", Detail: "not linked" },
@@ -200,6 +209,18 @@ it("shows blocked ingress even when the channel connection is healthy", async ()
       "inbound telegram/ops: 1 pressured lane, 2 pending, 0 claimed, 1 blocked",
     ),
   });
+});
+
+it("shows retained failures as history without a delivery warning", async () => {
+  const rows = await healthRows({
+    deliveryQueues: { failed: [{ queueName: "session", count: 1, retainedCount: 1 }] },
+  });
+  expect(rows).toContainEqual({
+    Item: "Delivery history",
+    Status: "INFO",
+    Detail: "past failures (not queued for retry) — session: 1",
+  });
+  expect(rows).not.toContainEqual(expect.objectContaining({ Item: "Delivery queue" }));
 });
 
 it("adds degraded event-loop health to status rows", async () => {

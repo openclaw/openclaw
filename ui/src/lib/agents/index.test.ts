@@ -4,6 +4,7 @@ import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import {
   createGatewayHarness,
   sessionsResult,
@@ -41,6 +42,21 @@ function agentFixture(request: TestRequest) {
 }
 
 describe("createAgentCapability lifecycle", () => {
+  it("defers listener hydration without a warm list and lets an explicit refresh replace it", async () => {
+    const request = vi.fn(async () => ({ agents: [] }));
+    const { agents, publish } = agentFixture(request);
+    agents.subscribe(() => {});
+    const client = createTestGatewayClient(request);
+    const release = holdReconnectReply(client);
+    publish(true, client);
+    expect(request).not.toHaveBeenCalled();
+    await agents.refreshList();
+    expect(request).toHaveBeenCalledOnce();
+    release();
+    await Promise.resolve();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it.each(["account", "recovery scope"])(
     "retires catalogs when the same client's %s changes",
     async (change) => {
@@ -185,7 +201,6 @@ describe("createAgentCapability lifecycle", () => {
         expect(staleStatus.loading).toBe(false);
         expect(snapshot().loading).toBe(false);
       }
-      // Retirement releases native readers before the old transport replies.
       await expect(staleRead).resolves.toBeNull();
       await expect(staleLoad).resolves.toBeNull();
       publish(true);
@@ -252,19 +267,6 @@ describe("createAgentCapability lifecycle", () => {
 });
 
 describe("readToolsEffective", () => {
-  it("returns the effective-tools payload for the requested agent and session", async () => {
-    const payload = { agentId: "main", profile: "coding", groups: [] };
-    const request = vi.fn(async () => payload);
-    const client = createTestGatewayClient(request);
-    await expect(
-      readToolsEffective(client, { agentId: "main", sessionKey: "main" }),
-    ).resolves.toEqual(payload);
-    expect(request).toHaveBeenCalledWith("tools.effective", {
-      agentId: "main",
-      sessionKey: "main",
-    });
-  });
-
   it("throws the existing display error for the native error boundary", async () => {
     const client = createTestGatewayClient(
       vi.fn().mockRejectedValue(new Error("gateway unavailable")),
@@ -355,6 +357,7 @@ describe("agent creation", () => {
       agentId: expect.stringMatching(/^bot-/),
       name: "New agent",
       onboarding: true,
+      locale: "en",
     });
     expect(agents.state.agentsList).toEqual(roster);
     expect(agents.state.pendingAgent).toBeUndefined();

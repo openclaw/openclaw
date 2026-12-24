@@ -1,4 +1,3 @@
-// Shared fixtures for Reef transport tests.
 import { ReefTransportClient } from "./transport.js";
 import type { InboxEntry, ReefKeys } from "./types.js";
 
@@ -47,6 +46,10 @@ export class ControlledSocket {
     }
     this.closed = true;
     this.emit("close");
+  }
+
+  terminate(): void {
+    this.close();
   }
 
   emit(type: string, event: unknown = {}): void {

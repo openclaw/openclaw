@@ -26,6 +26,7 @@ import { createDiscordGatewaySupervisor } from "./gateway-supervisor.js";
 import { DiscordGuildJoinIntroductionListener } from "./listeners.guild-join.js";
 import {
   DiscordMessageListener,
+  DiscordMessageUpdateListener,
   DiscordPresenceGuildCreateListener,
   DiscordPresenceGuildDeleteListener,
   DiscordInteractionListener,
@@ -200,6 +201,7 @@ export function registerDiscordMonitorListeners(params: {
   register(
     new DiscordInteractionListener(params.logger, params.trackInboundEvent),
     new DiscordMessageListener(params.messageHandler, params.logger, params.trackInboundEvent),
+    new DiscordMessageUpdateListener(),
   );
   const listenerOptions = {
     readPolicy: params.readPolicy,
@@ -240,7 +242,10 @@ export function registerDiscordMonitorListeners(params: {
 
   let presenceListener: DiscordPresenceListener | undefined;
   if (params.discordConfig.intents?.presence) {
-    presenceListener = new DiscordPresenceListener(listenerOptions);
+    presenceListener = new DiscordPresenceListener({
+      ...listenerOptions,
+      allowNameMatching: isDangerousNameMatchingEnabled(params.discordConfig),
+    });
     register(
       presenceListener,
       new DiscordPresenceGuildCreateListener(presenceListener),

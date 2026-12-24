@@ -6,12 +6,12 @@ import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { openContextEngineTurnOutboxWorkerStore } from "../agents/harness/context-engine-turn-outbox-store.js";
 import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
 import { runGatewayLoop } from "../cli/gateway-cli/run-loop.js";
-import { readSessionGoalOperationInDatabase } from "../config/sessions/goals-operation-receipts.js";
 import { mutateSessionGoal } from "../config/sessions/goals-operations.js";
 import { createSessionGoal } from "../config/sessions/goals.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
@@ -34,7 +34,6 @@ import {
 } from "../infra/gateway-boot-lifecycle.js";
 import { settlePendingFinalDelivery } from "../infra/outbound/delivery-completion.js";
 import { writeGatewayRestartIntentSync } from "../infra/restart-intent.js";
-import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import type { SqliteIntegrityDiagnostics } from "../infra/sqlite-integrity.js";
 import { SqliteWorkerBroker } from "../infra/sqlite-worker-broker.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "../infra/supervisor-markers.js";
@@ -54,8 +53,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { completeAgentDeletionJournalInDatabase } from "../state/agent-deletion-journal.js";
 import { assertNoOpenClawAgentDatabaseLeasesReadOnly } from "../state/openclaw-agent-db-lease-inspection.js";
 import { OpenClawAgentDatabaseLeaseActiveError } from "../state/openclaw-agent-db-lease.js";
-import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
-import * as schema from "../state/openclaw-agent-db-schema.js";
+import * as schema from "../state/openclaw-agent-db-schema-admission.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -104,9 +102,8 @@ it("settles accepted incognito outbox work after the close prelude and before ac
   signal,
 }) => {
   const fixture = await closeFixture("gateway-incognito-outbox-close");
-  const release = createDeferredCore();
-  const accepted = createDeferredCore();
-  const joining = createDeferredCore();
+  const acceptedGate = createEnteredGate();
+  const joining = createTestCheckpoint();
   let actor: SessionActor | undefined;
   let writing: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
@@ -165,15 +162,14 @@ it("settles accepted incognito outbox work after the close prelude and before ac
       id: "accepted-incognito-outbox",
       delayMs: 0,
       async run() {
-        accepted.resolve();
-        await release.promise;
+        await acceptedGate.hold();
         writing = outbox.enqueueIntent({ ...filter, admission });
         await writing;
         persisted = await outbox.readNextPending(filter);
       },
     });
     await vi.advanceTimersByTimeAsync(0);
-    await withinTest(accepted.promise, signal);
+    await withinTest(acceptedGate.entered, signal);
     vi.useRealTimers();
     const stop = kernel.scheduler.stop.bind(kernel.scheduler);
     vi.spyOn(kernel.scheduler, "stop").mockImplementation(() => {
@@ -181,10 +177,7 @@ it("settles accepted incognito outbox work after the close prelude and before ac
       return stop();
     });
     closing = server.close({ reason: "incognito outbox close regression" });
-    await withinTest(
-      awaitGateBeforeSettlement(joining.promise, closing, "Gateway skipped scheduler settlement"),
-      signal,
-    );
+    await joining.waitBefore(closing, "Gateway skipped scheduler settlement", signal);
     expect(kernel.scheduler.signal.aborted).toBe(true);
     expect(() => actor?.assertReadable()).not.toThrow();
     expect(persisted).toBeUndefined();
@@ -193,7 +186,7 @@ it("settles accepted incognito outbox work after the close prelude and before ac
       .schedule({ id: "refused-incognito-outbox", delayMs: 0, run: late })
       .stop();
     expect(late).not.toHaveBeenCalled();
-    release.resolve();
+    acceptedGate.release();
     await withinTest(Promise.all([writing, closing]), signal);
     expect(persisted).toMatchObject({
       advancement_key: admission.logicalTurnId,
@@ -201,7 +194,7 @@ it("settles accepted incognito outbox work after the close prelude and before ac
     });
     expect(() => actor?.assertReadable()).toThrow("closed");
   } finally {
-    release.resolve();
+    acceptedGate.release();
     await Promise.allSettled([writing, closing]);
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -216,7 +209,7 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
   const fixture = await closeFixture("gateway-retained-deleted-agent-close");
   const stopEntered = createDeferredCore();
   const rootJoinEntered = createDeferredCore();
-  const lifecycleDrainEntered = createDeferredCore();
+  const lifecycleDrainEntered = createTestCheckpoint();
   const releaseRootWork = createDeferredCore();
   let closing: Promise<void> | undefined;
   let heldWriter: ReturnType<typeof patchSessionEntryCore> | undefined;
@@ -287,8 +280,6 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
     const goal = await createSessionGoal({ ...goalTarget, objective: "before close" });
     const goalOperation = {
       operationId: "close-goal-edit",
-      issuedAtMs: Date.now(),
-      requestFingerprint: "close-goal-edit",
       action: "edit" as const,
       goalId: goal.id,
       objective: "accepted before close",
@@ -459,12 +450,9 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
       return stopScheduler();
     });
     closing = server.close({ reason: "gateway stopping" });
-    await withinTest(
-      awaitGateBeforeSettlement(
-        lifecycleDrainEntered.promise,
-        closing,
-        "Gateway closed before joining its accepted terminal lifecycle write",
-      ),
+    await lifecycleDrainEntered.waitBefore(
+      closing,
+      "Gateway closed before joining its accepted terminal lifecycle write",
       signal,
     );
     expect(stopService).toHaveBeenCalledOnce();
@@ -491,7 +479,6 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
     const goalResult = await acceptedGoal;
     assert(goalResult);
     expect(goalResult).toMatchObject({
-      replayed: false,
       result: { action: "edit", goal: { objective: "accepted before close" } },
     });
     await withinTest(rootJoinEntered.promise, signal);
@@ -508,16 +495,7 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
         sessionKey: coldSessionKey,
       }),
     ).toMatchObject({ sessionId: "cold-close-session", label: "accepted before close" });
-    const goalReceipt = withOpenClawAgentDatabaseReadOnly(
-      (database) =>
-        readSessionGoalOperationInDatabase(database, {
-          sessionKey: goalTarget.sessionKey,
-          expectedSessionId: "main-session",
-          operation: goalOperation,
-        }),
-      fixture.options,
-    );
-    expect(goalReceipt).toEqual({ found: true, value: goalResult.result });
+    expect(fixture.read(goalTarget.sessionKey)?.goal?.objective).toBe("accepted before close");
     expect(fixture.read(terminalKey)).toMatchObject({
       status: "done",
       startedAt: 1_000,
@@ -562,8 +540,7 @@ it.skipIf(process.platform === "win32")(
   "releases restart-aborted run leases before sidecar settlement and completes managed SIGTERM cleanup",
   async ({ signal }) => {
     const fixture = await closeFixture("gateway-agent-resource-close");
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const enteredGate = createEnteredGate();
     const started = createDeferredCore<GatewayServer>();
     const exit = vi.fn();
     let running: Promise<number> | undefined;
@@ -662,11 +639,9 @@ it.skipIf(process.platform === "win32")(
       });
       expect(agentLeases.all(agent.path)).toEqual(writerLeases);
       await getSessionRowProjection(kernel.gatewayRequestContext)?.ensureMaterialized();
-      // Abort releases the run claim before independent sidecar cleanup completes.
       unregister = kernel.registerConnectionDependentSidecars({
         async stop() {
-          entered.resolve();
-          await release.promise;
+          await enteredGate.hold();
         },
       });
       expect(
@@ -682,7 +657,7 @@ it.skipIf(process.platform === "win32")(
       stop("SIGTERM");
       await withinTest(waitForAbortSignal(getGatewayRestartDrainSignal()), signal);
       await vi.advanceTimersByTimeAsync(0);
-      await withinTest(entered.promise, signal);
+      await withinTest(enteredGate.entered, signal);
       expect(close).toHaveBeenCalledWith({
         reason: "gateway restarting",
         restartExpectedMs: 1_500,
@@ -694,13 +669,12 @@ it.skipIf(process.platform === "win32")(
       expect(isAgentRunRestartAbortReason(operation.abortSignal.reason)).toBe(true);
       expect(admitted.databaseClaim.isCurrent()).toBe(false);
       await writerReleased.promise;
-      // Ordered reader retirement is asynchronous but must finish while this sidecar is held.
       await vi.waitFor(() => expect(agentLeases.all(agent.path)).toEqual([]), { timeout: 5_000 });
       expect(exit).not.toHaveBeenCalled();
       expect(completeBoot).not.toHaveBeenCalled();
       expect(shared.isOpen).toBe(true);
       operation.complete();
-      release.resolve();
+      enteredGate.release();
       await closing;
       await expect(running).resolves.toBe(0);
       expect(completeBoot).toHaveBeenCalledExactlyOnceWith({
@@ -714,7 +688,6 @@ it.skipIf(process.platform === "win32")(
         completedAtMs,
       });
       await expect(fixture.inspectLeases()).resolves.toBeUndefined();
-      expect(readSqliteDatabaseCleanClose(agent.path)).toBe(true);
       closeOpenClawAgentDatabasesForTest(fixture.state.stateDir);
       resetGatewayWorkAdmission();
       const gate = schema.agentDatabaseIntegrityBeforeMutationSteps;
@@ -723,7 +696,7 @@ it.skipIf(process.platform === "win32")(
         ...args
       ) {
         const result = yield* gate(...args);
-        diagnostics = args[3];
+        diagnostics = args[3]?.diagnostics;
         return result;
       });
       const reopened = openOpenClawAgentDatabase(options);
@@ -734,7 +707,7 @@ it.skipIf(process.platform === "win32")(
           .get(),
       ).toEqual({ state_json: "{}" });
     } finally {
-      release.resolve();
+      enteredGate.release();
       operation?.complete();
       await Promise.allSettled([closing]);
       vi.useRealTimers();

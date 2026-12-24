@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { BrowserContextOptions, Locator, Page } from "playwright";
 import { beforeEach, expect, it } from "vitest";
-import { openChatPanels, selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
+import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
@@ -15,6 +15,7 @@ import {
   activateChatHeaderPanelAction,
   dockChatSidePanel,
   openChatSidePanelType as openFromPlus,
+  waitForPanelGeometry,
 } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -73,7 +74,7 @@ function scenario(): ControlUiMockGatewayScenario {
       "desktop.observe",
       "environments.list",
       "environments.status",
-      "sessions.companion.state",
+      "sessions.create",
       "sessions.diff",
       "terminal.open",
     ],
@@ -104,11 +105,6 @@ function scenario(): ControlUiMockGatewayScenario {
         additions: 1,
         deletions: 0,
       },
-      "sessions.companion.ask": {
-        answer: "The mobile side chat stayed inside its panel.",
-        ts: Date.UTC(2026, 7, 16, 12, 0),
-      },
-      "sessions.companion.state": { exchanges: [] },
       "sessions.files.list": {
         files: fileRows.map(([kind, name, filePath]) => ({
           kind,
@@ -167,8 +163,6 @@ function sidePanelBody(page: Page): Locator {
   return page.locator('.sidebar-region [data-region="side"]:not([hidden])');
 }
 
-// Scope tab queries to the side header so a panel promoted to main cannot add
-// its own strip to the side-panel assertions.
 const sidePanelTabLabelSelector = '[data-region-header="side"] .tabstrip-tab__label';
 
 function sideHeader(page: Page) {
@@ -235,12 +229,18 @@ function tabCloseHasTransparentBackground(tab: Locator) {
   });
 }
 
-async function dragDivider(page: Page, divider: Locator, axis: "x" | "y", delta: number) {
+async function dragDivider(
+  page: Page,
+  divider: Locator,
+  axis: "x" | "y",
+  delta: number,
+  grabOffset = 1,
+) {
   await waitForPanelGeometry(page);
   const box = await divider.boundingBox();
   expect(box).not.toBeNull();
-  const x = box!.x + (axis === "x" ? 1 : box!.width / 2);
-  const y = box!.y + (axis === "y" ? 1 : box!.height / 2);
+  const x = box!.x + (axis === "x" ? grabOffset : box!.width / 2);
+  const y = box!.y + (axis === "y" ? grabOffset : box!.height / 2);
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(axis === "x" ? box!.x + delta : x, axis === "y" ? box!.y + delta : y);
@@ -259,19 +259,6 @@ async function narrowestRailTabLabel(page: Page): Promise<number> {
     .evaluateAll((labels) =>
       Math.min(...labels.map((label) => (label as HTMLElement).getBoundingClientRect().width)),
     );
-}
-
-async function waitForPanelGeometry(page: Page): Promise<void> {
-  await page.locator(".sidebar-region").evaluate(async (element) => {
-    const animations = element
-      .getAnimations({ subtree: true })
-      .filter(
-        (animation) =>
-          animation.playState === "running" &&
-          Number.isFinite(animation.effect?.getComputedTiming().endTime),
-      );
-    await Promise.all(animations.map((animation) => animation.finished.catch(() => undefined)));
-  });
 }
 
 async function expectExpandedSidePanelFillsRegion(
@@ -331,7 +318,6 @@ async function captureRichPanel(page: Page, name: string, directory = proofDir) 
 }
 
 async function forEachPanelTheme(page: Page, run: (themeMode: "light" | "dark") => Promise<void>) {
-  // Finish in light mode so persistence runs once, independent of presentation.
   for (const themeMode of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: themeMode });
     await evaluateControlUiContext(page, (context, mode) => context.theme.setMode(mode), themeMode);
@@ -383,8 +369,6 @@ async function exerciseTabbedPanel(page: Page) {
   await openFromPlus(page, "Browser");
   await waitForSlot(page, "browser");
   await capturePanelThemes(page, "rails-tabs-browser");
-  await openFromPlus(page, "Side chat");
-  await waitForSlot(page, "companion");
   await openFromPlus(page, "Desktop");
   await waitForSlot(page, "desktop");
   const desktopObserve = await gateway.waitForRequest("desktop.observe");
@@ -395,7 +379,7 @@ async function exerciseTabbedPanel(page: Page) {
     await page.mouse.move(80, 80);
     await expect
       .poll(() => tabLabels(page))
-      .toEqual(["Files", "Review", "zsh", "Browser", "Side chat", "Desktop"]);
+      .toEqual(["Files", "Review", "zsh", "Browser", "Desktop"]);
     await expect.poll(() => narrowestRailTabLabel(page)).toBeGreaterThanOrEqual(24);
     await expect
       .poll(() =>
@@ -417,7 +401,7 @@ async function exerciseTabbedPanel(page: Page) {
           });
         }),
       )
-      .toEqual(Array.from({ length: 6 }, () => [16, 16, 15, 15, 0, 0]));
+      .toEqual(Array.from({ length: 5 }, () => [16, 16, 15, 15, 0, 0]));
     const filesTab = rail.locator(".tabstrip-tab").filter({ hasText: "Files" });
     const filesClose = rail.getByRole("button", { name: "Close Files", exact: true });
     const desktopClose = rail.getByRole("button", { name: "Close Desktop", exact: true });
@@ -446,21 +430,10 @@ async function exerciseTabbedPanel(page: Page) {
       .toBeGreaterThanOrEqual(0);
     const overflowingLabel = railLabels.nth(overflowingLabelIndex);
     const fullLabel = (await overflowingLabel.textContent())?.trim();
-    const tooltipTrigger = overflowingLabel.locator("..");
-    const labelTooltip = tooltipTrigger.locator("..");
-    expect(await labelTooltip.evaluate((element) => element.localName)).toBe("openclaw-tooltip");
-    expect(
-      await overflowingLabel.locator("xpath=ancestor::button[@role='tab']").getAttribute("title"),
-    ).toBeNull();
-    await tooltipTrigger.hover();
+    await overflowingLabel.hover();
     await expect
-      .poll(() =>
-        labelTooltip
-          .locator(".tooltip-surface[popover]")
-          .evaluate((tooltip) => tooltip.matches(":popover-open")),
-      )
-      .toBe(true);
-    expect(await labelTooltip.locator(".tooltip-content").textContent()).toContain(fullLabel);
+      .poll(() => page.locator(".tooltip-surface:popover-open .tooltip-content").allTextContents())
+      .toEqual([fullLabel]);
     await expect
       .poll(() =>
         rail.locator('[data-region-header="side"] .tabstrip').evaluate((group) => {
@@ -488,6 +461,10 @@ async function exerciseTabbedPanel(page: Page) {
   const divider = page.locator(".sidebar-column__divider");
   await dragDivider(page, divider, "x", -90);
   await expect.poll(() => panelSize(page, "width")).toBeGreaterThan(panelWidth + 70);
+  const widenedWidth = await panelSize(page, "width");
+  const gutterWidth = (await divider.boundingBox())!.width;
+  await dragDivider(page, divider, "x", 40, gutterWidth / 2 + 2);
+  await expect.poll(() => panelSize(page, "width")).toBeLessThan(widenedWidth - 20);
   const resizedWidth = await panelSize(page, "width");
 
   await dockChatSidePanel(page, "bottom");
@@ -500,10 +477,13 @@ async function exerciseTabbedPanel(page: Page) {
   const bottomHeight = await panelSize(page, "height");
   await dragDivider(page, divider, "y", -70);
   await expect.poll(() => panelSize(page, "height")).toBeGreaterThan(bottomHeight + 50);
+  const tallerHeight = await panelSize(page, "height");
+  const gutterHeight = (await divider.boundingBox())!.height;
+  await dragDivider(page, divider, "y", 30, gutterHeight / 2 + 2);
+  await expect.poll(() => panelSize(page, "height")).toBeLessThan(tallerHeight - 15);
   const resizedHeight = await panelSize(page, "height");
   await page.mouse.move(80, 80);
   await page.mouse.click(300, 100);
-  // Blur the dragged divider before evidence capture.
   await divider.evaluate((element) => element.blur());
   await forEachPanelTheme(page, async (themeMode) => {
     await expect.poll(async () => (await dockLayout(page)).spansRegion).toBe(true);
@@ -562,7 +542,7 @@ async function exerciseTabbedPanel(page: Page) {
   await header.waitFor();
   await expect
     .poll(() => tabLabels(page))
-    .toEqual(["Files", "Review", "zsh", "Browser", "Side chat", "Desktop"]);
+    .toEqual(["Files", "Review", "zsh", "Browser", "Desktop"]);
   await expect.poll(() => panelSize(page, "width")).toBeCloseTo(resizedWidth, 0);
   expect(await activeTabLabel(page).textContent()).toContain("Files");
 
@@ -575,7 +555,7 @@ async function exerciseTabbedPanel(page: Page) {
   await page.keyboard.press("Control+Backquote");
   await expect.poll(async () => (await tabLabels(page)).includes("zsh")).toBe(false);
 
-  for (const label of ["Review", "Browser", "Side chat", "Desktop", "Files"]) {
+  for (const label of ["Review", "Browser", "Desktop", "Files"]) {
     await header.getByRole("button", { name: `Close ${label}`, exact: true }).click();
   }
   await expect.poll(() => header.isVisible()).toBe(false);
@@ -584,7 +564,6 @@ async function exerciseTabbedPanel(page: Page) {
   await selectChatLayoutAction(page, /^(Side panel|Minimize side panel)$/);
   await rail.locator(".side-panel-launcher").waitFor();
   expect(await rail.locator(".tabstrip-tab").count()).toBe(0);
-  // Shrink: the Browser default can leave this saved column near its maximum.
   await dragDivider(page, divider, "x", 70);
   await expect.poll(() => panelSize(page, "width")).toBeLessThan(resizedWidth - 50);
   const emptyResizedWidth = await panelSize(page, "width");
@@ -633,17 +612,14 @@ async function exerciseTabbedPanel(page: Page) {
     });
     expect(terminalTabGeometry.tabWidth).toBeLessThan(terminalTabGeometry.availableWidth - 12);
     await captureRichPanel(page, `rails-tabs-single-${themeMode}`);
-    const terminalTooltip = terminalLabel.locator("xpath=ancestor::openclaw-tooltip[1]");
     await terminalLabel.locator("..").hover();
     expect(await terminalLabel.getAttribute("data-tooltip-overflow")).toBeNull();
-    expect(await terminalTooltip.locator(".tooltip-surface[popover]:popover-open").count()).toBe(0);
+    expect(await page.locator(".tooltip-surface:popover-open").count()).toBe(0);
   });
   await openFromPlus(page, "Review");
   await rail.getByRole("button", { name: "Close tab: shell 1", exact: true }).click();
-  // Closing the last terminal tab removes the Terminal slot; Review stays.
   await expect.poll(() => tabLabels(page)).toEqual(["Review"]);
   await forEachPanelTheme(page, async (themeMode) => {
-    // A fitting strip must release its overflow classes and fade mask.
     await expect
       .poll(() =>
         rail.locator(sidePanelTabLabelSelector).evaluateAll((labels) =>
@@ -706,9 +682,9 @@ suite.define(() => {
         const gateway = await startChat(page, "light");
         await activateChatHeaderPanelAction(page, "Show session files");
         await openFromPlus(page, "Terminal");
-        await openFromPlus(page, "Side chat");
-        await rail.locator(".tabstrip-tab").filter({ hasText: "Side chat" }).click();
-        await expect.poll(async () => tabLabels(page)).toEqual(["Files", "zsh", "Side chat"]);
+        await openFromPlus(page, "Review");
+        await rail.locator(".tabstrip-tab").filter({ hasText: "Review" }).click();
+        await expect.poll(async () => tabLabels(page)).toEqual(["Files", "zsh", "Review"]);
         await expect.poll(() => narrowestRailTabLabel(page)).toBeGreaterThanOrEqual(24);
 
         const geometry = await sidePanelBody(page).evaluate((element) => {
@@ -719,15 +695,6 @@ suite.define(() => {
         expect(geometry.right).toBeLessThanOrEqual(geometry.viewport + 1);
         expect(geometry.width).toBeGreaterThan(300);
 
-        const companion = rail.locator("openclaw-chat-session-rail");
-        const companionGaps = await companion.locator(".chat-session-rail").evaluate((element) => {
-          const body = element.closest(".side-panel__panel")?.getBoundingClientRect();
-          const rect = element.getBoundingClientRect();
-          return { top: rect.top - (body?.top ?? 0), bottom: rect.bottom - (body?.bottom ?? 0) };
-        });
-        expect(companionGaps.top).toBeGreaterThanOrEqual(-1);
-        expect(companionGaps.bottom).toBeLessThanOrEqual(1);
-
         const mainComposer = page.getByRole("textbox", { name: "Chat composer", exact: true });
         expect(await mainComposer.isVisible()).toBe(true);
         await selectChatLayoutAction(page, "Minimize side panel");
@@ -736,84 +703,26 @@ suite.define(() => {
           true,
         );
         await selectChatLayoutAction(page, "Side panel");
-        const input = companion.getByRole("textbox", { name: "Ask in side chat" });
-        await input.fill("Can I use side chat here?");
-        await gateway.deferNext("sessions.companion.ask");
-        await companion.getByRole("button", { name: "Ask", exact: true }).click();
-        const request = await gateway.waitForRequest("sessions.companion.ask");
-        expect(request.params).toEqual({
-          agentId: "main",
-          question: "Can I use side chat here?",
-          sessionKey,
-        });
         const host = page.locator(".chat-mobile-host");
-        const actions = page.locator(
-          ".agent-chat__header--mobile .chat-header-session-menu__trigger",
-        );
-        const actionMenu = actions.locator("xpath=ancestor::openclaw-chat-header-session-menu[1]");
-        const clear = actionMenu.getByRole("menuitem", { name: "Clear side chat", exact: true });
-        const pendingResets = (await gateway.getRequests("sessions.companion.reset")).length;
-        await host
-          .locator(".chat-mobile-host__header")
-          .getByRole("button", { name: "Close", exact: true })
-          .click();
-        await host.waitFor({ state: "hidden" });
-        await actions.click();
-        await clear.waitFor();
-        expect(await clear.isDisabled()).toBe(true);
-        expect(await gateway.getRequests("sessions.companion.reset")).toHaveLength(pendingResets);
-        await page.keyboard.press("Escape");
-        await clear.waitFor({ state: "hidden" });
-        await gateway.resolveDeferred("sessions.companion.ask");
-        await openChatPanels(page, "mobile");
-        await companion
-          .getByText("The mobile side chat stayed inside its panel.", { exact: true })
-          .waitFor();
-        const resets = (await gateway.getRequests("sessions.companion.reset")).length;
-        await host
-          .locator(".chat-mobile-host__header")
-          .getByRole("button", { name: "Close", exact: true })
-          .click();
-        await host.waitFor({ state: "hidden" });
-        await actions.click();
-        await clear.waitFor();
-        await expect.poll(() => clear.isEnabled()).toBe(true);
-        expect(await gateway.getRequests("sessions.companion.reset")).toHaveLength(resets);
-        await captureRichPanel(page, "rails-side-chat-mobile-light");
-        await page.keyboard.press("Escape");
-        await clear.waitFor({ state: "hidden" });
-        await openChatPanels(page, "mobile");
-        await companion.waitFor();
-        expect(await gateway.getRequests("sessions.companion.reset")).toHaveLength(resets);
-        await companion
-          .getByText("The mobile side chat stayed inside its panel.", { exact: true })
-          .waitFor();
         expect((await host.boundingBox())!.width).toBeCloseTo(390, 0);
         await captureRichPanel(page, "rails-tabs-mobile-light");
-        await host
-          .locator(".chat-mobile-host__header")
-          .getByRole("button", { name: "Close", exact: true })
-          .click();
-        await host.waitFor({ state: "hidden" });
-        await actions.click();
-        await expect.poll(() => clear.isEnabled()).toBe(true);
-        await clear.click();
-        const reset = await gateway.waitForRequest("sessions.companion.reset", { after: resets });
-        expect(reset.params).toEqual({ sessionKey, agentId: "main" });
-        expect(await gateway.getRequests("sessions.companion.reset")).toHaveLength(resets + 1);
-        await clear.waitFor({ state: "hidden" });
-        await openChatPanels(page, "mobile");
-        await companion
-          .getByText("Answers come from this session’s conversation and its project files.", {
-            exact: true,
-          })
-          .waitFor();
-        expect(await companion.locator(".chat-session-rail__exchange").count()).toBe(0);
-        expect(await input.inputValue()).toBe("");
-        expect(await input.isEditable()).toBe(true);
-        expect(await companion.getByRole("button", { name: "Ask", exact: true }).isDisabled()).toBe(
-          true,
-        );
+        await openFromPlus(page, "Side chat");
+        expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+          parentSessionKey: sessionKey,
+          fork: true,
+          surface: "side-chat",
+        });
+        await expect.poll(() => page.locator(".chat-mobile-host:visible").count()).toBe(0);
+        await expect.poll(() => mainComposer.count()).toBe(1);
+        await mainComposer.fill("Can I use side chat here?");
+        await mainComposer.press("Enter");
+        const send = await gateway.waitForRequest("chat.send");
+        expect(send.params).toMatchObject({
+          message: "Can I use side chat here?",
+          sessionKey: expect.any(String),
+        });
+        expect(send.params).not.toMatchObject({ sessionKey });
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       },
       { viewport: { height: 844, width: 390 } },
     );

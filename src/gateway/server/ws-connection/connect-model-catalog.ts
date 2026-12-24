@@ -1,12 +1,13 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import {
   GATEWAY_CLIENT_CAPS,
-  GATEWAY_CLIENT_IDS,
   hasGatewayClientCap,
 } from "../../../../packages/gateway-protocol/src/client-info.js";
 import type {
   ModelCatalogScope,
   ModelsListResult,
-  ModelsSnapshotEvent,
+  NegotiatedModelsSnapshotEvent,
   SessionsResolveResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { listAgentIds } from "../../../agents/agent-scope-config.js";
@@ -16,21 +17,26 @@ import { resolveGatewayAgentSelectionState } from "../../agent-list.js";
 import type { createGatewayAuthenticatedRequestDispatcher } from "./authenticated-request-dispatch.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
 
-/** Bootstrap uses ordinary request admission and delivery authority, including deferred identity. */
+const revisionKey = randomBytes(32);
+
 export async function publishConnectModelCatalog(
-  handler: GatewayWsMessageHandlerParams,
+  handler: Pick<
+    GatewayWsMessageHandlerParams,
+    "getClient" | "startupMethodsReady" | "connId" | "buildRequestContext" | "send"
+  >,
   dispatcher: ReturnType<typeof createGatewayAuthenticatedRequestDispatcher>,
+  knownRevision?: string,
 ): Promise<void> {
   const client = handler.getClient();
   const requestedScope = client?.connect.modelCatalog;
   if (
-    client?.connect.client.id !== GATEWAY_CLIENT_IDS.CONTROL_UI ||
+    !client ||
+    client.internal?.publicationTransport ||
     !hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.MODEL_CATALOG_SNAPSHOT) ||
     !requestedScope
   ) {
     return;
   }
-  // Hello can precede catalog preparation; this one-shot publication must not lose its request.
   if (handler.startupMethodsReady) {
     await racePromiseWithAbortSignal(handler.startupMethodsReady, client.connectionSignal);
   }
@@ -87,20 +93,40 @@ export async function publishConnectModelCatalog(
     client,
     Buffer.byteLength(JSON.stringify(request)),
     undefined,
-    (frame) =>
-      handler.send(
-        frame.ok
-          ? {
-              type: "event",
-              event: "models.snapshot",
-              payload: {
-                target: requestedScope,
-                scope,
-                // SAFETY: This response comes only from the registered models.list handler.
-                catalog: frame.payload as ModelsListResult,
-              } satisfies ModelsSnapshotEvent,
-            }
-          : frame,
-      ),
+    (frame) => {
+      if (!frame.ok) {
+        return handler.send(frame);
+      }
+      // SAFETY: A successful models.list dispatch returns the catalog projection.
+      const catalog = frame.payload as ModelsListResult;
+      const { connect, recoveryScope } = client;
+      const identity = client.preparedRecipientProfileId ?? client.authenticatedUserId;
+      const revision =
+        knownRevision !== undefined && recoveryScope && (connect.device?.id || identity)
+          ? createHmac("sha256", revisionKey)
+              .update(
+                stableStringify([
+                  recoveryScope,
+                  connect.device?.id,
+                  identity,
+                  connect.role,
+                  connect.scopes?.toSorted(),
+                  client.authPolicy?.grantGeneration,
+                  requestedScope,
+                  request.params,
+                  catalog,
+                ]),
+              )
+              .digest("base64url")
+          : undefined;
+      const payload: NegotiatedModelsSnapshotEvent =
+        revision &&
+        knownRevision &&
+        Buffer.byteLength(knownRevision) === revision.length &&
+        timingSafeEqual(Buffer.from(revision), Buffer.from(knownRevision))
+          ? { target: requestedScope, scope, unchanged: true, revision }
+          : { target: requestedScope, scope, catalog, ...(revision ? { revision } : {}) };
+      return handler.send({ type: "event", event: "models.snapshot", payload });
+    },
   );
 }

@@ -7,14 +7,12 @@ import path from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { inspectCuaDriverArtifacts } from "./driver-artifact-verification.js";
 
-function inspect(
-  options: {
-    platformVersion?: string;
-    omitPlatformPackage?: boolean;
-    expectedDigest?: string;
-    linuxLibc?: "gnu" | "musl";
-  } = {},
-) {
+function inspect(options: {
+  platformVersion?: string;
+  omitPlatformPackage?: boolean;
+  expectedDigest?: string;
+  linuxLibc?: "gnu" | "musl";
+}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-cua-artifacts-"));
   onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
   const version = "0.20.0";
@@ -58,7 +56,6 @@ it.each([
   expect(result.ok ? "" : result.diagnostic).toContain(diagnostic);
 });
 
-// ESM-only SDK resolution previously reported an installed package as missing.
 it("resolves the installed SDK package through import conditions", async () => {
   vi.resetModules();
   const artifactVerification = await import("./driver-artifact-verification.js");
@@ -67,7 +64,6 @@ it("resolves the installed SDK package through import conditions", async () => {
   const { verifyInstalledCuaDriverArtifacts } = await import("./driver-artifacts.js");
   expect(verifyInstalledCuaDriverArtifacts()).toEqual({ ok: true });
 
-  // macOS skips digests; still exercise native package resolution through the SDK.
   const { resolvePackageJson, linuxLibc } = inspectionSpy.mock.lastCall![0];
   const sdkManifestPath = resolvePackageJson("@trycua/cua-driver");
   assert(sdkManifestPath, "Installed CUA Driver SDK resolution was not observed");

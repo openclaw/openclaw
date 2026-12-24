@@ -2,12 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  nextEventLoopTurn,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { repairToolUseResultPairing } from "../../agents/session-transcript-repair.js";
 import { normalizeLegacySessionEntryDelivery } from "../../infra/state-migrations.legacy-session-store.js";
 import { recordDeliveredCommandExchange } from "../../plugin-sdk/session-transcript-runtime.js";
@@ -21,7 +17,7 @@ import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { recordCommittedCommandExchange } from "./command-transcript.js";
-import { resolveSessionTranscriptPathInDir } from "./paths.js";
+import { resolveSessionFilePathCore } from "./paths.js";
 import {
   loadTranscriptEvents,
   appendTranscriptEvent,
@@ -43,11 +39,6 @@ import {
   messageEvent,
 } from "./transcript-message.test-support.js";
 import { registerRecentTranscriptTextSnapshotTests } from "./transcript-recent-text.test-support.js";
-import {
-  bindOwnedSessionTranscriptWrites,
-  runWithOwnedSessionTranscriptWrite,
-  withOwnedSessionTranscriptWrites,
-} from "./transcript-write-context.js";
 import {
   appendAssistantMessageToSessionTranscript,
   appendExactAssistantMessageToSessionTranscript,
@@ -98,6 +89,8 @@ describe("appendAssistantMessageToSessionTranscript", () => {
   beforeEach(() => setRuntimeConfigSnapshot({}));
   const sessionId = "test-session-id";
   const sessionKey = "agent:main:test-session";
+  const transcriptFile = (id = sessionId) =>
+    resolveSessionFilePathCore(id, undefined, { sessionsDir: fixture.sessionsDir() });
   function transcriptScope() {
     return { agentId: "main", sessionId, sessionKey, storePath: fixture.storePath() };
   }
@@ -157,16 +150,14 @@ describe("appendAssistantMessageToSessionTranscript", () => {
   }
   function startEntryChange(patch: Partial<InternalSessionEntry>) {
     const gate = createDeferred();
-    const started = createDeferred();
+    const started = createTestCheckpoint();
     const change = updateSessionEntry(transcriptScope(), async () => {
       started.resolve();
       await gate.promise;
       return patch;
     });
-    // Return retirement ownership before waiting: a missing entry never calls the updater.
     return {
-      started: awaitGateBeforeSettlement(
-        started.promise,
+      started: started.waitBefore(
         change,
         "session entry change settled before its updater started",
       ),
@@ -440,49 +431,6 @@ describe("appendAssistantMessageToSessionTranscript", () => {
     );
   });
 
-  it.each(["file", "store", "agent", "bound"] as const)(
-    "keeps owned write tracking scoped to the matching %s target",
-    async (kind) => {
-      const file = (id: string) => resolveSessionTranscriptPathInDir(id, fixture.sessionsDir());
-      const ownerTarget = {
-        agentId: "main",
-        sessionKey: "global",
-        ...(kind === "store" ? { storePath: "/tmp/main.sqlite" } : {}),
-      };
-      const otherTarget = {
-        agentId: "worker",
-        sessionKey: "global",
-        ...(kind === "store" ? { storePath: "/tmp/worker.sqlite" } : {}),
-      };
-      const scoped = kind === "store" || kind === "agent";
-      const owner = scoped
-        ? { sessionFile: "global", sessionKey: "global", sessionTarget: ownerTarget }
-        : { sessionFile: file("old-session"), sessionKey };
-      const request = scoped
-        ? { sessionFile: "global", sessionKey: "global", sessionTarget: otherTarget }
-        : { sessionFile: kind === "bound" ? owner.sessionFile : file("next-session"), sessionKey };
-      const events: string[] = [];
-      const context = {
-        ...owner,
-        withTranscriptWrite: async <T>(run: () => T | Promise<T>) => {
-          events.push("owned-write");
-          return await run();
-        },
-      };
-      const write = () =>
-        runWithOwnedSessionTranscriptWrite(request, () => {
-          events.push("write");
-          return "ok";
-        });
-      const result =
-        kind === "bound"
-          ? await bindOwnedSessionTranscriptWrites(context, write)()
-          : await withOwnedSessionTranscriptWrites(context, write);
-      expect(result).toBe("ok");
-      expect(events).toEqual(kind === "bound" ? ["owned-write", "write"] : ["write"]);
-    },
-  );
-
   it("dedupes delivery mirrors against the active SQLite branch tail", async () => {
     await writeTranscriptStore();
     const written = await persistMessages([
@@ -634,9 +582,8 @@ describe("appendAssistantMessageToSessionTranscript", () => {
     await writeTranscriptStore({
       sessionFile: `sqlite:main:${sessionId}:${fixture.storePath()}`,
     });
-    const sessionFile = resolveSessionTranscriptPathInDir(sessionId, fixture.sessionsDir());
     writeLegacyTranscriptFixture({
-      transcriptPath: sessionFile,
+      transcriptPath: transcriptFile(),
       message: { role: "user", content: "stale jsonl context", timestamp: 1_000 },
     });
     await expect(recentText({ beforeTimestampMs: 5_000 })).resolves.toEqual([]);
@@ -651,9 +598,8 @@ describe("appendAssistantMessageToSessionTranscript", () => {
         transcriptPath: outsideFile,
         message: { role: "user", content: "outside text", timestamp: 1_000 },
       });
-      const sessionFile = resolveSessionTranscriptPathInDir(sessionId, fixture.sessionsDir());
       writeLegacyTranscriptFixture({
-        transcriptPath: sessionFile,
+        transcriptPath: transcriptFile(),
         message: { role: "user", content: "contained text", timestamp: 2_000 },
       });
       await persistMessages([
@@ -898,7 +844,6 @@ describe("appendAssistantMessageToSessionTranscript", () => {
 
   describe("entry-change lifecycle", () => {
     let retire: (() => Promise<void>) | undefined;
-    // Vitest may start teardown before a cancelled body unwinds; join it before fixture drain.
     afterEach(async () => {
       const finish = retire;
       retire = undefined;
@@ -914,7 +859,6 @@ describe("appendAssistantMessageToSessionTranscript", () => {
           retirement ??= (async () => {
             void change?.finish();
             const [primary] = await Promise.allSettled([scenario]);
-            // Setup can finish after cancellation; retire any change it acquired before joining.
             const outcomes = [
               ...(await Promise.allSettled([change?.finish()])),
               ...(await Promise.all(appends)).flat(),
@@ -941,10 +885,7 @@ describe("appendAssistantMessageToSessionTranscript", () => {
         };
         const scenario = (async () => {
           try {
-            const replacementSessionFile = resolveSessionTranscriptPathInDir(
-              "replacement-session",
-              fixture.sessionsDir(),
-            );
+            const replacementSessionFile = transcriptFile("replacement-session");
             const lifecycleRevision = kind === "writer" ? "owned-revision" : "original-revision";
             await writeTranscriptStore(
               kind === "session"

@@ -54,7 +54,7 @@ const roster: Config["agents"] = {
   entries: {
     alice: { identity: { name: "Alice", emoji: "🦉" } },
     bob: { identity: { name: "Bob" } },
-    carol: { identity: { name: "Carol" } },
+    carol: { identity: { name: `${"C".repeat(79)}🥐` } },
   },
 };
 
@@ -183,7 +183,6 @@ async function completed(params: Parameters<typeof dispatch>[0]) {
   return run;
 }
 
-// Release blocked participants and drain delivery even if the interleaving assertion fails.
 async function held(
   params: NonNullable<Parameters<typeof dispatch>[0]> & { initialTurns?: number },
   inspect?: (run: ReturnType<typeof dispatch>) => void | Promise<void>,
@@ -309,20 +308,22 @@ describe("agent group thread dispatch", () => {
   });
 
   it("continues from delivered streamed answers without sharing supplemental blocks", async () => {
+    const answer = `Bob, the streamed answer is ready.${"a".repeat(3_965)}🥐`;
     const run = await completed({
-      cfg: continuationConfig(),
+      cfg: config({ agents: ["carol", "bob"], maxRounds: 2, maxTurns: 4 }),
       reply: (turn, index) => {
         if (index === 0) {
           turn.dispatcher.sendBlockReply({ text: "Private reasoning", isReasoning: true });
           turn.dispatcher.sendBlockReply({ text: "Working on it", isCommentary: true });
-          turn.dispatcher.sendBlockReply({ text: "Bob, the streamed answer is ready." });
+          turn.dispatcher.sendBlockReply({ text: answer });
         }
         return [];
       },
     });
     expect(run.turns).toHaveLength(4);
     const digest = run.turns[3]?.ctx.BodyForAgent;
-    expect(digest).toContain("Bob, the streamed answer is ready.");
+    expect(digest).toContain(`${"C".repeat(79)} (carol):\n${answer.slice(0, -2)}`);
+    expect(digest).toMatch(/a$/);
     expect(digest).not.toContain("Private reasoning");
     expect(digest).not.toContain("Working on it");
   });

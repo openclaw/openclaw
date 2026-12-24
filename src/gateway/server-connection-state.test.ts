@@ -21,6 +21,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { makeClient as makeBroadcastClient } from "./server-broadcast.test-helpers.js";
 import { createGatewayConnectionState } from "./server-connection-state.js";
 import { systemHandlers } from "./server-methods/system.js";
@@ -178,7 +179,6 @@ describe("gateway connection state", () => {
       expect(state.toolEventRecipients.get("active")).toEqual(new Set([live.connId]));
       expect(state.chatRunState.runs.has("recipient-only")).toBe(false);
 
-      // Accepted turns can start after the requesting transport has disconnected.
       context.registerToolEventRecipient("active", client.connId);
       context.registerToolEventRecipient("late-start", client.connId);
       expect(state.toolEventRecipients.get("active")).toEqual(new Set([live.connId]));
@@ -219,7 +219,7 @@ describe("gateway connection state", () => {
         state.clients.add(peer.client);
       }
       first.send.mockImplementationOnce(() => {
-        requestRpcSourceCancellation(source);
+        requestRpcSourceCancellation(source, undefined);
       });
       for (const hasActiveRun of [true, false]) {
         state.broadcast(
@@ -242,18 +242,11 @@ describe("gateway connection state", () => {
       const other = ensureProfileForEmail("event-policy-other@example.test");
       const config = (others: "none" | "view"): OpenClawConfig => ({
         agents: { entries: { main: {} } },
-        gateway: {
-          roles: {
-            default: "reader",
-            definitions: {
-              reader: {
-                sessions: { others },
-                agents: ["main"],
-                scopes: ["operator.sessions.read"],
-              },
-            },
-          },
-        },
+        gateway: gatewayWithRole("reader", {
+          sessions: { others },
+          agents: ["main"],
+          scopes: ["operator.sessions.read"],
+        }),
       });
       const restricted = config("none");
       const relaxed = config("view");
@@ -651,6 +644,8 @@ describe("gateway connection state", () => {
         reads.count,
       ]).toEqual([undefined, active, 0]);
     expectConnection(true);
+    expect(state.isConnectionActive("target", target.client)).toBe(true);
+    expect(state.isConnectionActive("target", makeClient("target").client)).toBe(false);
 
     const firstRequest = state.clients.retainRequest(target.client);
     const secondRequest = state.clients.retainRequest(target.client);
@@ -667,6 +662,10 @@ describe("gateway connection state", () => {
     expect(target.send).toHaveBeenCalledTimes(1);
     expectConnection(false);
 
+    const replacement = makeClient("target").client;
+    state.clients.add(replacement);
+    expect(state.isConnectionActive("target", target.client)).toBe(false);
+    expect(state.isConnectionActive("target", replacement)).toBe(true);
     secondRequest();
     expect([...state.clients.authorityClients]).not.toContain(target.client);
     state.clients.add(target.client);

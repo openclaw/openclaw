@@ -1,12 +1,26 @@
-import { existsSync } from "node:fs";
+import { copyFileSync, existsSync, renameSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db.js";
+import { tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  closeOpenClawStateDatabaseForTest,
+} from "./openclaw-state-db.js";
+import { readUserProfileAliasesNative } from "./user-profile-list.native.js";
 import {
   ensureCanonicalUserProfileForOpenClawIdIdentity as ensureIdentity,
+  linkCanonicalOpenClawIdUserProfile as link,
+  readOpenClawIdLinkedProfile,
+  readOpenClawIdInviteProfiles,
+  readOpenClawIdLinksOfProfile,
   readOpenClawIdUserProfiles,
+  unlinkCanonicalOpenClawIdUserProfile as unlink,
 } from "./user-profile-openclaw-id.js";
 import { listProfiles } from "./user-profile-reads.js";
 import {
+  ensureCanonicalDelegatedUserProfile,
+  ensureCanonicalGatewayOwnerProfile,
+  ensureCanonicalOpenClawIdInvitePlaceholder,
   ensureCanonicalUserProfileForEmail,
   ensureCanonicalUserProfileForTailscaleIdentity,
   mergeCanonicalUserProfiles,
@@ -86,6 +100,7 @@ it("persists bounded display metadata, preserves user edits, and adopts only emp
 });
 
 it("does not create state on reads and preserves explicit profile merges", async () => {
+  expect(await readOpenClawIdInviteProfiles(options)).toEqual([]);
   expect(await readOpenClawIdUserProfiles(["unknown"], options)).toEqual({});
   expect(await readOpenClawIdUserProfiles([], options)).toEqual({});
   expect(existsSync(options.path)).toBe(false);
@@ -103,4 +118,144 @@ it("does not create state on reads and preserves explicit profile merges", async
     source: { id: target.id, displayName: "Target", email: "source@example.test" },
     target: { id: target.id, displayName: "Target", email: null },
   });
+});
+
+it("links one OCID account to one personal profile, carried by merge and removed by unlink", async () => {
+  const person = await ensureCanonicalUserProfileForTailscaleIdentity(
+    { login: "josh@example.test", name: "Josh" },
+    options,
+  );
+  const other = await ensureCanonicalUserProfileForEmail("other@example.test", options);
+  const owner = await ensureCanonicalGatewayOwnerProfile("Owner", options);
+  await ensureCanonicalDelegatedUserProfile(
+    { authority: "oce", subject: `oce:v1:${"a".repeat(64)}` },
+    options,
+  );
+  expect((await readOpenClawIdInviteProfiles(options)).map(({ id }) => id).toSorted()).toEqual(
+    [person.id, other.id].toSorted(),
+  );
+  expect(
+    await link({ profileId: "deleted-profile", accountId: "acct-missing", email: null }, options),
+  ).toEqual({ ok: false, code: "profile_changed" });
+  expect(await readOpenClawIdLinkedProfile("acct-josh", options)).toBeNull();
+
+  expect(
+    await link({ profileId: person.id, accountId: "acct-josh", email: "josh@id.test" }, options),
+  ).toEqual({ ok: true });
+  expect(
+    await link({ profileId: person.id, accountId: "acct-josh", email: null }, options),
+  ).toEqual({ ok: true });
+  expect(await link({ profileId: other.id, accountId: "acct-josh", email: null }, options)).toEqual(
+    { ok: false, code: "linked_elsewhere" },
+  );
+  expect(
+    await link({ profileId: owner.id, accountId: "acct-owner", email: null }, options),
+  ).toEqual({ ok: false, code: "owner_profile" });
+  await ensureIdentity({ accountId: "acct-member" }, options);
+  expect(
+    await link({ profileId: other.id, accountId: "acct-member", email: null }, options),
+  ).toEqual({ ok: false, code: "linked_elsewhere" });
+
+  expect(await readOpenClawIdLinkedProfile("acct-josh", options)).toMatchObject({
+    profileId: person.id,
+  });
+  expect(await readOpenClawIdLinksOfProfile(person.id, options)).toEqual([
+    { accountId: "acct-josh", email: "josh@id.test" },
+  ]);
+  expect((await readOpenClawIdInviteProfiles(options)).map(({ id }) => id)).toEqual([other.id]);
+  expect((await ensureIdentity({ accountId: "acct-josh" }, options)).id).toBe(person.id);
+
+  expect(
+    await link({ profileId: person.id, accountId: "acct-other", email: null }, options),
+  ).toEqual({ ok: false, code: "profile_linked" });
+
+  await link({ profileId: other.id, accountId: "acct-second", email: "second@id.test" }, options);
+  await mergeCanonicalUserProfiles(person.id, other.id, options);
+  expect(
+    (await readOpenClawIdLinksOfProfile(other.id, options)).map((l) => l.accountId).toSorted(),
+  ).toEqual(["acct-josh", "acct-second"]);
+  expect(await readOpenClawIdLinkedProfile("acct-josh", options)).toMatchObject({
+    profileId: other.id,
+  });
+  expect(
+    await link({ profileId: person.id, accountId: "acct-third", email: null }, options),
+  ).toEqual({ ok: false, code: "profile_changed" });
+  expect(await unlink({ profileId: other.id }, options)).toEqual({ unlinked: true });
+  expect((await readOpenClawIdInviteProfiles(options)).map(({ id }) => id).toSorted()).toEqual(
+    [other.id].toSorted(),
+  );
+  expect(await readOpenClawIdLinkedProfile("acct-josh", options)).toBeNull();
+  expect(await unlink({ profileId: other.id }, options)).toEqual({ unlinked: false });
+});
+
+it("names a nameless member from the local part of its reported email", async () => {
+  const invited = await ensureIdentity(
+    { accountId: "invited", email: " Sam.Rivera@Example.test " },
+    options,
+  );
+  expect(invited.displayName).toBe("Sam.Rivera");
+  expect(
+    (await ensureIdentity({ accountId: "named", name: "Sam", email: "s@example.test" }, options))
+      .displayName,
+  ).toBe("Sam");
+  expect((await ensureIdentity({ accountId: "bare" }, options)).displayName).toBeNull();
+  await setCanonicalUserProfileDisplayName(invited.id, null, options);
+  expect(await ensureIdentity({ accountId: "invited" }, options)).toMatchObject({
+    id: invited.id,
+    displayName: "Sam.Rivera",
+  });
+  await setCanonicalUserProfileDisplayName(invited.id, "Chosen", options);
+  expect(
+    (await ensureIdentity({ accountId: "invited", email: "other@example.test" }, options))
+      .displayName,
+  ).toBe("Chosen");
+});
+
+it("reads and writes older v42 databases whose user_profile_identities lacks verified_email_json", async () => {
+  const source = await ensureCanonicalUserProfileForEmail("source-v42@example.test", options);
+  const target = await ensureIdentity(
+    { accountId: "legacy-acct", name: "Legacy User", email: "legacy@example.test" },
+    options,
+  );
+  await setCanonicalUserProfileRole(target.id, "member", options);
+  await mergeCanonicalUserProfiles(source.id, target.id, options);
+  await closeOpenClawStateDatabaseAsync();
+  closeOpenClawStateDatabaseForTest();
+  renameSync(options.path, `${options.path}.seed`);
+  copyFileSync(`${options.path}.seed`, options.path);
+
+  const raw = new DatabaseSync(options.path);
+  try {
+    raw.exec("ALTER TABLE user_profile_identities DROP COLUMN verified_email_json");
+    expect(raw.prepare("PRAGMA user_version").get()).toEqual({ user_version: 42 });
+    expect(tableHasColumn(raw, "user_profile_identities", "verified_email_json")).toBe(false);
+  } finally {
+    raw.close();
+  }
+
+  expect([...readUserProfileAliasesNative(target.id, options)].toSorted()).toEqual(
+    [source.id, target.id].toSorted(),
+  );
+  expect(await readOpenClawIdLinksOfProfile(target.id, options)).toEqual([
+    { accountId: "legacy-acct", email: null },
+  ]);
+  expect(await readOpenClawIdUserProfiles(["legacy-acct"], options)).toEqual({
+    "legacy-acct": { id: target.id, displayName: "Legacy User", email: null },
+  });
+
+  await closeOpenClawStateDatabaseAsync();
+  const afterReads = new DatabaseSync(options.path, { readOnly: true });
+  try {
+    expect(tableHasColumn(afterReads, "user_profile_identities", "verified_email_json")).toBe(
+      false,
+    );
+  } finally {
+    afterReads.close();
+  }
+
+  const invitee = await ensureCanonicalOpenClawIdInvitePlaceholder(
+    { name: "Pending Invitee", role: "member", reuseProfileIds: [] },
+    options,
+  );
+  expect(invitee.displayName).toBe("Pending Invitee");
 });

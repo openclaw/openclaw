@@ -1,5 +1,5 @@
 ---
-summary: "Debugging tools: watch mode, raw model streams, and tracing reasoning leakage"
+summary: "Debugging tools for a source checkout: watch mode, raw model streams, startup profiling, and VSCode"
 read_when:
   - You need to inspect raw model output for reasoning leakage
   - You want to run the Gateway in watch mode while iterating
@@ -9,7 +9,7 @@ title: "Debugging"
 doc-schema-version: 1
 ---
 
-Debugging helpers for streaming output, gateway iteration, and startup profiling.
+Tools for debugging OpenClaw, mostly from a source checkout. For a broken install, start with [Troubleshooting](/help/troubleshooting).
 
 ## Gateway watch mode
 
@@ -17,7 +17,7 @@ Debugging helpers for streaming output, gateway iteration, and startup profiling
 pnpm gateway:watch
 ```
 
-By default this starts or restarts a tmux session named `openclaw-gateway-watch-<profile>`, for example `openclaw-gateway-watch-main`. The session name gets a port suffix such as `openclaw-gateway-watch-dev-19001` only when `OPENCLAW_GATEWAY_PORT` differs from the default port `18789`. It auto-attaches from interactive terminals. Non-interactive shells, CI, and agent exec calls stay detached and print attach instructions instead:
+This starts or restarts the Gateway in a tmux session named `openclaw-gateway-watch-<profile>`, and restarts it when you change source files. The name gets a port suffix when `OPENCLAW_GATEWAY_PORT` is not the default `18789`. Interactive terminals attach automatically. Elsewhere, attach yourself:
 
 ```bash
 tmux attach -t openclaw-gateway-watch-main
@@ -25,21 +25,15 @@ tmux attach -t openclaw-gateway-watch-main
 tmux capture-pane -ep -t openclaw-gateway-watch-main -S -200
 ```
 
-The pane uses tmux `remain-on-exit`, so startup failures stay available for attach or capture instead of deleting the session. Re-running `pnpm gateway:watch` respawns that pane.
+The session stays open after a startup failure so that you can read the error.
 
-The tmux pane runs the raw watcher:
-
-```bash
-node scripts/watch-node.mjs gateway --force
-```
-
-Before watching the configured/default port, the tmux wrapper stops the active profile's installed Gateway service. This hands the port to the source watcher without launchd, systemd, or Scheduled Task respawning and replacing it. The service stays installed. Restore it after the watch session with:
+If the installed Gateway service uses the same port, watch mode stops it first. Start it again when you are done:
 
 ```bash
 pnpm openclaw gateway start
 ```
 
-An explicit `--port` or `OPENCLAW_GATEWAY_PORT` can differ from the installed service's effective port. In that case the wrapper leaves the service running, so both Gateways can run side by side.
+With a different `--port` or `OPENCLAW_GATEWAY_PORT`, the service keeps running.
 
 Foreground mode without tmux:
 
@@ -49,83 +43,50 @@ pnpm gateway:watch:raw
 OPENCLAW_GATEWAY_WATCH_TMUX=0 pnpm gateway:watch
 ```
 
-Raw mode does not manage the installed service. Run `pnpm openclaw gateway stop` first when it uses the same port.
+Foreground mode does not stop the installed service. Run `pnpm openclaw gateway stop` first when it uses the same port.
 
-Keep tmux management but disable auto-attach:
+Use tmux without attaching:
 
 ```bash
 OPENCLAW_GATEWAY_WATCH_ATTACH=0 pnpm gateway:watch
 ```
 
-Profile watched Gateway CPU time when debugging startup/runtime hotspots:
+Profile Gateway CPU time:
 
 ```bash
 pnpm gateway:watch --benchmark
 ```
 
-The watch wrapper consumes `--benchmark` before invoking the Gateway and writes one V8 `.cpuprofile` per Gateway child exit under `.artifacts/gateway-watch-profiles/`. Stop or restart the watched gateway to flush the current profile, then open it with Chrome DevTools or Speedscope:
+This writes `.cpuprofile` files under `.artifacts/gateway-watch-profiles/openclaw-gateway/`. Stop or restart the Gateway to save the current profile, then open it with Chrome DevTools or Speedscope:
 
 ```bash
-npx speedscope .artifacts/gateway-watch-profiles/*.cpuprofile
+npx speedscope .artifacts/gateway-watch-profiles/openclaw-gateway/*.cpuprofile
 ```
 
 - `--benchmark-dir <path>`: write profiles somewhere else.
-- `--benchmark-no-force`: skip the default `--force` port cleanup and fail fast if the Gateway port is already in use.
+- `--benchmark-no-force`: fail if the Gateway port is in use instead of freeing it.
 
-Benchmark mode suppresses sync-I/O trace spam by default. Set `OPENCLAW_TRACE_SYNC_IO=1` with `--benchmark` to get both CPU profiles and sync-I/O stack traces. In benchmark mode those trace blocks go to `gateway-watch-output.log` under the benchmark directory (filtered from the terminal pane). Normal Gateway logs stay visible.
+Other options:
 
-The tmux wrapper carries common non-secret runtime selectors into the pane, including `OPENCLAW_PROFILE`, `OPENCLAW_CONFIG_PATH`, `OPENCLAW_STATE_DIR`, `OPENCLAW_GATEWAY_PORT`, and `OPENCLAW_SKIP_CHANNELS`. Put provider credentials in your normal profile/config, or use raw foreground mode for one-off ephemeral secrets.
+- Add Gateway flags after `gateway:watch`; they apply on each restart.
+- `OPENCLAW_TRACE_SYNC_IO=1` with `--benchmark` also writes synchronous I/O stack traces to `gateway-watch-output.log` in the benchmark directory.
+- `OPENCLAW_GATEWAY_WATCH_AUTO_DOCTOR=0` shows the original startup error. By default, the watcher runs `openclaw doctor --fix --non-interactive` once after a failed start.
+- `FORCE_COLOR=0` turns off colored logs.
 
-If the watched Gateway returns a startup error, the watcher runs `openclaw doctor --fix --non-interactive` once and restarts the Gateway child. Set `OPENCLAW_GATEWAY_WATCH_AUTO_DOCTOR=0` to see the original startup failure without the dev-only repair pass.
-
-On Unix, if a native runner is terminated by a signal, the foreground command
-preserves that signal and stops instead of running doctor or restarting. This also applies
-when a requested restart or shutdown has to kill an unresponsive runner. Its
-detached workers may still need cleanup. Signal termination does not certify
-that they stopped. Ordinary returned errors, acknowledged stops, and source
-changes keep their existing recovery and rebuild behavior. Windows retains its
-existing termination and restart behavior because its signal emulation does not
-make the same distinction.
-
-The UI dev wrapper allows up to five seconds for its child tree to settle after
-forwarding a requested stop. It acknowledges the stop only after its child returns
-normally and the captured child tree has stopped. A signaled child or forced
-cleanup retains a signal outcome instead of reporting an acknowledged stop.
-
-The managed tmux pane defaults to colored Gateway logs. Set `FORCE_COLOR=0` when starting `pnpm gateway:watch` to disable ANSI output.
-
-The watcher restarts on build-relevant files under `src/`, extension source files, extension `package.json` and `openclaw.plugin.json` metadata, `tsconfig.json`, `package.json`, and `tsdown.config.ts`. Extension metadata changes restart the gateway without forcing a rebuild. Source and config changes still rebuild `dist` first.
-
-Add gateway CLI flags after `gateway:watch` and they pass through on each restart. Re-running the same watch command respawns the named tmux pane. The raw watcher keeps a single-watcher lock so duplicate watcher parents are replaced instead of piling up.
+The tmux session does not get provider keys from your shell. Put them in your profile or config, or use foreground mode.
 
 ## Dev profile + dev gateway (--dev)
 
-When you run `pnpm openclaw`, `pnpm dev`, or a Gateway development runner from
-a checkout, the runner selects that checkout's plugins ahead of tracked global
-copies with the same id. Built plugin output remains preferred when available,
-including for separately published checkout plugins, Doctor contracts, and Doctor's
-provider/tool checks. Source-only plugins still load from the checkout. Rebuild to
-pick up source changes when using built output. Intentional source-entry selections and
-mounted source overlays keep using source instead of their compiled peers.
+When you run OpenClaw from a checkout, that checkout's plugins take priority over globally installed copies with the same id. Rebuild after editing a plugin that has built output. `plugins.load.paths` still wins. To see which copy is used, run `pnpm openclaw plugins inspect <id> --json`.
 
-This selection is separate from the `--dev` profile. It does not grant trusted
-plugin capabilities to arbitrary local links, `npm-pack:` installs, or plugins
-with an official-looking name. Explicit `plugins.load.paths` overrides still
-win. An alias of the same independently discovered bundled entry retains its
-bundled provenance. A different local copy remains untrusted.
+If you run `node dist/entry.js` directly, set `OPENCLAW_DEV_SOURCE_ROOT` to the checkout root to get the same behavior.
 
-The runners supply the existing `OPENCLAW_DEV_SOURCE_ROOT` selector unless you
-set it explicitly. When launching `node dist/entry.js` directly for debugging,
-set it to the running checkout root for the same duplicate-selection behavior.
-It does not add an unrelated checkout to trusted bundled discovery. Use
-`pnpm openclaw plugins inspect <id> --json` to check the selected source and origin.
-
-Two **separate** `--dev` flags:
+There are two separate `--dev` flags:
 
 - **Global `--dev` (profile):** isolates state under `~/.openclaw-dev` and defaults the gateway port to `19001` (derived ports shift with it).
-- **`gateway --dev`:** tells the Gateway to auto-create a default config + workspace when missing (and skip bootstrap).
+- **`gateway --dev`:** creates a default config and workspace when they are missing.
 
-Recommended flow (dev profile + dev bootstrap):
+Use both together:
 
 ```bash
 pnpm gateway:dev
@@ -134,22 +95,9 @@ OPENCLAW_PROFILE=dev openclaw tui
 
 Without a global install, run the CLI via `pnpm openclaw ...`.
 
-What this does:
+This runs on port `19001` with its state in `~/.openclaw-dev`, bound to loopback, and with channels off (`OPENCLAW_SKIP_CHANNELS=1`). It creates a minimal config and workspace files if missing. The default identity is **C3-PO**.
 
-1. **Profile isolation** (global `--dev`)
-   - `OPENCLAW_PROFILE=dev`
-   - `OPENCLAW_STATE_DIR=~/.openclaw-dev`
-   - `OPENCLAW_CONFIG_PATH=~/.openclaw-dev/openclaw.json`
-   - `OPENCLAW_GATEWAY_PORT=19001` (browser/canvas ports shift accordingly)
-
-2. **Dev bootstrap** (`gateway --dev`)
-   - Writes a minimal config if missing (`gateway.mode=local`, bind loopback).
-   - Sets `agents.defaults.workspace` to the dev workspace and `agents.defaults.skipBootstrap=true`.
-   - Seeds the workspace files if missing: `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`.
-   - Default identity: **C3-PO** (protocol droid).
-   - `pnpm gateway:dev` also sets `OPENCLAW_SKIP_CHANNELS=1` to skip channel providers.
-
-All Gateways ignore ambient channel environment triggers by default. For this reason, credentials inherited from the launching shell do not connect to channel services without explicit intent. A `channels.<id>` configuration block still enables that channel and can use environment variables for its credentials. Pass `--ambient-channels` to restore ambient channel auto-configuration for that run. The `--dev-ambient-channels` flag remains as a deprecated alias.
+A Gateway ignores channel credentials in your shell unless the channel has a `channels.<id>` block. Pass `--ambient-channels` to connect channels from environment variables alone.
 
 Reset flow (fresh start):
 
@@ -158,7 +106,7 @@ pnpm gateway:dev:reset
 ```
 
 <Note>
-`--dev` is a **global** profile flag and gets eaten by some runners. If you need to spell it out, use the env var form:
+Some runners consume the global `--dev` flag. Use the environment variable instead:
 
 ```bash
 OPENCLAW_PROFILE=dev openclaw gateway --dev --reset
@@ -179,19 +127,13 @@ openclaw gateway stop
 
 ## Raw stream logging
 
-OpenClaw can log the **raw assistant stream** before any filtering/formatting. This is the best way to see whether reasoning is arriving as plain text deltas (or as separate thinking blocks).
-
-Enable it via CLI:
+OpenClaw can log the raw assistant stream before any filtering. Use it to see whether reasoning arrives as plain text or as separate thinking blocks.
 
 ```bash
 pnpm gateway:watch --raw-stream
 ```
 
-Optional path override:
-
-```bash
-pnpm gateway:watch --raw-stream --raw-stream-path ~/.openclaw/logs/raw-stream.jsonl
-```
+The default file is `~/.openclaw/logs/raw-stream.jsonl`. Change it with `--raw-stream-path <path>`.
 
 Equivalent env vars:
 
@@ -199,8 +141,6 @@ Equivalent env vars:
 OPENCLAW_RAW_STREAM=1
 OPENCLAW_RAW_STREAM_PATH=~/.openclaw/logs/raw-stream.jsonl
 ```
-
-Default file: `~/.openclaw/logs/raw-stream.jsonl`
 
 ### Safety notes
 
@@ -210,7 +150,7 @@ Default file: `~/.openclaw/logs/raw-stream.jsonl`
 
 ## CLI startup and command profiling
 
-Checked-in startup benchmarks:
+Run the startup benchmarks:
 
 ```bash
 pnpm test:startup:bench:smoke
@@ -218,36 +158,25 @@ pnpm tsx scripts/bench-cli-startup.ts --preset real --case status --runs 3
 pnpm tsx scripts/bench-cli-startup.ts --preset real --cpu-prof-dir .artifacts/cli-cpu
 ```
 
-For one-off profiling through the normal source runner, set `OPENCLAW_RUN_NODE_CPU_PROF_DIR`:
+To profile one command, set `OPENCLAW_RUN_NODE_CPU_PROF_DIR`:
 
 ```bash
 OPENCLAW_RUN_NODE_CPU_PROF_DIR=.artifacts/cli-cpu pnpm openclaw status
 ```
 
-The source runner adds Node CPU profile flags and writes a `.cpuprofile` for the command. Use this before adding temporary instrumentation to command code.
+Profiles go in a subdirectory per command, such as `.artifacts/cli-cpu/openclaw-status/`. Set `OPENCLAW_RUN_NODE_CPU_PROF_MAX_FILES` to limit how many are kept.
 
-Some startup stalls look like synchronous filesystem or module-loader work. For those stalls, add Node's sync I/O trace flag through the source runner:
+If a stall looks like synchronous file or module loading, turn on Node's sync I/O trace:
 
 ```bash
 OPENCLAW_TRACE_SYNC_IO=1 pnpm openclaw gateway --force
 ```
 
-`pnpm gateway:watch` leaves this flag disabled by default for the watched Gateway child. Set `OPENCLAW_TRACE_SYNC_IO=1` when you want sync I/O trace output in watch mode too.
-
-For Gateway startup phase timings, set `OPENCLAW_GATEWAY_STARTUP_TRACE=1`.
-Per-plugin `plugins.gateway-load.plugin.<id>` details separate config validation
-(`configValidationMs`), artifact selection and entry-path checks
-(`artifactPreparationMs`), source capture and module evaluation (`loadMs`), and
-registration (`registerMs`). `loadAndRegisterMs` covers loading and registration;
-it excludes config validation and artifact preparation. These details are emitted
-for attempted module loads, including load or registration failures.
-`plugins.gateway-bootstrap-import` reports the lazy host-module import before
-individual plugin loading begins.
+For Gateway startup phase timings, set `OPENCLAW_GATEWAY_STARTUP_TRACE=1`. It also shows how long each plugin takes to validate, load, and register.
 
 ## Plugin lifecycle trace
 
-Set `OPENCLAW_PLUGIN_LIFECYCLE_TRACE=1` for a phase-by-phase breakdown of plugin metadata, discovery, registry, runtime mirror, config mutation, and refresh work. Writes to stderr, so JSON command output stays parseable.
-Plugin load failures include their stack trace while this trace is enabled.
+Set `OPENCLAW_PLUGIN_LIFECYCLE_TRACE=1` to see how long each plugin step takes, with stack traces for load failures. It writes to stderr, so JSON output stays parseable.
 
 ```bash
 OPENCLAW_PLUGIN_LIFECYCLE_TRACE=1 openclaw plugins install tokenjuice --force
@@ -259,9 +188,9 @@ OPENCLAW_PLUGIN_LIFECYCLE_TRACE=1 openclaw plugins install tokenjuice --force
 [plugins:lifecycle] phase="registry refresh" ms=51.56 status=ok command="install" reason="source-changed"
 ```
 
-Use this before reaching for a CPU profiler. From a source checkout, measure the built runtime with `node dist/entry.js ...` after `pnpm build`. The `pnpm openclaw ...` command also measures source-runner overhead.
+Try this before a CPU profiler. In a source checkout, run `pnpm build` and use `node dist/entry.js ...` for realistic timings; `pnpm openclaw ...` adds overhead.
 
-For synchronous module-load timings, use the shared diagnostics surface instead of a separate plugin-only environment switch:
+For module load timings, use a [diagnostics flag](/diagnostics/flags):
 
 ```bash
 OPENCLAW_DIAGNOSTICS=plugin.load-profile openclaw plugins list
@@ -273,24 +202,21 @@ If a source-run command fails with `TypeError: __name is not a function`, captur
 `node --version`, `pnpm list tsx --depth 0`, the exact command, and the full stack.
 Check that Node is a [supported version](/install/node).
 
-From a trusted source checkout, run `pnpm build` before comparing the failure with
-the built runtime through `pnpm openclaw <command>`. The repository's typecheck
-does not emit build output. Keep the failing command and version evidence in a
-bug report rather than applying a workaround from an old investigation.
+In a source checkout, run `pnpm build` and try `pnpm openclaw <command>`. Type checking alone does not build. If it still fails, include the details above in a bug report.
 
 ## Debugging in VSCode
 
-Source maps are required because the build hashes generated filenames. The included `launch.json` targets the Gateway service:
+The included `launch.json` has two Gateway configurations:
 
-1. **Rebuild and Debug Gateway** - deletes `/dist` and rebuilds with debugging enabled before starting the Gateway.
-2. **Debug Gateway** - debugs an existing build without touching `/dist`.
+1. **Rebuild and Debug Gateway** - deletes `/dist` and rebuilds with source maps on every launch.
+2. **Debug Gateway** - debugs the existing build.
 
 ### Setup
 
 1. Open **Run and Debug** (Activity Bar, or `Ctrl`+`Shift`+`D`).
 2. Select **Rebuild and Debug Gateway** and press **Start Debugging**.
 
-To manage the build/debug cycle manually instead:
+To manage the build yourself:
 
 1. Enable source maps in a terminal:
    - **Linux/macOS**: `export OUTPUT_SOURCE_MAPS=1`
@@ -299,18 +225,16 @@ To manage the build/debug cycle manually instead:
 2. Rebuild: `pnpm clean:dist && pnpm build`
 3. Select **Debug Gateway** and press **Start Debugging**.
 
-Set breakpoints in `src/` TypeScript files. The debugger maps them to compiled JavaScript via source maps.
+Set breakpoints in the TypeScript files under `src/`.
 
 ### Notes
 
-- **Rebuild and Debug Gateway** deletes `/dist` and runs a full `pnpm build` with source maps on every launch.
-- **Debug Gateway** can start/stop without affecting `/dist`, but you manage the build cycle in a separate terminal.
-- Edit `launch.json` `args` to debug other CLI subcommands.
-- You can use the built CLI for other tasks. One example is `dashboard --no-open`, if your debug session spawns a new auth token. Run it from another terminal with `node ./openclaw.mjs`, or with an alias like `alias openclaw-build="node $(pwd)/openclaw.mjs"`.
+- Edit `args` in `launch.json` to debug other CLI commands.
+- If the debugged Gateway needs a new auth token, run `node ./openclaw.mjs dashboard --no-open` in another terminal.
 
 ## Runtime debug overrides
 
-`/debug` sets **runtime-only** config overrides (memory, not disk). This is disabled by default. Enable it with `commands.debug: true`.
+`/debug` changes config in memory only. It is off by default; enable it with `commands.debug: true`.
 
 ```text
 /debug show
@@ -319,11 +243,11 @@ Set breakpoints in `src/` TypeScript files. The debugger maps them to compiled J
 /debug reset
 ```
 
-`/debug reset` clears all overrides and returns to the on-disk config.
+`/debug reset` returns to the config on disk.
 
 ## Session trace output
 
-`/trace` shows plugin-owned trace/debug lines for one session without enabling full verbose mode. Use it for plugin diagnostics such as Active Memory debug summaries. Use `/verbose` for normal status/tool output.
+`/trace` shows debug lines from plugins, such as Active Memory summaries, for one session. Use `/verbose` for normal status and tool output.
 
 ```text
 /trace

@@ -8,6 +8,7 @@ import type {
   WorkerPlacementDispatchContract,
   WorkerPlacementRedispatch,
 } from "./service-contract.js";
+import { resolveWorkerRetryProfile } from "./service-validation.js";
 import { canRedispatchFailedWorkerPlacement } from "./session-placement-lifecycle.js";
 
 export function createWorkerPlacementRedispatch(params: {
@@ -15,7 +16,7 @@ export function createWorkerPlacementRedispatch(params: {
   dispatch: WorkerPlacementDispatchContract["dispatch"];
   resolveDevicePlacementRequirement?: WorkerDevicePlacementRequirementResolver;
 }): WorkerPlacementRedispatch {
-  return async (placement, { assertCurrent, signal }) => {
+  return async (placement, { assertCurrent, signal, readNativeCredential: suppliedCredential }) => {
     signal?.throwIfAborted();
     assertCurrent();
     const projection = await params.placements.readProjection([placement.sessionId], {
@@ -45,7 +46,7 @@ export function createWorkerPlacementRedispatch(params: {
     ) {
       throw new Error(`Worker recovery is not ready: ${placement.recoveryError}`);
     }
-    const { profileId, providerId, profileSnapshot, nodeDeviceId } = previousEnvironment;
+    const { profileId, providerId, nodeDeviceId } = previousEnvironment;
     const { sessionId, sessionKey, agentId, executionMode } = placement;
     const identity = { sessionId, sessionKey, agentId, executionMode };
     let devicePlacement: Awaited<ReturnType<WorkerDevicePlacementRequirementResolver>> | undefined;
@@ -55,17 +56,25 @@ export function createWorkerPlacementRedispatch(params: {
       }
       devicePlacement = await params.resolveDevicePlacementRequirement(identity);
     }
+    const workers = getRuntimeConfig().cloudWorkers;
+    const profileSnapshot = resolveWorkerRetryProfile(previousEnvironment, {
+      configured: workers?.profiles?.[profileId],
+      requiredProfile: workers?.requiredProfile,
+      sandboxExec: devicePlacement?.sandboxExec,
+    });
     signal?.throwIfAborted();
     assertCurrent();
     const machineClass =
       typeof profileSnapshot.machineClass === "string" ? profileSnapshot.machineClass : undefined;
     const os = typeof profileSnapshot.os === "string" ? profileSnapshot.os : undefined;
-    const readNativeCredential = repositoryChatDispatchCredentialReader(
-      identity,
-      { profileId, providerId, profileSnapshot, executionMode },
-      assertCurrent,
-    );
-    const requiredProfile = getRuntimeConfig().cloudWorkers?.requiredProfile;
+    const readNativeCredential =
+      suppliedCredential ??
+      repositoryChatDispatchCredentialReader(
+        identity,
+        { profileId, providerId, profileSnapshot, executionMode },
+        assertCurrent,
+      );
+    const requiredProfile = workers?.requiredProfile;
     return await params.dispatch(
       {
         ...identity,
@@ -85,6 +94,7 @@ export function createWorkerPlacementRedispatch(params: {
           ? { deviceId: nodeDeviceId }
           : {}),
         inheritedProfile: { providerId, profileSnapshot },
+        reusePreparedSetup: true,
       },
       undefined,
       assertCurrent,

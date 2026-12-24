@@ -1,3 +1,4 @@
+import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import {
   createSqliteWorkerOperationAdmission,
   type SqliteWorkerAdmissionRequest,
@@ -6,7 +7,6 @@ import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execu
 import { AgentDatabaseExecutionLifetime } from "./openclaw-agent-execution-authority.js";
 import { createAgentDatabaseNativeGeneration } from "./openclaw-agent-execution-native.js";
 
-// Direct native fixtures hold their generation until their explicit close.
 export function createNativeIntegrityGeneration(
   database: { agentId: string; path: string },
   context: Parameters<typeof createAgentDatabaseNativeGeneration>[2],
@@ -17,6 +17,7 @@ export function createNativeIntegrityGeneration(
     database.agentId,
     database.path,
     context,
+    captureGatewayStateOwner(context.admission.databasePath),
     new AgentDatabaseExecutionLifetime().state,
     assertCurrent,
     assertCleanup,

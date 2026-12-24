@@ -120,6 +120,7 @@ it("windows skill discovery while preserving keyboard traversal, notices, detail
   const cards = () => [...container.querySelectorAll<HTMLElement>("[data-skill-id]")];
   const card = (index: number) =>
     container.querySelector<HTMLElement>(`[data-skill-id="local:window-skill-${index}"]`)!;
+  await page.getByRole("button", { name: "Installed", exact: true }).click();
   await waitForSolid(() => {
     expect(cards().length).toBeGreaterThan(4);
     expect(cards().length).toBeLessThan(100);
@@ -135,7 +136,6 @@ it("windows skill discovery while preserving keyboard traversal, notices, detail
   const focused = card(boundary).querySelector<HTMLElement>(".plugin-catalog-card__status")!;
   focused.focus();
   await waitForSolid(() => expect(card(boundary + 1)).not.toBeNull());
-  // macOS WebKit visits buttons with Option-Tab under its default keyboard policy.
   const optionTab =
     navigator.platform.includes("Mac") &&
     navigator.userAgent.includes("AppleWebKit") &&
@@ -163,6 +163,27 @@ it("windows skill discovery while preserving keyboard traversal, notices, detail
     });
   };
   await expectEndVisible();
+
+  const lastRow = card(999).parentElement!;
+  const initialRowHeight = lastRow.getBoundingClientRect().height;
+  const contentHeight = card(999)
+    .querySelector(".plugin-catalog-card__content")!
+    .getBoundingClientRect().height;
+  const enlargedRows = document.createElement("style");
+  enlargedRows.textContent = `openclaw-skills-page .plugin-catalog-row__main { min-height: ${Math.ceil(contentHeight) + 24}px; }`;
+  container.scrollTop = container.scrollHeight;
+  container.append(enlargedRows);
+  try {
+    await waitForSolid(() => {
+      expect(lastRow.getBoundingClientRect().height).toBeGreaterThan(initialRowHeight);
+      expect(card(999).getBoundingClientRect().top).toBeLessThan(
+        container.getBoundingClientRect().bottom,
+      );
+    });
+  } finally {
+    enlargedRows.remove();
+  }
+
   setNotice({
     ref: "other",
     kind: "error",
@@ -171,7 +192,7 @@ it("windows skill discovery while preserving keyboard traversal, notices, detail
   await expectEndVisible();
   setNotice(null);
   await expectEndVisible();
-  await page.getByRole("button", { name: "Open Window skill 0999 details", exact: true }).click();
+  await page.getByRole("link", { name: "Open Window skill 0999 details", exact: true }).click();
   expect(onDetailOpen).toHaveBeenLastCalledWith("window-skill-999");
 
   const search = container.querySelector<HTMLInputElement>('input[name="skills-search"]')!;
@@ -209,27 +230,30 @@ describe("ClawHub detail content", () => {
       }),
       container,
     );
-    const body = container.querySelector<HTMLElement>(".skill-reader-dialog__body")!;
     await expect
-      .element(page.getByRole("button", { name: "Install Guide", exact: true }))
+      .element(page.getByRole("button", { name: "Add Guide", exact: true }))
       .toBeVisible();
-    const footer = container.querySelector<HTMLElement>(
-      "openclaw-modal-actions.skill-reader-dialog__actions",
+    const body = container.querySelector<HTMLElement>(".skill-page .plugin-catalog-detail__main")!;
+    const actions = container.querySelector<HTMLElement>(
+      ".skill-page .plugin-catalog-detail__actions",
     )!;
-    expect(footer.parentElement?.lastElementChild).toBe(footer);
-    expect(body.contains(footer)).toBe(false);
-    const footerTop = footer.getBoundingClientRect().top;
-    body.scrollTop = body.scrollHeight;
-    expect(footer.getBoundingClientRect().top).toBe(footerTop);
+    expect(body.contains(actions)).toBe(false);
+    expect(actions.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      body.getBoundingClientRect().top,
+    );
     expect(body.clientWidth).toBeGreaterThan(0);
     expect(body.scrollWidth).toBeLessThanOrEqual(body.clientWidth);
     for (const child of body.children) {
       expect(child.scrollWidth).toBeLessThanOrEqual(child.clientWidth);
     }
-    expect(body.querySelector("h1")?.textContent).toBe("Release notes");
-    expect(body.querySelector("article > p")?.textContent).toBe("First paragraph starts here.");
-    expect(body.querySelector("pre code")?.textContent).toBe(`${code}\n`);
-    const table = body.querySelector("table")!;
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+    const changelogBody = body.querySelector<HTMLElement>(".clawhub-skill-detail__changelog")!;
+    expect(changelogBody.querySelector("h1")?.textContent).toBe("Release notes");
+    expect(changelogBody.querySelector(":scope > p")?.textContent).toBe(
+      "First paragraph starts here.",
+    );
+    expect(changelogBody.querySelector("pre code")?.textContent).toBe(`${code}\n`);
+    const table = changelogBody.querySelector("table")!;
     expect(table.scrollWidth).toBeGreaterThan(table.clientWidth);
     table.scrollLeft = 100;
     expect(table.scrollLeft).toBeGreaterThan(0);

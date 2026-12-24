@@ -3,7 +3,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
 import {
   createPaneHeaderWorkspaceFixture,
@@ -27,11 +26,48 @@ import {
   isSidebarSlotVisible,
 } from "./sidebar-layout.ts";
 
+function createToolbarPane() {
+  return createTestChatPane({ sessions: createSessionCapabilityFixture() });
+}
+
+it("refreshes a plugin Layout-menu icon without changing its label or layout", () => {
+  const { pane, state } = createToolbarPane();
+  const definition: SidebarPanelDefinition = {
+    slot: "plugin:fixture/activity",
+    label: "Activity",
+    icon: "activity",
+    available: true,
+    content: null,
+    loading: { variant: "files", label: "Loading activity" },
+    empty: { description: "No activity" },
+  };
+  const workspace = createPaneHeaderWorkspaceFixture(state);
+  const row = { key: state.sessionKey, kind: "direct" as const, updatedAt: 0 };
+  const controls = { openPanelSlot: vi.fn(), closePanelSlot: vi.fn() };
+  const renderIcon = () =>
+    pane
+      .renderPaneHeader(
+        workspace,
+        row,
+        false,
+        undefined,
+        false,
+        null,
+        state.sidebarLayout,
+        [definition],
+        undefined,
+        undefined,
+        controls,
+      )
+      .header.panelMenuActions?.find((action) => action.id === "panel-plugin:fixture/activity")
+      ?.icon;
+  expect(renderIcon()).toBe("activity");
+  definition.icon = "terminal";
+  expect(renderIcon()).toBe("terminal");
+});
+
 it("opens Discussion in the current presentation after a retained desktop header becomes mobile", async () => {
-  const { pane, state } = createTestChatPane({
-    client: createGatewayBrowserClientFixture(),
-    sessions: createSessionCapabilityFixture(),
-  });
+  const { pane, state } = createToolbarPane();
   const runtime = getPaneTestRuntime(pane);
   pane.context.gateway.snapshot.hello = gatewayHelloForMethods([
     "session.discussion.info",
@@ -49,7 +85,7 @@ it("opens Discussion in the current presentation after a retained desktop header
     desktop.header.panelMenuActions?.find((action) => action.id === "discussion"),
   ).toBeDefined();
 
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   runtime.mobilePresentation.open = false;
   runtime.mobilePresentation.suspended = true;
   const mobile = renderHeader();
@@ -73,10 +109,7 @@ it.each([
 ] as const)(
   "retains $slot main when Panels toggles from $mode and reopens offline",
   ({ slot, mode }) => {
-    const { pane, state } = createTestChatPane({
-      client: createGatewayBrowserClientFixture(),
-      sessions: createSessionCapabilityFixture(),
-    });
+    const { pane, state } = createToolbarPane();
     const definitions: SidebarPanelDefinition[] = [
       ...sidebarPanelDefinitions(),
       {

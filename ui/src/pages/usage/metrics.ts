@@ -1,8 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import {
-  addCostUsageTotals,
-  createEmptyCostUsageTotals,
-} from "../../../../src/infra/session-cost-usage-totals.js";
+import type { SessionsUsageAggregates } from "../../../../src/shared/usage-types.js";
 import { t } from "../../i18n/index.ts";
 import { registerUsageEnglish } from "../../i18n/locales/en-usage.ts";
 import {
@@ -16,7 +13,6 @@ import type { UsageTotals } from "./types.ts";
 registerUsageEnglish();
 
 const CHARS_PER_TOKEN = 4;
-const DAY_MS = 86_400_000;
 const dayLabelFormatter = createMsFormatter({ month: "short", day: "numeric", timeZone: "UTC" });
 const fullDateFormatter = createMsFormatter({
   month: "long",
@@ -33,20 +29,42 @@ function formatUsageTokens(n: number): string {
   return formatCompactTokenCount(n, { thousandsSuffix: "K", trimTrailingZero: false });
 }
 
-// Usage charts choose fixed precision from the surrounding scale; the shared
-// adaptive cost formatter would change labels as values cross its thresholds.
-function formatUsageCost(n: number, decimals: 2 | 4 | 6 = 2): string {
-  return formatUsd(n, decimals);
+export function unpricedCostLabel(cost: number, missingCostEntries: number): string | undefined {
+  return cost === 0 && missingCostEntries > 0 ? t("usage.overview.unpriced") : undefined;
+}
+
+function formatHeadlineCost(totals: UsageTotals): string {
+  return (
+    unpricedCostLabel(totals.totalCost, totals.missingCostEntries) ?? formatUsd(totals.totalCost)
+  );
+}
+
+/** Labels a cost whose total can leave out usage that has no price. */
+export function formatPartialCost(cost: number, partial: boolean): string {
+  if (!partial) {
+    return formatUsd(cost);
+  }
+  return cost > 0
+    ? `${formatAnalysisCost(cost)} (${t("usage.partialShort")})`
+    : t("usage.overview.unpriced");
+}
+
+/** Formats a recorded total, marking usage whose price is missing. */
+export function formatTotalCost(
+  totals: Pick<UsageTotals, "totalCost" | "missingCostEntries">,
+): string {
+  return totals.missingCostEntries > 0
+    ? formatPartialCost(totals.totalCost, true)
+    : formatAnalysisCost(totals.totalCost);
 }
 
 export function formatAnalysisCost(value: number): string {
   const magnitude = Math.abs(value);
   const decimals = magnitude === 0 || magnitude >= 0.01 ? 2 : magnitude >= 0.0001 ? 4 : 6;
-  return formatUsageCost(value, decimals);
+  return formatUsd(value, decimals);
 }
 
 function formatHourLabel(hour: number): string {
-  // The bucket hour is already zoned; a fixed UTC date avoids local DST normalization.
   const date = new Date(Date.UTC(1970, 0, 1, hour));
   return formatTimeMs(date.getTime(), { hour: "numeric", timeZone: "UTC" });
 }
@@ -84,11 +102,6 @@ function parseYmdDate(dateStr: string): Date | null {
     : null;
 }
 
-function parseIsoDayIndex(dateStr: string): number | null {
-  const date = parseYmdDate(dateStr);
-  return date ? date.getTime() / DAY_MS : null;
-}
-
 function formatDayLabel(dateStr: string): string {
   const date = parseYmdDate(dateStr);
   if (!date) {
@@ -105,42 +118,6 @@ function formatFullDate(dateStr: string): string {
   return fullDateFormatter(date.getTime());
 }
 
-function buildUsageCostWindows(
-  daily: Array<UsageTotals & { date: string }>,
-  rangeStartDate: string,
-  rangeEndDate: string,
-): {
-  days: number;
-  endDate: string;
-  totals: UsageTotals;
-}[] {
-  const rangeStartDay = parseIsoDayIndex(rangeStartDate);
-  const rangeEndDay = parseIsoDayIndex(rangeEndDate);
-  if (rangeStartDay === null || rangeEndDay === null || rangeStartDay > rangeEndDay) {
-    return [];
-  }
-
-  const rangeDays = rangeEndDay - rangeStartDay + 1;
-  const windows = [rangeDays, ...[1, 7, 30, 90].filter((days) => days < rangeDays)].map((days) => ({
-    days,
-    endDate: rangeEndDate,
-    totals: createEmptyCostUsageTotals(),
-  }));
-  for (const entry of daily) {
-    const day = parseIsoDayIndex(entry.date);
-    if (day === null || day < rangeStartDay || day > rangeEndDay) {
-      continue;
-    }
-    const daysAgo = rangeEndDay - day;
-    for (const window of windows) {
-      if (daysAgo < window.days) {
-        addCostUsageTotals(window.totals, entry);
-      }
-    }
-  }
-  return windows;
-}
-
 type UsageInsightStats = {
   durationCount: number;
   avgDurationMs: number;
@@ -149,13 +126,36 @@ type UsageInsightStats = {
   errorRate: number;
 };
 
+export function usageThroughputStats(
+  { latency, dailyLatency }: Pick<SessionsUsageAggregates, "latency" | "dailyLatency">,
+  selectedDays: readonly string[],
+): Pick<UsageInsightStats, "throughputTokensPerMin" | "throughputCostPerMin"> {
+  const samples = selectedDays.length
+    ? (dailyLatency ?? []).filter((day) => selectedDays.includes(day.date))
+    : latency
+      ? [latency]
+      : [];
+  let activeMs = 0;
+  let tokens = 0;
+  let cost = 0;
+  for (const sample of samples) {
+    activeMs += sample.timedMs ?? 0;
+    tokens += sample.timedTokens ?? 0;
+    cost += sample.timedCost ?? 0;
+  }
+  if (activeMs <= 0) {
+    return {};
+  }
+  const minutes = activeMs / 60_000;
+  return { throughputTokensPerMin: tokens / minutes, throughputCostPerMin: cost / minutes };
+}
+
 export type { UsageInsightStats };
 export {
-  buildUsageCostWindows,
   buildPeakErrorHours,
   charsToTokens,
-  formatUsageCost,
   formatDayLabel,
   formatFullDate,
+  formatHeadlineCost,
   formatUsageTokens,
 };

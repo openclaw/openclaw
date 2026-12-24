@@ -3,7 +3,12 @@ import {
   CONTROL_UI_RESERVED_ROUTE_SEGMENTS,
   isControlUiReservedRouteSegment,
 } from "@openclaw/session-url-contract";
-import { notFound, type RouteLocation, type RouterHistory } from "@openclaw/uirouter";
+import {
+  normalizeRouteBasePath,
+  notFound,
+  type RouteLocation,
+  type RouterHistory,
+} from "@openclaw/uirouter";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   agentRouteFromPath,
@@ -15,6 +20,7 @@ import {
   inferBasePathFromPathname,
   memoryTabFromPath,
   pathForMemoryTab,
+  pathForRoute,
   pathForAgentPanel,
   pathForTemplateCatalogEntry,
   pathForPluginSettings,
@@ -123,6 +129,43 @@ function createStartupContext(basePath = ""): ApplicationContext {
 }
 
 describe("Dynamic route startup bridge", () => {
+  it.each(["", "/ui", "/portable/control"])(
+    "canonicalizes the index document at %s on startup and history navigation",
+    async (basePath) => {
+      const history = createHistory(`${basePath}/index.html`, "?draft=hello", "#first");
+      const { router, route } = createTestRouter("chat");
+      route.loader = vi.fn(() => ({}));
+      await startApplicationRouter(router, history, basePath, createStartupContext(basePath));
+      expect(history.location()).toEqual({
+        pathname: `${basePath}/chat`,
+        search: "?draft=hello",
+        hash: "#first",
+      });
+      expect(router.getState().status).toBe("success");
+      history.visit({ pathname: `${basePath}/INDEX.HTML`, search: "?draft=next", hash: "#second" });
+      await vi.waitFor(() => {
+        expect(router.getState().location).toEqual({
+          pathname: `${basePath}/chat`,
+          search: "?draft=next",
+          hash: "#second",
+        });
+        expect(router.getState().status).toBe("success");
+      });
+      expect(history.location()).toEqual(router.getState().location);
+    },
+  );
+
+  it.each(["/ui/unknown/index.html", "/ui/other.html", "/ui/beam/unfinished-share-5"])(
+    "preserves explicit non-entry document %s",
+    async (pathname) => {
+      const history = createHistory(pathname, "?draft=hello", "#anchor");
+      const { router } = createTestRouter("chat");
+      await startApplicationRouter(router, history, "/ui", createStartupContext("/ui"));
+      expect(history.location()).toEqual({ pathname, search: "?draft=hello", hash: "#anchor" });
+      expect(router.getState().status).toBe("notFound");
+    },
+  );
+
   it("defers a cold slug until hello and loads each tab at its real pathname", async () => {
     const history = createHistory("/ui/reports", "?p.range=week", "#latest");
     const replace = history.replace;
@@ -203,9 +246,16 @@ describe("Dynamic route startup bridge", () => {
     expect(reservedRouteSegments.every(isControlUiReservedRouteSegment)).toBe(true);
   });
 
+  it.each(["", "/", " ui/ ", "/portable/control/", "/ui//"])(
+    "matches the runtime router mount during startup for %j",
+    (basePath) => {
+      const pathname = `${normalizeRouteBasePath(basePath)}/new`;
+      expect(pathForRoute("new-session", basePath)).toBe(pathname);
+      expect(routeIdFromPath(`${pathname}/`, basePath)).toBe("new-session");
+    },
+  );
+
   it("matches mixed-case deep links exactly like the uirouter path key", () => {
-    // uirouter lowercases static path keys; a case-sensitive pre-gate would
-    // rewrite /Usage to /chat before the router ever saw it.
     expect(routeIdFromPath("/Usage")).toBe("usage");
     expect(routeIdFromPath("/Settings/About")).toBe("about");
     expect(routeIdFromPath("/ui/Usage", "/ui")).toBe("usage");
@@ -296,9 +346,9 @@ describe("Route path contracts", () => {
     [agentRouteFromPath, "/settings/agents/research/tools/extra", ""],
     [memoryTabFromPath, "/settings/memory//", ""],
     [memoryTabFromPath, "/settings/memory/unknown", ""],
-    [memoryTabFromPath, "/settings/memory/dreams/extra", ""],
+    [memoryTabFromPath, "/settings/memory/memories/extra", ""],
     [routeIdFromPath, "/settings/memory/unknown", ""],
-    [routeIdFromPath, "/settings/memory/dreams/extra", ""],
+    [routeIdFromPath, "/settings/memory/memories/extra", ""],
     [pluginCatalogIdFromPath, "/plugins/openclaw/linear/extra", ""],
     [pluginCatalogIdFromPath, "/plugins/openclaw/%2Flinear", ""],
     [pluginCatalogIdFromPath, "/plugins/openclaw/..", ""],

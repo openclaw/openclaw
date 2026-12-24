@@ -8,14 +8,15 @@ import type { PluginRegistry, PluginServiceRegistration } from "./registry-types
 import type { PluginServiceCronHost } from "./service-cron.js";
 import type { PluginServiceSchedulerOwner } from "./service-scheduler.js";
 
+export type PluginServiceStop = () => Promise<void | { errors: readonly unknown[] }>;
+
 export type PluginServicesHandle = {
   reload: (config: OpenClawConfig, serviceIds: ReadonlySet<string>) => Promise<void>;
-  stop: (options?: {
-    strict: true;
-    /** Wall-clock epoch deadline, converted to elapsed time when stop starts. */
-    deadlineAtMs?: number;
-    pluginIds?: ReadonlySet<string>;
-  }) => Promise<void | { errors: readonly unknown[] }>;
+  stop: (
+    options?:
+      | { strict: true; deadlineAtMs?: number; pluginIds?: ReadonlySet<string> }
+      | { deferDiagnosticsExporters: (stop: PluginServiceStop) => void },
+  ) => ReturnType<PluginServiceStop>;
 };
 
 export type StartPluginServicesParams = {
@@ -42,7 +43,6 @@ export type PreparedPluginServicesParams = Omit<
   publication: { callback: ((handle: PluginServicesHandle) => void) | undefined };
 };
 
-/** An issued service attempt retains cleanup custody across registry handoffs. */
 export type OwnedPluginService = {
   owner: PluginServicesOwner;
   id: string;

@@ -13,9 +13,11 @@ unset PR_REPOSITORY_URL PR_REPOSITORY_SELECTOR PR_REPOSITORY_HOST
 repo_root() {
   # The entrypoint freezes this identity before a linked wrapper can delete
   # its source directory. Post-removal checks must use the same owner.
+  # Bash 5.1/5.2 reuse the pre-trap status for bare return inside EXIT traps.
+  # Preserve the actual lookup/output status so lock teardown can finish.
   if [ -n "${canonical_repo_root:-}" ]; then
     printf '%s\n' "$canonical_repo_root"
-    return
+    return "$?"
   fi
   # Resolve canonical repository root from git common-dir so wrappers work
   # the same from main checkout or any linked worktree.
@@ -25,7 +27,7 @@ repo_root() {
 
   if common_git_dir=$(pr_git -C "$base_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
     (cd "$(dirname "$common_git_dir")" && pwd)
-    return
+    return "$?"
   fi
 
   # Fallback for environments where git common-dir is unavailable.
@@ -180,11 +182,14 @@ validate_prep_baseline_transition() {
   # Replay once before observing live authority. The private facts stay in this
   # recovery invocation; retry must reconstruct them from the admitted journal.
   PREP_TRANSITION_FACTS=$(node "$helper" validate-transition \
-    "$pr" "$source" "$target" "$branch" "$root" "$PR_OPERATION_LOCK_REF" "$PR_OPERATION_LOCK_OWNER_OID") || return 1
+    "$pr" "$source" "$target" "$branch" "$root" "$PR_OPERATION_LOCK_REF" "$PR_OPERATION_LOCK_OWNER_OID" "${PR_MAIN_SHA:-}") || return 1
   validate_review_transition_state "$pr" "$source" "$target" || return 1
   observation=$(cat .local/pr-meta.json) || return 1
   archive=$(printf '%s' "$PREP_TRANSITION_FACTS" | jq -er '.binding | @base64d | fromjson | .archive') || return 1
   revalidate_baseline_publication "$pr" "$observation" "$source" "$archive" || return 1
+  if printf '%s' "$PREP_TRANSITION_FACTS" | jq -e '.binding | @base64d | fromjson | .version == 2 and .purpose == "proof"' >/dev/null; then
+    require_proof_publication_custody "$pr" proof || return 1
+  fi
   if [ "$command" = install-transition ]; then
     PREP_TRANSITION_FACTS=$(printf '%s' "$PREP_TRANSITION_FACTS" | node "$helper" install-transition \
       "$pr" "$source" "$target" "$branch" "$root" "$PR_OPERATION_LOCK_REF" "$PR_OPERATION_LOCK_OWNER_OID") || return 1
@@ -289,9 +294,9 @@ recover_review_transition() {
       pr_git update-ref --no-deref "refs/heads/$branch" "$target" "$source" || return 1
     fi
   elif [ "$mode" = "branch" ]; then
-    pr_git checkout -B "$branch" "$target" || return 1
+    GIT_NO_LAZY_FETCH=1 pr_git checkout -B "$branch" "$target" || return 1
   else
-    pr_git checkout --detach "$target" || return 1
+    GIT_NO_LAZY_FETCH=1 pr_git checkout --detach "$target" || return 1
   fi
 
   local actual_branch
@@ -318,6 +323,28 @@ review_transition_recover() {
     "$PR_WORKFLOW_SOURCE_REVISION" "$PR_WORKFLOW_BINDING_OID"
 }
 
+recover_missing_worktree() {
+  local mode="$1" pr="$2" plan="$3" seal="$4" root state
+  # Containment-only entry must not replay a transition, fetch, or replace refs.
+  enter_worktree "$pr" false true || return 1
+  root=$(repo_root) || return 1
+  state=$(pr_worktree_state "$PWD" "" entry) || return 1
+  merge_outcome_load_local "$pr" || return 1
+  # Native cleanup runs after the completion comment, before phase complete.
+  [ -n "$MERGE_OUTCOME_OID" ] && printf '%s\n' "$MERGE_OUTCOME_RECORD" |
+    jq -e '.version == 1 and (.phase == "merged" or .phase == "commented" or .phase == "complete") and .accepted == true' >/dev/null || {
+      echo "Worktree recovery requires a validated accepted merge outcome." >&2
+      return 1
+    }
+  mark_pr_operation_side_effects_started || return 1
+  # Do not retain a shell cwd in the damaged checkout during holder admission.
+  cd "$root" || return 1
+  node "$(dirname "${BASH_SOURCE[0]}")/worktree-recovery.mjs" \
+    "$mode" "$pr" "$plan" "$seal" "$root" "$PR_OPERATION_LOCK_REF" \
+    "$PR_OPERATION_LOCK_OWNER_OID" "$PR_WORKFLOW_SOURCE_REVISION" \
+    "$PR_WORKFLOW_BINDING_OID" "$MERGE_OUTCOME_OID" "$state"
+}
+
 checkout_pr_worktree_target() {
   local pr="$1"
   local target_ref="$2"
@@ -332,7 +359,12 @@ checkout_pr_worktree_target() {
 
   local source target mode=detached
   source=$(pr_git rev-parse HEAD) || return 1
-  target=$(pr_git rev-parse "$target_ref^{commit}") || return 1
+  # A lazy commit fetch sends no haves and can download all reachable history.
+  # Acquire missing commits through the filtered, negotiating source owner first.
+  target=$(GIT_NO_LAZY_FETCH=1 pr_git rev-parse --verify "$target_ref^{commit}" 2>/dev/null) || {
+    fetch_canonical_ref "$target_ref" --no-write-fetch-head || return 1
+    target=$(GIT_NO_LAZY_FETCH=1 pr_git rev-parse --verify "$target_ref^{commit}") || return 1
+  }
   require_no_ignored_transition_paths "$pr" "$source" "$target" || return 1
   [ -z "$branch" ] || mode=branch
   write_review_transition_journal "$pr" "$source" "$target" "$mode" "$branch" || return 1
@@ -340,12 +372,19 @@ checkout_pr_worktree_target() {
 }
 
 fetch_canonical_ref() {
-  local refspec="$1" root source git_dir promisor filter=""
+  local refspec="$1" root source
   shift
   root=$(repo_root) || return 1
-  source=$(pr_git -C "$root" remote get-url origin) || return 1
-  git_dir=$(pr_git rev-parse --absolute-git-dir) || return 1
   # Resolve relative URLs at the canonical root; ignore worktree origin/refmaps.
+  source=$(pr_git -C "$root" remote get-url origin) || return 1
+  fetch_source_with_canonical_promisor "$source" "$refspec" "$@"
+}
+
+fetch_source_with_canonical_promisor() {
+  local source="$1" refspec="$2" root git_dir promisor filter=""
+  shift 2
+  root=$(repo_root) || return 1
+  git_dir=$(pr_git rev-parse --absolute-git-dir) || return 1
   # Other PRs and ordinary fetches own shared refs and the root FETCH_HEAD.
   # Automatic maintenance can prune unrelated worktree metadata, even on fetch.
   set -- fetch --no-auto-maintenance --no-tags --refmap= "$@" "$source" "$refspec"
@@ -354,6 +393,8 @@ fetch_canonical_ref() {
     filter=$(pr_git -C "$root" config --get remote.origin.partialclonefilter) || [ "$?" -eq 1 ] || return 1
     if [ -n "$filter" ]; then
       # Literal URLs lose origin's filter; --filter would persist a new remote.
+      # Without a filter the pack is not a promisor pack, and Git's connectivity
+      # check then parses every promisor object in the repository.
       # Project the canonical promisor settings only for this fetch.
       set -- "--config-env=remote.$source.promisor=PR_CANONICAL_FETCH_PROMISOR" \
         "--config-env=remote.$source.partialclonefilter=PR_CANONICAL_FETCH_FILTER" "$@"
@@ -371,8 +412,36 @@ fetch_canonical_main() {
   fi
 }
 
+published_pr_objects_present() (
+  local head="$1" predecessor="$2" commits parents missing
+  local -a revisions
+  export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=
+  [ "$(pr_git --no-lazy-fetch rev-parse --verify HEAD)" = "$head" ] || return 1
+  parents=$(pr_run_bounded pr_git --no-lazy-fetch log --no-show-signature --no-decorate \
+    --no-notes --format='%H %P' --first-parent --max-count=33 "$head" -- 2>/dev/null) || return 1
+  commits=$(printf '%s\n' "$parents" | awk -v predecessor="$predecessor" -v main="$PR_MAIN_SHA" '
+    $1 == predecessor { found = 1; exit }
+    NF != 2 && !(NF == 3 && $3 == main) { exit 1 }
+    { printf "%s ", $1 }
+    END { if (!found) exit 1 }
+  ') || return 1
+  [ -n "$commits" ] || return 1
+  IFS=' ' read -r -a revisions <<< "$commits"
+  missing=$(pr_run_bounded pr_git --no-lazy-fetch rev-list --objects --no-walk --quiet \
+    --missing=print "${revisions[@]}" -- 2>/dev/null) && [ -z "$missing" ]
+)
+
+published_pr_ref_is_idle() {
+  local common gitdir
+  common=$(pr_git rev-parse --path-format=absolute --git-common-dir) || return 1
+  for gitdir in "$common" "$common"/worktrees/*; do
+    [ ! -e "$gitdir/rebase-merge" ] && [ ! -e "$gitdir/rebase-apply" ] &&
+      [ ! -e "$gitdir/BISECT_START" ] || return 1
+  done
+}
+
 fetch_pr_head() {
-  local pr="$1" expected_sha="$2" destination="${3:-}"
+  local pr="$1" expected_sha="$2" destination="${3:-}" published_from="${5:-}"
   if ! [[ "$expected_sha" =~ ^[0-9a-f]{40}$ ]]; then
     echo "PR head acquisition requires a full lowercase commit SHA for #$pr." >&2
     return 1
@@ -392,21 +461,33 @@ fetch_pr_head() {
     echo "PR head changed before acquisition (expected $expected_sha, live $observed_sha). Re-run review-init." >&2
     return 1
   fi
-  before_identity=$(printf '%s\n' "$before" | jq -cS '{number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner}') || return 1
+  before_identity=$(printf '%s\n' "$before" | pr_identity_json '{number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner}' -cS) || return 1
   refspec="$expected_sha"
   [ -z "$destination" ] || refspec="+$expected_sha:$destination"
-  local reused=false local_ref="" visibility_status=0
+  local reused=false local_ref="" current_ref="" visibility_status=0
   if [ -n "$destination" ]; then
     pr_git config --get-regexp '^(fetch|transfer)\.hiderefs$' >/dev/null 2>&1 || visibility_status=$?
     if [ "$visibility_status" -eq 1 ]; then
       local_ref=$(GIT_NO_LAZY_FETCH=1 pr_git --no-lazy-fetch for-each-ref \
         --format='%(refname) %(objectname) %(objecttype) %(symref)' "$destination" 2>/dev/null) || local_ref=""
       if [ "$local_ref" = "$destination $expected_sha commit " ]; then
-        # A dangling commit can need objects that fetch repairs. Reuse only the
-        # already-bound ref, retaining Git's checked-out/rebasing branch refusal.
         GIT_NO_LAZY_FETCH=1 pr_git branch --force --no-track \
           "${destination#refs/heads/}" "$expected_sha" || return 1
         reused=true
+      elif [[ "$published_from" =~ ^[0-9a-f]{40}$ ]] &&
+        [ "$local_ref" = "$destination $published_from commit " ] &&
+        published_pr_objects_present "$expected_sha" "$published_from" && published_pr_ref_is_idle; then
+        current_ref=$(GIT_NO_LAZY_FETCH=1 pr_git --no-lazy-fetch for-each-ref \
+          --format='%(refname) %(objectname) %(objecttype) %(symref)%09%(worktreepath)' "$destination") || return 1
+        if [ "${current_ref%%$'\t'*}" != "$local_ref" ]; then
+          echo "Local PR ref changed during acquisition for #$pr. Re-run review-init." >&2
+          return 1
+        fi
+        if [ "$current_ref" = "$local_ref"$'\t' ]; then
+          GIT_NO_LAZY_FETCH=1 pr_git update-ref --no-deref -m 'publish prepared PR head' \
+            "$destination" "$expected_sha" "$published_from" || return 1
+          reused=true
+        fi
       fi
     fi
   fi
@@ -421,7 +502,7 @@ fetch_pr_head() {
     return 1
   fi
   after=$(read_pr_observation "$pr") || return 1
-  after_identity=$(printf '%s\n' "$after" | jq -cS '{number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner}') || return 1
+  after_identity=$(printf '%s\n' "$after" | pr_identity_json '{number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner}' -cS) || return 1
   if [ "$after_identity" != "$before_identity" ]; then
     echo "PR head changed during acquisition for #$pr. Re-run review-init." >&2
     return 1
@@ -449,7 +530,9 @@ provision_pr_worktree() {
     # The trusted wrapper pins installed packages; caller module-dir overrides
     # must not redirect this source loader or reconcile its dependency links.
     unset PNPM_CONFIG_MODULES_DIR pnpm_config_modules_dir npm_config_modules_dir
-    TSX_TSCONFIG_PATH="$provisioner_dir/../../tsconfig.json" \
+    # Bind startup diagnostics and descendants as well as explicit store calls.
+    OPENCLAW_STATE_DIR="$root/.local/pr-state" \
+      TSX_TSCONFIG_PATH="$provisioner_dir/../../tsconfig.json" \
       node --import "$provisioner_dir/../tsx.mjs" "$provisioner_dir/worktree-provision.mts" \
         "$root" "$pr" "$seed_sha" "$PR_OPERATION_LOCK_REF" "$PR_OPERATION_LOCK_OWNER_OID"
   ) || return 1
@@ -553,8 +636,8 @@ verify_pr_metadata_identity() {
       all(.baseRefOid,.headRefOid; type == "string" and test("^[0-9a-f]{40}$")) and
       all(.baseRefName,.headRefName; type == "string" and length > 0)) |
     {number,url,baseRefOid,headRefOid,baseRefName,headRefName,headRepository,headRepositoryOwner}'
-  before_identity=$(printf '%s\n' "$before" | jq -ceS --argjson pr "$pr" "$identity_filter") || return 1
-  if ! after_identity=$(printf '%s\n' "$after" | jq -ceS --argjson pr "$pr" "$identity_filter") ||
+  before_identity=$(printf '%s\n' "$before" | pr_identity_json "$identity_filter" -ceS --argjson pr "$pr") || return 1
+  if ! after_identity=$(printf '%s\n' "$after" | pr_identity_json "$identity_filter" -ceS --argjson pr "$pr") ||
     [ "$before_identity" != "$after_identity" ]; then
     echo "PR base/head or repository identity changed or became unavailable while collecting file metadata for #$pr. Retry review initialization." >&2
     return 1
@@ -776,6 +859,51 @@ gc_finalized_task() (
   fi
 )
 
+# Explicit selections authorize these current refs, not a historical branch
+# incarnation inferred from its reserved name or retained ancestry.
+gc_orphan_pr_refs() (
+  local key
+  [ -z "${GIT_CONFIG+x}" ] || { echo "Orphan-ref recovery refuses inherited GIT_CONFIG." >&2; return 1; }
+  for key in GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_ATTR_SOURCE GIT_GRAFT_FILE; do
+    [ -z "${!key:-}" ] || { echo "Orphan-ref recovery refuses inherited $key." >&2; return 1; }
+  done
+  # Prove physical history without replacement refs or legacy graft files.
+  export GIT_NO_REPLACE_OBJECTS=1
+  local dry_run="$1" pr="$2" expected="$3"
+  shift 3
+  local root graft existing lock_ref="" lock_oid=""
+  local MERGE_OUTCOME_REF MERGE_OUTCOME_OID MERGE_OUTCOME_RECORD MERGE_REPO
+  local MERGE_REPO_URL MERGE_REPO_HOST MERGE_REPO_NAME MERGE_TRANSPORT MERGE_ENTRY_OBSERVATION
+  root=$(repo_root) || return 1
+  cd "$root" || return 1
+  graft=$(pr_git rev-parse --git-path info/grafts) || return 1
+  if [ -e "$graft" ] || [ -L "$graft" ]; then
+    echo "Orphan-ref recovery refuses legacy graft metadata." >&2
+    return 1
+  fi
+  if [ "$dry_run" = true ]; then
+    existing=$(pr_git for-each-ref --format='%(refname)' -- "refs/openclaw/pr-operation-locks/$pr" 2>&1) || return 1
+    [ -z "$existing" ] || { echo "Preserving orphan refs: native PR operation requires recovery or release." >&2; return 1; }
+  else
+    try_acquire_pr_operation_lock "$pr" || return 1
+    lock_ref="$PR_OPERATION_LOCK_REF"
+    lock_oid="$PR_OPERATION_LOCK_OWNER_OID"
+    trap release_pr_operation_lock EXIT
+  fi
+  merge_outcome_init "$pr" || return 1
+  [ "$MERGE_OUTCOME_OID" = "$expected" ] &&
+    printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e '
+      .version == 1 and .accepted == true and (.phase | IN("merged","commented","complete"))
+    ' >/dev/null || { echo "Preserving orphan refs: select the exact accepted version-1 merged receipt." >&2; return 1; }
+  merge_outcome_read_remote "$pr" true || return 1
+  printf '%s\n%s\n' "$MERGE_OUTCOME_RECORD" "$MERGE_REMOTE_OBSERVATION" | jq -se '
+    .[0] as $record | .[1].pr |
+    .state == "MERGED" and .id == $record.prId and .baseRefName == $record.base and
+    .headRefOid == ($record.headDrift.mergedHead // $record.head) and .mergeCommit.oid == $record.landed
+  ' >/dev/null || { echo "Preserving orphan refs: live merged PR identity differs from the receipt." >&2; return 1; }
+  node "${BASH_SOURCE[0]%/*}/orphan-refs.mjs" "$root" "$pr" "$expected" "$dry_run" "$lock_ref" "$lock_oid" "$@"
+)
+
 gc_pr_worktrees() {
   local dry_run="${1:-false}" selected_pr="${2:-}"
   [ -z "$selected_pr" ] || is_canonical_pr_number "$selected_pr" || return 2
@@ -848,7 +976,12 @@ gc_pr_worktrees() {
           removed=$((removed + 1))
           selected_status=0
         else
-          echo "skipping $dir (cleanup incomplete)"
+          if [ "$PR_WORKTREE_CLEANUP_REMOVED" = true ]; then
+            echo "removed $dir (PR #$pr state=$state); local branch cleanup incomplete"
+            removed=$((removed + 1))
+          else
+            echo "skipping $dir (cleanup incomplete)"
+          fi
         fi
         ;;
     esac

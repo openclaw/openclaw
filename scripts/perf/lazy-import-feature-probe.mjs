@@ -7,7 +7,6 @@ import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
 
-// Run each mode in a fresh process; traced counts and untraced latency need separate runs.
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {

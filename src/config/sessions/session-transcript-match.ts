@@ -17,7 +17,6 @@ import { isSessionTranscriptProjectionUnavailableError } from "./session-transcr
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
-/** Disk reads and matching belong to the existing read-only history worker. */
 export async function findTranscriptEvent(
   scope: SessionTranscriptReadScope,
   match: SessionTranscriptEventMatch,
@@ -48,7 +47,6 @@ export async function findTranscriptEvent(
   const target = await prepareSqliteTranscriptReadScope(captured);
   assertStateCurrent();
   const options = toDatabaseOptions(target);
-  // Retain one physical target through reads, cold restoration and owner revalidation.
   target.path = resolveOpenClawAgentSqlitePath(options);
   return await withSessionHistoryWorkerDatabase(options, async (owner) => {
     const assertCurrent = () => {

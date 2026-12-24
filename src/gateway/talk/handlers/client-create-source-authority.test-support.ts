@@ -1,6 +1,5 @@
 import { copyFileSync, readFileSync, renameSync, unlinkSync } from "node:fs";
 import { expect, it, vi } from "vitest";
-import { captureGatewayToolReceiptAssertion } from "../../../agents/tools/gateway-caller-context.js";
 import {
   loadSessionEntry,
   replaceSessionEntry,
@@ -78,7 +77,7 @@ export function registerClientCreateSourceAuthorityTests(harness: SourceAuthorit
     },
   );
 
-  it("refuses ordinary voice creation when its session changes during worker preparation", async () => {
+  it("refuses ordinary voice creation when its session changes during write admission", async () => {
     const voiceSessionId = "voice-revoked-before-commit";
     const fixture = browser(voiceSessionId);
     let creatingVoice = false;
@@ -95,7 +94,7 @@ export function registerClientCreateSourceAuthorityTests(harness: SourceAuthorit
         }
       });
     setObserver((request, run) => {
-      if (creatingVoice && !revoked && request.stage === "prepare") {
+      if (creatingVoice && !revoked && request.stage === "transaction") {
         replaceSessionEntrySync(
           { agentId: "main", sessionKey },
           { sessionId: "replacement", updatedAt: Date.now() },
@@ -116,10 +115,8 @@ export function registerClientCreateSourceAuthorityTests(harness: SourceAuthorit
   });
 
   it.each([
-    ...["commit", "transport"].flatMap((guard) =>
-      [false, true].map((revoked) => ({ replacement: false, guard, revoked })),
-    ),
-    ...["commit", "receipt", "transport"].flatMap((guard) =>
+    ...[false, true].map((revoked) => ({ replacement: false, guard: "commit", revoked })),
+    ...["commit", "receipt"].flatMap((guard) =>
       [false, true].map((revoked) => ({ replacement: true, guard, revoked })),
     ),
   ])(
@@ -185,21 +182,12 @@ export function registerClientCreateSourceAuthorityTests(harness: SourceAuthorit
         }
         return true;
       };
-      const authority =
-        guard === "transport"
-          ? {
-              hasCurrentClientAuthority: replacement ? assertSdkCurrent : readSdkCurrent,
-            }
-          : {
-              sessionMutationCommitGuard:
-                guard === "receipt"
-                  ? captureGatewayToolReceiptAssertion(
-                      composeSessionSourceAssertion([
-                        captureExternalSessionCommitGuard(assertSdkCurrent),
-                      ]),
-                    )
-                  : assertSdkCurrent,
-            };
+      const authority = {
+        sessionMutationCommitGuard:
+          guard === "receipt"
+            ? composeSessionSourceAssertion([captureExternalSessionCommitGuard(assertSdkCurrent)])
+            : assertSdkCurrent,
+      };
       let change: Promise<unknown> | undefined;
       try {
         if (replacement) {
@@ -220,9 +208,7 @@ export function registerClientCreateSourceAuthorityTests(harness: SourceAuthorit
         }
         expect(fixture.reply?.[0], fixture.reply?.[2]?.message).toBe(!revoked);
         if (revoked) {
-          expect(fixture.reply?.[2]?.message).toContain(
-            !replacement && guard === "transport" ? "Gateway requester authority changed" : error,
-          );
+          expect(fixture.reply?.[2]?.message).toContain(error);
           expect(clientVoiceSessionTesting.readRecord("main", voiceSessionId)).toBeUndefined();
           expect(fixture.cancelBrowserSession).toHaveBeenCalledOnce();
         } else {

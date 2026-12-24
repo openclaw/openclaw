@@ -41,13 +41,15 @@ export const createTuiEventHandlersHarness = (
     localMode?: boolean;
     refreshSessionInfo?: () => Promise<void>;
     streamingWatchdogMs?: number;
+    pauseMessageQueue?: () => void;
   },
   loadHistory = vi.fn<() => Promise<TuiHistoryLoadResult>>(async () => ({
     loaded: true,
     runOutcome: { state: "completed" },
   })),
 ) => {
-  const { localMode, refreshSessionInfo, streamingWatchdogMs, ...overrides } = params ?? {};
+  const { localMode, refreshSessionInfo, streamingWatchdogMs, pauseMessageQueue, ...overrides } =
+    params ?? {};
   const state = makeTuiState({ activeChatRunId: "run-1", ...overrides });
   const programStates: string[] = [];
   const programStatus = createTuiProgramStatusReporter({
@@ -57,6 +59,7 @@ export const createTuiEventHandlersHarness = (
   const localBtwRunIds = new Set<string>();
   const context = {
     state,
+    pauseMessageQueue,
     chatLog: createMockChatLog(),
     btw: createMockBtwPresenter(),
     tui: { requestRender: vi.fn() },

@@ -161,9 +161,7 @@ async function waitForGateway(child: ChildProcess, logPath: string, port: number
       if (response.ok) {
         return;
       }
-    } catch {
-      // Readiness is authoritative only after the HTTP endpoint responds.
-    }
+    } catch {}
     await delay(200);
   }
   const logs = await fs.readFile(logPath, "utf8").catch(() => "");
@@ -223,7 +221,6 @@ it("installs trusted Prometheus metrics with scoped HTTP access", async ({ signa
   const registry = await startRegistry(root, tarballPath, signal);
   const env = isolatedEnv(root, registry);
 
-  // E2E setup owns shared dist; a child rebuild can delete running siblings' chunks.
   await execFileAsync(
     process.execPath,
     [
@@ -242,7 +239,6 @@ it("installs trusted Prometheus metrics with scoped HTTP access", async ({ signa
     env,
   );
   const gatewayClosed = once(gateway, "close", { signal });
-  // Setup can fail before this waiter is awaited; afterEach still owns forced cleanup.
   void gatewayClosed.catch(() => {});
   await closeLog();
   await waitForGateway(gateway, gatewayLog, gatewayPort);
@@ -322,15 +318,11 @@ it("installs trusted Prometheus metrics with scoped HTTP access", async ({ signa
         signal,
       );
     } finally {
-      // A settlement race does not cancel its work. Stop the request/timer and
-      // settle the loop before Gateway and temporary-state cleanup can begin.
       controller.abort();
       await pending.catch(() => {});
     }
   };
 
-  // Readiness retains a sampler snapshot; diagnostics reach the exporter asynchronously.
-  // Exact per-window arithmetic belongs to the controlled producer in service.event-loop.test.
   let previous = { count: 0, sum: 0, observed: 0 };
   for (let window = 0; window < 2; window++) {
     const current = await waitForExportedWindow(previous.count);
@@ -342,7 +334,6 @@ it("installs trusted Prometheus metrics with scoped HTTP access", async ({ signa
     expect(current.lines.join("\n")).not.toMatch(/\{(?!le=)/u);
     previous = current;
   }
-  // Background sampling may publish windows between full-Gateway scrapes.
   for (let scrape = 0; scrape < 2; scrape++) {
     const current = await scrapeEventLoopMetrics();
     expect(current.count).toBeGreaterThanOrEqual(previous.count);
@@ -350,7 +341,6 @@ it("installs trusted Prometheus metrics with scoped HTTP access", async ({ signa
     expect(current.observed).toBeGreaterThanOrEqual(previous.observed);
     previous = current;
   }
-  // Graceful stop drains startup work; the forced reaper is cleanup only.
   expect(gateway.kill("SIGTERM")).toBe(true);
   await gatewayClosed;
   expect(gateway).toMatchObject({ exitCode: 0, signalCode: null });

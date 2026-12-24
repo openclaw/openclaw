@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
-# Installs OpenClaw from a prepared package tarball, installs @openclaw/codex
-# from a registry/git/tarball spec, and verifies a live Codex app-server turn.
+
+
 set -Eeuo pipefail
 
 SCRIPT_ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -54,7 +54,7 @@ if [[ -z "$SESSION_STORE_CONTRACT" ]]; then
   if [[ -f "$CANDIDATE_ROOT/src/config/sessions/session-accessor.sqlite-contract.ts" ]]; then
     SESSION_STORE_CONTRACT="sqlite"
   else
-    # Trusted current harnesses also validate frozen targets from before the SQLite cutover.
+
     SESSION_STORE_CONTRACT="legacy-json"
   fi
 fi
@@ -63,13 +63,13 @@ if [[ -z "$BINDING_STORE_CONTRACT" ]]; then
   if [[ -f "$CANDIDATE_ROOT/extensions/codex/src/app-server/session-binding-meta.ts" ]]; then
     BINDING_STORE_CONTRACT="plugin-kv"
   else
-    # Frozen targets before the binding-store migration persist a session sidecar.
+
     BINDING_STORE_CONTRACT="legacy-sidecar"
   fi
 fi
-# Frozen candidates continue after omitted finality; current candidates require false.
-# The contract moved to dynamic-tool-source-reply.ts with tool-authored source replies
-# (#164558); older candidates define it in dynamic-tools.ts.
+
+
+
 FOLLOWTHROUGH_PROGRESS_FINAL_MODE="legacy"
 for progress_contract_file in dynamic-tool-source-reply.ts dynamic-tools.ts; do
   if grep -q 'continuesSourceReplyProgress' \
@@ -79,8 +79,8 @@ for progress_contract_file in dynamic-tool-source-reply.ts dynamic-tools.ts; do
   fi
 done
 run_log=""
-# Signal traps inherit the harness function's log redirection. Reserve the original stdout
-# so EXIT cleanup cannot print the failure tail back into the log it is reading.
+
+
 exec 3>&1
 
 cleanup() {
@@ -121,8 +121,8 @@ configure_codex_plugin_registry_candidate() {
   local container_path="/tmp/$(basename "$source_path")"
   local package_json
 
-  # Local npm-pack installs must stay untrusted. Serve the exact candidate through the
-  # fixture registry so this lane exercises the post-publish official install shape.
+
+
   package_json="$(tar -xOf "$source_path" package/package.json)"
   CODEX_PLUGIN_REGISTRY_PACKAGE="$(
     node -e '
@@ -505,6 +505,10 @@ Live release follow-through check.
 This is a Node.js test container: use node for any inline scripting needed for
 the workspace work below. Do not assume a python executable is installed.
 
+This run has a private current-conversation reply sink, not an external channel.
+For both message sends below, omit channel, target, to, channelId, and targets.
+The current conversation is selected by the run context; do not invent a route.
+
 First call message(action=send) $FOLLOWTHROUGH_PROGRESS_INSTRUCTION and send exactly
 $FOLLOWTHROUGH_PROGRESS_MARKER to this conversation. Make this progress send
 your only tool call in this step,
@@ -539,6 +543,8 @@ else
 fi
 echo "followthrough_agent_status: $followthrough_status stdout_bytes=$(wc -c </tmp/openclaw-codex-followthrough.json 2>/dev/null || printf 0) stderr_bytes=$(wc -c </tmp/openclaw-codex-followthrough.err 2>/dev/null || printf 0)"
 openclaw_e2e_print_log /tmp/openclaw-codex-followthrough.log
+node scripts/e2e/lib/codex-npm-plugin-live/assertions.mjs \
+  diagnose-followthrough "$FOLLOWTHROUGH_SESSION_ID"
 if [ "$followthrough_status" -ne 0 ]; then
   dump_debug_logs "$followthrough_status"
   exit "$followthrough_status"

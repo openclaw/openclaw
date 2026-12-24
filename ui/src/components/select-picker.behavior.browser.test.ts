@@ -1,5 +1,5 @@
 import { createSignal, flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { allMutationObserverOptions } from "../test-helpers/dom-probe.ts";
 import { cleanupSolid, mountSolid } from "../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
@@ -7,7 +7,6 @@ import { Picker, type PickerParams, type PickerOption } from "./select-picker.ts
 import overlayStyles from "./solid/overlay.css?inline";
 import "../styles/base.css";
 
-// Geometry assertions measure the settled list, not the Select entry scale.
 document.documentElement.style.setProperty("--select-enter-duration", "0s");
 
 const options: PickerOption[] = [
@@ -25,7 +24,10 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-async function mount(overrides: Partial<PickerParams<PickerOption>> = {}) {
+async function mount(
+  overrides: Partial<PickerParams<PickerOption>> = {},
+  containerTag: "div" | "label" = "div",
+) {
   const params: PickerParams<PickerOption> = {
     label: "Model",
     value: "fixture/anchor",
@@ -34,7 +36,7 @@ async function mount(overrides: Partial<PickerParams<PickerOption>> = {}) {
     onChange: vi.fn(),
     ...overrides,
   };
-  const container = document.createElement("div");
+  const container = document.createElement(containerTag);
   document.body.append(container);
   const mountTarget = document.createElement("div");
   container.append(mountTarget);
@@ -68,14 +70,7 @@ async function mount(overrides: Partial<PickerParams<PickerOption>> = {}) {
     trigger.click();
     await picker.updateComplete;
   };
-  const openSearch = async () => {
-    if (!picker.querySelector("input")) {
-      picker.querySelector<HTMLButtonElement>(".header-search__toggle")!.click();
-      await picker.updateComplete;
-    }
-  };
   const search = async (value: string) => {
-    await openSearch();
     const input = picker.querySelector<HTMLInputElement>("input")!;
     input.value = value;
     input.dispatchEvent(new InputEvent("input", { bubbles: true }));
@@ -95,10 +90,79 @@ async function mount(overrides: Partial<PickerParams<PickerOption>> = {}) {
     await picker.updateComplete;
     return event;
   };
-  return { params, picker, trigger, open, openSearch, search, rows, key, update, container };
+  return { params, picker, trigger, open, search, rows, key, update, container };
 }
 
 describe("Picker", () => {
+  it("aligns flat choices on the icon column without indenting a text-only list", async () => {
+    const p = await mount({ searchable: false, options: options.slice(0, 2) });
+    await p.open();
+    const labelStart = (row: HTMLElement) =>
+      row.querySelector(".picker-select__label")!.getBoundingClientRect().left -
+      row.getBoundingClientRect().left;
+    const [first, second] = p.rows();
+    const plain = labelStart(first!);
+    await p.update({
+      renderLeading: (option) => {
+        if (option.value === options[0]!.value) {
+          return undefined;
+        }
+        const icon = document.createElement("span");
+        icon.style.width = "20px";
+        return icon;
+      },
+    });
+    expect(labelStart(second!)).toBeGreaterThan(plain);
+    expect(labelStart(first!)).toBe(labelStart(second!));
+    await p.update({ renderLeading: undefined });
+    expect(p.rows().map(labelStart)).toEqual([plain, plain]);
+  });
+
+  it("consumes option clicks inside a native label without reactivating its trigger", async () => {
+    const { page } = await import("vitest/browser");
+    const p = await mount({ searchable: false, renderLeading: () => "●" }, "label");
+    const labelText = document.createElement("span");
+    labelText.textContent = "Model field";
+    p.container.prepend(labelText);
+    if (!(p.container instanceof HTMLLabelElement)) {
+      throw new Error("Expected a native field label");
+    }
+    expect(p.container.control).toBe(p.trigger);
+    const bubbled = vi.fn();
+    p.container.addEventListener("click", bubbled);
+    for (const part of [".picker-select__label", ".picker-select__leading"]) {
+      await page.elementLocator(labelText).click();
+      await expect.element(p.trigger).toHaveAttribute("aria-expanded", "true");
+      const row = p.rows().find((option) => option.dataset.value === "fixture/aurora-large")!;
+      await page.elementLocator(row.querySelector<HTMLElement>(part)!).click();
+      await expect.element(p.trigger).toHaveAttribute("aria-expanded", "false");
+    }
+    expect(p.params.onChange).toHaveBeenCalledTimes(2);
+    expect(p.params.onChange).toHaveBeenLastCalledWith("fixture/aurora-large");
+    await page.elementLocator(p.trigger).click();
+    await expect.element(p.trigger).toHaveAttribute("aria-expanded", "true");
+    const disabled = p.rows().find((option) => option.getAttribute("aria-disabled") === "true")!;
+    disabled.click();
+    await p.picker.updateComplete;
+    expect(p.trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(p.params.onChange).toHaveBeenCalledTimes(2);
+    expect(
+      bubbled.mock.calls.some(([event]) => event.target === disabled && event.defaultPrevented),
+    ).toBe(true);
+  });
+
+  it("commits native keyboard selection once inside a label and retains trigger activation", async () => {
+    const { userEvent } = await import("vitest/browser");
+    const p = await mount({ searchable: false, options: options.slice(0, 3) }, "label");
+    p.trigger.focus();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    await expect.element(p.trigger).toHaveAttribute("aria-expanded", "false");
+    expect(p.params.onChange).toHaveBeenCalledExactlyOnceWith("fixture/aurora-large");
+    await userEvent.keyboard(" ");
+    await expect.element(p.trigger).toHaveAttribute("aria-expanded", "true");
+    expect(p.params.onChange).toHaveBeenCalledOnce();
+  });
+
   it("opens long lists as a phone sheet and keeps short or opted-out lists anchored", async () => {
     const media = window.matchMedia("(max-width: 640px)");
     const long = Array.from({ length: 9 }, (_, index) => ({
@@ -209,7 +273,6 @@ describe("Picker", () => {
       searchable: "always",
     });
     await p.open();
-    await p.openSearch();
     const search = p.picker.querySelector<HTMLInputElement>("input")!;
     for (const value of ["content", "trigger"]) {
       const row = p.rows().find((option) => option.dataset.value === value)!;
@@ -273,6 +336,7 @@ describe("Picker", () => {
   );
 
   it("starts revealing a windowed selection before animation frames resume", async () => {
+    await import("./select-picker-window.tsx");
     const frames = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(0);
     try {
       const p = await mount({
@@ -304,17 +368,18 @@ describe("Picker", () => {
         index === 750
           ? "A long description that wraps at the fixed picker width and must remain inside the viewport"
           : undefined,
-      disabled: index === 751,
+      get disabled() {
+        return index === 751;
+      },
     }));
     const p = await mount({
       options: choices,
       value: "model-750",
-      // This fixed-width fixture exercises the navigation contract independently of sizing.
       windowed: () => "",
     });
     p.container.style.width = "420px";
+    using beyondTarget = vi.spyOn(choices[900]!, "disabled", "get");
     await p.open();
-    await p.openSearch();
     const input = p.picker.querySelector<HTMLInputElement>("input")!;
     const viewport = p.picker.querySelector<HTMLElement>(".picker-select__options")!;
     const active = () => document.getElementById(input.getAttribute("aria-activedescendant")!);
@@ -335,9 +400,15 @@ describe("Picker", () => {
     expect(viewport.scrollTop).toBeGreaterThan(0);
     await p.key("ArrowDown");
     await expectActive("model-752", 753);
+    await p.update({ options: choices.with(0, { ...choices[0]!, label: "Updated" }) });
+    await expectActive("model-752", 753);
     await p.key("ArrowUp");
     await expectActive("model-750", 751);
-    // Input editing retains Home/End; the list's keyboard surface navigates all rows.
+    expect(beyondTarget).not.toHaveBeenCalled();
+    await p.key("ArrowDown");
+    await expectActive("model-752", 753);
+    await p.update({ options: choices.with(752, { ...choices[752]!, disabled: true }) });
+    await expectActive("model-750", 751);
     expect((await p.key("Home")).defaultPrevented).toBe(false);
     const listKey = async (key: string) => {
       viewport.dispatchEvent(
@@ -345,13 +416,32 @@ describe("Picker", () => {
       );
       flush();
     };
+    using offscreen = vi.spyOn(choices[500]!, "disabled", "get");
     await listKey("End");
     await expectActive("model-999", 1000);
     await listKey("Home");
     await expectActive("model-0", 1);
+    expect(offscreen).not.toHaveBeenCalled();
+    viewport.focus();
     await listKey("z");
-    await expectActive("model-999", 1000);
+    expect(document.activeElement).toBe(input);
+    await expectActive("model-0", 1);
     expect(p.params.onChange).not.toHaveBeenCalled();
+    await p.update({
+      options: [
+        { value: "first", label: "First", disabled: true },
+        ...choices,
+        { value: "last", label: "Last", disabled: true },
+      ],
+    });
+    await listKey("End");
+    await expectActive("model-999", 1001, 1002);
+    await listKey("Home");
+    await expectActive("model-0", 2, 1002);
+    await p.key("ArrowUp");
+    await expectActive("model-999", 1001, 1002);
+    await p.key("ArrowDown");
+    await expectActive("model-0", 2, 1002);
     await p.search("Model 0998");
     await expectActive("model-998", 1, 1);
     expect(p.rows()).toHaveLength(1);
@@ -425,6 +515,7 @@ describe("Picker", () => {
       await expect.element(p.trigger).toHaveAttribute("aria-expanded", "true");
       expect(p.params.onChange).not.toHaveBeenCalled();
       await userEvent.keyboard("{Enter}");
+      await expect.element(p.trigger).toHaveAttribute("aria-expanded", "false");
       expect(p.params.onChange).toHaveBeenCalledExactlyOnceWith(expected);
     },
   );
@@ -475,16 +566,15 @@ describe("Picker", () => {
     expect(p.rows().map((row) => row.dataset.value)).toEqual(["fixture/aurora-large"]);
     expect(p.trigger.textContent).toContain("Anchor");
     expect(p.params.onChange).not.toHaveBeenCalled();
-    await p.search("");
+    p.picker.querySelector<HTMLInputElement>("input")!.focus();
+    await p.key("Escape");
+    expect(p.picker.querySelector<HTMLInputElement>("input")!.value).toBe("");
     expect(p.rows()).toHaveLength(9);
     expect(p.rows()[0]?.textContent).toContain("Fixture provider");
-    await p.key("Escape");
-    expect(p.picker.querySelector("input")).toBeNull();
     await p.key("Escape");
     expect(document.activeElement).toBe(p.trigger);
     expect(p.params.onChange).not.toHaveBeenCalled();
     await p.open();
-    await p.openSearch();
     expect(p.picker.querySelector<HTMLInputElement>("input")!.value).toBe("");
     expect(p.rows()).toHaveLength(9);
   });
@@ -508,6 +598,9 @@ describe("Picker", () => {
         groupBy: (option) => (option.value === "group" ? { id: "group", label: text } : undefined),
       });
       await p.open();
+      const input = await p.search("Reference");
+      const active = () => document.getElementById(input.getAttribute("aria-activedescendant")!);
+      await waitForSolid(() => expect(active()?.dataset.value).toBe(reference));
       expect((await p.search(query)).value).toBe(query);
       expect(p.rows().map((row) => row.dataset.value)).toEqual([
         "label",
@@ -515,10 +608,38 @@ describe("Picker", () => {
         "description",
         "group",
       ]);
+      await p.key("ArrowDown");
+      await p.key("ArrowDown");
+      await waitForSolid(() => expect(active()?.dataset.value).toBe("group"));
       p.rows()[1]!.click();
       expect(p.params.onChange).toHaveBeenCalledExactlyOnceWith(reference);
     },
   );
+
+  it("commits a windowed keyboard choice without checking unrelated disabled states", async () => {
+    const choices = Array.from({ length: 256 }, (_, index) => ({
+      value: `model-${index}`,
+      label: `Model ${index}`,
+      get disabled() {
+        return index === 201;
+      },
+    }));
+    const p = await mount({ options: choices, value: "model-200", windowed: () => "" });
+    await p.open();
+    const input = p.picker.querySelector("input")!;
+    await p.key("ArrowDown");
+    await waitForSolid(() => {
+      const active = document.getElementById(input.getAttribute("aria-activedescendant")!);
+      expect(active?.dataset.value).toBe("model-202");
+    });
+    using offscreen = vi.spyOn(choices[100]!, "disabled", "get");
+    await p.key("Enter");
+    await waitForSolid(() =>
+      expect(p.params.onChange).toHaveBeenCalledExactlyOnceWith("model-202"),
+    );
+    expect(p.trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(offscreen).not.toHaveBeenCalled();
+  });
 
   it("commits an enabled visible choice once and skips disabled keyboard rows", async () => {
     const p = await mount();
@@ -556,22 +677,57 @@ describe("Picker", () => {
     expect(p.rows()).toHaveLength(8);
   });
 
-  it("announces no matches and leaves composition and text editing keys alone", async () => {
-    const p = await mount();
-    await p.open();
-    await p.search("not-present");
-    expect(p.rows()).toHaveLength(0);
-    expect(p.picker.querySelector<HTMLElement>('[role="status"]')!.hidden).toBe(false);
-    expect(p.picker.querySelector('[role="status"]')!.textContent?.trim()).toBe("No matches");
-    expect((await p.key(" ")).defaultPrevented).toBe(false);
-    expect((await p.key("Home")).defaultPrevented).toBe(false);
-    expect((await p.key("Enter", { isComposing: true })).defaultPrevented).toBe(false);
-    expect(p.params.onChange).not.toHaveBeenCalled();
-    const shortcut = vi.fn();
-    p.container.addEventListener("keydown", shortcut);
-    await p.key("x");
-    expect(shortcut).not.toHaveBeenCalled();
-  });
+  it.each(["flat", "grouped", "windowed", "page"])(
+    "keeps no-match feedback at the list origin and leaves editing keys alone (%s)",
+    async (presentation) => {
+      const { page } = await import("vitest/browser");
+      const initialViewport = { width: innerWidth, height: innerHeight };
+      onTestFinished(() => page.viewport(initialViewport.width, initialViewport.height));
+      await page.viewport(390, 844);
+      const p = await mount({
+        sheet: presentation === "page",
+        groupBy: presentation === "grouped" ? () => ({ id: "models", label: "Models" }) : undefined,
+        options:
+          presentation === "windowed"
+            ? [
+                ...options,
+                ...Array.from({ length: 101 }, (_, i) => ({
+                  value: `extra-${i}`,
+                  label: `Extra ${i}`,
+                })),
+              ]
+            : options,
+        windowed: presentation === "windowed" ? () => "" : undefined,
+      });
+      p.container.style.cssText = "position:relative;height:700px";
+      await p.open();
+      const menu = p.picker.querySelector<HTMLElement>(".picker-select__menu")!;
+      await expect.element(menu).toBeVisible();
+      await Promise.all(menu.getAnimations().map((animation) => animation.finished));
+      await p.search("Aurora Large");
+      await expect.poll(() => p.rows().length).toBe(1);
+      const resultTop = p.picker
+        .querySelector(".picker-select__options")!
+        .getBoundingClientRect().top;
+      const sheetHeight = menu.getBoundingClientRect().height;
+      await p.search("not-present");
+      expect(p.rows()).toHaveLength(0);
+      expect(p.picker.querySelector<HTMLElement>('[role="status"]')!.hidden).toBe(false);
+      expect(p.picker.querySelector('[role="status"]')!.textContent?.trim()).toBe("No matches");
+      await expect
+        .poll(() => p.picker.querySelector('[role="status"]')!.getBoundingClientRect().top)
+        .toBeCloseTo(resultTop, 0);
+      expect(menu.getBoundingClientRect().height).toBeCloseTo(sheetHeight, 0);
+      expect((await p.key(" ")).defaultPrevented).toBe(false);
+      expect((await p.key("Home")).defaultPrevented).toBe(false);
+      expect((await p.key("Enter", { isComposing: true })).defaultPrevented).toBe(false);
+      expect(p.params.onChange).not.toHaveBeenCalled();
+      const shortcut = vi.fn();
+      p.container.addEventListener("keydown", shortcut);
+      await p.key("x");
+      expect(shortcut).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps short menus compact, supports typeahead, and retains empty/unknown values", async () => {
     const p = await mount({
@@ -623,6 +779,28 @@ describe("Picker", () => {
     } finally {
       cleanupSolid();
       vi.useRealTimers();
+    }
+  });
+
+  it("keeps optional badges after the copy and before the selection controls", async () => {
+    const p = await mount({
+      value: "voice",
+      options: [
+        { value: "voice", label: "Voice", description: "Ready", badgeText: "Local" },
+        { value: "", label: "Default" },
+      ],
+    });
+    expect(p.trigger.getAttribute("aria-label")).toBe("Model: Voice · Local");
+    await p.open();
+    const [voice, plain] = p.rows();
+    const labelLeft = (row: HTMLElement) =>
+      row.querySelector(".picker-select__label")!.getBoundingClientRect().left;
+    expect(labelLeft(voice!)).toBe(labelLeft(plain!));
+    expect(plain!.querySelector(".picker-select__badge")).toBeNull();
+    for (const row of [voice!, p.trigger]) {
+      const badge = row.querySelector(".picker-select__copy + .picker-select__badge");
+      expect(badge?.textContent).toBe("Local");
+      expect(badge?.nextElementSibling).toBe(row.lastElementChild);
     }
   });
 

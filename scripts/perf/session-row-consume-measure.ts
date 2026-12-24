@@ -1,18 +1,3 @@
-/**
- * Owner benchmark for keyed subagent changes followed by a 100-row parent page.
- * --flow event instead consumes only the changed child and its parent.
- * 10,000 synthetic resident sessions / 100 agents; real registry read index,
- * row metadata context, relationship reader, and row materialization/presentation.
- * No Gateway, sockets, database, or model calls; this is owner evidence only.
- *
- * Save the original context and read-index modules before editing, then run:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-row-consume-measure.ts \
- *   --base-context .local/buf517/base-context.ts --base-index .local/buf517/base-index.ts
- * Omit both --base-* options for candidate. Repeat with --allocation separately;
- * alternate base/candidate then candidate/base. Default: 3,000 calls per arm.
- * Acceptance: equal verification/final digests, fewer unrelated row refreshes,
- * lower CPU/allocation per call. Setup, warmup, and byte verification are excluded.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -25,6 +10,7 @@ import { parseArgs } from "node:util";
 import type { SubagentRunReadRecord } from "../../src/agents/subagents/registry/subagent-registry-read.types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { MaterializedRow, Row } from "../../src/gateway/session-row-projection-record.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -75,7 +61,7 @@ process.env.OPENCLAW_HOME = stateDir;
 const [
   records,
   { createSessionRowProjectionContext },
-  { createSessionRowRelationReads },
+  { createSessionRowRelationReads, createSessionRowChildLinkOrder },
   { readSessionRowInputs, materializeSessionRow },
   { publishSubagentRunChanges },
 ] = await Promise.all([
@@ -117,25 +103,32 @@ for (let index = 0; index < sessions; index++) {
     collectorCompletion: { status: "done" },
   });
 }
-const owner = createSessionRowProjectionContext({
-  snapshotIdentity: () => snapshot,
-  prepare: async () => {},
-  runs: (ids) =>
-    ids
-      ? new Map(
-          [...ids].flatMap((id) => {
-            const row = runs.get(id);
-            return row ? [[id, row]] : [];
-          }),
-        )
-      : new Map(runs),
-});
+const owner = createSessionRowProjectionContext(
+  {
+    snapshotIdentity: () => snapshot,
+    prepare: async () => {},
+    runs: (ids) =>
+      ids
+        ? new Map(
+            [...ids].flatMap((id) => {
+              const row = runs.get(id);
+              return row ? [[id, row]] : [];
+            }),
+          )
+        : new Map(runs),
+  },
+  {
+    state: () => ({ cfg, epoch: sequence, disposed: false }),
+    prepareRegistry: () => undefined,
+  },
+);
 const rows = new Map<string, Row>();
 const byKey = new Map<string, Row>();
 const refs = new Map<string, Row>();
 const byParent = new Map<string, Set<string>>();
 const dirty = new Set<string>();
 const referenced = (reference: string) => refs.get(reference);
+const childLinkOrder = createSessionRowChildLinkOrder({ rows, byParent, referenced });
 function put(row: Row) {
   const id = records.identity(row);
   const previous = rows.get(id);
@@ -143,6 +136,9 @@ function put(row: Row) {
     byParent.get(ref)?.delete(id);
   }
   rows.set(id, row);
+  if (previous !== row) {
+    childLinkOrder.update(previous, row);
+  }
   byKey.set(row.key, row);
   refs.set(records.logicalSessionRowIdentity(row.agentId, row.key), row);
   for (const ref of row.parents) {
@@ -185,9 +181,16 @@ const relationships = createSessionRowRelationReads({
   rows,
   byParent,
   dirty,
+  storePaths: () => new Set(Array.from(rows.values(), (row) => row.storeTarget.storePath)),
+  matchStoredKey(storePath, key) {
+    const row = byKey.get(key);
+    return row?.storeTarget.storePath === storePath ? [row] : [];
+  },
+  pendingMetadata: new Set<string>(),
   referenced,
   readEntry: (row) => row.storedEntry,
   acquireEntry: (row) => row,
+  childLinkOrder,
 });
 for (const row of rows.values()) {
   const { inputs } = readSessionRowInputs({
@@ -218,9 +221,9 @@ const selected = [...rows.values()].filter(
 );
 assert.equal(selected.length, agents);
 let refreshes = 0;
-const readLinks = (row: Row) => {
+const readLinks = (row: Row, residentOnly?: boolean) => {
   refreshes++;
-  return relationships.readChildLinks(row);
+  return relationships.readChildLinks(row, residentOnly);
 };
 const matching = ({ key }: { key: string }) => {
   const row = byKey.get(key);
@@ -318,12 +321,7 @@ try {
   consumedRows = 0;
   global.gc?.();
   if (values.allocation) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const samples: number[] = [];
   const cpuStart = process.threadCpuUsage();
