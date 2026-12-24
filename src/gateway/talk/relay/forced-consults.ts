@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
   buildRealtimeVoiceAgentConsultWorkingResponse,
@@ -307,11 +308,16 @@ function speakForcedConsult(
   prompt: string,
 ): void {
   const epoch = session.toolResultEpoch;
+  const run = session.activeAgentToolCalls.get(consult.id)?.run;
+  const signal =
+    run &&
+    getRpcSourceForGateway(run.runId, session.context.resolveGatewayContext)?.input.abortSignal;
   session.outputOwnership.speak(
     () => session.bridge.sendUserMessage(prompt),
     () =>
       relaySessions.get(session.id) === session &&
       session.toolResultEpoch === epoch &&
+      !signal?.aborted &&
       !session.harness.forcedConsults.isCancelled(consult),
   );
 }

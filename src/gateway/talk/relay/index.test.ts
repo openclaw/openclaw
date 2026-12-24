@@ -1794,6 +1794,7 @@ describe("talk realtime gateway relay", () => {
             : cancel === "source"
               ? fixture.abortController.abort("client steering cancelled the run")
               : undefined;
+        await vi.advanceTimersByTimeAsync(2501);
         await fixture.finishSpeaking(cancel === "user" || interrupted ? "cancelled" : "completed");
         await cancelled;
         fixture.reply("Too late");
