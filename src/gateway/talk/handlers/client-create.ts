@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { GATEWAY_CLIENT_IDS } from "../../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   errorShape,
@@ -118,6 +119,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
     const brain = params.brain ?? realtimeConfig.brain ?? "agent-consult";
     const transport = params.transport ?? realtimeConfig.transport;
     const wantsCameraFrames = params.capabilities?.includes("camera-frame") === true;
+    const wantsVoiceTranscript = params.capabilities?.includes("voice-transcript") === true;
     const wantsGatewayControl = params.capabilities?.includes("gateway-control-v1") === true;
     const clientControl = wantsGatewayControl ? { owner: "gateway" as const } : undefined;
     const transportError = resolveTalkClientLaunchError({
@@ -218,7 +220,12 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       const requestedVoiceSessionId = normalizeOptionalString(params.voiceSessionId);
       const ownsProvider =
         wantsGatewayControl || providerCapabilities?.handlesAgentConsult === true;
-      const tracksBrowserDelegation = !clientControl && controlSource === "delegation";
+      // Native WebRTC callers can persist transcripts without consuming browser delivery events.
+      const tracksBrowserDelegation =
+        client?.connect.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+        wantsVoiceTranscript &&
+        !clientControl &&
+        controlSource === "delegation";
       const activeVoiceSessionId = requestedVoiceSessionId ?? randomUUID();
       let logicalSessionCreated = false;
       let unregisterVoiceSession: (() => void) | undefined;
@@ -576,9 +583,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
                       sessionKey,
                       provider: resolution.provider.id,
                       origin: "client",
-                      transcriptCapable:
-                        wantsGatewayControl ||
-                        params.capabilities?.includes("voice-transcript") === true,
+                      transcriptCapable: wantsGatewayControl || wantsVoiceTranscript,
                       voiceSessionId: activeVoiceSessionId,
                       requester: requester.assertCurrent,
                       source: {

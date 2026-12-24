@@ -62,6 +62,7 @@ import { sharingPolicyClient } from "../../session-sharing.test-utils.js";
 import { adoptRpcSourceSessionKeyForTest } from "../../test-helpers.rpc-source.js";
 import type { GatewayControlOwner } from "../client-agent-consult.types.js";
 import { closeTalkClientGatewayControlSession } from "../client-gateway-control.js";
+import * as clientTranscript from "../client-transcript.js";
 import { drainingRelaySessions } from "../relay/state.js";
 import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
 import {
@@ -857,11 +858,26 @@ it("restores bounded relay history after the original voice provider finishes cl
   }
 });
 
-it.each(["browser", "cancelled", "gateway"] as const)(
+it.each(["browser", "cancelled", "gateway", "ios", "no-transcript"] as const)(
   "announces only admitted browser delegations before agent dispatch (%s)",
   async (mode) => {
+    if (mode === "ios") {
+      client.connect.client = {
+        ...client.connect.client,
+        id: "openclaw-ios",
+        mode: "ui",
+        platform: "ios",
+      };
+    }
+    const lookup = vi.spyOn(clientTranscript, "findTalkConsultReply");
+    onTestFinished(() => lookup.mockRestore());
     const { voiceSessionId } = await createNativeTalkCall(dispatch, true, {
-      capabilities: mode === "gateway" ? ["gateway-control-v1"] : ["voice-transcript"],
+      capabilities:
+        mode === "gateway"
+          ? ["gateway-control-v1"]
+          : mode === "no-transcript"
+            ? []
+            : ["voice-transcript"],
     });
     const run = expectDefined(callback, "browser delegation");
     const caller = new AbortController();
@@ -891,10 +907,12 @@ it.each(["browser", "cancelled", "gateway"] as const)(
     await pending;
     run.claimAppend?.();
     const runId = expectDefined(mocks.runEmbeddedAgent.mock.calls[0]?.[0].runId, "admitted run");
-    if (mode === "gateway") {
+    if (mode !== "browser") {
       expect(broadcast).not.toHaveBeenCalled();
+      expect(lookup).not.toHaveBeenCalled();
       return;
     }
+    expect(lookup).toHaveBeenCalledOnce();
     expect(broadcast).toHaveBeenCalledExactlyOnceWith(
       "talk.event",
       {
