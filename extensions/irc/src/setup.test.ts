@@ -310,6 +310,27 @@ describe("irc setup", () => {
     });
   });
 
+  it.each<[string, string, Pick<IrcAccountConfig, "host">]>([
+    ["Work", "work", {}],
+    ["Work", "work", { host: "irc.example.org" }],
+    ["My Team", "my-team", { host: "irc.example.org" }],
+  ])("updates the account saved as %s when %s is added again with %j", async (key, id, saved) => {
+    const team = { nick: "team", password: "team-secret", channels: ["#team"], ...saved };
+    const cfg = ircConfig({ ...savedConnection, accounts: { [key]: team } });
+    const input = { name: "Team", host: team.host ?? savedConnection.host, nick: "renamed" };
+    const next = await addAccountAgain(cfg, id, input);
+    expect(next.channels?.irc?.accounts).toEqual({
+      [key]: { ...team, name: "Team", nick: "renamed", enabled: true },
+    });
+  });
+
+  it("saves the host when an account without its own host gets a new key", async () => {
+    const cfg = ircConfig({ ...savedConnection, accounts: { "My Team": { nick: "team" } } });
+    const input = { host: savedConnection.host, nick: "renamed" };
+    const next = await addAccountAgain(cfg, "my-team", input);
+    expect(next.channels?.irc?.accounts?.["my-team"]).toEqual({ ...input, enabled: true });
+  });
+
   it("saves the host of a new named account that shares the default server", async () => {
     const input = { host: savedConnection.host, nick: "work" };
     const next = await addAccountAgain(ircConfig(savedConnection), "work", input);

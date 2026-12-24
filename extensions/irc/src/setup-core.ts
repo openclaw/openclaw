@@ -1,14 +1,11 @@
+import { resolveNormalizedAccountEntry } from "openclaw/plugin-sdk/account-core";
 import {
   defineChannelSetupContract,
   type ChannelSetupAdapter,
   type ChannelSetupInput,
 } from "openclaw/plugin-sdk/channel-setup";
 import { parseTcpPort } from "openclaw/plugin-sdk/number-runtime";
-import {
-  DEFAULT_ACCOUNT_ID,
-  normalizeAccountId,
-  resolveAccountEntry,
-} from "openclaw/plugin-sdk/routing";
+import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/routing";
 import {
   applyAccountNameToChannelSection,
   createSetupInputPresenceValidator,
@@ -20,6 +17,7 @@ import { mergeIrcAccountConfig } from "./accounts.js";
 import type { CoreConfig, IrcAccountConfig, IrcNickServConfig } from "./types.js";
 
 const channel = "irc" as const;
+const accountKeyPolicy = { canonicalAliasesRequireOwnField: "host" };
 export const setIrcDmPolicy = createTopLevelChannelDmPolicySetter({
   channel,
 });
@@ -96,15 +94,22 @@ export function setIrcGroupAccess(
   });
 }
 
+function findSavedAccount(cfg: CoreConfig, accountId: string): IrcAccountConfig | undefined {
+  return resolveNormalizedAccountEntry(
+    cfg.channels?.irc?.accounts,
+    accountId,
+    normalizeAccountId,
+    accountKeyPolicy,
+  );
+}
+
 export const ircSetupAdapter: ChannelSetupAdapter = {
   singleAccountKeysToMove: ["password"],
   resolveAccountId: ({ accountId }) => normalizeAccountId(accountId),
-  prepareAccountConfigInput: ({ cfg, accountId, input }) => {
-    const accounts = (cfg as CoreConfig).channels?.irc?.accounts;
-    return accountId === DEFAULT_ACCOUNT_ID || resolveAccountEntry(accounts, accountId)?.password
+  prepareAccountConfigInput: ({ cfg, accountId, input }) =>
+    accountId === DEFAULT_ACCOUNT_ID || findSavedAccount(cfg, accountId)?.password
       ? input
-      : { password: "", ...input };
-  },
+      : { password: "", ...input },
   applyAccountName: ({ cfg, accountId, name }) =>
     applyAccountNameToChannelSection({
       cfg,
@@ -119,6 +124,7 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
     const namedConfig = applyAccountNameToChannelSection({
       cfg,
       channelKey: channel,
+      accountKeyPolicy,
       accountId,
       name: setupInput.name,
     });
@@ -145,8 +151,7 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
     const saved =
       accountId === DEFAULT_ACCOUNT_ID
         ? cfg.channels?.irc
-        : resolveAccountEntry(cfg.channels?.irc?.accounts, accountId) &&
-          mergeIrcAccountConfig(cfg, accountId);
+        : findSavedAccount(cfg, accountId) && mergeIrcAccountConfig(cfg, accountId);
     const keepsConnection =
       !setupInput.useEnv &&
       host &&
@@ -156,6 +161,7 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
     return patchScopedAccountConfig({
       cfg: namedConfig,
       channelKey: channel,
+      accountKeyPolicy,
       accountId,
       patch: keepsConnection ? settings : patch,
     }) as CoreConfig;
