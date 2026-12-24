@@ -483,7 +483,9 @@ const runtimeIds = () =>
 const assertInventory = (saved, retainedIds = []) =>
   assert.deepEqual(
     runtimeIds(),
-    [...saved.map((row) => row.id), ...retainedIds].toSorted(),
+    [...saved.map((row) => row.id), ...retainedIds].toSorted((left, right) =>
+      left.localeCompare(right),
+    ),
     "Run-owned container inventory changed",
   );
 async function reset(saved) {
