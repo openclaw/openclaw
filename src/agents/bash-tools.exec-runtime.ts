@@ -266,7 +266,6 @@ export async function runExecProcess({
     recordDiagnosticToolExecutionDeadline(startedAt + timeoutMs);
   }
   let cancelReason: TerminationReason | undefined;
-  const sessionId = createProcessSessionId();
   const execCommand = opts.execCommand ?? opts.command;
   const supervisor = getProcessSupervisor();
   const broker = getSpawnBroker();
@@ -291,6 +290,8 @@ export async function runExecProcess({
       ? await taskCleanup.captureSubagentProcessTask(opts.startedByRunId, opts, startupSignal)
       : undefined;
   startupSignal?.throwIfAborted();
+  // Do not wait between choosing the id and addSession, or a parallel command can get the same id.
+  const sessionId = createProcessSessionId();
   const session: ProcessSession = createProcessSession(
     withExecRequestOwners(
       {

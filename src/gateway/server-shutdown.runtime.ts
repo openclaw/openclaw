@@ -23,6 +23,7 @@ export async function prepareGatewayShutdownRuntime() {
     subagentRegistry,
     { prepareSqliteWorkerBrokerClose },
     { loadSupervisorLogRuntime },
+    { settleExecCompletionSaves },
   ] = await Promise.all([
     import("./server-close.runtime.js"),
     import("../plugins/hook-runner-global.js"),
@@ -42,6 +43,7 @@ export async function prepareGatewayShutdownRuntime() {
     import("../agents/subagents/registry/subagent-registry.js"),
     import("../infra/sqlite-worker-store.js"),
     import("../process/supervisor/released-processes.js"),
+    import("../agents/bash-tools.exec-notify.js"),
   ]);
   await Promise.all([
     prepareActivePluginRegistryShutdown(),
@@ -68,6 +70,7 @@ export async function prepareGatewayShutdownRuntime() {
     waitForPluginCacheRetirement,
     sessionRestartResume,
     subagentRegistry,
+    settleExecCompletionSaves,
   };
 }
 

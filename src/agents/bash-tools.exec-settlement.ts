@@ -2,6 +2,7 @@ import { readExecRequestOwners } from "../infra/exec-request-context.js";
 import {
   markExited,
   settleExecSessionFinalization,
+  settleExitWakeRecord,
   type ProcessSession,
 } from "./bash-process-registry.js";
 import { planExecOutputTrim } from "./bash-tools.exec-output-trim.js";
@@ -83,6 +84,7 @@ export async function settleExecProcessExit({
         markProcessExited();
       }
     } finally {
+      settleExitWakeRecord(session);
       delete session.sessionKey;
       delete session.eventRouting;
       delete session.notifyDeliveryContext;

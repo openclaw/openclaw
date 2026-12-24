@@ -39,7 +39,8 @@ export { tail } from "./bash-process-output.js";
 
 const DEFAULT_JOB_TTL_MS = 30 * 60 * 1000;
 const MIN_JOB_TTL_MS = 60 * 1000;
-const MAX_JOB_TTL_MS = 3 * 60 * 60 * 1000;
+export const MAX_JOB_TTL_MS = 3 * 60 * 60 * 1000;
+export type RetryLimit = { until?: number };
 const DEFAULT_PENDING_OUTPUT_CHARS = 30_000;
 const MAX_FINISHED_SESSION_COUNT = 50;
 const MAX_FINISHED_SESSION_OUTPUT_CHARS = 2_000_000;
@@ -110,6 +111,12 @@ export interface ProcessSession {
   exitNoticeStored?: boolean;
   terminalPollObserved?: boolean;
   notifyOnExitRemoval?: NotifyOnExitRemoval;
+  /** Its chat lookup or save did not finish in time, so the next start delivers the result. */
+  notifyOnNextStart?: true;
+  /** An earlier start saved this result, so its row delivers it. */
+  resultAlreadySaved?: true;
+  /** Shared by every retry of this result's delivery. In memory, so a restart starts it again. */
+  resultRetryLimit?: RetryLimit;
   child?: ChildProcessWithoutNullStreams;
   processActivity?: ProcessRunActivity;
   stdin?: ManagedRunStdin;
@@ -207,6 +214,11 @@ let exitWakeRecorder: ExitWakeRecorder | undefined;
 
 export function setExitWakeRecorder(recorder: ExitWakeRecorder | undefined) {
   exitWakeRecorder = recorder;
+}
+
+/** Call once the result is saved, delivered or withdrawn: the next start then has nothing to report. */
+export function settleExitWakeRecord(session: ProcessSession): void {
+  exitWakeRecorder?.exited(session);
 }
 
 function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): boolean {
@@ -490,6 +502,11 @@ export function processSessionInstanceId(session: ProcessSession): string {
   return id;
 }
 
+/** The next start must recognize a saved result from its process record alone. */
+export function execResultId(process: Pick<ProcessSession, "id" | "startedAt">): string {
+  return `exec:${process.id}:${process.startedAt}`;
+}
+
 export function getSession(id: string) {
   return runningSessions.get(id);
 }
@@ -709,7 +726,6 @@ export function markExited(
   if (session.backgrounded) {
     queueProcessChange(session);
   }
-  exitWakeRecorder?.exited(session);
   if (!session.finalizing) {
     settleExecSessionFinalization(session);
   }
@@ -749,15 +765,20 @@ export function markBackgrounded(session: ProcessSession) {
   }
 }
 
+/** The agent already read the result, or the user stopped the request that wanted it. */
+export function isNotifyOnExitWithdrawn(session: ProcessSession): boolean {
+  return (
+    session.terminalPollObserved === true ||
+    session.requestCancelled === true ||
+    session.resumesYieldedRun === false
+  );
+}
+
 export function recordNotifyOnExitRemoval(
   session: ProcessSession,
   remove: NotifyOnExitRemoval,
 ): void {
-  if (
-    session.terminalPollObserved ||
-    session.requestCancelled ||
-    session.resumesYieldedRun === false
-  ) {
+  if (isNotifyOnExitWithdrawn(session)) {
     remove();
     return;
   }

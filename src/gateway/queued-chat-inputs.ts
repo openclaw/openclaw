@@ -37,6 +37,7 @@ import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { isAgentDatabasePreparationRetryable } from "../state/agent-database-admission.js";
 import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import { isBrowserCopilotClient } from "../utils/message-channel.js";
@@ -565,6 +566,13 @@ export async function continueSessionQueuedInputs(
       }
     } catch (error) {
       assertCurrent();
+      // A full queue says nothing about this input. Keep the row and use the existing retry.
+      if (!dispatchAttempted && isAgentDatabasePreparationRetryable(error)) {
+        context.logGateway.warn(
+          `Queued input ${row.run_id} is waiting for read capacity: ${String(error)}`,
+        );
+        return { error, retryScriptWake: true };
+      }
       const endCause = resolvePendingInputEndCause(
         undefined,
         error,
@@ -708,7 +716,9 @@ export async function continueSessionQueuedInputs(
     } catch (error) {
       if (!options.signal.aborted) {
         context.logGateway.warn("Saved command results are waiting for restart recovery.");
-        return defer(scanFailure ?? { error, retryScriptWake: false });
+        return defer(
+          scanFailure ?? { error, retryScriptWake: isAgentDatabasePreparationRetryable(error) },
+        );
       }
     } finally {
       draining = false;
@@ -718,7 +728,7 @@ export async function continueSessionQueuedInputs(
   const advance = async () => {
     const retryLater = (error: unknown): QueuedInputReplayFailure => {
       assertCurrent();
-      return { error, retryScriptWake: false };
+      return { error, retryScriptWake: isAgentDatabasePreparationRetryable(error) };
     };
     const failure = scanned ? undefined : await continuePage().catch(retryLater);
     scanFailure = failure;

@@ -13,6 +13,7 @@ type SupervisorSpawnMock = {
 export async function startDeferredNotifyRun(params: {
   spawn: SupervisorSpawnMock;
   sessionKey: string;
+  startedByRunId?: string;
   agentId?: string;
   notifyDeliveryContext?: DeliveryContext;
 }) {
@@ -39,6 +40,7 @@ export async function startDeferredNotifyRun(params: {
     notifyOnExit: true,
     scopeKey: params.sessionKey,
     sessionKey: params.sessionKey,
+    startedByRunId: params.startedByRunId,
     agentId: params.agentId,
     notifyDeliveryContext: params.notifyDeliveryContext,
     timeoutSec: null,

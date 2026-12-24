@@ -295,7 +295,11 @@ function refuseSharedTurn(
     }
     member.retired = true;
     member.releaseAuthority?.();
-    member.accepted.resolve({ ok: false, error: String(error) });
+    member.accepted.resolve({
+      ok: false,
+      error: String(error),
+      cause: error instanceof Error ? error : undefined,
+    });
     member.settled.resolve({
       status: "failed",
       executionStarted: false,

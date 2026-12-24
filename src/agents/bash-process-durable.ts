@@ -36,6 +36,7 @@ import {
   addSession,
   appendOutput,
   createProcessSession,
+  deleteSession,
   listExecSessionsForCancellation,
   setDurableProcessObserver,
   setExitWakeRecorder,
@@ -44,7 +45,11 @@ import {
 } from "./bash-process-registry.js";
 import { systemdDurableSupervisor } from "./bash-process-systemd.js";
 import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
-import { captureExecRequesterSource, maybeNotifyOnExit } from "./bash-tools.exec-notify.js";
+import {
+  captureExecRequesterSource,
+  maybeNotifyOnExit,
+  settleBeforeShutdown,
+} from "./bash-tools.exec-notify.js";
 import {
   buildExecExitOutcome,
   buildExecRuntimeErrorOutcome,
@@ -211,11 +216,12 @@ const ordinaryExitWakeRecorder = {
   exited(session: ProcessSession) {
     const persistence = store;
     const record = ordinaryRecords.get(session);
-    if (!persistence || !record) {
+    if (!persistence || !record || session.notifyOnNextStart) {
       return;
     }
     ordinaryRecords.delete(session);
-    writeOrdinary(session.id, () => persistence.remove(record.id));
+    // A record left behind would make the next start report this finished command as stopped.
+    writeOrdinary(session.id, () => settleBeforeShutdown(() => persistence.remove(record.id)));
   },
   hasPendingWake(chat: { agentId: string; sessionKey: string }) {
     if (!store || !isExecNotifyOnExitEnabled(chat.agentId)) {
@@ -246,27 +252,31 @@ async function settleLostOrdinaryProcess(
     pendingOutputDropped: false,
     exited: false,
     truncated: false,
-    backgrounded: true,
+    backgrounded: false,
     cursorKeyMode: "normal",
   });
   const startedAt = new Date(record.startedAt).toISOString();
   const crashed = crashWindows?.[record.agentId]?.some(
     (window) => record.startedAt >= window.startedAt && record.startedAt < window.endedAt,
   );
-  const stopped = !record.sandboxed && (!crashed || process.platform === "linux");
+  const ended = !record.sandboxed && (!crashed || process.platform === "linux");
   appendOutput(
     session,
     "stderr",
-    stopped
-      ? `This background command (started ${startedAt}) was stopped when the Gateway ${crashed ? "restarted unexpectedly" : "shut down"}, so its result will not arrive. If you still need it, check its output and side effects, then run it again.\n`
+    // A full queue can also refuse to record a finished command, so do not claim it was stopped.
+    ended
+      ? `The Gateway ${crashed ? "restarted unexpectedly" : "shut down"} before it recorded how this background command (started ${startedAt}) ended. It may have finished or been stopped, so its outcome is unknown. Check its output and side effects before running it again.\n`
       : `The Gateway ${crashed ? "restarted unexpectedly" : "restarted"} while this background command (started ${startedAt}) was running. It may still be running, but its result will not wake this conversation. Check its output and side effects before running it again.\n`,
   );
   session.finalizing = true;
   session.notifyOnExit = canWakeRestoredChat(record);
   await waitForAgentDatabasePreparation(record.agentId);
-  await prepareAdoptedDurableProcessNotification(session);
   ordinaryRecords.set(session, record);
+  // Registered before the lookup, so a reset can withdraw the notice while the lookup waits.
+  // The process tools show it only afterwards, because the lookup can still find the real result.
   addSession(session);
+  await prepareAdoptedDurableProcessNotification(session);
+  session.backgrounded = true;
   await settleExecProcessExit({
     session,
     outcome: buildExecExitOutcome({
@@ -293,6 +303,9 @@ async function settleLostOrdinaryProcess(
         durationMs: Date.now() - record.startedAt,
       }),
   });
+  if (session.resultAlreadySaved) {
+    deleteSession(session.id);
+  }
 }
 
 export async function initializeDurableProcesses(
@@ -770,10 +783,13 @@ function bind(
     finalize: () =>
       removal ??
       enqueue(async () => {
-        record.notificationSettled = true;
+        record.notificationSettled = !session.notifyOnNextStart;
         pendingRestartWakes.delete(record);
         await persistence.upsert(record);
-      }).then(() => (evictedBeforeNotification ? removeRecord() : undefined)),
+      }).then(() =>
+        // The next start still needs the record and its log to deliver the result.
+        evictedBeforeNotification && !session.notifyOnNextStart ? removeRecord() : undefined,
+      ),
     drain: () => {
       stopMemoryWatch();
       return pending;

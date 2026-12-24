@@ -58,7 +58,7 @@ Commands sent to a remote node (`host=node`) run to completion and never create 
 ### Output retention
 
 - Each session keeps up to 200,000 characters of output.
-- Finished sessions expire after `tools.exec.cleanupMs`. OpenClaw keeps at most 50 finished sessions and 2,000,000 characters in total, and drops the oldest first.
+- Finished sessions expire after `tools.exec.cleanupMs`. An undelivered result of a restored service is kept longer: OpenClaw retries for up to 3 hours, and every start tries again first. OpenClaw keeps at most 50 finished sessions and 2,000,000 characters in total, and drops the oldest first.
 
 ### Completion wakes
 
@@ -71,6 +71,7 @@ When a background command exits, OpenClaw continues the conversation that starte
 - Subagents and isolated cron runs end with their final reply. They must call `sessions_yield` to wait for a command.
 - A hidden subagent's final reply also stops its commands. If it already yielded for a command that is still running, a plain reply keeps the task open instead. The command's exit wakes it, and its parent receives that reply together with the final one. Services never keep a task open.
 - The turn runs with the permissions of the person who started the command, checked again at that time. If they lost access, the completion is shown as not run.
+- A full queue delays the wake. Do not run the command again because its result is late. If the Gateway stops before the result is saved, the session is told that the outcome is unknown.
 
 To wait for a condition, run one background command that loops until it holds and exits non-zero on failure. Use [cron](/automation/cron-jobs) for reminders and recurring work.
 
@@ -96,7 +97,7 @@ To wait for a condition, run one background command that loops until it holds an
 
 ### Lost background commands
 
-If the Gateway restarts or crashes while an ordinary command is running, the conversation gets a notice after startup. The notice names the session ID and start time and starts a turn, so the agent can decide whether to run the command again.
+If the Gateway restarts or crashes while an ordinary command is running, the conversation gets a notice after startup. The notice names the session ID and start time and starts a turn, so the agent can decide whether to run the command again. It says the outcome is unknown, because a command that finished just before the restart can look the same.
 
 After a crash on macOS or Windows, or for a command in a sandbox container, the notice says the command may still be running. Check before you repeat it.
 
@@ -137,7 +138,7 @@ What to expect:
 - After a restart, `process` commands work with the same session IDs. The command is never run twice.
 - A host reboot, or logging out on macOS, ends durable services. OpenClaw does not enable linger.
 - Interactive input is refused. Use `pty: true` if the service needs input; it then runs as an ordinary command.
-- Output goes to a log under `$OPENCLAW_STATE_DIR/processes/`. The log has no size limit and can contain anything the command prints, including secrets. It is deleted when the finished session expires.
+- Output goes to a log under `$OPENCLAW_STATE_DIR/processes/`. The log has no size limit and can contain anything the command prints, including secrets. It is deleted when the finished session expires, except that an undelivered result keeps its log until the result is delivered or discarded.
 - On Linux, each service is a transient `openclaw-proc-<id>` user unit and shares the [host memory budget](/tools/exec#host-memory-protection).
 - On macOS, permissions granted to the Gateway or app, such as Full Disk Access, may not apply to the service.
 - With a [managed GitHub identity](/gateway/config-tools/github-identity), `gh` and `git` pick up refreshed credentials. The command's own `$GH_TOKEN` keeps its launch value.

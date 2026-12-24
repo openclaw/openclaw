@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
+import { AgentDatabaseExecutionAdmissionClosedError } from "../../state/agent-database-admission-error.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -45,6 +46,7 @@ export async function preparePendingInputStore(
   scope: PendingInputScope,
   assertCurrent: () => void,
   lifecycleAdmission?: SessionInputLifecycleAdmission,
+  pointRead?: true,
 ) {
   using phase = observeDiagnosticsTimelinePhases("persist.stage.store.actor");
   const memoryOwner = captureSessionActorStorageOwner(scope, {
@@ -78,6 +80,7 @@ export async function preparePendingInputStore(
   const target = await captureSessionStoreReadTarget(
     captured,
     "Pending input changed its captured database owner",
+    pointRead,
   );
   const inputSource = inputActor?.target.readSource;
   const resolved = inputSource
@@ -133,7 +136,9 @@ export async function preparePendingInputStore(
   });
   const assertLifetimeCurrent = () => {
     if (revoked) {
-      throw new Error("Pending input database owner has closed");
+      throw new AgentDatabaseExecutionAdmissionClosedError(
+        "Pending input database owner has closed",
+      );
     }
   };
   const assertOpen = () => {

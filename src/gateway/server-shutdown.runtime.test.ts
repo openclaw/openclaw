@@ -106,6 +106,10 @@ vi.mock("./session-restart-resume.js", () =>
 vi.mock("../agents/subagents/registry/subagent-registry.js", () =>
   state.loadedMock("subagent-registry", { terminateLiveSubagentsForShutdown: vi.fn() }),
 );
+// mock-isolation: Shutdown ordering records which modules load; real modules must stay unloaded.
+vi.mock("../agents/bash-tools.exec-notify.js", () =>
+  state.loadedMock("exec-completions", { settleExecCompletionSaves: vi.fn() }),
+);
 
 const { prepareGatewayShutdownRuntime } = await import("./server-shutdown.runtime.js");
 
@@ -129,6 +133,7 @@ it("resolves every shutdown dependency during preparation", async () => {
       "plugin-cache",
       "restart-resume",
       "subagent-registry",
+      "exec-completions",
     ].toSorted(),
   );
   expect(runtime.prepareGatewayClose).toBe(state.prepareClose);

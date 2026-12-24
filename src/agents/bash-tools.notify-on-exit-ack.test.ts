@@ -19,7 +19,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { processSessionInstanceId } from "./bash-process-registry.js";
+import { execResultId } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { startDeferredNotifyRun } from "./bash-tools.notify-on-exit-ack.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
@@ -69,7 +69,7 @@ const startNotifyRun = async (
   }
   return {
     id: process.run.session.id,
-    context: `exec:${processSessionInstanceId(process.run.session)}`,
+    context: execResultId(process.run.session),
     receipt: result.value,
   };
 };
@@ -134,10 +134,27 @@ it("keeps selected-agent global completions scoped to their owner", async () => 
   expect(peekSystemEventEntries("agent:main:global")).toEqual([]);
 });
 
+it("gives subagent commands that start together different ids", async () => {
+  const start = () =>
+    startDeferredNotifyRun({
+      spawn: supervisorSpawnMock,
+      sessionKey: "agent:main:subagent:pair",
+      startedByRunId: "pair-run",
+      agentId: "main",
+    });
+  const [first, second] = await Promise.all([start(), start()]);
+
+  expect(second.run.session.startedAt).toBe(first.run.session.startedAt);
+  expect(second.run.session.id).not.toBe(first.run.session.id);
+  await Promise.all([first.finish(), second.finish()]);
+});
+
 it("isolates identical completions across exact full-slug reuse", async () => {
   const first = await startNotifyRun();
   await execute("clear", first.id);
   enqueueSystemEventEntry("unrelated", { sessionKey: QUEUE_KEY, contextKey: "marker" });
+  // The start time tells two commands with the same id apart.
+  vi.mocked(Date.now).mockReturnValue(Date.now() + 1);
   const second = await startNotifyRun({ deferAcceptance: true });
 
   expect(second.id).toBe(first.id);
