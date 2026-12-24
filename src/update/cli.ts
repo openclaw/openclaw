@@ -141,11 +141,8 @@ export async function tryAdoptInstalledPackageForGateway(opts: {
     opts.action,
     trial?.phase === "rolled-back" ? trial.buildId : undefined,
   );
-  if (!delegated) {
-    return undefined;
-  }
-  if (process.exitCode !== 0) {
-    return false;
+  if (!delegated || process.exitCode !== 0) {
+    return delegated ? false : undefined;
   }
   const prepared = await readTrial();
   return prepared?.phase === "pending" ? prepared.runId : undefined;
@@ -268,12 +265,8 @@ async function delegateInstalledPackageUpdate(
 export async function tryRunSystemServicePackageUpdate(
   opts: UpdateCommandOptions,
 ): Promise<boolean> {
-  if (
-    opts.dryRun ||
-    opts.run ||
-    opts.sourceUpdate ||
-    process.env.OPENCLAW_UPDATE_POST_CORE === "1"
-  ) {
+  const { dryRun, run, sourceUpdate } = opts;
+  if (dryRun || run || sourceUpdate || process.env.OPENCLAW_UPDATE_POST_CORE === "1") {
     return false;
   }
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
@@ -300,14 +293,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     (await identity.detectUpdateInstall(opts.runningRoot)).kind === "git";
   const pin = opts.gitTag ?? localGitCommit(opts);
   const prepareLocally = Boolean(pin || opts.tag || opts.firstDevSwitch || switchingToPackage);
+  const useGateway = opts.restart && !prepareLocally;
   try {
     await identity.checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
-    if (
-      !(error instanceof identity.UnverifiedForegroundUpdateOwnerError) ||
-      !opts.restart ||
-      prepareLocally
-    ) {
+    if (!useGateway || !(error instanceof identity.UnverifiedForegroundUpdateOwnerError)) {
       throw error;
     }
   }
@@ -374,10 +364,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   if (!opts.firstDevSwitch && !pin) {
     await saveChannel();
   }
-  let request =
-    opts.restart && !prepareLocally
-      ? await requestGatewayUpdate(target, opts, deadline, undefined, channelWritten)
-      : null;
+  let request = useGateway
+    ? await requestGatewayUpdate(target, opts, deadline, undefined, channelWritten)
+    : null;
   let record: UpdateRunRecord | undefined;
   let followedActivation = request !== null;
   let expiredBeforeRestart = false;
@@ -419,15 +408,19 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           throw new Error(`${nextAction} Check \`openclaw update status\` before retrying.`);
         }
         const after = { version: null, sha: null, buildId: null, ...before };
-        const failure = { status: "failed", reason: restart, nextAction, after } as const;
         try {
-          record = await finishUpdateRunAsync(runId, failure);
           await removeTrial(lock.prefix);
+          const failure = { status: "failed", reason: restart, nextAction, after } as const;
+          record = await finishUpdateRunAsync(runId, failure);
         } catch (cause) {
-          throw new Error(
-            `The Gateway is still running. An update may still be pending. Starting the Gateway again may activate the prepared release. Check \`openclaw update status\` before restarting. ${record.status === "failed" ? "Could not clear the trial" : "Could not save the refusal"}: ${formatErrorMessage(cause)}`,
-            { cause },
-          );
+          const remaining = await readTrial(lock.prefix).catch(() => undefined);
+          lock.retainForRecovery = !remaining;
+          const detail =
+            remaining === null
+              ? "Update history may need recovery on the next start."
+              : "An update may still be pending. Starting the Gateway may activate the prepared release.";
+          const message = `The Gateway is still running. ${detail} Check \`openclaw update status\` before restarting.`;
+          throw new Error(`${message} ${formatErrorMessage(cause)}`, { cause });
         }
       } else if (restart) {
         followedActivation = true;

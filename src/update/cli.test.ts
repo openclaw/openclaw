@@ -1110,12 +1110,8 @@ it.each([
     /Gateway.*running.*pending.*start.*activat.*openclaw update status.*unlink failed/i,
     true,
   ],
-  [
-    "run-cli",
-    /Gateway.*running.*pending.*start.*activat.*openclaw update status.*history unavailable/i,
-    false,
-  ],
-])("preserves the pending trial %s on error %s", async (runId, message, cleanupFails) => {
+  ["run-cli", /Gateway.*running.*openclaw update status.*history unavailable/i, false],
+])("keeps a recovery path for trial %s on error %s", async (runId, message, cleanupFails) => {
   install.kind = "package";
   localRun.status = "running";
   localRun.phase = "activating";
@@ -1142,7 +1138,13 @@ it.each([
       tag: "2026.11.6",
     }),
   ).rejects.toThrow(message);
-  expect(finish).toHaveBeenCalledTimes(runId === "run-cli" ? 1 : 0);
+  if (runId === "run-cli" && !cleanupFails) {
+    expect(finish).toHaveBeenCalledOnce();
+    expect(await releaseStore.readTrial()).toBeNull();
+    expect(await releaseStore.readUpdateLock()).toMatchObject({ runId, pid: process.pid });
+    return;
+  }
+  expect(finish).not.toHaveBeenCalled();
   expect(await releaseStore.readTrial()).toEqual(trial);
   expect(await releaseStore.readUpdateLock()).toBeNull();
 });

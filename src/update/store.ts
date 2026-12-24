@@ -228,7 +228,13 @@ export async function lockTrial(runId: string, prefix = resolvePrefix()) {
   if (!lock.acquired) {
     throw new Error(`Update ${lock.lock.runId} is running.`);
   }
-  return { prefix, [Symbol.asyncDispose]: lock.release };
+  return {
+    prefix,
+    retainForRecovery: false,
+    [Symbol.asyncDispose]() {
+      return this.retainForRecovery ? Promise.resolve() : lock.release();
+    },
+  };
 }
 
 export async function retireDeadUpdateLock(
