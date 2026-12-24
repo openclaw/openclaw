@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { IDBFactory } from "fake-indexeddb";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import * as drafts from "../../lib/chat/composer-draft-store.runtime.ts";
 import {
   openControlUiDatabase,
@@ -8,12 +8,12 @@ import {
 } from "../../lib/chat/control-ui-database.runtime.ts";
 import { storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
+import { restoreMocksAndGlobals } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 
-useMockCleanup({ unstubGlobals: true });
+afterEach(restoreMocksAndGlobals);
 
 it("does not write a replacement client's unresolved edit to the former account", async () => {
   vi.stubGlobal("sessionStorage", createStorageMock());

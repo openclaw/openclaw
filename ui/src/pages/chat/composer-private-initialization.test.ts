@@ -1,14 +1,14 @@
 /* @vitest-environment jsdom */
 import { setImmediate as settle } from "node:timers/promises";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import * as drafts from "../../lib/chat/composer-draft-store.runtime.ts";
 import { storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
+import { restoreMocksAndGlobals } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 
-useMockCleanup({ unstubGlobals: true });
+afterEach(restoreMocksAndGlobals);
 function fixture() {
   const style = document.documentElement.style.cssText;
   onTestFinished(() => {

@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { IDBFactory } from "fake-indexeddb";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import * as drafts from "../../lib/chat/composer-draft-store.runtime.ts";
 import * as draftReads from "../../lib/chat/composer-draft-store.ts";
 import {
@@ -8,7 +8,7 @@ import {
   requestResult,
 } from "../../lib/chat/control-ui-database.runtime.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
+import { restoreMocksAndGlobals } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
@@ -16,7 +16,7 @@ import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { clearSubmittedComposerState } from "./chat-send-composer.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 
-useMockCleanup({ unstubGlobals: true });
+afterEach(restoreMocksAndGlobals);
 it.each(["switch", "send", "submit"] as const)(
   "baseline verified draft stays out of the composer after %s, even with a late read",
   async (action) => {
