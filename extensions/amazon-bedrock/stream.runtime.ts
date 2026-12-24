@@ -1107,9 +1107,10 @@ function decodeBedrockOpaqueReasoning(thinkingSignature: string | undefined): Ui
   );
 }
 
-function tryDecodeBedrockOpaqueReasoning(
-  thinkingSignature: string | undefined,
-): Uint8Array | undefined {
-  const canonicalBase64 = thinkingSignature ? canonicalizeBase64(thinkingSignature) : undefined;
+function tryDecodeBedrockOpaqueReasoning(thinkingSignature: unknown): Uint8Array | undefined {
+  if (typeof thinkingSignature !== "string" || thinkingSignature.length === 0) {
+    return undefined;
+  }
+  const canonicalBase64 = canonicalizeBase64(thinkingSignature);
   return canonicalBase64 ? bedrockBase64Bytes(canonicalBase64) : undefined;
 }

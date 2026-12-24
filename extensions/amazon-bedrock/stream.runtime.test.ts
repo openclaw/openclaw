@@ -595,7 +595,18 @@ describe("Bedrock reasoning replay", () => {
     ]);
   });
 
-  it.each([undefined, "", "  ", "!!!not-base64!!!", "3q2+7w=", "3q2+7x=="])(
+  it.each([
+    undefined,
+    "",
+    "  ",
+    "!!!not-base64!!!",
+    "3q2+7w=",
+    "3q2+7x==",
+    ["AQID"],
+    { base64: "AQID" },
+    42,
+    true,
+  ])(
     "skips an unusable GPT redacted reasoning block (%j) and keeps the rest of the saved turn",
     async (thinkingSignature) => {
       const messages = await captureMessages(
