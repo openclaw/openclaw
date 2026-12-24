@@ -208,7 +208,7 @@ const COMPACT_RESOURCE_FILE_NAMES = new Set(["AGENTS.md", "AGENTS.MD", "CLAUDE.m
 
 interface ReadOperations {
   resolveQueueKey?: (absolutePath: string, signal?: AbortSignal) => string | Promise<string>;
-  resolvePath?: (filePath: string, cwd: string) => string | Promise<string>;
+  resolvePath?: (filePath: string, cwd: string, signal?: AbortSignal) => string | Promise<string>;
   decodeText?: (params: { buffer: Buffer; absolutePath: string }) => string | Buffer;
   readFile: (absolutePath: string, signal?: AbortSignal) => Promise<Buffer>;
   access: (absolutePath: string, signal?: AbortSignal) => Promise<void>;
@@ -310,20 +310,25 @@ function getCompactReadClassification(
   return undefined;
 }
 
-async function resolveLocalReadPath(filePath: string, cwd: string): Promise<string> {
+async function resolveLocalReadPath(
+  filePath: string,
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<string> {
   const normalizedMediaSource = normalizeMediaReferenceSource(filePath);
   if (classifyMediaReferenceSource(normalizedMediaSource).isMediaStoreUrl) {
     return await resolveMediaReferenceLocalPath(normalizedMediaSource);
   }
-  return await resolveLocalPathToCwdAsync(filePath, cwd);
+  return await resolveLocalPathToCwdAsync(filePath, cwd, signal);
 }
 
 async function resolveReadToolInputPath(
   ops: ReadOperations,
   filePath: string,
   cwd: string,
+  signal?: AbortSignal,
 ): Promise<string> {
-  return await (ops.resolvePath?.(filePath, cwd) ?? resolveToCwd(filePath, cwd));
+  return await (ops.resolvePath?.(filePath, cwd, signal) ?? resolveToCwd(filePath, cwd));
 }
 
 async function resolveReadToolPathFromAbsolute(
@@ -488,7 +493,7 @@ function createReadToolDefinitionInternal(
             let version: string | undefined;
             let sha256: string | undefined;
             try {
-              const inputPathResolution = resolveReadToolInputPath(ops, path, cwd);
+              const inputPathResolution = resolveReadToolInputPath(ops, path, cwd, signal);
               const identities = new Map<string, string>();
               const runFileIo = <T>(filePath: string, task: () => Promise<T>) =>
                 runRealPathIo(identities.get(filePath) ?? filePath, task, signal);

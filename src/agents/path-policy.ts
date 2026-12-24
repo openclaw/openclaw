@@ -125,6 +125,7 @@ export function literalAtPathCandidate(filePath: string): string | undefined {
 export async function preserveLocalAtPrefixedRelativePath(
   filePath: string,
   cwd: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const literalPath = literalAtPathCandidate(filePath);
   if (!literalPath) {
@@ -132,7 +133,9 @@ export async function preserveLocalAtPrefixedRelativePath(
   }
   const [literalAncestor = filePath] = filePath.split(process.platform === "win32" ? /[\\/]/ : "/");
   const ancestorPath = path.resolve(cwd, literalAncestor);
-  return (await runVolumeIo(ancestorPath, () => canAccess(ancestorPath))) ? literalPath : filePath;
+  return (await runVolumeIo(ancestorPath, () => canAccess(ancestorPath), signal))
+    ? literalPath
+    : filePath;
 }
 
 export function preserveAtPrefixedRelativePath(filePath: string, cwd: string): string;

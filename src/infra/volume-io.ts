@@ -22,6 +22,7 @@ const volumeIo = resolveGlobalSingleton(Symbol.for("openclaw.volumeIo"), () => {
     waiting: new Set<Slot>(),
     stateVolumeDirectories: new LruCache<true>(1_024),
     mountPoints,
+    mountTable: undefined as string | undefined,
     stateVolume: "",
     readAt: Number.NEGATIVE_INFINITY,
   };
@@ -37,22 +38,32 @@ function volumeOf(filePath: string): string {
   );
 }
 
+function readMountTable(): string | undefined {
+  if (process.platform !== "linux") {
+    return undefined;
+  }
+  try {
+    return readFileSync("/proc/self/mountinfo", "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
 function refreshVolumes(): void {
   const now = performance.now();
   if (now - volumeIo.readAt < VOLUMES_FRESH_MS) {
     return;
   }
   volumeIo.readAt = now;
-  if (process.platform === "linux") {
-    try {
-      volumeIo.mountPoints = readFileSync("/proc/self/mountinfo", "utf8")
-        .split("\n")
-        .flatMap((line) => line.split(" ", 5)[4] ?? [])
-        .map(decodeMountInfoPath)
-        .toSorted((left, right) => right.length - left.length);
-    } catch {
-      volumeIo.mountPoints = [];
-    }
+  const mountTable = readMountTable();
+  if (mountTable === undefined || mountTable !== volumeIo.mountTable) {
+    volumeIo.stateVolumeDirectories.clear();
+    volumeIo.mountTable = mountTable;
+    volumeIo.mountPoints = (mountTable ?? "")
+      .split("\n")
+      .flatMap((line) => line.split(" ", 5)[4] ?? [])
+      .map(decodeMountInfoPath)
+      .toSorted((left, right) => right.length - left.length);
   }
   volumeIo.stateVolume = volumeOf(resolveStateDir());
 }
@@ -112,6 +123,7 @@ export async function runVolumeIo<T>(
 }
 
 export function isOnStateVolume(filePath: string): boolean {
+  refreshVolumes();
   return volumeIo.stateVolumeDirectories.get(path.dirname(filePath)) === true;
 }
 

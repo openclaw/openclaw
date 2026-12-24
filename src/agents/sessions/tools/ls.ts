@@ -60,7 +60,7 @@ export function createLsTool(
 
       const runListing = async () => {
         try {
-          const dirPath = await resolvePath(path || ".", cwd);
+          const dirPath = await resolvePath(path || ".", cwd, signal);
           assertNotOpenClawIdKey(dirPath);
           const directory = options?.operations
             ? dirPath

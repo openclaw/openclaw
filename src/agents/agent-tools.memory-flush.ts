@@ -243,6 +243,7 @@ function wrapToolMemoryFlushAppendOnlyWrite(
             ["path"],
             options.root,
             options.sandbox?.bridge,
+            signal,
           )
         : undefined;
       assertRequiredParams(normalizedRecord, REQUIRED_PARAM_GROUPS.write, tool.name);

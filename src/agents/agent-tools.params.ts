@@ -114,11 +114,13 @@ export function normalizeFileToolPathParam(
   value: string,
   cwd: string,
   bridge?: SandboxFsBridge,
+  signal?: AbortSignal,
 ): Promise<string>;
 export function normalizeFileToolPathParam(
   value: string,
   cwd?: string,
   bridge?: SandboxFsBridge,
+  signal?: AbortSignal,
 ): string | Promise<string> {
   const repaired = stripMalformedXmlArgValueSuffix(value).replace(
     HALLUCINATED_OFFICE_PATH_EXTENSION_RE,
@@ -130,7 +132,7 @@ export function normalizeFileToolPathParam(
   }
   return bridge
     ? Promise.resolve(preserveAtPrefixedRelativePath(filePath, cwd, bridge))
-    : preserveLocalAtPrefixedRelativePath(filePath, cwd);
+    : preserveLocalAtPrefixedRelativePath(filePath, cwd, signal);
 }
 
 export function stripMalformedXmlArgValueSuffixFromKeys<T extends Record<string, unknown>>(
@@ -157,6 +159,7 @@ export async function normalizeFileToolPathParamsFromKeys<T extends Record<strin
   keys: readonly string[],
   cwd?: string,
   bridge?: SandboxFsBridge,
+  signal?: AbortSignal,
 ): Promise<T> {
   let normalized: T | undefined;
   for (const key of keys) {
@@ -165,7 +168,7 @@ export async function normalizeFileToolPathParamsFromKeys<T extends Record<strin
       continue;
     }
     const normalizedValue = cwd
-      ? await normalizeFileToolPathParam(value, cwd, bridge)
+      ? await normalizeFileToolPathParam(value, cwd, bridge, signal)
       : normalizeFileToolPathParam(value);
     if (normalizedValue !== value) {
       normalized ??= { ...record };
@@ -239,7 +242,7 @@ export function wrapToolParamValidation(
     execute: async (toolCallId, params, signal, onUpdate) => {
       const record = getToolParamsRecord(params);
       const normalizedRecord = record
-        ? await normalizeFileToolPathParamsFromKeys(record, ["path"], cwd)
+        ? await normalizeFileToolPathParamsFromKeys(record, ["path"], cwd, undefined, signal)
         : record;
       assertRequiredParams(normalizedRecord, requiredParamGroups, tool.name);
       return tool.execute(toolCallId, normalizedRecord ?? params, signal, onUpdate);

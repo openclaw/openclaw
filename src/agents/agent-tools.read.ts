@@ -471,6 +471,7 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
           rawFilePath,
           options?.resolutionCwd ?? root,
           options?.bridge,
+          signal,
         );
         if (!filePath.trim()) {
           throw malformedXmlArgValuePathError(key);
@@ -672,7 +673,13 @@ export function createOpenClawReadTool(
     execute: async (toolCallId, params, signal) => {
       const record = getToolParamsRecord(params);
       const normalizedRecord = record
-        ? await normalizeFileToolPathParamsFromKeys(record, ["path"], options?.cwd, options?.bridge)
+        ? await normalizeFileToolPathParamsFromKeys(
+            record,
+            ["path"],
+            options?.cwd,
+            options?.bridge,
+            signal,
+          )
         : undefined;
       assertRequiredParams(normalizedRecord, REQUIRED_PARAM_GROUPS.read, base.name);
       const filePath =
