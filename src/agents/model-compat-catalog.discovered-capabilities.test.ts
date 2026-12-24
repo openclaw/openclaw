@@ -17,20 +17,10 @@ const litellm: Route = {
   api: "openai-completions",
   baseUrl: "https://proxy.example.com",
 };
-const chutes: Route = {
-  provider: "chutes",
+const arcee: Route = {
+  provider: "arcee",
   api: "openai-completions",
-  baseUrl: "https://llm.chutes.ai/v1",
-};
-const byteplus: Route = {
-  provider: "byteplus-plan",
-  api: "openai-completions",
-  baseUrl: "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
-};
-const fireworks: Route = {
-  provider: "fireworks",
-  api: "openai-completions",
-  baseUrl: "https://api.fireworks.ai/inference/v1",
+  baseUrl: "https://api.arcee.ai/api/v1",
 };
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const listed = {
@@ -52,18 +42,31 @@ function liveRow(route: Route, compat?: ModelCompatConfig): ProviderRuntimeModel
   return { ...listed, ...route, ...(compat ? { compat } : {}) };
 }
 
+function snapshotHonoring(providers: string[]) {
+  return createPluginMetadataSnapshotFixture({
+    plugins: providers.map((provider) => ({
+      id: `${provider}-plugin`,
+      providers: [provider],
+      providerRequest: {
+        providers: { [provider]: { openAICompletions: { honorConfiguredStreamingUsage: true } } },
+      },
+    })),
+  });
+}
+
 type Resolve = (
   configuredModel: ModelDefinitionConfig,
   live: ProviderRuntimeModel,
+  owners?: ReturnType<typeof snapshotHonoring>["owners"],
 ) => ModelCompatConfig["supportsUsageInStreaming"];
 
 const entryPoints: Record<string, Resolve> = {
-  "generated provider merge": (configuredModel, live) => {
+  "generated provider merge": (configuredModel, live, owners) => {
     const { provider, api, baseUrl, ...row } = live;
     const merged = mergeProviderModels(
       { api, baseUrl, models: [row] },
       { api, baseUrl, apiKey: "key", models: [configuredModel] },
-      { providerId: provider },
+      { providerId: provider, ...(owners ? { owners } : {}) },
     ).models;
     expect(merged).toHaveLength(1);
     return merged[0]?.compat?.supportsUsageInStreaming;
@@ -83,13 +86,14 @@ const entryPoints: Record<string, Resolve> = {
     assert(resolved?.kind === "resolved");
     return resolved.model.compat?.supportsUsageInStreaming;
   },
-  "discovered row override": (configuredModel, live) => {
+  "discovered row override": (configuredModel, live, owners) => {
     const resolved = applyConfiguredProviderOverrides({
       provider: live.provider,
       modelId: listed.id,
       discoveredModel: live,
       providerConfig: { api: live.api, baseUrl: live.baseUrl, models: [configuredModel] },
       manifestAlias: { provider: live.provider },
+      ...(owners ? { providerMetadataOwners: owners } : {}),
       runtimeHooks,
     });
     assert(resolved);
@@ -97,116 +101,58 @@ const entryPoints: Record<string, Resolve> = {
   },
 };
 
-const metadataSnapshot = createPluginMetadataSnapshotFixture({
-  plugins: [
-    {
-      id: "byteplus",
-      providers: [byteplus.provider],
-      providerRequest: {
-        providers: { [byteplus.provider]: { openAICompletions: { supportsStreamingUsage: true } } },
-      },
-    },
-    {
-      id: "fireworks",
-      providers: [fireworks.provider],
-      modelCatalog: {
-        providers: {
-          [fireworks.provider]: {
-            api: fireworks.api,
-            baseUrl: fireworks.baseUrl,
-            models: [listed],
-          },
-        },
-      },
-    },
-  ],
-});
+const current = snapshotHonoring([litellm.provider]);
 
-function withMetadata<T>(run: () => T): T {
-  return withPluginRuntimeGenerationScope({ metadataSnapshot }, run);
+function withCurrent<T>(run: () => T): T {
+  return withPluginRuntimeGenerationScope({ metadataSnapshot: current }, run);
 }
 
-describe.each(Object.entries(entryPoints))("operator streaming usage: %s", (_, resolve) => {
-  it("keeps the configured opt-in over a live inventory row on a custom route", () => {
-    const live = liveRow(litellm);
+describe.each(Object.entries(entryPoints))("configured streaming usage: %s", (_, resolve) => {
+  it.each([true, false])(
+    "keeps a configured %s over a live row for a provider that honors it",
+    (saved) => {
+      const live = liveRow(litellm);
 
-    expect(withMetadata(() => resolve(configured({ supportsUsageInStreaming: true }), live))).toBe(
-      true,
-    );
-  });
+      expect(
+        withCurrent(() => resolve(configured({ supportsUsageInStreaming: saved }), live)),
+      ).toBe(saved);
+    },
+  );
 
   it("keeps a capability the live row declares", () => {
     const live = liveRow(litellm, { supportsUsageInStreaming: false });
 
-    expect(withMetadata(() => resolve(configured({ supportsUsageInStreaming: true }), live))).toBe(
+    expect(withCurrent(() => resolve(configured({ supportsUsageInStreaming: true }), live))).toBe(
       false,
     );
   });
 
-  it.each([
-    ["a provider-declared endpoint", chutes, true],
-    ["a provider with its own streaming-usage policy", byteplus, false],
-    ["a provider with a manifest model catalog", fireworks, true],
-  ] as const)("leaves the catalog in charge on %s", (_label, route, saved) => {
-    const live = liveRow(route);
+  it("leaves the catalog in charge for a provider that does not honor it", () => {
+    const live = liveRow(arcee);
 
-    const [withSaved, withoutSaved] = withMetadata(() => [
-      resolve(configured({ supportsUsageInStreaming: saved }), live),
+    const [withSaved, withoutSaved] = withCurrent(() => [
+      resolve(configured({ supportsUsageInStreaming: true }), live),
       resolve(configured(), live),
     ]);
 
     expect(withSaved).toBe(withoutSaved);
-    expect(withSaved).not.toBe(saved);
+    expect(withSaved).not.toBe(true);
   });
 });
 
-describe("operator streaming usage with captured plugin metadata", () => {
-  const captured = createPluginMetadataSnapshotFixture({
-    plugins: [
-      {
-        id: "proxy-owner",
-        providers: [litellm.provider],
-        providerRequest: {
-          providers: {
-            [litellm.provider]: { openAICompletions: { supportsStreamingUsage: true } },
-          },
-        },
-      },
-    ],
-  }).owners;
-  const live = liveRow(litellm);
-  const optOut = configured({ supportsUsageInStreaming: false });
+describe("configured streaming usage with captured plugin metadata", () => {
+  const live = liveRow(arcee);
+  const optIn = configured({ supportsUsageInStreaming: true });
+  const captured = snapshotHonoring([arcee.provider]).owners;
 
-  it("keeps the captured provider policy in the generated provider merge", () => {
-    const merged = withMetadata(
-      () =>
-        mergeProviderModels(
-          { api: live.api, baseUrl: live.baseUrl, models: [listed] },
-          { api: live.api, baseUrl: live.baseUrl, apiKey: "key", models: [optOut] },
-          { providerId: litellm.provider, owners: captured },
-        ).models,
-    );
+  it.each(["generated provider merge", "discovered row override"])(
+    "follows the captured owners in the %s",
+    (label) => {
+      const resolve = entryPoints[label];
+      assert(resolve);
 
-    expect(merged).toHaveLength(1);
-    expect(merged[0]?.compat?.supportsUsageInStreaming).toBeUndefined();
-    expect(withMetadata(() => entryPoints["generated provider merge"]?.(optOut, live))).toBe(false);
-  });
-
-  it("keeps the captured provider policy in the discovered row override", () => {
-    const resolved = withMetadata(() =>
-      applyConfiguredProviderOverrides({
-        provider: litellm.provider,
-        modelId: listed.id,
-        discoveredModel: live,
-        providerConfig: { api: live.api, baseUrl: live.baseUrl, models: [optOut] },
-        manifestAlias: { provider: litellm.provider },
-        providerMetadataOwners: captured,
-        runtimeHooks,
-      }),
-    );
-
-    assert(resolved);
-    expect(resolved.compat?.supportsUsageInStreaming).toBeUndefined();
-    expect(withMetadata(() => entryPoints["discovered row override"]?.(optOut, live))).toBe(false);
-  });
+      expect(withCurrent(() => resolve(optIn, live, captured))).toBe(true);
+      expect(withCurrent(() => resolve(optIn, live))).not.toBe(true);
+    },
+  );
 });

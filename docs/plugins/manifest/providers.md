@@ -184,12 +184,19 @@ Use `providerRequest` for request-compatibility metadata. Keep payload rewriting
 
 Provider fields:
 
-| Field                 | Type         | What it means                                                                           |
-| --------------------- | ------------ | --------------------------------------------------------------------------------------- |
-| `family`              | `string`     | Provider family label used by generic request compatibility decisions and diagnostics.  |
-| `compatibilityFamily` | `"moonshot"` | Optional provider-family compatibility bucket for shared request helpers.               |
-| `openAICompletions`   | `object`     | OpenAI-compatible completions request flags. `supportsStreamingUsage` is the only flag. |
-| `modelParamsSchema`   | `object`     | JSON Schema for this provider's per-model runtime params.                               |
+| Field                 | Type         | What it means                                                                          |
+| --------------------- | ------------ | -------------------------------------------------------------------------------------- |
+| `family`              | `string`     | Provider family label used by generic request compatibility decisions and diagnostics. |
+| `compatibilityFamily` | `"moonshot"` | Optional provider-family compatibility bucket for shared request helpers.              |
+| `openAICompletions`   | `object`     | OpenAI-compatible completions request flags. See below.                                |
+| `modelParamsSchema`   | `object`     | JSON Schema for this provider's per-model runtime params.                              |
+
+`openAICompletions` flags:
+
+| Field                           | Type      | What it means                                                                                                                                                                                                                            |
+| ------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `supportsStreamingUsage`        | `boolean` | The provider accepts `stream_options.include_usage`, so streaming requests ask for usage by default.                                                                                                                                     |
+| `honorConfiguredStreamingUsage` | `boolean` | A configured `compat.supportsUsageInStreaming` keeps deciding streaming usage after live discovery returns the model, unless the catalog row declares it. Use it for proxies whose model list does not describe what the proxy supports. |
 
 `modelParamsSchema` validates `params` in `agents.defaults.models["provider/model"]`
 and `agents.entries.<agentId>.models["provider/model"]`. It does not cover global or

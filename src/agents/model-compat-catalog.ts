@@ -72,62 +72,22 @@ export function modelTransportRoutesMatch(
   if (!catalogBaseUrl || !configuredBaseUrl) {
     return false;
   }
-  const endpoints = resolveRouteOwners(capturedOwners)?.providerEndpoints ?? [];
-  const catalogClass = providerEndpointClass(catalogBaseUrl, endpoints);
+  // A captured catalog can disagree with the active generation, including having
+  // no endpoint declarations at all. Never borrow another generation’s routes.
+  const endpoints = resolvePluginOwners(capturedOwners)?.providerEndpoints ?? [];
+  const endpointClass = (baseUrl: string) => {
+    const host = URL.parse(baseUrl)?.hostname.toLowerCase() ?? "";
+    const normalizedBaseUrl = baseUrl.toLowerCase();
+    return endpoints.find((endpoint) =>
+      matchesPluginProviderEndpoint(endpoint, { host, normalizedBaseUrl }),
+    )?.endpointClass;
+  };
+  const catalogClass = endpointClass(catalogBaseUrl);
   return (
     catalogClass !== undefined &&
     catalogClass !== "custom" &&
-    providerEndpointClass(configuredBaseUrl, endpoints) === catalogClass
+    endpointClass(configuredBaseUrl) === catalogClass
   );
-}
-
-function resolveRouteOwners(
-  capturedOwners?: PluginMetadataSnapshotOwnerMaps,
-): PluginMetadataSnapshotOwnerMaps | undefined {
-  // A captured catalog can disagree with the active generation, including having
-  // no endpoint declarations at all. Never borrow another generation’s routes.
-  return (
-    capturedOwners ??
-    (
-      snapshotReaderSlot.getCurrentPluginMetadataSnapshot?.({
-        allowWorkspaceScopedSnapshot: true,
-      }) ?? snapshotReaderSlot.loadPluginMetadataSnapshot?.({ config: {} })
-    )?.owners
-  );
-}
-
-function providerEndpointClass(
-  baseUrl: string,
-  endpoints: NonNullable<PluginMetadataSnapshotOwnerMaps["providerEndpoints"]>,
-): string | undefined {
-  const host = URL.parse(baseUrl)?.hostname.toLowerCase() ?? "";
-  const normalizedBaseUrl = baseUrl.toLowerCase();
-  return endpoints.find((endpoint) =>
-    matchesPluginProviderEndpoint(endpoint, { host, normalizedBaseUrl }),
-  )?.endpointClass;
-}
-
-function isOperatorOwnedStreamingUsageRoute(params: {
-  provider?: string;
-  route: ModelTransportRoute;
-  owners?: PluginMetadataSnapshotOwnerMaps;
-}): boolean {
-  const api = normalizeApi(params.route.api);
-  const baseUrl = normalizeBaseUrl(params.route.baseUrl, api);
-  const provider = params.provider ? normalizeProviderId(params.provider) : "";
-  const owners =
-    api === "openai-completions" && baseUrl && provider
-      ? resolveRouteOwners(params.owners)
-      : undefined;
-  if (
-    !owners ||
-    owners.modelCatalogProviders.has(provider) ||
-    owners.providerRequests?.get(provider)?.openAICompletions?.supportsStreamingUsage !== undefined
-  ) {
-    return false;
-  }
-  const endpointClass = providerEndpointClass(baseUrl, owners.providerEndpoints ?? []);
-  return endpointClass === undefined || endpointClass === "custom";
 }
 
 export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
@@ -147,26 +107,36 @@ export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
   return match;
 }
 
-export function withOperatorStreamingUsage(
+function resolvePluginOwners(
+  capturedOwners?: PluginMetadataSnapshotOwnerMaps,
+): PluginMetadataSnapshotOwnerMaps | undefined {
+  return (
+    capturedOwners ??
+    (
+      snapshotReaderSlot.getCurrentPluginMetadataSnapshot?.({
+        allowWorkspaceScopedSnapshot: true,
+      }) ?? snapshotReaderSlot.loadPluginMetadataSnapshot?.({ config: {} })
+    )?.owners
+  );
+}
+
+export function withConfiguredStreamingUsage(
   compat: ModelCompatConfig | undefined,
   params: {
     provider?: string;
     owners?: PluginMetadataSnapshotOwnerMaps;
     catalogCompat?: ModelCompatConfig;
     configuredCompat?: ModelCompatConfig;
-    configuredRoute?: ModelTransportRoute;
   },
 ): ModelCompatConfig | undefined {
   const value = params.configuredCompat?.supportsUsageInStreaming;
   if (
     typeof value !== "boolean" ||
+    !params.provider ||
     params.catalogCompat?.supportsUsageInStreaming !== undefined ||
     compat?.supportsUsageInStreaming === value ||
-    !isOperatorOwnedStreamingUsageRoute({
-      provider: params.provider,
-      route: params.configuredRoute ?? {},
-      owners: params.owners,
-    })
+    resolvePluginOwners(params.owners)?.providerRequests?.get(normalizeProviderId(params.provider))
+      ?.openAICompletions?.honorConfiguredStreamingUsage !== true
   ) {
     return compat;
   }

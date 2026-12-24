@@ -13,7 +13,7 @@ import {
 import {
   modelTransportRoutesMatch,
   type ModelTransportRoute,
-  withOperatorStreamingUsage,
+  withConfiguredStreamingUsage,
 } from "./model-compat-catalog.js";
 
 export function hasDeclaredModelReasoningEfforts(model: {
@@ -105,7 +105,7 @@ export function resolveCatalogOwnedModelCompat(params: {
   ) {
     return params.configuredCompat;
   }
-  return withOperatorStreamingUsage(resolveCatalogThinkingCompat(params), params);
+  return withConfiguredStreamingUsage(resolveCatalogThinkingCompat(params), params);
 }
 
 function resolveCatalogThinkingCompat(params: {
