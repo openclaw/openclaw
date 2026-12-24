@@ -127,13 +127,17 @@ export async function tunnelTransportProblem(
   const child = fork(fileURLToPath(entry), [TUNNEL_CHECK_ARG], {
     env: resolveRuntimeWorkerEnv(entry, process.env),
     execArgv: resolveRuntimeWorkerArgv(entry).slice(0, -1),
-    stdio: ["ignore", "pipe", "ignore", "ipc"],
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
     timeout: STAGE_TIMEOUT_MS,
   });
   try {
+    let errors = "";
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+      errors += chunk.slice(0, 1000 - errors.length);
+    });
     const [output, [code, signal]] = await Promise.all([
       child.stdout ? text(child.stdout) : "",
-      once(child, "exit"),
+      once(child, "close"),
     ]);
     if (code === 0) {
       return undefined;
@@ -144,7 +148,9 @@ export async function tunnelTransportProblem(
         ? "This OpenClaw build can't run remote access yet. The Gateway log says how to add it."
         : "This OpenClaw release doesn't include remote access yet. It needs a build made from source.";
     }
-    warn(`openclaw-id: transport check exited (code ${String(code)}, signal ${String(signal)})`);
+    warn(
+      `openclaw-id: transport check exited (code ${String(code)}, signal ${String(signal)}): ${errors.trim()}`,
+    );
   } catch (error) {
     warn(`openclaw-id: transport check did not start: ${String(error)}`);
   }

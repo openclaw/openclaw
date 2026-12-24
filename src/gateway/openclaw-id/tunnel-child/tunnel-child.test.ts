@@ -418,7 +418,10 @@ it("checks whether the transport loads without starting a tunnel", async () => {
   }
   vi.stubEnv("NODE_OPTIONS", "--require=/missing-openclaw-id-preload.cjs");
   try {
-    expect(await tunnelTransportProblem()).toContain("didn't start");
+    expect(await tunnelTransportProblem(warn)).toContain("didn't start");
+    expect(warn).toHaveBeenLastCalledWith(
+      expect.stringContaining("missing-openclaw-id-preload.cjs"),
+    );
   } finally {
     vi.unstubAllEnvs();
   }
