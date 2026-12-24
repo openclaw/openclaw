@@ -68,7 +68,7 @@ it.each([
   "steers a GA chat-owned Talk run (before publication=$beforePublication, spoken=$spoken, immediate reply=$immediateReply)",
   async ({ beforePublication, spoken, immediateReply }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      using _gatewayOwner = {
+      using _ = {
         [Symbol.dispose]: acquireGatewayStateOwner({
           databasePath: resolveOpenClawStateSqlitePath(),
           payload: {
