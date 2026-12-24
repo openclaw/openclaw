@@ -977,6 +977,54 @@ it("waits between failed scheduled expiry checks but allows immediate manual rec
 });
 
 it.each([
+  { left: "the Bun cache", pruned: true },
+  { left: "an edited file", file: "source.txt" },
+  { left: "an ignored file", file: ".env.local" },
+  { left: "a file in ignored dist", file: "dist/notes.md" },
+  { left: "a file in the Bun cache", file: ".cache/openclaw-bun/openclaw-v1/manifest.json.backup" },
+  { left: "a Bun cache Git does not ignore", rules: "" },
+  { left: "the Bun cache beside a saved ignored file", accepted: true, pruned: true },
+])(
+  "expires a retired sandbox only when nothing but the Bun cache is unsaved: $left",
+  async ({ file, accepted, pruned, rules = "dist\n.cache/\n" }) => {
+    const { service, registry, retentionMs } = await archiveFixture();
+    await writeText(canonical, ".gitignore", `*.local\n${rules}`);
+    const projection = await prepare();
+    if (accepted) {
+      await writeText(projection, "guest.local", "accepted\n");
+      await synchronize();
+    }
+    await service.remove({ id: owner.worktree.id, reason: "retention" });
+    expect(Boolean((await readProjection())?.pending_ref)).toBe(Boolean(accepted));
+    await finishRetiredCheckoutForExpiryFixture(owner.worktree);
+    await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
+      removedAt: Date.now() - retentionMs - 1,
+    });
+    const cache = ".cache/openclaw-bun/openclaw-v1";
+    for (const name of [`${cache}/SHA256SUMS`, `${cache}/bun-linux-x64.zip`, file ?? ""]) {
+      if (name) {
+        await fs.mkdir(path.dirname(path.join(projection, name)), { recursive: true });
+        await writeText(projection, name, "unsaved\n");
+      }
+    }
+
+    const result = await service.collectArtifacts({});
+
+    if (pruned) {
+      expect(result).toMatchObject({ failedCount: 0, snapshotsPruned: 1 });
+      await expectMissing(projection);
+      return;
+    }
+    expect(result).toMatchObject({
+      failedCount: 1,
+      snapshotsPruned: 0,
+      issues: [expect.objectContaining({ reason: expect.stringContaining("unaccepted edits") })],
+    });
+    await expectText(projection, file ?? `${cache}/SHA256SUMS`, "unsaved\n");
+  },
+);
+
+it.each([
   "legacy decoder",
   "failed restore retry",
   "retention",

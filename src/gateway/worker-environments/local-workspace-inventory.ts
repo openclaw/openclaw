@@ -1,10 +1,12 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
+import path from "node:path";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { splitNullBuffer } from "../../agents/worktrees/git-path-inventory.js";
-import { requireGitBuffer } from "../../agents/worktrees/git.js";
+import { requireGitBuffer, runGit } from "../../agents/worktrees/git.js";
 import { startWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
 import type { ManagedWorktreeRecord } from "../../agents/worktrees/types.js";
+import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
 import type { LocalWorkspaceSyncTarget } from "./local-workspace-checkpoint.js";
 import type {
   LocalWorkspaceManifestRecord,
@@ -25,8 +27,10 @@ import {
 } from "./workspace-manifest.js";
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 import {
+  BUN_CACHE_ROOT,
   buildCacheInputPaths,
   IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS,
+  isBunCacheFile,
 } from "./workspace-path-exclusions.js";
 
 export function createLocalWorkspaceManifestReader(params: {
@@ -165,6 +169,36 @@ export async function readLocalWorkspaceGitExclusions(
       : ["--", `:(literal)${selectedPath}`]),
   ]);
   return { paths: new Set(decodeLocalWorkspaceGitPaths(listed)), retainedPaths };
+}
+
+export async function readRetiredBunCacheExclusions(
+  repoRoot: string,
+  projection: string,
+  isSaved: (entryPath: string) => boolean,
+) {
+  const cached = await listDirectoryTreeStrict(path.join(projection, BUN_CACHE_ROOT)).catch(
+    () => [],
+  );
+  const paths = new Set<string>();
+  for (const { dirent, relativePath } of cached) {
+    const entryPath = path.join(BUN_CACHE_ROOT, relativePath).replaceAll(path.sep, "/");
+    if (dirent.isFile() && isBunCacheFile(entryPath) && !isSaved(entryPath)) {
+      paths.add(entryPath);
+    }
+  }
+  if (!paths.size) {
+    return undefined;
+  }
+  const ignored = await runGit(repoRoot, [
+    `--work-tree=${projection}`,
+    "check-ignore",
+    "--no-index",
+    "--quiet",
+    BUN_CACHE_ROOT,
+  ]);
+  return ignored.termination === "exit" && ignored.code === 0
+    ? { paths, retainedPaths: new Set<string>() }
+    : undefined;
 }
 
 export async function admitLocalWorkspaceSourcePaths(params: {

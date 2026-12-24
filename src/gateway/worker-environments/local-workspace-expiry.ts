@@ -4,6 +4,7 @@ import {
   localWorkspaceManifestFromNodes,
   prepareLocalWorkspaceBuildInputs,
   readLocalWorkspaceGitExclusions,
+  readRetiredBunCacheExclusions,
   selectLocalWorkspaceCanonicalPaths,
 } from "./local-workspace-inventory.js";
 import type { LocalWorkspaceManifestRecord } from "./local-workspace-manifest-tree.js";
@@ -115,7 +116,11 @@ export async function checkLocalWorkspaceExpiry(
     let includedPaths: Set<string> | undefined;
     const actual = await capture(
       entries.filter((entry) => entry.type === "directory").map((entry) => entry.path),
-      undefined,
+      await readRetiredBunCacheExclusions(
+        action.worktree.repoRoot,
+        row.projection_path,
+        (entryPath) => records.has(entryPath),
+      ),
       (path, stats) => {
         const node = records.get(path)?.node;
         if (!node) {
@@ -201,6 +206,7 @@ export async function checkLocalWorkspaceExpiry(
   }
   if (accepted && manifest) {
     const directories = manifest.directories ?? [];
+    const savedPaths = new Set([...directories, ...manifest.entries.map((entry) => entry.path)]);
     const gitIgnore =
       action.worktree.removedAt === undefined
         ? await readLocalWorkspaceGitExclusions(
@@ -209,14 +215,15 @@ export async function checkLocalWorkspaceExpiry(
             await selectLocalWorkspaceCanonicalPaths({
               root: action.worktree.path,
               preparedPaths: paths,
-              baselinePaths: new Set([
-                ...directories,
-                ...manifest.entries.map((entry) => entry.path),
-              ]),
+              baselinePaths: savedPaths,
               assertCurrent: () => {},
             }),
           )
-        : undefined;
+        : await readRetiredBunCacheExclusions(
+            action.worktree.repoRoot,
+            row.projection_path,
+            (entryPath) => savedPaths.has(entryPath),
+          );
     const actual = await capture(directories, gitIgnore, inspectReceiptFile, receiptChecks);
     assertUnchanged(
       actual.rawManifest === accepted.rawManifest ||
