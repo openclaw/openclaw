@@ -14,7 +14,6 @@ export type WorkspaceResultConflictLookup =
   | { kind: "absent" }
   | { kind: "conflict"; conflict: Required<WorkerWorkspaceResultConflict> }
   | { kind: "unknown"; reason: WorkspaceResultConflictUnknownReason };
-
 type WorkspaceResultConflictUnknownReason = "malformed-report" | "session-unavailable";
 
 export const WORKSPACE_CONFLICT_TRANSCRIPT_TYPE = "cloud-workspace-conflict";

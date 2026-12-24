@@ -115,7 +115,7 @@ Stop a running turn first with **Stop** or `/stop`. Then choose **Stop cloud dev
 | Environment `draining` or `destroying` | The machine may still exist. Errors stay visible; you can retry Stop. |
 | Placement `reclaimed`                  | Your next message starts a replacement, if the profile still exists.  |
 
-If a paired device can't save its files during Stop, or is offline, the session still stops and continues from the last saved workspace. The unsaved files stay on the device for 7 days, in the folder the chat names, even if you delete the session.
+If a paired device can't save its files during Stop, or is offline, the session still stops and continues from the last saved workspace. The unsaved files stay on the device for 7 days, in the folder the chat names, even if you delete the session. A session that works directly in an existing folder on the device keeps its files there. If that device is offline, reconnect it before you stop the session.
 
 If a cloud machine disconnects during Stop, OpenClaw waits up to 45 seconds, then releases it. Your next message continues from the last saved workspace.
 
