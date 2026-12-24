@@ -162,19 +162,22 @@ Deeper docs: [Blocked plugin path ownership](/tools/plugin#blocked-plugin-path-o
 
 ## Directory is writable by group or others
 
-`openclaw gateway status` stops with `Directory "<path>" is writable by group or others and has no sticky bit` while choosing its default log directory. OpenClaw does not write logs below such a directory, because other users could replace them.
+If `openclaw gateway status` reports that a directory “is writable by group or others and has no sticky bit,” ask the owner to fix the directory named in the error:
 
-Choose the repair by how the directory is used. For a private directory, run `chmod go-w <path>`. For a shared temp directory that others must keep writing to, run `chmod +t <path>`. If you cannot change the directory, ask its owner to run the matching command.
+- For a private directory, run `chmod go-w <path>`.
+- For a shared temp directory that others need to write to, run `chmod +t <path>`.
 
-Only if you have no saved OpenClaw settings or data (you have not run onboarding), you can instead set `OPENCLAW_STATE_DIR` to a private directory whose parent directories all pass this check. This lets `openclaw gateway status` run, but it does not set up a Gateway. A directory in `/tmp` does not survive cleanup, so do not keep state there.
+Retry the original command. If it names another parent directory, fix that directory too.
 
-A managed Gateway service cannot be installed from a custom state directory, even when the CLI and the service use the same path. To install the service, keep the [standard account and profile paths](/cli/gateway/restart-and-supervision#install-identity) and have the permissions fixed.
+If you already have saved settings or data, keep your current state directory. Changing it would point OpenClaw at a different database. If Doctor reported the error, rerun Doctor after the repair so it checks the same database. To install the managed Gateway service, use the [standard account and profile paths](/cli/gateway/restart-and-supervision#install-identity).
 
-If you have run onboarding or already have state, keep your state path unchanged and have the permissions fixed. Changing `OPENCLAW_STATE_DIR` does not move existing files, so OpenClaw would look for the default config and the databases in the new directory. A config file set with `OPENCLAW_CONFIG_PATH` stays where it is.
+### First-run workaround
 
-The error names one directory at a time, so it can name another parent after you fix the first.
+If you have no saved OpenClaw settings or data and only want to check Gateway status, choose a private directory outside the affected path. Its parent directories must also pass the permission check. Set `OPENCLAW_STATE_DIR` for that command only:
 
-If `openclaw doctor` reports that it found no safe temp directory for an existing state database, keep `OPENCLAW_STATE_DIR` unchanged. Fix the permissions of the named directory and run Doctor again, so that it inspects the same database.
+```sh
+OPENCLAW_STATE_DIR=/path/to/private/state openclaw gateway status
+```
 
 ## Decision tree
 
