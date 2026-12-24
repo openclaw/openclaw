@@ -595,6 +595,79 @@ describe("Bedrock reasoning replay", () => {
     ]);
   });
 
+  it.each([undefined, "", "  ", "!!!not-base64!!!", "3q2+7w=", "3q2+7x=="])(
+    "skips an unusable GPT redacted reasoning block (%j) and keeps the rest of the saved turn",
+    async (thinkingSignature) => {
+      const messages = await captureMessages(
+        bedrockModel({ id: "us.openai.gpt-6.2-sol", name: "GPT-6.2 Sol" }),
+        {
+          messages: [
+            replayAssistant("us.openai.gpt-6.2-sol", [
+              {
+                type: "thinking",
+                thinking: "[Reasoning redacted]",
+                thinkingSignature,
+                redacted: true,
+              },
+              { type: "text", text: "Part 1 done, calling shell" },
+              {
+                type: "toolCall",
+                id: "call_1",
+                name: "shell",
+                arguments: { cmd: "echo K-45" },
+              },
+            ]),
+            toolResult("call_1", [{ type: "text", text: "K-45" }], "shell"),
+            { role: "user", content: "Report N and the command output", timestamp: 2 },
+          ],
+          tools: [
+            {
+              name: "shell",
+              description: "Run a shell command",
+              parameters: { type: "object", properties: { cmd: { type: "string" } } },
+            },
+          ],
+        } as never,
+      );
+      expect(messages[0]?.content).toEqual([
+        { text: "Part 1 done, calling shell" },
+        { toolUse: { toolUseId: "call_1", name: "shell", input: { cmd: "echo K-45" } } },
+      ]);
+      expect(messages[1]).toMatchObject({
+        role: "user",
+        content: [{ toolResult: { toolUseId: "call_1", content: [{ text: "K-45" }] } }],
+      });
+      expect(messages[2]?.role).toBe("user");
+    },
+  );
+
+  it.each([
+    [undefined, /missing its opaque signature/],
+    ["!!!not-base64!!!", /malformed opaque signature/],
+  ])(
+    "still rejects an unusable Claude redacted reasoning block (%j)",
+    async (thinkingSignature, expected) => {
+      const result = await streamBedrockForTest(
+        bedrockModel({ id: "anthropic.claude-haiku-4-5-20251001-v1:0" }),
+        {
+          messages: [
+            replayAssistant("anthropic.claude-haiku-4-5-20251001-v1:0", [
+              {
+                type: "thinking",
+                thinking: "[Reasoning redacted]",
+                thinkingSignature,
+                redacted: true,
+              },
+              { type: "text", text: "visible" },
+            ]),
+          ],
+        } as never,
+      ).result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toMatch(expected);
+    },
+  );
+
   it("does not replay redacted reasoning for gpt-oss models", async () => {
     const messages = await captureMessages(
       bedrockModel({ id: "openai.gpt-oss-120b-1:0", name: "gpt-oss-120b" }),
