@@ -49,16 +49,10 @@ import {
   loadInstalledPluginIndexInstallRecords,
   readPersistedInstalledPluginIndexInstallRecordsAsync,
 } from "../../../plugins/installed-plugin-index-records.js";
-import { loadPluginManifestRegistryCore } from "../../../plugins/manifest-registry.js";
-import {
-  getOfficialExternalPluginCatalogEntryForPackage,
-  resolveOfficialExternalPluginId,
-} from "../../../plugins/official-external-plugin-catalog.js";
 import type { PluginPayloadSmokeFailure } from "../../../plugins/payload-verification.js";
 import { seedInstalledPluginIndex } from "../../../plugins/test-helpers/installed-plugin-index.js";
 import { writeManagedNpmPlugin } from "../../../plugins/test-helpers/managed-npm-plugin.js";
 import { VERSION } from "../../../version.js";
-import { scanConfiguredChannelPluginBlockers } from "./channel-plugin-blockers.js";
 import { runPostCorePluginConvergence } from "./post-core-plugin-convergence.js";
 
 type Records = Record<string, PluginInstallRecord>;
@@ -499,143 +493,6 @@ describe("runPostCorePluginConvergence", () => {
 
     expect(result.config.plugins).toEqual(plugins);
     expect(result.configChanges).toEqual([]);
-  });
-
-  async function convergeChannel(
-    cfg: OpenClawConfig,
-    options: {
-      alreadyInstalled?: boolean;
-      autoEnable?: boolean;
-      env?: NodeJS.ProcessEnv;
-      packageName?: string;
-      pluginId?: string;
-      channelId?: string;
-      assertCatalogTrust?: boolean;
-    } = {},
-  ) {
-    const stateDir = makeTempDir();
-    const configPath = path.join(stateDir, "openclaw.json");
-    writeJson(configPath, cfg);
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-    const packageName = options.packageName ?? "@openclaw/discord";
-    const pluginId = options.pluginId ?? "discord";
-    const channelId = options.channelId ?? "discord";
-    const version = "1.0.0";
-    const installPath = writeManagedNpmPlugin({ stateDir, packageName, pluginId, version });
-    writeJson(path.join(installPath, "openclaw.plugin.json"), {
-      id: pluginId,
-      channels: [channelId],
-      configSchema: { type: "object", properties: { mode: { type: "string" } } },
-    });
-    const record: PluginInstallRecord = {
-      source: "npm",
-      spec: `${packageName}@${version}`,
-      version,
-      installPath,
-    };
-    const records = { [pluginId]: record };
-    const env = {
-      OPENCLAW_STATE_DIR: stateDir,
-      ...bundledEnv(tempDirs.make("openclaw-post-core-bundled-")),
-      ...options.env,
-    };
-    if (options.assertCatalogTrust) {
-      const { plugins } = loadPluginManifestRegistryCore({
-        config: cfg,
-        env,
-        installRecords: records,
-      });
-      expect(plugins.find((plugin) => plugin.id === pluginId)).toMatchObject({
-        packageName,
-        trustedOfficialInstall: true,
-      });
-      expect(
-        scanConfiguredChannelPluginBlockers(cfg, env, cfg, {
-          manifestRecords: plugins,
-          ambientEnvTriggers: "suppress",
-        }),
-      ).toContainEqual(
-        expect.objectContaining({ pluginId, reason: "missing explicit enablement" }),
-      );
-    }
-    mockRepairs(records, { repairedPluginIds: [pluginId] });
-    return converge(cfg, {
-      configPersistence: "caller",
-      autoEnableChannelPlugins: options.autoEnable ?? true,
-      baselineInstallRecords: options.alreadyInstalled ? records : {},
-      env,
-    });
-  }
-
-  it.each([undefined, { config: { mode: "fixture" } }])(
-    "enables a new official plugin for a configured channel (entry %j)",
-    async (entry) => {
-      const channels = { discord: { token: "fixture" } };
-      const result = await convergeChannel({
-        channels,
-        ...(entry ? { plugins: { entries: { discord: entry } } } : {}),
-      });
-
-      expect(result.config).toEqual({
-        channels,
-        plugins: { entries: { discord: { ...entry, enabled: true } } },
-      });
-      expect(result.configChanges).toEqual([
-        'Enabled plugin "discord" for its configured channel.',
-      ]);
-      const recheck = result.autoEnablement?.recheck;
-      expect(recheck?.({ channels })).toBe(true);
-      expect(recheck?.({})).toBe(false);
-      expect(
-        recheck?.({ channels, plugins: { entries: { discord: { config: { mode: 1 } } } } }),
-      ).toBe(false);
-    },
-  );
-
-  it.each<[string, Partial<OpenClawConfig>, Parameters<typeof convergeChannel>[1]?]>([
-    ["plugins are off", { plugins: { enabled: false } }],
-    ["the plugin is denied", { plugins: { deny: ["discord"] } }],
-    ["the plugin is off", { plugins: { entries: { discord: { enabled: false } } } }],
-    ["the allowlist omits it", { plugins: { allow: ["existing"] } }],
-    ["the channel is off", { channels: { discord: { token: "fixture", enabled: false } } }],
-    ["only the environment names it", { channels: {} }, { env: { DISCORD_BOT_TOKEN: "fixture" } }],
-    ["its settings are invalid", { plugins: { entries: { discord: { config: { mode: 1 } } } } }],
-    ["it was already installed", {}, { alreadyInstalled: true }],
-    ["an update owns the install", {}, { autoEnable: false }],
-    ["it is not an official package", {}, { packageName: "@openclaw/fixture" }],
-  ])("does not enable a channel plugin when %s", async (_reason, overrides, options) => {
-    const cfg: OpenClawConfig = { channels: { discord: { token: "fixture" } }, ...overrides };
-    const before = structuredClone(cfg);
-
-    const result = await convergeChannel(cfg, options);
-
-    expect(result.config).toEqual(before);
-    expect(result.configChanges).toEqual([]);
-  });
-
-  it("leaves a catalog-trusted WeCom install disabled", async () => {
-    const packageName = "@wecom/wecom-openclaw-plugin";
-    const entry = expectDefined(
-      getOfficialExternalPluginCatalogEntryForPackage(packageName) ?? undefined,
-      "WeCom catalog entry",
-    );
-    const pluginId = expectDefined(
-      resolveOfficialExternalPluginId(entry) ?? undefined,
-      "WeCom plugin id",
-    );
-    const cfg: OpenClawConfig = {
-      channels: { wecom: { enabled: true, botId: "fixture", secret: "fixture" } },
-    };
-    const result = await convergeChannel(cfg, {
-      packageName,
-      pluginId,
-      channelId: "wecom",
-      assertCatalogTrust: true,
-    });
-
-    expect(result.config).toEqual(cfg);
-    expect(result.configChanges).toEqual([]);
-    expect(result.installRecords[pluginId]?.version).toBe("1.0.0");
   });
 
   it("retires payload and record state before repair across two starts", async () => {

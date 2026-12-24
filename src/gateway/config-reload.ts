@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import { runOutsideSetupCredentialAccess } from "../agents/auth-profiles/setup-access.js";
 import type { ConfigRuntimeEnvPublication } from "../config/config-env-vars.js";
 import {
@@ -210,9 +209,6 @@ export function startGatewayConfigReloader(
   const readCurrentInstallRecords = () =>
     withPluginCache(createPluginCache(), loadInstalledPluginIndexInstallRecords);
   let currentPluginInstallRecords: PluginInstallRecords = {};
-  let appliedPluginInstall:
-    | { runtime: PluginRuntimeApplication; installRecords: PluginInstallRecords }
-    | undefined;
   let pluginDrainRetry: AbortController | undefined;
   let deferredPluginApplication:
     | {
@@ -263,12 +259,10 @@ export function startGatewayConfigReloader(
     initialEpoch: number,
     {
       pluginLifecycle,
-      reuseAppliedInstall,
       onRuntimeCommitted,
       assertInvokerOwned: pluginInvokerGuard,
     }: {
       pluginLifecycle?: GatewayReloadPlan["pluginLifecycle"];
-      reuseAppliedInstall?: true;
       onRuntimeCommitted?: () => void;
       assertInvokerOwned?: () => void;
     },
@@ -444,25 +438,7 @@ export function startGatewayConfigReloader(
     await appliedRevision.flush(currentConfig);
     await checkpoint();
     let publishedSource: { rollback: () => Promise<void>; commit?: () => void } | undefined;
-    const applied =
-      reuseAppliedInstall &&
-      changedPaths.length === 0 &&
-      !deferredPluginApplication &&
-      !opts.hasOutstandingGatewayRestart?.()
-        ? appliedPluginInstall
-        : undefined;
-    const selectedEntries = applied?.runtime.selectedEntries;
-    const reusedRuntime =
-      applied &&
-      selectedEntries &&
-      observedInstallRecords &&
-      applied.runtime.generation === getPluginRuntimeGeneration() &&
-      isDeepStrictEqual(applied.installRecords, observedInstallRecords) &&
-      pluginLifecycle?.pluginIds.every((id) => Object.hasOwn(selectedEntries, id))
-        ? applied.runtime
-        : undefined;
-    const unchanged =
-      changedPaths.length === 0 && (!pluginLifecycle || reusedRuntime !== undefined);
+    const unchanged = changedPaths.length === 0 && !pluginLifecycle;
     const runtimeConfig = unchanged ? currentConfig : nextConfig;
     const publishSource =
       unchanged && opts.onEffectiveConfigUnchanged
@@ -558,17 +534,16 @@ export function startGatewayConfigReloader(
       ) {
         await acceptCurrentRuntimeEcho(initialEpoch, sourceSnapshot, true, assertInvokerOwned);
         settleRuntimeApplication();
-        return completeApplication(reusedRuntime);
+        return completeApplication();
       }
       await commitReloadBaseline();
       clearDeferredPluginApplication();
       publishedSource?.commit?.();
       opts.onConfigRevisionApplied?.(nextConfigRevisionHash);
       settleRuntimeApplication();
-      return completeApplication(reusedRuntime);
+      return completeApplication();
     }
 
-    appliedPluginInstall = undefined;
     opts.log.info(
       changedPaths.length > 0
         ? `config change detected; evaluating reload (${changedPaths.join(", ")})`
@@ -678,16 +653,7 @@ export function startGatewayConfigReloader(
     }
     await commitReloadBaseline();
     settleRuntimeApplication(applicationStatus ?? "applied");
-    const completed = completeApplication(runtime);
-    if (
-      runtime &&
-      !runtime.restartRequired &&
-      observedInstallRecords &&
-      !opts.hasOutstandingGatewayRestart?.()
-    ) {
-      appliedPluginInstall = { runtime, installRecords: observedInstallRecords };
-    }
-    return completed;
+    return completeApplication(runtime);
   };
 
   const runAcceptedTransaction = async (
@@ -1125,7 +1091,6 @@ export function startGatewayConfigReloader(
                 expectedSourceDigests: params.expectedSourceDigests,
                 reloadGroups: params.reloadGroups,
               },
-              reuseAppliedInstall: params.reuseAppliedInstall,
               onRuntimeCommitted: () => {
                 committed = true;
               },

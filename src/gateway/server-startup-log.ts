@@ -29,6 +29,33 @@ import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { collectEnabledInsecureOrDangerousFlagsFromCurrentSnapshot } from "../security/dangerous-config-flags-current.js";
 import { VERSION } from "../version.js";
 
+export async function collectBlockedChannelWarnings(
+  params: Pick<
+    Parameters<typeof logGatewayStartup>[0],
+    "cfg" | "activationSourceConfig" | "env" | "manifestRecords" | "ambientEnvTriggers"
+  >,
+  installedPluginIds?: ReadonlySet<string>,
+): Promise<string[]> {
+  const blockers = await import("../commands/doctor/shared/channel-plugin-blockers.js");
+  const hits = blockers.scanConfiguredChannelPluginBlockers(
+    params.cfg,
+    params.env,
+    params.activationSourceConfig,
+    { manifestRecords: params.manifestRecords, ambientEnvTriggers: params.ambientEnvTriggers },
+  );
+  return blockers
+    .collectConfiguredChannelPluginBlockerWarnings(
+      installedPluginIds
+        ? hits.filter(
+            (hit) =>
+              installedPluginIds.has(hit.pluginId) &&
+              (hit.reason === "missing explicit enablement" || hit.reason === "not in allowlist"),
+          )
+        : hits,
+    )
+    .map((warning) => `configured channel warning: ${warning.replace(/^[-]\s*/u, "")}`);
+}
+
 export async function logGatewayStartup(params: {
   cfg: OpenClawConfig;
   activationSourceConfig?: OpenClawConfig;
@@ -133,17 +160,10 @@ export async function logGatewayStartup(params: {
   }
 
   const { cfg, activationSourceConfig, ambientEnvTriggers, env, manifestRecords } = params;
-  const [blockerModule, presencePolicyModule] = await Promise.all([
-    import("../commands/doctor/shared/channel-plugin-blockers.js"),
+  const [blockerWarnings, presencePolicyModule] = await Promise.all([
+    collectBlockedChannelWarnings(params),
     import("../plugins/channel-presence-policy.js"),
   ]);
-  const hits = blockerModule.scanConfiguredChannelPluginBlockers(cfg, env, activationSourceConfig, {
-    manifestRecords,
-    ambientEnvTriggers,
-  });
-  const blockerWarnings = blockerModule
-    .collectConfiguredChannelPluginBlockerWarnings(hits)
-    .map((warning) => `configured channel warning: ${warning.replace(/^[-]\s*/u, "")}`);
   const missingOwnerWarnings = presencePolicyModule
     .resolveConfiguredChannelPresencePolicy({
       config: cfg,

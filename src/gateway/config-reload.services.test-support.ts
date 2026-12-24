@@ -8,11 +8,7 @@ import {
 } from "../config/runtime-write-application.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import * as sqliteRuntime from "../plugin-sdk/sqlite-runtime.js";
-import {
-  getPluginRuntimeGeneration,
-  type PluginRuntimeApplication,
-  PluginRuntimeApplicationError,
-} from "../plugins/lifecycle.js";
+import { getPluginRuntimeGeneration, PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
@@ -826,79 +822,6 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
     });
 
     describe("plugin observations", () => {
-      it.each([
-        "matching receipt",
-        "reload off",
-        "missing selected entries",
-        "changed install timestamp",
-        "changed generation",
-        "restart required",
-        "failed acceptance",
-      ] as const)(
-        "reuses a completed install receipt only when it still applies: %s",
-        async (scenario) => {
-          const mode = scenario === "reload off" ? "off" : "hybrid";
-          const initialConfig: OpenClawConfig = { gateway: { reload: { mode } } };
-          const config = { ...initialConfig, ...pluginConfig({ notes: { enabled: true } }) };
-          let snapshot = snapshotOf(initialConfig, "initial");
-          let record = { source: "npm" as const, installedAt: "2026-12-15T00:00:00Z" };
-          const watcherReceipt: PluginRuntimeApplication = {
-            operationId: "watcher",
-            generation: getPluginRuntimeGeneration(),
-            pluginIds: ["notes"],
-            selectedEntries:
-              scenario === "missing selected entries" ? {} : { notes: "/synthetic/notes.ts" },
-            ...(scenario === "restart required" ? { restartRequired: true } : {}),
-          };
-          const explicitReceipt = () => ({
-            ...watcherReceipt,
-            operationId: "explicit",
-            generation: getPluginRuntimeGeneration(),
-          });
-          let failAcceptance = scenario === "failed acceptance";
-          const harness = await createReadyReloader(async () => snapshot, {
-            initialConfig,
-            readPluginInstallRecords: async () => ({ notes: record }),
-            onHotReload: async (plan, next, ownership) => {
-              if (!plan.pluginLifecycle && failAcceptance) {
-                ownership.markRuntimeCommitted(next, plan);
-              }
-              return {
-                status: "applied",
-                runtime: plan.pluginLifecycle ? explicitReceipt() : watcherReceipt,
-              };
-            },
-            onConfigAccepted: async () => {
-              if (failAcceptance) {
-                failAcceptance = false;
-                throw new Error("config acceptance failed");
-              }
-            },
-          });
-          snapshot = snapshotOf(config, "installed");
-          await flushWatcherChange(harness);
-          expect(harness.onHotReload).toHaveBeenCalledTimes(mode === "off" ? 0 : 1);
-
-          if (scenario === "changed install timestamp") {
-            record = { ...record, installedAt: "2026-12-16T00:00:00Z" };
-          } else if (scenario === "changed generation") {
-            setActivePluginRegistry(createTestPluginRegistry().registry);
-            expect(getPluginRuntimeGeneration()).not.toBe(watcherReceipt.generation);
-          }
-          const result = await withPluginLifecycleLease({}, () =>
-            applyPluginChange(harness, config, { reuseAppliedInstall: true }),
-          );
-          if (scenario === "matching receipt") {
-            expect(result).toBe(watcherReceipt);
-          } else {
-            expect(result).toEqual(explicitReceipt());
-          }
-          expect(harness.onHotReload).toHaveBeenCalledTimes(
-            scenario === "matching receipt" || mode === "off" ? 1 : 2,
-          );
-        },
-      );
-
       const runtime = { operationId: "manual", generation: 1, pluginIds: ["notes"] };
       const failure = () =>
         new PluginRuntimeApplicationError("candidate activation failed", {

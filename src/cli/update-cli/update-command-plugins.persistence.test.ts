@@ -4,7 +4,6 @@ import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { recoverInstalledPluginConfigIds } from "../../commands/doctor/shared/installed-plugin-id-recovery.js";
 import { seedRecoveryOwner } from "../../commands/doctor/shared/installed-plugin-id-recovery.test-support.js";
-import * as configJournal from "../../config/config-journal-snapshot.js";
 import { ConfigReadOnlyError } from "../../config/config-write-guard.js";
 import { readConfigFileSnapshot, readConfigFileSnapshotForWrite } from "../../config/config.js";
 import { withPluginCohortConfigCapture } from "../../config/plugin-cohort-recovery.js";
@@ -22,7 +21,6 @@ import * as temporaryState from "../../infra/tmp-openclaw-dir.js";
 import { UpdateRequesterRevokedError } from "../../infra/update-requester-authority.js";
 import { createUpdateRun } from "../../infra/update-run-ledger.js";
 import { loadPluginCohortRecovery } from "../../infra/update-run-recovery-store.js";
-import { getRetainedPluginInstallPublication } from "../../plugins/install-record-commit.js";
 import { resolvePluginInstallTransactionRequest } from "../../plugins/install-transaction.js";
 import { hashStableJson } from "../../plugins/installed-plugin-index-hash.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../plugins/installed-plugin-index-records.js";
@@ -49,7 +47,6 @@ vi.mock("../../commands/doctor/shared/post-core-plugin-convergence.js", () => ({
 }));
 import { postCoreConvergenceResult } from "./update-cli-config.test-support.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
-import { pluginConvergenceSettled } from "./update-command-plugins-internals.js";
 import { updatePluginsAfterCoreUpdate } from "./update-command-plugins.js";
 import { convergePostCoreUpdatePlugins } from "./update-command-resume.js";
 
@@ -135,9 +132,6 @@ it.each([
           return;
         }
         await convergence;
-        expect(mocks.convergence.mock.lastCall?.[0].autoEnableChannelPlugins).toBe(
-          !scenario.retained,
-        );
         expect(
           await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
         ).toEqual(next);
@@ -600,132 +594,6 @@ async function prepareUpdate(state: OpenClawTestState, config: OpenClawConfig) {
     json: true,
   };
 }
-
-it.each([
-  "unrelated include",
-  "plugins include list",
-  "read-only",
-  "removed channel",
-  "write refused",
-  "post-commit failure",
-] as const)("publishes a channel plugin install around %s", async (scenario) => {
-  await withOpenClawTestState(
-    {
-      label: "updater-channel-plugin-publication",
-      env: scenario === "read-only" ? { OPENCLAW_CONFIG_READONLY: "1" } : {},
-    },
-    async (state) => {
-      const channels = { discord: { token: "fixture" } };
-      const prepared = await prepareUpdate(state, { channels });
-      const includePath = state.statePath("included.json");
-      let included: string | undefined;
-      if (scenario === "unrelated include") {
-        included = JSON.stringify({ entries: { fixture: {} } });
-        await fs.writeFile(includePath, included);
-        await state.writeConfig({ channels, agents: { $include: "./included.json" } });
-      } else if (scenario === "plugins include list") {
-        included = JSON.stringify({ entries: { discord: {} } });
-        await fs.writeFile(includePath, included);
-        await state.writeConfig({ channels, plugins: { $include: ["./included.json"] } });
-      }
-
-      const { snapshot, writeOptions } = await readConfigFileSnapshotForWrite({
-        skipPluginValidation: true,
-      });
-      expect(snapshot.valid).toBe(true);
-      const original = await fs.readFile(state.configPath, "utf8");
-      const installRecords = { discord: { source: "archive" as const } };
-      const recheck = vi.fn((current: OpenClawConfig) => Boolean(current.channels?.discord));
-      const enabledChange = 'Enabled plugin "discord" for its configured channel.';
-      mocks.convergence.mockImplementationOnce(async ({ cfg }: { cfg: OpenClawConfig }) => {
-        if (scenario === "removed channel") {
-          await fs.writeFile(state.configPath, "{}");
-        }
-        return {
-          ...convergenceResult(cfg),
-          config: {
-            ...cfg,
-            plugins: {
-              ...cfg.plugins,
-              entries: { ...cfg.plugins?.entries, discord: { enabled: true } },
-            },
-          },
-          autoEnablement: { config: cfg, configChanges: [], pluginIds: ["discord"], recheck },
-          changes: ["Installed fixture discord."],
-          configChanges: [enabledChange],
-          installRecords,
-        };
-      });
-      const postCommitFailure = new Error("config journal failure");
-      const log = vi.fn();
-      const update = updatePluginsAfterCoreUpdate({
-        ...prepared,
-        configSnapshot: snapshot,
-        configWriteOptions: {
-          ...writeOptions,
-          ...(scenario === "write refused"
-            ? {
-                assertBeforePublish: () => {
-                  throw new Error("config write refused");
-                },
-              }
-            : {}),
-          ...(scenario === "post-commit failure"
-            ? {
-                beforeCommit: () => {
-                  vi.spyOn(
-                    configJournal,
-                    "upsertConfigSnapshotAuditRecordAsync",
-                  ).mockRejectedValueOnce(postCommitFailure);
-                },
-              }
-            : {}),
-        },
-        json: false,
-        runtime: { log, error: vi.fn(), exit: vi.fn() },
-      });
-
-      if (scenario === "post-commit failure") {
-        const error: unknown = await update.catch((cause: unknown) => cause);
-        expect(error).toMatchObject({ cause: postCommitFailure });
-        expect(getRetainedPluginInstallPublication(error)).toEqual({ current: true });
-      } else {
-        const result = await update;
-        expect(pluginConvergenceSettled(result)).toBe(true);
-        const enabled = scenario === "unrelated include";
-        expect(result.status).toBe(enabled ? "ok" : "warning");
-        if (enabled) {
-          expect(log).toHaveBeenCalledWith(expect.stringContaining(enabledChange));
-        } else {
-          expect(log).not.toHaveBeenCalledWith(expect.stringContaining(enabledChange));
-          expect(result.warnings).toContainEqual(
-            expect.objectContaining({ reason: "plugin-enablement-not-saved" }),
-          );
-          expect(await fs.readFile(state.configPath, "utf8")).toBe(
-            scenario === "removed channel" ? "{}" : original,
-          );
-        }
-      }
-      if (scenario === "removed channel") {
-        expect(recheck).toHaveBeenCalledOnce();
-        expect(recheck.mock.calls[0]?.[0].channels?.discord).toBeUndefined();
-      }
-      if (scenario === "unrelated include" || scenario === "post-commit failure") {
-        const saved = JSON.parse(await fs.readFile(state.configPath, "utf8"));
-        expect(saved.plugins.entries.discord.enabled).toBe(true);
-        if (scenario === "unrelated include") {
-          expect(saved.agents).toEqual({ $include: "./included.json" });
-        }
-      }
-      if (included !== undefined) {
-        expect(await fs.readFile(includePath, "utf8")).toBe(included);
-      }
-      expect(
-        await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
-      ).toEqual(installRecords);
-    },
-  );
-});
 
 it.each(["unrelated", "same-value", "conflict", "include"])(
   "settles plugin finalization after a %s config write",

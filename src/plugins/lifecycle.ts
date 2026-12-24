@@ -130,7 +130,6 @@ export type PluginLifecycleRuntimeApply = (params: {
   pluginIds: readonly string[];
   reason: PluginLifecycleReason;
   newInstall?: true;
-  reuseAppliedInstall?: true;
   waitForDrain?: boolean;
   drainSignal?: AbortSignal;
   expectedSourceDigests?: Readonly<Record<string, string>>;
