@@ -1,6 +1,10 @@
+import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import type { loadRuntimePluginCandidate } from "./loader-runtime-candidate.js";
 import { getPluginCache } from "./plugin-cache.js";
-import { PluginInventoryRetiredError } from "./plugin-instance-error.js";
+import {
+  isPluginSourceAcquisitionError,
+  PluginInventoryRetiredError,
+} from "./plugin-instance-error.js";
 
 type CandidateSteps = ReturnType<typeof loadRuntimePluginCandidate>;
 type RunCandidate = <T>(run: () => T) => T;
@@ -34,12 +38,22 @@ export function* finishPluginPreparations(
     return;
   }
   const batch = preparing.splice(0);
+  let resumed = false;
   let outcomes: PromiseSettledResult<void>[] | undefined;
   yield async () => {
     outcomes = await Promise.allSettled(
       batch.map(({ prepare }) => Promise.resolve().then(() => runCandidate(prepare))),
     );
+    // The sync caller already acquired its source. Ignore only a superseded
+    // source read so disposal and worker failures still reach the async caller.
+    if (resumed) {
+      const failures = outcomes.filter(
+        (item) => item.status === "rejected" && !isPluginSourceAcquisitionError(item.reason),
+      );
+      throwIfSettledRejected(failures, "Plugin preparation failed after synchronous completion");
+    }
   };
+  resumed = true;
   let completed = 0;
   try {
     if (getPluginCache().retirement) {
