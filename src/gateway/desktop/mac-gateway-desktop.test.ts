@@ -60,6 +60,7 @@ vi.mock("../../infra/net/fetch-guard.js", async (importOriginal) => ({
 vi.mock("./mac-gateway-archive.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("./mac-gateway-archive.js")>();
   return {
+    ...original,
     verifyMacGatewayArchive: mac.verify.mockImplementation(original.verifyMacGatewayArchive),
   };
 });
