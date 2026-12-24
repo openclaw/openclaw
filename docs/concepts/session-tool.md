@@ -165,8 +165,7 @@ and refresh the list right before you act.
 | `pendingBefore`          | Older pending inputs, from `nextBefore`.                                                                                            |
 | `maxChars`               | Text per field, 1 to 64000 (default 4000).                                                                                          |
 
-A response is at most 80 KiB. It holds fewer messages when the model can receive less than
-that: follow `nextOffset` or `olderCursor` for the rest. A message that is too large becomes
+A response is at most 80 KiB. A message that is too large becomes
 `[sessions_history omitted: message too large]`. `truncated`, `droppedMessages`,
 `contentTruncated`, and `contentRedacted` show what was left out. If a page fails
 because it is over 8 MiB, use a smaller `limit`.
