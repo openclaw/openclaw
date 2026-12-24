@@ -345,16 +345,18 @@ export class DesktopSessionOwner {
           if (status.attachment.sessionId !== selected.sessionId) {
             return null;
           }
-          if (!status.closed && status.environment.desktop) {
-            return status.environment;
-          }
         }
-        if (status.sandboxBrowser) {
+        const attached =
+          status.attachment !== null && !status.closed ? status.environment : undefined;
+        if (attached?.desktop) {
+          return attached;
+        }
+        if (status.sandboxBrowser && (!attached || status.sandboxBrowser.environment.desktop)) {
           return status.sandboxBrowser.sessionId === selected.sessionId
             ? status.sandboxBrowser.environment
             : null;
         }
-        return status.attachment !== null && !status.closed ? status.environment : "gateway";
+        return attached ?? "gateway";
       },
       // Carry this owner across both target resolution and the selected status request.
       isCurrent,

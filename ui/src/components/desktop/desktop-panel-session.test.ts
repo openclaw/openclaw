@@ -47,6 +47,15 @@ const describeSession = (key: string, environmentId = desktopEnvironment.id) => 
   session: { key, placement: { state: "active", environmentId } },
 });
 
+const unreachableSandbox = {
+  id: "sandbox:agent:main:preview",
+  type: "local",
+  label: "Sandbox browser",
+  status: "unavailable",
+  desktop: false,
+  desktopSetup: { state: "unsupported", detail: "Viewer unreachable" },
+} satisfies EnvironmentSummary;
+
 describe("session desktop connection", () => {
   beforeEach(() => {
     vi.stubGlobal("localStorage", createStorageMock());
@@ -148,39 +157,76 @@ describe("session desktop connection", () => {
   );
 
   it.each([
-    { status: "starting", shown: "Starting your device" },
-    { status: "error", shown: "Worker failed to start" },
-  ] as const)("keeps an open $status worker's status without a sandbox browser", async (c) => {
-    const worker = {
-      ...desktopEnvironment,
-      status: c.status,
-      desktop: false,
-      ...(c.status === "error"
-        ? {
-            worker: {
-              providerId: "test-worker",
-              state: "failed",
-              ageMs: 0,
-              attachedSessionIds: ["current-session"],
-              tunnelStatus: "stopped",
-              error: c.shown,
-            },
-          }
-        : {}),
-    } satisfies EnvironmentSummary;
+    { status: "starting", shown: "Starting your device", sandbox: "missing" },
+    { status: "error", shown: "Worker failed to start", sandbox: "missing" },
+    { status: "starting", shown: "Starting your device", sandbox: "unavailable" },
+    { status: "error", shown: "Worker failed to start", sandbox: "unavailable" },
+  ] as const)(
+    "keeps an open $status worker's status with a $sandbox sandbox browser",
+    async (c) => {
+      const worker = {
+        ...desktopEnvironment,
+        status: c.status,
+        desktop: false,
+        ...(c.status === "error"
+          ? {
+              worker: {
+                providerId: "test-worker",
+                state: "failed",
+                ageMs: 0,
+                attachedSessionIds: ["current-session"],
+                tunnelStatus: "stopped",
+                error: c.shown,
+              },
+            }
+          : {}),
+      } satisfies EnvironmentSummary;
+      const request = requests({
+        "environments.session.status": () => ({
+          attachment: { sessionId: "current-session" },
+          closed: false,
+          environment: worker,
+          ...(c.sandbox === "unavailable"
+            ? { sandboxBrowser: { sessionId: "current-session", environment: unreachableSandbox } }
+            : {}),
+        }),
+      });
+      const { panel, connect } = await mount(request, {
+        requestedSource: { sessionKey: "agent:main:preview", sessionId: "current-session" },
+      });
+      await waitForSolid(() => expect(panel.textContent).toContain(c.shown));
+      expect(rpcCalls(request, "environments.status")).toHaveLength(0);
+      expect(connect).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps an unavailable sandbox pop-out on its reason and retries the same browser", async () => {
+    let environment: EnvironmentSummary = unreachableSandbox;
     const request = requests({
       "environments.session.status": () => ({
-        attachment: { sessionId: "current-session" },
-        closed: false,
-        environment: worker,
+        attachment: null,
+        sandboxBrowser: { sessionId: "current-session", environment },
       }),
     });
     const { panel, connect } = await mount(request, {
-      requestedSource: { sessionKey: "agent:main:preview", sessionId: "current-session" },
+      sessionKey: "agent:main:preview",
+      requestedSource: unreachableSandbox.id,
+      documentMode: true,
     });
-    await waitForSolid(() => expect(panel.textContent).toContain(c.shown));
-    expect(rpcCalls(request, "environments.status")).toHaveLength(0);
+    await waitForSolid(() => expect(panel.textContent).toContain("Viewer unreachable"));
+    expect(rpcCalls(request, "environments.list")).toHaveLength(0);
     expect(connect).not.toHaveBeenCalled();
+    environment = { ...unreachableSandbox, status: "available", desktop: true };
+    const retry = [...panel.querySelectorAll("button")].find(
+      (button) => button.textContent?.trim() === "Retry",
+    );
+    expect(retry).toBeDefined();
+    retry?.click();
+    await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
+    expect(request).toHaveBeenLastCalledWith("desktop.observe", {
+      source: { kind: "sandbox", sessionKey: "agent:main:preview" },
+      control: false,
+    });
   });
 
   it("keeps a stale closed attachment from opening Host Desktop", async () => {

@@ -105,7 +105,9 @@ export async function loadDesktopEnvironments(
   }
   if (
     selectedEnvironment?.status === "error" ||
-    (!options.recoverToPicker && selectedEnvironment && selectedEnvironment.status !== "available")
+    (selectedEnvironment &&
+      selectedEnvironment.status !== "available" &&
+      (!options.recoverToPicker || sandboxDesktopSource(selectedEnvironment.id)))
   ) {
     throw new Error(
       selectedEnvironment.worker?.error ??
