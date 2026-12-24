@@ -343,17 +343,20 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
   }
 
-  // A new speaker grows the caption block above Working before the next
+  get #canSyncTalkRows(): boolean {
+    return (
+      this.followsEnd &&
+      !this.initialRange.pending &&
+      !this.offsetState.touchActive &&
+      !this.offsetState.hasPendingCommand
+    );
+  }
+
+  // A new speaker or tool can grow the transcript above Working before the next
   // ResizeObserver delivery. Keep the current end anchor across that commit.
   readonly syncTalkRows = () => {
-    const { contentElement, offsetState } = this;
-    if (
-      !contentElement ||
-      !this.followsEnd ||
-      this.initialRange.pending ||
-      offsetState.touchActive ||
-      offsetState.hasPendingCommand
-    ) {
+    const { contentElement } = this;
+    if (!contentElement || !this.#canSyncTalkRows) {
       return;
     }
     if (this.#presentation.measureRowsWithoutScrollAdjustment()) {
@@ -400,6 +403,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     const { _willUpdate: updateVirtualizer } = this.virtualizer;
     updateVirtualizer();
     this.#rowRefs.observeConnected();
+    if (this.layout.talkConsultActive && this.initialRange.preparingEnd) {
+      this.syncTalkRows();
+    }
     this.searchReturn.commitSearchReturn(this.callbacks.onRequestEnd ?? this.#followEnd);
     this.#position.queueReconcile();
     if (this.virtualizer.isScrolling && this.#position.ownsReader) {
@@ -573,6 +579,11 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         if (rowModelChanged || this.searchReturn.returningReader) {
           this.#rowKeys = nextKeys;
           this.initialRange.updateRows(rows);
+          // Keep the end mounted when a progress row displaces Working outside
+          // the previous viewport, including after a manual scroll to the end.
+          if (rowModelChanged && this.layout.talkConsultActive && this.#canSyncTalkRows) {
+            this.initialRange.finishEndWhenSettled();
+          }
           const headerDelta = this.headerHeight - this.#appliedHeaderHeight;
           this.#appliedHeaderHeight = this.headerHeight;
           const extractRange = this.initialRange.extract.bind(this.initialRange);

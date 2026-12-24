@@ -249,7 +249,9 @@ export class TranscriptReadingPosition {
       if (!automaticEnd || command.offset !== undefined) {
         const before = element.scrollTop;
         this.scrollTo("end");
-        if (streaming) {
+        // Moving the whole column back down after a tool grows makes the
+        // voice indicator bounce on every update. Keep its end anchor steady.
+        if (streaming && !layout.talkConsultActive) {
           this.easeGrowth(element.scrollTop - before);
         }
       }

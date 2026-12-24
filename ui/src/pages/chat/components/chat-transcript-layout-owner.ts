@@ -42,6 +42,7 @@ export class TranscriptLayoutOwner {
   private initialSubmission = false;
   private restoring = false;
   rowShift = 0;
+  talkConsultActive = false;
   private rowGeometry: readonly TranscriptRowGeometry[] = [];
   rowLayout?: ChatWidgetLayout;
   private rowPresentation = "";
@@ -68,6 +69,7 @@ export class TranscriptLayoutOwner {
 
   configureRows(props: ChatThreadProps, avatarPlacement: string, transient: boolean): void {
     this.ready = !props.loading;
+    this.talkConsultActive = Boolean(props.realtimeTalkConsultRunId);
     this.initialSubmission = props.initialSubmission === true;
     this.restoring = props.restoring === true;
     this.rowLayout = transient ? undefined : props.widgetLayout;

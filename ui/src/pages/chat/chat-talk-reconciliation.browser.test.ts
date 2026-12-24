@@ -954,8 +954,8 @@ it("keeps Working at the bottom while Talk adds a caption in a long chat", async
     sessionKey: paneId,
     chatBubbleMode: false,
     realtimeTalkActive: true,
-    runId: "consult",
-    realtimeTalkConsultRunId: "consult",
+    runId: "talk-realtime-consult-42",
+    realtimeTalkConsultRunId: "talk-realtime-consult-42",
     runActive: true,
     messages,
     stream: null,
@@ -1008,4 +1008,22 @@ it("keeps Working at the bottom while Talk adds a caption in a long chat", async
   }
   expect(fixture.querySelectorAll(".agent-chat__voice-turn")).toHaveLength(2);
   expect(Math.max(...positions.map((y) => Math.abs(y - before)))).toBeLessThanOrEqual(1);
+  const indicator = working();
+  const preamble = "I’ll check the event list against your calendar.";
+  props.messages = [
+    ...messages,
+    {
+      role: "assistant",
+      content: preamble,
+      stopReason: "stop",
+      openclawStreamFallback: { source: "segment", itemId: "prelude", replacementText: preamble },
+      __openclaw: { id: "progress", runId: "talk-realtime-consult-42" },
+    },
+  ];
+  renderChatPropsInto(fixture, props);
+  expect(
+    fixture.querySelector('summary[aria-label="Progress"]')?.closest("details")?.textContent,
+  ).toContain(preamble);
+  expect(working()).toBe(indicator);
+  expect(Math.abs(top() - before)).toBeLessThanOrEqual(1);
 });
