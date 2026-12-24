@@ -9,7 +9,6 @@ import {
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
 import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
-import { resolveConfigPath, resolveStateDir } from "../../config/paths.js";
 import {
   resolveNodeLaunchAgentLabel,
   resolveNodeSystemdServiceName,
@@ -66,7 +65,7 @@ import {
 } from "../daemon-cli/shared.js";
 import { inspectServiceRuntimeIntent } from "../daemon-cli/status.runtime-intent.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
-import { formatServiceCommand, quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
+import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
 import { resolveNodeGatewayOptions } from "./gateway-options.js";
 
 type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] & {
@@ -233,41 +232,15 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     }
     return;
   }
-  const serviceEnv = mergeGatewayServiceEnv(process.env, existingServiceCommand);
-  const select = (env: NodeJS.ProcessEnv) => ({
-    OPENCLAW_HOME: resolveRequiredHomeDir(env),
-    OPENCLAW_STATE_DIR: resolveStateDir(env),
-    OPENCLAW_CONFIG_PATH: resolveConfigPath(env),
-  });
-  const installed = select(serviceEnv);
-  const shell = select(process.env);
-  if (
-    existingManagedCommand &&
-    installed.OPENCLAW_HOME !== shell.OPENCLAW_HOME &&
-    (installed.OPENCLAW_STATE_DIR !== shell.OPENCLAW_STATE_DIR ||
-      installed.OPENCLAW_CONFIG_PATH !== shell.OPENCLAW_CONFIG_PATH)
-  ) {
-    const use = (target: typeof shell) =>
-      Object.entries(target)
-        .filter(([name]) => name === "OPENCLAW_HOME" || serviceEnv[name] || process.env[name])
-        .map(([name, value]) =>
-          process.platform === "win32"
-            ? `$env:${name} = ${quotePowerShellArg(value)}`
-            : `export ${name}=${quoteCliArg(value)}`,
-        );
-    const keep = [...use(installed), formatCliCommand("openclaw node install --force")];
-    const move = [
-      ...use(installed),
-      formatCliCommand("openclaw node uninstall"),
-      ...use(shell),
-      formatCliCommand("openclaw node install"),
-    ];
+  const serviceHome = resolveRequiredHomeDir(
+    mergeGatewayServiceEnv(process.env, existingServiceCommand),
+  );
+  const shellHome = resolveRequiredHomeDir(process.env);
+  if (existingManagedCommand && serviceHome !== shellHome) {
     fail(
-      `The node service uses the OpenClaw home ${installed.OPENCLAW_HOME}, but this shell uses ${shell.OPENCLAW_HOME}. The service was not changed.`,
+      `The node service uses the OpenClaw home ${serviceHome}, but this shell uses ${shellHome}. The service was not changed.`,
       [
-        `To keep the node in ${installed.OPENCLAW_HOME}, run: ${keep.join("; ")}`,
-        `To move the node to ${shell.OPENCLAW_HOME}, run: ${move.join("; ")}`,
-        "Add options such as --auth-from-env or --runtime-path again if the service needs them. Moving also removes credentials saved in the service, so set those in this shell first.",
+        `To use ${shellHome} instead, pair a node there and run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
       ],
     );
     return;
