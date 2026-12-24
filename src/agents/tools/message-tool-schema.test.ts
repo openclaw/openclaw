@@ -52,26 +52,28 @@ describe("message schema variants", () => {
   });
 
   it.each([
-    "includeClawHub",
-    "includePresentation",
-    "includeDeliveryPin",
-    "includeBestEffort",
-  ] as const)("selects a fresh schema when %s changes", (flag) => {
+    { clawHub: "cards" },
+    { clawHub: "links" },
+    { includePresentation: true },
+    { includeDeliveryPin: true },
+    { includeBestEffort: true },
+  ] as const)("selects a fresh schema when %o changes", (flag) => {
     const first = buildMessageToolSchemaFromActions(["send"], options);
-    const changed = buildMessageToolSchemaFromActions(["send"], { ...options, [flag]: true });
+    const changed = buildMessageToolSchemaFromActions(["send"], { ...options, ...flag });
     expect(changed).not.toEqual(first);
-    expect(buildMessageToolSchemaFromActions(["send"], { ...options, [flag]: true })).toBe(changed);
+    expect(buildMessageToolSchemaFromActions(["send"], { ...options, ...flag })).toBe(changed);
   });
 
-  it("admits a ClawHub search or one exact plugin package name", () => {
+  it("admits a ClawHub search or one exact plugin or skill", () => {
     const schema = buildMessageToolSchemaFromActions(["send"], {
       ...options,
-      includeClawHub: true,
+      clawHub: "cards",
     });
     const check = (clawhub: unknown) => Value.Check(schema, { action: "send", clawhub });
     expect(check({ query: "Gmail", kind: "app" })).toBe(true);
     expect(check({ query: "whatsapp", kind: "plugin" })).toBe(true);
     expect(check({ plugin: "@scope/name" })).toBe(true);
+    expect(check({ skill: "@owner/slug" })).toBe(true);
     expect(check({ plugin: "@scope/name", official: true })).toBe(false);
   });
 

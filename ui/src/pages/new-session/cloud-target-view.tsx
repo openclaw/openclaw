@@ -95,6 +95,8 @@ function DeviceUpdateAction(props: {
   };
   const needsCommands = () =>
     props.item.remediation === "update-device" && !progress() && Boolean(refusal() || status());
+  const needsGuide = () =>
+    !needsCommands() && !progress() && Boolean(refusal() || status()?.phase === "failed");
   const result = () => {
     const reason = refusal() ?? (status()?.phase === "failed" && status()?.reason);
     if (reason) {
@@ -143,6 +145,9 @@ function DeviceUpdateAction(props: {
       <Show when={needsCommands()}>
         <UpdateCommands />
       </Show>
+      <Show when={needsGuide()}>
+        <UpdateGuideLink />
+      </Show>
     </>
   );
 }
@@ -154,18 +159,24 @@ function UpdateCommands() {
       <code class="new-session-page__command">openclaw node stop</code>
       <code class="new-session-page__command">openclaw update</code>
       <code class="new-session-page__command">openclaw node start</code>
-      <div>
-        {t("newSession.reconnectAction")}{" "}
-        <a
-          class="learn-more-link"
-          href="https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand"
-          target={EXTERNAL_LINK_TARGET}
-          rel={buildExternalLinkRel()}
-        >
-          {t("common.learnMore")}
-        </a>
-      </div>
+      <UpdateGuideLink />
     </>
+  );
+}
+
+function UpdateGuideLink() {
+  return (
+    <div>
+      {t("newSession.reconnectAction")}{" "}
+      <a
+        class="learn-more-link"
+        href="https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand"
+        target={EXTERNAL_LINK_TARGET}
+        rel={buildExternalLinkRel()}
+      >
+        {t("common.learnMore")}
+      </a>
+    </div>
   );
 }
 

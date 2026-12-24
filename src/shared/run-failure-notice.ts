@@ -1,7 +1,7 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { plainTextProviderRejection } from "./provider-rejection-text.js";
-import { OVERRIDE_CODES } from "./provider-run-failure-shape.js";
+import { CLAUDE_FIVE_HOUR_LIMIT_CODE, OVERRIDE_CODES } from "./provider-run-failure-shape.js";
 
 export const RUN_FAILURE_FALLBACK_SUMMARY = "Your request couldn't be completed.";
 
@@ -15,7 +15,10 @@ export type RunFailureCause = {
   httpStatus?: number;
   /** Absolute provider retry deadline in Unix milliseconds. */
   rateLimitResetAt?: number;
-  code?: typeof HARNESS_UPDATE_REQUIRED_CODE | (typeof OVERRIDE_CODES)[number];
+  code?:
+    | typeof HARNESS_UPDATE_REQUIRED_CODE
+    | typeof CLAUDE_FIVE_HOUR_LIMIT_CODE
+    | (typeof OVERRIDE_CODES)[number];
 };
 
 const RUN_FAILURE_RECOVERIES = [
@@ -135,9 +138,14 @@ export function readRunFailureCause(value: unknown): RunFailureCause | undefined
     source?.code === HARNESS_UPDATE_REQUIRED_CODE ||
     source?.providerErrorCode === HARNESS_UPDATE_REQUIRED_CODE
       ? HARNESS_UPDATE_REQUIRED_CODE
-      : OVERRIDE_CODES.find(
-          (candidate) => candidate === source?.code || candidate === source?.providerErrorCode,
-        );
+      : provider === "claude-cli" &&
+          failoverReason === "rate_limit" &&
+          (source?.code === CLAUDE_FIVE_HOUR_LIMIT_CODE ||
+            source?.providerErrorCode === CLAUDE_FIVE_HOUR_LIMIT_CODE)
+        ? CLAUDE_FIVE_HOUR_LIMIT_CODE
+        : OVERRIDE_CODES.find(
+            (candidate) => candidate === source?.code || candidate === source?.providerErrorCode,
+          );
   return provider
     ? {
         provider,

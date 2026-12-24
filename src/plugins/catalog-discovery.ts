@@ -8,7 +8,10 @@ import type {
   PluginsListResult,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import { declaredPluginCapabilities } from "../../packages/plugin-package-contract/src/capabilities.js";
-import { comparePluginCatalogEntries } from "../../packages/plugin-package-contract/src/catalog-order.js";
+import {
+  comparePluginCatalogEntries,
+  usesPluginCatalogOrder,
+} from "../../packages/plugin-package-contract/src/catalog-order.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
   ClawHubPluginCatalogEntry,
@@ -225,7 +228,7 @@ export function joinClawHubPluginCatalog(params: {
       ),
     );
   const joined = [...localOnly, ...remote];
-  return params.intent === "all" && !query
+  return !query && usesPluginCatalogOrder(params.intent, params.category)
     ? joined.toSorted((left, right) => comparePluginCatalogEntries(left, right, params.category))
     : joined;
 }

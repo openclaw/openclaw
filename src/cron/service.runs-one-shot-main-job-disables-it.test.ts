@@ -120,7 +120,6 @@ function retryDelivery(now: () => number, failure: { error: string; rateLimitRes
       const deliveryError = resolveStaleCronDeliveryError({
         job,
         runStartedAt: now(),
-        cfgWithAgentDefaults: {},
       });
       return { status: "ok", delivered: !deliveryError, deliveryError };
     });
@@ -132,7 +131,7 @@ it.each([
   [120_000, true],
   [4 * 60 * 60_000, true],
 ] as const)(
-  "measures automatic retry delivery from its deadline across restart (delay %s, interrupted %s)",
+  "delivers a late one-shot retry once across restart (delay %s, interrupted %s)",
   async (delayMs, interrupted) => {
     let now = atMs;
     const retryAt = atMs + 4 * 60 * 60_000;
@@ -169,7 +168,7 @@ it.each([
       expect(f.history(job.id).map((entry) => entry.status)).toEqual(
         interrupted ? ["ok", "error", "error"] : ["ok", "error"],
       );
-      expect(f.history(job.id)[0]?.delivered).toBe(delayMs === 120_000);
+      expect(f.history(job.id)[0]?.delivered).toBe(true);
       expect(f.cron.getJob(job.id)?.enabled).toBe(false);
       await f.restart();
       await f.tick(++now);
@@ -182,7 +181,7 @@ it.each([
 );
 
 it.each([120_000, 4 * 60 * 60_000])(
-  "measures re-enabled one-shot delivery from enable across restart (delay %s)",
+  "delivers a late re-enabled one-shot across restart (delay %s)",
   async (delayMs) => {
     let now = atMs;
     const run = retryDelivery(() => now, { error: "command failed" });
@@ -195,7 +194,7 @@ it.each([120_000, 4 * 60 * 60_000])(
     now += 120_000;
     await f.tick(++now);
     expect(f.history(job.id).map((entry) => entry.status)).toEqual(["ok", "error"]);
-    expect(f.history(job.id)[0]?.delivered).toBe(delayMs === 120_000);
+    expect(f.history(job.id)[0]?.delivered).toBe(true);
     expect(f.cron.getJob(job.id)?.enabled).toBe(false);
   },
 );

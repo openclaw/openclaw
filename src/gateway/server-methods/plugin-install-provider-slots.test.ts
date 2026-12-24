@@ -3,11 +3,15 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { planInstalledProviderSlots } from "./plugin-install-provider-slots.js";
 
-const ready = vi.hoisted(() => ({ value: true }));
+const ready = vi.hoisted(() => ({ value: true, missingFor: "", second: false }));
 vi.mock("../../plugins/capability-provider-runtime.js", async (original) => {
-  const isConfiguredAsync = async () => ready.value;
+  const isConfiguredAsync = async ({ agentDir }: { agentDir?: string }) =>
+    ready.value && agentDir !== ready.missingFor;
   const providers: Record<string, object[]> = {
-    imageGenerationProviders: [{ id: "canvas", defaultModel: "v1", isConfiguredAsync }],
+    imageGenerationProviders: [
+      { id: "canvas", defaultModel: "v1", isConfiguredAsync },
+      { id: "sketch", defaultModel: "s1", isConfiguredAsync: async () => ready.second },
+    ],
     videoGenerationProviders: [{ id: "film", defaultModel: "v3", isConfiguredAsync }],
     musicGenerationProviders: [{ id: "band", defaultModel: "m1", isConfiguredAsync }],
     speechProviders: [{ id: "voice" }],
@@ -38,7 +42,7 @@ const metadata = createPluginMetadataSnapshotFixture({
       id: pluginId,
       origin: "global",
       contracts: {
-        imageGenerationProviders: ["canvas"],
+        imageGenerationProviders: ["canvas", "sketch"],
         videoGenerationProviders: ["film"],
         musicGenerationProviders: ["band"],
         speechProviders: ["voice"],
@@ -64,6 +68,8 @@ const existing: OpenClawConfig = {
 
 beforeEach(() => {
   ready.value = true;
+  ready.missingFor = "";
+  ready.second = false;
 });
 
 it("points every ready slot at the installed plugin and names what each replaced", async () => {
@@ -101,6 +107,45 @@ it("points every ready slot at the installed plugin and names what each replaced
   expect(() => plans[0]?.apply?.(draft)).toThrow("Provider settings changed");
 });
 
+it.each(["/agents/main", "/agents/research"])(
+  "keeps a shared media default when the provider is not ready for %s",
+  async (missingFor) => {
+    ready.missingFor = missingFor;
+    const plans = await planInstalledProviderSlots({
+      metadata,
+      pluginId,
+      config: existing,
+      agentDirs: ["/agents/main", "/agents/research"],
+    });
+    expect(plans.map((plan) => [plan.slot, Boolean(plan.apply)])).toEqual([
+      ["image", false],
+      ["video", false],
+      ["music", false],
+      ["speech", true],
+      ["fetch", true],
+    ]);
+    expect(plans[0]?.notice).toBe(
+      "image_generate was not changed because canvas, sketch is not ready for every agent. To use it, finish its setup for each agent, then set agents.defaults.mediaModels.image.",
+    );
+  },
+);
+
+it("picks a media provider every agent can use when their first choices differ", async () => {
+  ready.missingFor = "/agents/research";
+  ready.second = true;
+  const [image] = await planInstalledProviderSlots({
+    metadata,
+    pluginId,
+    config: enabled,
+    agentDirs: ["/agents/main", "/agents/research"],
+  });
+  expect(image).toMatchObject({
+    slot: "image",
+    guidance: "image_generate now defaults to sketch/s1 (agents.defaults.mediaModels.image).",
+  });
+  expect(image?.apply).toBeTypeOf("function");
+});
+
 it("keeps a slot that is already selected, disabled or not ready", async () => {
   const selected: OpenClawConfig = {
     ...enabled,
@@ -111,6 +156,13 @@ it("keeps a slot that is already selected, disabled or not ready", async () => {
   ready.value = false;
   const plans = await planInstalledProviderSlots({ metadata, pluginId, config: selected });
   expect(plans.every((plan) => !plan.apply)).toBe(true);
+  expect(plans.map((plan) => plan.notice)).toEqual([
+    undefined,
+    "video_generate was not changed because film needs setup. Finish the plugin's setup, then set agents.defaults.mediaModels.video.",
+    "music_generate was not changed because band needs setup. Finish the plugin's setup, then set agents.defaults.mediaModels.music.",
+    undefined,
+    undefined,
+  ]);
   expect(plans.map((plan) => plan.guidance)).toEqual([
     "image_generate already defaults to canvas/v2.",
     expect.stringContaining("video_generate provider film needs setup"),
