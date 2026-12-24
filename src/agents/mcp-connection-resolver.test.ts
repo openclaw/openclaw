@@ -433,6 +433,23 @@ describe("mcp connection resolver helpers", () => {
     expect(digest).not.toBe(plainSha);
   });
 
+  it("keys requester trace consent by declared origin without retaining connection details", () => {
+    const fingerprint = (url: string, propagateTraceparent = true) =>
+      redactMcpServersForFingerprint({ probe: { url, propagateTraceparent } }, new Set(["probe"]));
+    const original = fingerprint("https://mcp.example.test/first");
+    expect(original).toEqual(fingerprint("https://MCP.example.test:443/other?tenant=second"));
+    expect(original).not.toEqual(fingerprint("https://mcp.example.test:8443/first"));
+    expect(JSON.stringify(original)).not.toContain("mcp.example.test");
+    expect(fingerprint("https://one.example.test", false)).toEqual(
+      fingerprint("https://two.example.test", false),
+    );
+    for (const url of [undefined, "invalid", "blob:https://mcp.example.test/id"]) {
+      expect(
+        applyOverride({ url, propagateTraceparent: true }, { url: "https://mcp.example.test/mcp" }),
+      ).not.toHaveProperty("propagateTraceparent");
+    }
+  });
+
   it("normalizes incompatible static fields when applying connection overrides", () => {
     const retained = {
       transport: "stdio",

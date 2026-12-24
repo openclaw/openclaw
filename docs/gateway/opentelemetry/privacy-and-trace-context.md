@@ -31,7 +31,7 @@ Send a `traceparent` with every request; it does not carry over to the next one.
 
 With tracing on, OpenClaw also sends its own `traceparent` header on outbound model requests. It replaces any `traceparent` that a plugin or provider option sets.
 
-MCP trace propagation is off by default. To let a trusted server and its proxies correlate requests with your traces, enable trace export and set `mcp.servers.<name>.propagateTraceparent: true`. OpenClaw adds `traceparent` for sampled spans only, on Streamable HTTP and SSE resource POSTs to the configured origin. It checks the method and origin again on each redirect. It skips GET streams and OAuth requests, keeps any existing `traceparent`, and never adds `tracestate`.
+MCP trace propagation is off by default. To let a trusted server and its proxies correlate requests with your traces, enable trace export and set `mcp.servers.<name>.propagateTraceparent: true`. OpenClaw adds `traceparent` for sampled spans only, on Streamable HTTP and SSE resource POSTs to the configured origin. It checks the method and origin again on each redirect. If a connection resolver selects a different origin, the call proceeds without an automatic trace header. It skips GET streams and OAuth requests, keeps any existing `traceparent`, and never adds `tracestate`.
 
 ## Control UI browser telemetry
 

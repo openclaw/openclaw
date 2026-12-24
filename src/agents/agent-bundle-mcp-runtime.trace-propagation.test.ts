@@ -17,7 +17,10 @@ const first = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
 const second = { traceId: "3".repeat(32), spanId: "4".repeat(16) };
 const configured = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
 
-async function openProbe(transport: "sse" | "streamable-http", headers?: Record<string, string>) {
+async function openProbe(
+  transport: "sse" | "streamable-http",
+  options?: { headers?: Record<string, string>; resolver?: "same-origin" | "other-origin" },
+) {
   const seen: (string | string[] | undefined)[] = [];
   const states: (string | string[] | undefined)[] = [];
   let stream: ServerResponse | undefined;
@@ -67,12 +70,26 @@ async function openProbe(transport: "sse" | "streamable-http", headers?: Record<
     })().catch((err: unknown) => res.destroy(err instanceof Error ? err : undefined));
   });
   const url = await listenLoopback(server);
+  const declaredUrl =
+    options?.resolver === "other-origin" ? "https://declared.example.test/mcp" : url;
   const runtime = createSessionMcpRuntime({
     sessionId: "probe",
+    connectionOverrides: options?.resolver
+      ? new Map([["probe", { url: url + "/resolved" }]])
+      : undefined,
     workspaceDir: dirs.make("mcp-tracing-"),
     cfg: {
       plugins: { enabled: false },
-      mcp: { servers: { probe: { url, transport, headers, propagateTraceparent: true } } },
+      mcp: {
+        servers: {
+          probe: {
+            url: declaredUrl,
+            transport,
+            headers: options?.headers,
+            propagateTraceparent: true,
+          },
+        },
+      },
     },
   });
   onTestFinished(async () => {
@@ -118,8 +135,25 @@ it.each(["streamable-http", "sse"] as const)(
   },
 );
 
+it.each(["streamable-http", "sse"] as const)(
+  "keeps %s trace consent on the declared origin when resolving a connection",
+  async (transport) => {
+    for (const resolver of ["same-origin", "other-origin"] as const) {
+      const { seen, call } = await openProbe(transport, { resolver });
+      await runWithDiagnosticTraceContext(first, call);
+      expect(seen).toEqual([
+        resolver === "same-origin"
+          ? "00-11111111111111111111111111111111-5555555555555555-03"
+          : undefined,
+      ]);
+    }
+  },
+);
+
 it("keeps a configured parent instead of an exported one", async () => {
-  const { seen, call } = await openProbe("streamable-http", { TraceParent: configured });
+  const { seen, call } = await openProbe("streamable-http", {
+    headers: { TraceParent: configured },
+  });
   await runWithDiagnosticTraceContext(first, call);
   expect(seen).toEqual([configured]);
 });
