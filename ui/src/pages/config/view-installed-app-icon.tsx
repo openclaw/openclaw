@@ -146,11 +146,13 @@ export function InstalledAppIcon(props: { agentPicture?: string | null }) {
           ? t("configView.appearance.installIcon.signIn")
           : saving()
             ? t("configView.appearance.installIcon.saving")
-            : currentResult()?.success === "saved"
-              ? t("configView.appearance.installIcon.saved")
-              : currentResult()?.success === "revoked"
-                ? t("configView.appearance.installIcon.revoked")
-                : ""}
+            : selection.read().temporaryLink
+              ? t("configView.appearance.installIcon.temporaryLink")
+              : currentResult()?.success === "saved"
+                ? t("configView.appearance.installIcon.saved")
+                : currentResult()?.success === "revoked"
+                  ? t("configView.appearance.installIcon.revoked")
+                  : ""}
       </span>
       <Show when={!saving() && currentResult()?.error}>
         {(message) => <span role="alert">{message()}</span>}

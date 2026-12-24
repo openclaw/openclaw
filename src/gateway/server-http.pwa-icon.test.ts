@@ -120,7 +120,9 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
     expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
     const html = await page.text();
     expect(html).not.toMatch(/<script|https?:\/\//iu);
-    expect(html).toContain('<link rel="manifest" href="./manifest.webmanifest">');
+    expect(html).toContain(
+      '<link rel="manifest" href="./manifest.webmanifest" crossorigin="use-credentials">',
+    );
     expect(html).toContain('rel="icon" type="image/png" sizes="1024x1024" href="./icon.png"');
     expect(html).toContain("File → Add to Dock");
     expect(html).toContain('rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png"');

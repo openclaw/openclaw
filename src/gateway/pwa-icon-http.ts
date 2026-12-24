@@ -73,7 +73,7 @@ export async function handlePwaIconHttpRequest(
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>OpenClaw</title>
-  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="manifest" href="./manifest.webmanifest" crossorigin="use-credentials">
   <link rel="icon" type="image/png" sizes="${PWA_ICON_SIZE}x${PWA_ICON_SIZE}" href="./icon.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
 </head>

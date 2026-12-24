@@ -2309,6 +2309,8 @@ const enSettings = {
         noPicture: "No picture is available for the selected agent.",
         saving: "Updating icon…",
         saved: "Icon saved for new installs.",
+        temporaryLink:
+          "Open the install page now. This browser can’t remember the link after you reload.",
         failed: "Couldn’t update the app icon. Try again.",
         signIn:
           "Open this Gateway directly and sign in to your profile to change its install icon.",

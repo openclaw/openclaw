@@ -14,6 +14,7 @@ import {
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import * as deviceIdentity from "../../lib/nodes/index.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import * as storage from "../../local-storage.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { InstalledAppIcon } from "./view-installed-app-icon.tsx";
@@ -117,6 +118,36 @@ it("snapshots the selected agent only after a click and restores the bundled ico
   );
 });
 
+it("keeps a committed link available only to its profile when storage is denied", async () => {
+  const { login, privateIcon, setPicture, view, button, preview, status } = setup();
+  const original = preview();
+  const denied = vi.spyOn(storage, "getSafeLocalStorage").mockReturnValue(null);
+  setPicture("/avatars/one");
+  flush();
+  button("Use current agent picture").click();
+  await waitForSolid(() => expect(status()).toContain("after you reload"));
+  const link = () => view.queryByRole("link", { name: "Open install page" });
+  expect(link()?.getAttribute("href")).toBe(privateIcon.replace("icon.png", "install"));
+  expect(preview()).toBe(privateIcon);
+  expect(view.queryByRole("alert")).toBeNull();
+  login("second-installer");
+  expect(link()).toBeNull();
+  expect(preview()).toBe(original);
+  expect(status()).toBe("");
+  login("installer");
+  expect(preview()).toBe(privateIcon);
+  expect(status()).toContain("after you reload");
+  button("Use OpenClaw default").click();
+  await waitForSolid(() => expect(preview()).toBe(original));
+  expect(link()).toBeNull();
+  expect(status()).toBe("");
+  expect(view.queryByRole("alert")).toBeNull();
+  denied.mockRestore();
+  button("Use current agent picture").click();
+  await waitForSolid(() => expect(status()).toContain("saved"));
+  expect(localStorage.getItem(installIconSelection.owner!.storageKey)).toBe(privateIcon);
+});
+
 function openSavedPicker() {
   const check = createDeferred<Response>();
   const picker = setup(check.promise);
@@ -163,6 +194,34 @@ it("does not clear a replacement saved while the original link is being checked"
   flush();
   expect(localStorage.getItem(storageKey)).toBe(replacement);
   expect(preview()).toBe(replacement);
+});
+
+it("prefers a replacement over a revoked stored link even when storage rejects changes", async () => {
+  const { check, storageKey, privateIcon, preview, view, button, status } = openSavedPicker();
+  const replacement = "/base/pwa-icon/" + "b".repeat(64) + "/icon.png";
+  const deny = () => {
+    throw new Error("Storage denied");
+  };
+  vi.spyOn(localStorage, "setItem").mockImplementation(deny);
+  const remove = vi.spyOn(localStorage, "removeItem").mockImplementation(deny);
+  selectPwaInstallIcon(installIconSelection.owner!, replacement);
+  check.resolve(new Response(null, { status: 404 }));
+  await check.promise;
+  flush();
+  expect(localStorage.getItem(storageKey)).toBe(privateIcon);
+  expect(preview()).toBe(replacement);
+  expect(view.getByRole("link", { name: "Open install page" }).getAttribute("href")).toBe(
+    replacement.replace("icon.png", "install"),
+  );
+  expect(status()).toContain("after you reload");
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  button("Revoke all icon links for this profile").click();
+  await waitForSolid(() => expect(status()).toContain("revoked"));
+  expect(preview()).toContain("apple-touch-icon.png");
+  expect(view.queryByRole("link", { name: "Open install page" })).toBeNull();
+  expect(view.queryByRole("alert")).toBeNull();
+  remove.mockRestore();
+  selectPwaInstallIcon(installIconSelection.owner!, null);
 });
 
 it("ignores an old check after closing and reopening Appearance", async () => {

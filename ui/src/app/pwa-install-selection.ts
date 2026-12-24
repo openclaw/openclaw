@@ -15,6 +15,7 @@ type IconOwner = {
 };
 
 const changes = createChangeListeners({ snapshot: true });
+const unsavedSelections = new Map<string, string | null>();
 let owner: IconOwner | null = null;
 
 export const installIconSelection = {
@@ -37,9 +38,16 @@ export const installIconSelection = {
   get owner() {
     return owner;
   },
+  get temporaryLink() {
+    return owner !== null && typeof unsavedSelections.get(owner.storageKey) === "string";
+  },
   get icon() {
     if (!owner) {
       return null;
+    }
+    const unsaved = unsavedSelections.get(owner.storageKey);
+    if (unsaved !== undefined) {
+      return unsaved;
     }
     try {
       const path = getSafeLocalStorage()?.getItem(owner.storageKey);
@@ -126,6 +134,11 @@ export function bindInstallIconProfile(
   };
   const stop = gateway.subscribe(sync);
   const stopStorage = listen(window, "storage", (event) => {
+    if (event.key === null) {
+      unsavedSelections.clear();
+    } else {
+      unsavedSelections.delete(event.key);
+    }
     if (owner && (event.key === null || event.key === owner.storageKey)) {
       changes.publish();
     }
@@ -140,18 +153,43 @@ export function bindInstallIconProfile(
   };
 }
 
-export function selectPwaInstallIcon(expected: IconOwner, iconUrl: string | null): void {
-  expected.controller.signal.throwIfAborted();
+function rememberSelection(key: string, iconUrl: string | null): boolean {
   const storage = getSafeLocalStorage();
   if (!storage) {
-    throw new Error("Browser storage is unavailable");
+    return false;
   }
-  if (iconUrl === null) {
-    storage.removeItem(expected.storageKey);
-  } else if (isInstallIconPath(iconUrl, expected.basePath)) {
-    storage.setItem(expected.storageKey, iconUrl);
-  } else {
+  try {
+    if (iconUrl === null) {
+      storage.removeItem(key);
+    } else {
+      storage.setItem(key, iconUrl);
+    }
+  } catch {
+    if (iconUrl !== null) {
+      try {
+        storage.removeItem(key);
+      } catch {
+        // The previous, revoked link may still be in storage.
+      }
+    }
+    return false;
+  }
+  try {
+    return storage.getItem(key) === iconUrl;
+  } catch {
+    return false;
+  }
+}
+
+export function selectPwaInstallIcon(expected: IconOwner, iconUrl: string | null): void {
+  expected.controller.signal.throwIfAborted();
+  if (iconUrl !== null && !isInstallIconPath(iconUrl, expected.basePath)) {
     throw new Error("Invalid install icon receipt");
+  }
+  if (rememberSelection(expected.storageKey, iconUrl)) {
+    unsavedSelections.delete(expected.storageKey);
+  } else {
+    unsavedSelections.set(expected.storageKey, iconUrl);
   }
   changes.publish();
 }
