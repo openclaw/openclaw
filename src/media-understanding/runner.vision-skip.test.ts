@@ -309,7 +309,7 @@ describe("automatic media selection", () => {
       {},
       { id: "google", capabilities: ["video"], describeVideo },
     );
-    const size = "size" in options ? options.size * 1024 * 1024 : 0;
+    const size = ("size" in options ? (options.size ?? 0) : 0) * 1024 * 1024;
     let result: Awaited<ReturnType<typeof runCapability>> | undefined;
     await withMediaFixture(
       {
