@@ -154,12 +154,17 @@ it.each(["read-only", "include"])(
   },
 );
 
-it.each([false, true])(
-  "keeps unknown legacy history uncompleted and only blocks a current fetch source (keyed: %s)",
-  async (keyed) => {
+it.each([
+  ["2026.12.18", false],
+  ["2026.12.18", true],
+  ["2026.12.20", false],
+  ["2026.12.20", true],
+] as const)(
+  "keeps %s history uncompleted and only blocks a current fetch source (keyed: %s)",
+  async (lastTouchedVersion, keyed) => {
     vi.stubEnv("READER_API_KEY", undefined);
     const raw = JSON.stringify({
-      meta: { lastTouchedVersion: "2026.12.18" },
+      meta: { lastTouchedVersion },
       gateway: { mode: "local" },
     });
     await fs.writeFile(configPath, raw);

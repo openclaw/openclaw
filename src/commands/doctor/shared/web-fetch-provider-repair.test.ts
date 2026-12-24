@@ -183,7 +183,7 @@ describe("legacy fetch choices", () => {
 
   it.each([
     {},
-    { meta: { lastTouchedVersion: "2026.12.20" } },
+    { meta: { lastTouchedVersion: "2026.12.21" } },
     { meta: { lastTouchedVersion: "2099.1.1" } },
     stampConfigWriteMetadata({}, VERSION, null),
     { ...legacy, tools: { web: { fetch: { enabled: false } } } },
