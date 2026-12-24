@@ -1,3 +1,7 @@
+import {
+  markModelPayloadObserver,
+  modelRequestBodyState,
+} from "@openclaw/ai/internal/model-request-body";
 import { projectOpenAITools } from "@openclaw/ai/internal/openai";
 import { canReplayCompletionsTools } from "@openclaw/ai/internal/openai-completions-compat";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
@@ -123,6 +127,7 @@ export type CheckpointSource = {
 
 export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
   api?: AssistantMessage["api"];
+  requestKey?: string;
   usage?: UsageLike;
   historyDropped?: boolean;
 };
@@ -701,6 +706,7 @@ export function createColdCheckpointRequest(params: {
   getDeferredToolNames?: () => ReadonlySet<string> | undefined;
   promptTokens: number;
   onResponse?: (response: AssistantMessage) => void;
+  rejectedRequests?: ReadonlyMap<string, string>;
 }): CheckpointRequest {
   const history = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
     (selected) => {
@@ -739,6 +745,29 @@ export function createColdCheckpointRequest(params: {
       toolChoice: "none" as const,
       ...(deferred ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferred } : {}),
     };
+    let requestKey: string | undefined;
+    let requestApi: string | undefined;
+    const { rejectedRequests } = params;
+    if (rejectedRequests) {
+      const onPayload = options.onPayload;
+      options.onPayload = markModelPayloadObserver((payload, target) => {
+        requestApi = target.api;
+        return onPayload?.(payload, target);
+      }, onPayload);
+      modelRequestBodyState(options).onRequestDigest = (digest) => {
+        requestKey = undefined;
+        if (!digest || !requestApi) {
+          return;
+        }
+        signal.throwIfAborted();
+        const key = requestApi + "/" + digest;
+        const rejection = rejectedRequests.get(key);
+        if (rejection) {
+          throw new Error(rejection);
+        }
+        requestKey = key;
+      };
+    }
     const response = await consumeAgentCoreStream(
       params.streamFn(
         params.model,
@@ -768,11 +797,14 @@ export function createColdCheckpointRequest(params: {
       );
       retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
     }
-    return dropped ? { ...response, historyDropped: true } : response;
+    const reply = dropped ? { ...response, historyDropped: true } : response;
+    return requestKey && response.stopReason === "error" && response.api === requestApi
+      ? { ...reply, requestKey }
+      : reply;
   };
 }
 
-type CheckpointRequestFailure = { message: string; responseApi?: string };
+type CheckpointRequestFailure = { message: string; responseApi?: string; requestKey?: string };
 
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
@@ -813,7 +845,11 @@ async function ask(
       failure,
       requestFailure:
         reply.stopReason === "error" || reply.stopReason === "aborted"
-          ? { message: reply.errorMessage ?? failure, responseApi: reply.api }
+          ? {
+              message: reply.errorMessage ?? failure,
+              responseApi: reply.api,
+              ...(reply.requestKey ? { requestKey: reply.requestKey } : {}),
+            }
           : undefined,
     };
   }

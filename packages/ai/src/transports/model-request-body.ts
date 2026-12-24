@@ -1,3 +1,5 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+
 const REQUEST_BODY = Symbol("modelRequestBody");
 const payloadObservers = new WeakMap<object, { wrapped?: object; isObserver?: () => boolean }>();
 
@@ -22,6 +24,7 @@ export function hasMutableModelPayloadHook(hook: object | undefined): boolean {
 
 export type EncodedModelRequestBody = {
   body: Uint8Array<ArrayBuffer>;
+  digest?: string;
   stream: boolean;
   // Values from these exact bytes, when the encoder already decoded them.
   serializedFields?: Readonly<Record<string, unknown>>;
@@ -132,6 +135,7 @@ type ModelRequestBodyState = {
   // A transport can change a request field on retry without rebuilding the payload.
   onReplayOverride?: (fields: Readonly<Record<string, unknown>>) => void;
   onBytes?: (bytes: number) => void;
+  onRequestDigest?: (digest?: string) => void;
 };
 
 export function modelRequestBodyState(
@@ -219,6 +223,7 @@ export function prepareModelRequestBody(
   const state = options ? modelRequestBodyState(options) : {};
   state.enabled = true;
   return async (payload: unknown) => {
+    state.onRequestDigest?.();
     let calls = 0;
     let active = true;
     let failed = false;
@@ -270,6 +275,7 @@ export function prepareModelRequestBody(
       active = false;
     }
     const body = encoded.body;
+    state.onRequestDigest?.(encoded.digest ?? sha256Hex(body));
     state.onBytes?.(body.byteLength);
     markEncodedModelRequestBody(body, encoded.stream);
     return {

@@ -48,6 +48,7 @@ import { isListedModelChatRejection } from "../../live-model-errors.js";
 import { resolveSessionSuspensionReason } from "../../session-suspension.js";
 import { isSessionTranscriptTurnMismatchErrorMessage } from "../../sessions/transcript-turn-error.js";
 import { log } from "../logger.js";
+import { markRejectedThinkingRequest } from "../provider-prompt-state.js";
 import type { TraceAttempt } from "../types.js";
 import type { NormalizedEmbeddedRunAttempt } from "./attempt-normalization.js";
 import type { SettledToolContinuation } from "./attempt-recovery.js";
@@ -207,6 +208,15 @@ export async function handleEmbeddedAssistantFailure(input: {
     });
   }
   if (fallbackThinking && !terminalInterrupted && currentAttemptReplaySafe && !rateLimitHandoff) {
+    markRejectedThinkingRequest({
+      runId: runInput.runParams.runId,
+      level: fallbackThinking,
+      route: runtime.attemptedThinking,
+      message: failedAssistant?.errorMessage,
+      errorCode: failedAssistant?.errorCode,
+      errorType: failedAssistant?.errorType,
+      responseApi: failedAssistant?.api,
+    });
     log.warn(
       `unsupported thinking level for ${provider}/${modelId}; retrying with ${fallbackThinking}`,
     );

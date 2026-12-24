@@ -87,6 +87,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
   } = runtime;
   const { policy, initial } = runtime.thinking;
   const attemptedThinking = new Set<ThinkLevel>();
+  const rejectedCompactionRequests = new Map<string, string>();
   let thinking = initial;
   let compactionSessionManager: unknown = null;
 
@@ -228,6 +229,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           modelRegistry,
           model: effectiveModel,
           thinkingLevel: thinking.agentCoreThinkingLevel,
+          rejectedCompactionRequests,
           tools: sessionToolAllowlist,
           customTools,
           sessionManager,
@@ -453,6 +455,9 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             retryOnLevel: policy.retryOnLevel,
           });
           if (fallbackThinking) {
+            if (request.requestKey) {
+              rejectedCompactionRequests.set(request.requestKey, request.message);
+            }
             break;
           }
         }

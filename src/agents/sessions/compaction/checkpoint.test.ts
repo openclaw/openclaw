@@ -93,12 +93,13 @@ describe("checkpoint compaction", () => {
       ...reply("", "error"),
       api: "openai-responses",
       errorMessage: "try xhigh",
+      requestKey: "cold-request",
     });
     await expect(run({ warm, cold })).rejects.toMatchObject({
       hasRequestFailure: true,
       requestFailures: [
         { message: "busy", responseApi: "openai-completions" },
-        { message: "try xhigh", responseApi: "openai-responses" },
+        { message: "try xhigh", responseApi: "openai-responses", requestKey: "cold-request" },
       ],
     });
   });

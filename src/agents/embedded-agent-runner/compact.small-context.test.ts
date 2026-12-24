@@ -13,7 +13,7 @@ import {
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../sessions/agent-session-loop-correctness.test-support.js";
-import { CHECKPOINT_INSTRUCTION_MARKER } from "../sessions/compaction/checkpoint.js";
+import * as checkpointRuntime from "../sessions/compaction/checkpoint.js";
 import { checkpointText } from "../sessions/compaction/checkpoint.test-support.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { SettingsManager } from "../sessions/settings-manager.js";
@@ -42,6 +42,8 @@ let prepared: Awaited<ReturnType<typeof fixture.prepareSession>>;
 registerAgentSessionLoopTestLifecycle();
 
 beforeAll(async () => {
+  // mock-isolation: Keep the real session and runner on the same CheckpointSummaryError class across the harness reset.
+  vi.doMock("../sessions/compaction/checkpoint.js", () => checkpointRuntime);
   compact = (await loadCompactHooksHarness()).compactEmbeddedAgentSessionDirect;
   storePath = await fixture.prepare();
 });
@@ -57,10 +59,12 @@ async function compactWithSentTools(
     supportsTools,
     bootstrapWorkspaceDir,
     failOver = false,
+    rejectEffort = false,
     checkpoint = "current",
   }: {
     checkpoint?: "current" | "primary" | "routed" | "absent";
     failOver?: boolean;
+    rejectEffort?: boolean;
     disableTools?: boolean;
     disableAutomatic?: boolean;
     supportsTools?: boolean;
@@ -77,6 +81,13 @@ async function compactWithSentTools(
     baseUrl: "https://api.openai.com/v1",
     contextWindow: failOver ? 8_000 : 32_768,
     maxTokens: 1_024,
+    ...(rejectEffort
+      ? {
+          reasoning: true,
+          compactionThinkingDefault: "high" as const,
+          compat: { thinkingLevels: ["low", "high"], supportedReasoningEfforts: ["low", "high"] },
+        }
+      : {}),
   };
   const manager = SessionManager.inMemory(prepared.workspaceDir);
   const sent = { name: "tool_search", description: "Search deferred tools.", parameters: {} };
@@ -116,19 +127,41 @@ async function compactWithSentTools(
   limitHistoryTurnsMock.mockImplementation((messages) => messages);
   vi.mocked(guardSessionManager).mockReturnValue(manager);
   vi.mocked(createAgentSession).mockImplementation(
-    ({ model: activeModel, customTools, callableToolNames }) =>
-      createTestSession({
+    ({
+      model: activeModel,
+      customTools,
+      callableToolNames,
+      thinkingLevel,
+      rejectedCompactionRequests,
+    }) => {
+      if (rejectEffort) {
+        settingsManager.setDefaultThinkingLevel(thinkingLevel);
+      }
+      return createTestSession({
         model: activeModel,
         customTools,
         callableToolNames,
         sessionManager: manager,
         settingsManager,
-      }),
+        rejectedCompactionRequests,
+      });
+    },
   );
   const summary = "The code word is copper. Eight source documents were acknowledged.";
   const requests: Request[] = [];
   const captureFetch: typeof fetch = async (input, init) => {
     requests.push(new Request(input, init));
+    if (rejectEffort) {
+      return Response.json(
+        {
+          error: {
+            type: "invalid_request_error",
+            message: "Unsupported reasoning_effort. Supported values are: low.",
+          },
+        },
+        { status: 400 },
+      );
+    }
     return providerResponse({
       api: "openai-responses",
       model: model.id,
@@ -145,7 +178,11 @@ async function compactWithSentTools(
   const transport = createOpenAIResponsesTransportStreamFn();
   const summaryStream = vi.fn<StreamFn>((activeModel, context, options) =>
     runWithAiTransportHost(host, () =>
-      transport(activeModel, context, { ...options, apiKey: "sk-test" }),
+      transport(activeModel, context, {
+        ...options,
+        ...(rejectEffort ? { reasoning: "high" } : {}),
+        apiKey: "synthetic",
+      }),
     ),
   );
   vi.mocked(resolveEmbeddedAgentStream).mockReturnValue({
@@ -231,6 +268,27 @@ async function compactWithSentTools(
     tokenBudget: 512,
   });
 
+  if (rejectEffort) {
+    expect(result).toMatchObject({ ok: false, compacted: false });
+    expect(
+      summaryStream.mock.calls.map((call) => call[2]?.reasoning),
+      result.reason,
+    ).toEqual(["high", "high", "low", "low"]);
+    expect(requests).toHaveLength(2);
+    const [body, second] = await Promise.all(
+      requests.map(async (request) =>
+        requestBody({ headers: request.headers, body: await request.arrayBuffer() }),
+      ),
+    );
+    expect(body).toMatchObject({ reasoning: { effort: "high" } });
+    expect(second).toEqual(body);
+    expect(manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+    return {
+      details: result.result?.details,
+      messages: manager.buildSessionContext().messages,
+      body,
+    };
+  }
   expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
   expect(summaryStream).toHaveBeenCalledOnce();
   expect(requests).toHaveLength(1);
@@ -255,7 +313,12 @@ async function compactWithSentTools(
   const instruction: unknown = Array.isArray(body.input) ? body.input.at(-1) : undefined;
   expect(instruction).toMatchObject({
     role: "user",
-    content: [{ type: "input_text", text: expect.stringContaining(CHECKPOINT_INSTRUCTION_MARKER) }],
+    content: [
+      {
+        type: "input_text",
+        text: expect.stringContaining(checkpointRuntime.CHECKPOINT_INSTRUCTION_MARKER),
+      },
+    ],
   });
   expect(manager.getEntries().slice(0, history.length)).toEqual(history);
   expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(1);
@@ -267,6 +330,10 @@ async function compactWithSentTools(
   expect(messages.at(-1)).toEqual(lastMessage);
   return { details: result.result?.details, messages, body };
 }
+
+it("keeps the two cold attempts but blocks a byte-identical effort fallback", async () => {
+  await compactWithSentTools("manual", { rejectEffort: true });
+});
 
 it.each(["manual", "overflow"] as const)(
   "uses the agent's context and only project instructions on %s",

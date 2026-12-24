@@ -23,6 +23,7 @@ import { classifyRateLimitWindow, readErrorRetrySignal } from "../../failover/re
 import type { FailoverReason } from "../../failover/signal.js";
 import { resolveSessionSuspensionReason } from "../../session-suspension.js";
 import { log } from "../logger.js";
+import { markRejectedThinkingRequest } from "../provider-prompt-state.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
 import type { NormalizedEmbeddedRunAttempt } from "./attempt-normalization.js";
 import { buildEmbeddedRunBlockedResult } from "./blocked-run-result.js";
@@ -285,6 +286,12 @@ export async function handleEmbeddedPromptFailure(input: {
           retryOnLevel: runtime.retryOnLevel,
         });
   if (fallbackThinking) {
+    markRejectedThinkingRequest({
+      runId: runInput.runParams.runId,
+      level: fallbackThinking,
+      route: runtime.attemptedThinking,
+      message: errorText,
+    });
     log.warn(
       `unsupported thinking level for ${preparedRuntime.provider}/${preparedRuntime.modelId}; retrying with ${fallbackThinking}`,
     );

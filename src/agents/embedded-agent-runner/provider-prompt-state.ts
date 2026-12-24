@@ -14,6 +14,7 @@ import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Model } from "openclaw/plugin-sdk/llm";
+import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
@@ -63,7 +64,20 @@ type ProviderPromptSnapshot = {
   };
 };
 
+type ThinkingRequest = Pick<ProviderPromptSnapshot, "scopeDigest" | "digest" | "wire"> & {
+  api: string;
+};
+
+type ThinkingRetry = ThinkingRequest & { level: ThinkLevel; error: Error };
+
+const thinkingAttempt = Symbol.for("openclaw.thinkingAttempt");
+
 export type ProviderPromptState = {
+  [thinkingAttempt]?: {
+    route: ReadonlySet<ThinkLevel>;
+    current?: ThinkingRequest;
+    retry?: ThinkingRetry;
+  };
   persistentReasoning?: PersistentResponsesTurn;
   lastAttempt?: ProviderPromptSnapshot;
   lastRejected?: ProviderPromptSnapshot;
@@ -306,6 +320,7 @@ async function recordProviderPrompt(params: {
   effectiveContextTokenBudget: number;
   encode?: boolean;
   preparedRequest?: PreparedProviderRequest;
+  thinking?: ProviderPromptState[typeof thinkingAttempt];
 }) {
   const scope = stableStringify({
     provider: params.model.provider,
@@ -333,6 +348,7 @@ async function recordProviderPrompt(params: {
             return prepareProviderPrompt(task);
           })
       : prepareProviderPrompt(task);
+  params.signal?.throwIfAborted();
   const snapshot = {
     scopeDigest: sha256Hex(scope),
     digest: payload.digest,
@@ -347,6 +363,17 @@ async function recordProviderPrompt(params: {
         `context rejection (payloadBytes=${snapshot.byteWeight}).`,
     );
   }
+  if (snapshot.wire && params.thinking && params.preparedRequest) {
+    const { digest, scopeDigest } = snapshot;
+    const api = params.preparedRequest.model.api;
+    const { retry } = params.thinking;
+    params.thinking.retry = undefined;
+    if (retry?.scopeDigest === scopeDigest && retry.digest === digest && retry.api === api) {
+      params.thinking.current = retry;
+      throw retry.error;
+    }
+    params.thinking.current = { scopeDigest, digest, api, wire: snapshot.wire };
+  }
   params.state.lastAttempt = snapshot;
   // Publish only admitted input. A policy refusal, failed encoding or rejected
   // digest must never become a live fork's replay source.
@@ -354,6 +381,47 @@ async function recordProviderPrompt(params: {
     preparedRequests.set(params.state, params.preparedRequest);
   }
   return payload.encoded;
+}
+
+export function beginThinkingAttempt(
+  runId: string,
+  route: ReadonlySet<ThinkLevel>,
+  level: ThinkLevel,
+) {
+  const state = getProviderPromptState(runId);
+  const previous = state[thinkingAttempt];
+  state[thinkingAttempt] = {
+    route,
+    retry:
+      previous?.route === route && previous.retry?.level === level ? previous.retry : undefined,
+  };
+}
+
+export function markRejectedThinkingRequest(params: {
+  runId: string;
+  route: ReadonlySet<ThinkLevel>;
+  level: ThinkLevel;
+  message?: string;
+  errorCode?: string;
+  errorType?: string;
+  responseApi?: string;
+}) {
+  const attempt = providerPromptStates.get(params.runId)?.[thinkingAttempt];
+  if (!attempt?.current || attempt.route !== params.route || !params.message) {
+    return;
+  }
+  const { api, wire } = attempt.current;
+  if (params.responseApi ? params.responseApi !== api : (wire?.response?.status ?? 0) < 400) {
+    return;
+  }
+  attempt.retry = {
+    ...attempt.current,
+    level: params.level,
+    error: Object.assign(new Error(params.message), {
+      errorCode: params.errorCode,
+      errorType: params.errorType,
+    }),
+  };
 }
 
 export function markLastProviderPromptContextRejected(
@@ -383,8 +451,12 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
   finalizePayload?: (payload: Record<string, unknown>) => void;
 }): (...args: Parameters<StreamFn>) => Promise<T> {
   return async (model, context, options) => {
-    const summary = params.persistent && checkpointSummaryRequest.getStore();
-    const state: ProviderPromptState = summary ? {} : params.state;
+    const summary = checkpointSummaryRequest.getStore();
+    const state: ProviderPromptState = params.persistent && summary ? {} : params.state;
+    const thinking = summary ? undefined : state[thinkingAttempt];
+    if (thinking) {
+      thinking.current = undefined;
+    }
     state.lastAttempt = undefined;
     preparedRequests.delete(state);
     let preparedRequest: PreparedProviderRequest | undefined;
@@ -399,6 +471,9 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
     const observedOptions: NonNullable<Parameters<StreamFn>[2]> = {
       ...options,
       onPayload: async (payload, payloadModel) => {
+        if (thinking) {
+          thinking.current = undefined;
+        }
         preparedRequests.delete(state);
         preparedRequest = undefined;
         const replacement = await originalOnPayload?.(payload, payloadModel);
@@ -479,6 +554,9 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
       }
     };
     bodyState.encode = async (payload, finalizePayload) => {
+      if (thinking) {
+        thinking.current = undefined;
+      }
       preparedRequests.delete(state);
       const finalPayload = params.transformPayload
         ? await params.transformPayload(replayData(payload, payload), model, context, options)
@@ -488,12 +566,13 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
       options?.signal?.throwIfAborted();
       const encoded = await recordProviderPrompt({
         state,
-        model,
+        model: preparedRequest?.model ?? model,
         payload: wirePayload,
         preparedRequest,
         signal: options?.signal,
         effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         encode: true,
+        thinking,
       });
       const wire = state.lastAttempt?.wire;
       if (wire) {

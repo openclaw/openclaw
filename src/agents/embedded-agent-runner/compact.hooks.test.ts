@@ -577,8 +577,8 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       const message = "Unsupported reasoning_effort. Supported values are: xhigh.";
       sessionCompactImpl.mockRejectedValueOnce(
         new CheckpointSummaryError(message, [
-          { message: "busy", responseApi: "openai-completions" },
-          { message, responseApi },
+          { message: "busy", responseApi: "openai-completions", requestKey: "unrelated" },
+          { message, responseApi, requestKey: "effort" },
         ]),
       );
       const redirected = responseApi === "openai-responses";
@@ -613,7 +613,13 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       });
       expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject(
         redirected
-          ? [{ thinkingLevel: "max" }, { thinkingLevel: "xhigh" }]
+          ? [
+              { thinkingLevel: "max" },
+              {
+                thinkingLevel: "xhigh",
+                rejectedCompactionRequests: new Map([["effort", message]]),
+              },
+            ]
           : [{ thinkingLevel: "max" }],
       );
       expect(result).toMatchObject(redirected ? compacted : notCompacted);

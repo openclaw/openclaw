@@ -327,6 +327,86 @@ it.each(["rejecting release", "hung release", "rejecting discard"] as const)(
   },
 );
 
+it.each([true, false])(
+  "only resends a reasoning retry when its body changes (clamped=%s)",
+  async (clamped) => {
+    const { getProviderPromptState, wrapStreamFnWithProviderPromptState } =
+      await import("./embedded-agent-runner/provider-prompt-state.js");
+    const initial = config();
+    Object.assign(initial.models.providers["local-fixture"].models[0]!, {
+      reasoning: true,
+      compat: {
+        supportsReasoningEffort: true,
+        thinkingLevels: ["low", "high"],
+        supportedReasoningEfforts: ["low", "high"],
+      },
+    });
+    const message = "Unsupported reasoning_effort. Supported values are: low.";
+    const send = vi
+      .fn<typeof fetch>(async () =>
+        sseResponse([
+          {
+            choices: [
+              {
+                index: 0,
+                delta: { role: "assistant", content: "recovered" },
+                finish_reason: "stop",
+              },
+            ],
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ error: { message, type: "invalid_request_error" } }, { status: 400 }),
+      );
+    const runtime = createNodeLlmRuntime(createApiRegistry(), { buildModelFetch: () => send });
+    registerBuiltInApiProviders(runtime.registry);
+    await publish(initial);
+    attempt.mockImplementation(async (params) => {
+      const { model, runId, sessionId, thinkLevel } = params;
+      if (thinkLevel !== "high" && thinkLevel !== "low") {
+        throw new Error("Unexpected attempt level");
+      }
+      const stream = await wrapStreamFnWithProviderPromptState({
+        state: getProviderPromptState(runId),
+        effectiveContextTokenBudget: 16_000,
+        streamFn: (...args) => runtime.streamSimple(...args),
+        transformPayload: async (body) =>
+          clamped ? Object.assign({}, body, { reasoning_effort: "high" }) : body,
+      })(
+        model,
+        { messages: [{ role: "user", content: params.prompt, timestamp: 1 }] },
+        {
+          apiKey: params.resolvedApiKey,
+          reasoning: thinkLevel,
+        },
+      );
+      const lastAssistant = await stream.result();
+      return makeEmbeddedRunnerAttempt({
+        sessionIdUsed: sessionId,
+        lastAssistant,
+        assistantTexts: lastAssistant.content.flatMap((block) =>
+          block.type === "text" ? [block.text] : [],
+        ),
+      });
+    });
+    const result = run(initial, "effort-guard-" + clamped, true, "high");
+    if (clamped) {
+      await expect(result).rejects.toMatchObject({
+        name: "FailoverError",
+        reason: "format",
+        status: 400,
+        code: "400",
+        rawError: "400 " + message,
+      });
+    } else {
+      expect((await result).payloads?.[0]?.text).toBe("recovered");
+    }
+    expect(attempt.mock.calls.map(([p]) => p.thinkLevel)).toEqual(["high", "low"]);
+    expect(send).toHaveBeenCalledTimes(clamped ? 1 : 2);
+  },
+);
+
 it("retries a rejected Persistent request at the offered off level", async () => {
   const initial = config(false, { api: "openai-responses" });
   Object.assign(initial.models.providers["local-fixture"].models[0]!, {
