@@ -299,13 +299,8 @@ export async function executeWorkspaceManifestComputation(
     case "workspace.manifest.reference": {
       const { readActualWorkspaceManifestImpl } = await import("./workspace-actual-manifest.js");
       const input = decodeManifestValue(command);
-      const empty =
-        command.type === "workspace.manifest.initial"
-          ? createLocalWorkspaceManifestTree([])
-          : undefined;
-      const fingerprints = empty
-        ? prepareLocalWorkspaceFingerprints(empty, empty.get("")!.treeRef, null, Date.now())
-        : undefined;
+      const observed =
+        command.type === "workspace.manifest.initial" ? new Map<string, string>() : undefined;
       const result = await withHashes(input.hashes, () =>
         readActualWorkspaceManifestImpl(
           {
@@ -319,10 +314,19 @@ export async function executeWorkspaceManifestComputation(
             preserveDirectories: input.preserveDirectories && new Set(input.preserveDirectories),
           },
           undefined,
-          fingerprints?.observe,
+          observed && ((relative, identity) => observed.set(relative, identity)),
         ),
       );
-      if (fingerprints) {
+      if (observed) {
+        const fingerprints = prepareLocalWorkspaceFingerprints(
+          new Map<string, never>(),
+          "",
+          null,
+          Date.now(),
+        );
+        for (const [relative, identity] of observed) {
+          fingerprints.observe(relative, identity);
+        }
         const { manifest, rawManifest, manifestRef } = result.value;
         const records = createLocalWorkspaceManifestTree([
           ...manifest.entries,
