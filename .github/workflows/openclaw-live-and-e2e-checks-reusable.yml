@@ -2259,7 +2259,13 @@ jobs:
           sudo docker image prune --all --force >/dev/null 2>&1 || true
           df -h /
 
+      - name: Materialize trusted release harness
+        if: github.repository == needs.validate_selected_ref.outputs.workflow_repository && needs.validate_selected_ref.outputs.selected_sha == needs.validate_selected_ref.outputs.workflow_sha
+        shell: bash
+        run: git worktree add --quiet --detach .release-harness "$OPENCLAW_TOOLING_SHA"
+
       - name: Checkout trusted release harness
+        if: github.repository != needs.validate_selected_ref.outputs.workflow_repository || needs.validate_selected_ref.outputs.selected_sha != needs.validate_selected_ref.outputs.workflow_sha
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
