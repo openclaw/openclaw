@@ -17,6 +17,7 @@ vi.mock("../../process/supervisor/adapters/child.js", () => ({
 const executePreparedCliRun = wrapPreparedCliRunWithTestAdmission(executePreparedCliRunImpl);
 const CLI_RUNNER_OUTPUT_TAIL_BYTES = 64 * 1024;
 const MULTIBYTE_CHARACTER = String.fromCodePoint(0x1f642);
+const CYRILLIC_RECORDS = Array.from({ length: 800 }, (_, index) => `${index}:${"д".repeat(100)}`);
 
 afterEach(() => {
   supervisorSpawnMock.mockReset();
@@ -41,37 +42,44 @@ describe.each(["stdout", "stderr"] as const)("CLI %s diagnostic tail", (stream) 
       ],
       expected: `${"y".repeat(CLI_RUNNER_OUTPUT_TAIL_BYTES - 14)}${"z".repeat(11)}`,
     },
-  ])(
-    "keeps $name UTF-8 safe when truncation starts inside a character",
-    async ({ chunks, expected }) => {
-      vi.stubEnv(CLI_BACKEND_LOG_OUTPUT_ENV, "1");
-      const info = vi.spyOn(cliBackendLog, "info").mockImplementation(() => {});
-      const context = buildContext(`output-tail-${stream}`);
-      Object.assign(context.preparedBackend.backend, { output: "text", serialize: false });
-      supervisorSpawnMock.mockImplementationOnce(async (input) => {
-        expect(input.captureOutput).toBe(false);
-        if (stream === "stderr") {
-          input.onStdout?.("done");
-        }
-        for (const chunk of chunks) {
-          if (stream === "stdout") {
-            input.onStdout?.(chunk);
-          } else {
-            input.onStderr?.(chunk);
-          }
-        }
-        return createManagedRun(createSuccessfulProcessExit());
-      });
-
-      await executePreparedCliRun(context);
-
-      const prefix = `cli ${stream}:\n`;
-      const messages = info.mock.calls
-        .map(([message]) => message)
-        .filter((message) => message.startsWith(prefix));
-      expect(messages).toHaveLength(1);
-      const output = messages[0]!.slice(prefix.length);
-      expect(output).toBe(expected);
+    {
+      name: "a burst of small records",
+      chunks: CYRILLIC_RECORDS,
+      expected: `${"д".repeat(26)}${CYRILLIC_RECORDS.slice(-321).join("")}`,
     },
-  );
+  ])("keeps $name UTF-8 safe without re-encoding retained output", async ({ chunks, expected }) => {
+    vi.stubEnv(CLI_BACKEND_LOG_OUTPUT_ENV, "1");
+    const info = vi.spyOn(cliBackendLog, "info").mockImplementation(() => {});
+    const context = buildContext(`output-tail-${stream}`);
+    Object.assign(context.preparedBackend.backend, { output: "text", serialize: false });
+    supervisorSpawnMock.mockImplementationOnce(async (input) => {
+      expect(input.captureOutput).toBe(false);
+      if (stream === "stderr") {
+        input.onStdout?.("done");
+      }
+      for (const chunk of chunks) {
+        if (stream === "stdout") {
+          input.onStdout?.(chunk);
+        } else {
+          input.onStderr?.(chunk);
+        }
+      }
+      return createManagedRun(createSuccessfulProcessExit());
+    });
+
+    const encoders = [vi.spyOn(Buffer, "from"), vi.spyOn(Buffer, "byteLength")];
+    await executePreparedCliRun(context);
+    const encodedChars = encoders
+      .flatMap((encoder) => encoder.mock.calls as unknown[][])
+      .reduce((total, [value]) => total + (typeof value === "string" ? value.length : 0), 0);
+    expect(encodedChars).toBeLessThan(chunks.join("").length * 10);
+
+    const prefix = `cli ${stream}:\n`;
+    const messages = info.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.startsWith(prefix));
+    expect(messages).toHaveLength(1);
+    const output = messages[0]!.slice(prefix.length);
+    expect(output).toBe(expected);
+  });
 });

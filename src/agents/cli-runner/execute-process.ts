@@ -16,11 +16,14 @@ import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { createModelCallStreamProgressReporter } from "../../logging/diagnostic-model-stream-progress.js";
 import { beginDiagnosticBackendActivity } from "../../logging/diagnostic-run-activity.js";
 import type { CliBackendConfig, CliBackendInputImage } from "../../plugins/cli-backend.types.js";
-import { appendCapturedOutput, createCapturedOutputBuffers } from "../../process/exec-output.js";
+import {
+  appendCapturedOutput,
+  createCapturedOutputBuffers,
+  finalizeCapturedOutput,
+} from "../../process/exec-output.js";
 import { withChildProcessOperation } from "../../process/spawn-diagnostics.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import type { RunExit } from "../../process/supervisor/types.js";
-import { truncateUtf8Suffix } from "../../utils/utf8-truncate.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type {
   CliNativeReplyCallbacks,
@@ -355,11 +358,11 @@ export async function executeCliProcess(params: {
   if (streamingParser) {
     params.diagnostics?.bindUsageReader(streamingParser.getDiagnosticUsage);
   }
-  let stdoutTail = "";
+  const stdoutTail = createCapturedOutputBuffers();
   const stdoutCapture = createCapturedOutputBuffers();
   let stdoutBytes = 0;
   const stdoutHash = crypto.createHash("sha256");
-  let stderrTail = "";
+  const stderrTail = createCapturedOutputBuffers();
   const stderrCapture = createCapturedOutputBuffers();
   let stderrBytes = 0;
   const stderrHash = crypto.createHash("sha256");
@@ -384,9 +387,11 @@ export async function executeCliProcess(params: {
     }
     stdoutBytes += chunkBytes;
     stdoutHash.update(chunk);
-    stdoutTail = truncateUtf8Suffix(`${stdoutTail}${chunk}`, CLI_RUNNER_OUTPUT_TAIL_BYTES);
-    if (chunk && stdoutCapture.truncatedBytes === 0) {
-      appendCapturedOutput(stdoutCapture, chunk, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
+    if (chunk) {
+      appendCapturedOutput(stdoutTail, chunk, CLI_RUNNER_OUTPUT_TAIL_BYTES, "tail");
+      if (stdoutCapture.truncatedBytes === 0) {
+        appendCapturedOutput(stdoutCapture, chunk, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
+      }
     }
     streamingParser?.push(chunk);
     if (streamingParser?.getErrorText()) {
@@ -397,9 +402,11 @@ export async function executeCliProcess(params: {
     params.diagnostics?.observeCliOutput(chunk, "stderr");
     stderrBytes += Buffer.byteLength(chunk);
     stderrHash.update(chunk);
-    stderrTail = truncateUtf8Suffix(`${stderrTail}${chunk}`, CLI_RUNNER_OUTPUT_TAIL_BYTES);
-    if (chunk && stderrCapture.truncatedBytes === 0) {
-      appendCapturedOutput(stderrCapture, chunk, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
+    if (chunk) {
+      appendCapturedOutput(stderrTail, chunk, CLI_RUNNER_OUTPUT_TAIL_BYTES, "tail");
+      if (stderrCapture.truncatedBytes === 0) {
+        appendCapturedOutput(stderrCapture, chunk, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
+      }
     }
   };
 
@@ -672,8 +679,8 @@ export async function executeCliProcess(params: {
   let stdout: string | undefined;
   const readStdout = () =>
     (stdout ??= Buffer.concat(stdoutCapture.chunks, stdoutCapture.bytes).toString("utf8").trim());
-  const stdoutDiagnostic = stdoutTail.trim();
-  const stderrDiagnostic = stderrTail.trim();
+  const stdoutDiagnostic = finalizeCapturedOutput(stdoutTail, "tail", true).toString("utf8").trim();
+  const stderrDiagnostic = finalizeCapturedOutput(stderrTail, "tail", true).toString("utf8").trim();
   const processDiagnostics = {
     backendId: context.backendResolved.id,
     processReason: result.reason,
