@@ -104,7 +104,7 @@ function resolveResourceDetectors(): resources.ResourceDetector[] {
   if (names.includes("none")) {
     return [];
   }
-  const detectors = names.flatMap((name) => {
+  return names.flatMap((name) => {
     const detector = RESOURCE_DETECTORS.find(([candidate]) => candidate === name)?.[1];
     if (!detector) {
       diag.warn(
@@ -113,11 +113,6 @@ function resolveResourceDetectors(): resources.ResourceDetector[] {
     }
     return detector ? [detector] : [];
   });
-  const instance = detectors.indexOf(resources.serviceInstanceIdDetector);
-  if (instance > 0) {
-    detectors.unshift(...detectors.splice(instance, 1));
-  }
-  return detectors;
 }
 
 const CONTROL_UI_RESOURCE_KEYS = [

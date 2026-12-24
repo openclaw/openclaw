@@ -63,11 +63,11 @@ test.each(["runtime", "operator", "detectors"] as const)(
     releasePreloadedOtelGlobals();
     process.env.OTEL_RESOURCE_ATTRIBUTES = "deployment.environment.name=test";
     if (source === "operator") {
-      process.env.OTEL_NODE_RESOURCE_DETECTORS = "env,process,serviceinstance";
+      process.env.OTEL_NODE_RESOURCE_DETECTORS = "serviceinstance,process,env";
       process.env.OTEL_RESOURCE_ATTRIBUTES += ",service.instance.id=blue,service.version=custom";
     } else if (source === "detectors") {
       process.env.OTEL_NODE_RESOURCE_DETECTORS = "env,host,process,serviceinstance";
-      process.env.OTEL_RESOURCE_ATTRIBUTES += ",host.id=fallback";
+      process.env.OTEL_RESOURCE_ATTRIBUTES += ",host.id=fallback,service.instance.id=shared";
       const host = vi.spyOn(hostDetector, "detect").mockReturnValue({
         attributes: { "host.id": Promise.resolve(undefined) },
       });
@@ -114,6 +114,7 @@ test.each(["runtime", "operator", "detectors"] as const)(
     const metricId = metricResource?.["service.instance.id"];
     if (source === "detectors") {
       expect(metricId).toEqual(expect.any(String));
+      expect(metricId).not.toBe("shared");
       expect.soft(browser?.["host.id"]).toBe("fallback");
     } else if (source === "operator") {
       expect(metricId).toBe("blue");
