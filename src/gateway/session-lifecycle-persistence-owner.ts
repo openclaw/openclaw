@@ -117,6 +117,7 @@ export function createSessionLifecyclePersistenceOwner() {
     const authority = params.authority;
     const persist = () =>
       enqueue({
+        background: params.background,
         sessionKey: params.sessionKey,
         ...(params.agentId ? { agentId: params.agentId } : {}),
         event: params.event,

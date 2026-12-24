@@ -308,6 +308,7 @@ export async function handleChatSendSetupError(params: {
       await persistGatewaySessionLifecycleEvent({
         sessionKey,
         agentId,
+        background: params.admission.activeRunAbort.entry.adapter.background,
         expectedWriter: { runId: clientRunId, ...writer },
         assertCommitAllowed: guard.assertCommitAllowed,
         event: {
@@ -641,6 +642,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
       await persistGatewaySessionLifecycleEvent({
         sessionKey,
         ...(agentId ? { agentId } : {}),
+        background: activeRunAbort.entry.adapter.background,
         expectedWriter: {
           ...(dispatchError.allowUnstartedFailure ? { allowUnstartedFailure: true } : {}),
           runId: clientRunId,

@@ -150,6 +150,8 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
             )
           ) {
             source.adapter.background = {
+              runId: params.runId,
+              replyToId: source.adapter.backgroundInput?.messageId,
               sessionId: row.entry.sessionId,
               lifecycleRevision: row.entry.lifecycleRevision,
             };

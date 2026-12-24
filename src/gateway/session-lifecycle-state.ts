@@ -33,7 +33,7 @@ import {
   retainAgentDeletionTerminalWrite,
 } from "../sessions/session-agent-work-admission.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
-import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
+import type { RpcSourceAdapter } from "../sessions/session-controller.rpc-sources.types.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
@@ -50,6 +50,7 @@ type GatewaySessionLifecycleEventParams = {
   sessionKey: string;
   agentId?: string;
   clientRunId?: string;
+  background?: RpcSourceAdapter["background"];
   event: LifecycleEventLike & { preserveSessionActivity?: true };
   assertCommitAllowed?: () => void;
   recordFailureNotice?: false;
@@ -77,13 +78,9 @@ export function captureSessionLifecycleContext(
 ) {
   const runId = params.event.runId;
   const clientRunId = params.clientRunId ?? params.event.clientRunId;
-  const sourceId = clientRunId ?? runId;
-  const adapter = sourceId ? getRpcSource(sourceId)?.adapter : undefined;
-  const background = adapter?.background;
-  const replyToId = adapter?.backgroundInput?.messageId;
   const resumeOnShutdown =
     getGatewayRestartDrainSignal().aborted &&
-    !background &&
+    !params.background &&
     !(
       runId &&
       isCronOwnedRestartRun(getAgentRunContext(runId)) &&
@@ -96,7 +93,7 @@ export function captureSessionLifecycleContext(
       (clientRunId ? findSessionControllerOperationByRunId(clientRunId) : undefined))
     : undefined;
   const restartOperatorSource = captureSessionRestartOperatorSource(operation);
-  return { config, resumeOnShutdown, restartOperatorSource, background, replyToId } as const;
+  return { config, resumeOnShutdown, restartOperatorSource } as const;
 }
 
 export function prepareGatewaySessionLifecycleEvent(
@@ -109,9 +106,6 @@ export function prepareGatewaySessionLifecycleEvent(
   }
   const { config, resumeOnShutdown, restartOperatorSource } = context;
   const runId = params.event.runId;
-  const { background, replyToId } = context;
-  const guarded =
-    background && runId ? { ...params, background: { ...background, runId }, replyToId } : params;
   const load = () =>
     loadGatewaySessionEntryReadOnlyInWorker({
       cfg: config,
@@ -132,7 +126,7 @@ export function prepareGatewaySessionLifecycleEvent(
     const sessionEntry = await prepared;
     try {
       await persistPreparedGatewaySessionLifecycleEvent(
-        guarded,
+        params,
         phase,
         sessionEntry,
         config,
@@ -152,7 +146,7 @@ export function prepareGatewaySessionLifecycleEvent(
             },
             persist: (assertCommitAllowed) =>
               persistPreparedGatewaySessionLifecycleEvent(
-                { ...guarded, assertCommitAllowed },
+                { ...params, assertCommitAllowed },
                 phase,
                 sessionEntry,
                 config,
@@ -169,10 +163,7 @@ export function prepareGatewaySessionLifecycleEvent(
 }
 
 async function persistPreparedGatewaySessionLifecycleEvent(
-  params: GatewaySessionLifecycleEventParams & {
-    background?: GatewaySessionLifecycleEventParams["expectedWriter"];
-    replyToId?: string;
-  },
+  params: GatewaySessionLifecycleEventParams,
   phase: LifecyclePhase,
   sessionEntry: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
   config: OpenClawConfig,
@@ -342,7 +333,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           aborted: true,
           origin: terminal.stopReason === "stop" ? "stop-command" : "rpc",
           runId,
-          replyToId: params.replyToId,
+          replyToId: background.replyToId,
         },
       });
       if (!result.ok) {

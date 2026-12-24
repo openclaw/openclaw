@@ -68,10 +68,7 @@ import { abortChatRunById, registerChatAbortController, type ChatAbortOps } from
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import { createChatRunState } from "./server-chat-state.js";
 import { createAgentEventTestHarness } from "./server-chat.agent-events.test-harness.js";
-import {
-  captureRpcTargetForTest,
-  registerActiveRpcSourceForTest,
-} from "./server-methods/rpc-source-fixtures.test-support.js";
+import { captureRpcTargetForTest } from "./server-methods/rpc-source-fixtures.test-support.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import { createSessionLifecyclePersistenceOwner } from "./session-lifecycle-persistence-owner.js";
 import {
@@ -1037,24 +1034,26 @@ describe("durable pre-reply run failure", () => {
         await receipt.recordDeferredOutcome({ kind: "exited", exitCode: 0 });
         expect(loadSessionEntry(target)?.pendingShellCalls?.runId).toBe(moved);
       }
-      await registerActiveRpcSourceForTest(
-        moved,
-        {
-          kind: "chat-send",
-          backgroundInput: { messageId: "user-turn", label: () => "Please continue." },
-          background: {
-            sessionId: target.sessionId,
-            lifecycleRevision: foreground.lifecycleRevision,
-          },
-        },
-        target,
-      );
+      const owner = createSessionLifecyclePersistenceOwner();
       const failure = {
         ...target,
-        event: { ...event, runId: moved, data: { ...event.data, ...data } },
+        background: {
+          runId: moved,
+          replyToId: "user-turn",
+          sessionId: target.sessionId,
+          lifecycleRevision: foreground.lifecycleRevision,
+        },
+        event: {
+          ...event,
+          runId: moved,
+          stream: "lifecycle",
+          seq: 2,
+          ts: 2_000,
+          data: { ...event.data, ...data },
+        },
       };
-      await persistGatewaySessionLifecycleEvent(failure);
-      await persistGatewaySessionLifecycleEvent(failure);
+      await owner.observe(failure);
+      await owner.observe({ ...failure, event: { ...failure.event } });
       if (data.stopReason === "rpc") {
         const history = projectChatDisplayMessages(
           await readSessionMessagesAsync(target, { mode: "recent", maxMessages: 10 }),

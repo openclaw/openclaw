@@ -505,6 +505,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             presentation.event = evt;
           }
           const persistence = sessionLifecyclePersistence.observe({
+            background: trackedEntry?.adapter.background,
             queuedCancellation:
               terminalEntries?.get(evt.runId)?.adapter.sessionLifecycleState ===
                 "cancelled-while-queued" && evt.data.startedAt === undefined,
