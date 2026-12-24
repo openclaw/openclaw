@@ -16,7 +16,9 @@ import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.
 import { createPluginEnabledGatewayTestEnv } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
-it("runs a goal started as the first message of a new session, like one started after a turn", async () => {
+it("runs a goal started as the first message of a new session, like one started after a turn", async ({
+  signal,
+}) => {
   const state = await createOpenClawTestState({
     label: "chat-send-goal-first-turn",
     env: createPluginEnabledGatewayTestEnv(),
@@ -102,7 +104,7 @@ it("runs a goal started as the first message of a new session, like one started 
     try {
       await server.startupSettled;
       const afterTurn = `agent:main:goal-after-turn-${randomUUID()}`;
-      await sendChatAndWait(client, afterTurn, "Say ok.");
+      await sendChatAndWait(client, afterTurn, "Say ok.", signal);
       const expected = await startGoal(afterTurn);
       expect(expected).toMatchObject({ status: "done", goal: "active" });
 
