@@ -317,14 +317,15 @@ describe("ClawHub branding through the public icon route", () => {
   });
 
   it.each([
-    [packageName, "1.0.0", 200, "a"],
-    [packageName, "2.0.0", 404, "a"],
-    [packageName, "1.0.0", 404, "b"],
-    [packageName, undefined, 404, "a"],
-    ["@other/calendar", "1.0.0", 404, "a"],
+    [packageName, "1.0.0", 200, "a", publisherUrl, packageUrl],
+    [packageName, "2.0.0", 404, "a", publisherUrl, undefined],
+    [packageName, "1.0.0", 404, "b", undefined, undefined],
+    [packageName, "1.0.0", 200, "b", publisherUrl, publisherUrl],
+    [packageName, undefined, 404, "a", publisherUrl, undefined],
+    ["@other/calendar", "1.0.0", 404, "a", publisherUrl, undefined],
   ] as const)(
-    "serves a legacy receipt only for the exact current package and release: %s@%s",
-    async (name, latestVersion, status, digest) => {
+    "restricts package art to the verified release: %s@%s status %i digest %s",
+    async (name, latestVersion, status, digest, avatar, expectedUrl) => {
       mocks.resolveIconSource.mockResolvedValue([
         {
           ...source,
@@ -341,18 +342,18 @@ describe("ClawHub branding through the public icon route", () => {
         Response.json({
           package: { name, family: "bundle-plugin", latestVersion, icon: packageUrl },
           version: { version: latestVersion, sha256hash: digest.repeat(64) },
-          owner: { image: publisherUrl },
+          owner: { image: avatar },
         }),
       );
       const response = await request();
       expect(response.status).toBe(status);
-      if (status === 200) {
+      if (name === packageName && latestVersion === "1.0.0") {
         expectPublicVersionAndPublisher();
       } else {
         expectPublicMetadataRequest(`${metadataUrl}/versions/1.0.0`);
       }
       expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual(
-        status === 200 ? [packageUrl] : [],
+        expectedUrl ? [expectedUrl] : [],
       );
       if (status === 200) {
         expect(response.headers.get("cache-control")).toBe("private, no-cache");

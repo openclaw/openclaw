@@ -269,18 +269,18 @@ export async function recoverInstalledClawHubRelease(
       };
     }
   } catch {
-    // A removed pin can still have a public publisher, but cannot prove release artwork.
-    if (lookup.pinned && artwork && !signal.aborted) {
-      await readPackage().catch(() => undefined);
+    if (!lookup.pinned) {
+      return undefined;
     }
-    return undefined;
   }
-  if (!artwork || (!match && !filesOnly) || signal.aborted) {
+  if (!artwork || signal.aborted) {
     return match;
   }
+  // A missing or mismatched pin can still identify the publisher, not package artwork.
   try {
     const pkg = registryPackage ?? (await readPackage());
-    if (pkg && pkg.latestVersion === (match?.version ?? filesOnly)) {
+    const artworkVersion = match?.version ?? filesOnly;
+    if (artworkVersion && pkg?.latestVersion === artworkVersion) {
       artwork.packageIcon = icon(pkg.icon);
     }
   } catch {
