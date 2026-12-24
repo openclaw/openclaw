@@ -1457,7 +1457,7 @@ describe("prepareCliRunContext", () => {
         order.push("hook");
       });
       const { runner } = createHookRunnerWithRegistry([
-        { hookName, handler, eligibleTriggers: ["user"], conversationAccessAllowed: true },
+        { hookName, handler, conversationAccessAllowed: true },
       ]);
       mockGetGlobalHookRunner.mockReturnValue(runner);
       const onCommandStart = vi.fn(async () => {
@@ -1466,13 +1466,6 @@ describe("prepareCliRunContext", () => {
       });
       await fixture.prepare({ runId: `cli-dispatch-${hookName}`, trigger: "user", onCommandStart });
       expect(order).toEqual(["started", "hook"]);
-      order.length = 0;
-      await fixture.prepare({
-        runId: `cli-ineligible-${hookName}`,
-        trigger: "cron",
-        onCommandStart,
-      });
-      expect(order).toEqual([]);
       const refused = new Error("command start refused");
       onCommandStart.mockRejectedValueOnce(refused);
       await expect(
@@ -1481,6 +1474,42 @@ describe("prepareCliRunContext", () => {
       expect(handler).toHaveBeenCalledOnce();
     },
   );
+
+  it("awaits command start before dispatching an eligible tool-authorized prompt hook", async () => {
+    const order: string[] = [];
+    const { runner } = createHookRunnerWithRegistry([
+      {
+        hookName: "before_prompt_build",
+        requiresToolAuthority: true,
+        conversationAccessAllowed: true,
+        handler: () => {
+          order.push("hook");
+        },
+      },
+    ]);
+    mockGetGlobalHookRunner.mockReturnValue(runner);
+    const onCommandStart = async () => {
+      await Promise.resolve();
+      order.push("started");
+    };
+    await fixture.prepare({ runId: "cli-ineligible", trigger: "cron", onCommandStart });
+    expect(order).toEqual([]);
+    const runId = "cli-authorized";
+    const admission = prepareSystemAgentRunAdmission({}, runId, "main", "prompt-hook");
+    try {
+      const context = await fixture.prepare({
+        runId,
+        trigger: "cron",
+        onCommandStart,
+        preparedRunAdmission: admission,
+        toolAuthorityFingerprint: "turn-authority",
+      });
+      await context.preparedBackend.cleanup?.();
+      expect(order).toEqual(["started", "hook"]);
+    } finally {
+      admission.close();
+    }
+  });
 
   it("keeps the prompt unread when queued context fails before plugin dispatch", async () => {
     const beforePrompt = vi.fn(async () => {});
