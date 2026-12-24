@@ -1,9 +1,11 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type {
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionHandle,
 } from "../../plugins/cli-backend.types.js";
+import { OwnedStdioCleanupError } from "../../process/owned-stdio.js";
 import { formatSkillsForPromptCore } from "../../skills/loading/skill-contract.js";
 import { materializeSkill } from "../../skills/loading/skill-materializer.js";
 import type { SkillSnapshot } from "../../skills/types.js";
@@ -16,6 +18,7 @@ import {
   acceptsCliLiveSession,
   closeCliLiveSession,
   createCliLiveSessionCapability,
+  disposeAllCliLiveSessions,
   prepareCliLiveSessionStart,
   finishCliLiveSessionTurn,
   getCliLiveSessionGeneration,
@@ -424,6 +427,81 @@ describe("generic plugin-owned live session registry", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each(["timeout", "rejection"])(
+    "keeps required cleanup on ordinary resume after predecessor %s",
+    async (outcome) => {
+      const original = await registeredOwner({ deferExit: true });
+      original.session.close("idle");
+      const next = await createOwner({ sessionId: original.sessionId });
+      next.context.params.oneShotCliRun = true;
+      const scope = createAgentCleanupScope();
+      const failure = new Error("previous process failed");
+      vi.stubEnv("OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS", "250");
+      vi.useFakeTimers();
+      try {
+        const finished = vi.fn();
+        const pending = scope.run(next.reserve).then(() => finished("started"), finished);
+        await vi.advanceTimersByTimeAsync(249);
+        expect(finished).not.toHaveBeenCalled();
+        expect(() => next.register()).toThrow("cleanup has not settled");
+        if (outcome === "rejection") {
+          original.exited.reject(failure);
+        }
+        await vi.advanceTimersByTimeAsync(1);
+        expect(finished).toHaveBeenCalledExactlyOnceWith(
+          outcome === "timeout"
+            ? expect.objectContaining({
+                message: expect.stringContaining("resource replacement refused"),
+              })
+            : failure,
+        );
+        await pending;
+        expect(hasModelFallbackStop(finished.mock.calls[0]?.[0])).toBe(true);
+        expect(scope.outcome).toBe("uncertain");
+      } finally {
+        original.exited.resolve();
+        original.waitForExit.mockResolvedValue(undefined);
+        next.controller.abort();
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+        await disposeAllCliLiveSessions();
+      }
+    },
+  );
+
+  it("charges terminal owner loss without pinning a conversation or poisoning disposal", async () => {
+    const cleanup = vi.fn(async () => {});
+    const original = await registeredOwner({ deferExit: true, cleanup });
+    const failure = new OwnedStdioCleanupError("relay lost");
+    original.session.close("idle");
+    const joining = await createOwner({ sessionId: original.sessionId });
+    const observed = expect(joining.reserve()).rejects.toBe(failure);
+    original.exited.reject(failure);
+    await observed;
+    expect(hasModelFallbackStop(failure)).toBe(true);
+    try {
+      const retry = await registeredOwner({ sessionId: original.sessionId });
+      for (let index = 2; index < 16; index++) {
+        await registeredOwner();
+      }
+      const extra = await createOwner();
+      const started = vi.fn();
+      const pending = extra.reserve().then(started);
+      await nextTurn();
+      expect(started).not.toHaveBeenCalled();
+      expect(() => extra.register()).toThrow("requires a reserved slot");
+      await closeCliLiveSession(retry.context, "restart");
+      await pending;
+      extra.register();
+      await disposeAllCliLiveSessions();
+      expect(cleanup).not.toHaveBeenCalled();
+    } finally {
+      original.waitForExit.mockResolvedValue(undefined);
+      await disposeAllCliLiveSessions();
+    }
+    expect(cleanup).toHaveBeenCalledOnce();
   });
 
   it("requires fresh exit confirmation for a replacement after process ownership is lost", async () => {

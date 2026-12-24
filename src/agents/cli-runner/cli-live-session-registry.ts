@@ -7,6 +7,7 @@ import type {
   CliBackendLiveSessionCloseReason,
   CliBackendLiveSessionHandle,
 } from "../../plugins/cli-backend.types.js";
+import { OwnedStdioCleanupError } from "../../process/owned-stdio.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import {
   CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
@@ -52,6 +53,7 @@ type CliLiveSessionRecord = {
 
 const liveSessions = new Map<string, CliLiveSessionRecord>();
 const retiringSessions = new Map<string, CliLiveSessionRecord>();
+const unconfirmedExits = new Set<CliLiveSessionRecord>();
 const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
 
 const starting = new Set<AbortSignal>();
@@ -81,7 +83,7 @@ function isForegroundStart(context: PreparedCliRunContext): boolean {
 }
 
 function occupiedSlots(): number {
-  return liveSessions.size + starting.size + retiringSessions.size;
+  return liveSessions.size + starting.size + retiringSessions.size + unconfirmedExits.size;
 }
 
 function tryReserveSlot(signal: AbortSignal, foreground: boolean): boolean {
@@ -115,12 +117,15 @@ function makeRoomForWaiters(eligible: typeof waiters): void {
     return;
   }
   const uncertain = retiring.filter(([, record]) => record.exitUnconfirmed);
-  if (uncertain.length === 0) {
+  if (uncertain.length === 0 && unconfirmedExits.size === 0) {
     return;
   }
   const demand = eligible.find((entry) => !entry.recheckedExit);
   if (demand) {
     demand.recheckedExit = true;
+    void recheckUnconfirmedExits().catch((error: unknown) => {
+      cliBackendLog.warn(`cli live session cleanup failed: ${String(error)}`);
+    });
     for (const [key, record] of uncertain) {
       void settleRetirement(key, record);
     }
@@ -215,12 +220,7 @@ export async function prepareCliLiveSessionStart(
       context,
       signal,
       () => {
-        const cleanup =
-          forceNewSession && (live || retiring)
-            ? restartCliLiveSession(context, signal)
-            : retiring
-              ? settleRetirement(key, retiring)
-              : undefined;
+        const cleanup = live || retiring ? restartCliLiveSession(context, signal) : undefined;
         waiters.push(entry);
         admitWaitingStarts();
         return cleanup ? Promise.all([entry.ready.promise, cleanup]) : entry.ready.promise;
@@ -324,6 +324,24 @@ export async function restartCliLiveSession(
   signal?.throwIfAborted();
 }
 
+async function recheckUnconfirmedExits(): Promise<void> {
+  await Promise.all(
+    Array.from(unconfirmedExits, async (record) => {
+      try {
+        await record.handle.waitForExit();
+      } catch {
+        return;
+      }
+      if (!unconfirmedExits.delete(record)) {
+        return;
+      }
+      retiringSessionHandles.delete(record.handle);
+      admitWaitingStarts();
+      await record.cleanup?.();
+    }),
+  );
+}
+
 function settleRetirement(key: string, record: CliLiveSessionRecord): Promise<void> {
   if (record.cleanupPromise && !record.exitUnconfirmed) {
     return record.cleanupPromise;
@@ -340,7 +358,12 @@ function settleRetirement(key: string, record: CliLiveSessionRecord): Promise<vo
       try {
         await record.handle.waitForExit();
       } catch (error) {
-        record.exitUnconfirmed = true;
+        if (error instanceof OwnedStdioCleanupError) {
+          retiringSessions.delete(key);
+          unconfirmedExits.add(record);
+        } else {
+          record.exitUnconfirmed = true;
+        }
         admitWaitingStarts();
         throw error;
       }
@@ -374,6 +397,7 @@ export async function disposeAllCliLiveSessions(): Promise<void> {
     entry.ready.reject(new Error("CLI live sessions are shutting down."));
   }
   const results = await Promise.allSettled([
+    recheckUnconfirmedExits(),
     ...Array.from(retiringSessions, ([key, record]) => settleRetirement(key, record)),
     ...Array.from(liveSessions.values()).map((record) => closeRecord(record, "abort")),
   ]);

@@ -1,4 +1,5 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import * as cliProcess from "./cli-process.js";
 import { createClaudeCliTransport } from "./cli-transport.js";
@@ -73,7 +74,11 @@ it.each([false, true])("settles owner loss without exit (EPIPE: %s)", async (epi
   const pipe = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
   let onChildError: Parameters<ClaudeChild["onError"]>[0] | undefined;
   const lost = new Error("service child cleanup identity lost: anchor channel closed");
-  const child: ClaudeChild = {
+  const extinction = Promise.reject(lost);
+  void extinction.catch(() => {});
+  const confirmExtinction = vi.fn(() => false);
+  const child: ClaudeChild & { confirmExtinction: () => boolean } = {
+    confirmExtinction,
     supportsRawOutput: true,
     stdin: {
       write: (_data, callback) => callback?.(epipe ? pipe : undefined),
@@ -87,9 +92,9 @@ it.each([false, true])("settles owner loss without exit (EPIPE: %s)", async (epi
     onExit: () => {},
     consumeStdout: () => new Promise<void>(() => {}),
     wait: () => Promise.reject(lost),
-    waitForExtinction: () => Promise.reject(lost),
+    waitForExtinction: vi.fn(() => extinction),
     kill: () => {},
-    dispose: () => {},
+    dispose: vi.fn(),
   };
   vi.spyOn(cliProcess, "createClaudeCliProcessOwner").mockReturnValue({
     spawn: async () => child,
@@ -119,4 +124,10 @@ it.each([false, true])("settles owner loss without exit (EPIPE: %s)", async (epi
     message: expect.stringContaining("retry the message"),
     cause: lost,
   });
+  await expect(transport.waitForExit()).rejects.toBeInstanceOf(OwnedStdioCleanupError);
+  expect(child.dispose).not.toHaveBeenCalled();
+  confirmExtinction.mockReturnValue(true);
+  await transport.waitForExit();
+  expect(child.dispose).toHaveBeenCalledOnce();
+  expect(child.waitForExtinction).toHaveBeenCalledOnce();
 });
