@@ -1,3 +1,4 @@
+import { readChannelAllowFromStore } from "openclaw/plugin-sdk/conversation-runtime";
 import { resolveConfiguredSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import {
   createAllowFromSection,
@@ -90,14 +91,13 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       ),
   }),
   prepare: async ({ cfg, accountId, credentialValues, prompter }) => {
-    const { configured, token } = inspectTelegramAccount({ cfg, accountId });
+    const { configured } = inspectTelegramAccount({ cfg, accountId });
     if (!configured) {
       await showTelegramLink(prompter, TELEGRAM_BOTFATHER_URL);
     }
-    const previousToken = token || (configured ? await resolveSavedToken(cfg, accountId) : "");
     return {
       cfg: ensureTelegramDefaultGroupMentionGate(cfg, accountId),
-      credentialValues: { ...credentialValues, previousToken },
+      credentialValues: { ...credentialValues, ...(configured ? {} : { newAccount: "true" }) },
     };
   },
   credentials: [
@@ -182,9 +182,11 @@ export const telegramSetupWizard: ChannelSetupWizard = {
     if (
       token &&
       bot?.username &&
-      token !== credentialValues.previousToken &&
+      credentialValues.newAccount &&
       !account.allowFrom?.length &&
-      (account.dmPolicy ?? "pairing") === "pairing"
+      !Object.keys(account.direct ?? {}).length &&
+      (account.dmPolicy ?? "pairing") === "pairing" &&
+      !(await readChannelAllowFromStore(channel, process.env, accountId)).length
     ) {
       const ownerId = await linkTelegramOwner({
         token,

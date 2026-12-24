@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { readChannelAllowFromStore } from "openclaw/plugin-sdk/conversation-runtime";
 import {
   createPluginSetupWizardConfigure,
   createQueuedWizardPrompter,
@@ -15,6 +16,11 @@ vi.mock(import("./probe.js"), async (importOriginal) => ({
   probeTelegram: vi.fn(),
 }));
 
+vi.mock(import("openclaw/plugin-sdk/conversation-runtime"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  readChannelAllowFromStore: vi.fn(async () => []),
+}));
+
 type Sent = { text: string; id: number; chat?: string };
 
 let close: (() => Promise<void>) | undefined;
@@ -22,8 +28,10 @@ let close: (() => Promise<void>) | undefined;
 async function runSetup(params: {
   messages: (code: string) => Sent[];
   accept?: boolean;
+  skipAfter?: number;
   previousToken?: string;
-  conflict?: boolean;
+  failures?: number;
+  direct?: Record<string, object>;
 }) {
   let code = "";
   let polls = 0;
@@ -34,15 +42,16 @@ async function runSetup(params: {
     request.on("end", () => {
       offsets.push(JSON.parse(body).offset);
       const result =
-        polls++ === 0
+        ++polls > (params.failures ?? 0)
           ? params.messages(code).map(({ text, id, chat = "private" }, index) => ({
               update_id: 10 + index,
               message: { text, chat: { type: chat }, from: { id, first_name: "Sam\u001b" } },
             }))
           : [];
-      response.statusCode = params.conflict ? 409 : 200;
+      const failed = polls <= (params.failures ?? 0);
+      response.statusCode = failed ? 429 : 200;
       response.setHeader("content-type", "application/json");
-      response.end(JSON.stringify(params.conflict ? { ok: false } : { ok: true, result }));
+      response.end(failed ? "busy" : JSON.stringify({ ok: true, result }));
     });
   });
   await new Promise<void>((resolve) => {
@@ -64,7 +73,11 @@ async function runSetup(params: {
     configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
     cfg: {
       channels: {
-        telegram: { apiRoot, ...(params.previousToken ? { botToken: params.previousToken } : {}) },
+        telegram: {
+          apiRoot,
+          direct: params.direct,
+          ...(params.previousToken ? { botToken: params.previousToken } : {}),
+        },
       },
     } as OpenClawConfig,
     prompter: {
@@ -72,6 +85,12 @@ async function runSetup(params: {
       openUrl: async (url: string) => {
         code = new URL(url).searchParams.get("start") ?? code;
       },
+      select: (async ({ message, initialValue }) => {
+        if (!message.startsWith("Open @my_bot")) {
+          return initialValue;
+        }
+        return params.skipAfter !== undefined && polls >= params.skipAfter ? "skip" : "tapped";
+      }) as typeof prompter.select,
       confirm: async ({ message }: { message: string }) => {
         questions.push(message);
         return message.startsWith("That was") ? (params.accept ?? true) : true;
@@ -101,7 +120,7 @@ describe("connecting your own Telegram account during setup", () => {
     });
     expect(telegram).toMatchObject({ dmPolicy: "allowlist", allowFrom: ["42"] });
     expect(questions).toContain("That was Sam (42). Allow only this account to message @my_bot?");
-    expect(offsets).toEqual([undefined, 15]);
+    expect(offsets).toEqual([undefined]);
     expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Telegram DM access warning");
   });
 
@@ -114,21 +133,39 @@ describe("connecting your own Telegram account during setup", () => {
     expect(telegram?.dmPolicy).not.toBe("allowlist");
   });
 
-  it("falls back to pairing when Telegram refuses the connection", async () => {
-    const { telegram, prompter } = await runSetup({ messages: () => [], conflict: true });
+  it("checks again after a temporary Telegram failure", async () => {
+    const { telegram } = await runSetup({
+      messages: (code) => [{ text: `/start ${code}`, id: 42 }],
+      failures: 1,
+    });
+    expect(telegram).toMatchObject({ dmPolicy: "allowlist", allowFrom: ["42"] });
+  });
+
+  it("keeps pairing and leaves unrelated messages for the bot when skipped", async () => {
+    const { telegram, offsets, prompter } = await runSetup({
+      messages: () => [{ text: "hello", id: 7 }],
+      skipAfter: 1,
+    });
     expect(telegram?.allowFrom).toBeUndefined();
+    expect(offsets).toEqual([undefined]);
     expect(prompter.note).toHaveBeenCalledWith(
-      expect.stringContaining("approve the pairing code"),
+      expect.stringContaining("hasn't received your Start message"),
       "Connect your Telegram account",
     );
   });
 
-  it("never listens on a bot that was already set up", async () => {
-    const { offsets, questions } = await runSetup({
-      messages: () => [],
-      previousToken: "new-token",
-    });
+  it.each([
+    { name: "an account that was already set up", previousToken: "old-token" },
+    { name: "an account with its own direct chat rules", direct: { "43": {} } },
+  ])("does not offer exclusive access on $name", async ({ previousToken, direct }) => {
+    const { offsets, questions } = await runSetup({ messages: () => [], previousToken, direct });
     expect(offsets).toEqual([]);
     expect(questions.some((message) => message.startsWith("Connect your own"))).toBe(false);
+  });
+
+  it("does not offer exclusive access when people are already paired", async () => {
+    vi.mocked(readChannelAllowFromStore).mockResolvedValueOnce(["43"]);
+    const { offsets } = await runSetup({ messages: () => [] });
+    expect(offsets).toEqual([]);
   });
 });

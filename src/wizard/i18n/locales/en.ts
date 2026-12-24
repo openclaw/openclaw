@@ -717,12 +717,13 @@ export const en = {
       allowlistTitle: "Telegram allowlist",
       botToken: "Telegram bot token",
       linkConfirm: "That was {account}. Allow only this account to message @{bot}?",
-      linkFailed:
-        "No account was connected. You can still finish setup: message your bot, then approve the pairing code it sends you.",
+      linkNotSeen:
+        "OpenClaw hasn't received your Start message. Open the link and tap Start again, or skip and use a pairing code later.",
       linkOffer: "Connect your own Telegram account to @{bot} now?",
       linkOpen: "Scan the code with your phone, or open this link, then tap Start:\n{url}",
+      linkPrompt: "Open @{bot} in Telegram and tap Start. Then continue here.",
+      linkTapped: "I tapped Start",
       linkTitle: "Connect your Telegram account",
-      linkWaiting: "Open @{bot} in Telegram and tap Start. Waiting up to 3 minutes.",
       tokenEnvPrompt: "TELEGRAM_BOT_TOKEN detected. Use env var?",
       tokenHelpCreate: "2) Create a bot, copy its token and paste it here",
       tokenHelpNewBot: "Prefer chat? Send /newbot to @BotFather",

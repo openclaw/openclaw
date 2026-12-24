@@ -617,15 +617,10 @@ function WizardDialog(props: { controls: ChannelsProps }) {
           </div>
         </div>
         <div class="oc-dialog__body channels-wizard__body">
-          <Show when={step()?.step.type !== "confirm" && step()?.step.externalUrl}>
+          <Show when={step()?.step.externalUrl}>
             {(url) => (
               <div class="channels-wizard__links">
-                <a
-                  class={step()?.step.type === "progress" ? "btn primary" : "btn"}
-                  href={url()}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                >
+                <a class="btn" href={url()} target="_blank" rel="noreferrer noopener">
                   {t("channels.setup.openChannel", { channel: label() })}
                 </a>
               </div>

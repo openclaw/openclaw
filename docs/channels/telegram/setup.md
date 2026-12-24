@@ -27,13 +27,14 @@ openclaw channels add --channel telegram
 ```
 
     Setup checks the token with Telegram, then offers to connect your own
-    Telegram account. Scan the QR code or open the link, tap **Start**, and
-    confirm the account it shows. Setup then sets `dmPolicy: "allowlist"` with
+    Telegram account. Scan the QR code or open the link, tap **Start**, return
+    to setup, and confirm the account it shows. Setup then sets `dmPolicy: "allowlist"` with
     only that account, so you can skip the pairing step below. The link carries
-    a one-time code, and setup waits up to 3 minutes for it.
+    a one-time code.
 
-    Setup offers this only for a new token on an account that uses pairing and
-    has no allowed senders. If you decline, DMs keep using pairing.
+    Setup offers this only for a new account that uses pairing and has no
+    approved senders or direct chat rules. If you skip it, DMs keep using
+    pairing.
 
     To save a token without the guided steps:
 

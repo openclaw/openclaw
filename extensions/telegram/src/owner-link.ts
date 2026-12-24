@@ -12,8 +12,7 @@ import {
 } from "./probe.js";
 
 const t = createSetupTranslator();
-const LINK_WAIT_MS = 3 * 60_000;
-const POLL_SECONDS = 10;
+const POLL_SECONDS = 5;
 const REQUEST_TIMEOUT_MS = 20_000;
 
 type WizardPrompter = Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]["prompter"];
@@ -64,51 +63,44 @@ export async function linkTelegramOwner(params: {
   const code = randomBytes(16).toString("base64url");
   const url = `https://t.me/${botUsername}?start=${code}`;
   const fetcher = resolveProbeTransport(token, connection).fetch;
-  let offset: number | undefined;
-  const readUpdates = async (timeout: number): Promise<unknown[]> => {
+  const findSender = async () => {
     const response = await fetchWithTimeout(
       `${resolveTelegramApiBase(connection.apiRoot)}/bot${token}/getUpdates`,
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ timeout, offset }),
+        body: JSON.stringify({ timeout: POLL_SECONDS }),
       },
       REQUEST_TIMEOUT_MS,
       fetcher,
     );
     const reply = await readTelegramDiagnosticJson(response, REQUEST_TIMEOUT_MS);
-    if (!isRecord(reply) || reply.ok !== true || !Array.isArray(reply.result)) {
-      throw new Error("getUpdates failed");
-    }
-    return reply.result;
+    const updates = isRecord(reply) && Array.isArray(reply.result) ? reply.result : [];
+    return updates.map((update) => readLinkedSender(update, code)).find(Boolean);
   };
 
   await showTelegramLink(prompter, url);
   if (!prompter.openUrl) {
     await prompter.note(t("wizard.telegram.linkOpen", { url }), t("wizard.telegram.linkTitle"));
   }
-  const progress = prompter.progress(t("wizard.telegram.linkWaiting", { bot: botUsername }));
-  const deadline = Date.now() + LINK_WAIT_MS;
   let sender: ReturnType<typeof readLinkedSender>;
-  try {
-    while (!sender && Date.now() < deadline) {
-      for (const update of await readUpdates(POLL_SECONDS)) {
-        if (isRecord(update) && typeof update.update_id === "number") {
-          offset = update.update_id + 1;
-        }
-        sender ??= readLinkedSender(update, code);
-      }
+  while (!sender) {
+    const answer = await prompter.select<"tapped" | "skip">({
+      message: t("wizard.telegram.linkPrompt", { bot: botUsername }),
+      options: [
+        { value: "tapped", label: t("wizard.telegram.linkTapped") },
+        { value: "skip", label: t("common.skipForNow") },
+      ],
+      initialValue: "tapped",
+    });
+    if (answer === "skip") {
+      return undefined;
     }
-    if (sender) {
-      await readUpdates(0);
+    sender = await findSender().catch(() => undefined);
+    if (!sender) {
+      await prompter.openUrl?.(url);
+      await prompter.note(t("wizard.telegram.linkNotSeen"), t("wizard.telegram.linkTitle"));
     }
-  } catch {
-    sender = undefined;
-  }
-  progress.stop();
-  if (!sender) {
-    await prompter.note(t("wizard.telegram.linkFailed"), t("wizard.telegram.linkTitle"));
-    return undefined;
   }
   const allowed = await prompter.confirm({
     message: t("wizard.telegram.linkConfirm", {
