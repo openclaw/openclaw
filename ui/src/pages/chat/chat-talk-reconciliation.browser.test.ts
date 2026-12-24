@@ -84,7 +84,7 @@ it("shows a consult delivery caption until its own saved reply appears", async (
     role: "assistant",
     text: "Here is what I found.",
     final: false,
-    consultDelivery: { runId: "current-consult" },
+    consultDelivery: { runId: "current-consult", messageId: "current-reply" },
   });
   const props = createChatProps({
     paneId: "talk-consult-caption",
@@ -93,13 +93,19 @@ it("shows a consult delivery caption until its own saved reply appears", async (
     messages: [
       {
         role: "assistant",
+        content: "I’ll check the headlines.",
+        stopReason: "stop",
+        __openclaw: { id: "progress", runId: "current-consult" },
+      },
+      {
+        role: "assistant",
         content: "Earlier consult answer.",
         __openclaw: { id: "old-reply", runId: "old-consult" },
       },
       {
         role: "assistant",
         content: [{ type: "text", text: "Hidden fallback.", openclawFallback: true }],
-        __openclaw: { id: "fallback", runId: "current-consult" },
+        __openclaw: { id: "current-reply", runId: "current-consult" },
       },
     ],
     readRealtimeTalkConversation: () => delivery.entries,
@@ -108,7 +114,7 @@ it("shows a consult delivery caption until its own saved reply appears", async (
   renderChatPropsInto(fixture, props);
   await expect.poll(caption).toBe("Here is what I found.");
   props.messages = [
-    ...props.messages,
+    ...props.messages.slice(0, -1),
     {
       role: "assistant",
       content: "Current consult answer.",

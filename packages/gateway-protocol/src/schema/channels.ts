@@ -145,7 +145,12 @@ export const TalkClientTranscriptParamsSchema = closedObject({
   role: stringLiteralUnion(["user", "assistant"]),
   text: NonEmptyString,
   timestamp: Type.Optional(Type.Number()),
-  consultDelivery: Type.Optional(closedObject({ runId: Type.Optional(NonEmptyString) })),
+  consultDelivery: Type.Optional(
+    closedObject({
+      runId: Type.Optional(NonEmptyString),
+      messageId: Type.Optional(NonEmptyString),
+    }),
+  ),
 });
 
 export const TalkClientCloseParamsSchema = closedObject({

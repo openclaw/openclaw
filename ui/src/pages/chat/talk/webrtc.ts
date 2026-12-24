@@ -15,6 +15,7 @@ import {
   subscribeTalkGatewayEvent,
   submitRealtimeTalkAgentControl,
   submitRealtimeTalkConsult,
+  type RealtimeTalkConsultDelivery,
   type RealtimeTalkTranscript,
   type RealtimeTalkTransport,
   type RealtimeTalkTransportContext,
@@ -46,7 +47,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private closed = false;
   private responseState: "idle" | "requested" | "active" = "idle";
   private responseCreatePending = false;
-  private readonly delegationDeliveries = new Map<string, string | null>();
+  private readonly delegationDeliveries = new Map<string, RealtimeTalkConsultDelivery | null>();
   private stopDelegationEvents?: () => void;
   private pendingDelegationDeliveryId?: string;
   private assistantTurn?: { id: string; delegationId?: string };
@@ -510,9 +511,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         : !final
           ? this.pendingDelegationDeliveryId
           : undefined;
-      const runId = delegationId ? this.delegationDeliveries.get(delegationId) : undefined;
-      if (runId) {
-        entry.consultDelivery = { runId };
+      const delivery = delegationId ? this.delegationDeliveries.get(delegationId) : undefined;
+      if (delivery) {
+        entry.consultDelivery = delivery;
       }
     }
     this.ctx.callbacks.onTranscript?.(entry);
@@ -536,7 +537,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.ctx.callbacks.onTalkEvent?.({ type: "tool.call", name: tool.name, runId: tool.runId });
       return;
     }
-    const runId = asOptionalRecord(tool.result)?.runId;
+    const { runId, messageId } = asOptionalRecord(tool.result) ?? {};
     if (
       event.type === "tool.result" &&
       event.final === true &&
@@ -544,9 +545,11 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       event.itemId &&
       typeof runId === "string" &&
       runId &&
+      typeof messageId === "string" &&
+      messageId &&
       !this.delegationDeliveries.has(event.itemId)
     ) {
-      this.setDelegationDelivery(event.itemId, runId);
+      this.setDelegationDelivery(event.itemId, { runId, messageId });
     }
   }
 
@@ -558,8 +561,11 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
   }
 
-  private setDelegationDelivery(delegationId: string, runId: string | null): void {
-    this.delegationDeliveries.set(delegationId, runId);
+  private setDelegationDelivery(
+    delegationId: string,
+    delivery: RealtimeTalkConsultDelivery | null,
+  ): void {
+    this.delegationDeliveries.set(delegationId, delivery);
     if (this.delegationDeliveries.size > MAX_DELEGATION_DELIVERIES) {
       for (const oldest of this.delegationDeliveries.keys()) {
         this.delegationDeliveries.delete(oldest);

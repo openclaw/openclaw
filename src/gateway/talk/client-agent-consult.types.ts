@@ -37,7 +37,7 @@ type LifecycleBoundTalkAgentConsult = ((
   assertCurrent?: () => void,
   requesterFinal?: TalkRequesterFinalBinding,
   source?: TalkAgentConsultSource,
-) => Promise<{ text: string; yielded?: true; runId?: string }>) &
+) => Promise<{ text: string; yielded?: true; runId?: string; messageId?: string }>) &
   TalkAgentConsultLifecycleMethods;
 
 export type ReusableTalkAgentConsult = (

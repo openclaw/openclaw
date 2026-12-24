@@ -292,11 +292,11 @@ it("consumes bounded transcript context once and in event order", async () => {
 });
 
 it("consumes aborted ownership before starting the pending replacement", async () => {
-  const firstResult = deferred<{ text: string; runId: string }>();
+  const firstResult = deferred<{ text: string; runId: string; messageId: string }>();
   const runAgentConsult = vi
     .fn<ConsultRunner>()
     .mockImplementationOnce(async () => await firstResult.promise)
-    .mockResolvedValue({ text: "latest result", runId: "latest-run" });
+    .mockResolvedValue({ text: "latest result", runId: "latest-run", messageId: "latest-answer" });
   const claimAppend = vi.fn(() => true);
   const onDelegationConsultDelivery = vi.fn();
   const { controller, socket } = createDelegationHarness({
@@ -310,7 +310,7 @@ it("consumes aborted ownership before starting the pending replacement", async (
   delegate(controller, "delegation-latest", "latest task");
   expect(runAgentConsult.mock.calls[0]?.[0].signal?.aborted).toBe(true);
 
-  firstResult.resolve({ text: "stale result", runId: "stale-run" });
+  firstResult.resolve({ text: "stale result", runId: "stale-run", messageId: "stale-answer" });
   await vi.waitFor(() => expect(runAgentConsult).toHaveBeenCalledTimes(2));
   await waitForAppend(socket, "delegation-latest", "latest result");
 
@@ -322,6 +322,7 @@ it("consumes aborted ownership before starting the pending replacement", async (
   expect(onDelegationConsultDelivery).toHaveBeenCalledExactlyOnceWith({
     delegationItemId: "delegation-latest",
     runId: "latest-run",
+    messageId: "latest-answer",
   });
 });
 
@@ -338,7 +339,7 @@ it("does not bind the original run to a steered delegation", async () => {
   delegate(controller, "delegation-original", "first task");
   delegate(controller, "delegation-steered", "revised task");
   await vi.waitFor(() => expect(steerAgentConsult).toHaveBeenCalledOnce());
-  result.resolve({ text: "Consult answer", runId: "original-run" });
+  result.resolve({ text: "Consult answer", runId: "original-run", messageId: "original-answer" });
 
   await waitForAppend(socket, "delegation-steered", "Consult answer");
   expect(onDelegationConsultDelivery).not.toHaveBeenCalled();

@@ -20,6 +20,7 @@ import { formatForLog } from "../ws-log.js";
 export async function findTalkConsultReply(
   scope: SessionTranscriptReadScope,
   runId: string,
+  answer: { messageId: string } | { text: string },
 ): Promise<{ id: string; text: string } | undefined> {
   const messages = await readSessionMessagesAsync(scope, {
     mode: "recent",
@@ -27,7 +28,7 @@ export async function findTalkConsultReply(
     maxBytes: 256 * 1024,
   });
   // End Talk removes the live caption. Only a reply Chat can show may replace it.
-  return findSavedAssistantTranscriptReply(messages, runId, (message) => {
+  return findSavedAssistantTranscriptReply(messages, runId, answer, (message) => {
     const displayed = projectChatDisplayMessage(message);
     const text = extractAssistantPhaseText(omitAssistantFallbackText(displayed));
     return text && stripAssistantInternalScaffolding(text).trim() ? text : undefined;

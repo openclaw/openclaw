@@ -10,7 +10,11 @@ export { TALK_EVENT_TYPES };
 
 export type TalkEventType = (typeof TALK_EVENT_TYPES)[number];
 
-export type TalkDelegationConsultDelivery = { delegationItemId: string; runId: string };
+export type TalkDelegationConsultDelivery = {
+  delegationItemId: string;
+  runId: string;
+  messageId: string;
+};
 
 export type TalkMode = ProtocolTalkEvent["mode"];
 

@@ -11,14 +11,18 @@ import type {
   RealtimeTalkConversationRole,
   RealtimeTalkConversationState,
 } from "./conversation-state.ts";
-import type { RealtimeTalkTranscript, RealtimeTalkTranscriptOrder } from "./shared.ts";
+import type {
+  RealtimeTalkConsultDelivery,
+  RealtimeTalkTranscript,
+  RealtimeTalkTranscriptOrder,
+} from "./shared.ts";
 
 const savedConsultReplies = createTranscriptMemo<Map<string, string>>();
 
 // Keep consult matching in the lazy Talk runtime, off the chat startup path.
-function findConsultReply(messages: readonly unknown[], consultRunId: string) {
+function findConsultReply(messages: readonly unknown[], delivery: RealtimeTalkConsultDelivery) {
   const replies = savedConsultReplies(messages, [], () => {
-    const byRun = new Map<string, string>();
+    const byId = new Map<string, string>();
     for (const message of messages) {
       const runId = readSessionTranscriptRunId(message);
       if (!runId || resolveMessageRole(message) !== "assistant") {
@@ -26,12 +30,12 @@ function findConsultReply(messages: readonly unknown[], consultRunId: string) {
       }
       const id = persistedMessageEntryId(message);
       if (id && isVisibleChatHistoryMessage(message) && extractTextCached(message)?.trim()) {
-        byRun.set(runId, id);
+        byId.set(id, runId);
       }
     }
-    return byRun;
+    return byId;
   });
-  return replies.get(consultRunId);
+  return replies.get(delivery.messageId) === delivery.runId ? delivery.messageId : undefined;
 }
 
 type RealtimeTalkTranscriptUpdate = RealtimeTalkTranscript & {
@@ -66,8 +70,8 @@ export function updateRealtimeTalkConversation(
     }
     next = { ...applied, entries };
   }
-  const consultRunId = update.role === "assistant" ? update.consultDelivery?.runId : undefined;
-  if ((!update.transcriptId && !consultRunId) || next === state) {
+  const delivery = update.role === "assistant" ? update.consultDelivery : undefined;
+  if ((!update.transcriptId && !delivery) || next === state) {
     return next;
   }
   const entryIndex =
@@ -81,9 +85,7 @@ export function updateRealtimeTalkConversation(
   entries[entryIndex] = {
     ...entries[entryIndex]!,
     ...(update.transcriptId ? { transcriptId: update.transcriptId } : {}),
-    ...(consultRunId
-      ? { findConsultReply: (messages) => findConsultReply(messages, consultRunId) }
-      : {}),
+    ...(delivery ? { findConsultReply: (messages) => findConsultReply(messages, delivery) } : {}),
   };
   return { ...next, entries };
 }

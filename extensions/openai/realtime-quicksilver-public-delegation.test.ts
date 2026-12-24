@@ -16,6 +16,7 @@ function createDelegationHarness(
   const runAgentConsult = vi.fn<ConsultRunner>(async () => ({
     text: responseText,
     runId: "forecast-consult-run",
+    messageId: "forecast-answer",
   }));
   const onTranscript = vi.fn(options.onTranscript);
   const harness = buildDelegationHarness({
@@ -91,6 +92,7 @@ it("correlates the public consult answer but not a later repeat prompt", async (
   expect(onDelegationConsultDelivery).toHaveBeenCalledExactlyOnceWith({
     delegationItemId: "item_public",
     runId: "forecast-consult-run",
+    messageId: "forecast-answer",
   });
 });
 

@@ -440,7 +440,7 @@ export function createTalkClientGatewayControlOwner(
         final: true,
         payload: {
           name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
-          result: { runId: delivery.runId },
+          result: { runId: delivery.runId, messageId: delivery.messageId },
         },
       });
     },

@@ -60,7 +60,7 @@ describe("Talk client Gateway control owner", () => {
       connId: "conn-browser",
       context,
     });
-    const delivery = { delegationItemId: "delegation-1", runId: "run-1" };
+    const delivery = { delegationItemId: "delegation-1", runId: "run-1", messageId: "answer-1" };
     await activate(owner);
     owner.control.onReady?.();
     owner.publishDelegationConsultAdmission(delivery.runId);
@@ -89,7 +89,10 @@ describe("Talk client Gateway control owner", () => {
           turnId: "run-1",
           final: true,
           itemId: "delegation-1",
-          payload: { name: "openclaw_agent_consult", result: { runId: "run-1" } },
+          payload: {
+            name: "openclaw_agent_consult",
+            result: { runId: "run-1", messageId: "answer-1" },
+          },
         },
       },
       new Set(["conn-browser"]),

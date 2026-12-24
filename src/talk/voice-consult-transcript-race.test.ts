@@ -58,7 +58,11 @@ async function prepareConsultTurn(label: string, agentStore = false) {
   if (!anchor) {
     throw new Error("missing current-turn anchor");
   }
-  const appendConsultReply = (reply: ConsultReply = CONSULT_REPLY, runId?: string) =>
+  const appendConsultReply = (
+    reply: ConsultReply = CONSULT_REPLY,
+    runId?: string,
+    mirror?: { mirrorOrigin: string; runTerminal?: true },
+  ) =>
     runWithSessionTranscriptReadFence({ ...anchor, logicalTurnId: label, role: "user" }, () =>
       SessionManager.openBounded(scope, { cwd: dir, maxBytes: 8192, maxEvents: 16 }).appendMessage(
         Object.assign(
@@ -66,7 +70,7 @@ async function prepareConsultTurn(label: string, agentStore = false) {
             content: typeof reply === "string" ? [{ type: "text", text: reply }] : reply,
             timestamp: 5,
           }),
-          runId ? { __openclaw: { runId } } : {},
+          runId ? { __openclaw: { runId, ...mirror } } : {},
         ),
       ),
     );
@@ -134,7 +138,11 @@ describe("spoken copy of a consult reply", () => {
 
   async function speakAfterConsultReply(
     label: string,
-    line: { role: "user" | "assistant"; text: string; consultDelivery?: { runId?: string } },
+    line: {
+      role: "user" | "assistant";
+      text: string;
+      consultDelivery?: { runId?: string; messageId?: string };
+    },
     agentStore = false,
     consultReply: ConsultReply | null = reply,
     findConsultReply: typeof findTalkConsultReply = findTalkConsultReply,
@@ -157,6 +165,10 @@ describe("spoken copy of a consult reply", () => {
       runId,
     });
     const replyId = consultReply ? appendConsultReply(consultReply, runId) : undefined;
+    const transcript =
+      line.consultDelivery && replyId
+        ? { ...line, consultDelivery: { messageId: replyId, ...line.consultDelivery } }
+        : line;
     const target = {
       agentId,
       sessionKey,
@@ -165,14 +177,14 @@ describe("spoken copy of a consult reply", () => {
     };
     const result = await appendClientVoiceTranscript({
       ...target,
-      ...line,
+      ...transcript,
       entryId: "1",
       findConsultReply,
     });
     const replay = retryLookup
       ? await appendClientVoiceTranscript({
           ...target,
-          ...line,
+          ...transcript,
           entryId: "1",
           findConsultReply: retryLookup,
         })
@@ -181,6 +193,32 @@ describe("spoken copy of a consult reply", () => {
     await closeClientVoiceSession({ ...target, config });
     return { replyId, result, replay, messages: readMessageTexts(scope) };
   }
+
+  it.each([false, true])(
+    "checks the terminal marker on a mirrored answer (final %s)",
+    async (final) => {
+      const { appendConsultReply, scope } = await prepareConsultTurn("voice-consult-mirror");
+      const messageId = appendConsultReply(reply, runId, {
+        mirrorOrigin: "codex-app-server",
+        ...(final ? { runTerminal: true } : {}),
+      });
+      const expected = final ? { id: messageId, text: reply } : undefined;
+      await expect(findTalkConsultReply(scope, runId, { text: reply })).resolves.toEqual(expected);
+      await expect(findTalkConsultReply(scope, runId, { messageId })).resolves.toEqual(expected);
+    },
+  );
+
+  it("binds the saved answer before speech, never an earlier update from its run", async () => {
+    const { appendConsultReply, scope } = await prepareConsultTurn("voice-consult-answer");
+    const messageId = appendConsultReply(reply, runId);
+    await expect(
+      findTalkConsultReply(scope, runId, { text: "Different answer." }),
+    ).resolves.toBeUndefined();
+    await expect(findTalkConsultReply(scope, runId, { text: reply })).resolves.toEqual({
+      id: messageId,
+      text: reply,
+    });
+  });
 
   it.each([
     ["a delegation delivery in a separate", { runId }, false],
@@ -264,6 +302,17 @@ describe("spoken copy of a consult reply", () => {
     );
     expect(result).toEqual({ duplicateOf: replyId });
     expect(messages).not.toContain(spoken);
+  });
+
+  it("keeps speech when only a progress update from the same run is visible", async () => {
+    const { result, messages } = await speakAfterConsultReply(
+      "voice-consult-progress",
+      { role: "assistant", text: spoken, consultDelivery: { runId, messageId: "missing-answer" } },
+      false,
+      "I’ll check the headlines.",
+    );
+    expect(result).toBeUndefined();
+    expect(messages.at(-1)).toBe(spoken);
   });
 
   it("saves the spoken delivery of a consult run that has no reply", async () => {

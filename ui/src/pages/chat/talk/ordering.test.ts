@@ -257,6 +257,7 @@ describe("browser Talk provider item ordering", () => {
     async ({ ackDoneBeforeAppend }) => {
       const call = await start(undefined, "gpt-live-1.1-codex");
       const runId = "consult-run-for-delegation";
+      const binding = { runId, messageId: "consult-reply" };
       const turn = (
         phase: "created" | "done",
         id: string,
@@ -293,7 +294,7 @@ describe("browser Talk provider item ordering", () => {
               turnId: runId,
               itemId,
               final: isFinal,
-              payload: { name, result: { runId } },
+              payload: { name, result: binding },
             }),
           },
         });
@@ -347,14 +348,14 @@ describe("browser Talk provider item ordering", () => {
       // As recorded, the delivery's first words arrive before its turn.created.
       emit(call.peer, { type: "output_transcript.added", item: { text: " I found" } });
       expect(call.transcripts.at(-1)?.consultDelivery).toEqual(
-        ackDoneBeforeAppend ? { runId } : undefined,
+        ackDoneBeforeAppend ? binding : undefined,
       );
       turn("created", "turn_delivery", "assistant", " I found");
       if (!ackDoneBeforeAppend) {
         bind("item_delegation");
       }
       emit(call.peer, { type: "output_transcript.added", item: { text: " five files" } });
-      expect(call.transcripts.at(-1)?.consultDelivery).toEqual({ runId });
+      expect(call.transcripts.at(-1)?.consultDelivery).toEqual(binding);
       turn("done", "turn_delivery", "assistant", ` ${delivery}`);
       bind("item_expired", { voiceSessionId: "other-voice-session" });
       bind("item_expired", { final: false });
@@ -375,7 +376,7 @@ describe("browser Talk provider item ordering", () => {
       expect(call.writes().map(({ params }) => [params.text, params.consultDelivery])).toEqual([
         ["Can you check what files are in your workspace folder?", undefined],
         [ack, undefined],
-        [delivery, { runId }],
+        [delivery, binding],
         ["Could you repeat that?", undefined],
         ["Thanks.", undefined],
         ["You\u2019re welcome.", undefined],

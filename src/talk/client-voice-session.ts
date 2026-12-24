@@ -298,10 +298,11 @@ function appendVoiceTranscript(
     providerOwned?: boolean;
     timestamp?: number;
     config?: OpenClawConfig;
-    consultDelivery?: { runId?: string };
+    consultDelivery?: { runId?: string; messageId?: string };
     findConsultReply?: (
       scope: SessionTranscriptReadScope,
       runId: string,
+      answer: { messageId: string },
     ) => Promise<{ id: string; text: string } | undefined>;
   },
   retainedWriter?: ClientVoiceSessionWriter,
@@ -371,10 +372,11 @@ function appendVoiceTranscript(
                   now: Date.now(),
                 });
               const eventId = voiceTranscriptEventId(normalized.voiceSessionId, normalized.entryId);
-              const consultRunId = normalized.consultDelivery?.runId;
+              const { runId: consultRunId, messageId } = normalized.consultDelivery ?? {};
               if (
                 normalized.role === "assistant" &&
                 consultRunId &&
+                messageId &&
                 normalized.findConsultReply &&
                 target.storePath &&
                 record.consultRunIds.includes(consultRunId)
@@ -387,7 +389,9 @@ function appendVoiceTranscript(
                     storePath: target.storePath,
                   }).readMaintenance({ operation: "identity", eventId });
                   if (identity.seq === undefined) {
-                    reply = await normalized.findConsultReply(transcriptTarget, consultRunId);
+                    reply = await normalized.findConsultReply(transcriptTarget, consultRunId, {
+                      messageId,
+                    });
                   }
                 } catch (error) {
                   console.warn(`[talk] consult reply lookup failed: ${String(error)}`);

@@ -57,6 +57,7 @@ interface LifecycleBoundAgentConsultRunner {
     text: string;
     yielded?: true;
     runId?: string;
+    messageId?: string;
   }>;
   adoptCompletionClaims?: () => void;
   claimAppend?: () => boolean;
@@ -471,7 +472,7 @@ export class OpenAIQuicksilverDelegationController {
   ): Promise<void> {
     let text: string;
     let failed = false;
-    let runId: string | undefined;
+    let binding: { runId: string; messageId: string } | undefined;
     const runner = this.options.runAgentConsult;
     try {
       if (this.options.handleDelegationInput) {
@@ -490,8 +491,8 @@ export class OpenAIQuicksilverDelegationController {
         return;
       }
       text = boundOpenAIQuicksilverDelegationResult(result.text);
-      if (!result.yielded && text.trim()) {
-        runId = result.runId;
+      if (!result.yielded && text.trim() && result.runId && result.messageId) {
+        binding = { runId: result.runId, messageId: result.messageId };
       }
     } catch (error) {
       if (
@@ -542,8 +543,8 @@ export class OpenAIQuicksilverDelegationController {
     }
     if (!this.sendAppend(text, "speakable", delegationId)) {
       this.revokeRequesterFinal();
-    } else if (runId && delegationId === delegation.id) {
-      this.options.onDelegationConsultDelivery?.({ delegationItemId: delegationId, runId });
+    } else if (binding && delegationId === delegation.id) {
+      this.options.onDelegationConsultDelivery?.({ delegationItemId: delegationId, ...binding });
     }
   }
 

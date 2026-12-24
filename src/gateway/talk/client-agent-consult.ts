@@ -55,6 +55,7 @@ import {
   resolveTalkAgentConsultAuthority,
   type TalkAgentConsultAuthority,
 } from "./client-tool-authority.js";
+import { findTalkConsultReply } from "./client-transcript.js";
 import { isTalkConsultSourceCurrent } from "./run-ownership.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 
@@ -458,7 +459,21 @@ export function createTalkClientAgentConsultRunner(params: {
         registeredSource = undefined;
         admission.release();
       });
-    return deliveryRunId ? { ...result, runId: deliveryRunId } : result;
+    if (!deliveryRunId || !currentSessionId) {
+      return result;
+    }
+    // Terminal writes have drained. Resolve before the provider shortens or paraphrases the answer.
+    const reply = await findTalkConsultReply(
+      { agentId, sessionKey: canonicalKey, sessionId: currentSessionId, storePath },
+      deliveryRunId,
+      { text: result.text },
+    ).catch(() => {
+      params.context.logGateway.warn(
+        "[talk] could not identify the saved answer, retaining speech",
+      );
+      return undefined;
+    });
+    return { ...result, runId: deliveryRunId, messageId: reply?.id };
   };
   const isOwnerCurrent = (
     owner: PromptOwner,

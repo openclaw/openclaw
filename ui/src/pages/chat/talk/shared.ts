@@ -34,7 +34,7 @@ export type RealtimeTalkTranscript = {
   consultDelivery?: RealtimeTalkConsultDelivery;
 };
 
-export type RealtimeTalkConsultDelivery = { runId: string };
+export type RealtimeTalkConsultDelivery = { runId: string; messageId: string };
 
 export type RealtimeTalkTranscriptItem =
   | {
