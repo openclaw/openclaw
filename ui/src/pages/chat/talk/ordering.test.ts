@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createTalkEventSequencer } from "../../../../../src/talk/talk-events.js";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
@@ -269,10 +270,29 @@ describe("browser Talk provider item ordering", () => {
           start_ms: 13400,
           end_ms: 13600,
         });
-      const bind = (delegationItemId: string, voiceSessionId = "voice-1") =>
+      const events = createTalkEventSequencer({
+        sessionId: "voice-1",
+        mode: "realtime",
+        transport: "webrtc",
+        brain: "agent-consult",
+        provider: "openai",
+      });
+      const bind = (
+        itemId: string,
+        { voiceSessionId = "voice-1", final: isFinal = true, name = "openclaw_agent_consult" } = {},
+      ) =>
         call.dispatch({
           event: "talk.event",
-          payload: { type: "consult.delivery", voiceSessionId, delegationItemId, runId },
+          payload: {
+            voiceSessionId,
+            talkEvent: events.next({
+              type: "tool.result",
+              turnId: itemId,
+              itemId,
+              final: isFinal,
+              payload: { name, result: { runId } },
+            }),
+          },
         });
       turn("created", "turn_user", "user", " Can you");
       emit(call.peer, {
@@ -309,7 +329,9 @@ describe("browser Talk provider item ordering", () => {
       emit(call.peer, { type: "output_transcript.added", item: { text: " five files" } });
       expect(call.transcripts.at(-1)?.consultDelivery).toEqual({ runId });
       turn("done", "turn_delivery", "assistant", ` ${delivery}`);
-      bind("item_expired", "other-voice-session");
+      bind("item_expired", { voiceSessionId: "other-voice-session" });
+      bind("item_expired", { final: false });
+      bind("item_expired", { name: "describe_view" });
       appendResult("item_expired");
       emit(call.peer, { type: "output_transcript.added", item: { text: " Could you" } });
       expect(call.transcripts.at(-1)?.consultDelivery).toBeUndefined();

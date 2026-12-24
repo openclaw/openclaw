@@ -1,7 +1,6 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../../../src/talk/describe-view-tool.js";
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
-import { TALK_DELEGATION_CONSULT_DELIVERY } from "../../../../../src/talk/talk-events.js";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { RealtimeTalkMediaStreamMeter } from "./audio.ts";
@@ -521,18 +520,24 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   }
 
   private recordDelegationDelivery(payload: unknown): void {
+    if (this.closed || !isRecord(payload) || payload.voiceSessionId !== this.ctx.voiceSessionId) {
+      return;
+    }
+    const event = asOptionalRecord(payload.talkEvent);
+    const tool = asOptionalRecord(event?.payload);
+    const runId = asOptionalRecord(tool?.result)?.runId;
     if (
-      !this.closed &&
-      isRecord(payload) &&
-      payload.type === TALK_DELEGATION_CONSULT_DELIVERY &&
-      payload.voiceSessionId === this.ctx.voiceSessionId &&
-      typeof payload.delegationItemId === "string" &&
-      payload.delegationItemId &&
-      typeof payload.runId === "string" &&
-      payload.runId &&
-      !this.delegationDeliveries.has(payload.delegationItemId)
+      event?.type === "tool.result" &&
+      event.final === true &&
+      event.sessionId === payload.voiceSessionId &&
+      tool?.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME &&
+      typeof event.itemId === "string" &&
+      event.itemId &&
+      typeof runId === "string" &&
+      runId &&
+      !this.delegationDeliveries.has(event.itemId)
     ) {
-      this.setDelegationDelivery(payload.delegationItemId, payload.runId);
+      this.setDelegationDelivery(event.itemId, runId);
     }
   }
 

@@ -1,6 +1,9 @@
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
+import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
+import { TalkEventSchema } from "../../../packages/gateway-protocol/src/schema/channels.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import type { TalkClientGatewayControlOptions } from "./client-agent-consult.types.js";
 import {
   activate,
   controlOptions,
@@ -44,6 +47,53 @@ function responseEvent(owner: ControlOwner, type: string, responseId: string) {
 }
 
 describe("Talk client Gateway control owner", () => {
+  it("sequences the delegation result for the owning browser only while the call is active", async () => {
+    const voiceSessionId = "voice-delegation";
+    const events: unknown[] = [];
+    const context: TalkClientGatewayControlOptions["context"] = controlContext(undefined, (event) =>
+      events.push(event),
+    );
+    const owner = createOwner({
+      voiceSessionId,
+      providerId: "openai",
+      controlSource: "delegation",
+      connId: "conn-browser",
+      context,
+    });
+    const delivery = { delegationItemId: "delegation-1", runId: "run-1" };
+    await activate(owner);
+    owner.control.onReady?.();
+    owner.publishDelegationConsultDelivery(delivery);
+    await owner.close();
+    owner.publishDelegationConsultDelivery(delivery);
+
+    expect(context.broadcastToConnIds).toHaveBeenCalledTimes(2);
+    expect(Value.Check(TalkEventSchema, events[1])).toBe(true);
+    expect(context.broadcastToConnIds).toHaveBeenLastCalledWith(
+      "talk.event",
+      {
+        voiceSessionId,
+        talkEvent: {
+          type: "tool.result",
+          sessionId: voiceSessionId,
+          id: "voice-delegation:2",
+          seq: 2,
+          timestamp: expect.any(String),
+          mode: "realtime",
+          transport: "webrtc",
+          provider: "openai",
+          brain: "agent-consult",
+          turnId: "delegation-1",
+          final: true,
+          itemId: "delegation-1",
+          payload: { name: "openclaw_agent_consult", result: { runId: "run-1" } },
+        },
+      },
+      new Set(["conn-browser"]),
+      { dropIfSlow: false },
+    );
+  });
+
   it.each(["failed", "incomplete"] as const)(
     "keeps Gateway-controlled browser Talk reusable after a %s response",
     async (status) => {

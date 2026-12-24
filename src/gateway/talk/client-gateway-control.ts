@@ -29,11 +29,7 @@ import {
   createRealtimeVoiceSessionHarness,
   handleRealtimeVoiceHarnessBridgeEvent,
 } from "../../talk/realtime-session-harness.js";
-import {
-  TALK_DELEGATION_CONSULT_DELIVERY,
-  type TalkDelegationConsultDeliveryEvent,
-  type TalkEvent,
-} from "../../talk/talk-events.js";
+import type { TalkEvent } from "../../talk/talk-events.js";
 import type {
   TalkClientGatewayControlOptions,
   ReusableTalkAgentConsult,
@@ -427,12 +423,17 @@ export function createTalkClientGatewayControlOwner(
       } catch {
         return;
       }
-      const payload: TalkDelegationConsultDeliveryEvent = {
-        type: TALK_DELEGATION_CONSULT_DELIVERY,
-        voiceSessionId: params.voiceSessionId,
-        ...delivery,
-      };
-      params.context.broadcastToConnIds("talk.event", payload, new Set([params.connId]));
+      // The browser owns speech turns. Only the delegation item is known before readback.
+      harness.emit({
+        type: "tool.result",
+        turnId: delivery.delegationItemId,
+        itemId: delivery.delegationItemId,
+        final: true,
+        payload: {
+          name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+          result: { runId: delivery.runId },
+        },
+      });
     },
     sendSpeech: (text) => {
       assertActive();
