@@ -1,9 +1,11 @@
 import os from "node:os";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { PluginInstallActivity } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
 import { pluginLifecycleError } from "../gateway/server-methods/plugins-lifecycle-error.js";
+import { withInstallActivity } from "../infra/install-progress.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { buildPluginCapabilitySummary } from "./capability-summary.js";
 import * as currentMetadata from "./current-plugin-metadata-state.js";
@@ -457,6 +459,63 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["another version", false, [false, true], "completed"],
+  ["another registry", true, [true], "completed"],
+  ["nothing available", true, [false, false], "failed"],
+  ["first version available", false, [true], "completed"],
+] as const)("reports one package lookup per install: %s", async (_label, npm, found, status) => {
+  mockConfig({ update: { channel: "stable" } });
+  mocks.persistInstall.mockResolvedValue({});
+  const npmCandidate = {
+    sourceRef: "public-npm",
+    package: diffsPackage,
+    version: "2026.6.11",
+    integrity: "sha512-test",
+  };
+  mockHostedOfficialCatalog(mocks.officialCatalog, [
+    npm
+      ? {
+          ...hostedFeedDiffsEntry,
+          install: {
+            candidates: [...hostedFeedDiffsEntry.install.candidates, npmCandidate],
+          },
+        }
+      : hostedFeedDiffsEntry,
+  ]);
+  mocks.npmInstall.mockImplementation(async (params) =>
+    withInstallActivity(params.logger, "resolve", async () => ({
+      ok: false,
+      code: "npm_package_not_found",
+      error: "package absent",
+    })),
+  );
+  const installed = mockInstalledPlugin("diffs", diffsPackage);
+  for (const available of found) {
+    mocks.clawhubInstall.mockImplementationOnce(async (params) =>
+      withInstallActivity(params.logger, "resolve", async () =>
+        available ? installed : { ok: false, code: "version_not_found", error: "unpublished" },
+      ),
+    );
+  }
+  const events: PluginInstallActivity[] = [];
+  const install = installPlugin(reviewedOfficial("diffs"), {
+    logger: { activity: (event) => events.push(event) },
+  });
+  if (status === "failed") {
+    await expect(install).rejects.toThrow("release is published for this gateway");
+  } else {
+    await install;
+  }
+  expect(mocks.npmInstall).toHaveBeenCalledTimes(npm ? 1 : 0);
+  expect(mocks.clawhubInstall).toHaveBeenCalledTimes(found.length);
+  expect(events.map((event) => [event.stage, event.status])).toEqual([
+    ["resolve", "started"],
+    ["resolve", status],
+  ]);
+  expect(new Set(events.map((event) => event.activityId)).size).toBe(1);
+});
 
 it("preserves an explicit digest instead of selecting the host cohort", async () => {
   const name = "@openclaw/perplexity-plugin";

@@ -5,6 +5,7 @@ import { composeConfigWriteAssertions } from "../config/write-authority.js";
 import type { ClawHubInstallSource } from "../infra/clawhub-artifacts.js";
 import { isDefaultClawHubBaseUrl, resolveClawHubBaseUrl } from "../infra/clawhub-client.js";
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
+import { withInstallRetryActivity } from "../infra/install-progress.js";
 import {
   buildNpmResolutionFields,
   parseRegistryNpmSpec,
@@ -257,6 +258,14 @@ export type ManagedPluginInstallOptions = Omit<
 export async function installManagedPluginSource(
   input: ManagedPluginSourceInstallParams,
 ): Promise<ManagedPluginSourceInstallResult> {
+  return await withInstallRetryActivity(input.logger, (logger) =>
+    installManagedPluginSourceCandidates({ ...input, logger }),
+  );
+}
+
+async function installManagedPluginSourceCandidates(
+  input: ManagedPluginSourceInstallParams,
+): Promise<ManagedPluginSourceInstallResult> {
   const request =
     input.request.source === "clawhub" || input.request.source === "official"
       ? {
@@ -286,7 +295,7 @@ export async function installManagedPluginSource(
           : request.installSources,
         install: async (source) => {
           const clawhub = source.source === "clawhub" ? parseClawHubPluginSpec(source.spec) : null;
-          return await installManagedPluginSource({
+          return await installManagedPluginSourceCandidates({
             ...params,
             request: {
               source: source.source,
