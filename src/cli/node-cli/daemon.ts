@@ -8,6 +8,7 @@ import {
   resolveGatewayDaemonRuntime,
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
+import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
 import {
   resolveNodeLaunchAgentLabel,
   resolveNodeSystemdServiceName,
@@ -33,11 +34,6 @@ import {
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
-import {
-  isSystemdUserServiceAvailable,
-  readSystemdUserLingerStatus,
-  resolveSystemdUserServiceAccount,
-} from "../../daemon/systemd.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
@@ -96,26 +92,6 @@ function renderNodeServiceStartHints(): string[] {
     systemdServiceName: resolveNodeSystemdServiceName(process.env.OPENCLAW_PROFILE),
     windowsTaskName: resolveNodeWindowsTaskName(process.env.OPENCLAW_PROFILE),
   });
-}
-
-async function warnIfSystemdUserLingerDisabled(warn: (message: string) => void): Promise<void> {
-  if (process.platform !== "linux") {
-    return;
-  }
-  if (!(await isSystemdUserServiceAvailable())) {
-    return;
-  }
-  const user = resolveSystemdUserServiceAccount(process.env);
-  if (!user) {
-    return;
-  }
-  const status = await readSystemdUserLingerStatus({ env: process.env, user });
-  if (!status || status.linger === "yes") {
-    return;
-  }
-  warn(
-    `Systemd lingering is disabled for ${status.user}. The node service will stop when you log out. Run: sudo loginctl enable-linger ${status.user}`,
-  );
 }
 
 export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
@@ -239,7 +215,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   if (loaded && !opts.force) {
-    await warnIfSystemdUserLingerDisabled(warn);
+    await warnIfSystemdUserLingerDisabled("node", warn);
     emitMessage({
       ok: true,
       result: "already-installed",
@@ -389,7 +365,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
               : {}),
           }),
       }),
-    onVerified: () => warnIfSystemdUserLingerDisabled(warn),
+    onVerified: () => warnIfSystemdUserLingerDisabled("node", warn),
   });
 }
 

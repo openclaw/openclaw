@@ -99,6 +99,7 @@ export interface ProcessSession {
   stallNotice?: SessionEventReceipt | null;
   operatorSource?: QueuedOperatorRecoverySource;
   exitWakeAfterYield?: true;
+  parentAwaitsReply?: () => boolean;
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;
