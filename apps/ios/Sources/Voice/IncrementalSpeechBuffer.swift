@@ -8,11 +8,10 @@ struct IncrementalSpeechBuffer {
     private(set) var directive: TalkDirective?
     private var spokenOffset: Int = 0
     private var inCodeBlock = false
-    private var directiveParsed = false
 
     mutating func ingest(text: String, isFinal: Bool) -> [String] {
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
-        guard let usable = stripDirectiveIfReady(from: normalized) else { return [] }
+        guard let usable = stripDirectiveIfReady(from: normalized, isFinal: isFinal) else { return [] }
         self.updateText(usable)
         return self.extractSegments(isFinal: isFinal)
     }
@@ -23,27 +22,20 @@ struct IncrementalSpeechBuffer {
         return segments.first
     }
 
-    private mutating func stripDirectiveIfReady(from text: String) -> String? {
-        guard !self.directiveParsed else {
-            // Each update carries the full reply, including any leading directive.
-            return self.directive == nil ? text : TalkDirectiveParser.parse(text).stripped
+    private mutating func stripDirectiveIfReady(from text: String, isFinal: Bool) -> String? {
+        let trimmed = text.drop(while: \.isWhitespace)
+        guard let first = trimmed.first else { return nil }
+        guard first == "{" else {
+            self.directive = nil
+            return text
         }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasPrefix("{") {
-            guard let newlineRange = text.range(of: "\n") else { return nil }
-            let firstLine = text[..<newlineRange.lowerBound]
-            let head = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard head.hasSuffix("}") else { return nil }
-            let parsed = TalkDirectiveParser.parse(text)
-            if let directive = parsed.directive {
-                self.directive = directive
-            }
-            self.directiveParsed = true
-            return parsed.stripped
+        if !isFinal || self.latestText.isEmpty {
+            guard let newline = trimmed.firstIndex(of: "\n"),
+                  trimmed[..<newline].trimmingCharacters(in: .whitespaces).hasSuffix("}") else { return nil }
         }
-        self.directiveParsed = true
-        return text
+        let parsed = TalkDirectiveParser.parse(text)
+        self.directive = parsed.directive
+        return parsed.stripped
     }
 
     private mutating func updateText(_ newText: String) {

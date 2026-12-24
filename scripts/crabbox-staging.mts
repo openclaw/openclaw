@@ -1830,7 +1830,10 @@ function inspectStaging(
   const deadline = performance.now() + (options.budgetMs ?? 250);
   try {
     for (;;) {
-      if (entries.length >= (options.limit ?? 64) || performance.now() >= deadline) {
+      if (
+        entries.length >= (options.limit ?? 64) ||
+        (entries.length > 0 && performance.now() >= deadline)
+      ) {
         incomplete = true;
         break;
       }

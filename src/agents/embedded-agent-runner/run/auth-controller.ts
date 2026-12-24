@@ -506,7 +506,7 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
         authorization.assertCurrent();
       }
       applyPreparedRuntimeRequestOverrides(runtimeModel, preparedAuth);
-      if (preparedAuth?.apiKey) {
+      if (preparedAuth?.apiKey && preparedAuth.exchanged !== false) {
         clearRuntimeAuthRefreshTimer();
         params.authStorage.setRuntimeApiKey(runtimeModel.provider, preparedAuth.apiKey);
         state.runtimeAuthState = {
