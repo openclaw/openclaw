@@ -186,6 +186,11 @@ export async function handleAgentExecutionError(params: {
       isGenericRunnerFailure,
       visibleReplyDelivered,
     });
+    if (params.shouldSurfaceToControlUi) {
+      const recorder =
+        turn.followupRun.userTurnTranscriptRecorder ?? turn.opts?.userTurnTranscriptRecorder;
+      await recorder?.persistFallback().catch(() => undefined);
+    }
     takePendingLifecycleTerminal().emit("error", err, {
       ...(isGenericRunnerFailure
         ? notice

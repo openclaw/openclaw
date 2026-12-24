@@ -300,11 +300,12 @@ describe("device worker placement dispatch", () => {
       expectedPlacement: stopped,
     };
 
-    await expect(harness.service.dispatch(request)).rejects.toMatchObject({
+    const failure = await harness.service.dispatch(request).catch((error: unknown) => error);
+    expect(await placementStore.getAsync(sessionId)).toEqual(stopped);
+    expect(failure).toMatchObject({
       message: expect.stringContaining("is not connected"),
       offline: true,
     });
-    expect(await placementStore.getAsync(sessionId)).toEqual(stopped);
 
     connected = true;
     vi.mocked(harness.environments.createWithRequest).mockRejectedValue(

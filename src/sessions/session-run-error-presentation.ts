@@ -1,5 +1,4 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { RUNNER_OFFLINE_PRESENTATION } from "../agents/failover/runner-offline-copy.js";
 import { SELECTED_AUTH_PROFILE_UNAVAILABLE_PRESENTATION } from "../agents/failover/selected-auth-profile-copy.js";
 import { readTemporaryAuthorizationPresentation } from "../agents/failover/temporary-authorization-copy.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
@@ -15,6 +14,7 @@ import {
   HARNESS_UPDATE_REQUIRED_CODE,
   readRunFailureCause,
   requestedFailureRecoveries,
+  RUNNER_OFFLINE_PRESENTATION,
   SESSION_REFRESH_PRESENTATION,
   STATE_CONTENTION_PRESENTATION,
   type RunFailurePresentation,

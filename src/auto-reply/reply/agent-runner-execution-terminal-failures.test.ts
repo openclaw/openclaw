@@ -24,6 +24,8 @@ import { deriveGatewaySessionLifecycleProjectionPatch } from "../../gateway/sess
 import { reports, seed, target } from "../../gateway/session-lifecycle-run-failure.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "../../gateway/session-lifecycle-state.js";
 import { readSessionMessagesAsync } from "../../gateway/session-transcript-readers.js";
+import { WorkerRunnerUnavailableError } from "../../gateway/worker-environments/tunnel-contract.js";
+import { onAgentEvent } from "../../infra/agent-events.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import {
   markGatewayRestartDraining,
@@ -243,6 +245,34 @@ it("records a started harness failure's own explanation in chat history", async 
     expect(history.at(-1)).toMatchObject({
       openclawRunError: { runId: result.runId, summary: notice },
     });
+  });
+});
+
+it("saves a chat message before reporting that its device is offline", async () => {
+  await withOpenClawTestState({ label: "offline-device" }, async ({ workspaceDir }) => {
+    const transcript = createSqliteTranscriptTarget({ dir: workspaceDir });
+    const recorder = createUserTurnTranscriptRecorder({
+      target: transcript,
+      message: { role: "user", content: "Add a second note", timestamp: 1 },
+    });
+    state.isInternalMessageChannelMock.mockReturnValue(true);
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(new WorkerRunnerUnavailableError());
+    const savedAtFailure: boolean[] = [];
+    const stopListening = onAgentEvent((event) => {
+      if (event.stream === "lifecycle" && event.data.phase === "error") {
+        savedAtFailure.push(recorder.hasPersisted());
+      }
+    });
+    try {
+      const { runId } = await runRawTurn({ opts: { userTurnTranscriptRecorder: recorder } });
+      expect(terminalEvents(runId)[0]?.data.errorNotice).toContain("The device runner is offline.");
+      expect(savedAtFailure).toEqual([true]);
+      expect(await readTranscriptMessages(transcript)).toMatchObject([
+        { role: "user", content: "Add a second note" },
+      ]);
+    } finally {
+      stopListening();
+    }
   });
 });
 

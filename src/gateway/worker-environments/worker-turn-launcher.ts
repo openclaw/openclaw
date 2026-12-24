@@ -18,7 +18,6 @@ import { getReplyOperationSessionReader } from "../../sessions/session-controlle
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { WORKER_ADMISSION_DEADLINE_MS } from "../../worker/worker-connection-contract.js";
 import { StaleWorkerBuildError } from "./admission.js";
-import { DevicePlacementUnavailableError } from "./device-placement-eligibility.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
 import { requiredSandboxDevicePlacementError } from "./placement-destination.js";
@@ -247,21 +246,10 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               assertMigratedPlacement(routablePlacement);
               reportProvisioning();
               preparedResultPending = undefined;
-              try {
-                routablePlacement = await options.redispatchPlacement(routablePlacement, {
-                  assertCurrent: assertAdmissionCurrent,
-                  signal: inputTurn.abortSignal,
-                });
-              } catch (error) {
-                assertAdmissionCurrent();
-                await turn.userTurnTranscriptRecorder?.persistFallback().catch(() => undefined);
-                if (error instanceof DevicePlacementUnavailableError && error.offline) {
-                  const unavailable = new WorkerRunnerUnavailableError();
-                  unavailable.providerDispatchStarted = false;
-                  throw unavailable;
-                }
-                throw error;
-              }
+              routablePlacement = await options.redispatchPlacement(routablePlacement, {
+                assertCurrent: assertAdmissionCurrent,
+                signal: inputTurn.abortSignal,
+              });
               assertAdmissionCurrent();
               identity = resolvePlacementIdentity(
                 { ...claim, agentId: identity.agentId, sessionKey: identity.sessionKey },
