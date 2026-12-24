@@ -16,6 +16,7 @@ import {
   appendCdpPath,
   fetchJson,
   formatCdpBlockRemedy,
+  formatCdpDiagnosticRemedy,
   normalizeCdpHttpBaseForJsonEndpoints,
   redactCdpUrl,
   type CdpBlockReason,
@@ -208,24 +209,10 @@ export function createProfileAvailability({
           "before any debugger connection. "
       : "The endpoint was not contacted. ";
   };
-  const policyRemedyText = (diagnostic: ChromeCdpDiagnostic, reason: CdpBlockReason): string => {
-    if (!diagnostic.ok && diagnostic.discoveryPhase === true) {
-      const destination = diagnostic.redirectDestination
-        ? ` at ${diagnostic.redirectDestination}`
-        : "";
-      return (
-        `The discovery redirect targets a denied endpoint${destination}. ` +
-        "Review the redirect destination (the Location of the discovery response) and " +
-        (reason === "blocklist"
-          ? "remove it from browser.ssrfPolicy.blockedHostnames if it is trusted."
-          : reason === "allowlist"
-            ? "allow it for this endpoint or review the hostname allowlist policy."
-            : "grant it via browser.ssrfPolicy.allowedHostnames, or set " +
-              "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted.")
-      );
-    }
-    return formatCdpBlockRemedy(reason, profile.name);
-  };
+  const policyRemedyText = (diagnostic: ChromeCdpDiagnostic, reason: CdpBlockReason): string =>
+    diagnostic.ok
+      ? formatCdpBlockRemedy(reason, profile.name)
+      : formatCdpDiagnosticRemedy(diagnostic, reason, profile.name);
   const throwRemoteCdpHttpUnavailable = (
     recorded?: ChromeCdpDiagnostic,
   ): BrowserProfileUnavailableError => {

@@ -1,4 +1,4 @@
-import { formatCdpBlockRemedy, redactCdpUrl } from "../cdp.helpers.js";
+import { formatCdpDiagnosticRemedy, redactCdpUrl } from "../cdp.helpers.js";
 import { countAriaSnapshotNodes } from "../cdp.js";
 import { getChromeMcpPid, probeChromeMcpSnapshot } from "../chrome-mcp.js";
 import type { ChromeCdpDiagnostic } from "../chrome.diagnostics.js";
@@ -137,9 +137,14 @@ async function buildBrowserStatus(
       ? passiveFailureDiagnostic.policyReason
       : undefined;
   const cdpBlockedByPolicy = passiveBlockReason !== undefined;
-  const cdpBlockRemedy = cdpBlockedByPolicy
-    ? formatCdpBlockRemedy(passiveBlockReason, profileCtx.profile.name)
-    : undefined;
+  const cdpBlockRemedy =
+    cdpBlockedByPolicy && passiveFailureDiagnostic && !passiveFailureDiagnostic.ok
+      ? formatCdpDiagnosticRemedy(
+          passiveFailureDiagnostic,
+          passiveBlockReason,
+          profileCtx.profile.name,
+        )
+      : undefined;
   const canInspectManagedGraphics =
     inspectGraphics &&
     capabilities.mode === "local-managed" &&

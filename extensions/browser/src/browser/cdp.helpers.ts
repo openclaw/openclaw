@@ -402,6 +402,42 @@ export async function closeTrackedCdpTarget(
 export type CdpBlockReason = "private" | "blocklist" | "allowlist" | "authority-change";
 
 /**
+ * Single mapping from a failed diagnostic to the operator remedy. Status,
+ * attachment errors, and Doctor all render the same remedy for a given
+ * diagnostic: discovery-phase denials direct the operator to the redirect
+ * destination, everything else maps the policy reason.
+ */
+export function formatCdpDiagnosticRemedy(
+  diagnostic:
+    | {
+        ok: false;
+        discoveryPhase?: true;
+        redirectDestination?: string;
+        policyReason?: CdpBlockReason;
+      }
+    | { ok: true },
+  reason: CdpBlockReason,
+  profileName?: string,
+): string {
+  if (!diagnostic.ok && diagnostic.discoveryPhase === true) {
+    const destination = diagnostic.redirectDestination
+      ? ` at ${diagnostic.redirectDestination}`
+      : "";
+    return (
+      `The discovery redirect targets a denied endpoint${destination}. ` +
+      "Review the redirect destination (the Location of the discovery response) and " +
+      (reason === "blocklist"
+        ? "remove it from browser.ssrfPolicy.blockedHostnames if it is trusted."
+        : reason === "allowlist"
+          ? "allow it for this endpoint or review the hostname allowlist policy."
+          : "grant it via browser.ssrfPolicy.allowedHostnames, or set " +
+            "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted.")
+    );
+  }
+  return formatCdpBlockRemedy(reason, profileName);
+}
+
+/**
  * Single mapping from a policy-block reason to the operator remedy. Status,
  * attachment errors, and Doctor all render the same remedy for a given reason.
  */
