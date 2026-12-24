@@ -145,7 +145,11 @@ export function runAuthModelCommand<T extends object>(
       requiredCapabilities: pasteApiKey
         ? [
             GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_OWNER,
-            ...(requestedProfileId ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_PROFILE_ID] : []),
+            ...(requestedProfileId
+              ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_PROFILE_ID]
+              : agent && agent !== "main"
+                ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_AGENT]
+                : []),
           ]
         : undefined,
       onForeignOwner: listProfiles

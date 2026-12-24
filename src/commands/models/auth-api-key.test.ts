@@ -444,16 +444,17 @@ it("saves nothing for one agent when config binds the provider to a shared key",
   expect(savedProfile("sample:existing", null)).toMatchObject({ key: "shared-key" });
 });
 
-it.each(["main", "sole agent", "explicit profile"])(
+it.each(["main", "main with its own directory", "sole agent", "explicit profile"])(
   "still replaces the shared key from the CLI for %s",
   async (target) => {
     if (target !== "sole agent") {
       severalAgents();
     }
     await seedKey("sample:manual", "shared-key");
-    const id = target === "main" ? "main" : "writer";
+    const id = target.startsWith("main") ? "main" : "writer";
+    const dir = agentDir(target === "main with its own directory" ? "elsewhere" : id);
     const profileId = target === "explicit profile" ? "sample:manual" : undefined;
-    const options = { agentId: id, agentDir: agentDir(id), keepSharedKey: true };
+    const options = { agentId: id, agentDir: dir, keepSharedKey: true };
     await save("replacement-key", profileId, options);
     expect(savedProfile("sample:manual", null)).toMatchObject({ key: "replacement-key" });
   },
