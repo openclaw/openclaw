@@ -2,6 +2,9 @@
   "id": "huggingface",
   "name": "Hugging Face",
   "description": "Inference Providers and optional Hub tools for models, datasets, Spaces, and papers.",
+  "homepage": "https://huggingface.co/inference/models",
+  "privacyPolicyUrl": "https://huggingface.co/privacy",
+  "termsOfServiceUrl": "https://cdn-media.huggingface.co/landing/assets/Supplemental+Terms+-+Inference+Services.pdf",
   "categories": ["models"],
   "activation": {
     "onStartup": false

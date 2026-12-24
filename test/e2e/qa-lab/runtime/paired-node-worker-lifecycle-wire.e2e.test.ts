@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayClient } from "openclaw/plugin-sdk/gateway-runtime";
@@ -9,11 +8,7 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../../../../src/infra/kysely-sync.js";
-import {
-  NODE_WORKER_BUNDLE_INSTALL_COMMAND,
-  NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
-  NODE_WORKER_WORKSPACE_RETAIN_COMMAND,
-} from "../../../../src/infra/node-commands.js";
+import { NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND } from "../../../../src/infra/node-commands.js";
 import { withOpenClawStateDatabaseReadOnly } from "../../../../src/state/openclaw-state-db-readonly.js";
 import type { DB as StateDatabase } from "../../../../src/state/openclaw-state-db.generated.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
@@ -51,7 +46,6 @@ type Placement = {
 type EnvironmentRead = {
   id: string;
   type: string;
-  workerBundle?: WireNodeRead["workerBundle"];
   worker?: { state?: string; attachedSessionIds?: string[]; tunnelStatus?: string };
 };
 
@@ -196,43 +190,6 @@ async function readEnvironments(operator: GatewayClient): Promise<EnvironmentRea
   return result.environments ?? [];
 }
 
-async function expectPublicBundleStatus(params: {
-  operator: GatewayClient;
-  gateway: WireGateway;
-  host: PairedNodeWorkerHost;
-  nodeId: string;
-  phase: "before-loss" | "after-loss" | "after-repair";
-  status: "installed" | "missing";
-}): Promise<void> {
-  await vi.waitFor(
-    async () => {
-      const node = await readNode(params.operator, params.nodeId);
-      const environment = (await readEnvironments(params.operator)).find(
-        (entry) => entry.id === `node:${params.nodeId}`,
-      );
-      const diagnostic = redactSensitiveText(
-        JSON.stringify({
-          phase: params.phase,
-          expectedStatus: params.status,
-          node: node?.workerBundle,
-          environment: environment?.workerBundle,
-          bundleInstalls: bundleInstallFrames(params.host).length,
-          invokeErrors: params.host.invokeErrors.map(String),
-          gatewayLogTail: params.gateway.logs().slice(-4_000),
-        }),
-      ).slice(0, 8_000);
-      expect(node?.workerBundle?.status, diagnostic).toBe(params.status);
-      expect(environment?.workerBundle?.status, diagnostic).toBe(params.status);
-      for (const projection of [node?.workerBundle, environment?.workerBundle]) {
-        expect(Object.keys(projection ?? {}).toSorted()).toEqual(
-          params.status === "installed" ? ["status", "version"] : ["status"],
-        );
-      }
-    },
-    { timeout: 30_000, interval: 100 },
-  );
-}
-
 describe("paired node worker lifecycle wire", () => {
   const gatewayOwner = createQaGatewayChild();
   const settlement = createWireWorkspaceSettlementWaiter();
@@ -272,47 +229,6 @@ describe("paired node worker lifecycle wire", () => {
   });
 
   it(
-    "resumes startup when the device reconnects during bundle installation",
-    async (context) => {
-      let host: PairedNodeWorkerHost | undefined;
-      let published: PublishedWireWorkspace | undefined;
-      let interrupted = false;
-      await runQaGatewayTestFixture(
-        context,
-        async ({ createTempDir }) => {
-          const root = createTempDir("paired-node-provisioning-reconnect-");
-          published = await createPublishedWireWorkspace(root);
-          host = await createPairedNodeWorkerHost({
-            gateway,
-            operator,
-            root,
-            beforeInvoke: async (frame, device) => {
-              if (frame.command === NODE_WORKER_BUNDLE_INSTALL_COMMAND && !interrupted) {
-                interrupted = true;
-                await device.disconnect();
-                await device.connect();
-              }
-            },
-          });
-          const key = await createSession(operator, published, "provisioning-reconnect");
-          await dispatchNodeSession(gateway, key, host.identity.deviceId);
-          expect(interrupted).toBe(true);
-          expect(bundleInstallFrames(host)).toHaveLength(2);
-        },
-        async () => {
-          await host?.stop();
-        },
-        async () => {
-          if (published) {
-            await closeWireServer(published.server);
-          }
-        },
-      );
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
     "runs Gateway-owned turns on a node without the worker environment session across reconnect",
     { timeout: TEST_TIMEOUT_MS },
     async (context) => {
@@ -325,7 +241,6 @@ describe("paired node worker lifecycle wire", () => {
         async ({ createTempDir, signal }) => {
           const root = createTempDir("openclaw-paired-node-worker-legacy-capability-");
           const caseSettlement = createWireWorkspaceSettlementWaiter();
-          let legacyBundlePrewarm: unknown;
           try {
             published = await createPublishedWireWorkspace(root);
             caseOperator = await connectWireClient({
@@ -355,13 +270,6 @@ describe("paired node worker lifecycle wire", () => {
               root,
               label: "capability-legacy",
               environmentSession: false,
-              onInvoke: (frame) => {
-                if (frame.command === NODE_WORKER_BUNDLE_INSTALL_COMMAND && frame.paramsJSON) {
-                  legacyBundlePrewarm = (
-                    JSON.parse(frame.paramsJSON) as { bundlePrewarm?: unknown }
-                  ).bundlePrewarm;
-                }
-              },
             });
             const legacyDeviceId = legacyNode.identity.deviceId;
             expect(legacyDeviceId).not.toBe(modernNode.identity.deviceId);
@@ -392,7 +300,7 @@ describe("paired node worker lifecycle wire", () => {
             await legacyNode.waitForInvokes();
             expect(legacyNode.invokeErrors).toEqual([]);
             expect(legacyNode.commands).not.toContain(NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND);
-            expect(legacyBundlePrewarm).toBeUndefined();
+            expect(bundleInstallFrames(legacyNode)).toEqual([]);
             const history = await caseOperator.request<{ messages?: unknown[] }>("chat.history", {
               sessionKey: key,
               limit: 20,
@@ -434,7 +342,7 @@ describe("paired node worker lifecycle wire", () => {
     },
   );
   it(
-    "keeps local control usable across bundle loss, disconnect, and role removal",
+    "keeps local control usable across disconnect and role removal without sending a build",
     { timeout: TEST_TIMEOUT_MS },
     async ({ signal }) => {
       const root = tempDirs.make("openclaw-paired-node-worker-lifecycle-");
@@ -452,23 +360,10 @@ describe("paired node worker lifecycle wire", () => {
           bundleStatus: true,
         });
         const nodeId = workerNode.identity.deviceId;
-        const retainHost = workerNode;
-        const retainCommandCount = () =>
-          retainHost.commands.filter((command) => command === NODE_WORKER_WORKSPACE_RETAIN_COMMAND)
-            .length;
-        const waitForNewRetainCommand = async (previousCount: number) => {
-          await vi.waitFor(() => expect(retainCommandCount()).toBeGreaterThan(previousCount), {
-            timeout: 30_000,
-            interval: 100,
-          });
-          await retainHost.waitForInvokes();
-          expect(retainHost.invokeErrors).toEqual([]);
-        };
         const localKey = await createSession(operator, published, "local-control");
         const retainedKey = await createSession(operator, published, "retention");
         const retainedPlacement = await dispatchNodeSession(gateway, retainedKey, nodeId);
-        const bundleHash = retainedPlacement.workerBundleHash;
-        expect(bundleHash).toMatch(/^[a-f0-9]{64}$/u);
+        expect(retainedPlacement.workerBundleHash).toMatch(/^[a-f0-9]{64}$/u);
 
         await expectSuccessfulTurn(operator, retainedKey, "WIRE-NODE-BASELINE");
         await settlement.wait(operator, retainedKey, signal);
@@ -514,47 +409,22 @@ describe("paired node worker lifecycle wire", () => {
         await expectSuccessfulTurn(operator, retainedKey, "WIRE-MOVED-BACK");
         await settlement.wait(operator, retainedKey, signal);
 
-        const expectBundle = (
-          phase: "before-loss" | "after-loss" | "after-repair",
-          status: "installed" | "missing",
-        ) =>
-          expectPublicBundleStatus({ operator, gateway, host: retainHost, nodeId, phase, status });
-        await expectBundle("before-loss", "installed");
-        const installedBundle = await workerNode.installedBundleDirectory(bundleHash!);
-        const installCountBeforeLoss = bundleInstallFrames(workerNode).length;
-        await fs.rm(installedBundle, { recursive: true, force: true });
+        const offlineKey = await createSession(operator, published, "offline");
+        await dispatchNodeSession(gateway, offlineKey, nodeId);
         await workerNode.disconnect();
         await waitForNodeDisconnected(operator, nodeId);
-        const retainCountBeforeReconnect = retainCommandCount();
-        await workerNode.connect();
-        await waitForNewRetainCommand(retainCountBeforeReconnect);
-        await expectBundle("after-loss", "missing");
-        await expectSuccessfulTurn(operator, localKey, "WIRE-LOCAL-AFTER-LOSS");
-
-        const repairedKey = await createSession(operator, published, "reinstalled");
-        const retainCountBeforeRepair = retainCommandCount();
-        await dispatchNodeSession(gateway, repairedKey, nodeId);
-        await vi.waitFor(
-          () => expect(bundleInstallFrames(workerNode!).length).toBe(installCountBeforeLoss + 1),
-          { timeout: 30_000, interval: 100 },
-        );
-        await waitForNewRetainCommand(retainCountBeforeRepair);
-        await expectBundle("after-repair", "installed");
-
-        await workerNode.disconnect();
-        await waitForNodeDisconnected(operator, nodeId);
-        const offlineRunId = await startTurn(operator, repairedKey, "WIRE-OFFLINE-ATTEMPT");
+        const offlineRunId = await startTurn(operator, offlineKey, "WIRE-OFFLINE-ATTEMPT");
         const offline = await waitForTurn(operator, offlineRunId);
         expect(offline).toMatchObject({
           status: "error",
           error:
             "⚠️ The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
         });
-        expect(await describePlacement(gateway, repairedKey)).toMatchObject({ state: "active" });
+        expect(await describePlacement(gateway, offlineKey)).toMatchObject({ state: "active" });
         await expectSuccessfulTurn(operator, localKey, "WIRE-LOCAL-AFTER-OFFLINE");
         await workerNode.connect();
-        await expectSuccessfulTurn(operator, repairedKey, "WIRE-OFFLINE-RETRY");
-        await settlement.wait(operator, repairedKey, signal);
+        await expectSuccessfulTurn(operator, offlineKey, "WIRE-OFFLINE-RETRY");
+        await settlement.wait(operator, offlineKey, signal);
         const removalKey = await createSession(operator, published, "role-removal");
         const removalPlacement = await dispatchNodeSession(gateway, removalKey, nodeId);
         const removalEnvironment = (await readEnvironments(operator)).find(
@@ -632,6 +502,7 @@ describe("paired node worker lifecycle wire", () => {
         await expectSuccessfulTurn(operator, localKey, "WIRE-LOCAL-AFTER-REMOVAL");
         await workerNode.waitForInvokes();
         expect(workerNode.invokeErrors).toEqual([]);
+        expect(bundleInstallFrames(workerNode)).toEqual([]);
       } catch (error) {
         testFailure = { error };
         process.stderr.write(

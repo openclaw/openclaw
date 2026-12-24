@@ -2578,7 +2578,7 @@ describe("systemd service control", () => {
         .mockImplementationOnce(success("status"))
         .mockImplementationOnce(success("reset-failed", GATEWAY_SERVICE))
         .mockImplementationOnce(success("restart", GATEWAY_SERVICE));
-      expect(resolveSystemdUserServiceAccount(env)).toBe(rootManager ? "root" : "debian");
+      expect(await resolveSystemdUserServiceAccount(env)).toBe(rootManager ? "root" : "debian");
       expect(hasSudoToRootSystemdUserManagerMismatch(env)).toBe(!rootManager);
       await assertRestartSuccess(env);
     },

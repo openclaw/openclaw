@@ -52,11 +52,7 @@ function summarizeChannelAccounts(accounts: ChannelAccountSnapshot[]) {
       account.probe && typeof account.probe === "object" && "ok" in account.probe
         ? Boolean(account.probe.ok)
         : false;
-    const hasRuntimeStatus =
-      typeof account.connected === "boolean" || typeof account.running === "boolean";
-    const isConnected =
-      account.connected === true || account.running === true || (!hasRuntimeStatus && probeOk);
-    if (isConnected) {
+    if (account.connected ?? account.running ?? probeOk) {
       connected += 1;
     }
     if (account.configured) {

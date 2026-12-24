@@ -116,6 +116,7 @@ type ControlUiReadAuthParams = Omit<GatewayHttpRequestAuthParams, "auth"> & {
   allowQueryToken?: boolean;
   replyOnFailure?: boolean;
   requiredOperatorMethod?: string;
+  allowTailscalePresentationRead?: boolean;
   resolveDeviceLogin?: (identity: HttpOperatorDeviceToken["identity"]) => string | undefined;
   onPluginFrameGrants?: (grants: readonly ControlUiPluginFrameGrantAck[]) => void;
 };
@@ -478,7 +479,9 @@ export async function authorizeControlUiReadRequestOrReply(
     authenticatedProfile,
   );
   const scopeAuth = authorizeOperatorScopesForMethod(
-    params.requiredOperatorMethod ?? "assistant.media.get",
+    authMethod === "tailscale" && params.allowTailscalePresentationRead
+      ? "users.self"
+      : (params.requiredOperatorMethod ?? "assistant.media.get"),
     operatorScopes,
   );
   if (!scopeAuth.allowed) {

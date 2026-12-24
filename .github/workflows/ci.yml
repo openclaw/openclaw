@@ -3445,6 +3445,12 @@ jobs:
               if [[ -f src/infra/sqlite-existing-database.bun.test.ts ]]; then
                 OPENCLAW_TEST_BUN_LAUNCHER=1 pnpm test src/infra/sqlite-existing-database.bun.test.ts
               fi
+              if [[ -f src/infra/process-clock.bun.test.ts ]]; then
+                OPENCLAW_TEST_BUN_LAUNCHER=1 pnpm test src/infra/process-clock.bun.test.ts
+              fi
+              if [[ -f src/infra/update-managed-service-handoff-engine.test.ts ]]; then
+                OPENCLAW_TEST_BUN_LAUNCHER=1 pnpm test src/infra/update-managed-service-handoff-engine.test.ts --testNamePattern "settles PostgreSQL"
+              fi
               ;;
             *)
               echo "Unsupported checks-fast task: $TASK" >&2
@@ -6082,6 +6088,11 @@ jobs:
           source .ci-harness/scripts/lib/swift-toolchain.sh
           simulator_id="$(select_ios_test_simulator)"
           echo "IOS_SIMULATOR_ID=$simulator_id" >> "$GITHUB_ENV"
+          if [[ -x ./scripts/install-simslim.sh && -x ./scripts/ios-simulator-prepare.sh ]]; then
+            simslim_dir="$RUNNER_TEMP/openclaw-simslim"
+            ./scripts/install-simslim.sh "$simslim_dir"
+            echo "OPENCLAW_CI_SIMSLIM_BINARY=$simslim_dir/simslim" >> "$GITHUB_ENV"
+          fi
 
       - name: Build iOS app
         id: ios-app-build
@@ -6096,77 +6107,27 @@ jobs:
               export IOS_DEST="generic/platform=iOS Simulator"
             fi
           fi
-          export OPENCLAW_CI_SIMSLIM_BINARY=""
-          if [[ -n "${IOS_SIMULATOR_ID:-}" && -x ./scripts/install-simslim.sh && -x ./scripts/ios-simulator-prepare.sh ]]; then
-            simslim_dir="$RUNNER_TEMP/openclaw-simslim"
-            ./scripts/install-simslim.sh "$simslim_dir"
-            export OPENCLAW_CI_SIMSLIM_BINARY="$simslim_dir/simslim"
+          if [[ "$HISTORICAL_TARGET" == "true" || ( "$IOS_CI_PHASE" != "smoke" && "$IOS_FROZEN_TARGET" == "true" ) ]]; then
+            pnpm ios:build
+            exit 0
           fi
-          python3 - <<'PY'
-          import os
-          import signal
-          import subprocess
-          import time
-
-          def interrupted(signum, _frame):
-              raise SystemExit(128 + signum)
-
-          signal.signal(signal.SIGTERM, interrupted)
-          preparation = None
-          log_path = os.path.join(os.environ["RUNNER_TEMP"], "ios-simulator-prepare.log")
-          started = time.monotonic()
-          with open(log_path, "w+") as log:
-              try:
-                  if os.environ.get("IOS_SIMULATOR_ID"):
-                      preparation = subprocess.Popen(["/bin/bash", "-euo", "pipefail", "-c", '''
-          xcrun simctl bootstatus "$IOS_SIMULATOR_ID" -b
-          if [[ -n "$OPENCLAW_CI_SIMSLIM_BINARY" ]]; then
-            ./scripts/ios-simulator-prepare.sh "$IOS_SIMULATOR_ID"
+          pnpm ios:gen
+          package_args=()
+          if [[ "$IOS_FROZEN_TARGET" != "true" ]]; then
+            package_args=(-clonedSourcePackagesDirPath "$PWD/apps/ios/build/SourcePackages")
+            if [[ "$IOS_MAIN_TIER" == "true" ]]; then
+              python3 -I -S .ci-harness/scripts/swift-build-cache-metadata.py restore ios
+            fi
           fi
-          '''], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-                  if os.environ["HISTORICAL_TARGET"] != "true" and (
-                      os.environ["IOS_CI_PHASE"] == "smoke" or os.environ.get("IOS_FROZEN_TARGET") != "true"
-                  ):
-                      subprocess.run(["pnpm", "ios:gen"], check=True)
-                      if os.environ.get("IOS_MAIN_TIER") == "true" and os.environ.get("IOS_FROZEN_TARGET") != "true":
-                          subprocess.run(["python3", "-I", "-S", ".ci-harness/scripts/swift-build-cache-metadata.py", "restore", "ios"], check=True)
-                      package_args = [] if os.environ.get("IOS_FROZEN_TARGET") == "true" else [
-                          "-clonedSourcePackagesDirPath", os.path.abspath("apps/ios/build/SourcePackages"),
-                      ]
-                      subprocess.run([
-                          "python3", ".ci-harness/scripts/ci-xcodebuild.py",
-                          "-project", "apps/ios/OpenClaw.xcodeproj",
-                          "-scheme", "OpenClaw",
-                          "-configuration", "Debug",
-                          *package_args,
-                          "-destination", os.environ.get("IOS_DEST") or "generic/platform=iOS Simulator",
-                          "-showBuildTimingSummary",
-                          "build-for-testing",
-                      ], check=True)
-                      with open(os.environ["GITHUB_ENV"], "a") as environment:
-                          environment.write("IOS_TEST_BUILD_PREPARED=true\n")
-                  else:
-                      subprocess.run(["pnpm", "ios:build"], check=True)
-                  print(f"iOS app build: {time.monotonic() - started:.1f}s", flush=True)
-                  if preparation:
-                      # Bound the join even if boot or SimSlim never completes.
-                      result = preparation.wait(timeout=max(1, 600 - (time.monotonic() - started)))
-                      if result:
-                          raise SystemExit(result if result > 0 else 1)
-              except subprocess.TimeoutExpired:
-                  print("::error::iOS simulator preparation exceeded 600s", flush=True)
-                  raise SystemExit(1)
-              finally:
-                  if preparation and preparation.poll() is None:
-                      try:
-                          os.killpg(preparation.pid, signal.SIGKILL)
-                      except ProcessLookupError:
-                          pass
-                      preparation.wait()
-                  log.seek(0)
-                  print(log.read(), flush=True)
-                  print(f"iOS build and simulator preparation: {time.monotonic() - started:.1f}s", flush=True)
-          PY
+          python3 .ci-harness/scripts/ci-xcodebuild.py \
+            -project apps/ios/OpenClaw.xcodeproj \
+            -scheme OpenClaw \
+            -configuration Debug \
+            ${package_args[@]+"${package_args[@]}"} \
+            -destination "${IOS_DEST:-generic/platform=iOS Simulator}" \
+            -showBuildTimingSummary \
+            build-for-testing
+          echo "IOS_TEST_BUILD_PREPARED=true" >> "$GITHUB_ENV"
 
       - name: Swift lint
         if: ${{ !cancelled() && steps.ios-swift-tools.outcome == 'success' && (matrix.phase == 'smoke' || matrix.phase == 'tests') && (env.HISTORICAL_TARGET == 'true' || env.IOS_FROZEN_TARGET == 'true' || steps.ios-app-build.outcome != 'success') }}
@@ -6201,9 +6162,23 @@ jobs:
           path: *watch_rtc_cache_paths
           key: ${{ steps.watch-rtc-cache.outputs.cache-primary-key }}
 
+      - name: Boot iOS simulator
+        id: ios-simulator-boot
+        if: ${{ !cancelled() && steps.ios-app-build.outcome == 'success' && steps.ios-simulator.outcome == 'success' }}
+        timeout-minutes: 20
+        env:
+          SIMSLIM_BOOT_TIMEOUT: 15m
+        run: |
+          set -euo pipefail
+          if [[ -n "${OPENCLAW_CI_SIMSLIM_BINARY:-}" ]]; then
+            ./scripts/ios-simulator-prepare.sh "${IOS_SIMULATOR_ID:?}"
+          else
+            xcrun simctl bootstatus "${IOS_SIMULATOR_ID:?}" -b
+          fi
+
       - name: Run focused iOS voice cleanup simulator tests
         id: ios_voice_cleanup_tests
-        if: ${{ !cancelled() && steps.ios-app-build.outcome == 'success' && steps.ios-simulator.outcome == 'success' && (matrix.phase == 'tests' || (matrix.phase == 'smoke' && needs.preflight.outputs.run_ios_voice_cleanup_tests == 'true')) && needs.preflight.outputs.compatibility_target != 'true' }}
+        if: ${{ !cancelled() && steps.ios-simulator-boot.outcome == 'success' && (matrix.phase == 'tests' || (matrix.phase == 'smoke' && needs.preflight.outputs.run_ios_voice_cleanup_tests == 'true')) && needs.preflight.outputs.compatibility_target != 'true' }}
         run: |
           set -euo pipefail
           source .ci-harness/scripts/lib/swift-toolchain.sh
@@ -6239,7 +6214,7 @@ jobs:
 
       - name: Run focused iOS lifecycle simulator tests
         id: ios_lifecycle_tests
-        if: ${{ !cancelled() && steps.ios-app-build.outcome == 'success' && steps.ios-simulator.outcome == 'success' && (matrix.phase == 'tests' || (matrix.phase == 'smoke' && needs.preflight.outputs.run_ios_lifecycle_tests == 'true')) && needs.preflight.outputs.compatibility_target != 'true' }}
+        if: ${{ !cancelled() && steps.ios-simulator-boot.outcome == 'success' && (matrix.phase == 'tests' || (matrix.phase == 'smoke' && needs.preflight.outputs.run_ios_lifecycle_tests == 'true')) && needs.preflight.outputs.compatibility_target != 'true' }}
         run: |
           set -euo pipefail
           source .ci-harness/scripts/lib/swift-toolchain.sh

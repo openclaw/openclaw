@@ -118,7 +118,7 @@ describe("paired-device automatic placement selection", () => {
           delete node.workerHost.sandboxExec;
         },
       }),
-      "run openclaw update, then reconnect",
+      "run openclaw update, then start the node again",
     );
   });
 
@@ -226,7 +226,7 @@ describe("paired-device automatic placement selection", () => {
     [
       0,
       { sessionHost: false, issues: [NODE_RUNNER_UPDATE_REQUIRED_ISSUE] },
-      "run openclaw update, then reconnect",
+      "run openclaw update, then start the node again",
     ],
   ])("explains unavailable hosts (%s, %j)", async (available, overrides, message) => {
     expectError(await selectNodes([nodeEnvironment("node", available, overrides)]), message);

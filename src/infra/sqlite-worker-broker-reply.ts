@@ -20,6 +20,7 @@ import { runWithMainThreadTask } from "./main-thread-stall.js";
 import { installSqliteNativeRuntimeAdmission } from "./node-sqlite.js";
 import { resolveIdentityPathViaExistingAncestor } from "./path-existence.js";
 import { createPostgresPoolEndpoints, postgresPoolTransferList } from "./postgres-sync/pool.js";
+import { readProcessTimeMs } from "./process-clock.js";
 import {
   captureSqliteDatabaseAdmissions,
   createSqliteDatabaseAdmissionCursor,
@@ -283,7 +284,7 @@ export async function dispatchSqliteWorkerJob(
     }
     job.custody.post();
     if (request.timing) {
-      request.timing.posted = performance.now();
+      request.timing.posted = readProcessTimeMs();
     }
     slot.worker.postMessage(request, [
       ...postgresPoolTransferList(request.postgresPool),
@@ -299,7 +300,7 @@ export async function dispatchSqliteWorkerJob(
       actor.deliveredStateContext = deliveredStateContext;
     }
     if (request.timing) {
-      request.timing.postFinished = performance.now();
+      request.timing.postFinished = readProcessTimeMs();
     }
   } catch (error) {
     slot.databaseAdmissionCursor = createSqliteDatabaseAdmissionCursor();
@@ -370,7 +371,7 @@ export function receiveSqliteWorkerReply(
     job.observation.recordTransactions?.(reply.transactionCount);
   }
   if (job.observation.timing && reply.timing) {
-    Object.assign(job.observation.timing, reply.timing, { replyReceived: performance.now() });
+    Object.assign(job.observation.timing, reply.timing, { replyReceived: readProcessTimeMs() });
     job.observation.lockHolderOperation ??= reply.lockHolderOperation;
   }
   publishSqliteWorkerWalCheckpoint(job, slot.actors, reply.walCheckpoint);

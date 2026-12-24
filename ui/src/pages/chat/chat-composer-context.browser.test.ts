@@ -177,6 +177,7 @@ it.each([1280, 320] as const)(
       container,
       createComposerProps({
         onCompact,
+        onOpenContext: vi.fn(),
         selectedSession: {
           key: "main",
           kind: "direct",

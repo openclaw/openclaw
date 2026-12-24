@@ -109,10 +109,11 @@ it("prepares embedded thinking only from the configured transport", () => {
     });
     expect(catalog[0]).toMatchObject(capturedRoute);
     expect(configured[0]).toMatchObject(route);
-    const { modelThinkingCapability } = prepareModelRunCapabilities(
-      [catalog, configured],
-      [provider, id, "openclaw"],
-    );
+    const { modelThinkingCapability } = prepareModelRunCapabilities({
+      entry: catalog[0],
+      configuredEntry: configured[0],
+      agentRuntime: "openclaw",
+    });
     expect(
       resolvePreparedModelThinkingCompat({
         capability: modelThinkingCapability,

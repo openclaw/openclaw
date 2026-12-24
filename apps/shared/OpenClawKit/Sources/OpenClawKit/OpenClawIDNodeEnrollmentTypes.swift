@@ -7,6 +7,25 @@ public enum OpenClawIDNodeEnrollmentError: Error, Sendable, Equatable {
     case discoveryRejected(Int)
 }
 
+extension OpenClawIDNodeEnrollmentError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .discoveryRejected, .timeout, .unavailable, .redirect, .responseTooLarge:
+            "OpenClaw ID couldn't complete the request. Try again."
+        case .notAdmitted, .ownerReset:
+            "This device doesn't have access to the claw. Sign in to connect again."
+        case .unsupportedVersion:
+            "This claw needs a newer version of OpenClaw."
+        case .keychain, .invalidIdentity:
+            "OpenClaw couldn't read this device's saved keys."
+        case .invalidLink, .discoveryOriginRequired:
+            "This OpenClaw ID link isn't valid."
+        case .malformed, .badSignature, .rootMismatch, .wrongClaw, .wrongHost, .rollback, .staleSnapshot:
+            "This claw's identity couldn't be verified."
+        }
+    }
+}
+
 public struct OpenClawIDNodeEnrollmentDescription: Sendable, Equatable {
     public let displayName: String
     public let platform: String
