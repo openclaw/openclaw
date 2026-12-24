@@ -22,6 +22,8 @@ type LiveDispatch = {
   postgres?: Array<() => void>;
   pending?: number;
   dropped?: number;
+  droppedRequests?: number;
+  droppedFailures?: number;
 };
 
 export type RpcDispatchSpans = ReturnType<typeof createRpcDispatchSpans>;
@@ -33,6 +35,12 @@ export function createRpcDispatchSpans() {
     pendingStatements -= entry.pending ?? 0;
     if (entry.dropped) {
       entry.span.setAttribute("openclaw.postgresql.statements_dropped", entry.dropped);
+    }
+    if (entry.droppedRequests) {
+      entry.span.setAttribute("openclaw.postgresql.requests_dropped", entry.droppedRequests);
+    }
+    if (entry.droppedFailures) {
+      entry.span.setAttribute("openclaw.postgresql.failed_requests_dropped", entry.droppedFailures);
     }
     entry.span.end(ts);
     entry.postgres?.forEach((record) => record());
@@ -56,6 +64,10 @@ export function createRpcDispatchSpans() {
       const slots = Math.max(1, batch.statements.length);
       if (pendingStatements + slots > MAX_PENDING_POSTGRES_STATEMENTS) {
         entry.dropped = (entry.dropped ?? 0) + batch.dropped + batch.statements.length;
+        entry.droppedRequests = (entry.droppedRequests ?? 0) + 1;
+        if (batch.failed) {
+          entry.droppedFailures = (entry.droppedFailures ?? 0) + 1;
+        }
         return;
       }
       pendingStatements += slots;

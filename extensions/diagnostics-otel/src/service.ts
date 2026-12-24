@@ -617,9 +617,13 @@ export function createDiagnosticsOtelService(
                 recorders["tool.execution.started"](event, metadata);
               }
             },
-            resolveTraceContext(traceContext) {
-              const dispatch = dispatchSpans.liveContext(traceContext);
-              const retained = dispatch ?? dispatchSpans.parentContext(traceContext);
+            resolveTraceContext(traceContext, purpose) {
+              const dispatch =
+                purpose === "postgres" ? dispatchSpans.liveContext(traceContext) : undefined;
+              const retained =
+                purpose === "postgres" && !dispatch
+                  ? dispatchSpans.parentContext(traceContext)
+                  : undefined;
               const spanContext =
                 (dispatch && trace.getSpanContext(dispatch)) ??
                 diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(traceContext) ??

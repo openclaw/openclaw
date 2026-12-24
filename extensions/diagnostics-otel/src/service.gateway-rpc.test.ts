@@ -8,6 +8,7 @@ import {
   emitTrustedDiagnosticEvent,
   emitTrustedDiagnosticEventWithPrivateData,
   formatDiagnosticTraceparent,
+  getActiveDiagnosticTraceContext,
   type DiagnosticTraceContext,
   type DiagnosticEventPrivateData,
   waitForDiagnosticEventsDrained,
@@ -15,6 +16,7 @@ import {
 import {
   emitInternalDiagnosticEventForTest,
   createExporterDiagnosticsForTest,
+  runWithDiagnosticTraceContext,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { expect, onTestFinished, test } from "vitest";
 import {
@@ -963,7 +965,7 @@ async function startPostgresRpc() {
       ctx.internalDiagnostics = {
         ...diagnostics,
         registerTracePropagationBridge(bridge) {
-          resolve = bridge.resolveTraceContext;
+          resolve = (diagnostic) => bridge.resolveTraceContext(diagnostic, "postgres");
           return register(bridge);
         },
       };
@@ -985,8 +987,19 @@ async function startPostgresRpc() {
   if (!traceparent) {
     throw new Error("Dispatch must be ready before the first worker request");
   }
-  return { rpc, worker, traceparent };
+  return { rpc, worker, traceparent, resolve };
 }
+
+test("keeps live and retained PostgreSQL dispatch parents out of the plugin trace getter", async () => {
+  const { rpc, traceparent, resolve } = await startPostgresRpc();
+  const pluginTrace = () =>
+    runWithDiagnosticTraceContext(rpc.trace, getActiveDiagnosticTraceContext);
+  expect(pluginTrace()).toBeUndefined();
+  emit({ ...rpc, ...dispatched(5) });
+  await waitForDiagnosticEventsDrained();
+  expect(pluginTrace()).toBeUndefined();
+  expect(formatDiagnosticTraceparent(resolve?.(rpc.trace))).toBe(traceparent);
+});
 
 test("counts PostgreSQL overflow on the RPC without exporting history or broker requests early", async () => {
   const { rpc, worker, traceparent } = await startPostgresRpc();
@@ -1004,6 +1017,9 @@ test("counts PostgreSQL overflow on the RPC without exporting history or broker 
     });
   }
   await waitForDiagnosticEventsDrained();
+  emitTrustedDiagnosticEventWithPrivateData(worker, {
+    postgres: { traceparent, statements: [], dropped: 0, failed: true },
+  });
   const postgres = { traceparent, statements: [statement], dropped: 2 };
   emitTrustedDiagnosticEventWithPrivateData(worker, { postgres });
   emitTrustedDiagnosticEventWithPrivateData(
@@ -1024,6 +1040,9 @@ test("counts PostgreSQL overflow on the RPC without exporting history or broker 
   const spans = sdk.exporter.getFinishedSpans();
   const dispatch = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!;
   expect(dispatch.attributes["openclaw.postgresql.statements_dropped"]).toBe(6);
+  expect(dispatch.attributes["openclaw.postgresql.requests_dropped"]).toBe(3);
+  expect(dispatch.attributes["openclaw.postgresql.failed_requests_dropped"]).toBe(1);
+  expect(spans.filter((span) => span.name === "openclaw.postgresql.request")).toHaveLength(8);
   expect(spans.indexOf(dispatch)).toBeLessThan(
     spans.indexOf(spanNamed(spans, "openclaw.postgresql.request")!),
   );
