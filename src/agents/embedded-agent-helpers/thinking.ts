@@ -72,7 +72,7 @@ export function resolveThinkingRetry(params: ThinkingRetryInput) {
           .map((entry) => entry.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "")),
   );
   if (!requiresReasoning && !supported.length && !/not supported/i.test(raw)) {
-    return undefined;
+    return { level: undefined };
   }
   return { level: selectAllowedLevel(params, supported, requiresReasoning) };
 }

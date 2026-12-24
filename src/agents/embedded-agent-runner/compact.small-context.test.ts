@@ -64,7 +64,7 @@ async function compactWithSentTools(
   }: {
     checkpoint?: "current" | "primary" | "routed" | "absent";
     failOver?: boolean;
-    rejection?: "same" | "distinct" | "unavailable" | "unrelated";
+    rejection?: "same" | "distinct" | "unavailable" | "no-offer" | "unrelated";
     disableTools?: boolean;
     disableAutomatic?: boolean;
     supportsTools?: boolean;
@@ -155,6 +155,8 @@ async function compactWithSentTools(
       let message = "Unsupported reasoning_effort. Supported values are: low.";
       if (requests.length === 2 && rejection === "unavailable") {
         message = "Unsupported reasoning_effort. Supported values are: max.";
+      } else if (requests.length === 2 && rejection === "no-offer") {
+        message = "Unsupported reasoning effort.";
       } else if (requests.length === 2 && rejection === "unrelated") {
         message = "busy";
       }
@@ -343,7 +345,7 @@ async function compactWithSentTools(
   return { details: result.result?.details, messages, body };
 }
 
-it.each(["same", "distinct", "unavailable", "unrelated"] as const)(
+it.each(["same", "distinct", "unavailable", "no-offer", "unrelated"] as const)(
   "retries only cold bodies without an effort rejection (%s)",
   async (rejection) => {
     await compactWithSentTools("manual", { rejection });
