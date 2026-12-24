@@ -320,8 +320,8 @@ describe("usesCodexDirectToolEndpoint", () => {
     { config: { model_catalog_json: "/managed/models.json" } },
     { config: { features: { respect_system_proxy: true } } },
     { config: {}, env: { CODEX_CA_CERTIFICATE: "/managed/ca.pem" } },
-  ])("keeps tools direct for catalog overrides (%j)", async ({ config, env }) => {
-    const rpc = vi.fn().mockResolvedValue({ config, origins: {} });
+  ])("keeps tools direct for catalog overrides (%j)", async ({ config: override, env }) => {
+    const rpc = vi.fn().mockResolvedValue({ config: override, origins: {} });
     await expect(
       usesCodexDirectToolEndpoint({
         endpoints: undefined,
