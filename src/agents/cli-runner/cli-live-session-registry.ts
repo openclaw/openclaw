@@ -56,6 +56,7 @@ type CliLiveSessionRecord = {
 
 const liveSessions = new Map<string, CliLiveSessionRecord>();
 const retiringSessions = new Map<string, CliLiveSessionRecord>();
+const exitingProcesses = new Set<CliLiveSessionRecord>();
 const unconfirmedExits = new Set<CliLiveSessionRecord>();
 const pendingExitCleanups = new Set<Promise<void>>();
 const disposalCleanups = new Set<Promise<void>[]>();
@@ -101,7 +102,7 @@ function occupiedSlots(): number {
   return (
     liveSessions.size +
     starting.size +
-    retiringSessions.size +
+    exitingProcesses.size +
     unconfirmedExits.size +
     unconfirmedStartups
   );
@@ -133,14 +134,14 @@ function tryReserveSlot(
     const required = floor + (extra ? BYTES_PER_LIVE_SESSION : 0);
     if (free < required) {
       if (canWait) {
-        if (!Array.from(retiringSessions.values()).some((record) => !record.slowRetirement)) {
+        if (!Array.from(exitingProcesses).some((record) => !record.slowRetirement)) {
           for (const candidate of liveSessions.values()) {
             if (isIdleCandidate(candidate) && evictIdleSession(candidate)) {
               return "memory";
             }
           }
         }
-        if (retiringSessions.size || (extra && free >= floor)) {
+        if (exitingProcesses.size || (extra && free >= floor)) {
           return "memory";
         }
       }
@@ -160,7 +161,7 @@ function tryReserveSlot(
 }
 
 function makeRoomForWaiters(eligible: typeof waiters): void {
-  const pending = Array.from(retiringSessions.values()).filter((record) => !record.slowRetirement);
+  const pending = Array.from(exitingProcesses).filter((record) => !record.slowRetirement);
   if (pending.length >= waiters.length) {
     return;
   }
@@ -530,30 +531,36 @@ function settleRetirement(key: string, record: CliLiveSessionRecord): Promise<vo
   if (record.cleanupPromise) {
     return record.cleanupPromise;
   }
+  exitingProcesses.add(record);
   const grace = setTimeout(() => {
     record.slowRetirement = true;
     admitWaitingStarts();
   }, IDLE_RETIREMENT_GRACE_MS);
   grace.unref();
-  record.cleanupPromise = Promise.resolve()
-    .then(async () => {
-      try {
-        await record.handle.waitForExit();
-      } catch (error) {
-        retiringSessions.delete(key);
-        detachUnconfirmedExit(record, error);
-        admitWaitingStarts();
-        throw error;
-      }
-      try {
-        await record.cleanup?.();
-      } finally {
-        retiringSessionHandles.delete(record.handle);
-        retiringSessions.delete(key);
+  record.cleanupPromise = Promise.resolve().then(async () => {
+    try {
+      await record.handle.waitForExit();
+    } catch (error) {
+      retiringSessions.delete(key);
+      detachUnconfirmedExit(record, error);
+      throw error;
+    } finally {
+      clearTimeout(grace);
+      exitingProcesses.delete(record);
+      if (!retiringSessions.has(key) || record.cleanup) {
         admitWaitingStarts();
       }
-    })
-    .finally(() => clearTimeout(grace));
+    }
+    try {
+      if (record.cleanup) {
+        await record.cleanup();
+      }
+    } finally {
+      retiringSessionHandles.delete(record.handle);
+      retiringSessions.delete(key);
+      admitWaitingStarts();
+    }
+  });
   void record.cleanupPromise.catch(logCleanupFailure);
   return record.cleanupPromise;
 }

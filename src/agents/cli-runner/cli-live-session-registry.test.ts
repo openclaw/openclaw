@@ -1063,6 +1063,47 @@ describe("generic plugin-owned live session registry", () => {
     expect(original.close).toHaveBeenCalledOnce();
   });
 
+  it("releases ordinary capacity at confirmed exit while keeping the owner in cleanup", async () => {
+    const held = createDeferred();
+    const cleanup = vi.fn(() => held.promise);
+    const retiring = await registeredOwner({ idle: true, deferExit: true, cleanup });
+    const spare = await registeredOwner({ idle: true });
+    for (let index = 2; index < 16; index++) {
+      await registeredOwner();
+    }
+    const unrelated = await createOwner();
+    const successor = await createOwner({ sessionId: retiring.sessionId });
+    const admitted = vi.fn();
+    const pending = unrelated.reserve().then(admitted);
+    let disposal: Promise<void> | undefined;
+    try {
+      await nextTurn();
+      expect(retiring.close).toHaveBeenCalledWith("idle");
+      expect(admitted).not.toHaveBeenCalled();
+      retiring.exited.resolve();
+      await nextTurn();
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(admitted).toHaveBeenCalledOnce();
+      expect(spare.close).not.toHaveBeenCalled();
+      expect(() => successor.register()).toThrow("cleanup has not settled");
+      unrelated.register();
+      const disposed = vi.fn();
+      disposal = disposeAllCliLiveSessions().then(disposed);
+      await nextTurn();
+      expect(disposed).not.toHaveBeenCalled();
+    } finally {
+      retiring.exited.resolve();
+      held.resolve();
+      await pending;
+      finishCliLiveSessionTurn(unrelated.controller.signal);
+      await disposal;
+    }
+    await successor.reserve();
+    successor.register();
+    expect(successor.capability.current()).toBe(successor.session);
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+
   it("does not replace an idle process until it has exited and the slot is reserved", async () => {
     const idle = await registeredOwner({ idle: true, deferExit: true });
     for (let index = 1; index < 16; index++) {
