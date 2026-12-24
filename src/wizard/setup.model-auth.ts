@@ -327,7 +327,8 @@ export async function runSetupModelAuthStep(params: {
     try {
       assertCurrent?.();
       const selectedAuthChoice = authChoice;
-      // Keeping the current model here would check a possibly paid model with the free sign-in.
+      // Keeping the current model would check a possibly paid model with the free sign-in, so a
+      // free choice returns its model to be selected for this agent below.
       const startsFree =
         resolveManifestProviderAuthChoice(selectedAuthChoice, {
           config: nextConfig,
@@ -346,8 +347,8 @@ export async function runSetupModelAuthStep(params: {
           agentId: target.agentId,
           agentDir: params.agentDir ?? target.agentDir,
           workspaceDir: target.workspaceDir,
-          setDefaultModel: true,
-          preserveExistingDefaultModel: !startsFree,
+          setDefaultModel: !startsFree,
+          preserveExistingDefaultModel: true,
           env,
           assertCurrent,
           ...(beforePersistentEffect ? { beforePersistentEffect } : {}),

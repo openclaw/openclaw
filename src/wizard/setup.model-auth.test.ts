@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
+import { resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import {
   applyLocalSetupWorkspaceConfig,
@@ -311,21 +312,31 @@ describe("runSetupModelAuthStep", () => {
   });
 
   it.each([
-    [true, false],
-    [undefined, true],
-  ])("with a free choice (%s), keeps the current model: %s", async (onboardingFree, keeps) => {
-    const config: OpenClawConfig = { agents: { defaults: { model: "openrouter/auto" } } };
+    ["the shared defaults", { defaults: { model: "openrouter/auto" }, entries: { ops: {} } }],
+    [
+      "its own entry",
+      { defaults: { model: "openai/shared" }, entries: { ops: { model: "openrouter/auto" } } },
+    ],
+  ])("selects the free model for an agent whose model is in %s", async (_case, agents) => {
     resolveManifestProviderAuthChoice.mockReturnValueOnce({
       pluginId: "openrouter",
       providerId: "openrouter",
-      methodId: "fixture",
-      choiceId: "openrouter-fixture",
-      choiceLabel: "Fixture",
-      ...(onboardingFree ? { onboardingFree } : {}),
+      methodId: "free",
+      choiceId: "openrouter-free",
+      choiceLabel: "Free",
+      onboardingFree: true,
     });
-    applyAuthChoice.mockResolvedValueOnce(candidate(config, []));
-    await runStep({ config, opts: { authChoice: "openrouter-fixture" } });
-    expectCall(applyAuthChoice, { preserveExistingDefaultModel: keeps });
+    const config: OpenClawConfig = { agents };
+    applyAuthChoice.mockResolvedValueOnce({
+      ...candidate(config),
+      agentModelOverride: "openrouter/free",
+    });
+    const result = await runStep({ config, opts: { authChoice: "openrouter-free" } });
+    expectCall(applyAuthChoice, { setDefaultModel: false });
+    expect(resolveAgentEffectiveModelPrimary(result.config, "ops")).toBe("openrouter/free");
+    if (agents.defaults.model === "openai/shared") {
+      expect(result.config.agents?.defaults?.model).toBe("openai/shared");
+    }
   });
 
   it("still fails loudly when the auth choice came from a flag", async () => {
