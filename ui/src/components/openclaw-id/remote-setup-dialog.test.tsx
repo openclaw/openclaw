@@ -1181,6 +1181,16 @@ it("keeps the saved kit when a profile changes after setup is saved", async () =
   expect(document.body.textContent).not.toContain("nothing was saved");
 });
 
+it.each([
+  ["first setup", first],
+  ["a saved setup", pendingSetup],
+])("explains why %s can't start before sign-in", async (_name, current) => {
+  open({ ...current, setupProblem: "Transport missing" });
+  await shows("Transport missing");
+  expect(account.signInWithOpenClawId).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toContain("Continue");
+});
+
 it("names a Discovery without v2 when it refuses the setup confirmation", async () => {
   const request = await readyToSwitch(upgrade("available"));
   request.mockRejectedValueOnce(discoveryUnavailable);
