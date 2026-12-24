@@ -1,4 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { getConsoleSettings } from "../logging/console.js";
+import { getFileLogLevel, resetLogger } from "../logging/logger.js";
 import { defaultRuntime } from "../runtime.js";
 import { captureEnv } from "../test-utils/env.js";
 import {
@@ -105,6 +107,7 @@ describe("tryRouteCli", () => {
       loggingState.forceConsoleToStderr = originalForceStderr;
     }
     originalEnv.restore();
+    resetLogger();
   });
 
   function expectNoBootstrap() {
@@ -313,7 +316,9 @@ describe("tryRouteCli", () => {
     },
   );
 
-  it("uses the last valid routed log level option", async () => {
+  it("uses the last valid routed log level option for lines after an earlier one", async () => {
+    const levels = () => [getFileLogLevel(), getConsoleSettings().level];
+    expect(levels()).not.toContain("trace");
     await expect(
       tryRouteCli(["node", "openclaw", "--log-level", "debug", "status", "--log-level=trace"]),
     ).resolves.toBe(true);
@@ -321,6 +326,7 @@ describe("tryRouteCli", () => {
     expect(ensureConfigReadyMock).not.toHaveBeenCalled();
     expect(runRouteMock).toHaveBeenCalledTimes(1);
     expect(process.env.OPENCLAW_LOG_LEVEL).toBe("trace");
+    expect(levels()).toEqual(["trace", "trace"]);
   });
 
   it("routes tui, chat, and terminal directly without banner or full config preflight", async () => {

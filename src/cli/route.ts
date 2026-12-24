@@ -1,6 +1,7 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { FLAG_TERMINATOR, isValueToken } from "../infra/cli-root-options.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { setEnvLogLevelOverride } from "../logging/env-log-level.js";
 import { type LogLevel, tryParseLogLevel } from "../logging/levels.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -619,7 +620,7 @@ export async function tryRouteCli(
     return false;
   }
   if (logLevel) {
-    process.env.OPENCLAW_LOG_LEVEL = logLevel;
+    setEnvLogLevelOverride(logLevel);
   }
   const startupPolicy = resolveCliStartupPolicy({
     argv,
