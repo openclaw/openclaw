@@ -220,8 +220,9 @@ be empty when the Stop dropped only queued work. The context carries
 every Gateway client Stop does.
 
 The hook runs before the stopped runs' own `agent_end`, and OpenClaw does not wait for
-it. Cancel detached work in the synchronous part of the handler. An error in the handler
-is logged and does not block the Stop.
+it. If a Stop ends only commands that a finished turn left running, that turn's
+`agent_end` has already fired. Cancel detached work in the synchronous part of the
+handler. An error in the handler is logged and does not block the Stop.
 
 ```typescript
 api.on("run_stopped", (event) => {
