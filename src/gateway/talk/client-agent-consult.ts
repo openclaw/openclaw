@@ -31,6 +31,7 @@ import {
 } from "../../sessions/session-controller.state.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { TALK_CLIENT_CONSULT_RUN_PREFIX } from "../../talk/agent-consult-identity.js";
 import {
   buildRealtimeVoiceAgentToolAuthorityOverlay,
   consultRealtimeVoiceAgentInSessionRuntime,
@@ -266,7 +267,7 @@ export function createTalkClientAgentConsultRunner(params: {
           storePath,
           messageProvider: "webchat",
           lane: "talk",
-          runIdPrefix: params.runIdPrefix ?? "talk-realtime-consult",
+          runIdPrefix: params.runIdPrefix ?? TALK_CLIENT_CONSULT_RUN_PREFIX,
           args: parsedArgs,
           transcript: params.initialItems,
           surface: params.surface ?? "a browser Talk session",

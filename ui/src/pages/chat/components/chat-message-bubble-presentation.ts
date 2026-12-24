@@ -1,7 +1,12 @@
-import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
+import {
+  readAssistantStreamSegmentIdentity,
+  readSessionMessageIdentity,
+} from "@openclaw/gateway-client/browser";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Accessor } from "solid-js";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
+import { TALK_CLIENT_CONSULT_RUN_PREFIX } from "../../../../../src/talk/agent-consult-identity.js";
 import { parseMarkdownJson } from "../../../components/markdown-json.ts";
 import type { MarkdownRenderOptions } from "../../../components/markdown-render-options.ts";
 import {
@@ -20,7 +25,10 @@ import {
   extractToolCardsCached,
   isToolCardError,
 } from "../../../lib/chat/tool-cards.ts";
-import { isProviderVoiceTranscript } from "../chat-assistant-reply.ts";
+import {
+  assistantMessageIsInterrupted,
+  isProviderVoiceTranscript,
+} from "../chat-assistant-reply.ts";
 import { isPendingSendMessage } from "../chat-thread-items.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
@@ -359,6 +367,21 @@ export function prepareGroupedMessage(
     visibleAttachments.length !== 0 ||
     assistantViewBlocks.length !== 0 ||
     inlineViewBlocks.length !== 0;
+  // Consult progress can repeat the spoken acknowledgement. Preserve its text
+  // behind a disclosure without treating similar wording as a delivery match.
+  const talkProgress =
+    role === "assistant" &&
+    (m.stopReason === undefined || m.stopReason === "stop") &&
+    Boolean(displayMarkdown.trim()) &&
+    !hasMediaContent &&
+    !hasToolCards &&
+    !asyncQuestions &&
+    asNullableRecord(m.openclawStreamFallback)?.source === "segment" &&
+    readAssistantStreamSegmentIdentity(message)?.runId?.startsWith(
+      `${TALK_CLIENT_CONSULT_RUN_PREFIX}-`,
+    ) &&
+    !assistantMessageIsInterrupted(message) &&
+    normalizedMessage.content.every((part) => part.type === "text");
   const isStandaloneToolMessage = standaloneToolSource && (hasToolCards || !hasMediaContent);
   const clawHubCards = normalizedMessage.content.filter((item) => item.type === "clawhub");
   const templatePluginCards = normalizedMessage.content.filter(
@@ -473,6 +496,7 @@ export function prepareGroupedMessage(
     normalizedRole,
     workspaceConflict,
     voiceTranscript,
+    talkProgress,
     isStandaloneToolMessage,
     toolCards,
     hasToolCards,

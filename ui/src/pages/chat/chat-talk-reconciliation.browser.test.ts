@@ -628,3 +628,56 @@ it.each(["direct", "gateway", "other", "ambiguous"])(
     await expect.poll(caption).toBe("Here is what I found.");
   },
 );
+
+it.each(["stop", undefined])(
+  "keeps the spoken acknowledgement visible and folds only Talk progress (%s)",
+  async (stopReason) => {
+    await page.viewport(390, 844);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:844px;width:100%";
+    document.body.append(fixture);
+    const runId = "talk-realtime-consult-42";
+    const segment = (id: string, owner: string, text: string) => ({
+      role: "assistant",
+      content: [{ type: "text", text }],
+      stopReason: "stop",
+      openclawStreamFallback: { source: "segment", itemId: id, replacementText: text },
+      __openclaw: { id, runId: owner },
+    });
+    const props = createChatProps({
+      paneId: "talk-progress",
+      transcript: createChatTranscript(() => "talk-progress", { canFollowEnd: () => true }),
+      messages: [
+        {
+          role: "assistant",
+          content: "I’ll check your calendar.",
+          __openclaw: { id: "voice:call:2" },
+        },
+        {
+          ...segment("progress", runId, "I’ll check your calendar and the conference program."),
+          stopReason,
+        },
+        {
+          role: "assistant",
+          content: "One confirmed event.",
+          __openclaw: { id: "answer", runId, runTerminal: true },
+        },
+        segment("typed", "typed-run", "Checking a different calendar."),
+        { ...segment("error", runId, "The calendar is unavailable."), stopReason: "error" },
+      ],
+    });
+    renderChatPropsInto(fixture, props);
+    const summaries = () =>
+      fixture!.querySelectorAll<HTMLElement>('summary[aria-label="Progress"]');
+    await expect.poll(() => summaries().length).toBe(1);
+    expect(fixture.textContent).toContain("One confirmed event.");
+    expect(fixture.textContent).toContain("I’ll check your calendar.");
+    expect(fixture.textContent).toContain("Checking a different calendar.");
+    const summary = summaries()[0]!;
+    const details = summary.closest("details");
+    expect(details?.textContent).toContain("the conference program");
+    expect(details?.open).toBe(false);
+    summary.click();
+    expect(details?.open).toBe(true);
+  },
+);

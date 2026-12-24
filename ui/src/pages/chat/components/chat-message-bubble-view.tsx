@@ -175,9 +175,13 @@ export function GroupedMessage(props: {
                           />
                         </ForwardedDescriptionDisclosure>
                       </Match>
-                      <Match when={state().voiceTranscript}>
+                      <Match when={state().voiceTranscript || state().talkProgress}>
                         <ChatBubbleActivity
-                          label={t("chat.messages.voiceTranscript")}
+                          label={
+                            state().voiceTranscript
+                              ? t("chat.messages.voiceTranscript")
+                              : t("chat.messages.talkProgress")
+                          }
                           open={props.options.searchResult}
                         >
                           <BubbleContents

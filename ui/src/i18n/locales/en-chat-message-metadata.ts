@@ -87,6 +87,7 @@ const enChatMessageMetadata = {
       fullContentLoadExhausted: "Couldn’t load the full message. Try again.",
       voiceNote: "Voice note",
       voiceTranscript: "Voice transcript",
+      talkProgress: "Progress",
       readAloud: "Read aloud",
       stopReading: "Stop reading",
       contextFor: "Message context for {timestamp}",
