@@ -4,6 +4,7 @@ import type { AssistantMessageExpansionState } from "../chat-message-recovery.ts
 export type MessageReplyTarget = ChatReplyTarget;
 
 export type MessageActionDetails = {
+  pluginMessageId?: string;
   copyMarkdown?: string;
   markdown?: string;
   readAloudText?: string;

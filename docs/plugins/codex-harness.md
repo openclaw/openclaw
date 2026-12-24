@@ -120,6 +120,8 @@ Pasted text saved as a `.txt` attachment is included as untrusted content, withi
 
 When the app-server runs on another machine, set `appServer.remoteWorkspaceRoot`. OpenClaw then transfers attachments over the connection, so you don't need a shared filesystem. It rejects symlinks and oversized files.
 
+For recordings on a shared Codex server, use a ChatGPT profile whose user and workspace Codex can verify. If you select an API key in OpenClaw, use a local Codex process for recordings. A shared server cannot confirm which key is active. Text messages still work.
+
 ## Threads and recovery
 
 | What happened                                                                                          | What to do                                                                                                                                                                                                         |

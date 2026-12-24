@@ -16,6 +16,7 @@ import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { WorkerTaskChannel } from "../../infra/worker-task-server.js";
 import { toAgentStoreSessionKey } from "../../routing/session-key.js";
+import { escapeRegExp } from "../../shared/regexp.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import {
   retainOpenClawAgentDatabaseReadOnly,
@@ -256,17 +257,51 @@ function* readSessionTranscriptSearch(
         ));
     const ranking = fullText.rank(textIndex, literalQuery);
     const expression = expressionBuilder<DB, "session_transcript_fts">();
-    const foldedText = expression.fn<string>("lower", ["text"]);
     const needles = substringTerms.map((term) =>
-      postgres ? term.toLowerCase() : term.replace(/[A-Z]/g, (letter) => letter.toLowerCase()),
+      postgres ? term.toLowerCase() : term.replace(/[A-ZＡ-Ｚ]/g, (letter) => letter.toLowerCase()),
     );
+    const loweredText = expression.fn<string>("lower", ["text"]);
+    let foldedText = loweredText;
+    const hasFullWidth = !postgres && needles.some((needle) => /[ａ-ｚ]/.test(needle));
+    if (hasFullWidth) {
+      for (const letter of new Set(needles.join("").match(/[ａ-ｚ]/g) ?? [])) {
+        foldedText = expression.fn<string>("replace", [
+          foldedText,
+          expression.val(letter.toUpperCase()),
+          expression.val(letter),
+        ]);
+      }
+    }
     const substringPositions = needles.map((needle) =>
       engineStringPosition(database.db, foldedText, expression.val(needle)),
     );
+    let substringMatches = substringPositions;
+    if (hasFullWidth) {
+      const patterns: string[] = [];
+      substringMatches = needles.flatMap((needle) => {
+        if (/[ａ-ｚ]/.test(needle)) {
+          patterns.push(
+            Array.from(needle, (letter) =>
+              /[a-zａ-ｚ]/.test(letter)
+                ? `[${letter}${letter.toUpperCase()}]`
+                : escapeRegExp(letter),
+            ).join(""),
+          );
+          return [];
+        }
+        return [engineStringPosition(database.db, loweredText, expression.val(needle))];
+      });
+      substringMatches.push(
+        expression.fn<number>("openclaw_transcript_match", [
+          expression.ref("text"),
+          expression.val(JSON.stringify(patterns)),
+        ]),
+      );
+    }
     const indexedMatch = useFts ? [fullText.match(textIndex, literalQuery)] : [];
     const match = expression.and([
       ...indexedMatch,
-      ...substringPositions.map((position) => expression(position, ">", 0)),
+      ...substringMatches.map((position) => expression(position, ">", 0)),
     ]);
     const recent = params.order === "recent";
     const timestampColumn = expression.ref("session_transcript_fts.timestamp");

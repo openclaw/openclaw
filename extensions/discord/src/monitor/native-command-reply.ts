@@ -4,6 +4,7 @@ import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-run
 import { renderPresentationForDelivery } from "openclaw/plugin-sdk/interactive-runtime";
 import {
   buildOutboundMediaLoadOptions,
+  extractOriginalFilename,
   type OutboundMediaAccess,
 } from "openclaw/plugin-sdk/media-runtime";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
@@ -269,12 +270,13 @@ export async function deliverDiscordInteractionReply(params: {
         };
       } catch (error) {
         logVerbose(`discord: interaction media not attached: ${String(error)}`);
+        const name = (URL.canParse(url) ? new URL(url).pathname : url)
+          .split(/[\\/]/)
+          .findLast(Boolean);
         mediaFailures[index] = {
           code: "delivery-failed",
           kind: "document",
-          label:
-            (URL.canParse(url) ? new URL(url).pathname : url).split(/[\\/]/).findLast(Boolean) ??
-            `Attachment ${index + 1}`,
+          label: name ? extractOriginalFilename(name) : `Attachment ${index + 1}`,
         };
         return undefined;
       }

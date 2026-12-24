@@ -14,7 +14,7 @@ type GatewayLogEvent = {
 
 export function parseIOSSimulatorTiming(line: string) {
   const match =
-    /^OPENCLAW_SIMULATOR_TIMING phase=(cold-boot|configure|ready|verify) seconds=(\d+\.\d{3}) exit=(\d{1,3})$/u.exec(
+    /^OPENCLAW_SIMULATOR_TIMING phase=(configure|ready|verify) seconds=(\d+\.\d{3}) exit=(\d{1,3})$/u.exec(
       line,
     );
   if (!match || Number(match[3]) > 255 || !Number.isFinite(Number(match[2]))) {

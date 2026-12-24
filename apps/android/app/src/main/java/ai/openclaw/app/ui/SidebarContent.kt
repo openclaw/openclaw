@@ -847,6 +847,7 @@ internal fun OpenClawSidebar(
       recentFirst = true,
       nowMs = sessionNowMs,
       personalPins = personalPins,
+      searchQuery = searchState.query,
     )
 
   Column(

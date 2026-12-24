@@ -343,6 +343,7 @@ const startupEnglish = {
     socketTimeout: "gateway websocket opening timed out after {milliseconds}ms",
   },
   pluginUi: {
+    messageActions: "More answer actions",
     retryView: "Retry plugin view",
     inlineLoading: "Loading plugin view…",
     inlineUnavailable:

@@ -137,7 +137,7 @@ it.each([
     canUpdate ? ["Update"] : [],
   );
   expect([...card.querySelectorAll("code")].map((code) => code.textContent)).toEqual(
-    canUpdate ? [] : ["openclaw update", "openclaw node restart"],
+    canUpdate ? [] : ["openclaw node stop", "openclaw update", "openclaw node start"],
   );
 });
 

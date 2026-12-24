@@ -429,6 +429,7 @@ export function createSessionRowProjectionFixture(params: {
           )
         : consume(),
     needsSelectionPreparation: () => false,
+    needsEntryPreparation: () => false,
     prepareMembership: () => Promise.resolve(),
     needsMembershipPreparation: () => false,
     sessionGroupTargets: () => {

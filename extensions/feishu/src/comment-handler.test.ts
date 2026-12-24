@@ -1,8 +1,9 @@
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { resolveCommandAuthorizationAsync } from "openclaw/plugin-sdk/command-auth-native";
+import { buildAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClawdbotConfig, PluginRuntime } from "../runtime-api.js";
+import type { ClawdbotConfig } from "../runtime-api.js";
 import { createFeishuTestRoute } from "./bot.test-support.js";
 import { handleFeishuCommentEvent } from "./comment-handler.js";
 import { setFeishuRuntime } from "./runtime.js";
@@ -63,14 +64,7 @@ function useRuntime(
     config: { current: vi.fn(() => currentCfg) },
     channel: {
       routing: {
-        buildAgentSessionKey: vi.fn(
-          ({
-            agentId,
-            channel,
-            peer,
-          }: Parameters<PluginRuntime["channel"]["routing"]["buildAgentSessionKey"]>[0]) =>
-            `agent:${agentId}:${channel}:${peer?.kind ?? "direct"}:${peer?.id ?? "peer"}`,
-        ),
+        buildAgentSessionKey,
         resolveAgentRoute: vi.fn(() =>
           createFeishuTestRoute({
             sessionKey: "agent:main:feishu:direct:ou_sender",
@@ -125,24 +119,14 @@ describe("handleFeishuCommentEvent", () => {
     vi.resetModules();
   });
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    dispatchInboundMessageMock.mockResolvedValue({
-      queuedFinal: true,
-      counts: { tool: 0, block: 0, final: 1 },
-    });
-    currentRuntimeConfig = buildConfig();
-    maybeCreateDynamicAgentMock.mockImplementation(async ({ cfg }) => ({
-      created: false,
-      updatedCfg: cfg,
-    }));
+  function mockCommentTurn(fileType: string, commentId: string, replyId?: string) {
     resolveDriveCommentEventTurnMock.mockResolvedValue({
       eventId: "evt_1",
       messageId: "drive-comment:evt_1",
-      commentId: "comment_1",
-      replyId: "reply_1",
+      commentId,
+      replyId,
       fileToken: "doc_token_1",
-      fileType: "docx",
+      fileType,
       isWholeComment: false,
       senderId: "ou_sender",
       senderUserId: "on_sender_user",
@@ -155,6 +139,20 @@ describe("handleFeishuCommentEvent", () => {
       targetReplyText: "latest reply",
       senderReplyText: "latest reply",
     });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    dispatchInboundMessageMock.mockResolvedValue({
+      queuedFinal: true,
+      counts: { tool: 0, block: 0, final: 1 },
+    });
+    currentRuntimeConfig = buildConfig();
+    maybeCreateDynamicAgentMock.mockImplementation(async ({ cfg }) => ({
+      created: false,
+      updatedCfg: cfg,
+    }));
+    mockCommentTurn("docx", "comment_1", "reply_1");
     deliverCommentThreadTextMock.mockResolvedValue({
       delivery_mode: "reply_comment",
       reply_id: "r1",
@@ -194,11 +192,33 @@ describe("handleFeishuCommentEvent", () => {
       expect.objectContaining({
         route: {
           agentId: "main",
-          sessionKey: "agent:main:feishu:direct:comment-doc:docx:doc_token_1",
+          sessionKey: "agent:main:feishu:default:direct:comment-doc:docx:doc_token_1",
         },
       }),
     );
   });
+
+  it.each([
+    ["bitable", "101", undefined, "comment:bitable:doc_token_1:101"],
+    ["bitable", "101", "reply_2", "comment:bitable:doc_token_1:101"],
+    ["bitable", "102", undefined, "comment:bitable:doc_token_1:102"],
+    ["doc", "101", undefined, "comment-doc:doc:doc_token_1"],
+    ["docx", "102", "reply_2", "comment-doc:docx:doc_token_1"],
+  ] as const)(
+    "routes %s comment %s (reply %s) to the expected conversation",
+    async (fileType, commentId, replyId, peerId) => {
+      mockCommentTurn(fileType, commentId, replyId);
+      await handleComment();
+      expect(dispatchInboundMessageMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          ctx: expect.objectContaining({
+            SessionKey: `agent:main:feishu:default:direct:${peerId}`,
+            To: `comment:${fileType}:doc_token_1:${commentId}`,
+          }),
+        }),
+      );
+    },
+  );
 
   it.each([
     { name: "textless reply", text: "", author: "ou_sender", named: true, expected: "" },
