@@ -19,7 +19,6 @@ type PairingChallengeParams = {
     meta?: PairingMeta;
   }) => Promise<PairingRequestUpsertResult>;
   sendPairingReply: (text: string) => Promise<void>;
-  showPendingCode?: boolean;
   buildReplyText?: (params: { code: string; senderIdLine: string }) => string;
   onCreated?: (params: { code: string }) => void;
   onReplyError?: (err: unknown) => void;
@@ -33,7 +32,7 @@ export async function issuePairingChallenge(
     meta: params.meta,
   });
   const accountId = params.accountId ? normalizeAccountId(params.accountId) : undefined;
-  if (!created && (refused || !params.showPendingCode || !code)) {
+  if (!created) {
     if (refused === "queue-full") {
       log.warn("DM pairing request refused: queue-full", {
         channel: params.channel,
@@ -51,6 +50,7 @@ export async function issuePairingChallenge(
     }
     return { created: false };
   }
+  params.onCreated?.({ code });
   async function runPairingRequestedHook(): Promise<void> {
     const hookRunner = getGlobalHookRunner();
     if (!hookRunner?.hasHooks("channel_pairing_requested")) {
@@ -71,10 +71,7 @@ export async function issuePairingChallenge(
       },
     );
   }
-  if (created) {
-    params.onCreated?.({ code });
-    void runPairingRequestedHook().catch(() => undefined);
-  }
+  void runPairingRequestedHook().catch(() => undefined);
   const replyText =
     params.buildReplyText?.({ code, senderIdLine: params.senderIdLine }) ??
     buildPairingReply({
@@ -87,5 +84,5 @@ export async function issuePairingChallenge(
   } catch (err) {
     params.onReplyError?.(err);
   }
-  return created ? { created, code } : { created };
+  return { created: true, code };
 }

@@ -151,7 +151,7 @@ async function sendLineHandlerText(params: {
 async function sendLinePairingReply(params: {
   senderId: string;
   replyToken?: string;
-  showPendingCode: boolean;
+  authorizeRecovery?: () => Promise<boolean>;
   context: LineHandlerContext;
 }): Promise<void> {
   const { senderId, replyToken, context } = params;
@@ -162,32 +162,50 @@ async function sendLinePairingReply(params: {
       return "lineUserId";
     }
   })();
+  const senderIdLine = `Your ${idLabel}: ${senderId}`;
+  const sendPairingReply = (text: string) =>
+    sendLineHandlerText({
+      context,
+      text,
+      replyToken,
+      pushTarget: params.authorizeRecovery ? undefined : `line:${senderId}`,
+      authorize: params.authorizeRecovery,
+      logLabel: `line pairing reply failed for ${senderId}`,
+    });
+
+  let pendingCode: string | undefined;
   await createChannelPairingChallengeIssuer({
     channel: "line",
     accountId: context.account.accountId,
-    upsertPairingRequest: ({ id, meta }) =>
-      upsertChannelPairingRequest({
+    upsertPairingRequest: async ({ id, meta }) => {
+      const request = await upsertChannelPairingRequest({
         channel: "line",
         id,
         accountId: context.account.accountId,
         meta,
-      }),
+      });
+      if (params.authorizeRecovery && !request.created && !request.refused) {
+        pendingCode = request.code;
+      }
+      return request;
+    },
   })({
     senderId,
-    senderIdLine: `Your ${idLabel}: ${senderId}`,
-    showPendingCode: params.showPendingCode,
+    senderIdLine,
     onCreated: () => {
       logVerbose(`line pairing request sender=${senderId}`);
     },
-    sendPairingReply: (text) =>
-      sendLineHandlerText({
-        context,
-        text,
-        replyToken,
-        pushTarget: params.showPendingCode ? undefined : `line:${senderId}`,
-        logLabel: `line pairing reply failed for ${senderId}`,
-      }),
+    sendPairingReply,
   });
+  if (pendingCode) {
+    await sendPairingReply(
+      getLineRuntime().channel.pairing.buildPairingReply({
+        channel: "line",
+        idLine: senderIdLine,
+        code: pendingCode,
+      }),
+    );
+  }
 }
 
 function isLineEventAdmitted(access: ResolvedChannelMessageIngress): boolean {
@@ -269,15 +287,6 @@ async function resolveLineEventAdmission(
       },
     });
   let access = await resolveAccess();
-  const showPendingCode = event.type === "postback" && event.postback.data === "line.pairing=show";
-  if (
-    showPendingCode &&
-    (event.source?.type !== "user" ||
-      !event.replyToken ||
-      access.senderAccess.decision !== "pairing")
-  ) {
-    return null;
-  }
   if (isGroup && event.type === "message" && isLineEventAdmitted(access)) {
     preparedRoute = await prepareLineInboundRoute({ source: event.source, cfg, account });
     const mentionRegexes = buildMentionRegexes(cfg, preparedRoute.mentionAgentId);
@@ -359,9 +368,19 @@ async function resolveLineEventAdmission(
       logVerbose("Blocked line sender (dmPolicy: pairing, no sender ID)");
       return null;
     }
+    const recover =
+      event.type === "message" &&
+      event.source?.type === "user" &&
+      event.message.type === "text" &&
+      event.message.text === "OPENCLAW PAIRING CODE";
+    if (recover && (event.mode !== "active" || !event.replyToken)) {
+      return null;
+    }
     await sendLinePairingReply({
       senderId,
-      showPendingCode,
+      authorizeRecovery: recover
+        ? async () => (await resolveAccess()).senderAccess.decision === "pairing"
+        : undefined,
       replyToken: "replyToken" in event ? event.replyToken : undefined,
       context,
     });

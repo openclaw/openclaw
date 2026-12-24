@@ -1,5 +1,6 @@
 import { HTTPFetchError, type webhook } from "@line/bot-sdk";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import { buildPairingReply } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -360,7 +361,10 @@ describe("handleLineWebhookEvents", () => {
     logVerboseMock.mockClear();
     setLineRuntime(
       createPluginRuntimeMock({
-        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+        channel: {
+          inbound: { buildContext: buildChannelInboundEventContext },
+          pairing: { buildPairingReply },
+        },
       }),
     );
     pairingDeliveryMocks.pushMessageLine.mockReset().mockImplementation(async () => {
@@ -462,19 +466,25 @@ describe("handleLineWebhookEvents", () => {
     },
   );
 
-  it("shows the pending code on a private menu tap without pushing on a rejected reply", async () => {
+  it("recovers only the sender's pending code on an exact private request without a push", async () => {
     const { receive, processMessage, context } = createHarness({ dmPolicy: "pairing" });
     context.account.accountId = "work";
     upsertPairingRequestMock.mockResolvedValue({ code: "PEND2345", created: false });
     pairingDeliveryMocks.replyMessageLine.mockRejectedValueOnce(replyHttpError(400, "Bad Request"));
-    await receive(textEvent("text", "user-one", "text-event", "line.pairing=show"));
-    await receive({ ...postbackEvent("menu", "line.pairing=show"), replyToken: "tap-token" });
 
+    await receive(textEvent("extra", "user-one", "extra-event", "OPENCLAW PAIRING CODE user-two"));
+    await receive(postbackEvent("postback", "OPENCLAW PAIRING CODE"));
+    await receive({
+      ...textEvent("request", "user-one", "request-event", "OPENCLAW PAIRING CODE"),
+      replyToken: "fresh-token",
+    });
+
+    expect(upsertPairingRequestMock).toHaveBeenCalledTimes(3);
     expect(upsertPairingRequestMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ channel: "line", accountId: "work", id: "user-one" }),
     );
     expect(pairingDeliveryMocks.replyMessageLine).toHaveBeenCalledExactlyOnceWith(
-      "tap-token",
+      "fresh-token",
       [{ type: "text", text: expect.stringContaining("PEND2345") }],
       expect.objectContaining({ accountId: "work" }),
     );
@@ -482,21 +492,39 @@ describe("handleLineWebhookEvents", () => {
     expect(processMessage).not.toHaveBeenCalled();
   });
 
-  it("keeps the pairing menu out of groups, admitted conversations and events without a reply token", async () => {
-    const { receive, processMessage } = createHarness({ dmPolicy: "pairing", groupPolicy: "open" });
-    const action = "line.pairing=show";
-    await receive({ ...postbackEvent("missing", action), replyToken: undefined });
-    await receive(
-      postbackEvent("group", action, { type: "group", groupId: "g", userId: "user-one" }),
-    );
+  it("skips recovery when the sender gains access during the pairing lookup", async () => {
+    const { receive, processMessage } = createHarness({ dmPolicy: "pairing" });
+    upsertPairingRequestMock.mockImplementationOnce(async () => {
+      readAllowFromStoreMock.mockResolvedValue(["user-one"]);
+      return { code: "PEND2345", created: false };
+    });
+    await receive(textEvent("race", "user-one", "race-event", "OPENCLAW PAIRING CODE"));
+
+    expect(upsertPairingRequestMock).toHaveBeenCalledOnce();
+    expect(pairingDeliveryMocks.replyMessageLine).not.toHaveBeenCalled();
+    expect(pairingDeliveryMocks.pushMessageLine).not.toHaveBeenCalled();
+    expect(processMessage).not.toHaveBeenCalled();
+  });
+
+  it("leaves admitted messages alone and ignores a recovery request without a reply token", async () => {
+    const { receive, processMessage } = createHarness({
+      dmPolicy: "pairing",
+      groupPolicy: "open",
+      requireMention: false,
+    });
+    const text = "OPENCLAW PAIRING CODE";
+    await receive({
+      ...textEvent("missing", "user-one", "missing-event", text),
+      replyToken: undefined,
+    });
+    await receive(createHistoryEvent("group-1", "user-one", "m-group", text, 1000));
     readAllowFromStoreMock.mockResolvedValue(["user-one"]);
-    await receive(postbackEvent("admitted", action));
+    await receive(textEvent("allowed", "user-one", "allowed-event", text));
 
     expect(upsertPairingRequestMock).not.toHaveBeenCalled();
     expect(pairingDeliveryMocks.replyMessageLine).not.toHaveBeenCalled();
     expect(pairingDeliveryMocks.pushMessageLine).not.toHaveBeenCalled();
-    expect(buildLinePostbackContextMock).not.toHaveBeenCalled();
-    expect(processMessage).not.toHaveBeenCalled();
+    expect(processMessage).toHaveBeenCalledTimes(2);
   });
 
   it("does not authorize DM senders from another account's pairing-store entries", async () => {
