@@ -196,7 +196,7 @@ export const telegramSetupWizard: ChannelSetupWizard = {
         next = applyTelegramAllowFrom(next, accountId, [ownerId]);
       }
     }
-    if (shouldShowTelegramDmAccessWarning(account)) {
+    if (shouldShowTelegramDmAccessWarning(mergeTelegramAccountConfig(next, accountId))) {
       await prompter.note(
         buildTelegramDmAccessWarningLines(accountId).join("\n"),
         "Telegram DM access warning",

@@ -48,7 +48,10 @@ async function runSetup(params: {
   await new Promise<void>((resolve) => {
     server.listen(0, "127.0.0.1", resolve);
   });
-  close = () => new Promise((resolve) => server.close(() => resolve()));
+  close = () =>
+    new Promise((resolve) => {
+      server.close(() => resolve());
+    });
   const apiRoot = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   vi.mocked(probeTelegram).mockResolvedValue({
     ok: true,
@@ -87,7 +90,7 @@ describe("connecting your own Telegram account during setup", () => {
   });
 
   it("allows only the account that sent the one-time code privately", async () => {
-    const { telegram, questions, offsets } = await runSetup({
+    const { telegram, questions, offsets, prompter } = await runSetup({
       messages: (code) => [
         { text: "/start", id: 1 },
         { text: "/start wrong", id: 2 },
@@ -99,6 +102,7 @@ describe("connecting your own Telegram account during setup", () => {
     expect(telegram).toMatchObject({ dmPolicy: "allowlist", allowFrom: ["42"] });
     expect(questions).toContain("That was Sam (42). Allow only this account to message @my_bot?");
     expect(offsets).toEqual([undefined, 15]);
+    expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Telegram DM access warning");
   });
 
   it("changes no access when the person says it was not them", async () => {
