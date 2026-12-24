@@ -967,11 +967,11 @@ it("skips automatic subagent settlement for async follow-ups to independent sess
         await start(parentKey, `${marker}_STEER_BUSY`);
         await busyTurn;
         await expectProofIdle();
+        expect(steerSpy).toHaveBeenCalledOnce();
       } finally {
         releaseBusy.resolve();
         steerSpy.mockRestore();
       }
-      expect(steerSpy).toHaveBeenCalledOnce();
       expect(steerReceipt).toMatchObject({
         status: "accepted",
         sessionKey: childKey,
