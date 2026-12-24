@@ -48,6 +48,7 @@ import { findRetiredConfigUpgradeRequirement } from "./retired-config-formats.js
 import {
   webFetchRepairRefusal,
   preserveLegacyWebFetchProvider,
+  isVerifiedFreshFetchSource,
 } from "./web-fetch-provider-repair.js";
 
 export type AutomaticConfigRepairPlan = {
@@ -298,8 +299,7 @@ export async function planAutomaticConfigRepair(
           env,
           preserveImplicitPrimary,
           onAdvisory: options?.onAdvisory,
-          verifiedFreshFetchSource:
-            snapshot.valid && startupState?.targets?.length === 0 && !startupState.legacySources,
+          verifiedFreshFetchSource: isVerifiedFreshFetchSource(snapshot, startupState),
           stateAppVersion: startupState ? (startupStateAppVersion ?? null) : undefined,
         },
         additionalMigration,

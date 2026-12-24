@@ -162,6 +162,12 @@ it("names the authoritative fetch edit on ordinary startup with an included lega
 
 it.each([
   "fresh",
+  "fresh-include",
+  "fresh-include-readonly",
+  ...(process.platform !== "win32" && process.getuid?.() !== 0
+    ? (["fresh-include-mode-readonly"] as const)
+    : []),
+  "fresh-meta-include",
   "keyless",
   "keyless-write-failure",
   "read-only",
@@ -173,10 +179,15 @@ it.each([
   await withOpenClawTestState(
     {
       label: "hosted-fetch-admission",
-      env: { OPENCLAW_CONFIG_READONLY: kind === "read-only" ? "1" : undefined },
+      env: {
+        OPENCLAW_CONFIG_READONLY:
+          kind === "read-only" || kind === "fresh-include-readonly" ? "1" : undefined,
+      },
     },
     async (state) => {
-      if (kind !== "fresh") {
+      const fresh = kind.startsWith("fresh"),
+        included = kind === "include" || kind.startsWith("fresh-include");
+      if (!fresh) {
         const db = openOpenClawStateDatabase({ env: state.env }).db;
         db.prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'").run(
           "2026.12.16",
@@ -186,6 +197,7 @@ it.each([
       const file = state.path("fetch-key.json");
       const ref = { source: "file" as const, provider: "fixture", id: "/key" };
       const raw = JSON.stringify({
+        ...(kind === "fresh-meta-include" ? { meta: { $include: "meta.json" } } : {}),
         ...(kind.startsWith("retry-") ? { meta: { lastTouchedVersion: "2026.12.16" } } : {}),
         ...(kind === "retry-file"
           ? {
@@ -195,12 +207,21 @@ it.each([
             }
           : {}),
         gateway: { mode: "local" },
-        tools: { web: { fetch: kind === "include" ? { $include: "fetch.json" } : {} } },
+        tools: { web: { fetch: included ? { $include: "fetch.json" } : {} } },
       });
       fs.mkdirSync(path.dirname(state.configPath), { recursive: true });
       fs.writeFileSync(state.configPath, raw);
-      if (kind === "include") {
-        fs.writeFileSync(path.join(path.dirname(state.configPath), "fetch.json"), "{}");
+      if (kind === "fresh-include-mode-readonly") {
+        fs.chmodSync(state.configPath, 0o444);
+      }
+      const metaLeaf = path.join(path.dirname(state.configPath), "meta.json");
+      if (kind === "fresh-meta-include") {
+        fs.writeFileSync(metaLeaf, "{}\n");
+      }
+      const leaf = path.join(path.dirname(state.configPath), "fetch.json");
+      const leafBytes = JSON.stringify({ maxChars: 4321 }, null, 2) + "\n";
+      if (included) {
+        fs.writeFileSync(leaf, leafBytes);
       }
       const providers = (
         [
@@ -226,7 +247,11 @@ it.each([
                 : "fixture",
         }),
       );
-      const guarded = kind !== "fresh";
+      const guarded =
+        !fresh ||
+        kind === "fresh-include-mode-readonly" ||
+        kind === "fresh-include-readonly" ||
+        kind === "fresh-meta-include";
       vi.spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync").mockResolvedValue(
         providers,
       );
@@ -278,6 +303,13 @@ it.each([
       }
       await start();
       const restarted = await read();
+      if (kind === "fresh-meta-include") {
+        expect(fs.readFileSync(metaLeaf, "utf8")).toBe("{}\n");
+      }
+      if (included) {
+        expect(fs.readFileSync(leaf, "utf8")).toBe(leafBytes);
+        expect(JSON.parse(firstBytes).tools.web.fetch).toEqual({ $include: "fetch.json" });
+      }
       if (kind === "retry-file") {
         expect(restarted.tools?.web?.fetch?.provider).toBeUndefined();
         expect(restarted.meta?.migrations?.webFetchProvider).toBeUndefined();
@@ -285,6 +317,9 @@ it.each([
       expect(requiresGatewayOnlyWebFetch(restarted)).toBe(guarded);
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(firstBytes);
       if (guarded) {
+        if (kind === "fresh-include-mode-readonly") {
+          fs.chmodSync(state.configPath, 0o600);
+        }
         fs.writeFileSync(
           state.configPath,
           JSON.stringify({

@@ -253,7 +253,18 @@ export async function upgradeStateDirectory(params: {
           ),
         );
       });
-      includeRepair = plan?.changes.length ? plan : undefined;
+      if (plan?.changes.length) {
+        includeRepair = plan;
+      } else if (!plan) {
+        const { planFreshIncludedWebFetchCompletion } =
+          await import("../commands/doctor/shared/web-fetch-provider-repair.js");
+        includeRepair = await planFreshIncludedWebFetchCompletion(
+          snapshot,
+          env,
+          inventory,
+          writeOptions,
+        );
+      }
     } catch (error) {
       if (!snapshot.valid) {
         throw error;
@@ -298,7 +309,7 @@ export async function upgradeStateDirectory(params: {
           );
       if (readOnly || mountRefusal) {
         if (
-          configRepair?.config.meta?.migrations?.webFetchProvider &&
+          (configRepair ?? includeRepair)?.config.meta?.migrations?.webFetchProvider &&
           requiresGatewayOnlyWebFetch(snapshot.sourceConfig)
         ) {
           convergenceClean = false;
@@ -803,7 +814,10 @@ export async function upgradeStateDirectory(params: {
                   plan: includeRepair,
                   jsonMode: true,
                 });
-                upgraded ||= repaired.repaired;
+                if (repaired.repaired) {
+                  fetchConfig = repaired.snapshot.config;
+                  upgraded = true;
+                }
                 for (const warning of repaired.warnings ?? []) {
                   log.warn(warning);
                 }

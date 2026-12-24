@@ -1,7 +1,10 @@
+import { constants as fsConstants } from "node:fs";
+import { access, stat } from "node:fs/promises";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { formatCliCommand } from "../../../cli/command-format.js";
 import { quoteCliArg } from "../../../cli/quote-cli-arg.js";
-import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { AUTO_MANAGED_CONFIG_META_PATHS } from "../../../config/io.meta.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.openclaw.js";
 import { coerceSecretRef, isLegacySecretRefEnvMarker } from "../../../config/types.secrets.js";
 import { compareOpenClawVersions } from "../../../config/version.js";
 import { completeWebFetchProviderMigration } from "../../../config/web-fetch-upgrade-routing.js";
@@ -12,6 +15,8 @@ import type {
 import { normalizeOptionalSecretInput } from "../../../utils/normalize-secret-input.js";
 import { VERSION } from "../../../version.js";
 import { readWebProviderEnvValue } from "../../../web/provider-runtime-shared.js";
+import type { LegacyConfigUpdatePlan } from "../legacy-config-repair.js";
+import { classifyConfigPathMigrationOwnership } from "./include-migration-ownership.js";
 
 type Decision = { warning: string; advisoryOnly: boolean } | "complete" | undefined;
 const LAST_CREDENTIAL_ORDERED_FETCH_RELEASE = "2026.12.19";
@@ -226,4 +231,56 @@ export async function preserveLegacyWebFetchProvider(
     };
   }
   return { config, changes: [], warnings: [`${plan.warning} ${fetchOptOutHelp(config, env)}`] };
+}
+
+export function isVerifiedFreshFetchSource(
+  snapshot: ConfigFileSnapshot,
+  state?: { targets?: readonly unknown[]; legacySources?: boolean },
+) {
+  return snapshot.valid && state?.targets?.length === 0 && !state.legacySources;
+}
+
+export async function planFreshIncludedWebFetchCompletion(
+  snapshot: ConfigFileSnapshot,
+  env: NodeJS.ProcessEnv,
+  state: { stateAppVersion?: string; targets: readonly unknown[]; legacySources?: boolean },
+  identity: LegacyConfigUpdatePlan["includeIdentity"],
+): Promise<LegacyConfigUpdatePlan | undefined> {
+  if (
+    !isVerifiedFreshFetchSource(snapshot, state) ||
+    !snapshot.includeProvenance?.length ||
+    AUTO_MANAGED_CONFIG_META_PATHS.some(
+      (configPath) =>
+        classifyConfigPathMigrationOwnership({ snapshot, configPath }).kind !== "direct",
+    )
+  ) {
+    return undefined;
+  }
+  try {
+    const file = await stat(snapshot.path);
+    if (!file.isFile() || (file.mode & 0o222) === 0) {
+      return undefined;
+    }
+    await access(snapshot.path, fsConstants.W_OK);
+  } catch {
+    return undefined;
+  }
+  const result = await preserveLegacyWebFetchProvider(
+    snapshot.sourceConfig,
+    env,
+    state.stateAppVersion ?? null,
+    true,
+  );
+  return result.changes.length
+    ? {
+        snapshot,
+        config: result.config,
+        nextConfig: result.config,
+        changes: result.changes,
+        includeIdentity: {
+          includeFileHashesForWrite: identity.includeFileHashesForWrite,
+          includeFileTargetsForWrite: identity.includeFileTargetsForWrite,
+        },
+      }
+    : undefined;
 }
