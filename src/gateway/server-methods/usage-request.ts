@@ -16,6 +16,7 @@ import {
   type DateRange,
 } from "./usage-date-range.js";
 import {
+  isCompleteCostUsageSummary,
   loadCostUsageSummaryCached,
   readCachedCostUsageSummary,
   type CostUsageSummaryParams,
@@ -142,8 +143,7 @@ export const usageCostHandler = withUsageRequestBudget(
         if (!cached) {
           return undefined;
         }
-        const isComplete = !cached.cacheStatus || cached.cacheStatus.status === "fresh";
-        return isComplete
+        return isCompleteCostUsageSummary(cached)
           ? cached
           : {
               ...cached,

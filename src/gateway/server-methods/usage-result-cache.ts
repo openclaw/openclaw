@@ -348,6 +348,10 @@ export function readCachedCostUsageSummary(
   return isUsageCacheEntryMatch(entry, params.config, revision) ? entry.value : undefined;
 }
 
+export function isCompleteCostUsageSummary(result: CostUsageSummary): boolean {
+  return !result.cacheStatus || result.cacheStatus.status === "fresh";
+}
+
 export async function loadCostUsageSummaryCached(
   params: CostUsageSummaryParams,
 ): Promise<CostUsageSummary> {
@@ -367,7 +371,7 @@ export async function loadCostUsageSummaryCached(
             agentId: expectDefined(agentId, "non-aggregate usage agent id"),
             requestRefresh: true,
           }),
-    isComplete: (result) => !result.cacheStatus || result.cacheStatus.status === "fresh",
+    isComplete: isCompleteCostUsageSummary,
   });
 }
 
