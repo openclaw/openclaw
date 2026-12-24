@@ -561,40 +561,45 @@ export async function ensureCliLiveSessionMemory(
   if (minFreeBytes === 0) {
     return;
   }
-  const candidates = Array.from(liveSessions.values());
-  for (const [index, record] of candidates.entries()) {
-    if (record.cleanupPromise || !record.handle.isIdle()) {
-      continue;
+  const candidates = new Set(liveSessions.values());
+  const pending = new Set<Promise<void>>();
+  const nextIdle = () =>
+    Array.from(candidates).find((record) => !record.cleanupPromise && record.handle.isIdle());
+  for (;;) {
+    const record = nextIdle();
+    if (!record && !pending.size) {
+      break;
     }
     if (availableCliMemoryBytes() >= minFreeBytes) {
       return;
     }
-    cliBackendLog.warn(
-      `cli live session memory pressure: closing idle session activeSessions=${liveSessions.size}`,
-    );
     let recheck: NodeJS.Timeout | undefined;
     try {
       await waitForAdmission(
         context,
         signal,
         () => {
-          const retirement = closeRecord(record, "idle");
+          if (record) {
+            candidates.delete(record);
+            cliBackendLog.warn(
+              `cli live session memory pressure: closing idle session activeSessions=${liveSessions.size}`,
+            );
+            const retirement = closeRecord(record, "idle").finally(() => {
+              pending.delete(retirement);
+            });
+            pending.add(retirement);
+          }
           if (!isForegroundStart(context)) {
-            return retirement;
+            return Promise.race(pending);
           }
           const progress = createDeferredCore();
           recheck = setInterval(() => {
-            if (
-              availableCliMemoryBytes() >= minFreeBytes ||
-              candidates.some(
-                (other, i) => i > index && !other.cleanupPromise && other.handle.isIdle(),
-              )
-            ) {
+            if (availableCliMemoryBytes() >= minFreeBytes || nextIdle()) {
               progress.resolve();
             }
           }, IDLE_RETIREMENT_GRACE_MS);
           recheck.unref();
-          return Promise.race([retirement, progress.promise]);
+          return Promise.race([...pending, progress.promise]);
         },
         onWait,
       );

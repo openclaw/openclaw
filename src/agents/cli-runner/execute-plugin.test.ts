@@ -778,7 +778,7 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
-  it.each(["recovered", "second idle", "still low"] as const)(
+  it.each(["recovered", "second idle", "first exits last", "still low"] as const)(
     "rechecks foreground memory during a stalled eviction: %s",
     async (outcome) => {
       vi.useFakeTimers();
@@ -814,6 +814,16 @@ describe("plugin-owned CLI execution host boundary", () => {
         }
         await vi.advanceTimersByTimeAsync(1);
         expect(second.close).toHaveBeenCalledTimes(outcome === "recovered" ? 0 : 1);
+        if (outcome === "first exits last" || outcome === "still low") {
+          await vi.advanceTimersByTimeAsync(500);
+          expect(started).not.toHaveBeenCalled();
+          expect(settled).not.toHaveBeenCalled();
+          if (outcome === "first exits last") {
+            hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+          }
+          exit.resolve();
+          await vi.advanceTimersByTimeAsync(0);
+        }
         expect(started).toHaveBeenCalledTimes(outcome === "still low" ? 0 : 1);
         expect(settled).toHaveBeenCalledExactlyOnceWith(
           outcome === "still low"
