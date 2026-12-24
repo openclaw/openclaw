@@ -310,16 +310,18 @@ export function packTransformedFixture(candidateTarball, outputTarball, transfor
   if (source === output || fs.existsSync(output)) {
     throw new Error("future fixture output must be a new tarball path");
   }
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-future-update-"));
+  const root = fs.mkdtempSync(path.resolve(os.tmpdir(), "openclaw-future-update-"));
   try {
-    execFileSync("tar", ["-xzf", source, "-C", root]);
+    const compression =
+      process.platform === "linux" ? ["-I", "node update-fixture-gzip.mjs"] : ["-z"];
+    execFileSync("tar", [...compression, "-xf", source, "-C", root], { cwd: import.meta.dirname });
     const packageRoot = path.join(root, "package");
     const sourceVersion = readJson(path.join(packageRoot, "package.json")).version;
     const before = packageMembers(packageRoot);
     const details = transform(packageRoot, sourceVersion);
     const after = packageMembers(packageRoot);
-    const compression = process.platform === "linux" ? ["-I", "gzip -1"] : ["-z"];
     execFileSync("tar", [...compression, "-cf", output, "-C", root, "package"], {
+      cwd: import.meta.dirname,
       env: { ...process.env, COPYFILE_DISABLE: "1" },
     });
     return {
