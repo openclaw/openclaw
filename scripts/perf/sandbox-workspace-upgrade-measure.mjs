@@ -10,6 +10,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { parseJsonOutputValues } from "../e2e/lib/json-output.mjs";
+import {
+  resolveSandboxBenchmarkDockerSocket,
+  verifySandboxBenchmarkDockerDaemon,
+} from "./sandbox-benchmark-docker.mjs";
 import { assertSandboxUpgradeProjectFiles } from "./sandbox-workspace-upgrade-integrity.mjs";
 
 const { values } = parseArgs({
@@ -26,6 +30,8 @@ const { values } = parseArgs({
     files: { type: "string", default: "2048" },
     "large-bytes": { type: "string", default: "1073741824" },
     "sandbox-image": { type: "string" },
+    "docker-daemon-id": { type: "string" },
+    "docker-data-root": { type: "string" },
     "skip-interruption": { type: "boolean", default: false },
     output: { type: "string" },
   },
@@ -56,15 +62,17 @@ for (const arm of arms) {
 }
 const output = path.resolve(values.output);
 assert(!existsSync(output), "Output must be a new file");
-const endpoint = process.env.DOCKER_HOST;
-assert(endpoint?.startsWith("unix://"), "Set DOCKER_HOST to the disposable engine's Unix socket");
-const socket = endpoint.slice("unix://".length);
-assert.notEqual(socket, "/opt/mattermost/colima/clawframe/docker.sock");
-const environment = { ...process.env, DOCKER_HOST: endpoint };
+const socket = await resolveSandboxBenchmarkDockerSocket(process.env.DOCKER_HOST);
+const environment = { ...process.env, DOCKER_HOST: `unix://${socket}` };
 delete environment.DOCKER_CONTEXT;
 const run = (bin, args, options = {}) =>
   execFileSync(bin, args, { env: environment, encoding: "utf8", timeout: 600_000, ...options });
 const docker = (args, options) => run("docker", args, options);
+const engineInfo = await verifySandboxBenchmarkDockerDaemon(
+  docker,
+  values["docker-daemon-id"],
+  values["docker-data-root"],
+);
 const dockerAsync = (args, options = {}) =>
   promisify(execFile)("docker", args, {
     env: environment,
@@ -915,7 +923,6 @@ const distribution = (measurements) => {
 };
 const runFailures = [];
 try {
-  docker(["info", "--format", "{{.ID}}"]);
   await fs.mkdir(path.dirname(output), { recursive: true });
   await fs.writeFile(
     output,
@@ -923,6 +930,7 @@ try {
       type: "workload",
       expected,
       packageDigests,
+      engine: { id: engineInfo.ID, root: engineInfo.DockerRootDir },
       stable: values.stable,
       arms,
       pairs,

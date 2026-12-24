@@ -10,11 +10,13 @@ Gateway and verifies their original registry and physical generations. It then
 opens Files, checks the expected workspace layout, repeats ordinary Files access,
 and restarts the Gateway against the same state.
 
-Run only on a disposable Linux proof host with a development Docker daemon,
+Run only on a disposable Linux proof host with a task-owned Docker daemon,
 Node 24 or newer, npm, Git, tar, and sufficient disk for the two packages and
-images. Set `DOCKER_HOST` explicitly to its Unix socket. The script refuses the
-production Mattermost socket, creates task-specific containers and images, and
-removes only those resources. Package tarballs must contain
+images. The installed candidate receives the daemon's privileges. Set
+`DOCKER_HOST` to a dedicated, nondefault Unix socket and supply the expected
+daemon ID and data root from provisioning. The workload verifies the endpoint
+and requires an empty container inventory before launching any fixtures. It
+creates task-specific containers and images and removes only those resources. Package tarballs must contain
 `dist/build-info.json`; their commits are recorded and compared. Supply each
 archive's SHA-256 digest so the measured artifacts cannot change unnoticed.
 
@@ -60,8 +62,10 @@ assertions.
 Run the unpatched comparison with:
 
 ```bash
-DOCKER_HOST=unix:///var/run/docker.sock \
+DOCKER_HOST=unix:///proof/docker.sock \
   node scripts/perf/sandbox-workspace-upgrade-measure.mjs \
+  --docker-daemon-id "$PROOF_DOCKER_ID" \
+  --docker-data-root /proof/docker-data \
   --before /proof/packages/before.tgz \
   --before-sha256 <64-character-before-digest> \
   --after /proof/packages/after.tgz \

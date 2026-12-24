@@ -13,6 +13,10 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-config.mjs";
 import { parseJsonOutputValues } from "../e2e/lib/json-output.mjs";
+import {
+  resolveSandboxBenchmarkDockerSocket,
+  verifySandboxBenchmarkDockerDaemon,
+} from "./sandbox-benchmark-docker.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -48,16 +52,7 @@ const fixtureArm = values.layout === "current" ? "after" : "stable";
 assert(!values["legacy-source"] || (backend === "podman" && values.layout === "legacy"));
 let dockerHost = process.env.DOCKER_HOST;
 if (backend === "docker") {
-  assert(dockerHost?.startsWith("unix:///"), "Set DOCKER_HOST to the isolated test daemon");
-  const socket = await fs.realpath(dockerHost.slice("unix://".length));
-  assert((await fs.stat(socket)).isSocket(), "Docker endpoint is not a Unix socket");
-  assert(!socket.startsWith("/opt/mattermost/"), "Production Docker is forbidden");
-  for (const forbidden of ["/var/run/docker.sock", "/run/docker.sock"]) {
-    const resolved = await fs.realpath(forbidden).catch(() => path.resolve(forbidden));
-    assert.notEqual(socket, resolved, "Use a task-owned Docker daemon");
-  }
-  dockerHost = `unix://${socket}`;
-  assert(values["docker-daemon-id"] && values["docker-data-root"]);
+  dockerHost = `unix://${await resolveSandboxBenchmarkDockerSocket(dockerHost)}`;
   assert(values["sandbox-image-archive"]);
 }
 assert(process.getuid() !== 0, "Use a disposable unprivileged Linux user");
@@ -160,22 +155,20 @@ const execute = (bin, args, options = {}) =>
     ...options,
   }).then((x) => x.stdout);
 const engine = (args) => run(realEngine, [...engineArgs, ...args]);
-const engineInfo = JSON.parse(
-  engine(["info", "--format", backend === "docker" ? "{{json .}}" : "json"]),
-);
+const engineInfo =
+  backend === "docker"
+    ? await verifySandboxBenchmarkDockerDaemon(
+        engine,
+        values["docker-daemon-id"],
+        values["docker-data-root"],
+      )
+    : JSON.parse(engine(["info", "--format", "json"]));
 if (backend === "podman") {
   assert.equal(engineInfo.host.security.rootless, true);
   assert.equal(await fs.realpath(engineInfo.store.graphRoot), await fs.realpath(storageRoot));
   assert.equal(await fs.realpath(engineInfo.store.runRoot), await fs.realpath(storageRunRoot));
-} else {
-  assert.equal(engineInfo.ID, values["docker-daemon-id"], "Unexpected Docker daemon");
-  assert.equal(
-    await fs.realpath(engineInfo.DockerRootDir),
-    await fs.realpath(values["docker-data-root"]),
-    "Unexpected Docker data root",
-  );
+  assert.equal(engine(["ps", "-aq", "--no-trunc"]).trim(), "", "Test engine must be empty");
 }
-assert.equal(engine(["ps", "-aq", "--no-trunc"]).trim(), "", "Test engine must be empty");
 const json = (text) => {
   const results = parseJsonOutputValues(text);
   assert(results.length, "Missing JSON output");
@@ -529,6 +522,7 @@ async function assertPreserved(saved) {
     assert.equal(inspect(old.name).Id, old.id, "Private runtime generation changed");
     const row = rows.find((x) => x.containerName === old.name);
     assert(row, "Private runtime registration disappeared");
+    assert.equal(row.sessionKey, old.sessionKey, "Private runtime session registration changed");
     assert.equal(row.workspaceDir, old.workspaceDir);
   }
   assert.equal(
@@ -910,6 +904,12 @@ for line in sys.stdin:
     await fs.rm(path.join(proof, "measure"));
   }
   const summary = {};
+  const operations = new Set(
+    samples.flatMap((sample) =>
+      [sample.first, ...sample.warm].flatMap((turn) => Object.keys(turn.counts)),
+    ),
+  );
+  operations.delete("inspect");
   for (const arm of samples.length ? ["before", "after"] : []) {
     const a = samples.filter((x) => x.arm === arm);
     summary[arm] = {
@@ -926,12 +926,21 @@ for line in sys.stdin:
       firstRssMiB: stats(a.map((x) => x.first.rssMiB)),
       warmRssMiB: stats(a.flatMap((x) => x.warm.map((y) => y.rssMiB))),
       peakRssMiB: stats(a.map((x) => x.warm.at(-1).peakRssMiB)),
+      firstEngineMs: stats(a.map((x) => x.first.engineMs)),
+      warmEngineMs: stats(a.flatMap((x) => x.warm.map((y) => y.engineMs))),
       firstInspects: stats(a.map((x) => x.first.counts.inspect ?? 0)),
       warmInspects: stats(a.flatMap((x) => x.warm.map((y) => y.counts.inspect ?? 0))),
       healthMs: stats(
         a.flatMap((x) => [x.first, ...x.warm].flatMap((y) => y.health.map((z) => z.ms))),
       ),
     };
+    for (const operation of operations) {
+      const name = operation[0].toUpperCase() + operation.slice(1);
+      summary[arm][`first${name}Calls`] = stats(a.map((x) => x.first.counts[operation] ?? 0));
+      summary[arm][`warm${name}Calls`] = stats(
+        a.flatMap((x) => x.warm.map((y) => y.counts[operation] ?? 0)),
+      );
+    }
   }
   const regressions = [];
   for (const metric of Object.keys(summary.before ?? {})) {
