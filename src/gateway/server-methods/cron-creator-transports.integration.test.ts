@@ -12,6 +12,7 @@ import {
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
@@ -366,6 +367,50 @@ it("edits the requester’s personal automations from any conversation without b
     ownerProfileId: alice,
     owner: original.owner,
   });
+  const edit = (profileId: string, session: typeof byAlice, job: object, scopes?: string[]) =>
+    turn(
+      profileId,
+      session,
+      async (tools) => {
+        await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId: original.id, job });
+      },
+      "embedded",
+      false,
+      { scopes },
+    );
+  const stored = async () =>
+    expectDefined(
+      (await fixture.read()).find((job) => job.id === original.id),
+      "shared-chat watch",
+    );
+  const { source } = expectDefined((await stored()).operatorSource, "Alice's sign-in");
+  const admin = ["operator.admin", "operator.write"];
+  for (const [session, scopes, job] of [
+    [byAlice, undefined, { enabled: true }],
+    [byAlice, undefined, { schedule: { kind: "every", everyMs: 120_000 } }],
+    [byAlice, admin, { name: "Bob's label" }],
+    [byAlice, undefined, { enabled: false }],
+    [byBob, admin, { schedule: { kind: "every", everyMs: 180_000 } }],
+  ] as const) {
+    await edit(bob, session, job, scopes && [...scopes]);
+    const kept = await stored();
+    expect(kept.operatorSource, JSON.stringify(job)).toEqual({
+      source,
+      executionRevision: resolveCronOperatorExecutionRevision(kept),
+    });
+  }
+  expect(await stored()).toMatchObject({
+    enabled: false,
+    schedule: { everyMs: 180_000 },
+    name: original.name,
+    displayName: "Bob's label",
+    sourceConversation: original.sourceConversation,
+  });
+  const requester = async () => (await stored()).operatorSource?.source.snapshot.profileId;
+  await edit(bob, byAlice, { payload: { kind: "agentTurn", message: "Bob's instructions" } });
+  expect(await requester()).toBe(bob);
+  await edit(alice, byAlice, { schedule: { kind: "every", everyMs: 60_000 } });
+  expect(await requester()).toBe(alice);
   await ensureMcpLoopbackServer();
   try {
     await turn(

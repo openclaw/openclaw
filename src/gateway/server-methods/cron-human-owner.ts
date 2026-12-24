@@ -289,14 +289,36 @@ export function humanCronUpdatePatch(
   const patch: CronJobPatch = Object.fromEntries(
     Object.entries(submitted).filter(isPassiveControl),
   );
-  if (nameEntersPrompt(job) && patch.name !== undefined) {
-    const label = patch.name.trim();
-    if (label !== job.name && patch.displayName === undefined) {
-      patch.displayName = label;
-    }
-    delete patch.name;
-  }
+  keepPromptName(job, patch);
   return { patch, passiveHost };
+}
+
+export function keepPromptName(job: CronStoredJob, patch: CronJobPatch): void {
+  if (!nameEntersPrompt(job) || patch.name === undefined) {
+    return;
+  }
+  const label = patch.name.trim();
+  if (label !== job.name && patch.displayName === undefined) {
+    patch.displayName = label;
+  }
+  delete patch.name;
+}
+
+export function editsAnotherRequesterCronJob(
+  job: CronStoredJob,
+  editorProfileId: string | undefined,
+): boolean {
+  const source = job.operatorSource?.source;
+  if (!source || source.kind === "gateway") {
+    return false;
+  }
+  if (!editorProfileId) {
+    return true;
+  }
+  const editor = readResidentUserProfileId(editorProfileId) ?? editorProfileId;
+  return [job.ownerProfileId, source.snapshot.profileId].every(
+    (id) => !id || (readResidentUserProfileId(id) ?? id) !== editor,
+  );
 }
 
 export function assertHumanCronExecutionAccess(
