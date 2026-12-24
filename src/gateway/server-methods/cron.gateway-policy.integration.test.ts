@@ -51,6 +51,7 @@ import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lea
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createPluginServiceCronGetter } from "../../plugins/service-cron.js";
+import { connectUserModelAccount } from "../../state/user-model-accounts.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
@@ -1822,10 +1823,16 @@ it("offers account recovery only after a member’s saved device sign-in ends", 
 
 it("preserves an already-current administrator’s app grant on a control-only account save", async () => {
   await withSharedOwner(async ({ cron, rpc, admin, source, readJobs }) => {
+    const { authProfileId } = connectUserModelAccount({
+      ownerProfileId: "gateway-owner",
+      credential: { type: "api_key", provider: "fixture", key: "synthetic-account" },
+      assertCurrent() {},
+    });
+    const model = `fixture/model@${authProfileId}`;
     const { id } = await cron.add(
       {
         ...jobInput,
-        payload: { kind: "agentTurn", message: "Read the calendar", toolsAllow: [] },
+        payload: { kind: "agentTurn", message: "Read the calendar", model, toolsAllow: [] },
       },
       {
         ...ownedBy("gateway-owner", source),
@@ -1854,6 +1861,7 @@ it("preserves an already-current administrator’s app grant on a control-only a
     });
     await save({});
     const authorized = await stored();
+    expect(authorized.payload).toMatchObject({ model });
     expect(authorized.runtimeAuthority).toBeUndefined();
     expect(authorized.runtimeAuthorityRecoveryRequired).toBe(true);
     const runtimeAuthority = {

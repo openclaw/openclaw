@@ -73,6 +73,8 @@ const MCP_TOOL_APPROVAL_TOOL_PARAMS_DISPLAY_KEY = "tool_params_display";
 const MCP_TOOL_APPROVAL_SOURCE_KEY = "source";
 const MCP_TOOL_APPROVAL_CONNECTOR_SOURCE = "connector";
 const CODEX_APPS_SERVER_NAME = "codex_apps";
+const SCHEDULED_APPROVAL_REFUSAL =
+  "OpenClaw declined this request because saved automations cannot request interactive Codex plugin or app approval. Run the action in a chat to review it.";
 const COMPUTER_USE_APPROVAL_TITLE = "Computer Use approval";
 const EMPTY_OBJECT_SCHEMA: JsonObject = { type: "object", properties: {} };
 const PLUGIN_APP_ID_META_KEYS = ["app_id", "appId", "codex_app_id", "codexAppId"];
@@ -177,6 +179,15 @@ export async function routeCodexAppServerElicitationRequest(params: {
   }
 
   const dedicatedComputerUse = pluginResolution.kind === "computer-use";
+  if (
+    params.paramsForRun.trigger === "cron" &&
+    !dedicatedComputerUse &&
+    activePluginId === undefined
+  ) {
+    logPluginElicitationDecline("scheduled_authority_non_interactive", requestParams);
+    recordPolicyRefusal(SCHEDULED_APPROVAL_REFUSAL);
+    return handled(createCodexElicitationResponse("decline"));
+  }
   const approvalPrompt = dedicatedComputerUse
     ? computerUsePrompt
     : readApprovalElicitation(requestParams, { kind: "mcp" });
@@ -462,9 +473,7 @@ async function buildPluginPolicyElicitationResponse(params: {
     (params.entry.allowDestructiveActions ? "allow" : "deny");
   if (params.paramsForRun.trigger === "cron" && (!params.registeredNativeMcp || mode !== "allow")) {
     logPluginElicitationDecline("scheduled_authority_non_interactive", params.requestParams);
-    params.recordPolicyRefusal(
-      "OpenClaw declined this request because saved automations cannot request interactive Codex plugin or app approval. Run the action in a chat to review it.",
-    );
+    params.recordPolicyRefusal(SCHEDULED_APPROVAL_REFUSAL);
     return createCodexElicitationResponse("decline");
   }
   const meta = isJsonObject(params.requestParams._meta) ? params.requestParams._meta : {};

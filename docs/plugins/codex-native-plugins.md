@@ -140,7 +140,7 @@ apps and approval limits. Scheduled runs use those limits and your current polic
 
 - **Unattended calls:** hosted apps require approval-free access at creation and execution.
   Registered native MCP calls with `allow_destructive_actions: true` can proceed independently.
-  Interactive approval requests for native plugins and hosted apps are declined on every saved run, including **Run now**. The run history records the reason.
+  Interactive approval requests for native plugins and hosted apps, including requests with an unverified origin, are declined on every saved run, including **Run now**. The run history records the reason.
 - **Access loss:** a changed account or runtime, revoked app, narrower policy, or
   unavailable inventory stops app actions and reports how to restore access.
 - **`toolsAllow`:** a finite list must match the creator's available tools. If an
@@ -380,7 +380,7 @@ id, or an unsafe schema are declined under every value.
 
 OpenClaw verifies each native MCP call’s plugin and server independently.
 Unlisted, inactive, or unidentified plugins and undeclared servers are declined.
-Other unverified requests require one-time consent. Their custom forms must offer
+On interactive turns, other unverified requests require one-time consent. Saved automations decline them. Their custom forms must offer
 an explicit single-use choice. One-time responses omit unrelated fields and decline
 forms with incompatible required fields.
 Configured MCP servers keep their own policy, including with overlapping names.

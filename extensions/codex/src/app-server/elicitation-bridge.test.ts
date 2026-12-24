@@ -303,6 +303,27 @@ describe("Codex app-server elicitation bridge", () => {
     expectNoApproval();
   });
 
+  it.each(["native", "codex_apps"])(
+    "declines an unverified %s approval on a saved automation",
+    async (serverName) => {
+      mockApprovalDecision("plugin:unverified", "allow-once");
+      const onPolicyRefusal = vi.fn();
+      const result = await handleCodexAppServerElicitationRequest({
+        requestParams: buildCurrentCodexApprovalElicitation({ serverName }, {}),
+        paramsForRun: createParams(true),
+        getActiveMcpToolCall: () => undefined,
+        autoApproveMcpTools: true,
+        onPolicyRefusal,
+      });
+      expect(result).toEqual({ action: "decline", content: null, _meta: null });
+      expect(onPolicyRefusal).toHaveBeenCalledWith(
+        undefined,
+        expect.stringContaining("saved automations cannot request interactive"),
+      );
+      expectNoApproval();
+    },
+  );
+
   it.each(
     (["allow", "deny", "auto", "ask"] as const).flatMap((mode) =>
       [true, false].map((withGrant) => ({ mode, withGrant })),
@@ -830,17 +851,26 @@ describe("Codex app-server elicitation bridge", () => {
     mode?: "auto" | "prompt" | "approve";
     projectedMode?: "auto" | "prompt" | "approve";
     prompts: boolean;
+    scheduled?: boolean;
   }>([
     { fullPermission: true, projectedMode: "prompt", prompts: true },
     { fullPermission: true, mode: "approve", projectedMode: "prompt", prompts: false },
+    { fullPermission: true, projectedMode: "prompt", prompts: true, scheduled: true },
+    {
+      fullPermission: true,
+      mode: "approve",
+      projectedMode: "prompt",
+      prompts: false,
+      scheduled: true,
+    },
   ])(
-    "honors MCP posture and server overrides (full=$fullPermission, mode=$mode, projected=$projectedMode)",
-    async ({ fullPermission, mode, projectedMode, prompts }) => {
+    "honors MCP posture and server overrides (full=$fullPermission, mode=$mode, projected=$projectedMode, scheduled=$scheduled)",
+    async ({ fullPermission, mode, projectedMode, prompts, scheduled }) => {
       mockApprovalDecision("plugin:posture", "allow-once");
       const result = await handleCodexAppServerElicitationRequest({
         requestParams: { ...buildCurrentCodexApprovalElicitation(), serverName: "linear" },
         paramsForRun: {
-          ...createParams(),
+          ...createParams(scheduled),
           config: {
             mcp: {
               servers: {
