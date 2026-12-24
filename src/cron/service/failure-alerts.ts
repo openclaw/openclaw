@@ -399,18 +399,20 @@ type AlertRoute = Pick<ResolvedFailureAlert, "channel" | "to">;
 
 const ADDRESS_TOPIC = /:(?:(?:direct-)?topic:)?\d+$/i;
 
-function readTelegramChat({ channel, to = "" }: AlertRoute) {
+function readTelegramChat({ to = "" }: AlertRoute) {
   const chat = stripPrefixes(to, ["telegram", "tg", "group"]).replace(ADDRESS_TOPIC, "");
-  return ["telegram", "last"].includes(channel) && /^-?[1-9]\d*$/.test(chat) ? chat : undefined;
+  return /^-?[1-9]\d*$/.test(chat) ? chat : undefined;
 }
 
 /** One chat can have several names, so only channels and Telegram IDs prove that it changed. */
 function isAnotherChat(before: AlertRoute, after: AlertRoute) {
+  const channels = new Set([before.channel, after.channel]);
+  channels.delete("last");
   const from = readTelegramChat(before);
   const to = readTelegramChat(after);
   return (
-    (before.channel !== after.channel && before.channel !== "last" && after.channel !== "last") ||
-    (from !== undefined && to !== undefined && from !== to)
+    channels.size > 1 ||
+    (channels.has("telegram") && from !== undefined && to !== undefined && from !== to)
   );
 }
 
@@ -424,22 +426,16 @@ export function prepareDeclaredFailureAlert(
     return undefined;
   }
   const announcement = asAnnouncement(next);
-  const oldAlert =
-    original.threadId != null && resolveFailureAlert(state, asAnnouncement(previous));
-  const newAlert = oldAlert && resolveFailureAlert(state, announcement);
+  const oldAlert = original.threadId != null && resolveFailureAlert(state, previous);
+  const newAlert = oldAlert && resolveFailureAlert(state, next);
   const moved =
     oldAlert &&
     newAlert &&
     oldAlert.mode === "announce" &&
     newAlert.mode === "announce" &&
     isAnotherChat(oldAlert, newAlert);
-  if (
-    !moved &&
-    oldAlert &&
-    oldAlert.channel === "last" &&
-    oldAlert.to &&
-    oldAlert.to === delivery?.to
-  ) {
+  const before = original.threadId != null && resolveFailureAlert(state, asAnnouncement(previous));
+  if (!moved && before && before.channel === "last" && before.to && before.to === delivery?.to) {
     return undefined;
   }
   const candidate = { ...next, failureAlert: { ...original } };
@@ -451,10 +447,7 @@ export function prepareDeclaredFailureAlert(
     // The alert after retargeting below, which also drops an account of another channel.
     const settled = { ...failureAlert };
     clearRetargetedCronDeliveryAccount(settled, {}, oldAlert, newAlert, true);
-    const ownTopic = resolveFailureAlert(state, {
-      ...announcement,
-      failureAlert: settled,
-    })?.threadId;
+    const ownTopic = resolveFailureAlert(state, { ...next, failureAlert: settled })?.threadId;
     const destination = delivery?.failureDestination;
     // An account or channel of the carried alert can hide the topic of the new destination.
     const hidden =

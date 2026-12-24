@@ -524,6 +524,7 @@ it.each([
     41,
   ],
   ["keeps its topic when another channel reads a number", "whatsapp", "1", "1555", "-1555", 41],
+  ["keeps its topic when no channel says how to read a number", "last", b, "1555", "-1555", 41],
   ["keeps its topic when an ID gains a zero", tg, b, c, "-01003333333333", 41],
   ["keeps its topic when an address loses it", "last", b, "fixturechat:41", "fixturechat", 41],
   [
@@ -593,6 +594,25 @@ it.each([
     const saved = expectDefined(await readJob(fixture, job.id), "saved job");
     expect(saved.failureAlert).toEqual({ after: 1 });
     expect(resolveFailureAlert(fixture.state, saved)?.threadId).toBe(threadId);
+  });
+});
+
+it("keeps the topic when a muted report never named the old chat", async () => {
+  await withCronGatewayState(async (fixture) => {
+    fixture.state.deps.cronConfig = { delivery: { channel: tg, to: b, threadId: 77 } };
+    const alertTo = (to?: string) => ({
+      mode: "none" as const,
+      failureDestination: { mode: "announce" as const, channel: tg, to },
+    });
+    const input = makeCronJob({
+      id: crypto.randomUUID(),
+      declarationKey: crypto.randomUUID(),
+      delivery: alertTo(),
+      failureAlert: { after: 1, threadId: 41 },
+    });
+    const job = await fixture.cron.add(input);
+    await fixture.cron.add({ ...input, delivery: alertTo(c), failureAlert: undefined });
+    expect((await readJob(fixture, job.id))?.failureAlert).toEqual({ after: 1, threadId: 41 });
   });
 });
 
