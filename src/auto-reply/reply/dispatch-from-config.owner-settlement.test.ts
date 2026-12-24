@@ -31,8 +31,12 @@ import {
   getSessionControllerEntryForOperation,
   producerCompletionByOperation,
 } from "../../sessions/session-controller.state.js";
+import {
+  waitForReplyRunFollowupAdmission,
+  waitForSessionRunIdle,
+} from "../../sessions/session-controller.wait.js";
 import { SESSION_WATCHDOG_CLEANUP_MS } from "../../sessions/session-controller.watchdog-state.js";
-import { settleReplyDispatcher } from "../dispatch-dispatcher.js";
+import { settleReplyDispatcher, withReplyDispatcher } from "../dispatch-dispatcher.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 import {
   createDispatcher,
@@ -121,6 +125,70 @@ describe("dispatchReplyFromConfig owner settlement", () => {
     resetInboundDedupe();
     clearAgentHarnesses();
   });
+
+  it.each([
+    { finals: 1, last: "hangs", stop: false, maxWaitMs: 45_000 },
+    { finals: 2, last: "hangs", stop: false, maxWaitMs: 45_000 },
+    { finals: 2, last: "hangs", stop: true, maxWaitMs: 15_000 },
+    { finals: 2, last: "arrives", stop: false, maxWaitMs: 2_000 },
+  ])(
+    "lets the next message through within $maxWaitMs ms when the last of $finals final replies $last (stop=$stop)",
+    async ({ finals, last, stop, maxWaitMs }) => {
+      const sessionKey = `agent:main:last-final-${finals}-${last}-${stop}`;
+      const hang = createDeferred();
+      const hanging = createDeferred();
+      const stopTurn = new AbortController();
+      const texts = ["First answer.", "Second answer."].slice(0, finals);
+      const sent: Array<string | undefined> = [];
+      const dispatcher = createReplyDispatcher({
+        deliver: async (payload) => {
+          sent.push(payload.text);
+          if (payload.text === texts.at(-1)) {
+            hanging.resolve();
+            await (last === "hangs"
+              ? hang.promise
+              : new Promise((resolve) => {
+                  setTimeout(resolve, 2_000);
+                }));
+          }
+        },
+      });
+      let turn: Promise<void> | undefined;
+      vi.useFakeTimers();
+      try {
+        const startedAt = Date.now();
+        let nextMs: number | undefined;
+        turn = withReplyDispatcher({
+          dispatcher,
+          run: () =>
+            dispatchOwned({
+              sessionKey,
+              dispatcher,
+              replyResolver: async () => texts.map((text) => ({ text })),
+              replyOptions: { abortSignal: stopTurn.signal },
+            }),
+        }).then(
+          () => {},
+          () => {},
+        );
+        await hanging.promise;
+        if (stop) {
+          stopTurn.abort();
+        }
+        const next = waitForSessionRunIdle(sessionKey, 300_000)
+          .then(() => waitForReplyRunFollowupAdmission(sessionKey, 300_000))
+          .then(() => (nextMs = Date.now() - startedAt));
+        await vi.advanceTimersByTimeAsync(120_000);
+        await next;
+        expect(sent).toEqual(texts);
+        expect(nextMs).toBeLessThanOrEqual(maxWaitMs);
+      } finally {
+        hang.resolve();
+        vi.useRealTimers();
+        await turn;
+      }
+    },
+  );
 
   it("allows final delivery to await a visible successor after producer handoff", async ({
     signal,

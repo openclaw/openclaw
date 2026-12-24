@@ -17,10 +17,12 @@ import {
 } from "../../packages/gateway-protocol/src/schema/users.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { GatewayAuthConfig, GatewayOperatorRolesConfig } from "../config/types.gateway.js";
+import { loadCronJobsStore, resolveCronJobsStorePathAsync } from "../cron/store.js";
 import {
   loadOriginDeviceToken,
   storeOriginDeviceToken as seedOriginDeviceToken,
 } from "../infra/device-auth-store.js";
+import { issueDeviceBootstrapToken } from "../infra/device-bootstrap.js";
 import {
   loadOrCreateDeviceIdentity,
   publicKeyRawBase64UrlFromPem,
@@ -35,6 +37,10 @@ import {
 } from "../infra/device-pairing.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import {
+  CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES,
+  CONTROL_UI_OWNER_BOOTSTRAP_PROFILE,
+} from "../shared/device-bootstrap-profile.js";
 import { connectUserModelAccount } from "../state/user-model-accounts.js";
 import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
 import {
@@ -1070,6 +1076,45 @@ test.each(["ambient", "stored", "legacy-token"] as const)(
     });
   },
 );
+
+test("saves an automation from a browser paired with a one-time link over Tailscale", async () => {
+  await configureTailscale();
+  const login = "linked@example.test";
+  testTailscaleWhois.value = { login, name: "Linked Person" };
+  const identityPath = deviceIdentityPath("tailscale-link");
+  const { deviceId } = loadOrCreateDeviceIdentity({ path: identityPath });
+  const issued = await issueDeviceBootstrapToken({ profile: CONTROL_UI_OWNER_BOOTSTRAP_PROFILE });
+  const options = {
+    deviceIdentityPath: identityPath,
+    prePairDevice: false,
+    scopes: [...CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES],
+  };
+  await withIdentityServer(async ({ tailscale }) => {
+    const { connected } = await tailscale(login, { ...options, bootstrapToken: issued.token });
+    expectScopes(connected, options.scopes);
+    const { ws, connected: returning } = await tailscale(login, {
+      ...options,
+      deviceToken: responseAuth(connected)?.deviceToken,
+    });
+    expectScopes(returning, options.scopes);
+    const added = await rpcReq<{ id: string }>(ws, "cron.add", {
+      name: "Garden check",
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      payload: { kind: "agentTurn", message: "Check the garden." },
+      delivery: { mode: "none" },
+    });
+    expect(added).toMatchObject({ ok: true });
+    const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
+    expect(
+      jobs.find((job) => job.id === added.payload?.id)?.operatorSource?.source.snapshot,
+    ).toMatchObject({
+      authPolicy: { authMethod: "tailscale", verifiedIdentity: login },
+      device: { deviceId },
+    });
+  });
+});
 
 test("keeps Serve backgrounds scoped to the verified profile", async () => {
   const login = "background@example.com";

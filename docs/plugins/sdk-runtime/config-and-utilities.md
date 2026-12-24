@@ -287,6 +287,13 @@ invalid. It does not show that an event is trusted.
 `exclude`. Optional `includeTrusted` further restricts trusted events; an empty
 list accepts only untrusted events. Listeners receive frozen payloads.
 
+OpenClaw can load a second, read-only instance of your plugin in the same process.
+If `register()` subscribes in every mode, both instances receive each event with
+the same `seq`, and a module-level guard does not stop it, so a listener that
+records usage or cost counts events twice. Subscribe only when
+`api.registrationMode === "full"`, or from a service `start()`. See
+[Registration mode](/plugins/sdk-entrypoints/registration-mode#registration-mode).
+
 ## Darwin process inspection
 
 `openclaw/plugin-sdk/process-runtime` provides macOS process observations.
