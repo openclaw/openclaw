@@ -208,7 +208,7 @@ it("keeps a spoken response collapsed inside its saved consult answer", async ()
         .filter((range) =>
           fixture!.querySelector(summary)?.closest("details")?.contains(range.startContainer),
         )
-        .map((range) => range.toString().normalize("NFC")),
+        .map((range) => (range instanceof Range ? range.toString().normalize("NFC") : null)),
     )
     .toEqual(["visit the library café"]);
   expect(fixture.querySelectorAll(".chat-group.assistant")).toHaveLength(1);
