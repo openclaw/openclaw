@@ -621,8 +621,7 @@ async function notifyOnExit(
         originFacts: {
           operatorSource,
           sourceRunId: session.startedByRunId,
-          mcpTask:
-            session.mcpTask && session.exitReason === "spawn-error" ? "lost" : session.mcpTask,
+          mcpTask: session.mcpTask,
         },
       };
       await runOutsideAsyncWorkScope(() =>

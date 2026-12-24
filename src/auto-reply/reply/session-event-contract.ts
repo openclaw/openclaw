@@ -135,7 +135,7 @@ export type SessionEventOptions = {
   sourceRunId?: string;
   execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
-  mcpTask?: true | "lost";
+  mcpTask?: true;
   handoffLane?: ReplyRunLane;
   deliveryContext?: DeliveryContext;
   /** Conversation scope the producer verified, read by channel group tool policy. */

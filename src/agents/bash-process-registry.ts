@@ -796,7 +796,7 @@ export function acknowledgeNotifyOnExitFrom(
   session: ProcessSession,
   reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
 ): void {
-  if (matchesProcessOwner(session, reader)) {
+  if (!session.mcpTask && matchesProcessOwner(session, reader)) {
     session.terminalPollObserved = true;
     removeNotifyOnExit(session);
   }

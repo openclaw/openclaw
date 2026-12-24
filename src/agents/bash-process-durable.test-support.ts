@@ -975,11 +975,11 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
           JSON.stringify(
             await listSessionPendingInputs({ agentId: "main", sessionKey, sessionId }),
           );
-        for (let i = 0; i < 1_000 && !(await savedNotices()).includes('"mcpTask":"lost"'); i++) {
+        for (let i = 0; i < 1_000 && !(await savedNotices()).includes('"mcpTask":true'); i++) {
           await delay(10);
         }
         assert.match(await savedNotices(), /MCP job .* may have finished it/);
-        assert.match(await savedNotices(), /"mcpTask":"lost"/);
+        assert.match(await savedNotices(), /"mcpTask":true/);
         for (let i = 0; i < 1_000 && getFinishedSession(mcpJob.id); i++) {
           await delay(10);
         }

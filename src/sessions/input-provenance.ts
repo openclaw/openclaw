@@ -22,12 +22,8 @@ export type InputProvenance = {
   jobId?: string;
   runId?: string;
   completedToolCall?: { id: string; result: string };
-  mcpTask?: true | "lost";
+  mcpTask?: true;
 };
-
-export function readMcpTaskOrigin(value: unknown): InputProvenance["mcpTask"] {
-  return value === true || value === "lost" ? value : undefined;
-}
 
 export function isHostGeneratedInputProvenance(provenance: InputProvenance | undefined): boolean {
   return provenance?.kind === "internal_system" || provenance?.kind === "inter_session";
@@ -157,9 +153,8 @@ export function normalizeInputProvenance(value: unknown): InputProvenance | unde
       provenance.completedToolCall = { id, result };
     }
   }
-  const mcpTask = readMcpTaskOrigin(record.mcpTask);
-  if (mcpTask && isExecCompletionInputProvenance(provenance)) {
-    provenance.mcpTask = mcpTask;
+  if (record.mcpTask === true && isExecCompletionInputProvenance(provenance)) {
+    provenance.mcpTask = true;
   }
   return provenance;
 }

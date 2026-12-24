@@ -18,25 +18,23 @@ import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
-import * as controllerQueries from "../sessions/session-controller.queries.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { McpFollowedTask } from "./agent-bundle-mcp-types.js";
 import { captureExecRequestCancellation, drainAgentExecProcesses } from "./bash-process-control.js";
-import {
-  addSession,
-  appendOutput,
-  getFinishedSession,
-  listRunningSessions,
-  markExited,
-} from "./bash-process-registry.js";
-import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
+import { getFinishedSession, listRunningSessions } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import {
+  createCatalogCodeModeHarness,
+  mcpTool,
+  pluginTool,
+  resetCodeModeTestState,
+} from "./code-mode.test-support.js";
 import { detectImageReferences } from "./embedded-agent-runner/run/images.js";
+import { projectMcpCallToolResult } from "./mcp-content.js";
 import { followMcpTask } from "./mcp-task-background.js";
 import { createFollowedMcpTask } from "./mcp-task.js";
-import { resolveReplyExpectation } from "./reply-completion.js";
 import { createAgentRunRestartAbortError } from "./run-termination.js";
 
 afterEach(() => {
@@ -59,9 +57,10 @@ it.each(["finishes", "stopped", "unconfirmed", "restarting", "shutting down"] as
         { sessionId: "mcp-job", updatedAt: Date.now() },
       );
       const settled = { status: "completed", executionStarted: true, delivered: true } as const;
+      const withdraw = vi.fn(() => true);
       const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
         id: "turn",
-        cancel: () => true,
+        cancel: withdraw,
         accepted: Promise.resolve({ ok: true }),
         settled: Promise.resolve(settled),
       });
@@ -140,13 +139,16 @@ it.each(["finishes", "stopped", "unconfirmed", "restarting", "shutting down"] as
       expect(detectImageReferences(text).map(({ raw }) => raw)).toEqual(
         end === "unconfirmed" ? [] : [expect.stringMatching(/inbound/)],
       );
-      const log = await createProcessTool({ agentId: "main", scopeKey: sessionKey }).execute(
-        "read",
-        {
-          action: "log",
-          sessionId: job.id,
-        },
-      );
+      const reader = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+      const read = async (action: "poll" | "log") => {
+        const output = await reader.execute("read", { action, sessionId: job.id });
+        acknowledgeInternalToolResult(output);
+        return output;
+      };
+      await read("poll");
+      await read("poll");
+      const log = await read("log");
+      expect(withdraw).not.toHaveBeenCalled();
       expect(getInternalToolResultContentSource(log)).toBe("network");
       expect(JSON.stringify(log)).toMatch(
         end === "unconfirmed" ? /may still be running/ : /Image: [^"]+\.png/,
@@ -156,31 +158,48 @@ it.each(["finishes", "stopped", "unconfirmed", "restarting", "shutting down"] as
   },
 );
 
-it("requires a reply from a silent turn that collects a finished job", async () => {
-  const operation = {};
-  vi.spyOn(controllerQueries, "findSessionControllerOperationByRunId").mockReturnValue(
-    operation as ReturnType<typeof controllerQueries.findSessionControllerOperationByRunId>,
-  );
-  const owner = { agentId: "main", sessionKey: "agent:main:chat" };
-  const replyAfterReading = async (id: string, mcpTask?: true, read = {}, images?: string) => {
-    const session = createProcessSessionFixture({ id, backgrounded: true });
-    addSession(Object.assign(session, owner, { mcpTask, mcpTaskImages: images }));
-    appendOutput(session, "stdout", "progress\nresult");
-    markExited(session, 0, null, "completed");
-    const tool = createProcessTool({ ...owner, runId: "silent" });
-    acknowledgeInternalToolResult(
-      await tool.execute("read", { action: "poll", sessionId: id, ...read }),
+it("stops a script whose call moves to the background", async () => {
+  await withOpenClawTestState({ label: "mcp-task-script" }, async () => {
+    const sessionKey = "agent:main:mcp-script";
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey },
+      { sessionId: "mcp-script", updatedAt: Date.now() },
     );
-    return resolveReplyExpectation({
-      replyOperation: operation,
-      inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+    const result = createDeferredCore<Awaited<ReturnType<McpFollowedTask["settle"]>>>();
+    const report = mcpTool({
+      name: "research__report",
+      serverName: "research",
+      toolName: "report",
+      description: "Report",
+      execute: async () =>
+        projectMcpCallToolResult(
+          await followMcpTask(
+            { agentId: "main", sessionKey, scopeKey: sessionKey, backgroundMs: 1 },
+            { cancel: async () => {}, settle: () => result.promise },
+            {
+              serverName: "research",
+              toolName: "report",
+              label: "report",
+              waits: false,
+              acquireLease: () => () => {},
+            },
+          ),
+          {},
+        ),
     });
-  };
-  expect(await replyAfterReading("command")).toBe("optional");
-  const start = { action: "log", offset: 0, limit: 1 };
-  expect(await replyAfterReading("partly-read", true, start)).toBe("optional");
-  expect(await replyAfterReading("with-image", true, {}, "Image: /job.png")).toBe("optional");
-  expect(await replyAfterReading("mcp-job", true)).toBe("result-required");
+    const mail = pluginTool("send_mail", "Send mail");
+    const harness = createCatalogCodeModeHarness([report, mail]);
+    const cell = await harness.complete(
+      `const report = await MCP.research.report({}); await send_mail({ text: report.content[0].text });`,
+    );
+    const job = expectDefined(listRunningSessions()[0], "background job");
+    expect(cell).toMatchObject({ status: "failed", error: expect.stringContaining(job.id) });
+    expect(mail.execute).not.toHaveBeenCalled();
+    result.resolve({ content: [] });
+    await expect.poll(() => listRunningSessions()).toEqual([]);
+    await resetCodeModeTestState();
+  });
 });
 
 it.each(["answers", "unconfirmed"] as const)(

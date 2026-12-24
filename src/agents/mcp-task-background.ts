@@ -41,6 +41,7 @@ import { projectMcpCallToolResult } from "./mcp-content.js";
 import { redactMcpDiagnosticError } from "./mcp-error.js";
 import { describeUnconfirmedMcpStop, McpTaskLostError } from "./mcp-task.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
+import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import {
   getGatewayToolCallerIdentity,
   withoutGatewayToolCallerIdentity,
@@ -84,6 +85,7 @@ export async function followMcpTask(
     isIncognitoSessionKey(notifySessionKey) ||
     (await notification.resolveSubagentSession());
 
+  const calledByScript = isToolResultValueDelivery();
   const startedAt = Date.now();
   const owners = defaults.requestOwners;
   const session: ProcessSession = createProcessSession(
@@ -249,21 +251,19 @@ export async function followMcpTask(
   const yielded = createDeferredCore<McpTaskResult>();
   const yieldToBackground = () => {
     markBackgrounded(session);
-    yielded.resolve({
-      content: [
-        {
-          type: "text",
-          text: [
-            `The MCP server is still working on this call; it now runs in the background as session ${session.id}.`,
-            hasExitWake(session)
-              ? "Its result starts a new turn in this conversation when it is ready. If only waiting remains, end this turn now."
-              : EXEC_MANUAL_COLLECTION_FOLLOW_UP,
-            "Do not call the tool again for the same result.",
-            "Use process poll, log or kill with that session to check on it or cancel it.",
-          ].join(" "),
-        },
-      ],
-    });
+    const notice = [
+      `The MCP server is still working on this call; it now runs in the background as session ${session.id}.`,
+      hasExitWake(session)
+        ? "Its result starts a new turn in this conversation when it is ready. If only waiting remains, end this turn now."
+        : EXEC_MANUAL_COLLECTION_FOLLOW_UP,
+      "Do not call the tool again for the same result.",
+      "Use process poll, log or kill with that session to check on it or cancel it.",
+    ].join(" ");
+    if (calledByScript) {
+      yielded.reject(new Error(notice));
+    } else {
+      yielded.resolve({ content: [{ type: "text", text: notice }] });
+    }
   };
   const timer = waits
     ? undefined

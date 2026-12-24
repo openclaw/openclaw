@@ -13,7 +13,7 @@ import type { ChatRef } from "./chat-ref.js";
 type OwedOriginFacts = Readonly<{
   operatorSource?: QueuedOperatorRecoverySource;
   sourceRunId?: string;
-  mcpTask?: true | "lost";
+  mcpTask?: true;
 }>;
 
 export type Owed = {

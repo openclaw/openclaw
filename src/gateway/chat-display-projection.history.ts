@@ -361,10 +361,7 @@ export function projectedHistoryTurnBoundary(message: unknown): PendingTurnBound
   if (!record || isForwardedUserMessage(record) || asRoleContentMessage(record)?.role !== "user") {
     return false;
   }
-  const { kind, sourceTool, mcpTask } = normalizeInputProvenance(record.provenance) ?? {};
-  if (mcpTask === "lost") {
-    return "restart";
-  }
+  const { kind, sourceTool } = normalizeInputProvenance(record.provenance) ?? {};
   if (kind === "internal_system" && (sourceTool === "exec" || sourceTool === "restart")) {
     return sourceTool;
   }

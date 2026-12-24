@@ -310,7 +310,6 @@ export function* assembleOpenClawCodingTools(
               sessionKey: executionSessionKey,
               agentId: executionAgentId,
               sessionStore: options?.config?.session?.store,
-              runId: options?.runId,
             },
             recordToolPrepStage: options?.recordToolPrepStage,
           },
