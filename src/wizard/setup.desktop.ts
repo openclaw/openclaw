@@ -13,13 +13,19 @@ const checkGuidance = new Map([
   ["unsupported", "The driver cannot target the test field safely. Update OpenClaw and retry."],
   [
     "window",
-    "Unlock the desktop and keep the test window visible. On Linux check Python 3 and GTK 3.",
+    "Unlock the desktop and keep the test window visible. On Linux install Python 3 with ctypes and GTK 3, and enable the desktop session's AT-SPI accessibility service.",
   ],
-  ["capture", "Allow screen capture and accessibility access to the test window."],
+  [
+    "capture",
+    "Allow screen capture and accessibility access to the test window. On Linux check the desktop session’s AT-SPI accessibility service.",
+  ],
   ["click", "Allow pointer input and keep the test window active."],
   ["focus", "The test field did not receive focus. Keep the desktop unlocked and retry."],
   ["type", "Check text input and accessibility permissions and retry."],
-  ["readback", "OpenClaw could not verify the typed text. Keep the test window active and retry."],
+  [
+    "readback",
+    "OpenClaw could not verify the entered text. Keep the test window active and retry.",
+  ],
   ["cleanup", "The test did not close cleanly. Close the test window before retrying."],
   ["timeout", "The test timed out. Unlock the desktop and retry."],
   ["cancelled", "The test was interrupted. Check the desktop session and retry."],
@@ -201,7 +207,7 @@ export async function setupGatewayDesktop(params: {
     if (!failure) {
       const saved = enabled ? config : await save(plugin.config);
       await prompter.note(
-        `Desktop test passed on ${host}. Ask an agent with vision and the computer tool to use the Gateway desktop.`,
+        `Desktop test passed on ${host}.${process.platform === "linux" ? " Capture, click and accessibility text entry/readback were verified; keyboard events were not tested." : ""} Ask an agent with vision and the computer tool to use the Gateway desktop.`,
         title,
       );
       return saved;

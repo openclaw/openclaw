@@ -88,6 +88,12 @@ it("keeps skip inert, retries with one consent and saves only verified access, t
       expect.stringContaining("Gateway desktop"),
     );
     expect(prompts.select).toHaveBeenCalledTimes(2);
+    if (process.platform === "linux") {
+      expect(prompts.note).toHaveBeenCalledWith(
+        expect.stringContaining("keyboard events were not tested"),
+        expect.any(String),
+      );
+    }
     expect(await read()).toMatchObject({ ...config, ...active });
     const off = await attempt(["off"]);
     expect((await read()).plugins?.entries?.[provider]?.enabled).toBe(false);
@@ -97,6 +103,18 @@ it("keeps skip inert, retries with one consent and saves only verified access, t
       expect.any(String),
     );
     expect((await read()).tools).toEqual(config.tools);
+  });
+});
+
+it("explains missing Linux test prerequisites without saving access", async () => {
+  await fixture({}, async ({ attempt, read, check }) => {
+    check.mockRejectedValueOnce(new Error("DESKTOP_CHECK_FAILED:window"));
+    const prompts = await attempt(["allow", "skip"]);
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringMatching(/Python 3 with ctypes and GTK 3.*AT-SPI/),
+      expect.any(String),
+    );
+    expect(await read()).toEqual({});
   });
 });
 

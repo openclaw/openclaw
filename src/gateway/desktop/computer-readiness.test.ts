@@ -70,6 +70,12 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
         };
       case "get_window_state": {
         revision++;
+        if (
+          (fault === "before-write" && revision === 2) ||
+          (fault === "between-writes" && revision === 3)
+        ) {
+          lost.abort();
+        }
         return {
           ok: true,
           observation: {
@@ -105,6 +111,9 @@ function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
         return { ok: true };
       case "set_value":
       case "key":
+        if (fault === "blur-success") {
+          lost.abort();
+        }
         if (fault === "takeover") {
           throw new Error("Input paused");
         }
@@ -217,6 +226,33 @@ it.runIf(process.platform === "linux")(
       "__close_execution",
     ]);
     expect(blurred.close).toHaveBeenCalledOnce();
+  },
+);
+
+it.runIf(process.platform === "linux").each([
+  ["before-write", 0],
+  ["between-writes", 1],
+  ["blur-success", 1],
+] as const)(
+  "rejects X11 proof on %s despite successful driver responses",
+  async (fault, writes) => {
+    const f = setup(fault, { XDG_SESSION_TYPE: "x11", DISPLAY: ":99" });
+    expect(await f.run()).toMatchObject({ ready: false });
+    const requests = f.requests();
+    const entries = requests.filter((r) => r.params.action === "set_value");
+    expect(entries).toHaveLength(writes);
+    for (const request of entries) {
+      expect(request.params).toMatchObject({
+        windowRef: "test",
+        value: "o",
+        deliveryMode: "background",
+      });
+    }
+    expect(requests.some((r) => r.params.action === "key" || r.params.action === "type")).toBe(
+      false,
+    );
+    expect(requests.at(-1)?.params.action).toBe("__close_execution");
+    expect(f.close).toHaveBeenCalledOnce();
   },
 );
 
