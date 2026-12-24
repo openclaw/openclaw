@@ -26,6 +26,23 @@ const SETUP_FAILURE_REASON_KEYS: Record<SetupInferenceFailureStatus, string> = {
   unknown: "wizard.guided.failureUnknown",
 };
 
+export async function noteRecommendedInstalls(
+  prompter: WizardPrompter,
+  detection: Pick<SetupInferenceDetection, "recommendedInstalls">,
+): Promise<void> {
+  if (detection.recommendedInstalls.length === 0) {
+    return;
+  }
+  await prompter.note(
+    detection.recommendedInstalls
+      .map(({ label, hint, website }) =>
+        t("wizard.guided.recommendedInstall", { label, hint, website }),
+      )
+      .join("\n"),
+    t("wizard.guided.recommendedInstallsTitle"),
+  );
+}
+
 type HowToStart = "subscription" | "free" | "api-key" | "local" | "skip";
 
 async function promptHowToStart(
@@ -116,6 +133,9 @@ export async function runManualStage(params: {
           t("wizard.guided.freeStartTitle"),
         );
       } else {
+        if (start !== "api-key") {
+          await noteRecommendedInstalls(params.prompter, detection);
+        }
         const allowedChoices =
           start === "api-key"
             ? new Set([
