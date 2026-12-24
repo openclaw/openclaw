@@ -273,11 +273,12 @@ describe("llama.cpp managed setup", () => {
       providerFor(ctx.config).localService = {
         ...localService(),
         command: resolveManagedLlamaServerPaths(asset).command,
+        env: { GGML_VK_VISIBLE_DEVICES: "0" },
       };
       const setup = runLlamaCppSetup({ ...ctx, embeddingOnly });
       if (embeddingOnly) {
         await setup;
-        expectPrepared({ asset });
+        expectPrepared({ asset, localService: providerFor(ctx.config).localService });
         expect(ctx.prompter.confirm).not.toHaveBeenCalled();
       } else {
         await expect(setup).rejects.toThrow(WizardCancelledError);
@@ -306,11 +307,16 @@ describe("llama.cpp managed setup", () => {
   it("stops before preparing models if AMD Vulkan initialization fails", async () => {
     useRadeon();
     const ctx = authContext(true);
-    requestUnconfiguredLocalMemory(ctx);
+    ctx.config.memory = localMemory();
+    const service = { ...localService(), env: { GGML_VK_VISIBLE_DEVICES: "1" } };
+    providerFor(ctx.config).localService = service;
     mocks.ensureServerInstalled.mockRejectedValueOnce(new Error("No AMD Vulkan device"));
     await expect(runLlamaCppSetup(ctx)).rejects.toThrow("No AMD Vulkan device");
     expect(mocks.ensureServerInstalled).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ asset: expect.objectContaining({ backend: "vulkan" }) }),
+      expect.objectContaining({
+        asset: expect.objectContaining({ backend: "vulkan" }),
+        localService: service,
+      }),
     );
     expect(mocks.prepareServer).not.toHaveBeenCalled();
     expectNoDownload();

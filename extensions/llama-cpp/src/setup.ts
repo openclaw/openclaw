@@ -633,6 +633,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
   try {
     await ensureLlamaServerInstalled({
       asset,
+      localService: managedExisting?.localService,
       signal: ctx.signal,
       onProgress: (status) => progress.update(formatDownloadProgress("llama.cpp runtime", status)),
     });
@@ -710,9 +711,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
         : plan.kind === "chat"
           ? plan.candidate.provider.models.map((model) => model.id)
           : [],
-      ...(mediaModels || plan.kind === "chat"
-        ? { localService: managedExisting?.localService }
-        : {}),
+      localService: managedExisting?.localService,
       ...(mediaModels ? { mediaModels: [], modelsMax: 1 } : {}),
       embeddingModelPath,
       asset,

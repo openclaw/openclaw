@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { ExecFileOptions } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import nodeFs from "node:fs";
 import fs from "node:fs/promises";
@@ -79,14 +80,14 @@ const expectRuntime = async (command: string, files: readonly { target: string }
 };
 
 function mockCommand(
-  run: (command: string, args: string[], options: { timeout?: number }) => string | Promise<string>,
+  run: (command: string, args: string[], options: ExecFileOptions) => string | Promise<string>,
   onExpand?: (filter: string, input: string) => Promise<void>,
 ) {
   mocks.execFile.mockImplementation(
     (
       command: string,
       args: string[],
-      options: { timeout?: number },
+      options: ExecFileOptions,
       callback: (error: unknown, stdout: string, stderr: string) => void,
     ) => {
       void Promise.resolve()
@@ -1226,8 +1227,31 @@ it("keeps the Vulkan runtime separate and requires an actual device on reuse", a
   await fs.writeFile(command, "binary");
   let devices =
     "Available devices:\n  Vulkan0: AMD Radeon 780M Graphics (RADV PHOENIX) (32214 MiB, 32122 MiB free)";
-  mockCommand((_, args) => (args[0] === "--list-devices" ? devices : pinnedVersion));
-  await expect(ensureLlamaServerInstalled({ asset })).resolves.toEqual({ command });
+  vi.stubEnv("VK_DRIVER_FILES", "radeon.json");
+  vi.stubEnv("GGML_VK_VISIBLE_DEVICES", "0");
+  mockCommand((_, args, { env = process.env }) => {
+    if (args[0] !== "--list-devices") {
+      return pinnedVersion;
+    }
+    return env.GGML_VK_VISIBLE_DEVICES === "1" ? "Available devices:\n  (none)" : devices;
+  });
+  const probe = (index: string) =>
+    ensureLlamaServerInstalled({
+      asset,
+      localService: { command, cwd: root, env: { GGML_VK_VISIBLE_DEVICES: index } },
+    });
+  await expect(probe("1")).rejects.toThrow(/Vulkan device/u);
+  vi.stubEnv("GGML_VK_VISIBLE_DEVICES", "1");
+  await expect(probe("0")).resolves.toEqual({ command });
+  expect(mocks.execFile).toHaveBeenLastCalledWith(
+    command,
+    ["--list-devices"],
+    expect.objectContaining({
+      cwd: root,
+      env: expect.objectContaining({ VK_DRIVER_FILES: "radeon.json" }),
+    }),
+    expect.any(Function),
+  );
   for (const invalid of [
     "Available devices:\n  (none)",
     "Vulkan0: llvmpipe (LLVM 22.1.2) (16384 MiB, 16384 MiB free)",
@@ -1235,7 +1259,7 @@ it("keeps the Vulkan runtime separate and requires an actual device on reuse", a
     `${devices}\n  Vulkan1: AMD Radeon RX 7900 (24576 MiB, 24000 MiB free)`,
   ]) {
     devices = invalid;
-    await expect(ensureLlamaServerInstalled({ asset })).rejects.toThrow(/Vulkan device/u);
+    await expect(probe("0")).rejects.toThrow(/Vulkan device/u);
   }
   expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
 });

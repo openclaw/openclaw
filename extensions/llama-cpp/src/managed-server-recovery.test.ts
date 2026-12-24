@@ -206,10 +206,13 @@ it.runIf(process.platform === "linux" && process.arch === "x64")(
   "restores a missing Vulkan runtime without switching embeddings to CPU",
   async () => {
     const asset = selectLlamaServerAsset("linux", "x64", { kind: "vulkan" });
-    const { embed } = await createFixture(asset);
+    const { embed, provider } = await createFixture(asset);
+    const localService = { ...provider.localService, env: { GGML_VK_VISIBLE_DEVICES: "0" } };
     mocks.genericCreate.mockResolvedValue({ provider: null });
-    await embed();
-    expect(mocks.install).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ asset }));
+    await embed(localService);
+    expect(mocks.install).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ asset, localService }),
+    );
   },
 );
 

@@ -14,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/archive";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { resolveLlamaCppDataDir } from "./defaults.js";
@@ -452,15 +453,30 @@ function hasUnambiguousRadeon(devices: string): boolean {
 async function validateServerDevices(
   command: string,
   asset: LlamaServerAsset,
-  signal?: AbortSignal,
+  { signal, localService }: LlamaServerInstallOptions,
 ): Promise<void> {
   if (asset.backend !== "cuda" && asset.backend !== "vulkan") {
     return;
   }
-  const devices = await runServerCommand(command, ["--list-devices"], signal);
+  const launch =
+    asset.backend === "vulkan" && localService
+      ? {
+          cwd: localService.cwd,
+          env: { ...process.env, ...localService.env },
+          killSignal: "SIGKILL" as const,
+        }
+      : undefined;
+  const devices = await runServerCommand(
+    command,
+    ["--list-devices"],
+    signal,
+    undefined,
+    undefined,
+    launch,
+  );
   if (asset.backend === "vulkan" && !hasUnambiguousRadeon(devices)) {
     throw new Error(
-      "Managed AMD Vulkan requires exactly one Vulkan device, an AMD Radeon. Check the driver and render device permissions, or rerun setup and choose CPU.",
+      "Managed AMD Vulkan requires exactly one Vulkan device, an AMD Radeon. Check the driver, render device permissions, and localService.env, or rerun setup and choose CPU.",
     );
   }
   if (asset.backend === "cuda" && !CUDA_DEVICE_PATTERN.test(devices)) {
@@ -473,14 +489,15 @@ async function validateServerDevices(
 async function validateInstalledServer(
   command: string,
   asset: LlamaServerAsset,
-  signal?: AbortSignal,
+  options: LlamaServerInstallOptions,
 ): Promise<void> {
-  validateServerVersionOutput(command, await queryServerVersion(command, signal));
-  await validateServerDevices(command, asset, signal);
+  validateServerVersionOutput(command, await queryServerVersion(command, options.signal));
+  await validateServerDevices(command, asset, options);
 }
 
 type LlamaServerInstallOptions = {
   asset?: LlamaServerAsset;
+  localService?: ModelProviderConfig["localService"];
   signal?: AbortSignal;
   onProgress?: LlamaDownloadProgress;
 };
@@ -534,7 +551,7 @@ async function installLlamaServer(
       .catch(() => false)
   ) {
     try {
-      await validateInstalledServer(command, asset, options.signal);
+      await validateInstalledServer(command, asset, options);
     } catch (error) {
       await assertSupportedMacosRuntime(asset, options.signal, error);
       throw error;
@@ -701,9 +718,9 @@ async function installLlamaServer(
         }
       }
       validateServerVersionOutput(extractedCommand, version);
-      await validateServerDevices(extractedCommand, asset, options.signal);
+      await validateServerDevices(extractedCommand, asset, options);
     } else {
-      await validateInstalledServer(extractedCommand, asset, options.signal);
+      await validateInstalledServer(extractedCommand, asset, options);
     }
     await fsp.mkdir(path.dirname(installDir), { recursive: true });
     options.signal?.throwIfAborted();

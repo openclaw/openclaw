@@ -721,6 +721,7 @@ export async function prepareManagedLlamaServer(params: {
   command ??= (
     await ensureLlamaServerInstalled({
       asset,
+      localService: params.localService,
       signal: params.signal,
       onProgress: params.onProgress,
     })
@@ -737,7 +738,10 @@ export async function prepareManagedLlamaServer(params: {
     healthUrl:
       (!params.isolated ? params.localService?.healthUrl : undefined) ?? `${rootUrl}/health`,
   };
-  const configuredPreset = resolveLlamaCppPresetPath(params.localService);
+  const configuredPreset =
+    params.isolated && params.chatModel.mode === "remove"
+      ? undefined
+      : resolveLlamaCppPresetPath(params.localService);
   if (params.localService && !params.isolated) {
     const { cwd: configuredCwd, args: configuredArgs } = params.localService;
     const signal = params.signal;
