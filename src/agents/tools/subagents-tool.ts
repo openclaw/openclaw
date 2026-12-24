@@ -18,6 +18,10 @@ import {
 import type { ResolvedSubagentController } from "../subagents/registry/subagent-control.types.js";
 import { createSubagentControllerRead } from "../subagents/registry/subagent-controller-read.js";
 import {
+  hasConsumedRequesterInput,
+  hasOutstandingSubagentCompletion,
+} from "../subagents/registry/subagent-delivery-state.js";
+import {
   buildSubagentList,
   readSubagentListSessionEntries,
 } from "../subagents/registry/subagent-list.js";
@@ -181,6 +185,12 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
             context: readContext.list,
             sessionEntries: await readSubagentListSessionEntries(cfg, readContext.list),
           });
+          const pendingResultCount = readContext.runs.filter(
+            (entry) =>
+              entry.requesterSessionKey === controller.callerSessionKey &&
+              !hasConsumedRequesterInput(entry) &&
+              hasOutstandingSubagentCompletion(entry),
+          ).length;
           return jsonResult({
             status: "ok",
             action,
@@ -188,6 +198,12 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
             callerSessionKey: controller.callerSessionKey,
             callerIsSubagent: controller.callerIsSubagent,
             total: list.total,
+            ...(pendingResultCount > 0
+              ? {
+                  pendingResultCount,
+                  note: "Subagent results are awaiting delivery. When ready, use sessions_yield or end this turn instead of polling so queued results can arrive.",
+                }
+              : {}),
             active: list.active.map(({ line: _line, ...view }) => view),
             recent: list.recent.map(({ line: _line, ...view }) => view),
             text: list.text,

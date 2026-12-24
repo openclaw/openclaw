@@ -40,6 +40,38 @@ const withRegistry = (run: () => Promise<void>, persisted = false) =>
     },
   );
 
+it("alerts a polling parent to results awaiting delivery outside the recent window", async () => {
+  await withRegistry(async () => {
+    const tool = createTool();
+    const list = () => tool.execute("list", { action: "list", recentMinutes: 1 });
+    const endedAt = Date.now() - 120_000;
+    const wake = createRun({
+      runId: "wake",
+      endedAt,
+      delivery: { status: "delivered" },
+      requesterSettleWake: { status: "dispatching", attemptCount: 1, rearmGeneration: 1 },
+    });
+    const consumed = createRun({
+      runId: "consumed",
+      endedAt,
+      requesterSettleWake: wake.requesterSettleWake,
+      delivery: { status: "delivered", requesterDelivery: { state: "consumed", runId: "parent" } },
+    });
+    subagentRuns.set(consumed.runId, consumed);
+    expect((await list()).details).not.toHaveProperty("pendingResultCount");
+
+    const pending = createRun({ runId: "pending", endedAt, expectsCompletionMessage: true });
+    subagentRuns.set(wake.runId, wake);
+    subagentRuns.set(pending.runId, pending);
+    const result = await list();
+    expect(result.details).toMatchObject({ active: [], recent: [], pendingResultCount: 2 });
+    expect(result.content).toContainEqual({
+      type: "text",
+      text: expect.stringMatching(/yield.*instead of polling/),
+    });
+  });
+});
+
 it("lists the persisted pause age of a yielded leaf, never of a parent with a persisted-only announced child", async () => {
   await withRegistry(async () => {
     const now = Date.UTC(2026, 9, 5, 12, 0, 0);

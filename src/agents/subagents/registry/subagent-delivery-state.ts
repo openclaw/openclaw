@@ -344,6 +344,27 @@ export function isSubagentDeliveryClosed(
   );
 }
 
+export function hasOutstandingSubagentCompletion(entry: SubagentRunRecord): boolean {
+  if (
+    entry.execution.status !== "terminal" ||
+    !Number.isFinite(entry.execution.endedAt) ||
+    isSubagentDeliveryWithheld(entry) ||
+    isSubagentPausedByYield(entry)
+  ) {
+    return false;
+  }
+  if (entry.requesterSettleWake) {
+    return true;
+  }
+  if (entry.delivery?.status === "failed" && typeof entry.cleanupCompletedAt === "number") {
+    return false;
+  }
+  return (
+    entry.completion?.required === true &&
+    ["pending", "in_progress", "failed", "suspended"].includes(entry.delivery?.status ?? "pending")
+  );
+}
+
 export function hasPendingRequesterDelivery(entry: SubagentRunRecord): boolean {
   return (
     entry.expectsCompletionMessage !== false &&
