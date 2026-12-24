@@ -1,5 +1,6 @@
 import {
   extractErrorHttpStatus,
+  isNonValidationStatus,
   parseApiErrorInfo,
   type ApiRejection,
 } from "../../shared/assistant-error-format.js";
@@ -29,18 +30,13 @@ function withoutSummaryConstraints(message: string) {
       }
       // "Unsupported effort for summaries" rejects effort. A summary
       // requirement can mention effort without rejecting it.
-      const control = part.search(EFFORT_CONTROL);
+      const beforeSummary = part.slice(0, summary);
       return (
-        control > 0 &&
-        control < summary &&
-        /\b(?:unsupported|invalid|unrecognized)\b/i.test(part.slice(0, control))
+        EFFORT_CONTROL.test(beforeSummary) &&
+        /\b(?:unsupported|invalid|unrecognized|not allowed|not supported)\b/i.test(beforeSummary)
       );
     })
     .join(" ");
-}
-
-function isNonValidationStatus(status: number | undefined): boolean {
-  return status !== undefined && status !== 400 && status !== 422;
 }
 
 export function readThinkingRejection(params: Partial<ApiRejection>) {

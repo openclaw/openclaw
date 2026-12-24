@@ -305,7 +305,7 @@ function apiErrorInfo(
   purpose: ErrorDetailPurpose = "display",
 ) {
   let payload = initialPayload;
-  let attemptStatus: unknown;
+  let attemptStatus: number | undefined;
   const httpCode = status === undefined ? undefined : String(status);
   for (let depth = 0; depth < 4; depth++) {
     const attempts: unknown = asOptionalRecord(payload.error)?.attempts;
@@ -316,7 +316,11 @@ function apiErrorInfo(
     if (!finalAttempt || (purpose === "display" && !isErrorPayloadObject(finalAttempt.details))) {
       break;
     }
-    attemptStatus = finalAttempt.status;
+    // A nested validation error cannot undo a transient failure anywhere
+    // on the selected path. Earlier, unrelated attempts still do not count.
+    if (isErrorStatus(finalAttempt.status) && !isNonValidationStatus(attemptStatus)) {
+      attemptStatus = finalAttempt.status;
+    }
     const { details } = finalAttempt;
     payload =
       typeof details === "string" ? { message: details } : (asOptionalRecord(details) ?? {});
@@ -344,7 +348,7 @@ function apiErrorInfo(
   const param = readStringField(message === undefined ? payload : error, "param");
   return {
     httpCode,
-    ...(isErrorStatus(attemptStatus) ? { upstreamStatus: attemptStatus } : {}),
+    ...(attemptStatus === undefined ? {} : { upstreamStatus: attemptStatus }),
     type: type ?? readStringField(payload, "type"),
     ...(code === undefined ? {} : { code }),
     ...(param === undefined ? {} : { param }),
@@ -355,6 +359,10 @@ function apiErrorInfo(
 
 function isErrorStatus(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 400 && value <= 599;
+}
+
+export function isNonValidationStatus(status: number | undefined): boolean {
+  return status !== undefined && status !== 400 && status !== 422;
 }
 
 export type ApiRejection = {

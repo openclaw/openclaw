@@ -55,6 +55,27 @@ describe("pickFallbackThinkingLevel", () => {
   });
 
   it.each([
+    [400, 422, "low"],
+    [503, 400, undefined],
+    [400, 429, undefined],
+  ] as const)("checks both proxy statuses (%s and %s)", (outer, inner, expected) => {
+    const error = {
+      param: "reasoning.effort",
+      message: "Unsupported value. Supported values are: low.",
+    };
+    const nested = { error: { attempts: [{ status: inner, details: { error } }] } };
+    const proxy = { message: "Proxy failed", attempts: [{ status: outer, details: nested }] };
+    for (const failure of [
+      { message: JSON.stringify({ error: proxy }) },
+      captureApiRejection(proxy.message, JSON.stringify(proxy)),
+    ]) {
+      expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe(
+        expected,
+      );
+    }
+  });
+
+  it.each([
     [{ status: 429 }, undefined],
     [{ statusCode: 503 }, undefined],
     [{ response: { status: 502 } }, undefined],
@@ -298,6 +319,7 @@ describe("pickFallbackThinkingLevel", () => {
     "Reasoning is required, while reasoning summaries are optional.",
     "Reasoning is required, even when reasoning summaries are disabled. Unsupported reasoning effort 'off'.",
     "Invalid value for 'reasoning.effort' with reasoning summaries enabled.",
+    "Reasoning effort 'off' is not supported with reasoning summaries.",
   ])("keeps an explicit effort offer alongside a summary reference (%s)", (prefix) => {
     const error = {
       param: "reasoning",
