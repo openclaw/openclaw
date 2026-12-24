@@ -60,9 +60,10 @@ it.each([
     const selectedRoot = path.join(base, testCase.selected, "openclaw");
     expect("update" in testCase ? selected : path.dirname(selected)).toBe(selectedRoot);
     const creatingOptions = creating.mock.calls[0]![0]!;
+    const generalTemp = path.join(base, "general-temp");
     const candidates = vi
       .spyOn(tmpOpenClawDir, "resolveOpenClawTmpDirCandidates")
-      .mockImplementation((options) => [options!.preferredDir!]);
+      .mockImplementation((options) => [options?.preferredDir ?? generalTemp]);
     const probes = [
       vi.spyOn(fs, "mkdirSync"),
       vi.spyOn(fs, "lstatSync"),
@@ -70,10 +71,15 @@ it.each([
       vi.spyOn(fs, "chmodSync"),
       vi.spyOn(fs, "fchmodSync"),
     ];
-    expect(resolvePrivateSqliteSnapshotTempRootCandidates(env)).toEqual([selectedRoot]);
+    const usesGeneralFallback = !("xdg" in testCase || "app" in testCase || "update" in testCase);
+    expect(resolvePrivateSqliteSnapshotTempRootCandidates(env)).toEqual([
+      selectedRoot,
+      ...(usesGeneralFallback ? [generalTemp] : []),
+    ]);
     const candidateOptions = candidates.mock.calls[0]![0]!;
     expect(candidateOptions.preferredDir).toBe(creatingOptions.preferredDir);
     expect(candidateOptions.tmpdir!()).toBe(creatingOptions.tmpdir!());
+    expect(candidateOptions.stateDir).toBe(creatingOptions.stateDir);
     for (const probe of probes) {
       expect(probe).not.toHaveBeenCalled();
     }
@@ -119,8 +125,12 @@ describe.skipIf(process.platform === "win32")("private creation adapter on the n
     withEnv({ ...env, OPENCLAW_INTERNAL_WORKER_TMPDIR: tmp }, () => {
       const directory = resolvePrivateSqliteSnapshotStagingRoot(env);
       expect(path.dirname(directory)).toBe(tmp);
+      expect(resolvePrivateSqliteSnapshotTempRootCandidates(env)).toContain(tmp);
       expect(fs.statSync(directory).mode & 0o777).toBe(0o700);
       const cache = path.join(home, "cache");
+      expect(
+        resolvePrivateSqliteSnapshotTempRootCandidates({ ...env, XDG_CACHE_HOME: cache }),
+      ).not.toContain(tmp);
       expect(() =>
         resolvePrivateSqliteSnapshotStagingRoot({ ...env, XDG_CACHE_HOME: cache }),
       ).toThrow(tmpOpenClawDir.UnsafeTempDirectoryError);
