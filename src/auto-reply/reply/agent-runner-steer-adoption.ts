@@ -507,6 +507,7 @@ export async function runActiveReplySteer(
         channel: followupRun.originatingChannel,
         to: followupRun.originatingTo,
         accountId: followupRun.originatingAccountId,
+        threadId: followupRun.originatingThreadId,
       });
       if (!claimUnconfirmedInputNotice(activeReplyOperation, chat)) {
         return "handled";

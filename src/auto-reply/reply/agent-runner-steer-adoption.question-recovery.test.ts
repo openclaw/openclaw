@@ -348,7 +348,7 @@ describe("question response custody through reply adoption", () => {
     },
   );
 
-  it("reports unconfirmed steering once per chat in each run", async () => {
+  it("reports unconfirmed steering once per chat and thread in each run", async () => {
     const key = "agent:main:unconfirmed-notices";
     const notice = {
       isError: true,
@@ -367,9 +367,14 @@ describe("question response custody through reply adoption", () => {
             };
           },
         });
-        const steer = async (originatingTo: string, message: string) => {
+        const steer = async (originatingTo: string, message: string, threadId?: number) => {
           const state: ReplyOperationRunState = {};
-          const run = { ...source, originatingTo, messageId: `${turn}-${message}` };
+          const run = {
+            ...source,
+            originatingTo,
+            originatingThreadId: threadId,
+            messageId: `${turn}-${message}`,
+          };
           const result = await startSteer(key, run, operation, async () => {}, state);
           expect(state.admission).toEqual({
             status: "skipped",
@@ -381,6 +386,8 @@ describe("question response custody through reply adoption", () => {
           expect(await steer("telegram:alice", "alice-1")).toMatchObject(notice);
           expect(await steer("telegram:alice", "alice-2")).toBe("handled");
           expect(await steer("telegram:family", "family-1")).toMatchObject(notice);
+          expect(await steer("telegram:family", "topic-1", 7)).toMatchObject(notice);
+          expect(await steer("telegram:family", "topic-2", 7)).toBe("handled");
         } finally {
           clearSessionQueues([key], "reset");
         }
