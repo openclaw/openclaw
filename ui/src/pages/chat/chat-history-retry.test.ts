@@ -449,6 +449,68 @@ describe("shared chat history transient recovery", () => {
   );
 
   it.each([
+    {
+      name: "system compaction",
+      tail: { role: "system", __openclaw: { kind: "compaction" } },
+      clear: true,
+    },
+    {
+      name: "custom compaction",
+      tail: { role: "custom", customType: "openclaw.context-compaction" },
+      clear: true,
+    },
+    { name: "reset", tail: { role: "system", __openclaw: { kind: "reset" } }, clear: false },
+    { name: "later input", tail: { role: "user", content: "Another question" }, clear: false },
+    {
+      name: "different last run",
+      tail: { role: "system", __openclaw: { kind: "compaction" } },
+      clear: false,
+    },
+  ])("checks a late delta's exact terminal before $name", async ({ name, tail, clear }) => {
+    const { client, socket, reads, reply } = await connectHistoryClient();
+    const state = makeChatHost({
+      client,
+      sessionKey: "main",
+      currentSessionId: "s",
+      chatRunId: "run",
+      chatHistoryPagination: { hasMore: false },
+    });
+    setChatHistoryCursor(state, "prior");
+    const loading = loadChatHistory(state, { deferBranches: true });
+    await vi.advanceTimersByTimeAsync(31_000);
+    const history = reads().filter((frame) => frame.method === "chat.history");
+    reply(history[0].id, []);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await loading;
+    expect(getChatHistoryLoadState(state).phase).toBe("failed");
+    const message = {
+      role: "assistant",
+      content: "Saved reply",
+      stopReason: "stop",
+      __openclaw: { id: "answer", seq: 1, runId: "run" },
+    };
+    socket.emitMessage(
+      gatewaySuccessFrame(history[1].id, {
+        kind: "delta",
+        deltaCursor: "latest",
+        sessionInfo: {
+          key: "main",
+          sessionId: "s",
+          status: "done",
+          lastRunId: name === "different last run" ? "other" : undefined,
+        },
+        messages: [
+          { message, messageId: "answer", messageSeq: 1 },
+          { message: tail, messageId: "tail", messageSeq: 2 },
+        ],
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getChatHistoryLoadState(state).phase).toBe(clear ? "committed" : "failed");
+    expect(state.chatRunId).toBe(clear ? null : "run");
+  });
+
+  it.each([
     { hideAt: 40_000, joined: false },
     { hideAt: 61_000, joined: false },
     { hideAt: 61_000, joined: true },
@@ -497,77 +559,98 @@ describe("shared chat history transient recovery", () => {
     }
   });
 
-  it("fills the held gap when a reset's replacement page arrives after Retry", async () => {
-    const { client, socket, reads, reply } = await connectHistoryClient();
-    const earlier = { role: "user", content: "Earlier", __openclaw: { id: "earlier", seq: 1 } };
-    const state = makeChatHost({
-      client,
-      sessionKey: "main",
-      currentSessionId: "s",
-      chatRunId: "run",
-      chatMessages: [earlier],
-      chatHistoryPagination: { hasMore: false, totalMessages: 1 },
-    });
-    const prior = getChatSessionProjection(state);
-    const stale = {
-      role: "assistant",
-      content: "Stale reply",
-      __openclaw: { id: "stale", seq: 4 },
-    };
-    const live = reduceSessionProjection(prior, {
-      type: "messagePersisted",
-      message: stale,
-      scope: prior.scope,
-    });
-    publishChatSessionProjection(state, live);
-    state.chatMessages = [...live.messages];
-    expect(state.chatMessages).toEqual([earlier, stale]);
-    setChatHistoryCursor(state, "stale");
-    const history = () => reads().filter((frame) => frame.method === "chat.history");
-    const loading = loadChatHistory(state, { deferBranches: true });
-    expect(history()[0].params.cursor).toBe("stale");
-    socket.emitMessage(gatewaySuccessFrame(history()[0].id, { kind: "reset" }));
-    await vi.advanceTimersByTimeAsync(31_000);
-    reply(history()[1].id, []);
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(client.connected).toBe(true);
-    await loading;
-    expect(getChatHistoryLoadState(state).phase).toBe("failed");
-    expect(history()).toHaveLength(3);
-    expect(history()[2].params).not.toHaveProperty("cursor");
-    const sessionInfo = { key: "main", sessionId: "s", status: "done", lastRunId: "run" };
-    const answer = {
-      role: "assistant",
-      content: "Saved reply",
-      stopReason: "stop",
-      __openclaw: { id: "saved", seq: 3, runId: "run" },
-    };
-    socket.emitMessage(
-      gatewaySuccessFrame(history()[2].id, {
-        sessionInfo,
-        messages: [answer],
-        hasMore: true,
-        nextOffset: 1,
-        totalMessages: 3,
-        olderCursor: "gap",
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.dynamicImportSettled();
-    expect(history()[3]?.params.cursor).toBe("gap");
-    const middle = { role: "user", content: "Question", __openclaw: { id: "middle", seq: 2 } };
-    socket.emitMessage(
-      gatewaySuccessFrame(history()[3].id, {
-        sessionInfo,
-        messages: [earlier, middle],
-        hasMore: false,
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    expect(state.chatMessages).toEqual([earlier, middle, answer]);
-    expect(state.chatHistoryPagination.hasMore).toBe(false);
-    expect(getChatHistoryLoadState(state).phase).toBe("committed");
-  });
+  it.each(["held", "before deadline", "after deadline"])(
+    "fills the held gap when a reset's replacement page arrives after Retry (final: %s)",
+    async (final) => {
+      const { client, socket, reads, reply } = await connectHistoryClient();
+      const earlier = { role: "user", content: "Earlier", __openclaw: { id: "earlier", seq: 1 } };
+      const state = makeChatHost({
+        client,
+        sessionKey: "main",
+        currentSessionId: "s",
+        chatRunId: "run",
+        chatMessages: [earlier],
+        chatHistoryPagination: { hasMore: false, totalMessages: 1 },
+      });
+      const prior = getChatSessionProjection(state);
+      const stale = {
+        role: "assistant",
+        content: "Stale reply",
+        __openclaw: { id: "stale", seq: 4 },
+      };
+      const live = reduceSessionProjection(prior, {
+        type: "messagePersisted",
+        message: stale,
+        scope: prior.scope,
+      });
+      publishChatSessionProjection(state, live);
+      state.chatMessages = [...live.messages];
+      expect(state.chatMessages).toEqual([earlier, stale]);
+      setChatHistoryCursor(state, "stale");
+      const history = () => reads().filter((frame) => frame.method === "chat.history");
+      const loading = loadChatHistory(state, { deferBranches: true });
+      expect(history()[0].params.cursor).toBe("stale");
+      socket.emitMessage(gatewaySuccessFrame(history()[0].id, { kind: "reset" }));
+      await vi.advanceTimersByTimeAsync(31_000);
+      reply(history()[1].id, []);
+      const finish = () =>
+        handleChatGatewayEvent(state, {
+          sessionKey: "main",
+          runId: "run",
+          state: "final",
+          seq: 1,
+          message: { role: "assistant", content: "Saved reply" },
+        });
+      if (final === "before deadline") {
+        finish();
+        expect(state.chatMessages.at(-1)).toMatchObject({ content: "Saved reply" });
+      }
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(client.connected).toBe(true);
+      await loading;
+      expect(getChatHistoryLoadState(state).phase).toBe("failed");
+      expect(getChatHistoryLoadState(state)).toMatchObject({ retryable: true });
+      if (final === "after deadline") {
+        finish();
+        await vi.advanceTimersByTimeAsync(14_000);
+      }
+      expect(history()).toHaveLength(3);
+      expect(history()[2].params).not.toHaveProperty("cursor");
+      const sessionInfo = { key: "main", sessionId: "s", status: "done", lastRunId: "run" };
+      const answer = {
+        role: "assistant",
+        content: "Saved reply",
+        stopReason: "stop",
+        __openclaw: { id: "saved", seq: 3, runId: "run" },
+      };
+      socket.emitMessage(
+        gatewaySuccessFrame(history()[2].id, {
+          sessionInfo,
+          messages: [answer],
+          hasMore: true,
+          nextOffset: 1,
+          totalMessages: 3,
+          olderCursor: "gap",
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.dynamicImportSettled();
+      expect(history()[3]?.params.cursor).toBe("gap");
+      const middle = { role: "user", content: "Question", __openclaw: { id: "middle", seq: 2 } };
+      socket.emitMessage(
+        gatewaySuccessFrame(history()[3].id, {
+          sessionInfo,
+          messages: [earlier, middle],
+          hasMore: false,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state.chatMessages).toEqual([earlier, middle, answer]);
+      expect(state.chatHistoryPagination.hasMore).toBe(false);
+      expect(getChatHistoryLoadState(state).phase).toBe("committed");
+      expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    },
+  );
 
   it.each([false, true])("releases a retired wire consumer (joined=%s)", async (joined) => {
     const { client, timing, reads, reply } = await connectHistoryClient();

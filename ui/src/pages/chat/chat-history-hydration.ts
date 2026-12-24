@@ -62,6 +62,7 @@ import {
   mayRestoreOwnCancelledInputs,
   readChatInputRunIds,
 } from "./chat-pending-inputs.ts";
+import { isContextCompactionMessage } from "./chat-progress.ts";
 import { observeReconnectHistoryIdentity } from "./chat-reconnect-reply.ts";
 import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
@@ -101,7 +102,9 @@ const rejectedCursors = new WeakMap<
   }
 >();
 
-function isCompletedReply(message: unknown, runId: string): boolean {
+function hasCompletedReply(messages: unknown[] | undefined, runId: string, delta = false): boolean {
+  const unwrap = (entry: unknown) => (delta ? asOptionalRecord(entry)?.message : entry);
+  const message = unwrap(messages?.findLast((entry) => !isContextCompactionMessage(unwrap(entry))));
   const identity = readSessionMessageIdentity(message);
   return (
     identity?.role === "assistant" &&
@@ -127,14 +130,7 @@ function confirmsCompletedTurn(
     return false;
   }
   const last = result.sessionInfo.lastRunId;
-  return last
-    ? last === runId
-    : isCompletedReply(
-        isHistoryCursor(result)
-          ? asOptionalRecord(result.messages.at(-1))?.message
-          : result.messages?.at(-1),
-        runId,
-      );
+  return last ? last === runId : hasCompletedReply(result.messages, runId, isHistoryCursor(result));
 }
 
 export type RecoveredChatHistory = {
@@ -732,13 +728,13 @@ export async function hydrateChatHistory(
       !state.chatRunId &&
       state.currentSessionId === timedOutTurn.sessionId &&
       readRuns()[timedOutTurn.runId]?.status === "completed" &&
-      isCompletedReply(state.chatMessages.at(-1), timedOutTurn.runId);
+      hasCompletedReply(state.chatMessages, timedOutTurn.runId);
     if (
       timedOutTurn &&
       (!isCurrent() ||
         requests.historyLoad.phase !== "in-flight" ||
         state.currentSessionId !== timedOutTurn.sessionId ||
-        settled())
+        (!beforeReset && settled()))
     ) {
       return undefined;
     }
@@ -767,11 +763,15 @@ export async function hydrateChatHistory(
               !isCurrent() ||
               state.chatDisplayedLeafEntryId !== originalLeaf ||
               state.chatHistoryCursor !== originalCursor ||
+              (beforeReset && isHistoryCursor(result)) ||
               !confirmsCompletedTurn(result, timedOutTurn.sessionId, timedOutTurn.runId)
             ) {
               return;
             }
-            if (timedOutTurn.isCurrent() && observation.run.isCurrent()) {
+            if (
+              (timedOutTurn.isCurrent() && observation.run.isCurrent()) ||
+              (beforeReset && settled())
+            ) {
               recover({ response: { ...result, observation }, beforeReset });
             } else if (settled()) {
               setChatHistoryLoad(state, { phase: "idle" });
