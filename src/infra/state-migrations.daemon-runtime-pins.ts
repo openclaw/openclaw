@@ -155,10 +155,10 @@ export function hasDaemonRuntimePinMigrationWork(env: NodeJS.ProcessEnv): boolea
 
 function damagedServiceStore(env: NodeJS.ProcessEnv, error: unknown): MigrationMessages {
   const warning = [
-    `Failed migrating daemon runtime pins: ${String(error)}. The service database at ${resolveDaemonRuntimePinStorePath(env)} is damaged.`,
-    "`--session-sqlite recover` does not repair it. Stop the Gateway and other processes using this profile.",
-    "Prefer restoring a verified backup. Only rebuild if no service is registered and losing runtime pins and intentional launchd stop state is acceptable.",
-    "Before either action, move the database and any -wal, -shm and -journal files together to a safe location.",
+    "Service database damaged. Stop the Gateway and other processes using this profile. Preserve the files offline and prefer a verified backup.",
+    `Failed migrating daemon runtime pins: ${String(error)}. Service database: ${resolveDaemonRuntimePinStorePath(env)}.`,
+    "`--session-sqlite recover` does not repair it. Before restoring or rebuilding, move the database and any -wal, -shm and -journal files together to a safe location.",
+    "Only rebuild if no service is registered and losing runtime pins and intentional launchd stop state is acceptable.",
     `After restoring the backup or setting the files aside for a rebuild, run \`${formatRecoveryCommand("openclaw doctor --fix", env)}\`.`,
   ].join(" ");
   return { changes: [], warnings: [warning] };

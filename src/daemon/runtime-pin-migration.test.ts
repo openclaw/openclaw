@@ -7,6 +7,7 @@ import { withDatabaseEngineSelection } from "../infra/database-engine/context.js
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { createConfigMachineStateStep } from "../infra/state-migrations.config-machine-state-step.js";
 import * as temporaryState from "../infra/tmp-openclaw-dir.js";
+import { redactSupportDiagnosticLine } from "../logging/diagnostic-support-redaction.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
@@ -63,6 +64,12 @@ describe("runtime pin migration before service resume", () => {
         expect(result.changes).toEqual([]);
         expect(result.warnings).toHaveLength(1);
         const [warning] = result.warnings;
+        const compact = redactSupportDiagnosticLine(warning, {
+          env: state.env,
+          stateDir: state.stateDir,
+        });
+        expect(compact).toContain("Stop the Gateway");
+        expect(compact).toContain("verified backup");
         expect(warning).toContain(file);
         expect(warning).toContain("verified backup");
         expect(warning).toContain("--session-sqlite recover");
