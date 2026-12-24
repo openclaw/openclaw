@@ -209,6 +209,7 @@ it.each([
   { activeState: "running", queuedAgent: false },
   { activeState: "preparing", queuedAgent: false },
   { activeState: "running", queuedAgent: true },
+  { activeState: "preparing", queuedAgent: true },
 ] as const)(
   "Stop without clearQueued ends $activeState work and keeps queued input (agent RPC: $queuedAgent)",
   async ({ activeState, queuedAgent }) => {

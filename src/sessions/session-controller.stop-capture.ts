@@ -7,6 +7,7 @@ import {
   captureSessionControllerEffects,
   type CapturedSessionControllerEffect,
 } from "./session-controller.lifecycle-work.js";
+import { hasEarlierWaitingInput } from "./session-controller.mailbox-source.js";
 import {
   captureSessionControllerSourceSettlement,
   type SessionControllerInput,
@@ -47,7 +48,12 @@ function isStandaloneStopEffect(
 }
 
 export function isPreparingAgentInput(input: SessionControllerInput): boolean {
-  if (input.phase !== "preparing" || input.custody.enqueued || !input.protocolRunId) {
+  if (
+    input.phase !== "preparing" ||
+    input.custody.enqueued ||
+    !input.protocolRunId ||
+    hasEarlierWaitingInput(input)
+  ) {
     return false;
   }
   const writer = input.mailbox.claim;
