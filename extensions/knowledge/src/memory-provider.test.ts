@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { assertMemorySearchContract } from "openclaw/plugin-sdk/plugin-test-contracts";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import type { Recall } from "./model.js";
 import type { RecallInput } from "./mutation-contract.js";
@@ -658,6 +658,131 @@ it("advertises storeFields and enforces host excerpt verification and contradict
   expect(
     search.hits.some((hit: { excerpt: string }) => hit.excerpt.includes("Prefer concise replies")),
   ).toBe(true);
+  expect((await f.service.recent({}, f.tool)).items[0]?.change).toBe("created");
+  const workspaceDir = tempDirs.make("knowledge-quoted-file-");
+  const document = "The handbook asks for concise replies.";
+  await writeFile(path.join(workspaceDir, "handbook.txt"), document);
+  const imported = await f.service.remember(
+    {
+      requestId: randomUUID(),
+      attribution: { filePath: "handbook.txt", start_line: 1, end_line: 1 },
+      excerpt: document,
+      items: [{ kind: "fact", text: document }],
+    },
+    { ...f.tool, tool: { ...f.tool.tool, workspaceDir } },
+  );
+  const query = "concise replies";
+  expect((await provider.search({ query })).hits).toHaveLength(2);
+  const recall = (message: string) =>
+    provider.candidates!({ kind: "trigger", message: { text: message, projectKeys: ["garden"] } });
+  expect((await recall(query)).hits).toMatchObject([{ excerpt: "I prefer concise replies." }]);
+  expect((await recall("What are my meeting preferences for replies?")).hits).toHaveLength(0);
+  const belief = "I believe roses will bloom in spring. The gardener visits on Tuesday.";
+  const saved = await f.service.remember(
+    {
+      attribution: "Owner",
+      excerpt: belief,
+      items: [
+        { kind: "belief", origin: "user_belief", text: "I believe roses will bloom in spring." },
+        { kind: "fact", text: "The gardener visits on Tuesday." },
+      ],
+    },
+    {
+      ...f.tool,
+      tool: {
+        ...f.tool.tool,
+        resolveUserMessageExcerpt: (q: string) => (q === belief ? q : undefined),
+      },
+    },
+  );
+  await f.recall(
+    { id: saved.items[0]!.id! },
+    { summary: "My garden", triggers: ["roses"], projects: ["garden"] },
+  );
+  expect((await recall("roses")).hits).toMatchObject([
+    { excerpt: belief, automaticRecall: { projectKeys: ["garden"] } },
+  ]);
+  await f.service.withdraw(
+    { ...f.fence(await f.current(saved.items[1]!.id!)), reason: "Schedule changed" },
+    f.tool,
+  );
+  expect((await recall("roses")).hits).toHaveLength(0);
+  const id = imported.items[0]!.id;
+  const current = await f.current(id);
+  const fences = (await f.service.grep({ query: "handbook" }, f.tool)).writeFences!;
+  const userExcerpt = "The handbook now asks for longer replies.";
+  const corrected = await f.service.correct(
+    {
+      ...f.fence(current),
+      ...fences,
+      reason: "Owner updated the handbook rule",
+      replacement: { kind: "claim", userExcerpt },
+    },
+    {
+      ...f.tool,
+      tool: {
+        ...f.tool.tool,
+        resolveUserMessageExcerpt: (q: string) => (q === userExcerpt ? q : undefined),
+      },
+    },
+  );
+  const revised = await recall("longer");
+  expect(revised.hits).toMatchObject([{ reference: { id: corrected.id } }]);
+  const raw = await f.current(corrected.id!, { view: "raw" });
+  await writeFile(path.join(f.root, "private", raw.path), raw.raw!.replaceAll("longer", "verbose"));
+  expect((await provider.search({ query: "verbose" })).hits).toHaveLength(1);
+  expect((await recall("verbose")).hits).toHaveLength(0);
+});
+
+it("ranks verified quotes by meaning, reuses their vectors and drops withdrawn evidence", async () => {
+  const f = await memoryFixture(tempDirs);
+  const [
+    {
+      listRegisteredEmbeddingProviders,
+      registerEmbeddingProvider,
+      restoreRegisteredEmbeddingProviders,
+    },
+  ] = await Promise.all([
+    import("openclaw/plugin-sdk/plugin-test-runtime"),
+    import("openclaw/plugin-sdk/memory-core-host-engine-embeddings"),
+    import("openclaw/plugin-sdk/memory-core-host-engine-foundation"),
+  ]);
+  const original = listRegisteredEmbeddingProviders();
+  afterTest(() => restoreRegisteredEmbeddingProviders(original));
+  const embed = vi.fn(async () => [1, 0]);
+  const embedBatch = vi.fn(async (inputs: unknown[]) => inputs.map(() => [1, 0]));
+  registerEmbeddingProvider({
+    id: "fixture",
+    create: async () => ({ provider: { id: "fixture", model: "test", embed, embedBatch } }),
+  });
+  const quote = "I keep the spare key in the garden shed.";
+  const { provider } = await f.capability.providerRuntime.open({
+    cfg: { memory: { search: { provider: "fixture", model: "test" } } },
+    agentId: "main",
+    context: {
+      ...f.context,
+      authority: {
+        ...f.context.authority,
+        resolveUserMessageExcerpt: (text: string) => (text === quote ? text : undefined),
+      },
+    },
+  });
+  await f.save("Building manual", "The backup lock is near the boiler.");
+  const saved = await provider.store({ text: "A key is outdoors.", excerpt: quote, kind: "fact" });
+  const recall = (text: string) => provider.candidates({ kind: "trigger", message: { text } });
+  const paraphrase = "How can I unlock my house?";
+  expect((await recall(paraphrase)).hits).toMatchObject([{ excerpt: quote }]);
+  expect(embedBatch.mock.calls.map(([texts]) => texts)).toEqual([[quote]]);
+  expect((await recall("Backup for getting inside?")).hits).toHaveLength(1);
+  expect(embedBatch).toHaveBeenCalledTimes(1);
+  embed.mockRejectedValueOnce(new Error("offline"));
+  expect((await recall("key outdoors")).hits).toHaveLength(1);
+  await f.service.withdraw(
+    { ...f.fence(await f.current(saved.reference.id)), reason: "Lock replaced" },
+    f.tool,
+  );
+  expect((await recall(paraphrase)).hits).toHaveLength(0);
+  await provider.close();
 });
 
 it("blocks subsequent private writes when a conversation grant is downgraded to read-only", async () => {
@@ -676,6 +801,7 @@ it("blocks subsequent private writes when a conversation grant is downgraded to 
     },
   };
   const sessionKey = f.conversation.sessionKey;
+  const permitted = "The release coordinator is Robin.";
   const quote = "Keep the deploy window at 2am.";
   const snap1 = await f.service.stores_snapshot({ includeRecordCounts: false }, adminAction);
   await f.service.stores_grant(
@@ -689,12 +815,21 @@ it("blocks subsequent private writes when a conversation grant is downgraded to 
       sessionId: f.conversation.sessionId,
       sandboxed: false,
       audience: f.conversation,
-      resolveUserMessageExcerpt: (text: string) => (text === quote ? quote : undefined),
+      resolveUserMessageExcerpt: (text: string) =>
+        text === quote || text === permitted ? text : undefined,
     },
     assertCurrent() {},
   };
   const { provider } = await f.open(ctx);
   expect(provider.capabilities.store).toBe(true);
+  await expect(
+    provider.store!({ text: permitted, excerpt: permitted, kind: "decision", attribution: "User" }),
+  ).resolves.toMatchObject({ status: "stored" });
+  const owner = (await f.open()).provider;
+  expect((await owner.search({ query: "coordinator" })).hits).toHaveLength(1);
+  expect(
+    (await owner.candidates({ kind: "trigger", message: { text: "coordinator" } })).hits,
+  ).toHaveLength(0);
   const snap2 = await f.service.stores_snapshot({ includeRecordCounts: false }, adminAction);
   await f.service.stores_grant(
     { sessionKey, access: "read", expectedRevision: snap2.grants.revision },

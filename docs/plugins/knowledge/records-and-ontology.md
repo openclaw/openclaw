@@ -98,7 +98,8 @@ recall:
   approved_at: 2026-09-28T18:30:00.000Z
 ```
 
-`summary` (1–500 characters) is the only text automatic recall may inject.
+`summary` (1–500 characters) is the only text this block can supply.
+[Recall from your messages](/plugins/knowledge/memory-provider#recall-from-your-messages) uses verified quotes separately.
 `triggers` holds at most 20 phrases of 1–100 characters without newlines,
 semicolons, or pipes. `importance` is 1–10. `projects` holds at most 20 host
 project keys without newlines or angle brackets. An invalid block produces an

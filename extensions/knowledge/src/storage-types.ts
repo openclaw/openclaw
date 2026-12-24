@@ -25,7 +25,9 @@ export type DuplicateRememberPlan = {
   records: [];
   rememberPlan: PlannedItem[];
 };
+export const VERIFIED_OWNER_MESSAGE = "agent-owner-message";
 export type Plan = {
+  ownerExcerptHash?: string;
   memoryImportRows?: { requestId: string; path: string; sha256: string; partial?: boolean }[];
   originals?: Record<string, string>;
   descriptors?: Record<string, string>;

@@ -213,7 +213,8 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
         }),
       });
       const requestedModel = normalizeOptionalString(params.model);
-      const useUtilityModel = params.useUtilityModel === true;
+      const useUtilityModel =
+        params.useUtilityModel === "required" ? "required" : params.useUtilityModel === true;
       if (requestedModel && useUtilityModel) {
         throw new TypeError("Plugin LLM completion cannot combine model and useUtilityModel.");
       }

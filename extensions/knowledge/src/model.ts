@@ -316,7 +316,9 @@ type RecordSummary = {
   valid: boolean;
   writtenByAgentId?: string;
 };
+export const verifiedMessageHash = Symbol("verifiedMessageHash");
 export type LoadedRecord = RecordSummary & {
+  [verifiedMessageHash]?: string;
   metadata: Envelope;
   body: string;
   raw: string;

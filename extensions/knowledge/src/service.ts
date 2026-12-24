@@ -333,6 +333,8 @@ export function createKnowledgeService(
             return runtime.client.call("remember", access, {
               ...request,
               authoredExcerpt,
+              ownerPrivate:
+                context.tool.memoryAudience?.kind === "owner-private" && !context.tool.memoryFlush,
               workspace:
                 typeof input.attribution !== "string" && "filePath" in input.attribution
                   ? attachmentWorkspace(context.tool)
@@ -745,6 +747,7 @@ export function createKnowledgeService(
           : use(context, "write", (runtime, access) =>
               runtime.client.call("correct", access, {
                 value: correctionRequest(value),
+                ownerPrivate: context.tool.memoryAudience?.kind === "owner-private",
                 authoredExcerpt:
                   value.replacement?.userExcerpt && !context.tool.memoryFlush
                     ? context.tool.resolveUserMessageExcerpt?.(value.replacement.userExcerpt)

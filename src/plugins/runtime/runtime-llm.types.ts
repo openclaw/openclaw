@@ -19,7 +19,8 @@ export type LlmCompleteUsage = {
 
 type LlmCompleteCommonParams = {
   model?: string;
-  useUtilityModel?: boolean;
+  /** "required" fails when utility selection is unavailable instead of trying the primary. */
+  useUtilityModel?: boolean | "required";
   maxTokens?: number;
   temperature?: number;
   reasoning?: ThinkLevel;

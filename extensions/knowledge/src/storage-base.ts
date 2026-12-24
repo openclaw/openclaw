@@ -23,7 +23,7 @@ import { checkpointOriginalReader } from "./git-originals.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import type { SourceIdentity } from "./ingestion-contract.js";
 import { applyLifecycleGuards } from "./lifecycle.js";
-import type { LoadedRecord } from "./model.js";
+import { verifiedMessageHash, type LoadedRecord } from "./model.js";
 import type { Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
 import { RealVault, type StoreConfig } from "./real-vault.js";
@@ -32,6 +32,7 @@ import type { ScanDirectories } from "./scan-primitives.js";
 import { readSourceDescriptor, recordSourceDependencies } from "./source-records.js";
 import type { StorageTables } from "./storage-tables.js";
 import {
+  VERIFIED_OWNER_MESSAGE,
   decodeClaimPlan,
   canonical,
   scopeKey,
@@ -601,7 +602,13 @@ export class StorageBase {
                   .limit(1),
               ),
             )
-            .select(["o.id", "o.hash", "o.revision"])
+            .select([
+              "o.id",
+              "o.hash",
+              "o.revision",
+              "h.provenance",
+              "h.revision as writtenRevision",
+            ])
             .select((eb) =>
               eb
                 .case()
@@ -612,7 +619,7 @@ export class StorageBase {
                     .select((original) =>
                       original
                         .case()
-                        .when("original.provenance", "=", "agent")
+                        .when("original.provenance", "in", ["agent", VERIFIED_OWNER_MESSAGE])
                         .then(original.ref("original.agent_id"))
                         .else(null)
                         .end()
@@ -625,7 +632,7 @@ export class StorageBase {
                     .orderBy("original.sequence", "desc")
                     .limit(1),
                 )
-                .when("h.provenance", "=", "agent")
+                .when("h.provenance", "in", ["agent", VERIFIED_OWNER_MESSAGE])
                 .then(eb.ref("h.agent_id"))
                 .else(null)
                 .end()
@@ -670,6 +677,7 @@ export class StorageBase {
           for (const r of records.filter(
             (record) => record.valid && idCounts.get(record.id) === 1,
           )) {
+            delete r[verifiedMessageHash];
             const prior = observations.get(r.id);
             if (prior && (prior.hash !== r.hash || prior.path !== r.path)) {
               r.revision = Math.max(r.revision, prior.revision + 1);
@@ -685,6 +693,12 @@ export class StorageBase {
               throw new Error(
                 "Knowledge observation changed during writer attribution; retry the scan.",
               );
+            }
+            if (
+              writer.provenance === VERIFIED_OWNER_MESSAGE &&
+              writer.writtenRevision === r.revision
+            ) {
+              r[verifiedMessageHash] = r.hash;
             }
             if (writer.agent_id) {
               r.writtenByAgentId = writer.agent_id;

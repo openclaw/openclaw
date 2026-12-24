@@ -18,7 +18,13 @@ import { parseYaml } from "./files.js";
 import { hashMatches } from "./hash-fence.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
 import { changeAliases, linkTargets, mergeRedirects } from "./merge.js";
-import { approvedRecall, Envelope, type LoadedRecord, type Recall } from "./model.js";
+import {
+  approvedRecall,
+  verifiedMessageHash,
+  Envelope,
+  type LoadedRecord,
+  type Recall,
+} from "./model.js";
 import {
   AnnotateInput,
   ExtractSectionInput,
@@ -696,6 +702,16 @@ export class StorageEdits extends StoragePublication {
       };
       return { record, previous, data, snapshot, artifacts: {}, metadataOnly: true };
     });
-    return this.accept(input.requestId, intent, prepared, access, actor);
+    const original = prepared.previous;
+    const retain =
+      original[verifiedMessageHash] === original.hash &&
+      original.writtenByAgentId === access.agentId;
+    return this.accept(
+      input.requestId,
+      intent,
+      prepared,
+      retain ? { ...access, ownerExcerptHash: original.metadata.evidence?.[0]?.sha256 } : access,
+      actor,
+    );
   }
 }

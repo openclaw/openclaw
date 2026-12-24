@@ -42,6 +42,7 @@ export function resolveSimpleCompletionSelectionRequest(
         ? resolveUtilityModelRefForAgent({
             cfg: params.cfg,
             agentId: params.agentId,
+            requireUtility: params.useUtilityModel === "required",
             primaryProvider: fallbackRef?.provider,
             primaryModelId: fallbackRef?.model,
             ...(params.manifestPlugins

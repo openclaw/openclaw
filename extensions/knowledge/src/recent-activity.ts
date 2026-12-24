@@ -11,6 +11,7 @@ import type { RecentInput, RecentItem, RecentOutput } from "./recent.js";
 import { recordSummary } from "./record-summary.js";
 import { withinBudget, compactSummary } from "./response-budget.js";
 import type { StorageTables } from "./storage-tables.js";
+import { VERIFIED_OWNER_MESSAGE } from "./storage-types.js";
 
 function extracted(value: unknown): string | number | null {
   if (value === null || value === undefined) {
@@ -191,7 +192,8 @@ export function recentActivity(
     WITH published AS MATERIALIZED (
       SELECT p.request, q.operation, q.target_id, q.at, q.reason, q.replacement_id, p.id AS record_id, p.kind, p.type, p.title,
         (SELECT MIN(h.sequence) FROM history h WHERE h.scope=p.scope
-          AND h.id=p.id AND h.hash=p.hash AND h.revision=p.revision AND h.provenance=p.actor) AS sequence
+          AND h.id=p.id AND h.hash=p.hash AND h.revision=p.revision AND (h.provenance=p.actor
+            OR (p.actor='agent' AND h.provenance='${VERIFIED_OWNER_MESSAGE}'))) AS sequence
       FROM recent_records_v1 p JOIN recent_requests_v1 q ON q.scope=p.scope AND q.request=p.request
       WHERE p.scope=?
     ), plain AS MATERIALIZED (

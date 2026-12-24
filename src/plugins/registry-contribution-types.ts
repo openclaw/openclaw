@@ -260,6 +260,7 @@ export type MemoryProviderRuntime = Pick<
   MemoryPluginRuntime,
   "prepareReload" | "closeMemorySearchManager" | "closeAllMemorySearchManagers"
 > & {
+  supportsMessageRecall?: true;
   open(params: MemoryProviderOpenParams): Promise<MemoryProviderOpenResult>;
 };
 

@@ -10,6 +10,7 @@ import type {
   MemoryStoreRequest,
   MemoryStoreResult,
 } from "./memory-provider-types.js";
+import { searchMessages } from "./message-search.js";
 import type { LoadedRecord } from "./model.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { withinBudget } from "./response-budget.js";
@@ -73,7 +74,8 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
   let retiring = false;
   const generations = new Map<string, number>();
   return {
-    async open({ agentId, context, purpose }) {
+    supportsMessageRecall: true,
+    async open({ cfg, agentId, context, purpose }) {
       const incarnation = stores.incarnation;
       const resolvePrincipal = memoryPrincipal(
         context,
@@ -252,6 +254,10 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   ],
                 },
                 authoredExcerpt,
+                ownerPrivate:
+                  context.authority.kind === "session" &&
+                  context.authority.audience?.kind === "owner-private" &&
+                  (!request.origin || request.origin === "tool"),
               });
             } catch (error) {
               if (error instanceof Error && error.message.startsWith("Nothing was saved.")) {
@@ -471,6 +477,28 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                 }
                 if (request.activeProjectKeys?.length) {
                   throw new Error("Knowledge relies on the host to apply project-key filtering.");
+                }
+                if (request.message !== undefined) {
+                  if (
+                    request.kind !== "trigger" ||
+                    context.authority.kind !== "session" ||
+                    context.authority.audience?.kind !== "owner-private"
+                  ) {
+                    return { hits: [] };
+                  }
+                  const records = await searchMessages(cfg, runtime, guarded, {
+                    query: request.message.text,
+                    projectKeys: request.message.projectKeys ?? [],
+                    maxChars: request.message.maxChars ?? 1800,
+                    limit: integer(request.limit, 10, 10),
+                  });
+                  return {
+                    hits: records.map((r) => ({
+                      reference: reference(r, runtime.vaultId),
+                      excerpt: r.excerpt,
+                      automaticRecall: { eligible: true, projectKeys: r.projectKeys },
+                    })),
+                  };
                 }
                 const limit = integer(request.limit, 48, 200);
                 const candidates = await stores.recallRead(
