@@ -52,6 +52,29 @@ export async function resolveEffectivePluginIdsAsync(
   return resolveEffectivePluginIdsWithChannels(params, { autoEnabled, configuredPluginIds });
 }
 
+export function collectEffectiveEnabledPluginIds(
+  plugins: ReturnType<typeof normalizePluginsConfig>,
+): Set<string> {
+  const ids = new Set(plugins.enabled ? plugins.allow : []);
+  if (!plugins.enabled) {
+    return ids;
+  }
+  for (const [pluginId, entry] of Object.entries(plugins.entries)) {
+    if (entry?.enabled === false) {
+      ids.delete(pluginId);
+    } else if (
+      entry?.enabled === true &&
+      (plugins.allow.length === 0 || plugins.allow.includes(pluginId))
+    ) {
+      ids.add(pluginId);
+    }
+  }
+  for (const pluginId of plugins.deny) {
+    ids.delete(pluginId);
+  }
+  return ids;
+}
+
 function resolveEffectivePluginIdsWithChannels(
   params: ResolveEffectivePluginIdsParams,
   preparedChannels?: {
@@ -70,22 +93,7 @@ function resolveEffectivePluginIdsWithChannels(
     });
   const effectiveConfig = autoEnabled.config;
   const plugins = normalizePluginsConfig(effectiveConfig.plugins);
-  const ids = new Set(plugins.enabled ? plugins.allow : []);
-  if (plugins.enabled) {
-    for (const [pluginId, entry] of Object.entries(plugins.entries)) {
-      if (entry?.enabled === false) {
-        ids.delete(pluginId);
-      } else if (
-        entry?.enabled === true &&
-        (plugins.allow.length === 0 || plugins.allow.includes(pluginId))
-      ) {
-        ids.add(pluginId);
-      }
-    }
-    for (const pluginId of plugins.deny) {
-      ids.delete(pluginId);
-    }
-  }
+  const ids = collectEffectiveEnabledPluginIds(plugins);
   const contextEnginePluginId = resolveSelectedContextEnginePluginIdFromConfig(
     plugins,
     plugins.slots.contextEngine,

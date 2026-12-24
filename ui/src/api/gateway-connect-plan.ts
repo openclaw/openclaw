@@ -23,6 +23,7 @@ import {
 import {
   CONTROL_UI_OPERATOR_SCOPES,
   CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT,
+  CONTROL_UI_ROLE_REFRESH_CAP,
   type ControlUiBootstrapProfileHint,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import {
@@ -58,7 +59,7 @@ export type GatewayHelloOk = Omit<HelloOk, "server" | "features" | "snapshot" | 
 
 export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
   offlineRecoveryScope?: string;
-  onHello?: (hello: GatewayHelloOk) => void;
+  onHello?: (hello: GatewayHelloOk, earlyCatalog?: ConnectParams["modelCatalog"]) => void;
   onEvent?: (evt: EventFrame) => void;
   onClose?: (info: GatewayBrowserCloseInfo) => void;
   onConnecting?: () => void;
@@ -71,6 +72,7 @@ export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
 export type GatewayEventListener = (evt: EventFrame) => void;
 
 type GatewayBrowserConnectOptions = {
+  foregroundReconnect?: boolean;
   includeSessionMessageBodies?: boolean;
   url: string;
   nativeConnectAuth?: NativeGatewayConnectAuth;
@@ -87,6 +89,7 @@ type GatewayBrowserConnectOptions = {
   instanceId?: string;
   scopes?: string[];
   modelCatalog?: ConnectParams["modelCatalog"];
+  knownModelCatalogRevision?: string;
 };
 
 export const CONTROL_UI_OPERATOR_ROLE = "operator";
@@ -118,28 +121,22 @@ export async function deriveLegacyV4RecoveryScope(material: string | undefined):
   }
 }
 
-export function selectBrowserGatewayConnectAuth(
+function selectBrowserGatewayConnectAuth(
   opts: GatewayBrowserConnectOptions,
-  params: { role: string; deviceId: string },
-  remoteIngress: boolean,
+  deviceId: string,
   pendingDeviceTokenRetry: boolean,
 ): GatewayConnectAuthSelection {
-  if (remoteIngress) {
-    return {};
-  }
   const storedEntry = loadDeviceAuthToken({
-    deviceId: params.deviceId,
+    deviceId,
     gatewayUrl: opts.url,
-    role: params.role,
+    role: CONTROL_UI_OPERATOR_ROLE,
   });
   const storedScopes = storedEntry?.scopes ?? [];
-  const storedTokenCanRead =
-    params.role !== CONTROL_UI_OPERATOR_ROLE ||
-    roleScopesAllow({
-      role: params.role,
-      requestedScopes: ["operator.sessions.read"],
-      allowedScopes: storedScopes,
-    });
+  const storedTokenCanRead = roleScopesAllow({
+    role: CONTROL_UI_OPERATOR_ROLE,
+    requestedScopes: ["operator.sessions.read"],
+    allowedScopes: storedScopes,
+  });
   return selectGatewayConnectAuth({
     token: opts.token,
     bootstrapToken: opts.bootstrapToken,
@@ -154,20 +151,24 @@ export function selectBrowserGatewayConnectAuth(
 
 export async function buildBrowserGatewayConnectPlan({
   opts,
-  connectNonce,
-  connectChallengeTs,
+  nonce: connectNonce,
+  challengeTs: connectChallengeTs,
   generation,
   serverCapabilities,
-  nativeSignal,
-  selectAuth,
+  signal: nativeSignal,
+  remoteIngress,
+  roleRefreshScopes,
+  pendingDeviceTokenRetry,
 }: {
   opts: GatewayBrowserConnectOptions;
-  connectNonce: string | null;
-  connectChallengeTs: number | null | undefined;
+  nonce: string | null;
+  challengeTs: number | null | undefined;
   generation: number;
   serverCapabilities: readonly string[];
-  nativeSignal: AbortSignal;
-  selectAuth: (input: { role: string; deviceId: string }) => GatewayConnectAuthSelection;
+  signal: AbortSignal;
+  remoteIngress: boolean;
+  roleRefreshScopes?: string[];
+  pendingDeviceTokenRetry: boolean;
 }): Promise<ConnectPlan> {
   const role = CONTROL_UI_OPERATOR_ROLE;
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
@@ -215,13 +216,17 @@ export async function buildBrowserGatewayConnectPlan({
   };
   const deviceIdentity = nativeAuth ? null : await loadOrCreateDeviceIdentity().catch(() => null);
   if (deviceIdentity) {
-    selectedAuth = selectAuth({ role, deviceId: deviceIdentity.deviceId });
+    selectedAuth =
+      remoteIngress || roleRefreshScopes
+        ? {}
+        : selectBrowserGatewayConnectAuth(opts, deviceIdentity.deviceId, pendingDeviceTokenRetry);
   }
   if (!nativeAuth) {
     selectedAuth.authPassword ??= selectedAuth.authToken;
   }
   const scopes =
     nativeAuth?.scopes ??
+    roleRefreshScopes ??
     resolveGatewayConnectScopes({
       requestedScopes: selectedAuth.authBootstrapToken
         ? opts.bootstrapProfile === CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT
@@ -260,6 +265,11 @@ export async function buildBrowserGatewayConnectPlan({
   }
   const mobileHost = isNativeMobileHost();
   const webClient = !nativeAuth && !mobileHost && client.id === GATEWAY_CLIENT_NAMES.CONTROL_UI;
+  const refreshRole =
+    webClient &&
+    (selectedAuth.usingStoredDeviceToken || roleRefreshScopes) &&
+    opts.scopes === undefined &&
+    !explicitGatewayToken;
   const inlineVideo =
     webClient && typeof window !== "undefined" && !isNativeEmbedHost() && !isNativeWebChromeHost();
   return {
@@ -278,8 +288,12 @@ export async function buildBrowserGatewayConnectPlan({
         get modelCatalog() {
           return opts.modelCatalog;
         },
+        get knownModelCatalogRevision() {
+          return opts.knownModelCatalogRevision;
+        },
         serverCapabilities,
         caps: [
+          ...(refreshRole ? [CONTROL_UI_ROLE_REFRESH_CAP] : []),
           "agent-kind",
           "approvals",
           "approval-review-evidence",
@@ -289,9 +303,10 @@ export async function buildBrowserGatewayConnectPlan({
           "terminal-session-metadata",
           "terminal-upload-path-style",
           "tool-events",
-          ...(webClient ? ["compact-tool-events"] : []),
+          ...(webClient ? ["compact-tool-events", "google-live-interactions-webrtc"] : []),
           "chat-only-assistant-text",
           "chat-queue-status",
+          ...(!nativeAuth ? ["chat-history-compact-delta-v1"] : []),
           "hello-health-on-demand",
           "health-summary",
           "hello-presence-self",
@@ -301,6 +316,9 @@ export async function buildBrowserGatewayConnectPlan({
           ...(inlineVideo ? ["session-editor-inline-video"] : []),
           "personal-session-pins",
           "presence-deltas",
+          ...(webClient && opts.foregroundReconnect
+            ? ["presence-on-demand", "chat-cursor-commands-on-demand", "chat-history-silent-reply"]
+            : []),
           "session-search-match-lines",
           ...(!nativeAuth
             ? ["session-row-deltas", "session-event-field-refs", "roster-message-bodies-optional"]
@@ -315,6 +333,7 @@ export async function buildBrowserGatewayConnectPlan({
           "question-requester-session",
           ...(!mobileHost ? ["ui-agent-github-settings", "ui-commands"] : []),
           "ultrafast",
+          "update-host-install",
           "usage-refreshing",
         ],
       }),

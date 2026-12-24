@@ -10,6 +10,7 @@ import {
   message as responsesMessage,
   outputItem,
 } from "../../../../packages/ai/src/transports/openai-responses-stream-parity.test-helpers.js";
+import type { InputProvenance } from "../../../sessions/input-provenance.js";
 import { createReplyOperation, type ReplyOperation } from "../../../sessions/session-controller.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
 import { addSession, appendOutput, markExited } from "../../bash-process-registry.js";
@@ -54,7 +55,8 @@ type Step = string | AssistantMessage["content"] | AssistantMessage;
 
 type RunKind = {
   oneShotCliRun?: boolean;
-  trigger?: "user" | "cron";
+  trigger?: "user" | "cron" | "event";
+  inputProvenance?: InputProvenance;
   spawnedBy?: string;
   terminalReplyExpectation?: "result-required";
   contextTokenBudget?: number;
@@ -310,21 +312,46 @@ it("treats a subagent's nested Code Mode patch as a change and the cell itself a
   expect(result.requests).toBe(4);
 });
 
-it("leaves a chat turn with a person waiting untouched", async () => {
+it.each<[string, RunKind]>([
+  ["a person's chat turn", { trigger: "user", terminalReplyExpectation: "result-required" }],
+  [
+    "a background command's completion wake in a chat session",
+    { trigger: "event", inputProvenance: { kind: "internal_system", sourceTool: "exec" } },
+  ],
+  [
+    "a subagent's completion report in its parent chat",
+    {
+      trigger: "event",
+      inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
+    },
+  ],
+])("leaves %s untouched, so the chat never shows a second answer", async (_name, run) => {
   const result = await runScript(
     [
       call("test-1", "exec", { command: "pytest" }),
       call("patch-1", "apply_patch", { input: "patch" }),
       "Fixed and verified.",
     ],
-    { trigger: "user", terminalReplyExpectation: "result-required" },
+    run,
   );
 
   expect(result.notices).toHaveLength(0);
   expect(result.requests).toBe(3);
 });
 
-it("checks a scheduled run whose reply is optional", async () => {
+it.each<[string, RunKind]>([
+  ["a scheduled run whose reply is optional", { trigger: "cron" }],
+  [
+    "a peer session's sessions_send request, whose result returns to the requesting agent",
+    {
+      inputProvenance: {
+        kind: "inter_session",
+        sourceTool: "sessions_send",
+        sourceSessionKey: "agent:main:main",
+      },
+    },
+  ],
+])("checks %s", async (_name, run) => {
   const result = await runScript(
     [
       call("test-1", "exec", { command: "pytest" }),
@@ -332,7 +359,7 @@ it("checks a scheduled run whose reply is optional", async () => {
       "Nightly fix applied and verified.",
       "The nightly fix after the last test run is untested.",
     ],
-    { trigger: "cron" },
+    run,
   );
 
   expect(result.notices).toHaveLength(1);

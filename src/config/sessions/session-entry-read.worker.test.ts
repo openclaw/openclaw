@@ -754,6 +754,7 @@ it(
         storePath: database.path,
         env,
         restartRecovery: {
+          sessionKeys: [],
           select: ({ entry }) => Boolean(entry.resumeAfterRestart),
           signal: new AbortController().signal,
         },

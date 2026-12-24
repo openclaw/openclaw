@@ -714,29 +714,29 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
-  it("uses a per-call model override and its exact auth profiles", async () => {
+  it("uses a per-call model override and its aliased entry auth profiles", async () => {
     await withTempAgentDir(async (agentDir) => {
       const describeImage = vi.fn(async (params: ImageDescriptionRequest) => ({
         text: `ok ${params.provider}/${params.model}`,
         model: params.model,
       }));
       installFastLocalImageProviderStubs({
-        id: "opencode-go",
+        id: "google",
         capabilities: ["image"],
         describeImage,
       });
-      const profiles = { profile: "opencode-go:vision", preferredProfile: "opencode-go:backup" };
+      const profiles = { profile: "google:vision", preferredProfile: "google:backup" };
       const cfg: OpenClawConfig = {
-        agents: { defaults: { model: { primary: "opencode-go/kimi-k2.6" } } },
+        agents: { defaults: { model: { primary: "google/gemini-3.1-pro-preview" } } },
         tools: {
           media: {
             models: [
               {
-                provider: "opencode-go",
-                profile: "opencode-go:chat",
+                provider: "google",
+                profile: "google:chat",
                 baseUrl: "https://vision.example",
               },
-              { provider: "opencode-go", model: "mimo-v2.5", ...profiles },
+              { provider: "google", model: "gemini-3-flash", ...profiles },
             ],
           },
         },
@@ -749,16 +749,16 @@ describe("image tool implicit imageModel config", () => {
       const result = await tool.execute("t1", {
         prompt: "Describe this image.",
         path: `data:image/png;base64,${ONE_PIXEL_PNG_B64}`,
-        model: "opencode-go/mimo-v2.5",
+        model: "google/gemini-3-flash-preview",
       });
 
       expect(firstImageRequest(describeImage)).toMatchObject({
-        provider: "opencode-go",
-        model: "mimo-v2.5",
+        provider: "google",
+        model: "gemini-3-flash-preview",
         requestEndpoint: { baseUrl: "https://vision.example" },
         ...profiles,
       });
-      expectToolText(result, "ok opencode-go/mimo-v2.5");
+      expectToolText(result, "ok google/gemini-3-flash-preview");
     });
   });
 
@@ -863,6 +863,15 @@ describe("image tool implicit imageModel config", () => {
       baseUrl: "https://vision.example",
     },
     {
+      name: "image defaults for MiniMax China despite global MiniMax settings",
+      provider: "minimax",
+      primary: "minimax-cn/MiniMax-VL-01",
+      models: [{ ...providerEntry, provider: "minimax" }],
+      imageUrl: "https://vision.example",
+      timeoutMs: 180_000,
+      baseUrl: "https://vision.example",
+    },
+    {
       name: "model bearer at the inherited image URL",
       models: [
         {
@@ -906,17 +915,19 @@ describe("image tool implicit imageModel config", () => {
       timeoutMs: 300_000,
       baseUrl: "https://vision.example",
     },
-  ])("uses $name for provider calls", async ({ models, imageUrl, timeoutMs, baseUrl, headers }) => {
+  ])("uses $name for provider calls", async (scenario) => {
+    const { models, imageUrl, timeoutMs, baseUrl, headers } = scenario;
+    const primary = scenario.primary ?? `ollama/${visionModel}`;
     await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
       await withTempAgentDir(async (agentDir) => {
         const describeImage = vi.fn(replyImageOk);
         installFastLocalImageProviderStubs({
-          id: "ollama",
+          id: scenario.provider ?? "ollama",
           capabilities: ["image"],
           describeImage,
         });
         const cfg: OpenClawConfig = {
-          agents: { defaults: { imageModel: { primary: `ollama/${visionModel}` } } },
+          agents: { defaults: { imageModel: { primary } } },
           tools: {
             media: {
               image: { baseUrl: imageUrl, timeoutSeconds: 180 },
@@ -1061,6 +1072,19 @@ describe("image tool implicit imageModel config", () => {
       } else {
         expect((await execution).requests).toEqual([expected]);
       }
+    });
+  });
+
+  it("counts MEDIA: aliases once before enforcing maxImages", async () => {
+    await withTempAgentDir(async (agentDir) => {
+      const tool = createRequiredImageTool({ agentDir, modelHasVision: true });
+      const image = `data:image/png;base64,${ONE_PIXEL_PNG_B64}`;
+      const result = await tool.execute("native-image", {
+        path: image,
+        paths: [`MEDIA: ${image}`, `@MEDIA: ${image}`],
+        maxImages: 1,
+      });
+      expect(result.details).toMatchObject({ transport: "native", image: "[inline image]" });
     });
   });
 

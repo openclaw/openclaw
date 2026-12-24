@@ -118,7 +118,7 @@ describe("config mutations against a running Gateway", () => {
         reload: { mode: "hybrid" },
       },
       agents: { entries: { main: {} } },
-      broadcast: { "slack:C0123": ["main"] },
+      broadcast: { "slack:C0123": ["main"], "slack:C0456": ["main"] },
     });
     Object.assign(process.env, {
       HOME: env.HOME,
@@ -363,6 +363,59 @@ describe("config mutations against a running Gateway", () => {
     );
     expect(result.code, result.stderr).toBe(0);
     expect((await gatewayConfig()).broadcast["slack:C0123"]).toEqual(group);
+  });
+
+  it("honors --replace when config set replaces a Gateway-owned array with an object", async () => {
+    const group = { agents: ["main"], maxRounds: 2, maxTurns: 4 };
+    const args = ["config", "set", "broadcast.slack:C0456", JSON.stringify(group), "--strict-json"];
+    const refused = await run(env, args);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("config.patch would remove entries from array path(s)");
+    expect((await readConfig()).broadcast["slack:C0456"]).toEqual(["main"]);
+
+    const replaced = await run(env, [...args, "--replace"]);
+    expect(replaced.code, replaced.stderr).toBe(0);
+    expect((await readConfig()).broadcast["slack:C0456"]).toEqual(group);
+    expect((await gatewayConfig()).broadcast["slack:C0456"]).toEqual(group);
+    expectGatewayKeptRunning();
+  });
+
+  it("encodes array-entry replace paths for nested replacements", async () => {
+    const stagesPath = "agents.entries.main.params.stages";
+    const seed = await run(env, [
+      "config",
+      "set",
+      stagesPath,
+      '[{"id":"one","rules":["x"]}]',
+      "--strict-json",
+    ]);
+    expect(seed.code, seed.stderr).toBe(0);
+
+    const nestedArgs = [
+      "config",
+      "set",
+      `${stagesPath}[0].rules`,
+      '{"mode":"all"}',
+      "--strict-json",
+    ];
+    const refused = await run(env, nestedArgs);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toMatch(
+      /remove entries from array path\(s\): .*params\.stages\[\]\.rules/,
+    );
+    expect((await readConfig()).agents.entries.main.params.stages).toEqual([
+      { id: "one", rules: ["x"] },
+    ]);
+
+    const replaced = await run(env, [...nestedArgs, "--replace"]);
+    expect(replaced.code, replaced.stderr).toBe(0);
+    expect((await readConfig()).agents.entries.main.params.stages).toEqual([
+      { id: "one", rules: { mode: "all" } },
+    ]);
+    expect((await gatewayConfig()).agents.entries.main.params.stages).toEqual([
+      { id: "one", rules: { mode: "all" } },
+    ]);
+    expectGatewayKeptRunning();
   });
 
   it("replaces a strict JSON array value", async () => {

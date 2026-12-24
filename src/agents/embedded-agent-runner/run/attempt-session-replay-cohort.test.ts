@@ -1,7 +1,7 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withTestTimeout } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import {
@@ -34,6 +34,7 @@ import {
   createTestAdmittedRunContext,
   withTestRunAdmission,
 } from "../../admitted-run-context.test-support.js";
+import { waitForGate } from "../../entered-gate.test-support.js";
 import {
   createAssistant,
   holdAssistantResponse,
@@ -43,6 +44,7 @@ import {
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { AuthStorage } from "../../sessions/auth-storage.js";
 import { ModelRegistry } from "../../sessions/model-registry.js";
+import { sessionManagerReloadTranscriptCohort } from "../../sessions/session-manager-core.js";
 import {
   sessionManagerPrepareCurrentTurnReplay,
   sessionManagerReadInitialContext,
@@ -63,9 +65,9 @@ import { resolveAttemptTranscriptPolicy } from "./attempt-transcript-policy.js";
 registerAgentSessionLoopTestLifecycle();
 
 describe("transcript replay cohorts", () => {
-  it.each(["fresh", "resumed", "compacted", "tool-result-heavy", "aborted"] as const)(
+  it.for(["fresh", "resumed", "compacted", "long", "tool-result-heavy", "aborted"] as const)(
     "preserves the model history and stored transcript bytes for %s runs",
-    async (shape) => {
+    async (shape, ctx) => {
       await withInterruptedTurn(
         false,
         async (fixture) => {
@@ -85,6 +87,23 @@ describe("transcript replay cohorts", () => {
           const bytesBefore = readStoredBytes();
           const readCohort = transcriptCohort.readSessionTranscriptCohort;
           const replay = async (readWhileReserved: boolean) => {
+            const createReaders = historyReaders.createSessionHistoryWorkerReaders;
+            let replayBytes = 0;
+            using workerReads = vi
+              .spyOn(historyReaders, "createSessionHistoryWorkerReaders")
+              .mockImplementation((runRequest) => {
+                const readers = createReaders(runRequest);
+                return {
+                  ...readers,
+                  async readTranscript(input, signal) {
+                    const result = await readers.readTranscript(input, signal);
+                    if (input.caller === "model-reload" && result.kind === "bounded") {
+                      replayBytes += result.snapshot.serializedBytes ?? 0;
+                    }
+                    return result;
+                  },
+                };
+              });
             using observed = vi
               .spyOn(transcriptCohort, "readSessionTranscriptCohort")
               .mockImplementation(async (...args) => {
@@ -124,14 +143,11 @@ describe("transcript replay cohorts", () => {
                 );
                 try {
                   if (readWhileReserved) {
-                    await withTestTimeout(
-                      awaitGateBeforeSettlement(
-                        hydrated.promise,
-                        pending,
-                        "Replay published early",
-                      ),
-                      5000,
-                      "Replay did not hydrate while the writer was active",
+                    await waitForGate(
+                      hydrated.promise,
+                      pending,
+                      "Replay published early",
+                      ctx.signal,
                     );
                   }
                   release.resolve();
@@ -142,6 +158,20 @@ describe("transcript replay cohorts", () => {
                 }
               });
             const prepared = await fixture.prepare();
+            const reloadCohort = prepared.sessionManager[sessionManagerReloadTranscriptCohort];
+            using reload = readWhileReserved
+              ? undefined
+              : vi
+                  .spyOn(prepared.sessionManager, sessionManagerReloadTranscriptCohort)
+                  .mockImplementation((selection, consume, signal, speculative) =>
+                    reloadCohort.call(
+                      prepared.sessionManager,
+                      selection,
+                      consume,
+                      signal,
+                      speculative,
+                    ),
+                  );
             try {
               const admit = expectDefined(
                 await prepared.prepareInitialUserTurnReplay?.(),
@@ -150,11 +180,18 @@ describe("transcript replay cohorts", () => {
               const onAdmitted = vi.fn();
               await admit(onAdmitted);
               expect(onAdmitted).toHaveBeenCalledOnce();
+              expect(workerReads).toHaveBeenCalled();
+              if (reload) {
+                expect(reload).toHaveBeenCalled();
+              }
               expect(observed.mock.calls.filter((call) => call[7])).toHaveLength(1);
               const { messages } =
                 await prepared.sessionManager[sessionManagerReadInitialContext]();
               expect(readStoredBytes()).toEqual(bytesBefore);
-              return JSON.stringify(normalizeMessagesForLlmBoundary(messages));
+              return {
+                messages: JSON.stringify(normalizeMessagesForLlmBoundary(messages)),
+                replayBytes,
+              };
             } finally {
               await cleanupEmbeddedAttemptResources({
                 sessionManager: prepared.sessionManager,
@@ -163,13 +200,21 @@ describe("transcript replay cohorts", () => {
             }
           };
           const baseline = await replay(false);
-          expect(await replay(true)).toBe(baseline);
+          const candidate = await replay(true);
+          expect(candidate.messages).toBe(baseline.messages);
+          expect(baseline.replayBytes).toBeGreaterThan(0);
+          if (shape === "tool-result-heavy") {
+            expect(candidate.replayBytes).toBe(baseline.replayBytes);
+          } else {
+            expect(candidate.replayBytes).toBe(0);
+          }
         },
         {
           selectedOwner: true,
           admittedReceipt: true,
           interruptedTurn: shape === "aborted",
           settledPrefix: shape !== "fresh",
+          longPrefix: shape === "long",
           compactedInput: shape === "compacted",
           toolProgress: shape === "tool-result-heavy",
           oversizedMetadata: shape === "tool-result-heavy",

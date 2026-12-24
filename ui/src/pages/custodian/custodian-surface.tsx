@@ -418,6 +418,7 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
               </div>
             </div>
           </Show>
+          {props.historyContent}
         </section>
       }
     >

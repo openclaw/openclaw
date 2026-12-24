@@ -31,41 +31,61 @@ export async function checkQuietRunHistory(
     return;
   }
   const { chatRunId: runId, chatRunStartup: startup } = state;
-  const { historyVersion } = chatHistoryRequests(state);
+  const requests = chatHistoryRequests(state);
+  const { historyVersion, delayedAck } = requests;
   const streamLength = state.chatStream?.length ?? 0;
-  const previous = probe.observation;
+  let previous = probe.observation;
   const now = performance.now();
+  const early =
+    delayedAck?.runId === runId &&
+    !streamLength &&
+    delayedAck.sessionId === state.currentSessionId &&
+    delayedAck.connectionEpoch === state.connectionEpoch &&
+    load.phase === "committed" &&
+    load.sessionId === delayedAck.sessionId &&
+    load.client === state.client &&
+    load.connectionEpoch === state.connectionEpoch &&
+    (previous?.runId !== runId ||
+      previous.historyVersion !== historyVersion ||
+      previous.startup === startup);
+  if (delayedAck && !early) {
+    delete requests.delayedAck;
+  }
   if (
     previous?.runId !== runId ||
     previous.historyVersion !== historyVersion ||
     previous.streamLength !== streamLength ||
     previous.startup !== startup
   ) {
-    probe.observation = { runId, historyVersion, streamLength, startup, readAfter: now + 30_000 };
+    previous = { runId, historyVersion, streamLength, startup, readAfter: now + 30_000 };
+    probe.observation = previous;
+  }
+  const normalDeadline = previous.readAfter;
+  const beforeDeadline = now < normalDeadline;
+  const earlyDue = early && now >= delayedAck.readAfter;
+  if (!state.client || normalDeadline === Infinity || (beforeDeadline && !earlyDue)) {
     return;
   }
-  if (now < previous.readAfter || !state.client) {
-    return;
-  }
-  const { sessionKey, client } = state;
+  delete requests.delayedAck;
+  const { sessionKey, client, currentSessionId, chatDisplayedLeafEntryId } = state;
   const agentId = resolveChatAgentId(state);
   const ownsConnection = captureChatConnectionOwner(state);
+  const timeoutMs = beforeDeadline ? normalDeadline - now : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
   previous.readAfter = Infinity;
   const result = await sessions
-    .describe(
-      { key: sessionKey, agentId },
-      { client, refresh: true, timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
-    )
+    .describe({ key: sessionKey, agentId }, { client, refresh: true, timeoutMs })
     .catch(() => undefined);
   if (probe.observation !== previous) {
     return;
   }
-  previous.readAfter = performance.now() + 30_000;
+  previous.readAfter = beforeDeadline ? normalDeadline : performance.now() + 30_000;
   if (
     result?.session?.activeRunIds?.includes(runId) ||
     !isCurrent() ||
     !ownsConnection() ||
     state.sessionKey !== sessionKey ||
+    state.currentSessionId !== currentSessionId ||
+    state.chatDisplayedLeafEntryId !== chatDisplayedLeafEntryId ||
     resolveChatAgentId(state) !== agentId ||
     state.chatRunId !== runId ||
     state.chatRunStartup !== startup ||

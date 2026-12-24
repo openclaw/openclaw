@@ -407,9 +407,13 @@ export function hasTemporaryServerOutageEvidence(
 }
 export function classifyCoreFailoverReasonFromErrorType(
   raw: string | undefined,
+  requestBodyTooLarge: boolean,
   temporaryServerOutage = false,
 ): FailoverReason | null {
   const normalized = normalizeOptionalLowercaseString(raw);
+  if (requestBodyTooLarge && normalized === "invalid_request_error") {
+    return null;
+  }
   const reason = normalized ? (FAILOVER_ERROR_TYPE_REASONS.get(normalized) ?? null) : null;
   return temporaryServerOutage && reason === "format" ? null : reason;
 }

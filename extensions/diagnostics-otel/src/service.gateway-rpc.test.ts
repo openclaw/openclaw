@@ -9,14 +9,18 @@ import {
   emitTrustedDiagnosticEventWithPrivateData,
   waitForDiagnosticEventsDrained,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
-import { emitInternalDiagnosticEventForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { expect, test } from "vitest";
+import {
+  emitInternalDiagnosticEventForTest,
+  createExporterDiagnosticsForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { expect, onTestFinished, test } from "vitest";
 import {
   collectTestMetrics,
   installTestMeter,
   installRealOtelSdkTestHarness,
 } from "./service.real-sdk.test-support.js";
 import {
+  auditHealthSample,
   startOtelService,
   startOtelServiceWithHostUsage,
   startOtlpReceiver,
@@ -66,11 +70,24 @@ function observeEvents(
     const bridge = serviceContext.internalDiagnostics!;
     serviceContext.internalDiagnostics = {
       ...bridge,
-      onEvent(listener, filter) {
-        return bridge.onEvent((event, metadata, privateData) => {
-          observe(event.type);
-          listener(event, metadata, privateData);
-        }, filter);
+      onEvent(listener, filter, options) {
+        const audit = options?.onAuditHealth;
+        return bridge.onEvent(
+          (event, metadata, privateData) => {
+            observe(event.type);
+            listener(event, metadata, privateData);
+          },
+          filter,
+          {
+            ...options,
+            onAuditHealth:
+              audit &&
+              ((event, metadata) => {
+                observe(event.type);
+                audit(event, metadata);
+              }),
+          },
+        );
       },
     };
   };
@@ -233,6 +250,15 @@ test.each([
       metrics: metricsEnabled,
       configure: observeEvents((type) => delivered.push(type)),
     });
+    const auditSamples: number[] = [];
+    const peer = createExporterDiagnosticsForTest("diagnostics-prometheus");
+    onTestFinished(() => peer.lease.revoke());
+    peer.diagnostics.onEvent(
+      () => {},
+      { include: [] },
+      { onAuditHealth: (event) => auditSamples.push(event.rows.accepted) },
+    );
+    emitInternalDiagnosticEventForTest(auditHealthSample(6));
     emit({ ...healthRpc, phase: "response", outcome: "ok", durationMs: 10 });
     emit({ type: "gateway.ws.event", event: "chat", count: 1, bytes: 128 });
     emit({ type: "gateway.ws.connections", operators: 1 });
@@ -259,7 +285,9 @@ test.each([
     });
     await waitForDiagnosticEventsDrained();
 
+    expect(auditSamples).toEqual([6]);
     for (const [type, count] of [
+      ["audit.health", metricsEnabled ? 1 : 0],
       ["diagnostic.phase.completed", traces ? 1 : 0],
       ["gateway.ws.event", metricsEnabled ? 1 : 0],
       ["gateway.ws.connections", metricsEnabled ? 1 : 0],
@@ -1038,4 +1066,120 @@ test("parents run SQLite work under the message span once the RPC dispatch has c
   const sqlite = spans.find((span) => span.name === "openclaw.sqlite.request");
   expect(message).toBeDefined();
   expect(sqlite?.parentSpanContext?.spanId).toBe(message?.spanContext().spanId);
+});
+
+test("exports SQLite wait, commit and checkpoint timing with the lock holder", async () => {
+  await startOtelService({ traces: true });
+  await waitForDiagnosticEventsDrained();
+  const request = createDiagnosticTraceContext();
+  const rpc = { ...healthRpc, method: "chat.send", trace: request } as const;
+  emit({ ...rpc, phase: "received" });
+  await waitForDiagnosticEventsDrained();
+  emit({
+    type: "worker.request",
+    kind: "sqlite_writer",
+    requestClass: "session.transcript.append",
+    phase: "completed",
+    queueDepth: 0,
+    durationMs: 40,
+    trace: request,
+    timing: {
+      enqueued: 100,
+      dispatched: 104.25,
+      posted: 104.5,
+      received: 105.5,
+      executeStarted: 110,
+      executeFinished: 130,
+      admissionWaitMs: 3,
+      lockWaitMs: 2,
+      commitMs: 6,
+      nativeCommitMs: 5,
+      walCheckpointMs: 4,
+    },
+    lockHolderOperation: "session.compact",
+  });
+  emit({ ...rpc, ...dispatched(50) });
+  await waitForDiagnosticEventsDrained();
+
+  expect(spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.sqlite.request")?.attributes).toEqual(
+    {
+      "db.system.name": "sqlite",
+      "openclaw.sqlite.kind": "writer",
+      "openclaw.sqlite.request_class": "session.transcript.append",
+      "openclaw.sqlite.queue_wait_ms": 4.3,
+      "openclaw.sqlite.delivery_ms": 1,
+      "openclaw.sqlite.admission_wait_ms": 3,
+      "openclaw.sqlite.lock_wait_ms": 2,
+      "openclaw.sqlite.execute_ms": 20,
+      "openclaw.sqlite.commit_ms": 6,
+      "openclaw.sqlite.native_commit_ms": 5,
+      "openclaw.sqlite.wal_checkpoint_ms": 4,
+      "openclaw.sqlite.lock_holder_operation": "session.compact",
+    },
+  );
+});
+
+test("exports a plugin reload as its own root and links calls it interrupted", async () => {
+  await startOtelService({ traces: true });
+  await waitForDiagnosticEventsDrained();
+  const call = createDiagnosticTraceContext();
+  const reload = createDiagnosticTraceContext();
+  const now = Date.now();
+  emit({
+    type: "diagnostic.phase.completed",
+    name: "gateway.plugin_reload",
+    startedAt: now - 50,
+    endedAt: now,
+    durationMs: 50,
+    trace: reload,
+    details: { root: true, trigger: "reload", outcome: "applied", pluginIds: "demo" },
+  });
+  await waitForDiagnosticEventsDrained();
+  emit({
+    type: "diagnostic.phase.completed",
+    name: "gateway.plugin_reload.interrupted_call",
+    startedAt: now - 10,
+    endedAt: now - 10,
+    durationMs: 0,
+    trace: call,
+    details: { pluginId: "demo", linkTraceId: reload.traceId, linkSpanId: reload.spanId! },
+  });
+  await waitForDiagnosticEventsDrained();
+
+  const spans = sdk.exporter.getFinishedSpans();
+  const phaseSpan = (name: string) =>
+    spans.find((span) => span.attributes["openclaw.phase"] === name)!;
+  const root = phaseSpan("gateway.plugin_reload");
+  const interrupted = phaseSpan("gateway.plugin_reload.interrupted_call");
+  expect(root.parentSpanContext).toBeUndefined();
+  expect(root.attributes).toEqual({
+    "openclaw.phase": "gateway.plugin_reload",
+    "openclaw.phase.detail.trigger": "reload",
+    "openclaw.phase.detail.outcome": "applied",
+    "openclaw.phase.detail.pluginIds": "demo",
+  });
+  expect(interrupted.attributes).not.toHaveProperty("openclaw.phase.detail.linkSpanId");
+  expect(interrupted.links.map((link) => link.context.spanId)).toEqual([root.spanContext().spanId]);
+});
+
+test("puts the chat.history reply type and size on the handler span", async () => {
+  await startOtelService({ traces: true });
+  const rpc = { type: "gateway.rpc", method: "chat.history", phase: "handler" } as const;
+  const timing = { outcome: "returned", durationMs: 20, admissionMs: 5 } as const;
+  emit({ ...rpc, ...timing, reply: { type: "delta", bytes: 1_234 } });
+  emit({ ...rpc, ...timing, reply: { type: "reset" } });
+  emit({ ...rpc, ...timing });
+  await waitForDiagnosticEventsDrained();
+  const attributes = sdk.exporter
+    .getFinishedSpans()
+    .filter((span) => span.name === "openclaw.gateway.rpc.handler")
+    .map((span) => [
+      span.attributes["openclaw.gateway.rpc.reply_type"],
+      span.attributes["openclaw.gateway.rpc.reply_bytes"],
+    ]);
+  expect(attributes).toEqual([
+    ["delta", 1_234],
+    ["reset", undefined],
+    [undefined, undefined],
+  ]);
 });

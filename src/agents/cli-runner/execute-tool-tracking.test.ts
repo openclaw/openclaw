@@ -7,6 +7,7 @@ import {
 } from "../../gateway/mcp-http.loopback-runtime.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
+import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 
 type Tracking = ReturnType<typeof createCliToolTracking>;
@@ -310,5 +311,94 @@ describe("CLI message send evidence", () => {
     }
     const result = tracking.withExecutionEvidence({ text: "done" });
     expect(result.messagingToolSentTargets?.map(isProgressSend)).toEqual([true, false]);
+  });
+});
+
+describe("CLI user message excerpt capture", () => {
+  it("resolves user excerpts on normal and failover turns and blocks host or memory turns", () => {
+    const persisted = {
+      role: "user" as const,
+      content: "Store backups in the encrypted archive bucket.",
+      timestamp: 1_700_000_000_000,
+    };
+    const recorder = {
+      getPersistedMessage: () => persisted,
+    };
+
+    const runCase = (overrides: Record<string, unknown>) => {
+      const context = buildPreparedCliRunContext();
+      Object.assign(context.params, { userTurnTranscriptRecorder: recorder, ...overrides });
+      const activate = vi.fn();
+      context.preparedBackend.mcpClientGrantCapture = {
+        transportToken: "test-token",
+        adoptProcessToken: vi.fn(),
+        revokeProcessToken: vi.fn(),
+        activate,
+        deactivate: vi.fn(),
+      };
+      const tracking = createCliToolTracking(context);
+      tracking.beginGatewayCapture("excerpt-test", () => {});
+      const getCurrentUserMessages = activate.mock.calls[0]?.[2] as
+        | (() => readonly unknown[])
+        | undefined;
+      tracking.finalizeCapture(() => {});
+      return resolveOpenClawPluginToolInputs({
+        options: { getCurrentUserMessages: getCurrentUserMessages as never },
+      }).context;
+    };
+
+    const normal = runCase({ trigger: "user" });
+    expect(normal.resolveUserMessageExcerpt?.("encrypted archive bucket")).toBe(
+      "encrypted archive bucket",
+    );
+    expect(normal.resolveUserMessageExcerpt?.("Assistant fabricated quote")).toBeUndefined();
+
+    const failover = runCase({ trigger: "user", suppressNextUserMessagePersistence: true });
+    expect(failover.resolveUserMessageExcerpt?.("encrypted archive bucket")).toBe(
+      "encrypted archive bucket",
+    );
+    expect(
+      failover.resolveUserMessageExcerpt?.(
+        "[Retry after the previous model attempt failed or timed out]",
+      ),
+    ).toBeUndefined();
+
+    const host = runCase({ promptOrigin: "host", trigger: "user" });
+    expect(host.resolveUserMessageExcerpt?.("encrypted archive bucket")).toBeUndefined();
+
+    const memory = runCase({ trigger: "memory" });
+    expect(memory.resolveUserMessageExcerpt?.("encrypted archive bucket")).toBeUndefined();
+  });
+
+  it("keeps the opener quotable after steering and leaves host and unsaved input out", () => {
+    const saved = (content: string) => ({
+      getPersistedMessage: () => ({ role: "user" as const, content, timestamp: 1 }),
+    });
+    const context = buildPreparedCliRunContext();
+    Object.assign(context.params, {
+      trigger: "user",
+      userTurnTranscriptRecorder: saved("Send it from the billing account."),
+    });
+    const activate = vi.fn();
+    context.preparedBackend.mcpClientGrantCapture = {
+      transportToken: "test-token",
+      adoptProcessToken: vi.fn(),
+      revokeProcessToken: vi.fn(),
+      activate,
+      deactivate: vi.fn(),
+    };
+    const tracking = createCliToolTracking(context);
+    tracking.beginGatewayCapture("steered-excerpt-test", () => {});
+    const { resolveUserMessageExcerpt: quote } = resolveOpenClawPluginToolInputs({
+      options: { getCurrentUserMessages: activate.mock.calls[0]?.[2] },
+    }).context;
+    tracking.onInputSubmitted(saved("Attach the signed copy.") as never);
+    tracking.onInputSubmitted();
+    tracking.onInputSubmitted({ getPersistedMessage: () => undefined } as never);
+
+    expect(quote?.("Send it from the billing account.")).toBe("Send it from the billing account.");
+    expect(quote?.("Attach the signed copy.")).toBe("Attach the signed copy.");
+    expect(quote?.("Words nobody sent")).toBeUndefined();
+    tracking.finalizeCapture(() => {});
   });
 });

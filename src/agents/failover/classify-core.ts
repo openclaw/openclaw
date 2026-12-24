@@ -38,6 +38,7 @@ import {
 } from "./classification-rules.js";
 import {
   isContextOverflowErrorFromTables,
+  isRequestBodyTooLarge,
   looksLikeProviderContextOverflowCandidate,
 } from "./context-overflow-tables.js";
 import {
@@ -131,10 +132,14 @@ function classifyFailoverClassificationFromMessage(
   provider?: string,
   errorType?: string,
   status?: number,
+  requestBodyTooLarge = false,
   temporaryServerOutage = false,
 ): FailoverClassification | null {
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
+  }
+  if (requestBodyTooLarge && /\b(?:unknown|unsupported) parameter\b/i.test(raw)) {
+    return toReasonClassification("format");
   }
   const priorityReason = PRIORITY_MESSAGE_CLASSIFIERS.find(([matches]) =>
     matches(raw, provider),
@@ -169,6 +174,7 @@ function classifyFailoverClassificationFromMessage(
   }
   const apiErrorReason = classifyCoreFailoverReasonFromErrorType(
     parseApiErrorInfo(raw)?.type ?? errorType,
+    requestBodyTooLarge,
     temporaryServerOutage,
   );
   if (apiErrorReason) {
@@ -186,14 +192,22 @@ function classifyFailoverDetailCandidates(
   details: readonly string[] | undefined,
   provider: string | undefined,
   status: number | undefined,
+  requestBodyTooLarge: boolean,
   temporaryServerOutage: boolean,
 ): FailoverClassification | null {
   for (const detail of details ?? []) {
+    if (
+      requestBodyTooLarge &&
+      classifyFailoverReasonFromCode(parseApiErrorInfo(detail)?.code ?? detail) === "format"
+    ) {
+      return toReasonClassification("format");
+    }
     const classification = classifyFailoverClassificationFromMessage(
       detail,
       provider,
       undefined,
       status,
+      requestBodyTooLarge,
       temporaryServerOutage,
     );
     if (classification) {
@@ -260,6 +274,8 @@ export function classifyFailoverSignalCore(
   }
   const inferredStatus = inferSignalStatus(signal);
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
+  const requestBodyTooLarge =
+    signal.message !== undefined && isRequestBodyTooLarge(signal.message, inferredStatus);
   const temporaryServerOutage = hasTemporaryServerOutageEvidence(signal, inferredStatus);
   const messageClassification = signal.message
     ? classifyFailoverClassificationFromMessage(
@@ -267,6 +283,7 @@ export function classifyFailoverSignalCore(
         signal.provider,
         signal.errorType,
         inferredStatus,
+        requestBodyTooLarge,
         temporaryServerOutage,
       )
     : null;
@@ -274,6 +291,7 @@ export function classifyFailoverSignalCore(
     signal.details,
     signal.provider,
     inferredStatus,
+    requestBodyTooLarge,
     temporaryServerOutage,
   );
   const messageOrDetailClassification = mergeMessageAndDetailClassification(
@@ -282,6 +300,7 @@ export function classifyFailoverSignalCore(
   );
   const errorTypeReason = classifyCoreFailoverReasonFromErrorType(
     signal.errorType,
+    requestBodyTooLarge,
     temporaryServerOutage,
   );
   const errorTypeClassification = errorTypeReason ? toReasonClassification(errorTypeReason) : null;

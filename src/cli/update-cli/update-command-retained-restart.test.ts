@@ -22,6 +22,7 @@ import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import * as tempRoot from "../../infra/tmp-openclaw-dir.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
 import { runUtf8CommandWithTimeout } from "../../process/exec.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import type { UpdateCommandOptions } from "./shared.js";
 import { updateExecutorNativeEntrypoints } from "./update-command-executor-native-runtime.test-support.js";
 import {
@@ -40,6 +41,13 @@ vi.mock("../../daemon/schtasks-control.js", async (importOriginal) => ({
   restartScheduledTask: async (args: GatewayServiceControlArgs) =>
     (await import("../../daemon/systemd-lifecycle.js")).restartSystemdService(args),
 }));
+vi.mock("../../daemon/systemd.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/systemd.js")>()),
+  readSystemdServiceExecStart: async () => ({
+    programArguments: [process.execPath, path.join(a, "openclaw.mjs"), "gateway"],
+  }),
+}));
+
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 let a: string;
 let b: string;
@@ -78,10 +86,7 @@ beforeEach(() => {
   vi.spyOn(systemdScope, "assertNoSystemGatewayOwnershipForActivation").mockResolvedValue();
   vi.spyOn(systemdExec, "assertSystemdAvailable").mockResolvedValue();
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 function revoke(root: string) {
   using db = new DatabaseSync(path.join(control, "managed-update-handoffs.sqlite"));
   expect(

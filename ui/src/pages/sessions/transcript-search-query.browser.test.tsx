@@ -55,3 +55,41 @@ it("submits the entire trimmed transcript query and keeps an over-limit draft ed
   expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ query: "pear" }));
   await expect.element(hit).toBeVisible();
 });
+
+it("keeps the sender and time together beside a long chat title on a phone", async () => {
+  await page.viewport(390, 844);
+  const key = "agent:main:review";
+  const label = "Research journal: navigation labels and information architecture";
+  await mountSessionsRoute((method) =>
+    method === "sessions.search"
+      ? {
+          sessions: [{ key, label, kind: "direct" }],
+          results: [
+            {
+              sessionKey: key,
+              sessionId: "research",
+              messageId: "notes",
+              role: "assistant",
+              snippet: "Review the proposed labels.",
+              score: 1,
+              timestamp: Date.now() - 600_000,
+            },
+          ],
+        }
+      : sessionsResult([]),
+  );
+  const form = page.getByRole("search", { name: "Search chats" });
+  await form.getByRole("button", { name: "Search chats" }).click();
+  await form.getByRole("searchbox").fill("review");
+  await userEvent.keyboard("{Enter}");
+  const hit = page.getByRole("link", { name: /Review the proposed labels/ });
+  await expect.element(hit).toBeVisible();
+  expect(hit.getByText(label).element().clientWidth).toBeGreaterThan(0);
+  expect(hit.element().getAttribute("href")).toBe(
+    "/chat/main/review?message=notes&transcript=research#hit=entry",
+  );
+  const metadata = hit.getByText(/Assistant ·/).element();
+  const range = document.createRange();
+  range.selectNodeContents(metadata);
+  expect(new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size).toBe(1);
+});

@@ -11,8 +11,11 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
+import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
+import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { fetchJson, withCdpSocket } from "../src/browser/cdp.helpers.js";
 import {
   chromeProductRoots,
@@ -21,6 +24,10 @@ import {
 } from "../src/browser/extension-install-fixture.test-support.js";
 import { generateChromeExtensionIdForPath } from "../src/browser/extension-install-layout.js";
 import { useNativeHostLaunchFixture } from "../src/browser/extension-install.test-support.js";
+import {
+  BROWSER_RELAY_DESCRIPTOR_PATH,
+  describeBrowserGatewayListener,
+} from "../src/browser/extension-pairing.js";
 import { getGatewayExtensionRelayModule } from "../src/browser/extension-relay.runtime.js";
 import { DEFAULT_UPLOAD_DIR } from "../src/browser/paths.js";
 import { getPageForTargetId } from "../src/browser/pw-session.js";
@@ -208,10 +215,11 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
       `${token}\n`,
       { mode: 0o600 },
     );
-    await writePrivateJson(configPath, {
-      gateway: { port: gatewayPort },
+    const config = {
+      gateway: { port: gatewayPort, auth: { mode: "token", token: "browser-e2e" } },
       browser: { profiles: { e2e: { driver: "extension", cdpPort: relayPort } } },
-    });
+    } as const;
+    await writePrivateJson(configPath, config);
     await withEnvAsync(
       {
         OPENCLAW_STATE_DIR: stateDir,
@@ -251,9 +259,62 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
           res.writeHead(426);
           res.end();
         });
+        const maxPayloadBytes = 1_000_000;
+        const rpc = new WebSocketServer({ noServer: true, maxPayload: maxPayloadBytes });
+        rpc.on("connection", (client) => {
+          client.send(
+            JSON.stringify({
+              type: "event",
+              event: "connect.challenge",
+              payload: { nonce: "browser-e2e", ts: Date.now() },
+            }),
+          );
+          client.on("message", (data) => {
+            const { id, method, params } = z
+              .object({
+                type: z.literal("req"),
+                id: z.string(),
+                method: z.enum(["connect", "status", "browser.request"]),
+                params: z.record(z.string(), z.unknown()).default({}),
+              })
+              .parse(JSON.parse(rawDataToString(data)));
+            const reply = (payload: unknown) =>
+              client.send(JSON.stringify({ type: "res", id, ok: true, payload }));
+            if (method === "connect") {
+              reply({
+                type: "hello-ok",
+                protocol: params.maxProtocol,
+                server: { version: "test", connId: "browser-e2e" },
+                features: { methods: ["status", "browser.request"], events: [] },
+                snapshot: {},
+                policy: {
+                  maxPayload: maxPayloadBytes,
+                  maxBufferedBytes: 1_000_000,
+                  tickIntervalMs: 30000,
+                },
+              });
+            } else if (method === "status") {
+              reply({});
+            } else {
+              const { query } = z
+                .object({
+                  method: z.literal("GET"),
+                  path: z.literal(BROWSER_RELAY_DESCRIPTOR_PATH),
+                  target: z.literal("host"),
+                  query: z.object({ profile: z.string().optional() }),
+                })
+                .parse(params);
+              reply(describeBrowserGatewayListener(config, query.profile));
+            }
+          });
+        });
         let extensionTransport: Duplex | undefined;
         let extensionConnections = 0;
         gatewayServer.on("upgrade", (req, socket, head) => {
+          if (req.url === "/") {
+            rpc.handleUpgrade(req, socket, head, (client) => rpc.emit("connection", client, req));
+            return;
+          }
           extensionTransport = socket;
           extensionConnections += 1;
           void handleGatewayExtensionUpgrade(req, socket, head);
@@ -264,6 +325,10 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
         cleanups.push(
           async () =>
             await new Promise<void>((resolve) => {
+              rpc.close();
+              for (const client of rpc.clients) {
+                client.terminate();
+              }
               gatewayServer.close(() => {
                 diagnostic.mark("http.closed", !gatewayServer.listening);
                 resolve();
