@@ -1366,14 +1366,14 @@ it
         }
         const crash = scenario === "crashed task and dashboard runs";
         const crashKeys = [
-          "task:restart-0",
-          "task:restart-1",
-          "dashboard:restart-2",
-          "dashboard:wake",
+          "agent:other:task-fix-login-s1a2b3c4d",
+          "agent:other:task-update-docs-s5e6f7a8b",
+          "agent:other:dashboard:restart-2",
+          "agent:other:task:restart-3",
+          "agent:other:dashboard:wake",
         ];
-        const cycles = crash ? [0, 1, 2, 3] : [0, 1];
-        const sessionKeyFor = (cycle: number) =>
-          crash ? `agent:other:${crashKeys[cycle]}` : key(cycle, "stream");
+        const cycles = crash ? [0, 1, 2, 3, 4] : [0, 1];
+        const sessionKeyFor = (cycle: number) => (crash ? crashKeys[cycle]! : key(cycle, "stream"));
         for (const cycle of cycles) {
           client = await connectAs(cycle === 0 ? deniedUser : healthyUser);
           if (cycle === 0) {
@@ -1403,7 +1403,7 @@ it
                   sessionKey,
                   message:
                     queuedFollowup ??
-                    `${marker(cycle, "stream")}${cycle === 3 ? ` ${COMMAND_WAKE}` : ""}`,
+                    `${marker(cycle, "stream")}${cycle === 4 ? ` ${COMMAND_WAKE}` : ""}`,
                   idempotencyKey: randomUUID(),
                   ...(queuedFollowup ? { queueMode: "followup" } : {}),
                 });
@@ -1452,28 +1452,11 @@ it
           storePath: resolveOpenClawAgentSqlitePath({ agentId: "other", env: instance.env }),
         };
         const rows = await readSessionEntrySummariesInWorker(scope);
-        const saved = (cycle: number) =>
+        const savedEntries = cycles.map((cycle) =>
           crash
             ? readRestartSession(instance.state.agentDir("other"), sessionKeyFor(cycle))
-            : rows.find((row) => row.sessionKey === sessionKeyFor(cycle))?.entry;
-        expect(saved(0)).toHaveProperty(
-          `resumeAfterRestart.${crash ? "admittedSource" : "operatorSource"}.snapshot.profileId`,
-          deniedProfileId,
+            : rows.find((row) => row.sessionKey === sessionKeyFor(cycle))?.entry,
         );
-        for (const cycle of cycles) {
-          if (crash) {
-            const savedMarker = asRecord(saved(cycle)?.resumeAfterRestart);
-            const interruptedRunId = saved(cycle)?.lifecycleRunId;
-            expect(interruptedRunId === runIds.get(cycle)).toBe(cycle !== 3);
-            expect(savedMarker).toMatchObject({
-              sourceRunId: interruptedRunId,
-              admittedSource: { kind: "gateway" },
-            });
-            expect(savedMarker?.operatorSource).toBeUndefined();
-          } else {
-            expect(saved(cycle)?.resumeAfterRestart).toBeDefined();
-          }
-        }
         assert(deniedProfileId);
         setUserProfileRole(deniedProfileId, "reader", { env: instance.env });
         await closeOpenClawAgentDatabasesAsync();
@@ -1493,6 +1476,24 @@ it
             ).toEqual(cycles.slice(1)),
           { timeout: 15_000 },
         );
+        expect(savedEntries[0]).toHaveProperty(
+          `resumeAfterRestart.${crash ? "admittedSource" : "operatorSource"}.snapshot.profileId`,
+          deniedProfileId,
+        );
+        for (const cycle of cycles) {
+          if (crash) {
+            const savedMarker = asRecord(savedEntries[cycle]?.resumeAfterRestart);
+            const interruptedRunId = savedEntries[cycle]?.lifecycleRunId;
+            expect(interruptedRunId === runIds.get(cycle)).toBe(cycle !== 4);
+            expect(savedMarker).toMatchObject({
+              sourceRunId: interruptedRunId,
+              admittedSource: { kind: "gateway" },
+            });
+            expect(savedMarker?.operatorSource).toBeUndefined();
+          } else {
+            expect(savedEntries[cycle]?.resumeAfterRestart).toBeDefined();
+          }
+        }
         for (const cycle of cycles.slice(1)) {
           provider.release(cycle);
         }

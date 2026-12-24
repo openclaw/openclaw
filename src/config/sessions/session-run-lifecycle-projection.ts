@@ -136,7 +136,8 @@ export function restartResumeSkipReason(
 export function savesRunRequester(sessionKey: string, entry?: SessionEntry): boolean {
   const kind = parseAgentSessionKey(sessionKey)?.rest.split(":", 1)[0];
   return (
-    (kind === "task" || kind === "dashboard") && !restartResumeSkipReason(sessionKey, entry, false)
+    (kind === "task" || kind?.startsWith("task-") || kind === "dashboard") &&
+    !restartResumeSkipReason(sessionKey, entry, false)
   );
 }
 

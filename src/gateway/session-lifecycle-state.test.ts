@@ -210,7 +210,7 @@ describe("session lifecycle state", () => {
 
   it.each([
     ["agent:main:dashboard:wake", true],
-    ["agent:main:task:wake", true],
+    ["agent:main:task-wake", true],
     ["agent:main:notes", false],
     ["agent:main:subagent:wake", false],
   ])("saves a woken run's requester only for a recoverable chat (%s)", (canonicalKey, saves) => {
