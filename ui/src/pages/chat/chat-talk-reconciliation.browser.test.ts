@@ -3,6 +3,7 @@ import { page } from "vitest/browser";
 import "../../styles.css";
 import "../../styles/chat.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
+import { nativeMessage, toolResult } from "./chat-thread-fixtures.test-support.ts";
 import { createChatProps, disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { createChatTranscript } from "./components/chat-transcript-controller.ts";
 import { createRealtimeTalkConversationState } from "./talk/conversation-state.ts";
@@ -252,6 +253,82 @@ it.each(["consult-run", "other-run", "pending", "ambiguous"])(
       renderChatPropsInto(fixture, props);
       await expect.poll(groups).toBe(1);
     }
+  },
+);
+
+it.each([false, true])(
+  "keeps the same Working row through voice consult progress (caption saved: %s)",
+  async (saved) => {
+    await page.viewport(440, 956);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:956px;width:100%";
+    document.body.append(fixture);
+    const paneId = `talk-progress-${saved}`;
+    const runId = "consult-run";
+    const startedAt = Date.now();
+    const question = nativeMessage("user", "Fetch the news.", startedAt, { id: "voice:call:1" });
+    const props = createChatProps({
+      transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
+      paneId,
+      sessionKey: paneId,
+      realtimeTalkActive: true,
+      realtimeTalkConsultRunId: runId,
+      runActive: true,
+      runId: null,
+      streamStartedAt: startedAt,
+      messages: saved ? [question] : [],
+      readRealtimeTalkConversation: () => [
+        {
+          id: "rt-1",
+          role: "user",
+          text: question.content,
+          transcriptId: "voice:call:1",
+          isStreaming: false,
+          afterMessageId: null,
+        },
+      ],
+    });
+    renderChatPropsInto(fixture, props);
+    const indicator = () => fixture!.querySelector(".chat-group--working .chat-working-indicator");
+    await expect.poll(indicator).not.toBeNull();
+    const working = indicator();
+    props.runId = runId;
+    renderChatPropsInto(fixture, props);
+    expect(indicator()).toBe(working);
+
+    props.messages = [
+      ...props.messages,
+      nativeMessage("assistant", "Looking up the headlines.", startedAt + 1, {
+        id: "progress",
+        runId,
+      }),
+    ];
+    renderChatPropsInto(fixture, props);
+    await expect
+      .poll(() => fixture!.querySelector(".chat-group.assistant .chat-text")?.textContent)
+      .toContain("Looking up the headlines.");
+    expect(indicator()).toBe(working);
+
+    props.toolMessages = [
+      toolResult("news", "web_search", "Latest headlines.", startedAt + 2, { runId }),
+    ];
+    renderChatPropsInto(fixture, props);
+    await expect.poll(() => fixture!.querySelector(".chat-activity-group")).not.toBeNull();
+    expect(indicator()).toBe(working);
+
+    props.runId = "typed";
+    props.messages = [
+      nativeMessage("assistant", "Checking.", startedAt + 3, {
+        id: "typed-progress",
+        runId: "typed",
+      }),
+    ];
+    props.toolMessages = [];
+    renderChatPropsInto(fixture, props);
+    expect(indicator()).toBeNull();
+    expect(
+      fixture.querySelector(".chat-working-indicator")?.closest(".chat-group")?.textContent,
+    ).toContain("Checking.");
   },
 );
 
