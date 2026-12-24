@@ -359,23 +359,24 @@ export async function resolveFollowupDeliveryDecision(params: {
   }
   const completedSourceUsageFooter =
     sourcePolicy.sourceReplyDeliveryMode === "message_tool_only" && completedSourceDelivery;
-  const responseUsageLine =
-    payloads.length > 0 || completedSourceUsageFooter
-      ? await resolveResponseUsageLine({
-          preparePricing: accounting.preparePricing,
-          config: turn.config,
-          sessionRaw: turn.session.current()?.responseUsage,
-          channel: resolveOriginMessageProvider({
-            originatingChannel: turn.queued.originatingChannel,
-            provider: turn.queued.run.messageProvider,
-          }),
-          usage: accounting.usage,
-          provider: accounting.providerUsed,
-          model: accounting.modelUsed,
-          preserveUserFacingSessionState: accounting.preserveUserFacingSessionState,
-          replyUsageState: accounting.replyUsageState,
-        })
-      : undefined;
+  const skipEmptyPendingUsageFooter =
+    payloads.length === 0 && completion.outcome === "pending" && !completedSourceUsageFooter;
+  const responseUsageLine = skipEmptyPendingUsageFooter
+    ? undefined
+    : await resolveResponseUsageLine({
+        preparePricing: accounting.preparePricing,
+        config: turn.config,
+        sessionRaw: turn.session.current()?.responseUsage,
+        channel: resolveOriginMessageProvider({
+          originatingChannel: turn.queued.originatingChannel,
+          provider: turn.queued.run.messageProvider,
+        }),
+        usage: accounting.usage,
+        provider: accounting.providerUsed,
+        model: accounting.modelUsed,
+        preserveUserFacingSessionState: accounting.preserveUserFacingSessionState,
+        replyUsageState: accounting.replyUsageState,
+      });
   let sourceUsageFooter: ReplyPayload | undefined;
   if (responseUsageLine) {
     if (completedSourceUsageFooter) {

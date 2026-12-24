@@ -317,15 +317,39 @@ describe("resolveFollowupDeliveryDecision", () => {
         { text: "Usage: 1.2k in / 40 out", isStatusNotice: true },
       ],
     },
+    {
+      name: "a completed automatic reply deduplicated against a message-tool send",
+      mode: "tokens" as const,
+      meta: { durationMs: 0 },
+      finalText: "Done",
+      dedupedMessageToolText: "Done",
+      payloads: [{ text: "Done" }] as ReplyPayload[],
+      expectSilent: false,
+      expectedPayloads: [{ text: "Usage: 1.2k in / 40 out", isStatusNotice: true }],
+    },
   ])(
-    "only attaches a queued usage footer when a payload will be delivered: $name",
-    async ({ mode, meta, payloads, expectSilent, expectedPayloads }) => {
+    "skips queued usage footers only on empty pending turns: $name",
+    async ({
+      mode,
+      meta,
+      finalText,
+      dedupedMessageToolText,
+      payloads,
+      expectSilent,
+      expectedPayloads,
+    }) => {
       const turn = createTurn({ config: { messages: { responseUsage: mode } } });
       turn.queued.run.terminalReplyExpectation = "required";
-      const execution = createSettledExecution();
-      execution.outcome.result.meta = meta;
+      const execution = createSettledExecution(finalText);
+      execution.outcome.result.meta = { ...execution.outcome.result.meta, ...meta };
       if (meta.continuationPending) {
         execution.outcome.result.messagingToolSentTargets = [progressTarget];
+      }
+      if (dedupedMessageToolText) {
+        execution.outcome.result.messagingToolSentTexts = [dedupedMessageToolText];
+        execution.outcome.result.messagingToolSentTargets = [
+          { ...sourceReplyTarget, text: dedupedMessageToolText, sourceReplyFinal: false },
+        ];
       }
       const usage = { input: 1200, output: 40, total: 1240 };
       const preparePricing = vi.fn(async () => ({
