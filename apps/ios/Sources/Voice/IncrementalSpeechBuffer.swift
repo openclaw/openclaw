@@ -29,7 +29,7 @@ struct IncrementalSpeechBuffer {
             self.directive = nil
             return text
         }
-        if !isFinal || self.spokenOffset == 0 {
+        if !isFinal || self.latestText.isEmpty {
             guard let newline = trimmed.firstIndex(of: "\n"),
                   trimmed[..<newline].trimmingCharacters(in: .whitespaces).hasSuffix("}") else { return nil }
         }
