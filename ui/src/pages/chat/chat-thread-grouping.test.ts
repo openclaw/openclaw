@@ -344,7 +344,10 @@ it("keeps persisted attachments on the visible mixed-message reply", () => {
         { type: "text", text: "The diagram is correct." },
       ],
       2,
-      { ...provider, __openclaw: { media: [attachment] } },
+      {
+        ...provider,
+        __openclaw: { id: "persisted-diagram-reply", media: [attachment], truncated: true },
+      },
     ),
   ];
   const groups = groupHistory(messages, true);
@@ -360,8 +363,87 @@ it("keeps persisted attachments on the visible mixed-message reply", () => {
       messages: [{ message: { content: [{ type: "text", text: "The diagram is correct." }] } }],
     },
   ]);
-  expect(JSON.stringify(collapsed[1])).not.toContain("diagram.png");
-  expect(JSON.stringify(collapsed[2])).toContain("diagram.png");
+  const foldedJson = JSON.stringify(collapsed[1]);
+  const visibleJson = JSON.stringify(collapsed[2]);
+  expect(foldedJson).not.toContain("diagram.png");
+  expect(foldedJson).not.toContain("persisted-diagram-reply");
+  expect(foldedJson).not.toContain('"truncated":true');
+  expect(visibleJson).toContain("diagram.png");
+  expect(visibleJson).toContain("persisted-diagram-reply");
+  expect(visibleJson).toContain('"truncated":true');
+});
+
+it("keeps a stopped follow-up's activity outside an earlier completed fold", () => {
+  const provider = { provider: "clawrouter", model: "anthropic/claude-opus-5-5" };
+  const messages = [
+    message("user", "Compare the notes.", 1),
+    message("assistant", [{ type: "text", text: "Checking the first pass." }], 2, {
+      ...provider,
+      runId: "first-run",
+      phase: "commentary",
+    }),
+    message("assistant", [{ type: "text", text: "First answer." }], 3, {
+      ...provider,
+      runId: "first-run",
+      stopReason: "stop",
+    }),
+    message(
+      "assistant",
+      [{ type: "toolCall", id: "follow-read", name: "read", arguments: { path: "follow-up.md" } }],
+      4,
+      { ...provider, runId: "follow-up-run", stopReason: "toolUse" },
+    ),
+    tool("follow-read", 5, { runId: "follow-up-run" }),
+    message("assistant", [{ type: "text", text: "I started the follow-up." }], 6, {
+      ...provider,
+      runId: "follow-up-run",
+      stopReason: "aborted",
+      openclawAbort: { aborted: true },
+    }),
+  ];
+  const items = projected(messages);
+  const folded = JSON.stringify(work(items));
+  expect(folded).toContain("Checking the first pass.");
+  expect(folded).not.toContain("follow-up.md");
+  const serialized = JSON.stringify(items);
+  expect(serialized.indexOf("First answer.")).toBeLessThan(serialized.indexOf("follow-up.md"));
+  expect(serialized.indexOf("First answer.")).toBeLessThan(
+    serialized.indexOf("I started the follow-up."),
+  );
+  expect(serialized).toContain("I started the follow-up.");
+});
+
+it("folds reasoning from an earlier mixed reply while keeping both answers visible", () => {
+  const provider = { provider: "clawrouter", model: "anthropic/claude-opus-5-5" };
+  const messages = [
+    message("user", "Compare the runs.", 1),
+    message(
+      "assistant",
+      [
+        { type: "thinking", thinking: "Earlier reasoning." },
+        { type: "text", text: "Earlier answer." },
+      ],
+      2,
+      { ...provider, runId: "earlier-run", stopReason: "stop" },
+    ),
+    message("assistant", [{ type: "text", text: "Later answer." }], 3, {
+      ...provider,
+      runId: "later-run",
+      stopReason: "stop",
+    }),
+  ];
+  const collapsed = collapseCompletedTurnWork(groupHistory(messages, true), {
+    sessionKey,
+    runWorking: false,
+  });
+  const rollup = collapsed.find((item) => item.kind === "work-group");
+  expect(rollup).toMatchObject({ replyRunId: "earlier-run" });
+  expect(JSON.stringify(rollup)).toContain("Earlier reasoning.");
+  expect(JSON.stringify(rollup)).not.toContain("Earlier answer.");
+  expect(JSON.stringify(rollup)).not.toContain("Later answer.");
+  const answers = JSON.stringify(collapsed.filter((item) => item.kind === "group"));
+  expect(answers).toContain("Earlier answer.");
+  expect(answers).toContain("Later answer.");
 });
 
 it("preserves malformed user content", () => {

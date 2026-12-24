@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { prepareChatHistoryFixture } from "../test-helpers/chat-activity-fixtures.ts";
+import { mediaTicketPayload } from "../test-helpers/control-ui-attachment-fixtures.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -296,5 +297,305 @@ suite.define(() => {
         )
         .toBe(1);
       await expect.poll(() => thread.getByText("Interrupted", { exact: true }).count()).toBe(1);
+    }));
+
+  it("keeps recovered mixed reply identity, attachment, and reaction outside Worked", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-recovery";
+      const messageId = "recovered-mixed-reply";
+      const runId = "recovered-run";
+      const now = Date.now();
+      const attachment = {
+        path: "/workspace/recovered-proof.txt",
+        contentType: "text/plain",
+        fileName: "recovered-proof.txt",
+      };
+      const messages = [
+        {
+          role: "user",
+          content: "Recover the full saved note.",
+          timestamp: now - 5_000,
+          __openclaw: { id: "recovery-prompt", seq: 1 },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [
+            { type: "thinking", thinking: "Saved reasoning preview." },
+            { type: "text", text: "Answer preview." },
+          ],
+          timestamp: now - 4_000,
+          __openclaw: { id: messageId, seq: 2, runId, truncated: true, media: [attachment] },
+        },
+      ];
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-recovery",
+            label: "Recovered mixed reply",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        deferredMethods: ["chat.message.get"],
+        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+        sessionReactions: {
+          [sessionKey]: {
+            [messageId]: [
+              { emoji: "👍", count: 1, identities: [{ id: "peer:reviewer", label: "Peer" }] },
+            ],
+          },
+        },
+      });
+      await page.route("**/__openclaw__/assistant-media**", (route) => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.get("meta") === "1") {
+          return route.fulfill({ json: mediaTicketPayload("recovered-proof-ticket") });
+        }
+        return route.fulfill({
+          body: "Recovered proof attachment.\n",
+          contentType: "text/plain; charset=utf-8",
+          headers: { "content-disposition": 'attachment; filename="recovered-proof.txt"' },
+        });
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const request = await gateway.waitForRequest("chat.message.get");
+      expect(request.params).toMatchObject({ sessionKey, messageId });
+      await gateway.resolveDeferred("chat.message.get", {
+        ok: true,
+        message: {
+          role: "assistant",
+          content: "Recovered full answer.",
+          __openclaw: { id: messageId, media: [attachment] },
+        },
+      });
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("Recovered full answer.", { exact: true }).waitFor();
+      const worked = thread.locator(".chat-work-group > button");
+      await expect.poll(() => worked.count()).toBe(1);
+      await worked.first().click();
+      await expect.poll(() => thread.locator(".chat-thinking").count()).toBe(1);
+      const recoveredReasoning = (await thread.locator(".chat-thinking").allTextContents()).join(
+        " ",
+      );
+      expect(recoveredReasoning).toContain("Saved reasoning preview.");
+      expect(recoveredReasoning).not.toContain("Recovered full answer.");
+      const attachmentHosts = thread.locator(".chat-assistant-attachments");
+      await expect.poll(() => attachmentHosts.count()).toBe(1);
+      const reactions = thread.locator(`.chat-message-reactions[data-message-id="${messageId}"]`);
+      await expect.poll(() => reactions.count()).toBe(1);
+      await expect
+        .poll(() => thread.locator(".chat-work-group .chat-assistant-attachments").count())
+        .toBe(0);
+      await expect
+        .poll(() => thread.locator(".chat-work-group .chat-message-reactions").count())
+        .toBe(0);
+      await expect
+        .poll(() => thread.locator(".chat-work-group").getByText("Recovered full answer.").count())
+        .toBe(0);
+      await expect
+        .poll(() => thread.getByText("Recovered full answer.", { exact: true }).count())
+        .toBe(1);
+      await captureProof(page, "recovered-mixed");
+    }));
+
+  it("folds reasoning from an earlier mixed reply while keeping both answers visible", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-earlier-mixed";
+      const now = Date.now();
+      const messages = [
+        {
+          role: "user",
+          content: "Compare both runs.",
+          timestamp: now - 5_000,
+          __openclaw: { id: "earlier-mixed-prompt", seq: 1 },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [
+            { type: "thinking", thinking: "Earlier reasoning." },
+            { type: "text", text: "Earlier answer." },
+          ],
+          timestamp: now - 4_000,
+          __openclaw: { id: "earlier-mixed-answer", seq: 2, runId: "earlier-run" },
+          runId: "earlier-run",
+          stopReason: "stop",
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [
+            { type: "thinking", thinking: "Later reasoning." },
+            { type: "text", text: "Later answer." },
+          ],
+          timestamp: now - 3_000,
+          __openclaw: { id: "later-mixed-answer", seq: 3, runId: "later-run" },
+          runId: "later-run",
+          stopReason: "stop",
+        },
+      ];
+      await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-earlier-mixed",
+            label: "Earlier mixed reply",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("Earlier answer.", { exact: true }).waitFor();
+      await thread.getByText("Later answer.", { exact: true }).waitFor();
+      const worked = thread.locator(".chat-work-group > button");
+      await expect.poll(() => worked.count()).toBe(1);
+      await worked.first().click();
+      await expect.poll(() => thread.locator(".chat-thinking").count()).toBe(2);
+      const reasoningText = (await thread.locator(".chat-thinking").allTextContents()).join(" ");
+      expect(reasoningText).toContain("Earlier reasoning.");
+      expect(reasoningText).toContain("Later reasoning.");
+      expect(reasoningText).not.toContain("Earlier answer.");
+      expect(reasoningText).not.toContain("Later answer.");
+      await expect.poll(() => thread.getByText("Earlier answer.", { exact: true }).count()).toBe(1);
+      await expect.poll(() => thread.getByText("Later answer.", { exact: true }).count()).toBe(1);
+      await captureProof(page, "earlier-mixed");
+    }));
+
+  it("keeps a failed follow-up activity inline after an earlier completed answer", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-failed-follow-up";
+      const now = Date.now();
+      const messages = [
+        {
+          role: "user",
+          content: "Complete the first pass and then check the follow-up.",
+          timestamp: now - 7_000,
+          __openclaw: { id: "failed-follow-up-prompt", seq: 1 },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [{ type: "text", text: "Checking the first pass." }],
+          timestamp: now - 6_000,
+          phase: "commentary",
+          runId: "first-pass",
+          __openclaw: { id: "failed-follow-up-commentary", seq: 2, runId: "first-pass" },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [{ type: "text", text: "First pass complete." }],
+          timestamp: now - 5_000,
+          runId: "first-pass",
+          stopReason: "stop",
+          __openclaw: { id: "failed-follow-up-answer", seq: 3, runId: "first-pass" },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [
+            {
+              type: "toolCall",
+              id: "follow-up-read",
+              name: "read",
+              arguments: { path: "follow-up.md" },
+            },
+          ],
+          timestamp: now - 4_000,
+          runId: "follow-up-run",
+          stopReason: "toolUse",
+          __openclaw: { id: "failed-follow-up-read", seq: 4, runId: "follow-up-run" },
+        },
+        {
+          role: "toolResult",
+          toolCallId: "follow-up-read",
+          toolName: "read",
+          isError: false,
+          content: [{ type: "text", text: "follow-up.md loaded" }],
+          timestamp: now - 3_500,
+          runId: "follow-up-run",
+          __openclaw: { id: "failed-follow-up-result", seq: 5, runId: "follow-up-run" },
+        },
+        {
+          role: "assistant",
+          ...provider,
+          content: [{ type: "text", text: "I started the follow-up before it failed." }],
+          timestamp: now - 3_000,
+          runId: "follow-up-run",
+          stopReason: "error",
+          __openclaw: { id: "failed-follow-up-partial", seq: 6, runId: "follow-up-run" },
+        },
+      ];
+      await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-failed-follow-up",
+            label: "Failed follow-up",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("First pass complete.", { exact: true }).waitFor();
+      await thread
+        .getByText("I started the follow-up before it failed.", { exact: true })
+        .waitFor();
+      const worked = thread.locator(".chat-work-group > button");
+      await expect.poll(() => worked.count()).toBe(1);
+      await expect
+        .poll(() => thread.locator(".chat-work-group").getByText("follow-up.md").count())
+        .toBe(0);
+      const followUp = thread.locator(".chat-tool-row").filter({ hasText: "follow-up.md" });
+      await expect.poll(() => followUp.count()).toBe(1);
+      await expect.poll(() => followUp.first().isVisible()).toBe(true);
+      await expect
+        .poll(() =>
+          thread.getByText("I started the follow-up before it failed.", { exact: true }).count(),
+        )
+        .toBe(1);
+      await expect
+        .poll(() =>
+          thread
+            .getByText("I started the follow-up before it failed.", { exact: true })
+            .isVisible(),
+        )
+        .toBe(true);
+      await captureProof(page, "failed-follow-up");
     }));
 });

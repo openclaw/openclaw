@@ -222,11 +222,17 @@ function splitReasoningContent(
     return null;
   }
   const reasoning: Record<string, unknown> = { ...record, content: reasoningBlocks };
+  delete reasoning.id;
+  delete reasoning.messageId;
   delete reasoning.text;
   delete reasoning.phase;
   const metadata = asRecord(record["__openclaw"]);
   if (metadata) {
     const rest = { ...metadata };
+    delete rest.id;
+    delete rest.messageId;
+    delete rest.seq;
+    delete rest.truncated;
     delete rest.mirrorOrigin;
     delete rest.runTerminal;
     delete rest.media;
@@ -462,10 +468,16 @@ export function collapseCompletedTurnWork(
       );
       continue;
     }
+    const failedRunIds = new Set<string>();
+    for (const item of turn) {
+      if (item.kind === "group" && item.runId !== undefined && groupEndsRunInFailure(item)) {
+        failedRunIds.add(item.runId);
+      }
+    }
     const replyRunIds = new Set<string>();
     for (const item of turn) {
       if (item.kind === "stream-run") {
-        if (item.runId) {
+        if (item.runId && !failedRunIds.has(item.runId)) {
           replyRunIds.add(item.runId);
         }
         continue;
@@ -474,7 +486,10 @@ export function collapseCompletedTurnWork(
         continue;
       }
       const includeText = item.role.toLowerCase() !== "tool";
-      if (item.isStreaming || groupHasVisibleReplyContent(item, includeText)) {
+      if (
+        !failedRunIds.has(item.runId) &&
+        (item.isStreaming || groupHasVisibleReplyContent(item, includeText))
+      ) {
         replyRunIds.add(item.runId);
       }
     }
@@ -515,7 +530,6 @@ export function collapseCompletedTurnWork(
       const split = showReasoning && group ? splitMixedWorkGroup(group) : null;
       const workAllowed =
         group !== undefined &&
-        !earlierRunReplies.has(group) &&
         (index < finalReplyIndex ||
           (!groupHasFailedResult(group) && !groupEndsRunInFailure(group)));
       if (split && workAllowed && isCollapsibleWorkGroup(split.reasoning)) {
