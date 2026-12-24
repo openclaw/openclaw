@@ -1228,11 +1228,13 @@ it("keeps the Vulkan runtime separate and requires an actual device on reuse", a
     "Available devices:\n  Vulkan0: AMD Radeon 780M Graphics (RADV PHOENIX) (32214 MiB, 32122 MiB free)";
   mockCommand((_, args) => (args[0] === "--list-devices" ? devices : pinnedVersion));
   await expect(ensureLlamaServerInstalled({ asset })).resolves.toEqual({ command });
-  for (const missing of [
+  for (const invalid of [
     "Available devices:\n  (none)",
     "Vulkan0: llvmpipe (LLVM 22.1.2) (16384 MiB, 16384 MiB free)",
+    `${devices}\n  Vulkan1: Intel Arc A770 (16384 MiB, 16000 MiB free)`,
+    `${devices}\n  Vulkan1: AMD Radeon RX 7900 (24576 MiB, 24000 MiB free)`,
   ]) {
-    devices = missing;
+    devices = invalid;
     await expect(ensureLlamaServerInstalled({ asset })).rejects.toThrow(/Vulkan device/u);
   }
   expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();

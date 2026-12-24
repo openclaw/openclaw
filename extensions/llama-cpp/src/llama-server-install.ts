@@ -441,7 +441,13 @@ function validateServerVersionOutput(command: string, version: string): void {
 
 export const CUDA_DEVICE_PATTERN = /^\s*CUDA\d+: .+\(\d+ MiB, \d+ MiB free\)$/mu;
 
-const AMD_VULKAN_DEVICE_PATTERN = /^\s*Vulkan\d+: (?:AMD|Radeon)\b.*\(\d+ MiB, \d+ MiB free\)$/imu;
+function hasUnambiguousRadeon(devices: string): boolean {
+  const vulkan = devices.split(/\r?\n/u).filter((line) => /^\s*Vulkan\d+:/iu.test(line));
+  return (
+    vulkan.length === 1 &&
+    /^\s*Vulkan\d+: (?:AMD )?Radeon\b.*\(\d+ MiB, \d+ MiB free\)\s*$/iu.test(vulkan[0] ?? "")
+  );
+}
 
 async function validateServerDevices(
   command: string,
@@ -452,9 +458,9 @@ async function validateServerDevices(
     return;
   }
   const devices = await runServerCommand(command, ["--list-devices"], signal);
-  if (asset.backend === "vulkan" && !AMD_VULKAN_DEVICE_PATTERN.test(devices)) {
+  if (asset.backend === "vulkan" && !hasUnambiguousRadeon(devices)) {
     throw new Error(
-      "The verified llama-server could not initialize an AMD Vulkan device. Check the Vulkan driver and render device permissions, or rerun setup and choose CPU.",
+      "Managed AMD Vulkan requires exactly one Vulkan device, an AMD Radeon. Check the driver and render device permissions, or rerun setup and choose CPU.",
     );
   }
   if (asset.backend === "cuda" && !CUDA_DEVICE_PATTERN.test(devices)) {

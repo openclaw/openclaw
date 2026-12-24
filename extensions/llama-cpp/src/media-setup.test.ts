@@ -41,6 +41,7 @@ vi.mock("openclaw/plugin-sdk/media-understanding", async (original) => ({
 import { normalizeCompatibilityConfig } from "../doctor-contract-api.js";
 import plugin from "../index.js";
 import { buildLlamaCppProviderConfig, resolveLlamaCppEmbeddingModel } from "./defaults.js";
+import { resolveManagedLlamaServerPaths, selectLlamaServerAsset } from "./llama-server-assets.js";
 import { resolveLlamaCppPresetPath } from "./managed-server.js";
 import { LLAMA_CPP_MEDIA_RECIPES } from "./media-catalog.js";
 import { LLAMA_CPP_OCR_FIXTURE, LLAMA_CPP_VISION_FIXTURE } from "./media-verification-fixtures.js";
@@ -338,6 +339,24 @@ it("declining consent neither downloads nor prepares or changes configuration", 
       message: expect.stringContaining("Original images remain available"),
     }),
   );
+});
+
+it("asks before switching shared Vulkan chat and embeddings to CPU for local media", async () => {
+  ctx = context(false);
+  const provider = managedProvider();
+  assert(provider.localService);
+  const asset = selectLlamaServerAsset("linux", "x64", { kind: "vulkan" });
+  provider.localService.command = resolveManagedLlamaServerPaths(asset).command;
+  ctx.config = { models: { providers: { "llama-cpp": provider } } };
+
+  expect(await unchangedSetup(ctx)).toEqual({ profiles: [] });
+  expect(ctx.prompter.confirm).toHaveBeenCalledWith(
+    expect.objectContaining({
+      initialValue: false,
+      message: expect.stringContaining("chat and embeddings from AMD Vulkan to CPU"),
+    }),
+  );
+  expectNotCalled(mocks.install, mocks.prepare, mocks.inference);
 });
 
 it("leaves configuration untouched outside the verified Linux x64 scope", async () => {

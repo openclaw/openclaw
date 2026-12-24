@@ -125,9 +125,9 @@ Setup offers local memory search if unconfigured. Interrupted downloads restart.
 | Linux        | glibc 2.34 or later on x64, 2.38 or later on arm64. Install OpenMP (`libgomp1` on Debian/Ubuntu) and OpenSSL 3 (`libssl3t64` or `libssl3`) before setup; minimal servers may lack them. |
 | Windows CUDA | NVIDIA driver 551.78 or newer and compute capability 5.0 or newer.                                                                                                                      |
 
-Linux x64 defaults to CPU. Interactive setup offers **Vulkan** for accessible
-AMD render nodes without detected NVIDIA GPUs. Install a Vulkan loader and driver
-first. Setup verifies device discovery. Rerun and decline Vulkan to restore CPU.
+Linux x64 defaults to CPU. With render access and no NVIDIA GPU detected,
+interactive **Vulkan** setup requires a working driver, loader, and exactly
+one visible Vulkan device: a Radeon. Decline Vulkan to restore CPU.
 
 Unsupported NVIDIA GPUs use CPU. For other backends, choose **Existing llama-server**
 or [llmman](/providers/llmman#getting-started) on Linux.
@@ -285,16 +285,14 @@ logs a warning. It stays off until you turn it on in setup. Other pairs need you
 
 ## Managed local OCR and vision
 
-Automatic media setup needs a **Linux x64 Gateway with CPU execution**. On other
-hosts, configure another image provider. Run this on the Gateway host:
+Run on a **Linux x64 Gateway** (CPU only). Elsewhere, configure another image provider.
 
 ```bash
 openclaw models auth login --provider llama-cpp --method local-media
 ```
 
-Setup shows the host, backend, downloads, and memory budget, and asks before it
-downloads anything. It saves the configuration only when one OCR and one vision check
-pass.
+Setup asks before downloading. Accepting switches shared chat and embeddings
+to CPU. Decline to keep Vulkan. Changes save only after OCR and vision checks pass.
 
 | Role   | Recipe               | Model + projector download | Model memory budget |
 | ------ | -------------------- | -------------------------- | ------------------- |
