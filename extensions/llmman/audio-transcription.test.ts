@@ -207,7 +207,7 @@ describe("llmman speech to text provider", () => {
         capabilities: ["audio"],
         inheritConfiguredImageCapability: true,
         sharedEntryCapabilities: ["image"],
-        explicitSelectionOnly: ["audio"],
+        autoSelect: { audio: false },
         isAudioConfigured: expect.any(Function),
         transcribeAudioWithContext: expect.any(Function),
       },

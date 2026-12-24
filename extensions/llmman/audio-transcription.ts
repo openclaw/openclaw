@@ -497,7 +497,7 @@ export const llmmanMediaUnderstandingProvider: MediaUnderstandingProvider = {
   capabilities: ["audio"],
   inheritConfiguredImageCapability: true,
   sharedEntryCapabilities: ["image"],
-  explicitSelectionOnly: ["audio"],
+  autoSelect: { audio: false },
   isAudioConfigured: async (context) => (await resolveLlmmanRequest(context)).ok,
   transcribeAudioWithContext,
 };

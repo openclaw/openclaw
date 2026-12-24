@@ -404,10 +404,10 @@ where to run the Gateway see
 
   <Accordion title="Can I use Claude Max subscription without an API key?">
     Yes. OpenClaw can use the Claude Code login on the Gateway host. It works with Pro, Max,
-    Team, and Enterprise plans, and usage counts toward your plan's limits.
+    Team, and Enterprise plans.
 
-    Anthropic has changed how it bills this use, so check [Anthropic](/providers/anthropic)
-    first. For production or multi-user use, an Anthropic API key is the safer choice.
+    [Claude CLI usage may cost extra](/providers/anthropic#billing-and-claude-p).
+    For production or multi-user use, an Anthropic API key is the safer choice.
 
   </Accordion>
 

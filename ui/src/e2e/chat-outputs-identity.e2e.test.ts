@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { readMiddleTruncation } from "../test-helpers/middle-truncation.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -8,7 +9,7 @@ const suite = createControlUiE2eSuite({ name: "Chat Details output identity" });
 suite.define(() => {
   it("keeps output filenames on one line with their distinguishing endings visible", () =>
     suite.withPage(
-      { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
+      { viewport: { width: 320, height: 844 }, isMobile: true, hasTouch: true },
       async ({ page }) => {
         const suffixes = [
           "Amber.md",
@@ -41,47 +42,15 @@ suite.define(() => {
         for (const [index, artifact] of artifacts.entries()) {
           const row = outputs.getByRole("button", { name: artifact.title, exact: true });
           await row.scrollIntoViewIfNeeded();
-          const fits = await row.locator(".chat-outputs__file").evaluate((label, suffix) => {
-            const clip = label.getBoundingClientRect();
-            if (clip.height > Number.parseFloat(getComputedStyle(label).lineHeight) + 1) {
-              return false;
-            }
-            const head = label.firstElementChild;
-            if (suffix !== label.textContent) {
-              if (
-                !head?.firstChild ||
-                head.scrollWidth <= head.clientWidth ||
-                getComputedStyle(head).textOverflow !== "ellipsis"
-              ) {
-                return false;
-              }
-              const start = document.createRange();
-              start.setStart(head.firstChild, 0);
-              start.setEnd(head.firstChild, 1);
-              const first = start.getBoundingClientRect();
-              if (
-                first.width === 0 ||
-                first.left < clip.left - 1 ||
-                first.right > head.getBoundingClientRect().right + 1
-              ) {
-                return false;
-              }
-            }
-            const text = label.lastElementChild?.lastChild;
-            const value = text?.textContent ?? "";
-            if (!text || text.nodeType !== Node.TEXT_NODE || !value.endsWith(suffix)) {
-              return false;
-            }
-            const range = document.createRange();
-            range.setStart(text, value.length - suffix.length);
-            range.setEnd(text, value.length);
-            const end = range.getBoundingClientRect();
-            return end.width > 0 && end.left >= clip.left - 1 && end.right <= clip.right + 1;
-          }, suffixes[index]!);
-          expect(fits, artifact.title).toBe(true);
-          expect(await row.locator(".chat-outputs__file").getAttribute("title")).toBe(
-            artifact.title,
-          );
+          const label = await row.locator(".chat-outputs__file").evaluate(readMiddleTruncation);
+          expect(label).toMatchObject({
+            text: artifact.title,
+            title: artifact.title,
+            clipped: suffixes[index] !== artifact.title,
+            oneLine: true,
+            endingFits: true,
+          });
+          expect(label.ending.endsWith(suffixes[index]!)).toBe(true);
         }
       },
     ));

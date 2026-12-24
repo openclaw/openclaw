@@ -420,6 +420,7 @@ function ExecApprovalCardContent(
     props.variant === "modal" && (active().kind !== "exec" || props.onDecisionReady !== undefined);
   const sourceSession = () => props.variant === "inline" && active().sourceSessionKey;
   const reviewTitleId = createUniqueId();
+  const pendingQueue = createMemo(() => props.renderPendingQueue);
   const content = () => (
     <>
       <div class="exec-approval-header">
@@ -594,7 +595,7 @@ function ExecApprovalCardContent(
           {props.error}
         </div>
       ) : undefined}
-      {active().kind !== "exec" ? props.renderPendingQueue?.(agentLabel) : undefined}
+      {active().kind !== "exec" ? pendingQueue()?.(agentLabel) : undefined}
     </>
   );
   const actions = () => (
@@ -765,7 +766,7 @@ function ExecApprovalCardContent(
             {footer()}
           </Show>
         </div>
-        {props.renderPendingQueue?.(agentLabel)}
+        {pendingQueue()?.(agentLabel)}
       </Show>
     </div>
   );

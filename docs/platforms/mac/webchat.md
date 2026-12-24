@@ -205,9 +205,11 @@ control their Gateway.
 
 ## Quick Chat bar
 
-Press Option-Space (⌥Space) or choose **Quick Chat** from the menu bar to open a
-floating composer for the selected agent's main session. Change or disable the
-shortcut under **Dashboard → Settings → This Mac → App**.
+Quick Chat is off on new installs. Updates keep your current settings.
+In **Dashboard → Settings → This Mac → App**, turn on **Quick chat enabled**.
+Press Option-Space (⌥Space) in any app or choose **Quick Chat** from the menu bar
+to open a floating composer for the selected agent's main session.
+To use different keys or clear the shortcut, choose **Change…** beside **Quick chat shortcut**.
 
 - Return sends and shows the reply above the composer. Command-Return sends and
   opens the full chat window. Shift-Return adds a newline. Escape or clicking

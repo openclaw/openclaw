@@ -11,6 +11,7 @@ import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-bu
 import { resolveRunStartupPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { appendProviderErrorDetail } from "../../agents/failover/assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "../../agents/failover/classify.js";
@@ -21,6 +22,7 @@ import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-erro
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
+import { carriesRecreatedNotice } from "../../agents/worktrees/recreated-notice.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -733,10 +735,17 @@ async function executeAgentTurnOutcome(
                 execution.deferredLifecycle.signal?.throwIfAborted();
                 execution.preparedRunAdmission.assertSourceCurrent();
               },
+              signal: execution.deferredLifecycle.signal,
             });
             workspaceLease = workspace.lease;
             run.workspaceDir = workspace.workspaceDir;
             run.cwd = workspace.cwd;
+            if (workspace.notice && !carriesRecreatedNotice(executionParams.followupRun)) {
+              executionParams.followupRun.currentInboundContext = appendCurrentInboundContext(
+                executionParams.followupRun.currentInboundContext,
+                [{ kind: "runtime-instruction", text: workspace.notice }],
+              );
+            }
           }
           execution.preparedRunAdmission.assertSourceCurrent();
           return await executeAgentTurnInternalLoop(

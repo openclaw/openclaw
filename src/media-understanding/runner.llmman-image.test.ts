@@ -105,7 +105,7 @@ describe("llmman with an image-capable model keeps its image routing", () => {
         "llmman",
       );
       expect(providerSupportsCapability(provider, "image")).toBe(true);
-      expect(provider?.explicitSelectionOnly?.includes("image") ?? false).toBe(false);
+      expect(provider?.autoSelect).toEqual({ audio: false });
     });
   });
 

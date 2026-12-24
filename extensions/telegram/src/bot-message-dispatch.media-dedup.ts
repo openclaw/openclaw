@@ -17,7 +17,8 @@ export function deduplicateBlockSentMedia<
   if (remainingMedia.length === payload.mediaUrls.length) {
     return payload;
   }
-  if (remainingMedia.length === 0 && !payload.text) {
+  const controls = { ...payload, mediaUrl: "", mediaUrls: [], spokenText: "" };
+  if (remainingMedia.length === 0 && !payload.text && !hasOutboundReplyContent(controls)) {
     return undefined;
   }
   const mediaUrl = sentBlockMediaUrls.has(payload.mediaUrl?.trim() ?? "")
@@ -59,12 +60,6 @@ export async function recognizeBlockSentMedia(
   { sentBlockMediaUrls, sentBlockMediaCopies }: SentBlockMedia,
   payload: ReplyPayload,
 ): Promise<void> {
-  if (
-    !payload.text &&
-    hasOutboundReplyContent({ ...payload, mediaUrl: undefined, mediaUrls: undefined })
-  ) {
-    return;
-  }
   for (const { url, sourceUrls } of collectReplyMediaEntries(payload)) {
     for (const copy of (sourceUrls ?? []).flatMap(
       (source) => sentBlockMediaCopies.get(source) ?? [],

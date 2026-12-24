@@ -1,3 +1,1 @@
-export function escapeMarkdownText(text: string): string {
-  return text.replace(/[!-/:-@[-`{-~]/g, "\\$&");
-}
+export { escapeMarkdownText } from "@openclaw/normalization-core/markdown-escape";

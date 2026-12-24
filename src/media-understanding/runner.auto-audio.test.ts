@@ -282,7 +282,7 @@ describe("runCapability audio", () => {
     }));
     const isAudioConfigured = vi.fn(async () => true);
     const providerRegistry = registry({
-      speech: { explicitSelectionOnly: ["audio"], transcribeAudioWithContext, isAudioConfigured },
+      speech: { autoSelect: { audio: false }, transcribeAudioWithContext, isAudioConfigured },
     });
     const providers = { speech: { baseUrl: "http://127.0.0.1:1/v1", apiKey: "k", models: [] } };
     await withAudioFixture("openclaw-auto-explicit-only", async ({ ctx, media, cache }) => {
@@ -321,7 +321,7 @@ describe("runCapability audio", () => {
     const providerRegistry = registry({
       speech: {
         capabilities: ["audio", "image"],
-        explicitSelectionOnly: ["audio"],
+        autoSelect: { audio: false },
         transcribeAudioWithContext: vi.fn(async () => ({
           ok: true as const,
           value: { text: "from provider" },

@@ -22,8 +22,7 @@ and retries automatically.
   recovery or suspension, red when disconnected or a refresh is required.
 - The sidebar footer explains the interruption and briefly shows **Connected**
   after recovery. On mobile, the status replaces the header breadcrumb.
-- A cached conversation shows a notice such as **Reconnecting… · Saved
-  conversation**.
+- A cached conversation shows a connection notice such as **Reconnecting**.
 - The status counts queued messages and session changes. Hover or focus it for the
   connection error and WebSocket close code.
 - Choose **Retry** in the status, or **Retry now** in the account menu, to

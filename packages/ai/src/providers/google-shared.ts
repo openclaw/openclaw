@@ -7,12 +7,14 @@ import {
   type ThinkingConfig,
   ThinkingLevel,
 } from "@google/genai";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isGoogleGemini25ThinkingBudgetModel,
   isGoogleThinkingLevelModel,
 } from "../internal/google-model-family.js";
 import { clampThinkingLevel } from "../model-utils.js";
 import { transformProviderMessages as transformMessages } from "../provider-transcript-transform.js";
+import type { ProviderContext, ProviderModel, ProviderStreamOptions } from "../provider-types.js";
 import {
   googleModelSupportsMinimalThinking,
   googleSupportsXHighThinking,
@@ -34,6 +36,8 @@ import type {
 import type { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import {
+  fitGoogleAudioHistory,
+  GOOGLE_REQUEST_BYTES_EXCLUSIVE,
   projectGoogleMessages,
   requiresGoogleToolCallId,
   convertGoogleTools,
@@ -49,7 +53,7 @@ type GoogleThinkingOptions = {
   level?: `${ThinkingLevel}`;
 };
 
-export type GoogleProviderOptions = StreamOptions & {
+export type GoogleProviderOptions = ProviderStreamOptions & {
   topP?: number;
   seed?: number;
   toolChoice?: "auto" | "none" | "any";
@@ -67,27 +71,109 @@ export type GoogleGenerateContentClient = {
 type ClampedGoogleThinkingLevel = Exclude<AgentThinkingLevel, "xhigh" | "max">;
 type GoogleThinkingEffort = ClampedGoogleThinkingLevel | "xhigh";
 
+function mergeGoogleWireBody(
+  body: Record<string, unknown>,
+  overrides: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged = { ...body, ...overrides };
+  for (const [key, value] of Object.entries(overrides)) {
+    const prior = body[key];
+    if (isRecord(prior) && isRecord(value)) {
+      merged[key] = mergeGoogleWireBody(prior, value);
+    }
+  }
+  return merged;
+}
+
+function toGoogleSdkWireEnvelope(requestParams: GenerateContentParameters): {
+  contents?: unknown;
+  [key: string]: unknown;
+} {
+  const {
+    abortSignal: _abortSignal,
+    httpOptions,
+    systemInstruction,
+    tools,
+    toolConfig,
+    cachedContent,
+    safetySettings,
+    labels,
+    ...generationConfig
+  } = requestParams.config ?? {};
+  const extraBody = httpOptions?.extraBody;
+  const wire: { contents?: unknown; [key: string]: unknown } = {
+    contents: requestParams.contents,
+  };
+  if (systemInstruction !== undefined) {
+    if (isRecord(systemInstruction) && Array.isArray(systemInstruction.parts)) {
+      wire.systemInstruction = systemInstruction;
+    } else {
+      const parts = Array.isArray(systemInstruction) ? systemInstruction : [systemInstruction];
+      wire.systemInstruction = {
+        role: "user",
+        parts: parts.map((part) => (typeof part === "string" ? { text: part } : part)),
+      };
+    }
+  }
+  if (tools !== undefined) {
+    wire.tools = tools;
+  }
+  if (toolConfig !== undefined) {
+    wire.toolConfig = toolConfig;
+  }
+  if (cachedContent !== undefined) {
+    wire.cachedContent = cachedContent;
+  }
+  if (safetySettings !== undefined) {
+    wire.safetySettings = safetySettings;
+  }
+  if (labels !== undefined) {
+    wire.labels = labels;
+  }
+  if (requestParams.config !== undefined) {
+    wire.generationConfig = generationConfig;
+  }
+  return isRecord(extraBody) ? mergeGoogleWireBody(wire, extraBody) : wire;
+}
+
+function enforceGoogleSdkAudioBudget(
+  requestParams: GenerateContentParameters,
+  historicalAudio?: WeakSet<object>,
+  originalContents?: GenerateContentParameters["contents"],
+): void {
+  const wireRequest = toGoogleSdkWireEnvelope(requestParams);
+  const encodedBytes = Buffer.byteLength(JSON.stringify(wireRequest));
+  if (encodedBytes >= GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
+    fitGoogleAudioHistory(wireRequest, encodedBytes, historicalAudio, originalContents);
+  }
+}
+
 export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>(params: {
   stream: AssistantMessageEventStream;
   model: Model<T>;
   output: AssistantMessage;
   tools?: Context["tools"];
   options?: Pick<StreamOptions, "signal" | "onPayload">;
+  historicalAudio?: WeakSet<object>;
   createClient: () => GoogleGenerateContentClient;
-  buildParams: () => GenerateContentParameters;
+  buildParams: () => GenerateContentParameters | Promise<GenerateContentParameters>;
   nextToolCallId: (name: string | undefined) => string;
 }): Promise<void> {
   const { stream, model, output, options } = params;
 
   try {
     const client = params.createClient();
-    let requestParams = params.buildParams();
+    let requestParams = await params.buildParams();
+    const originalContents = requestParams.contents;
     const nextParams = await awaitProviderLifecycleCallback(
       options?.onPayload ? () => options.onPayload?.(requestParams, model) : undefined,
       options?.signal,
     );
     if (nextParams !== undefined) {
       requestParams = nextParams as GenerateContentParameters;
+    }
+    if (params.historicalAudio) {
+      enforceGoogleSdkAudioBudget(requestParams, params.historicalAudio, originalContents);
     }
     const googleStream = await client.models.generateContentStream(requestParams);
     const googleIterator = googleStream[Symbol.asyncIterator]();
@@ -113,10 +199,13 @@ export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>
 }
 
 export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
-  model: Model<T>,
-  context: Context,
+  model: ProviderModel<T>,
+  context: Context | ProviderContext,
   options: GoogleProviderOptions = {},
+  historicalAudio?: WeakSet<object>,
 ): Omit<GenerateContentParameters, "contents"> & { contents: Content[] } {
+  const trackedHistoricalAudio =
+    historicalAudio ?? (model.input.includes("audio") ? new WeakSet<object>() : undefined);
   const contents: Content[] = projectGoogleMessages({
     model,
     messages: transformMessages(context.messages, model, (id) =>
@@ -124,6 +213,7 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
     ),
     tools: context.tools,
     replay: "signed-parts",
+    historicalAudio: trackedHistoricalAudio,
     requiresToolCallSignature: model.provider !== "google-gemini-cli",
   });
 
@@ -169,11 +259,15 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
     config.abortSignal = options.signal;
   }
 
-  return {
+  const requestParams = {
     model: model.id,
     contents,
     config,
   };
+  if (trackedHistoricalAudio && !historicalAudio) {
+    enforceGoogleSdkAudioBudget(requestParams, trackedHistoricalAudio);
+  }
+  return requestParams;
 }
 
 export function buildGoogleGenerationConfig(

@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { iconData } from "../components/icon-data.ts";
 import { closeChatDetails, openChatDetails } from "./chat-details.test-support.ts";
 import {
   chatSessionListResponse,
@@ -184,7 +185,10 @@ suite.define(() => {
             await actions.click();
             await page.getByRole("menuitem", { name: "Panels", exact: true }).click();
           } else {
+            const arrow = () => panels.locator("svg path").getAttribute("d");
+            expect(await arrow()).toBe(iconData.panelBottomClose.children[1]![1].d);
             await panels.click();
+            await expect.poll(arrow).toBe(iconData.panelBottomOpen.children[1]![1].d);
           }
           const host = page.locator(".chat-pane-cache__pane--active .chat-mobile-host");
           await host.getByRole("button", { name: "Panels", exact: true }).click();

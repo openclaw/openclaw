@@ -401,6 +401,8 @@ export const en = {
       savedSignInModel:
         "Model ID to verify with this saved {provider} sign-in (no provider prefix)",
       savedSignInModelNoProfile: "Enter only the model ID. The saved sign-in stays the same.",
+      savedSignInModelNotFound:
+        'This model was not found. To try another model with a saved sign-in, choose "{group}" below.',
       foundNothing: "No existing AI access was detected on this machine.",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "Recommended installs",

@@ -5,6 +5,7 @@ import {
 } from "../../packages/gateway-protocol/src/session-companion-contract.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { listReadOnlyCoreToolIds } from "../agents/core-tool-facts.js";
+import { AgentHarnessPreflightError } from "../agents/harness/errors.js";
 import type { runSessionSideFork as RunSessionSideFork } from "../agents/session-side-fork.js";
 import { SideQuestionUnavailableError } from "../agents/session-side-fork.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -199,6 +200,17 @@ it.each([
     expect(state().exchanges).toEqual([]);
   },
 );
+
+it("shows the native runtime's own reason instead of a generic failure", async () => {
+  runSessionSideFork.mockRejectedValue(
+    new AgentHarnessPreflightError("internal detail", { userMessage: "Send a message first." }),
+  );
+  const { ask } = createHarness();
+  await expect(ask("Why?")).rejects.toMatchObject({
+    reason: "unavailable",
+    message: "Send a message first.",
+  });
+});
 
 it("refuses a missing session before forking", async () => {
   const { ask } = createHarness();

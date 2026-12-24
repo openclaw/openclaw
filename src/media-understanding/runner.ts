@@ -437,10 +437,11 @@ async function resolveAutoProviderModelEntry(
   selectedModel?: string,
 ): Promise<MediaUnderstandingModelConfig | null> {
   const provider = getMediaUnderstandingProvider(providerId, params.providerRegistry);
-  if (
-    !providerSupportsCapability(provider, params.capability) ||
-    provider?.explicitSelectionOnly?.includes(params.capability)
-  ) {
+  const autoSelect = provider?.autoSelect;
+  const autoSelectDisabled =
+    autoSelect === false ||
+    (typeof autoSelect === "object" && autoSelect?.[params.capability] === false);
+  if (!providerSupportsCapability(provider, params.capability) || autoSelectDisabled) {
     return null;
   }
   if (

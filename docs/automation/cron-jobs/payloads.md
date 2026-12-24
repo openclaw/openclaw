@@ -250,11 +250,11 @@ Automations created in Codex can keep the app access of the thread that created 
   <Accordion title="Main session vs current vs isolated vs custom">
     **Main session** jobs use the owning agent’s main session and its context. They do not delay daily or idle resets. Agent turns can announce to a chat, including the owner's DM; system-event and script jobs cannot. Webhook delivery works for all.
 
-    **Current-session** jobs run in their own `cron:<jobId>` session but can read recent messages from the creating conversation. They use its memory, workspace, working directory, and required sandbox. Model and credentials follow the scheduled agent. A removed or archived conversation, or a missing worktree, pauses the job. Resetting the conversation during a run ends the run.
+    **Current-session** jobs run in their own `cron:<jobId>` session but can read recent messages from the creating conversation. They use its memory, workspace, working directory, and required sandbox. Model and credentials follow the scheduled agent. A removed or archived conversation pauses the job. A removed worktree is [restored](/concepts/managed-worktrees#restore-a-removed-workspace) before the agent runs; if it cannot be, the run fails. Resetting the conversation during a run ends the run.
 
     **Isolated** jobs run a fresh agent turn each time.
 
-    **Custom sessions** (`session:xxx`) keep context across runs and wait for active work in that session. They use the session's saved workspace and worktree; a missing worktree stops the run. A new `session:custom-id` starts in the agent workspace. Use `delivery: { mode: "none" }` for quiet work.
+    **Custom sessions** (`session:xxx`) retain context and wait for active work. [Web chat messages wait](/concepts/queue-steering) during scheduled turns. Jobs reuse the saved workspace and worktree; a removed worktree is restored the same way. New sessions start in the agent workspace. Use `delivery: { mode: "none" }` for quiet work.
 
     To return to the current conversation later (for example, to recheck CI), add a one-shot `at` job with `payload: { kind: "agentTurn", message: "Instructions for your next turn" }` and `sessionTarget: "session:<your session key from Runtime>"`.
 

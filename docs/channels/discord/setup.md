@@ -9,6 +9,16 @@ sidebarTitle: "Setup"
 
 Everything needed to get a Discord bot running: create the application, grant intents, invite it to a server, pair it, and prepare a guild workspace.
 
+## Install
+
+If the Discord plugin is not installed yet, run:
+
+```bash
+openclaw plugins install @openclaw/discord
+```
+
+See [Plugins](/tools/plugin) for install options.
+
 ## Quick setup
 
 Create a Discord application with a bot, add the bot to your server, and pair it with OpenClaw. Use a private server if you can; [create one first](https://support.discord.com/hc/en-us/articles/204849977-How-do-I-create-a-server) (**Create My Own > For me and my friends**) if needed.

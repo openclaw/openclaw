@@ -273,7 +273,9 @@ const SESSION_AGENT_SELECTION_CONTEXT = {
   hint: "Pass an agentId, an agent-scoped session key, or a prepared fallbackAgentId.",
 };
 
-function resolveSelectedSessionAgentId(params: SessionAgentResolutionParams): string | undefined {
+export function resolveSelectedSessionAgentId(
+  params: SessionAgentResolutionParams,
+): string | undefined {
   if (classifySessionKeyShape(params.sessionKey) === "malformed_agent") {
     throw new Error("Malformed agent session key; refusing default-agent resolution.");
   }
