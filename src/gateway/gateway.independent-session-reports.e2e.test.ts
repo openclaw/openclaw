@@ -4,6 +4,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { loadSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
@@ -12,6 +13,7 @@ import {
   captureSessionEventTarget,
   createSessionEventEnqueuer,
 } from "../plugins/runtime/runtime-session-events.js";
+import * as controllerSteer from "../sessions/session-controller.steer.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
 import { readAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
@@ -741,12 +743,21 @@ it("skips automatic subagent settlement for async follow-ups to independent sess
     const parentKey = `agent:main:dashboard:followup-settlement-${independent}`;
     const explicitMessage = `${marker}_EXPLICIT_REPORT`;
     const settlementPrompts: string[] = [];
+    const completedTasks: string[] = [];
+    const busyStarted = createDeferred();
+    const releaseBusy = createDeferred();
+    let createIssued = false;
+    let followup1Issued = false;
+    let followup2Issued = false;
+    let reportIssued = false;
+    let steerIssued = false;
     let created: Record<string, unknown> | undefined;
     let childKey: string | undefined;
     let followup1: Record<string, unknown> | undefined;
     let followup2: Record<string, unknown> | undefined;
     let explicitReport: Record<string, unknown> | undefined;
-    registerProofModelScript(marker, (request) => {
+    let steerReceipt: Record<string, unknown> | undefined;
+    registerProofModelScript(marker, async (request) => {
       if (request.tools.length === 0) {
         return { text: "Followup settlement" };
       }
@@ -756,7 +767,8 @@ it("skips automatic subagent settlement for async follow-ups to independent sess
         return { text: `${marker}_SETTLED` };
       }
       if (prompt.includes(`${marker}_CREATE`)) {
-        if (!result) {
+        if (!createIssued) {
+          createIssued = true;
           return {
             tool: {
               name: independent ? "sessions_create" : "sessions_spawn",
@@ -767,7 +779,7 @@ it("skips automatic subagent settlement for async follow-ups to independent sess
           };
         }
         created = result;
-        const key = independent ? result.sessionKey : result.childSessionKey;
+        const key = independent ? result?.sessionKey : result?.childSessionKey;
         if (typeof key === "string") {
           childKey = key;
         }
@@ -777,7 +789,8 @@ it("skips automatic subagent settlement for async follow-ups to independent sess
         return { text: `${marker}_INIT_READY` };
       }
       if (prompt.includes(`${marker}_FOLLOWUP_1`)) {
-        if (!result) {
+        if (!followup1Issued) {
+          followup1Issued = true;
           return {
             tool: {
               name: "sessions_send",
@@ -794,7 +807,8 @@ it("skips automatic subagent settlement for async follow-ups to independent sess
         return { text: `${marker}_SENT_1` };
       }
       if (prompt.includes(`${marker}_FOLLOWUP_2`)) {
-        if (!result) {
+        if (!followup2Issued) {
+          followup2Issued = true;
           return {
             tool: {
               name: "sessions_send",
@@ -811,13 +825,16 @@ it("skips automatic subagent settlement for async follow-ups to independent sess
         return { text: `${marker}_SENT_2` };
       }
       if (prompt.includes(`${marker}_TASK_1`)) {
+        completedTasks.push("task1");
         return { text: "NO_REPLY" };
       }
       if (prompt.includes(`${marker}_TASK_2`)) {
+        completedTasks.push("task2");
         return { text: `${marker}_DONE_2` };
       }
       if (prompt.includes(`${marker}_REPORT`)) {
-        if (!result) {
+        if (!reportIssued) {
+          reportIssued = true;
           return {
             tool: {
               name: "sessions_send",
@@ -834,6 +851,33 @@ it("skips automatic subagent settlement for async follow-ups to independent sess
       }
       if (prompt.includes(explicitMessage)) {
         return { text: `${marker}_REPORT_ACK` };
+      }
+      if (prompt.includes(`${marker}_BUSY_WORK`)) {
+        busyStarted.resolve();
+        await releaseBusy.promise;
+        return { text: `${marker}_BUSY_DONE` };
+      }
+      if (prompt.includes(`${marker}_STEER_BUSY`)) {
+        if (!steerIssued) {
+          steerIssued = true;
+          return {
+            tool: {
+              name: "sessions_send",
+              args: {
+                sessionKey: childKey,
+                mode: "steer",
+                timeoutSeconds: 30,
+                message: `${marker}_STEER_TASK`,
+              },
+            },
+          };
+        }
+        steerReceipt = result;
+        return { text: `${marker}_STEERED` };
+      }
+      if (prompt.includes(`${marker}_STEER_TASK`)) {
+        completedTasks.push("steer");
+        return { text: `${marker}_STEER_DONE` };
       }
       throw new Error(`Unexpected followup settlement prompt ${prompt.slice(0, 300)}`);
     });
@@ -867,9 +911,8 @@ it("skips automatic subagent settlement for async follow-ups to independent sess
       status: "accepted",
       delivery: { status: independent ? "skipped" : "pending" },
     });
-    if (typeof followup1?.runId === "string") {
-      await waitForProofRun(followup1.runId);
-    }
+    expect(typeof followup1?.runId).toBe("string");
+    expect(await waitForProofRun(followup1?.runId)).toMatchObject({ status: "ok" });
     await expectProofIdle();
 
     await start(parentKey, `${marker}_FOLLOWUP_2`);
@@ -877,18 +920,18 @@ it("skips automatic subagent settlement for async follow-ups to independent sess
       status: "accepted",
       delivery: { status: independent ? "skipped" : "pending" },
     });
-    if (typeof followup2?.runId === "string") {
-      await waitForProofRun(followup2.runId);
-    }
+    expect(typeof followup2?.runId).toBe("string");
+    expect(await waitForProofRun(followup2?.runId)).toMatchObject({ status: "ok" });
     await expectProofIdle();
+
+    expect(completedTasks).toEqual(["task1", "task2"]);
 
     if (independent) {
       expect(settlementPrompts).toEqual([]);
       await start(childKey, `${marker}_REPORT`);
       expect(explicitReport).toMatchObject({ status: "accepted" });
-      if (typeof explicitReport?.runId === "string") {
-        await waitForProofRun(explicitReport.runId);
-      }
+      expect(typeof explicitReport?.runId).toBe("string");
+      expect(await waitForProofRun(explicitReport?.runId)).toMatchObject({ status: "ok" });
       await expectProofIdle();
       const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
         sessionKey: parentKey,
@@ -911,10 +954,39 @@ it("skips automatic subagent settlement for async follow-ups to independent sess
         },
       });
       expect(incoming?.display).not.toBe(false);
+
+      const steerSpy = vi
+        .spyOn(controllerSteer, "steerSessionControllerOperation")
+        .mockImplementationOnce(async () => {
+          setTimeout(() => releaseBusy.resolve(), 100);
+          return { status: "rejected", reason: "injection_unavailable" };
+        });
+      const busyTurn = start(childKey, `${marker}_BUSY_WORK`);
+      try {
+        await busyStarted.promise;
+        await start(parentKey, `${marker}_STEER_BUSY`);
+        await busyTurn;
+        await expectProofIdle();
+      } finally {
+        releaseBusy.resolve();
+        steerSpy.mockRestore();
+      }
+      expect(steerSpy).toHaveBeenCalledOnce();
+      expect(steerReceipt).toMatchObject({
+        status: "accepted",
+        sessionKey: childKey,
+        targetDisposition: "queued",
+        delivery: { status: "skipped" },
+      });
+      expect(typeof steerReceipt?.runId).toBe("string");
+      expect(await waitForProofRun(steerReceipt?.runId)).toMatchObject({ status: "ok" });
+      await expectProofIdle();
+      expect(completedTasks).toEqual(["task1", "task2", "steer"]);
+      expect(settlementPrompts).toEqual([]);
     } else {
       await vi.waitFor(() => expect(settlementPrompts.length).toBeGreaterThan(0), {
         timeout: 20_000,
       });
     }
   }
-}, 90_000);
+}, 120_000);

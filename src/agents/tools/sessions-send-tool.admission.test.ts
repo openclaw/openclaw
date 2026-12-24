@@ -41,6 +41,7 @@ import {
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { stripInterSessionPromptPrefixForDisplay } from "../../sessions/input-provenance.js";
+import * as controllerSteer from "../../sessions/session-controller.steer.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -1044,4 +1045,96 @@ describe("sessions_send dispatch admission", () => {
       }
     },
   );
+
+  it("preserves the separate-turn fallback for waited steers to busy independent sessions", async () => {
+    const childSessionKey = "agent:main:dashboard:independent-steer-target";
+    const childSessionId = "independent-steer-session";
+    await putSession(childSessionKey, {
+      sessionId: childSessionId,
+      updatedAt: 1,
+      spawnedBy: requesterSessionKey,
+      spawnDepth: 1,
+      createdIndependently: true,
+    });
+    const { handle } = createDurableSessionsSendTestRun("active-independent-run");
+    const close = await setSessionsSendTestActiveRun(
+      childSessionId,
+      handle,
+      childSessionKey,
+      requesterSessionKey,
+      config,
+    );
+    const steerSpy = vi
+      .spyOn(controllerSteer, "steerSessionControllerOperation")
+      .mockResolvedValueOnce({ status: "rejected", reason: "injection_unavailable" });
+    const { context, owner, source } = operatorFixture("independent-steer-fallback");
+    const requesterOrigin = captureRequesterOrigin({
+      sessionKey: requesterSessionKey,
+      operatorProfileId: owner.authenticatedUserProfile?.profileId,
+    });
+    if (!requesterOrigin) {
+      throw new Error("Missing test requester origin");
+    }
+    const callGateway = vi.fn(async (request: GatewayRequest) => {
+      if (request.method === "sessions.resolve") {
+        return { key: childSessionKey, agentId: "main" };
+      }
+      if (request.method === "sessions.list") {
+        return {
+          sessions: [{ key: childSessionKey, agentId: "main", kind: "direct" }],
+        };
+      }
+      if (request.method === "agent") {
+        return { runId, status: "accepted" };
+      }
+      return unexpectedRequest(request);
+    });
+    try {
+      const result = await inOperatorScope(context, owner, source, async () => {
+        const participants = createReplyTurnParticipants({
+          operatorAuthority:
+            getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority,
+        });
+        try {
+          return await withGatewayToolCallerIdentity(
+            {
+              agentId: "main",
+              sessionKey: requesterSessionKey,
+              personalToolParticipants: participants,
+              requesterOrigin,
+              gatewayContextResolver: () => context,
+              receiptAuthority: () => true,
+            },
+            () =>
+              execute(
+                createTool({
+                  agentSessionKey: requesterSessionKey,
+                  requesterTurnRunId: "requester-turn",
+                  requesterOrigin,
+                  callGateway,
+                }),
+                "steer-independent",
+                { sessionKey: childSessionKey, mode: "steer", timeoutSeconds: 30 },
+              ),
+          );
+        } finally {
+          participants.close();
+        }
+      });
+      expect(steerSpy).toHaveBeenCalledOnce();
+      expect(requestParams(callGateway, "agent")).toHaveLength(1);
+      expect(result.details).toMatchObject({
+        runId,
+        status: "accepted",
+        sessionKey: childSessionKey,
+        targetDisposition: "queued",
+        delivery: { status: "skipped" },
+      });
+      expect(subagentRuns.get(runId)).toBeUndefined();
+    } finally {
+      subagentRuns.delete(runId);
+      steerSpy.mockRestore();
+      await close();
+    }
+  });
 });
