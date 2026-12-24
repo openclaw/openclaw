@@ -26,14 +26,9 @@ import { icon } from "./ui-icons.js";
 type Revision = FeatureOutput<FullOutputContract, "revision">;
 type Version = History["entries"][number] & { title: string; raw: string; body: string };
 
-function restoreDialog(
-  { s, feature, load, errorText }: Page,
-  at: string,
-  current: Version,
-  saved: Version,
-) {
+function restoreDialog({ s, feature, load, errorText }: Page, current: Version, saved: Version) {
   const { dialog, body, feedback, footer, close } = dialogFrame(
-    t("knowledge.record.restore.title", { date: versionDate(at) }),
+    t("knowledge.record.restore.title", { date: versionDate(saved.at) }),
   );
   const text = ({ title, body: page }: Version) =>
     current.title === saved.title ? page : `title: ${title}\n${page}`;
@@ -95,12 +90,11 @@ export function versionMenu(
 ) {
   const { s, feature, failure, open, load } = ui;
   const { head, askButton, grid } = view;
-  const currentEntry = history.entries.find((entry) => entry.hash === r.hash),
-    currentSequence = currentEntry?.sequence;
+  const currentEntry = history.entries.find((entry) => entry.hash === r.hash);
   const menu = el("div", undefined, "knowledge-menu knowledge-surface knowledge-version-menu");
   const append = (entries: History["entries"]) => {
     for (const entry of entries.filter((saved) => saved.hash)) {
-      const current = entry.sequence === currentSequence,
+      const current = entry === currentEntry,
         label = versionDate(entry.at, true);
       const item = button(
         "",
@@ -133,7 +127,7 @@ export function versionMenu(
       }
       item.setAttribute(
         "aria-checked",
-        String(entry.sequence === (s.version?.sequence ?? currentSequence)),
+        String(entry.sequence === (s.version?.sequence ?? currentEntry?.sequence)),
       );
       menu.append(item);
     }
@@ -167,7 +161,7 @@ export function versionMenu(
   grid.before(older);
   let versions: { current: Version; saved: Version };
   const restore = button(t("knowledge.record.restore.action"), () =>
-    restoreDialog(ui, s.version!.at, versions.current, versions.saved),
+    restoreDialog(ui, versions.current, versions.saved),
   );
   askButton.after(restore);
   async function read(entry: History["entries"][number]): Promise<Version> {
