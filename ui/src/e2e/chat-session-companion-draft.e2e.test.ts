@@ -589,4 +589,42 @@ suite.define(() => {
       expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
     });
   });
+  it("opens a selected session beside a draft that outlived its parent", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessions: [
+          { key: "agent:main:main", kind: "direct", label: "Main", updatedAt: 2 },
+          { key: "agent:main:other", kind: "direct", label: "Other", updatedAt: 1 },
+        ],
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const side = await openSideDraft(page);
+      await side.fill("Keep this question");
+      await page
+        .locator("openclaw-chat-pane")
+        .filter({ visible: true })
+        .first()
+        .getByRole("button", { name: "Close pane", exact: true })
+        .click();
+      await expect
+        .poll(() => page.locator("openclaw-chat-pane").filter({ visible: true }).count())
+        .toBe(0);
+      await evaluateControlUiContext(page, (context) =>
+        context.navigate("chat", { pathname: "/chat/main/other" }),
+      );
+      await expect.poll(() => page.url()).toContain("/chat/main/other");
+      await expect
+        .poll(() =>
+          page
+            .locator("openclaw-chat-pane")
+            .filter({ visible: true })
+            .evaluateAll((panes) =>
+              panes.map((pane) => ("sessionKey" in pane ? String(pane.sessionKey) : "")),
+            ),
+        )
+        .toEqual(["agent:main:other"]);
+      expect(await sideDraftPane(page).locator("textarea").inputValue()).toBe("Keep this question");
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    });
+  });
 });

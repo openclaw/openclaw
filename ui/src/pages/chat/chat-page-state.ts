@@ -354,6 +354,8 @@ export function createChatPageState(
       if (target) {
         retainedSessions.bindPane(target.id);
         persistLayout(setActivePane(setPaneSession(layout, target.id, sessionKey), target.id));
+      } else {
+        persistLayout(insertPane(layout, activePane.id, sessionKey, "left"));
       }
       return;
     }
