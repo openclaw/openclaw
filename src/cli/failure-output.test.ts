@@ -342,22 +342,27 @@ it.each([false, true])(
 
 it.each([
   {
-    gatewayUnsupported: false,
+    gateway: undefined,
     reason:
       "Couldn't resolve models.providers.openrouter.apiKey. Make the environment variable, file, or other secret source available where you run this command, then try again.",
   },
   {
-    gatewayUnsupported: true,
+    gateway: "unsupported",
     reason:
       "Couldn't resolve models.providers.openrouter.apiKey, and the running Gateway doesn't support resolving secrets for this command. Update the Gateway or make the environment variable, file, or other secret source available where you run this command, then try again.",
   },
-])(
-  "names the unresolved secret when Gateway support is missing: $gatewayUnsupported",
-  ({ gatewayUnsupported, reason }) => {
+  {
+    gateway: "failed",
+    reason:
+      "Couldn't resolve models.providers.openrouter.apiKey, and the request to the Gateway failed. Check `openclaw gateway status` or make the environment variable, file, or other secret source available where you run this command, then try again.",
+  },
+] as const)(
+  "names the unresolved secret and its recovery with Gateway state $gateway",
+  ({ gateway, reason }) => {
     const message = "models status: failed (transport detail)";
     const error = createCommandSecretError(message, {
       paths: ["models.providers.openrouter.apiKey"],
-      gatewayUnsupported,
+      gateway,
       cause: new Error("transport cause"),
     });
     expect(failure(error, ["models", "status"])).toEqual([

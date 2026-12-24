@@ -216,12 +216,20 @@ it.each([
 });
 
 it.each([
-  ["models status", "[openclaw] Reason: "],
-  ["models", "[openclaw] Reason: "],
-  ["models status --json", "[openclaw] Reason: "],
-  ["infer model run --local --model fixture/test --prompt hi", ""],
-  ["infer model run --local --model fixture/test --prompt hi --json", ""],
-])("names an unresolved provider key on stderr for %s", async (command, prefix) => {
+  ["models status", "[openclaw] Reason: ", ", and the request to the Gateway failed."],
+  ["models", "[openclaw] Reason: ", ", and the request to the Gateway failed."],
+  ["models status --json", "[openclaw] Reason: ", ", and the request to the Gateway failed."],
+  [
+    "infer model run --local --model fixture/test --prompt hi",
+    "",
+    ". Make the environment variable,",
+  ],
+  [
+    "infer model run --local --model fixture/test --prompt hi --json",
+    "",
+    ". Make the environment variable,",
+  ],
+])("names an unresolved provider key on stderr for %s", async (command, prefix, next) => {
   const args = command.split(" ");
   await withCliHome(async (home) => {
     const configPath = path.join(home, "openclaw.json");
@@ -252,7 +260,7 @@ it.each([
 
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain(
-      `${prefix}Couldn't resolve models.providers.fixture.apiKey. Make the environment variable,`,
+      `${prefix}Couldn't resolve models.providers.fixture.apiKey${next}`,
     );
     if (args.includes("--json")) {
       expectCliError(

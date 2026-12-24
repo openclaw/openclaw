@@ -541,7 +541,7 @@ export async function resolveCommandSecretRefsViaGateway(
     if (forcedActiveCompatFailure) {
       throw createCommandSecretError(
         `${params.commandName}: active gateway does not support command-scoped secret resolution (${formatErrorMessage(err)}). Update the gateway or run this command where the configured SecretRefs can be resolved locally.`,
-        { paths, gatewayUnsupported: true, cause: err },
+        { paths, gateway: "unsupported", cause: err },
       );
     }
     const unsupportedMessage = normalizeLowercaseStringOrEmpty(formatErrorMessage(err));
@@ -554,12 +554,12 @@ export async function resolveCommandSecretRefsViaGateway(
     ) {
       throw createCommandSecretError(
         `${params.commandName}: active gateway does not support secrets.resolve (${formatErrorMessage(err)}). Update the gateway or run without SecretRefs.`,
-        { paths, gatewayUnsupported: true, cause: err },
+        { paths, gateway: "unsupported", cause: err },
       );
     }
     throw createCommandSecretError(
       `${params.commandName}: failed to resolve secrets from the active gateway snapshot (${formatErrorMessage(err)}). ${localFailure} Check the configured secret sources and gateway access, then retry.`,
-      { paths, cause: err },
+      { paths, gateway: "failed", cause: err },
     );
   }
 
