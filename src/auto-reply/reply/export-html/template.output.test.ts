@@ -94,6 +94,21 @@ it("preserves an outer call when a nested call finishes first", async () => {
   expect(textOf(document, ".tree-role-tool")).toBe("[read: inner.txt]\n[read: outer.txt]");
 });
 
+it("uses the latest assistant message when a call ID is reused without a user turn", async () => {
+  const { document } = await render([
+    read("unfinished.txt"),
+    {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "call", name: "bash", arguments: { command: "pwd" } }],
+    },
+    { ...result("/project"), toolName: "bash" },
+  ]);
+
+  expect(textOf(document, ".tool-execution.pending .tool-path")).toBe("unfinished.txt");
+  expect(textOf(document, ".tool-execution.success .tool-output")).toBe("/project");
+  expect(textOf(document, ".tree-role-tool")).toBe("[bash: pwd]");
+});
+
 it("keeps a running call across user steering until its ID is reused", async () => {
   const { document } = await render(
     [
