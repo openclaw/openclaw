@@ -3,6 +3,7 @@ import path from "node:path";
 import { constants } from "node:sqlite";
 import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../infra/sqlite-handle-lifecycle.js";
 import { OpenClawStateOwnershipError } from "../infra/sqlite-lifecycle-errors.js";
@@ -358,6 +359,40 @@ describe("DebugProxyCaptureStore", () => {
 
     release();
     expect(store.isClosed).toBe(true);
+  });
+
+  it("opens legacy SDK sessions stored with byte-encoded text after migration and reopen", () => {
+    const root = makeTempDir(cleanupDirs, "proxy-capture-");
+    const dbPath = path.join(root, "capture.sqlite");
+    const blobDir = path.join(root, "blobs");
+    {
+      using legacy = openNodeSqliteDatabase(dbPath);
+      legacy.exec(`
+        CREATE TABLE capture_sessions (
+          id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, ended_at INTEGER,
+          mode TEXT NOT NULL, source_scope TEXT NOT NULL, source_process TEXT NOT NULL,
+          proxy_url TEXT, db_path TEXT NOT NULL, blob_dir TEXT NOT NULL
+        );
+      `);
+      legacy
+        .prepare(
+          "INSERT INTO capture_sessions VALUES (?, 7, NULL, 'sdk', 'openclaw', 'plugin', NULL, ?, ?)",
+        )
+        .run(Buffer.from("legacy-sdk"), dbPath, blobDir);
+    }
+
+    const store = getDebugProxyCaptureStore(dbPath, blobDir);
+    expect(store.listSessions()).toMatchObject([{ id: "legacy-sdk", startedAt: 7 }]);
+    expect(store.db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 1 });
+    closeDebugProxyCaptureStore();
+
+    const reopened = getDebugProxyCaptureStore(dbPath, blobDir);
+    expect(reopened.listSessions()).toMatchObject([{ id: "legacy-sdk", startedAt: 7 }]);
+    expect(
+      reopened.db
+        .prepare("SELECT strict FROM pragma_table_list WHERE name = 'capture_sessions'")
+        .get(),
+    ).toEqual({ strict: 1 });
   });
 
   it.each([
