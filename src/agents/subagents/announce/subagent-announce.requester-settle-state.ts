@@ -13,6 +13,7 @@ import {
   isSubagentDeliveryClosed,
 } from "../registry/subagent-delivery-state.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
+import { hasRequesterWakeForRun } from "../registry/subagent-registry-read.js";
 import type {
   RequesterSettleWakeState,
   SubagentRunRecord,
@@ -94,7 +95,9 @@ export function resolveDeliveredYieldWake(params: {
     return "wake";
   }
   const { endedAt, goal, lastRunId, lifecycleRunId, sessionId, status } = requesterEntry;
-  if (hasLaterWake && (!lifecycleRunId || state.requesterRunId !== lifecycleRunId)) {
+  const isRequestedBy = (runId: string) =>
+    batch.some((entry) => hasRequesterWakeForRun(entry, runId));
+  if (hasLaterWake && (!lifecycleRunId || !isRequestedBy(lifecycleRunId))) {
     return "covered";
   }
   const identities = [canonicalKey, sessionId];
@@ -105,7 +108,7 @@ export function resolveDeliveredYieldWake(params: {
   if (
     !turnRunId ||
     !state.requesterRunId ||
-    turnRunId === state.requesterRunId ||
+    isRequestedBy(turnRunId) ||
     params.wakeRunIds.includes(turnRunId)
   ) {
     return "wake";
