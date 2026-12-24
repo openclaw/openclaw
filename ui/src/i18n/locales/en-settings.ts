@@ -405,7 +405,7 @@ const enSettings = {
       continue: "Continue",
       finish: "Finish",
       copyText: "Copy",
-      openLink: "Open link",
+      openChannel: "Open {channel}",
       viewDocs: "View docs",
       doneTitle: "Channel configured",
       doneBody: "Settings saved. The channel reloads automatically. Check its card for status.",
