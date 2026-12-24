@@ -404,6 +404,43 @@ describe("acceptCompactionSuccessor", () => {
     },
   );
 
+  it("keeps the output folders of earlier session IDs active after two rotations", async () => {
+    await withAcceptanceFixture({}, async (fixture) => {
+      const { markSpillOwnerActive, removeSpillFiles, writePrivateTempFile } =
+        await import("../sessions/tools/private-temp-file.js");
+      const { agentId, sessionId } = fixture.target;
+      const file = await writePrivateTempFile("openclaw-exec", "kept output", {
+        owner: { agentId, sessionId },
+      });
+      const folder = path.dirname(file);
+      const latestId = randomUUID();
+      onTestFinished(async () => {
+        for (const id of [sessionId, fixture.successorId, latestId]) {
+          await removeSpillFiles({ agentId, sessionId: id });
+        }
+      });
+      const first = await fixture.accept();
+      const latest = await fixture.accept({
+        currentTarget: first.sessionTarget,
+        expectedEntry: {
+          sessionId: first.entry.sessionId,
+          lifecycleRevision: first.entry.lifecycleRevision,
+          activeWriterRunId: first.entry.activeWriterRunId,
+        },
+        result: {
+          ok: true,
+          compacted: true,
+          result: { tokensBefore: 100, sessionId: latestId },
+        },
+      });
+      expect(latest.sessionId).toBe(latestId);
+      await fs.utimes(folder, 1, 1);
+      await markSpillOwnerActive({ agentId, sessionId: latestId });
+      expect((await fs.stat(folder)).mtimeMs).toBeGreaterThan(1_000);
+      await expect(fs.readFile(file, "utf8")).resolves.toBe("kept output");
+    });
+  });
+
   it("treats a captured absent writer as exact absence rather than a wildcard", async () => {
     await withAcceptanceFixture({ claimWriter: false }, async (fixture) => {
       expect(fixture.entry.activeWriterRunId).toBeUndefined();

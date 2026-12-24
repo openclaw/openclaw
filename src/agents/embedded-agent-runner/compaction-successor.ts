@@ -40,6 +40,7 @@ import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { retireSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
 import { resolveAgentRunSessionTarget } from "../run-session-target.js";
 import { captureSessionPlacementCompactionSuccessorAssertion } from "../session-placement-admission.js";
+import { continueSpillOwner } from "../sessions/tools/private-temp-file.js";
 import { resolveLegacyCompactionSessionKey } from "./legacy-compaction-session-key.js";
 import { log } from "./logger.js";
 
@@ -289,6 +290,13 @@ export async function acceptCompactionSuccessor(params: {
     return committed;
   } finally {
     if (committed) {
+      const { agentId } = currentTarget;
+      await continueSpillOwner(
+        { agentId, sessionId: currentTarget.sessionId },
+        { agentId, sessionId: committed.sessionId },
+      ).catch((error: unknown) =>
+        log.warn(`saved output of the compacted session was not carried over: ${String(error)}`),
+      );
       await retireSessionMcpRuntime({
         sessionId: currentTarget.sessionId,
         reason: "compaction-session-end",
