@@ -22,6 +22,7 @@ import { retainSessionActorDeferredRewrite } from "./session-actor-transaction.j
 import { withSessionActorTranscriptRewrite } from "./session-actor-transcript-publication.worker.js";
 import { modelContextPageWriteScope } from "./session-model-context-pages.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
+import { updateSessionTranscriptFtsTextInTransaction } from "./session-transcript-fts.js";
 import {
   markSessionTranscriptIndexDirtyInTransaction,
   sessionTranscriptIndexNeedsReconcile,
@@ -30,7 +31,7 @@ import {
 import { reconcileRewrittenTranscriptIndex } from "./session-transcript-reconcile.js";
 import {
   transcriptRewritePreservesAdmission,
-  transcriptRewritePreservesProjection,
+  transcriptRewriteProjectionEffect,
 } from "./session-transcript-rewrite-effects.js";
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
 import {
@@ -68,19 +69,30 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
         : prepareTranscriptPayload(database.db, eventJson),
     };
   });
-  const projectionUnchanged =
-    (options.projectionCurrent ||
-      !sessionTranscriptIndexNeedsReconcile(database.db, resolved.sessionId)) &&
-    rewrites.every((row) =>
-      transcriptRewritePreservesProjection(row.expectedEventJson, row.eventJson),
-    );
-  const rebuildSynchronously =
-    !options.legacyTextStorage &&
-    !projectionUnchanged &&
-    shouldRebuildSessionTranscriptIndexSynchronously(database.db, resolved.sessionId);
   const admissionUnchanged = rewrites.every((row) =>
     transcriptRewritePreservesAdmission(row.expectedEventJson, row.eventJson),
   );
+  let textUpdate: { messageId: string; text: string } | undefined;
+  const keepProjection =
+    (options.projectionCurrent ||
+      !sessionTranscriptIndexNeedsReconcile(database.db, resolved.sessionId)) &&
+    rewrites.every((row) => {
+      const effect = transcriptRewriteProjectionEffect(row.expectedEventJson, row.eventJson);
+      if (
+        typeof effect === "object" &&
+        rewrites.length === 1 &&
+        admissionUnchanged &&
+        !options.legacyTextStorage
+      ) {
+        textUpdate = effect;
+        return true;
+      }
+      return effect === "unchanged";
+    });
+  const rebuildSynchronously =
+    !options.legacyTextStorage &&
+    !keepProjection &&
+    shouldRebuildSessionTranscriptIndexSynchronously(database.db, resolved.sessionId);
   const run = () =>
     withSqliteDatabaseWriteScope(database.db, [...writeScopes], () => {
       const priorWorkspace =
@@ -154,7 +166,7 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
           clearSessionTranscriptActiveFacts(database.db, resolved.sessionId, row.seq);
         }
       }
-      rewriteSessionActorContextStats(database, resolved, rewrites, projectionUnchanged);
+      rewriteSessionActorContextStats(database, resolved, rewrites, keepProjection);
       if (admissionUnchanged && !options.legacyTextStorage) {
         // Metadata edits keep the generation but can change the byte count of any earlier page.
         executeSqliteQuerySync(
@@ -192,7 +204,9 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       ) {
         priorWorkspace.commit(generation);
       }
-      if (!projectionUnchanged) {
+      if (textUpdate) {
+        updateSessionTranscriptFtsTextInTransaction(database.db, resolved.sessionId, textUpdate);
+      } else if (!keepProjection) {
         if (options.legacyTextStorage) {
           markSessionTranscriptIndexDirtyInTransaction(database.db, resolved.sessionId);
         } else {
@@ -203,8 +217,8 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
         previousGeneration && generation ? { previousGeneration, firstChangedSeq } : undefined;
       if (options.touchMutation !== false) {
         touchTranscriptMutationInTransaction(database, resolved.sessionId, {
-          projectionReady: projectionUnchanged || rebuildSynchronously,
-          forwardSearchAppend: projectionUnchanged && admissionUnchanged,
+          projectionReady: keepProjection || rebuildSynchronously,
+          forwardSearchAppend: keepProjection && !textUpdate && admissionUnchanged,
           unchangedPrefix,
           destructiveRewrite: generation !== undefined,
         });
@@ -213,7 +227,7 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       }
       return generation;
     });
-  return projectionUnchanged && admissionUnchanged
+  return keepProjection && admissionUnchanged
     ? withSessionActorTranscriptRewrite(
         database,
         {

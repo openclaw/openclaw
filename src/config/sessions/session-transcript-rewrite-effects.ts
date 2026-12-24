@@ -112,21 +112,31 @@ export function transcriptRewritePreservesAdmission(
   return isDeepStrictEqual(before, after);
 }
 
-export function transcriptRewritePreservesProjection(
+export function transcriptRewriteProjectionEffect(
   beforeJson: string,
   afterJson: string,
-): boolean {
+): "unchanged" | "rebuild" | { messageId: string; text: string } {
   const before: unknown = JSON.parse(beforeJson);
   const after: unknown = JSON.parse(afterJson);
   if (!isRecord(before) || !isRecord(after)) {
-    return false;
+    return "rebuild";
   }
   const { message: _beforeMessage, ...beforeEnvelope } = before;
   const { message: _afterMessage, ...afterEnvelope } = after;
-  return (
-    isDeepStrictEqual(beforeEnvelope, afterEnvelope) &&
-    hasTranscriptMessage(before) === hasTranscriptMessage(after) &&
-    transcriptEventContextEligibility(before) === transcriptEventContextEligibility(after) &&
-    isDeepStrictEqual(extractTranscriptIndexEntry(before, 0), extractTranscriptIndexEntry(after, 0))
-  );
+  if (
+    !isDeepStrictEqual(beforeEnvelope, afterEnvelope) ||
+    hasTranscriptMessage(before) !== hasTranscriptMessage(after) ||
+    transcriptEventContextEligibility(before) !== transcriptEventContextEligibility(after)
+  ) {
+    return "rebuild";
+  }
+  const previous = extractTranscriptIndexEntry(before, 0);
+  const next = extractTranscriptIndexEntry(after, 0);
+  if (isDeepStrictEqual(previous, next)) {
+    return "unchanged";
+  }
+  // The envelope fixes the ID and timestamp. An existing row can keep its search position.
+  return previous && next && previous.role === next.role
+    ? { messageId: next.messageId, text: next.text }
+    : "rebuild";
 }
