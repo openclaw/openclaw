@@ -40,6 +40,7 @@ const cfg = { agents: { entries: { scribe: {} } } };
 
 type Bait = {
   key?: string;
+  formerKey?: string;
   content?: string;
   entry?: Partial<SessionEntry>;
   sql?: (sql: ReturnType<typeof sessionSqlFixture>) => void;
@@ -48,7 +49,10 @@ type Bait = {
 const baits: Record<string, Bait> = {
   "an unprefixed session key": { key: "legacy-main-conflict-1" },
   "a session key of the removed main agent": { key: "agent:main:chat" },
-  "a reserved incognito session key": { key: "agent:scribe:dashboard:incognito-closed" },
+  "a reserved incognito session key": {
+    key: "agent:scribe:dashboard:incognito-current",
+    formerKey: "agent:scribe:dashboard:incognito-former",
+  },
   "an untitled session": { entry: { displayName: undefined } },
   "a dashboard chat without a type": {
     entry: { createdVia: "operator", parentSessionKey: "agent:scribe:main" },
@@ -146,7 +150,7 @@ describe("Doctor with a database under a former agent directory", () => {
           seedClaim({
             databaseAgentId: "scribe",
             databasePath: database.path,
-            key: bait.key ?? key,
+            key: (directory === "former" && bait.formerKey) || (bait.key ?? key),
             entry: { sessionId: "retained", updatedAt: 1, displayName: "Retained", ...bait.entry },
             events: [
               {
