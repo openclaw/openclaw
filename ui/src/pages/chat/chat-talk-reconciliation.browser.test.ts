@@ -1,5 +1,6 @@
+import { createSignal } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { page } from "vitest/browser";
 import "../../styles.css";
 import "../../styles/chat.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
@@ -90,15 +91,22 @@ it("reconciles persisted voice while preserving the live tail", async () => {
   );
 });
 
-it("shows a consult delivery caption until its own saved reply appears", async () => {
+it("keeps speech below its own answer when history arrives mid-sentence", async () => {
   fixture = createComposerContainer();
   fixture.style.cssText = "display:block;height:900px;width:100%";
   document.body.append(fixture);
   const delivery = updateRealtimeTalkConversation(createRealtimeTalkConversationState(), {
     role: "assistant",
     text: "Here is what I found.",
+    afterMessageId: "old-reply",
     final: false,
     consultDelivery: { runId: "current-consult", messageId: "current-reply" },
+  });
+  const interrupt = updateRealtimeTalkConversation(delivery, {
+    role: "user",
+    text: "Wait, focus on Europe.",
+    final: false,
+    afterMessageId: "old-reply",
   });
   const props = createChatProps({
     paneId: "talk-consult-caption",
@@ -127,7 +135,7 @@ it("shows a consult delivery caption until its own saved reply appears", async (
         __openclaw: { id: "current-reply", runId: "current-consult" },
       },
     ],
-    readRealtimeTalkConversation: () => delivery.entries,
+    readRealtimeTalkConversation: () => interrupt.entries,
   });
   const caption = () => fixture!.querySelector(".agent-chat__voice-turn-text")?.textContent;
   renderChatPropsInto(fixture, props);
@@ -142,7 +150,12 @@ it("shows a consult delivery caption until its own saved reply appears", async (
   ];
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.textContent).toContain("Current consult answer.");
-  await expect.poll(caption).toBeUndefined();
+  await expect
+    .poll(() => fixture!.querySelector(".chat-spoken-response")?.textContent)
+    .toContain("Here is what I found.");
+  await expect
+    .poll(() => fixture!.textContent)
+    .toMatch(/Current consult answer\..*Here is what I found\..*Wait, focus on Europe\./s);
 });
 
 it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (width) => {
@@ -182,6 +195,7 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
       __openclaw: { id: "found", runId: "consult" },
     },
   ];
+  const [entries, setEntries] = createSignal(createRealtimeTalkConversationState().entries);
   const paneId = `talk-spoken-response-${width}`;
   const props = createChatProps({
     paneId,
@@ -191,27 +205,80 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
     chatBubbleMode: true,
     showToolCalls: true,
     messages: [...history, answer],
+    realtimeTalkActive: true,
+    readRealtimeTalkConversation: entries,
   });
-  const summary = 'summary[aria-label="Spoken response"]';
+  const speech = () => fixture!.querySelectorAll<HTMLElement>(".chat-spoken-response");
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelectorAll(".chat-text a").length).toBe(2);
-  expect(fixture.querySelector(summary)).toBeNull();
-  const group = () => fixture!.querySelector<HTMLElement>(".chat-group.assistant")!;
-  const height = group().getBoundingClientRect().height;
+  expect(speech()).toHaveLength(0);
+  const delivery = {
+    role: "assistant" as const,
+    itemId: "readback",
+    consultDelivery: { runId: "consult", messageId: "reply" },
+    afterMessageId: "question",
+  };
+  let conversation = updateRealtimeTalkConversation(createRealtimeTalkConversationState(), {
+    ...delivery,
+    text: "The trail opens",
+    final: false,
+  });
+  setEntries(conversation.entries);
+  await expect.poll(() => speech()[0]?.textContent).toContain("The trail opens");
+  const live = speech()[0]!;
+  expect(live.textContent).toContain("Spoken response");
+  await expect.poll(() => fixture!.querySelectorAll(".chat-text a").length).toBe(2);
+  const written = () =>
+    fixture!.querySelector(".chat-text a")!.closest<HTMLElement>(".chat-bubble")!;
+  expect(live.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+    written().getBoundingClientRect().bottom,
+  );
+  conversation = updateRealtimeTalkConversation(conversation, {
+    ...delivery,
+    text: " again",
+    final: false,
+  });
+  setEntries(conversation.entries);
+  await expect.poll(() => speech()[0]?.textContent).toContain("The trail opens again");
+  expect(speech()[0]).toBe(live);
+  props.messages = [
+    { role: "user", content: "An earlier question.", __openclaw: { id: "older" } },
+    ...props.messages,
+  ];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.textContent).toContain("An earlier question.");
+  const refreshed = speech()[0]!;
+  expect(refreshed.textContent).toContain("The trail opens again");
+  conversation = updateRealtimeTalkConversation(conversation, {
+    ...delivery,
+    text: spokenResponse,
+    final: true,
+  });
+  setEntries(conversation.entries);
+  await expect.poll(() => speech()[0]?.textContent).toContain(spokenResponse);
+  expect(speech()[0]).toBe(refreshed);
+  const liveGap = refreshed.getBoundingClientRect().top - written().getBoundingClientRect().bottom;
   props.messages = [
     ...history,
     { ...answer, __openclaw: { ...answer["__openclaw"], spokenResponse } },
   ];
   renderChatPropsInto(fixture, props);
-  await expect.poll(() => fixture!.querySelectorAll(summary).length).toBe(1);
-  const bubble = fixture.querySelector<HTMLElement>('.chat-bubble[data-entry-id="reply"]')!;
-  const toggle = group().querySelector<HTMLElement>(summary)!;
-  expect(group().getBoundingClientRect().height).toBe(height);
-  const details = toggle.closest("details")!;
-  expect(details.open).toBe(false);
-  await userEvent.click(toggle);
-  expect(details.open).toBe(true);
-  expect(details.textContent).toContain(spokenResponse);
+  await expect.poll(() => fixture!.querySelector(".agent-chat__voice-turn")).toBeNull();
+  expect(speech()).toHaveLength(1);
+  setEntries([]);
+  props.realtimeTalkActive = false;
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => speech()[0]?.textContent).toContain(spokenResponse);
+  await expect.poll(() => fixture!.querySelectorAll(".chat-text a").length).toBe(2);
+  const bubble = written();
+  expect(speech()).toHaveLength(1);
+  const saved = speech()[0]!;
+  expect(saved.getBoundingClientRect().top - bubble.getBoundingClientRect().bottom).toBe(liveGap);
+  expect(saved.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+    bubble.getBoundingClientRect().bottom,
+  );
+  expect(saved.getBoundingClientRect().right).toBeLessThanOrEqual(width);
+  expect(saved.getBoundingClientRect().height).toBeGreaterThan(0);
   expect(fixture.querySelectorAll(".chat-group.assistant")).toHaveLength(1);
   expect([...bubble.querySelectorAll("a")].map((link) => link.href)).toEqual([
     "https://example.org/trail",
@@ -226,20 +293,14 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
     .click();
   await expect.poll(() => write.mock.calls[0]?.[0]).toBe(content);
 
-  toggle.focus();
-  await userEvent.keyboard("{Enter}");
-  expect(details.open).toBe(false);
   const search = getTranscriptState(props.paneId).search;
   search.toggle();
   search.setQuery(compileTranscriptSearch("visit the library café"));
   renderChatPropsInto(fixture, props);
-  await expect.poll(() => fixture!.querySelector(summary)?.closest("details")?.open).toBe(true);
   await expect
     .poll(() =>
       Array.from(CSS.highlights.get("openclaw-chat-search") ?? [])
-        .filter((range) =>
-          fixture!.querySelector(summary)?.closest("details")?.contains(range.startContainer),
-        )
+        .filter((range) => speech()[0]?.contains(range.startContainer))
         .map((range) => (range instanceof Range ? range.toString().normalize("NFC") : null)),
     )
     .toEqual(["visit the library café"]);
@@ -765,7 +826,7 @@ it("keeps an unsaved voice caption above messages typed after it", async () => {
 });
 
 it.each(["direct", "gateway", "other", "ambiguous"])(
-  "only hides a verified readback while its own answer streams (%s)",
+  "keeps the readback visible while an answer streams (%s)",
   async (source) => {
     await page.viewport(390, 844);
     fixture = createComposerContainer();
@@ -776,6 +837,7 @@ it.each(["direct", "gateway", "other", "ambiguous"])(
       role: "assistant",
       text: "Here is what I found.",
       final: false,
+      afterMessageId: null,
       consultDelivery: { runId: "consult", messageId: "answer" },
     });
     const props = createChatProps({
@@ -801,9 +863,12 @@ it.each(["direct", "gateway", "other", "ambiguous"])(
     const caption = () => fixture!.querySelector(".agent-chat__voice-turn-text")?.textContent;
     renderChatPropsInto(fixture, props);
     await expect.poll(() => fixture!.textContent).toContain("Read the linked report.");
-    expect(caption()).toBe(
-      source === "direct" || source === "gateway" ? undefined : "Here is what I found.",
-    );
+    await expect.poll(caption).toBe("Here is what I found.");
+    if (source === "direct" || source === "gateway") {
+      expect(fixture.textContent!.indexOf("Read the linked report.")).toBeLessThan(
+        fixture.textContent!.indexOf("Here is what I found."),
+      );
+    }
     props.stream = null;
     renderChatPropsInto(fixture, props);
     await expect.poll(caption).toBe("Here is what I found.");

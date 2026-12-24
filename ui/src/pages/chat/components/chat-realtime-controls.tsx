@@ -7,6 +7,7 @@ import { participantPalette } from "../../../lib/reactive/participant-palette.ts
 import { createDocumentVisibility } from "../../../lib/reactive/platform.ts";
 import { ChatAvatar, type ChatAvatarProps } from "../chat-avatar-view.tsx";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
+import { ChatSpokenResponse, Caption } from "./chat-spoken-response.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
@@ -54,22 +55,23 @@ export function RealtimeTalkConversation(props: {
                 />
               </Show>
               <div class="chat-group-messages">
-                <div class="chat-bubble chat-bubble--first">
-                  <span class="sr-only agent-chat__voice-turn-speaker">
-                    {entry().role === "user"
-                      ? props.userName?.trim() || t("chat.reactions.you")
-                      : props.assistantName}
-                  </span>{" "}
-                  <span class="agent-chat__voice-turn-text">
-                    {entry().text.trim()}
-                    {entry().isStreaming ? (
-                      <span
-                        class="agent-chat__voice-turn-stream"
-                        aria-label={t("chat.composer.stillListening")}
-                      />
-                    ) : undefined}
-                  </span>
-                </div>
+                <span class="sr-only agent-chat__voice-turn-speaker">
+                  {entry().role === "user"
+                    ? props.userName?.trim() || t("chat.reactions.you")
+                    : props.assistantName}
+                </span>{" "}
+                <Show
+                  when={entry().findConsultReply !== undefined}
+                  fallback={
+                    <div class="chat-bubble chat-bubble--first">
+                      <Caption entry={entry()} />
+                    </div>
+                  }
+                >
+                  <ChatSpokenResponse>
+                    <Caption entry={entry()} />
+                  </ChatSpokenResponse>
+                </Show>
               </div>
               <div class="chat-group-footer" aria-hidden="true" />
             </div>

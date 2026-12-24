@@ -15,6 +15,7 @@ it("keeps voice rows keyed through streaming updates and reordered speaker turns
     id: "assistant-a",
     role: "assistant",
     text: "Checking",
+    findConsultReply: () => undefined,
     isStreaming: true,
   };
   const props = {

@@ -294,15 +294,13 @@
   inset-inline: auto calc(anchor(--chat-reaction-edge start, 100%) - 14px);
 }
 
-.chat-group-footer:has(> :is(.chat-message-reactions, .chat-bubble-activity)) {
+.chat-group-footer:has(> .chat-message-reactions) {
   opacity: 1;
   pointer-events: auto;
 }
 
-.chat-group-footer:has(> :is(.chat-message-reactions, .chat-bubble-activity))
-  > .chat-group-footer__meta,
-.chat-group-footer:has(> :is(.chat-message-reactions, .chat-bubble-activity))
-  > .chat-group-footer-actions,
+.chat-group-footer:has(> .chat-message-reactions) > .chat-group-footer__meta,
+.chat-group-footer:has(> .chat-message-reactions) > .chat-group-footer-actions,
 .chat-inter-session-message > .chat-session-activity__meta .chat-group-timestamp {
   opacity: var(--chat-footer-disclosure-opacity, 0);
   pointer-events: var(--chat-footer-disclosure-pointer-events, none);
@@ -2084,41 +2082,6 @@ button.chat-reply-attribution__target:disabled {
   box-shadow: none;
 }
 
-.chat-group.assistant .chat-group-footer:has(> .chat-bubble-activity) {
-  flex-wrap: wrap;
-
-  > .chat-bubble-activity {
-    flex: 1 1 24px;
-    max-width: max-content;
-
-    &[open] {
-      flex-basis: 100%;
-      max-width: 100%;
-      -webkit-user-select: text;
-      user-select: text;
-    }
-  }
-
-  .chat-bubble-activity__summary {
-    /* Keep the waveform in the action row when the full label cannot fit. */
-    display: flex;
-    flex-wrap: wrap;
-    width: fit-content;
-    min-width: 24px;
-    min-height: 0;
-    height: var(--chat-footer-row);
-    overflow: hidden;
-    padding: 0;
-    white-space: nowrap;
-
-    svg {
-      flex: none;
-      width: 16px;
-      height: 100%;
-    }
-  }
-}
-
 .chat-bubble-activity__summary::-webkit-details-marker {
   display: none;
 }
@@ -2241,5 +2204,34 @@ button.chat-reply-attribution__target:disabled {
   & .chat-notice,
   & .chat-divider {
     margin: 0;
+  }
+}
+
+.chat-spoken-response {
+  position: relative;
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: 100%;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  font-size: var(--chat-text-size);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-spoken-response__label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+
+  svg {
+    width: 15px;
+    height: 15px;
   }
 }

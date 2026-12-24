@@ -38,6 +38,9 @@ export type ActivityOperationProps = {
 };
 
 export type MessageRenderOptions = {
+  liveSpeech?: (
+    id: string | null,
+  ) => import("../talk/conversation-state.ts").RealtimeTalkConversationEntry | undefined;
   pendingDelivery?: boolean;
   skillCommands?: readonly SlashCommandDef[];
   handoffSessionLinks?: import("../chat-subagent-wait.ts").HandoffSessionLinks;
