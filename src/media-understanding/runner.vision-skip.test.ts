@@ -21,7 +21,10 @@ import { runProviderEntry } from "./runner.entries.js";
 import { resolveAutoImageModel } from "./runner.js";
 import { withMediaFixture } from "./runner.test-utils.js";
 
-type TestCatalogEntry = Pick<ModelDefinitionConfig, "id" | "name" | "input"> & { provider: string };
+type TestCatalogEntry = Pick<ModelDefinitionConfig, "id" | "name" | "input"> & {
+  provider: string;
+  baseUrl?: string;
+};
 
 const baseCatalog = [catalogModel("openai", "gpt-4.1", "GPT-4.1")];
 let catalog: TestCatalogEntry[] = [...baseCatalog];
@@ -281,6 +284,58 @@ describe("automatic media selection", () => {
       );
     },
   );
+
+  it.each([
+    { name: "skips it when the reply model receives the video", calls: 0 },
+    {
+      name: "keeps it when the reply model cannot receive video",
+      baseUrl: "https://proxy.example/v1beta",
+      calls: 1,
+    },
+    { name: "keeps it when the video is too large to attach", size: 17, calls: 1 },
+  ] as const)("video description: $name", async ({ calls, ...options }) => {
+    const model = "gemini-3.5-flash";
+    catalog = [
+      {
+        ...catalogModel("google", model),
+        baseUrl:
+          "baseUrl" in options
+            ? options.baseUrl
+            : "https://generativelanguage.googleapis.com/v1beta",
+      },
+    ];
+    const describeVideo = vi.fn(async () => ({ text: "description", model }));
+    const providerRegistry = activateProvider(
+      {},
+      { id: "google", capabilities: ["video"], describeVideo },
+    );
+    const size = "size" in options ? options.size * 1024 * 1024 : 0;
+    let result: Awaited<ReturnType<typeof runCapability>> | undefined;
+    await withMediaFixture(
+      {
+        filePrefix: "native-video",
+        extension: "mp4",
+        mediaType: "video/mp4",
+        fileContents: Buffer.alloc(size || 2048),
+      },
+      async ({ ctx, media, cache }) =>
+        void (result = await runCapability({
+          capability: "video",
+          cfg: {},
+          ctx,
+          attachments: cache,
+          media,
+          providerRegistry,
+          activeModel: { provider: "google", model, api: "google-interactions" },
+        })),
+    );
+    expect(describeVideo).toHaveBeenCalledTimes(calls);
+    if (calls === 0) {
+      expect(result?.decision.attachmentDispositions).toEqual({
+        0: { kind: "handed-to-native-vision" },
+      });
+    }
+  });
 
   it("checks audio providers once in priority order until auth is available", async () => {
     selectionAuth.mockImplementation(async ({ provider }) => provider === "second");

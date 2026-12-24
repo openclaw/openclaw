@@ -44,6 +44,15 @@ export function supportsNativeAudioInput(ctx: {
   return false;
 }
 
+export function supportsNativeVideoInput(ctx: {
+  provider: string;
+  modelId: string;
+  api: string;
+  baseUrl?: string;
+}): boolean {
+  return ctx.provider === "google" && supportsNativeAudioInput(ctx);
+}
+
 export function resolveModelRoutes(
   context: ProviderResolveModelRoutesContext,
 ): ProviderModelRouteResolution | null {

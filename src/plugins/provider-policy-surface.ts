@@ -64,6 +64,9 @@ function extractBundledProviderPolicySurface(
   if (typeof mod.supportsNativeAudioInput === "function") {
     Object.assign(surface, { supportsNativeAudioInput: mod.supportsNativeAudioInput });
   }
+  if (typeof mod.supportsNativeVideoInput === "function") {
+    Object.assign(surface, { supportsNativeVideoInput: mod.supportsNativeVideoInput });
+  }
   if (typeof mod.projectRealtimeVoicePublicProjection === "function") {
     Object.assign(surface, {
       projectRealtimeVoicePublicProjection: mod.projectRealtimeVoicePublicProjection,

@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import { MAX_VIDEO_BYTES } from "@openclaw/media-core/constants";
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -41,6 +43,7 @@ import type {
 import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { logWarn } from "../logger.js";
 import { classifyMediaReferenceSource } from "../media/media-reference.js";
+import { resolveBundledProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { MediaAttachmentCache } from "./attachments.cache.js";
 import { createAttachmentDispositions, selectAttachments } from "./attachments.select.js";
@@ -307,6 +310,43 @@ async function activeModelSupportsNativeVision(
   });
   const entry = findModelInCatalog(catalog, activeProvider, params.activeModel?.model ?? "");
   return modelSupportsVision(entry);
+}
+
+async function activeModelReceivesVideo(
+  params: RunCapabilityParams,
+  selected: readonly MediaAttachment[],
+): Promise<boolean> {
+  const provider = params.activeModel?.provider?.trim();
+  const { findModelInCatalog, readPreparedModelCatalog } = await loadPreparedModelCatalogApi();
+  const catalog = await readPreparedModelCatalog({
+    config: params.cfg,
+    ...(params.agentId ? { agentId: params.agentId } : {}),
+    ...(params.agentDir ? { agentDir: params.agentDir } : {}),
+    ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
+  });
+  const entry = findModelInCatalog(catalog, provider ?? "", params.activeModel?.model ?? "");
+  const api = params.activeModel?.api ?? entry?.api;
+  if (
+    !entry ||
+    !api ||
+    !resolveBundledProviderPolicySurface(entry.provider)?.supportsNativeVideoInput?.({
+      provider: entry.provider,
+      modelId: entry.id,
+      api,
+      baseUrl: entry.baseUrl,
+    })
+  ) {
+    return false;
+  }
+  let total = 0;
+  for (const { path } of selected) {
+    const stat = path ? await fs.stat(path).catch(() => undefined) : undefined;
+    if (!stat?.isFile()) {
+      return false;
+    }
+    total += stat.size;
+  }
+  return total <= MAX_VIDEO_BYTES;
 }
 
 async function* resolveAutoMediaProviderEntries(
@@ -656,6 +696,14 @@ async function runCapabilityForAttachments(
           })
         : undefined,
   });
+  if (
+    capability === "video" &&
+    activeProvider &&
+    resolvedEntries.length === 0 &&
+    (await activeModelReceivesVideo(params, selection.selected))
+  ) {
+    return await handOffToNativeModel(activeProvider);
+  }
   const automaticAudio = capability === "audio" && resolvedEntries.length === 0;
   if (!automaticAudio && resolvedEntries.length === 0) {
     resolvedEntries = await resolveAutoEntries({
