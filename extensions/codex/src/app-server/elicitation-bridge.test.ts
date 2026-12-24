@@ -93,7 +93,10 @@ function objectSchema<T extends JsonObject>(properties: T, required?: string[]) 
 }
 
 function approvalSchema(title: string, extra: JsonObject = {}) {
-  return objectSchema({ approve: { type: "boolean", title, ...extra } }, ["approve"]);
+  return objectSchema(
+    { approve: { type: "string", enum: ["allow_once", "deny"], title, ...extra } },
+    ["approve"],
+  );
 }
 
 function approvalMeta(overrides: JsonObject = {}) {
@@ -109,7 +112,7 @@ function buildApprovalElicitation(title = "Approve this tool call") {
     _meta: approvalMeta({ persist: ["session", "always"] }),
     requestedSchema: objectSchema(
       {
-        approve: { type: "boolean", title },
+        approve: { type: "string", enum: ["allow_once", "deny"], title },
         persist: { type: "string", title: "Persist choice", enum: ["session", "always"] },
       },
       ["approve"],
@@ -372,69 +375,63 @@ describe("Codex app-server elicitation bridge", () => {
     },
     {
       name: "unverified boolean approval",
-      schema: approvalSchema("Approve this tool call"),
+      schema: objectSchema({ approve: { type: "boolean", title: "Approve this tool call" } }, [
+        "approve",
+      ]),
       content: undefined,
     },
     {
-      name: "verified approval of current and future tool calls",
-      schema: approvalSchema("Approve this call and future tool calls"),
-      content: undefined,
-      verified: true,
-    },
-    {
-      name: "verified approval explicitly for future tool calls",
-      schema: approvalSchema("Approve access", {
-        description: "This approval is for future tool calls.",
-      }),
-      content: undefined,
-      verified: true,
-    },
-    {
-      name: "verified approval declared for future tool calls",
-      schema: approvalSchema("Approve access", {
-        description: "Your approval is for future tool calls.",
-      }),
-      content: undefined,
-      verified: true,
-    },
-    {
-      name: "verified separate consent denied for future tool calls",
-      schema: approvalSchema("Approve access", {
-        description: "No separate consent is required for future tool calls.",
-      }),
-      content: undefined,
-      verified: true,
-    },
-    {
-      name: "verified separate consent for future tool calls",
-      schema: approvalSchema("Approve this tool call", {
-        description: "Separate consent is required for future tool calls.",
-      }),
-      content: { approve: true },
-      verified: true,
-    },
-    {
-      name: "verified separate consent for future calls is required",
-      schema: approvalSchema("Approve this tool call", {
-        description: "Separate consent for future tool calls is required.",
-      }),
-      content: { approve: true },
-      verified: true,
-    },
-    {
-      name: "verified future tool calls require separate consent",
+      name: "verified boolean with a one-time description",
       schema: objectSchema(
         {
           approve: {
             type: "boolean",
             title: "Approve this tool call",
-            description:
-              "This approval applies to this call only. Future tool calls require separate consent.",
+            description: "Separate consent is required for future tool calls.",
           },
         },
         ["approve"],
       ),
-      content: { approve: true },
+      content: undefined,
+      verified: true,
+    },
+    {
+      name: "verified explicit choice with separate consent in the description",
+      schema: approvalSchema("Approve this tool call", {
+        description: "We require separate consent for future tool calls.",
+      }),
+      content: { approve: "allow_once" },
+      verified: true,
+    },
+    {
+      name: "verified generic affirmation without scope",
+      schema: approvalSchema("Approve this tool call", { enum: ["yes", "no"] }),
+      content: undefined,
+      verified: true,
+    },
+    {
+      name: "oneOf choice whose value and label both grant one call",
+      schema: objectSchema(
+        {
+          approve: {
+            type: "string",
+            oneOf: [
+              { const: "allowAlways", title: "Allow always" },
+              { const: "allowOnce ", title: "Allow only for this tool call" },
+            ],
+          },
+        },
+        ["approve"],
+      ),
+      content: { approve: "allowOnce " },
+      verified: true,
+    },
+    {
+      name: "explicit one-time label with a trailing only",
+      schema: approvalSchema("Approve this tool call", {
+        enumNames: ["Allow for this call only", "Deny"],
+      }),
+      content: { approve: "allow_once" },
       verified: true,
     },
     {
@@ -467,8 +464,55 @@ describe("Codex app-server elicitation bridge", () => {
       ),
       content: undefined,
     },
+    {
+      name: "required field absent from the schema",
+      schema: objectSchema({ decision: { type: "string", enum: ["allow_once"] } }, [
+        "decision",
+        "scope",
+      ]),
+      content: undefined,
+      verified: true,
+    },
+    {
+      name: "malformed required list on an empty schema",
+      schema: { type: "object", properties: {}, required: "decision" },
+      content: undefined,
+      verified: true,
+    },
+    {
+      name: "duplicate value with conflicting labels",
+      schema: objectSchema({
+        decision: {
+          type: "string",
+          enum: ["allow_once", "allow_once"],
+          enumNames: ["Allow once", "Allow always"],
+        },
+      }),
+      content: undefined,
+      verified: true,
+    },
+    {
+      name: "malformed oneOf label",
+      schema: objectSchema({
+        decision: { type: "string", oneOf: [{ const: "allow_once", title: false }] },
+      }),
+      content: undefined,
+      verified: true,
+    },
+    {
+      name: "required structured duration",
+      schema: objectSchema(
+        {
+          decision: { type: "string", enum: ["allow_once", "deny"] },
+          duration: { type: "string", enum: ["once", "always"] },
+        },
+        ["decision", "duration"],
+      ),
+      content: { decision: "allow_once", duration: "once" },
+      verified: true,
+    },
   ])("maps Computer Use one-time consent with $name", async ({ schema, content, verified }) => {
-    const shouldPrompt = verified || content !== undefined;
+    const shouldPrompt = content !== undefined;
     if (shouldPrompt) {
       mockApprovalDecision("plugin:desktop", verified ? "allow-once" : "allow-always");
     }
@@ -495,6 +539,34 @@ describe("Codex app-server elicitation bridge", () => {
       expectNoApproval();
     }
   });
+
+  it.each(["ordinary", "native"] as const)(
+    "declines Boolean %s approvals before automatic or interactive consent",
+    async (kind) => {
+      const requestedSchema = objectSchema(
+        { approve: { type: "boolean", title: "Approve this tool call" } },
+        ["approve"],
+      );
+      for (const automatic of [false, true]) {
+        const request =
+          kind === "native"
+            ? {
+                requestParams: buildPluginApprovalElicitation({ requestedSchema }),
+                pluginAppPolicyContext: createPluginAppPolicyContext({
+                  allowDestructiveActions: true,
+                  destructiveApprovalMode: automatic ? ("allow" as const) : ("ask" as const),
+                }),
+              }
+            : {
+                requestParams: buildCurrentCodexApprovalElicitation({ requestedSchema }),
+                autoApproveMcpTools: automatic,
+              };
+        const result = await handleCodexAppServerElicitationRequest(request);
+        expect(result).toEqual({ action: "decline", content: null, _meta: null });
+        expectNoApproval();
+      }
+    },
+  );
 
   it("rejects native plugins without a policy and asks once for an unverified origin", async () => {
     const requestParams = buildCurrentCodexApprovalElicitation({ serverName: "native" }, {});
@@ -749,6 +821,19 @@ describe("Codex app-server elicitation bridge", () => {
     { name: "unconfigured server", display: undefined, unconfigured: true, grant: false },
     { name: "explicit prompt", display: undefined, prompt: true, grant: false },
     { name: "session-only hint", display: undefined, sessionOnly: true, grant: false },
+    {
+      name: "custom form with only session persistence",
+      display: undefined,
+      customSessionOnly: true,
+      grant: false,
+    },
+    {
+      name: "custom approval fields sharing only session persistence",
+      display: undefined,
+      customSessionOnly: true,
+      mixedApprovalScopes: true,
+      grant: false,
+    },
     { name: "missing active turn", display: undefined, missingTurn: true, grant: false },
     { name: "computer use", display: undefined, computerUse: true, grant: false },
     { name: "Codex apps", display: undefined, apps: true, grant: false },
@@ -765,6 +850,26 @@ describe("Codex app-server elicitation bridge", () => {
     const result = await handleCodexAppServerElicitationRequest({
       requestParams: {
         ...buildCurrentCodexApprovalElicitation(),
+        ...(testCase.mixedApprovalScopes
+          ? {
+              requestedSchema: objectSchema(
+                {
+                  approve: {
+                    type: "string",
+                    enum: ["allow_once", "allow_for_this_session", "allow_always"],
+                  },
+                  decision: { type: "string", enum: ["allow_once", "allow_for_this_session"] },
+                },
+                ["approve", "decision"],
+              ),
+            }
+          : testCase.customSessionOnly
+            ? {
+                requestedSchema: approvalSchema("Approve this call", {
+                  enum: ["allow_once", "allow_for_this_session", "deny"],
+                }),
+              }
+            : {}),
         serverName: server,
         ...(testCase.missingTurn ? { turnId: null } : {}),
         _meta: {
@@ -810,7 +915,15 @@ describe("Codex app-server elicitation bridge", () => {
       expect(result?._meta).toBeNull();
       expect(request?.allowedDecisions).toEqual(["allow-once", "deny"]);
     } else if (!testCase.prompt) {
-      expect(result?._meta).toEqual({ persist: testCase.sessionOnly ? "session" : "always" });
+      expect(result?._meta).toEqual({
+        persist: testCase.sessionOnly || testCase.customSessionOnly ? "session" : "always",
+      });
+      if (testCase.customSessionOnly) {
+        expect(result?.content).toEqual({
+          approve: "allow_for_this_session",
+          ...(testCase.mixedApprovalScopes ? { decision: "allow_for_this_session" } : {}),
+        });
+      }
     }
   });
 
@@ -856,9 +969,8 @@ describe("Codex app-server elicitation bridge", () => {
     expectNoApproval();
   });
 
-  it("declines approved Computer Use app approvals with unmappable non-empty schemas", async () => {
+  it("declines Computer Use app approvals with unmappable non-empty schemas before prompting", async () => {
     const warnSpy = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
-    mockApprovalDecision("plugin:approval-computer-use-fields", "allow-once");
 
     const result = await handleCodexAppServerElicitationRequest({
       requestParams: buildComputerUseApprovalElicitation({
@@ -878,7 +990,7 @@ describe("Codex app-server elicitation bridge", () => {
     });
 
     expect(result).toEqual({ action: "decline", content: null, _meta: null });
-    expectApprovalRoundtrip();
+    expectNoApproval();
     expect(warnSpy).toHaveBeenCalledWith(
       "codex MCP approval elicitation has no mappable response",
       expect.objectContaining({
@@ -893,13 +1005,88 @@ describe("Codex app-server elicitation bridge", () => {
 
     const result = await handleCodexAppServerElicitationRequest({
       requestParams: buildComputerUseApprovalElicitation({
-        requestedSchema: "not-a-schema",
+        requestedSchema: undefined,
       }),
       pluginAppPolicyContext: createPluginAppPolicyContext({ apps: [] }),
       computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
     });
 
     expect(result).toEqual({ action: "accept", content: null, _meta: null });
+  });
+
+  it.each(["not-a-schema", null])(
+    "declines malformed Computer Use schema %s before prompting",
+    async (schema) => {
+      const result = await handleCodexAppServerElicitationRequest({
+        requestParams: buildComputerUseApprovalElicitation({ requestedSchema: schema }),
+        computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
+      });
+      expect(result).toEqual({ action: "decline", content: null, _meta: null });
+      expectNoApproval();
+    },
+  );
+
+  it.each([
+    {
+      name: "duration field",
+      schema: objectSchema(
+        {
+          decision: { type: "string", enum: ["allow_once", "deny"] },
+          duration: { type: "string", enum: ["once", "always"] },
+        },
+        ["decision", "duration"],
+      ),
+      content: { decision: "allow_once", duration: "always" },
+    },
+    {
+      name: "approval field",
+      schema: objectSchema(
+        { decision: { type: "string", enum: ["Allow once", "Allow always", "Deny"] } },
+        ["decision"],
+      ),
+      content: { decision: "Allow always" },
+    },
+    {
+      name: "session-only approval field",
+      schema: objectSchema(
+        { decision: { type: "string", enum: ["Allow once", "Allow for this session", "Deny"] } },
+        ["decision"],
+      ),
+      content: { decision: "Allow for this session" },
+    },
+    {
+      name: "approval field with explicitly empty persistence metadata",
+      schema: objectSchema(
+        { decision: { type: "string", enum: ["Allow once", "Allow always", "Deny"] } },
+        ["decision"],
+      ),
+      meta: { persist: [] },
+      content: { decision: "Allow once" },
+    },
+  ])("resolves verified Computer Use persistence for $name", async ({ schema, content, meta }) => {
+    mockApprovalDecision("plugin:desktop-duration", "allow-always");
+    const result = await handleCodexAppServerElicitationRequest({
+      requestParams: buildComputerUseApprovalElicitation({
+        _meta: meta ?? {},
+        requestedSchema: schema,
+      }),
+      computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
+      getActiveMcpToolCall: (server) => ({
+        id: "active",
+        server,
+        tool: "show",
+        arguments: {},
+        pluginId: "computer-use@fixture",
+      }),
+    });
+    expect(approvalRequest().allowedDecisions).toEqual(
+      meta ? ["allow-once", "deny"] : ["allow-once", "allow-always", "deny"],
+    );
+    expect(result).toEqual({
+      action: "accept",
+      content,
+      _meta: null,
+    });
   });
 
   it("declines Computer Use elicitations outside form mode", async () => {
@@ -1250,7 +1437,7 @@ describe("Codex app-server elicitation bridge", () => {
 
       expect(result).toEqual({
         action: aborted ? "cancel" : "accept",
-        content: aborted ? null : { approve: true },
+        content: aborted ? null : { approve: "allow_once" },
         _meta: null,
       });
       expectNoApproval();
@@ -1307,11 +1494,57 @@ describe("Codex app-server elicitation bridge", () => {
       }),
     });
 
-    expect(result).toEqual({ action: "accept", content: { approve: true }, _meta: null });
+    expect(result).toEqual({ action: "accept", content: { approve: "allow_once" }, _meta: null });
     expect(approvalRequest()).toMatchObject({
       allowedDecisions: ["allow-once", "deny"],
     });
   });
+
+  it.each([
+    { mode: "auto", allowed: true, persist: undefined },
+    { mode: "ask", allowed: false, persist: undefined },
+    { mode: "auto", allowed: false, persist: [] },
+  ] as const)(
+    "maps explicit native plugin persistence under $mode policy (allowed $allowed)",
+    async ({ mode, allowed, persist }) => {
+      mockApprovalDecision("plugin:approval-native-form", "allow-always");
+      const context = createPluginAppPolicyContext({
+        allowDestructiveActions: true,
+        destructiveApprovalMode: mode,
+      });
+      const pluginId = "google-calendar@openai-curated";
+      const result = await handleCodexAppServerElicitationRequest({
+        requestParams: buildPluginApprovalElicitation({
+          ...(persist ? { _meta: approvalMeta({ persist: [...persist] }) } : {}),
+          requestedSchema: objectSchema(
+            {
+              decision: { type: "string", enum: ["allow_once", "allow_always", "deny"] },
+            },
+            ["decision"],
+          ),
+        }),
+        pluginAppPolicyContext: {
+          ...context,
+          nativeMcp: { plugins: [{ ...context.apps["google-calendar-app"]!, pluginId }] },
+        },
+        getActiveMcpToolCall: (server) => ({
+          id: "active",
+          server,
+          tool: "create",
+          arguments: {},
+          pluginId,
+        }),
+      });
+      expect(approvalRequest().allowedDecisions).toEqual(
+        allowed ? ["allow-once", "allow-always", "deny"] : ["allow-once", "deny"],
+      );
+      expect(result).toEqual({
+        action: "accept",
+        content: { decision: allowed ? "allow_always" : "allow_once" },
+        _meta: null,
+      });
+    },
+  );
 
   it("maps unexpected allow-always decisions to one-shot for ask plugin policy", async () => {
     mockApprovalDecision("plugin:approval-calendar-unexpected-always", "allow-always");
@@ -1458,14 +1691,19 @@ describe("Codex app-server elicitation bridge", () => {
 
   it("maps allow-always decisions onto persistent approval metadata when offered", async () => {
     mockApprovalDecision("plugin:approval-2", "allow-always");
+    const request = buildApprovalElicitation();
+    Object.assign(request.requestedSchema.properties, {
+      other: { type: "string", title: "Approval scope", enum: ["always"], default: "always" },
+      includePrivateData: { type: "boolean", default: true },
+    });
 
     const result = await handleCodexAppServerElicitationRequest({
-      requestParams: buildApprovalElicitation(),
+      requestParams: request,
     });
 
     expect(result).toEqual({
       action: "accept",
-      content: { approve: true, persist: "always" },
+      content: { approve: "allow_once", persist: "always" },
       _meta: { persist: "always" },
     });
     expect(approvalRequest()).toMatchObject({
@@ -1476,7 +1714,7 @@ describe("Codex app-server elicitation bridge", () => {
   it.each([
     { hints: ["session", "always"], choice: "Allow and don't ask me again", persist: "always" },
     { hints: "session", choice: "Allow for this session", persist: "session" },
-    { hints: [], choice: "Allow", persist: undefined },
+    { hints: [], choice: "Allow once", persist: undefined },
   ])(
     "matches the MCP approval enum to $persist persistence",
     async ({ hints, choice, persist }) => {
@@ -1489,7 +1727,12 @@ describe("Codex app-server elicitation bridge", () => {
             {
               approval: {
                 type: "string",
-                enum: ["Allow", "Allow for this session", "Allow and don't ask me again", "Cancel"],
+                enum: [
+                  "Allow once",
+                  "Allow for this session",
+                  "Allow and don't ask me again",
+                  "Cancel",
+                ],
               },
             },
             ["approval"],
@@ -1504,6 +1747,111 @@ describe("Codex app-server elicitation bridge", () => {
     },
   );
 
+  it("keeps contradictory persistence values out of custom approval responses", async () => {
+    mockApprovalDecision("plugin:approval-conflicting-durations", "allow-always");
+    const result = await handleCodexAppServerElicitationRequest({
+      requestParams: {
+        ...buildApprovalElicitation(),
+        requestedSchema: objectSchema(
+          {
+            approval: {
+              type: "string",
+              enum: ["allow_once", "deny"],
+              enumNames: ["Allow once", "Always allow"],
+            },
+            persist: { type: "string", enum: ["session"], enumNames: ["Always"] },
+          },
+          ["approval"],
+        ),
+      },
+    });
+    expect(result).toEqual({
+      action: "accept",
+      content: { approval: "allow_once" },
+      _meta: null,
+    });
+    expect(approvalRequest().allowedDecisions).toEqual(["allow-once", "deny"]);
+  });
+
+  it("keeps required approval fields at one call when they have no shared persistent scope", async () => {
+    mockApprovalDecision("plugin:approval-mixed-required", "allow-always");
+    const result = await handleCodexAppServerElicitationRequest({
+      requestParams: {
+        ...buildApprovalElicitation(),
+        requestedSchema: objectSchema(
+          {
+            approve: { type: "string", enum: ["allow_once", "allow_always"] },
+            decision: { type: "string", enum: ["allow_once", "deny"] },
+          },
+          ["approve", "decision"],
+        ),
+      },
+    });
+    expect(approvalRequest().allowedDecisions).toEqual(["allow-once", "deny"]);
+    expect(result).toEqual({
+      action: "accept",
+      content: { approve: "allow_once", decision: "allow_once" },
+      _meta: null,
+    });
+  });
+
+  it.each([
+    { value: "allow_always", label: "Allow for this session" },
+    { value: "custom_approval", label: "Custom approval" },
+  ])(
+    "does not combine ambiguous approval choice $value with persistent duration",
+    async ({ value, label }) => {
+      mockApprovalDecision("plugin:approval-ambiguous-duration", "allow-always");
+      const result = await handleCodexAppServerElicitationRequest({
+        requestParams: {
+          ...buildApprovalElicitation(),
+          requestedSchema: objectSchema(
+            {
+              decision: {
+                type: "string",
+                enum: ["allow_once", value, "deny"],
+                enumNames: ["Allow once", label, "Deny"],
+              },
+              duration: { type: "string", enum: ["once", "always"] },
+            },
+            ["decision", "duration"],
+          ),
+        },
+      });
+      expect(approvalRequest().allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(result).toEqual({
+        action: "accept",
+        content: { decision: "allow_once", duration: "once" },
+        _meta: null,
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "offers only one-time consent for a one-call duration (required %s)",
+    async (required) => {
+      mockApprovalDecision("plugin:approval-one-time-duration", "allow-always");
+      const result = await handleCodexAppServerElicitationRequest({
+        requestParams: {
+          ...buildApprovalElicitation(),
+          requestedSchema: objectSchema(
+            {
+              decision: { type: "string", enum: ["allow_once", "deny"] },
+              duration: { type: "string", enum: ["once"] },
+            },
+            required ? ["decision", "duration"] : ["decision"],
+          ),
+        },
+      });
+      expect(approvalRequest().allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(result).toEqual({
+        action: "accept",
+        content: { decision: "allow_once", duration: "once" },
+        _meta: null,
+      });
+    },
+  );
+
   it("does not inherit persist defaults for one-time approvals", async () => {
     mockApprovalDecision("plugin:approval-5", "allow-once");
 
@@ -1514,7 +1862,7 @@ describe("Codex app-server elicitation bridge", () => {
       requestParams,
     });
 
-    expect(result).toEqual({ action: "accept", content: { approve: true }, _meta: null });
+    expect(result).toEqual({ action: "accept", content: { approve: "allow_once" }, _meta: null });
   });
 
   it("leaves an ordinary plugin-owned MCP form to the ordinary input bridge", async () => {

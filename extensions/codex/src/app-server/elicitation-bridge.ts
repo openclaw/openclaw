@@ -39,15 +39,19 @@ type ApprovalPropertyContext = {
   schema: JsonObject;
 };
 
+type PersistentApproval = {
+  scope?: "always" | "session";
+  response: CodexElicitationResponse;
+};
+
 type BridgeableApprovalElicitation = {
   title: string;
   description: string;
   reviewEvidence?: string;
   requestedSchema: JsonObject;
   meta: JsonObject;
-  persistHintsMode?: "legacy" | "explicit";
+  persistentApproval?: PersistentApproval;
   allowedDecisions?: ExecApprovalDecision[];
-  requireExplicitOneTimeChoice?: true;
 };
 
 type CodexApprovalElicitationResult =
@@ -87,13 +91,6 @@ const MAX_DISPLAY_VALUE_ARRAY_ITEMS = 8;
 const MAX_DISPLAY_VALUE_OBJECT_KEYS = 8;
 const MAX_DISPLAY_VALUE_DEPTH = 3;
 const DISPLAY_TEXT_SCAN_MAX_LENGTH = 4096;
-const FUTURE_CALLS = "(?:future|subsequent|later) (?:tool )?(?:calls|requests|actions|operations)";
-const SEPARATE_CONSENT =
-  "(?:separate|fresh|new|additional|independent) (?:user )?(?:consent|approval|authorization|permission)";
-const RECONFIRMATION_NOTICE = new RegExp(
-  `^(?:${FUTURE_CALLS} (?:will )?(?:require|need) ${SEPARATE_CONSENT}|${SEPARATE_CONSENT} (?:is required for ${FUTURE_CALLS}|for ${FUTURE_CALLS} is required))$`,
-  "i",
-);
 
 export async function routeCodexAppServerElicitationRequest(params: {
   requestParams: JsonValue | undefined;
@@ -178,10 +175,13 @@ export async function routeCodexAppServerElicitationRequest(params: {
   if (!approvalPrompt) {
     return handled(createCodexElicitationResponse("decline"));
   }
+  const oneTimeResponse = buildElicitationResponse(approvalPrompt, "approved-once");
+  if (oneTimeResponse.action !== "accept") {
+    return handled(oneTimeResponse);
+  }
   const unverifiedOrigin = serverName !== CODEX_APPS_SERVER_NAME && activePluginId === undefined;
   if (unverifiedOrigin) {
     approvalPrompt.allowedDecisions = ["allow-once", "deny"];
-    approvalPrompt.requireExplicitOneTimeChoice = true;
   }
   let persistence:
     | Pick<
@@ -203,7 +203,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
       !requiresMcpCodexToolApproval({ mode, fullPermission: params.autoApproveMcpTools })
     ) {
       params.paramsForRun.hostCapabilities.assertActive();
-      return handled(buildElicitationResponse(approvalPrompt, "approved-once"));
+      return handled(oneTimeResponse);
     }
     if (mode === "prompt") {
       approvalPrompt.allowedDecisions = ["allow-once", "deny"];
@@ -213,7 +213,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
       serverName !== CODEX_APPS_SERVER_NAME &&
       Object.hasOwn(params.paramsForRun.config?.mcp?.servers ?? {}, serverName) &&
       requestTurnId === params.turnId &&
-      readPersistHints(approvalPrompt.meta, "explicit").includes("always")
+      approvalPrompt.persistentApproval?.scope === "always"
     ) {
       const resolveItem = () => {
         const item = params.getActiveMcpToolCall?.(serverName);
@@ -235,12 +235,6 @@ export async function routeCodexAppServerElicitationRequest(params: {
     }
   }
 
-  const oneTimeResponse = unverifiedOrigin
-    ? buildElicitationResponse(approvalPrompt, "approved-once")
-    : undefined;
-  if (oneTimeResponse?.action === "decline") {
-    return handled(oneTimeResponse);
-  }
   const outcome = await requestPluginApprovalOutcome({
     hostCapabilities: params.paramsForRun.hostCapabilities,
     title: approvalPrompt.title,
@@ -252,7 +246,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
     signal: params.signal,
   });
   return handled(
-    oneTimeResponse && (outcome === "approved-once" || outcome === "approved-session")
+    outcome === "approved-once"
       ? oneTimeResponse
       : buildElicitationResponse(approvalPrompt, outcome),
   );
@@ -493,7 +487,7 @@ async function buildPluginPolicyElicitationResponse(params: {
     toolName: "codex_mcp_tool_approval",
     signal: params.signal,
   });
-  return buildElicitationResponse(approvalPrompt, outcome);
+  return outcome === "approved-once" ? response : buildElicitationResponse(approvalPrompt, outcome);
 }
 
 function readApprovalElicitation(
@@ -510,13 +504,14 @@ function readApprovalElicitation(
   }
   const requestedSchema = isJsonObject(requestParams.requestedSchema)
     ? requestParams.requestedSchema
-    : source.kind === "computer-use"
+    : source.kind === "computer-use" && requestParams.requestedSchema === undefined
       ? EMPTY_OBJECT_SCHEMA
       : undefined;
   if (
     !requestedSchema ||
     readNonBlankString(requestedSchema.type) !== "object" ||
-    !isJsonObject(requestedSchema.properties)
+    !isJsonObject(requestedSchema.properties) ||
+    (requestedSchema.required !== undefined && !Array.isArray(requestedSchema.required))
   ) {
     return undefined;
   }
@@ -549,6 +544,7 @@ function readApprovalElicitation(
   ) {
     descriptionMeta[MCP_TOOL_APPROVAL_CONNECTOR_NAME_KEY] = source.displayName;
   }
+  const persistentApproval = resolvePersistentApproval(requestedSchema, meta, source.kind);
   return {
     title,
     description: buildApprovalDescription({
@@ -563,10 +559,10 @@ function readApprovalElicitation(
     ...(reviewEvidence !== undefined ? { reviewEvidence } : {}),
     requestedSchema,
     meta,
-    ...(source.kind !== "computer-use"
+    persistentApproval,
+    ...(source.kind !== "computer-use" || Object.keys(requestedSchema.properties).length > 0
       ? {
-          persistHintsMode: "explicit" as const,
-          allowedDecisions: canMapPersistentApproval(requestedSchema, meta, source.kind === "mcp")
+          allowedDecisions: persistentApproval
             ? ["allow-once", "allow-always", "deny"]
             : ["allow-once", "deny"],
         }
@@ -574,24 +570,32 @@ function readApprovalElicitation(
   };
 }
 
-function canMapPersistentApproval(
+function resolvePersistentApproval(
   requestedSchema: JsonObject,
   meta: JsonObject,
-  allowSession: boolean,
-): boolean {
-  const persistHints = readPersistHints(meta, "explicit");
-  if (allowSession) {
-    return choosePersistHint(persistHints) !== undefined;
-  }
-  if (persistHints.length > 0) {
-    return persistHints.includes("always");
-  }
+  source: "mcp" | "plugin" | "computer-use",
+): PersistentApproval | undefined {
   const properties = isJsonObject(requestedSchema.properties) ? requestedSchema.properties : {};
-  return readApprovalProperties(properties).some(
-    (property) =>
-      isPersistField(property) &&
-      chooseAlwaysPersistOptionValue(readEnumOptions(property.schema)) !== undefined,
-  );
+  const standardComputerUse = source === "computer-use" && Object.keys(properties).length === 0;
+  const hints = readPersistHints(meta, standardComputerUse ? "legacy" : "explicit");
+  const formOnly = !standardComputerUse && source !== "mcp" && meta.persist === undefined;
+  for (const scope of ["always", "session"] as const) {
+    if ((!formOnly && !hints.includes(scope)) || (source === "plugin" && scope === "session")) {
+      continue;
+    }
+    const content = buildAcceptedContent(requestedSchema, scope);
+    if (content !== undefined && (!formOnly || content !== null)) {
+      return {
+        scope,
+        response: createCodexElicitationResponse(
+          "accept",
+          content,
+          formOnly ? null : { persist: scope },
+        ),
+      };
+    }
+  }
+  return standardComputerUse ? { response: createCodexElicitationResponse("accept") } : undefined;
 }
 
 function logPluginElicitationDecline(reason: string, requestParams: JsonObject | undefined): void {
@@ -744,7 +748,7 @@ function sanitizeDisplayText(value: string): string {
 function buildElicitationResponse(
   approvalPrompt: Pick<
     BridgeableApprovalElicitation,
-    "requestedSchema" | "meta" | "persistHintsMode" | "requireExplicitOneTimeChoice"
+    "requestedSchema" | "meta" | "persistentApproval"
   >,
   outcome: PluginApprovalOutcome,
 ): CodexElicitationResponse {
@@ -756,8 +760,11 @@ function buildElicitationResponse(
     return createCodexElicitationResponse("decline");
   }
 
-  const content = buildAcceptedContent(approvalPrompt, outcome);
-  if (!content && !hasNoSchemaProperties(requestedSchema)) {
+  if (outcome === "approved-session") {
+    return approvalPrompt.persistentApproval?.response ?? createCodexElicitationResponse("decline");
+  }
+  const content = buildAcceptedContent(requestedSchema);
+  if (content === undefined) {
     embeddedAgentLog.warn("codex MCP approval elicitation has no mappable response", {
       approvalKind: meta[MCP_TOOL_APPROVAL_KIND_KEY],
       fields: Object.keys(requestedSchema.properties ?? {}),
@@ -765,132 +772,72 @@ function buildElicitationResponse(
     });
     return createCodexElicitationResponse("decline");
   }
-  return createCodexElicitationResponse(
-    "accept",
-    content ?? null,
-    buildAcceptedMeta(meta, outcome, approvalPrompt.persistHintsMode ?? "legacy"),
-  );
+  return createCodexElicitationResponse("accept", content);
 }
 
 function buildAcceptedContent(
-  approvalPrompt: Pick<
-    BridgeableApprovalElicitation,
-    "requestedSchema" | "meta" | "persistHintsMode" | "requireExplicitOneTimeChoice"
-  >,
-  outcome: "approved-once" | "approved-session",
-): JsonObject | undefined {
-  const { requestedSchema, meta } = approvalPrompt;
+  requestedSchema: JsonObject,
+  persist?: "always" | "session",
+): JsonObject | null | undefined {
   const properties = isJsonObject(requestedSchema.properties)
     ? requestedSchema.properties
     : undefined;
   if (!properties) {
     return undefined;
   }
-  const required = Array.isArray(requestedSchema.required)
-    ? new Set(
-        requestedSchema.required.filter((entry): entry is string => typeof entry === "string"),
-      )
-    : new Set<string>();
+  const required = Array.isArray(requestedSchema.required) ? requestedSchema.required : [];
+  if (Object.keys(properties).length === 0) {
+    return required.length === 0 ? null : undefined;
+  }
   const content: JsonObject = {};
   let sawApprovalField = false;
-  const persist = choosePersistHint(readPersistHints(meta, approvalPrompt.persistHintsMode));
-
-  for (const property of readApprovalProperties(properties)) {
-    const next = readAcceptedPropertyValue(
-      property,
-      outcome,
-      persist,
-      approvalPrompt.persistHintsMode ?? "legacy",
-      approvalPrompt.requireExplicitOneTimeChoice === true,
+  let sawPersistentChoice = false;
+  const fields = readApprovalProperties(properties);
+  const separateDuration =
+    persist &&
+    fields.some(
+      (property) =>
+        isPersistField(property) &&
+        readEnumOptions(property.schema).some((option) =>
+          isPersistentApprovalOption(option, persist),
+        ),
     );
-
-    if (next === undefined) {
-      if (required.has(property.name)) {
-        return undefined;
-      }
+  for (const property of fields) {
+    const approval = isApprovalField(property);
+    if (!approval && !isPersistField(property)) {
       continue;
     }
-
-    if (isApprovalField(property)) {
-      sawApprovalField = true;
-    }
-    content[property.name] = next;
-  }
-
-  return sawApprovalField ? content : undefined;
-}
-
-function readAcceptedPropertyValue(
-  property: ApprovalPropertyContext,
-  outcome: "approved-once" | "approved-session",
-  persist: "always" | "session" | undefined,
-  persistHintsMode: "legacy" | "explicit",
-  requireExplicitOneTimeChoice: boolean,
-): JsonValue | undefined {
-  const oneTime = outcome === "approved-once";
-  if (oneTime && !/^(approve|approval|allow|accept|decision)$/i.test(property.name)) {
-    return undefined;
-  }
-  if (isApprovalField(property)) {
-    const persistenceField = isPersistField(property);
-    if (readNonBlankString(property.schema.type) === "boolean") {
-      return oneTime && (requireExplicitOneTimeChoice || persistenceField) ? undefined : true;
-    }
     const options = readEnumOptions(property.schema);
-    const choice =
-      (outcome === "approved-session"
-        ? options.find((option) => isPersistentApprovalOption(option, persist))
-        : undefined) ??
-      options.find((option) =>
-        isOneTimeApprovalOption(
-          option,
-          oneTime && (requireExplicitOneTimeChoice || persistenceField),
-        ),
-      );
-    return choice?.value;
-  }
-  if (!isPersistField(property)) {
-    return property.schema.default;
-  }
-  if (outcome === "approved-once") {
-    return undefined;
-  }
-  const options = readEnumOptions(property.schema);
-  const choice = persist
-    ? options.find((option) => option.value === persist || option.label === persist)?.value
-    : persistHintsMode === "explicit"
-      ? chooseAlwaysPersistOptionValue(options)
+    const persistent = persist
+      ? options.find((option) => isPersistentApprovalOption(option, persist))
       : undefined;
-  return choice ?? property.schema.default;
+    const oneTimeAction =
+      approval &&
+      separateDuration &&
+      options.every((option) => isOneTimeApprovalOption(option) || isDenialOption(option));
+    const choice =
+      persistent ?? (!persist || oneTimeAction ? options.find(isOneTimeApprovalOption) : undefined);
+    if (!choice) {
+      continue;
+    }
+    sawApprovalField ||= approval;
+    sawPersistentChoice ||= persistent !== undefined;
+    content[property.name] = choice.value;
+  }
+
+  return sawApprovalField &&
+    (!persist || sawPersistentChoice) &&
+    required.every((name) => typeof name === "string" && Object.hasOwn(content, name))
+    ? content
+    : undefined;
 }
 
 function isApprovalField(property: ApprovalPropertyContext): boolean {
-  const haystack = propertyText(property).toLowerCase();
-  return /\b(approve|approval|allow|accept|decision)\b/.test(haystack);
+  return /^(approve|approval|allow|accept|decision)$/i.test(property.name);
 }
 
 function isPersistField(property: ApprovalPropertyContext): boolean {
-  const persistence =
-    /\b(persist|persistent|permanent|permanently|remember|session|always|scope|future|subsequent|ongoing|forever|unlimited|duration|later)\b|\b(?:all|every) (?:tool )?(?:calls?|requests?|actions?|operations?|time)\b|\bdon't ask (?:me )?again\b/i;
-  return [
-    property.name,
-    readNonBlankString(property.schema.title),
-    readNonBlankString(property.schema.description),
-  ].some((text) =>
-    text
-      ?.split(/[.!?;]/)
-      .some((clause) => persistence.test(clause) && !RECONFIRMATION_NOTICE.test(clause.trim())),
-  );
-}
-
-function propertyText(property: ApprovalPropertyContext): string {
-  return [
-    property.name,
-    readNonBlankString(property.schema.title),
-    readNonBlankString(property.schema.description),
-  ]
-    .filter(Boolean)
-    .join(" ");
+  return /^(persist|persistence|scope|duration|remember)$/i.test(property.name);
 }
 
 function readPersistHints(meta: JsonObject, mode: "legacy" | "explicit" = "legacy"): string[] {
@@ -904,82 +851,67 @@ function readPersistHints(meta: JsonObject, mode: "legacy" | "explicit" = "legac
   return mode === "legacy" ? ["session", "always"] : [];
 }
 
-function buildAcceptedMeta(
-  meta: JsonObject,
-  outcome: "approved-once" | "approved-session",
-  persistHintsMode: "legacy" | "explicit",
-): JsonObject | null {
-  if (outcome !== "approved-session") {
-    return null;
-  }
-  const persist = choosePersistHint(readPersistHints(meta, persistHintsMode));
-  return persist ? { persist } : null;
-}
-
-function choosePersistHint(persistHints: string[]): "always" | "session" | undefined {
-  return (["always", "session"] as const).find((hint) => persistHints.includes(hint));
-}
-
-function chooseAlwaysPersistOptionValue(
-  options: Array<{ value: string; label: string }>,
-): string | undefined {
-  return options.find(
-    (option) => option.value.toLowerCase() === "always" || option.label.toLowerCase() === "always",
-  )?.value;
-}
-
-function hasNoSchemaProperties(requestedSchema: JsonObject): boolean {
-  const properties = isJsonObject(requestedSchema.properties) ? requestedSchema.properties : {};
-  return Object.keys(properties).length === 0;
-}
-
 function readEnumOptions(schema: JsonObject): Array<{ value: string; label: string }> {
+  if (schema.type !== "string" || (schema.enum !== undefined && schema.oneOf !== undefined)) {
+    return [];
+  }
   if (Array.isArray(schema.enum)) {
-    const values = schema.enum.filter((entry): entry is string => typeof entry === "string");
-    const labels = Array.isArray(schema.enumNames)
-      ? schema.enumNames.filter((entry): entry is string => typeof entry === "string")
-      : [];
+    const values = schema.enum;
+    const labels = schema.enumNames === undefined ? [] : schema.enumNames;
+    if (
+      !values.every((entry): entry is string => typeof entry === "string") ||
+      !Array.isArray(labels) ||
+      !labels.every((entry): entry is string => typeof entry === "string") ||
+      (schema.enumNames !== undefined && labels.length !== values.length) ||
+      new Set(values).size !== values.length
+    ) {
+      return [];
+    }
     return values.map((value, index) => ({ value, label: labels[index] ?? value }));
   }
   if (Array.isArray(schema.oneOf)) {
-    return schema.oneOf.flatMap((entry) => {
+    const options = schema.oneOf.flatMap((entry) => {
       const option = isJsonObject(entry) ? entry : undefined;
       const value = readNonBlankString(option?.const);
-      return value ? [{ value, label: readNonBlankString(option?.title) ?? value }] : [];
+      const label = option?.title === undefined ? value : readNonBlankString(option.title);
+      return value && label ? [{ value, label }] : [];
     });
+    return options.length === schema.oneOf.length &&
+      new Set(options.map((option) => option.value)).size === options.length
+      ? options
+      : [];
   }
   return [];
 }
 
-function isOneTimeApprovalOption(
-  option: { value: string; label: string },
-  requireExplicitScope: boolean,
-): boolean {
+function normalizeApprovalOption(text: string): string {
+  return text
+    .trim()
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .toLowerCase();
+}
+
+function isOneTimeApprovalOption(option: { value: string; label: string }): boolean {
   const oneTime =
-    /^(?:(?:allow|approve|accept|yes|continue|proceed|true)(?: (?:once|one time|(?:only )?(?:for )?this (?:time|call|tool call|request|action|operation)))?|once|one time)$/;
-  return [option.value, option.label].every((text) => {
-    const normalized = text
-      .trim()
-      .replace(/([a-z])([A-Z])/g, "$1 $2")
-      .replace(/[_-]+/g, " ")
-      .toLowerCase();
-    return (
-      oneTime.test(normalized) &&
-      (!requireExplicitScope || /\b(once|one time|this)\b/.test(normalized))
-    );
-  });
+    /^(?:(?:allow|approve|accept|yes|continue|proceed|true) (?:once|one time|(?:only )?(?:for )?this (?:time|call|tool call|request|action|operation))|once|one time)(?: only)?$/;
+  return [option.value, option.label].every((text) => oneTime.test(normalizeApprovalOption(text)));
+}
+
+function isDenialOption(option: { value: string; label: string }): boolean {
+  const denial = /^(?:deny|decline|reject|cancel|block|no|do not allow|don't allow)$/;
+  return [option.value, option.label].every((text) => denial.test(normalizeApprovalOption(text)));
 }
 
 function isPersistentApprovalOption(
   option: { value: string; label: string },
-  persist: "always" | "session" | undefined,
+  persist: "always" | "session",
 ): boolean {
-  const haystack = `${option.value} ${option.label}`.toLowerCase();
-  const scopeMatches =
+  const pattern =
     persist === "always"
-      ? /\b(always|persistent)\b|\bdon't ask me again\b/.test(haystack)
-      : persist === "session" && /\bsession\b/.test(haystack);
-  return scopeMatches && /\b(allow|approve|accept)\b/.test(haystack);
+      ? /^(?:always(?: (?:allow|approve|accept))?|(?:allow|approve|accept) (?:always|permanently|and don't ask (?:me )?again)|persistent|permanent(?:ly)?)$/
+      : /^(?:session|(?:allow|approve|accept) (?:for )?(?:this )?session)$/;
+  return [option.value, option.label].every((text) => pattern.test(normalizeApprovalOption(text)));
 }
 
 function readFirstString(record: JsonObject | undefined, keys: string[]): string | undefined {
