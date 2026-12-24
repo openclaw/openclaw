@@ -12,6 +12,7 @@ import {
   type RunFailureNotice,
   type RunFailureRecovery,
 } from "../../../../../src/shared/run-failure-notice.js";
+import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-system-notice.ts";
 import type { ChatRunError } from "../../../lib/chat/chat-types.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
@@ -74,6 +75,7 @@ function FallbackRunFailure(props: ChatNoticeProps & { error: ChatRunError }) {
   const text = createMemo(() => readChatFallbackFailureText(props.error.summary));
   const stop = () => props.error.kind === "stop";
   const busy = () => props.error.kind === "state_contention";
+  const stopDiagnostic = () => (stop() && text().details ? text().message : undefined);
   const actions = createMemo((): ChatRunFailureAction[] => {
     if (props.error.kind === "auth_refresh" && app) {
       return [
@@ -102,7 +104,14 @@ function FallbackRunFailure(props: ChatNoticeProps & { error: ChatRunError }) {
         card={actions().length > 0 || (stop() && Boolean(text().details))}
         alert={!busy()}
         details={stop() ? undefined : text().details}
-        files={stop() && text().details ? text().message : undefined}
+        files={stopDiagnostic()}
+        detailsAction={
+          <Show when={stopDiagnostic()}>
+            {(diagnostic) => (
+              <CopyButton text={diagnostic()} idleLabel={t("chat.copyError")} bare iconFeedback />
+            )}
+          </Show>
+        }
         actions={actions()}
         usageDetails={props.recovery?.readUsageLimitDetails?.(props.error.runId)}
       />

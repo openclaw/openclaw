@@ -1,10 +1,16 @@
-import { createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, merge, Show } from "solid-js";
+import {
+  readRunFailureNotice,
+  type RunFailureNotice,
+} from "../../../../src/shared/run-failure-notice.js";
 import { t } from "../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { loadChatPendingInputs } from "./chat-pending-inputs.ts";
 import type { ChatProps, ChatViewFrame } from "./chat-view-frame.ts";
 import { CompactAttachmentCard } from "./components/chat-attachment-card-solid.tsx";
 import { MessageImages } from "./components/chat-message-deferred.tsx";
 import { ChatNotice } from "./components/chat-notice-view.tsx";
+import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import { ChatThread } from "./components/chat-thread-view.tsx";
 
 export type ChatTranscriptInput = {
@@ -13,19 +19,32 @@ export type ChatTranscriptInput = {
   bindTranscriptViewport: (element: HTMLDivElement) => () => void;
 };
 
-export function ChatTranscriptCompanion(input: ChatTranscriptInput) {
+export function ChatTranscriptCompanion(
+  input: ChatTranscriptInput & { receipt?: RunFailureNotice },
+) {
+  const item = createMemo(() => {
+    const saved = input.receipt;
+    const error = input.frame.threadProps.fallbackRunError;
+    const source = saved ?? error;
+    if (!source) {
+      return undefined;
+    }
+    return {
+      kind: "notice" as const,
+      key: saved ? `run-failure:${saved.runId}` : `fallback-run-error:${error?.runId ?? "local"}`,
+      timestamp: 0,
+      text: source.summary,
+      runError: saved,
+      fallbackRunError: error,
+    };
+  });
   return (
-    <Show when={input.frame.threadProps.fallbackRunError}>
-      {(error) => (
+    <Show when={item()}>
+      {(notice) => (
         <div class="chat-conversation-notices">
           <ChatNotice
-            item={{
-              kind: "notice",
-              key: `fallback-run-error:${error().runId ?? "local"}`,
-              timestamp: 0,
-              text: error().summary,
-              fallbackRunError: error(),
-            }}
+            item={notice()}
+            modelCatalog={input.frame.threadProps.modelCatalog}
             recovery={input.frame.threadProps}
           />
         </div>
@@ -37,70 +56,101 @@ export function ChatTranscriptCompanion(input: ChatTranscriptInput) {
 const SAVED_INPUT_HISTORY_HEIGHT_PX = 44;
 
 export function ChatTranscript(input: ChatTranscriptInput) {
+  const filtering = createMemo(() =>
+    projectOwner(
+      getTranscriptState(input.props.paneId).search,
+      (owner) => owner.snapshot.open && Boolean(owner.snapshot.matches),
+      Object.is,
+    ),
+  );
+  const pinnedReceipt = createMemo(() => {
+    const receipt = filtering().read() ? input.frame.failureReceipt() : undefined;
+    return receipt && !input.frame.threadProps.failureRetirement?.(receipt.runId)
+      ? receipt
+      : undefined;
+  });
+  const thread = createMemo(() => {
+    const props = input.frame.threadProps;
+    const receipt = pinnedReceipt();
+    if (!receipt) {
+      return props;
+    }
+    const results = merge(props, {
+      messages: props.messages.filter(
+        (message) => readRunFailureNotice(message)?.runId !== receipt.runId,
+      ),
+    });
+    return results;
+  });
   const savedInputNavigation = <ChatSavedInputNavigation {...input} />;
   const hasSavedInputNavigation = () =>
     input.frame.pendingInputs &&
     (input.frame.pendingInputs.page.nextBefore !== undefined ||
       input.frame.pendingInputs.before !== undefined);
   return (
-    <ChatThread
-      props={input.frame.threadProps}
-      transcript={input.props.transcript}
-      bindViewport={input.bindTranscriptViewport}
-      historySupplement={
-        hasSavedInputNavigation()
-          ? {
-              content: savedInputNavigation,
-              height: SAVED_INPUT_HISTORY_HEIGHT_PX,
-            }
-          : undefined
-      }
-    >
-      <Show when={input.props.catalogPreviewImage} keyed>
-        {(image) => (
-          <figure class="chat-thread-inner" aria-label={image.name}>
-            <MessageImages
-              images={[
-                {
-                  url: `data:image/png;base64,${image.data}`,
-                  fileName: image.name,
-                  mimeType: image.mimeType,
-                },
-              ]}
-              options={{
-                onRequestOpenImage: input.frame.threadProps.onRequestOpenImage,
-                onOpenImage: input.frame.threadProps.onOpenImage,
-              }}
-            />
-          </figure>
-        )}
+    <>
+      <Show when={filtering().read()}>
+        <ChatTranscriptCompanion {...input} receipt={pinnedReceipt()} />
       </Show>
-      <For each={input.props.catalogAttachments}>
-        {(file) => {
-          const [pending, setPending] = createSignal(false);
-          const download = async () => {
-            setPending(true);
-            try {
-              await input.props.onDownloadCatalogAttachment?.(file);
-            } finally {
-              setPending(false);
-            }
-          };
-          return (
-            <div class="chat-thread-inner">
-              <CompactAttachmentCard
-                kind="document"
-                label={file.name}
-                mimeType={file.mimeType}
-                sizeBytes={file.sizeBytes}
-                downloadPending={pending()}
-                onDownload={() => void download()}
+      <ChatThread
+        props={thread()}
+        transcript={input.props.transcript}
+        bindViewport={input.bindTranscriptViewport}
+        historySupplement={
+          hasSavedInputNavigation()
+            ? {
+                content: savedInputNavigation,
+                height: SAVED_INPUT_HISTORY_HEIGHT_PX,
+              }
+            : undefined
+        }
+      >
+        <Show when={input.props.catalogPreviewImage} keyed>
+          {(image) => (
+            <figure class="chat-thread-inner" aria-label={image.name}>
+              <MessageImages
+                images={[
+                  {
+                    url: `data:image/png;base64,${image.data}`,
+                    fileName: image.name,
+                    mimeType: image.mimeType,
+                  },
+                ]}
+                options={{
+                  onRequestOpenImage: input.frame.threadProps.onRequestOpenImage,
+                  onOpenImage: input.frame.threadProps.onOpenImage,
+                }}
               />
-            </div>
-          );
-        }}
-      </For>
-    </ChatThread>
+            </figure>
+          )}
+        </Show>
+        <For each={input.props.catalogAttachments}>
+          {(file) => {
+            const [pending, setPending] = createSignal(false);
+            const download = async () => {
+              setPending(true);
+              try {
+                await input.props.onDownloadCatalogAttachment?.(file);
+              } finally {
+                setPending(false);
+              }
+            };
+            return (
+              <div class="chat-thread-inner">
+                <CompactAttachmentCard
+                  kind="document"
+                  label={file.name}
+                  mimeType={file.mimeType}
+                  sizeBytes={file.sizeBytes}
+                  downloadPending={pending()}
+                  onDownload={() => void download()}
+                />
+              </div>
+            );
+          }}
+        </For>
+      </ChatThread>
+    </>
   );
 }
 

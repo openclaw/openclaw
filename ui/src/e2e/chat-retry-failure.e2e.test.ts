@@ -1340,7 +1340,15 @@ suite.define(() => {
   ] as const)(
     "offers immediate recovery only on a confirmed replacement route during a limit: %s",
     async (finish) => {
-      await suite.withPage({ locale: "en-US" }, async ({ page }) => {
+      const options = {
+        locale: "en-US",
+        ...(finish === "Claude late receipt" && {
+          viewport: { width: 390, height: 820 },
+          hasTouch: true,
+          isMobile: true,
+        }),
+      };
+      await suite.withPage(options, async ({ page }) => {
         const now = Date.parse("2026-12-10T14:00:00Z");
         const resetAt = now + 30 * 60_000;
         const knownReset = finish !== "no reset";
@@ -1418,6 +1426,16 @@ suite.define(() => {
             openclawRunError: { runId, summary, cause },
           }),
         ];
+        const search = page.getByRole("textbox", { name: "Search loaded messages" });
+        if (claude) {
+          await page.locator(".agent-chat__input textarea").press("ControlOrMeta+f");
+          await search.fill("unmatched example");
+          await page
+            .locator(".chat-thread")
+            .getByText(prompt, { exact: true })
+            .waitFor({ state: "hidden" });
+          expect(await search.inputValue()).toBe("unmatched example");
+        }
         await gateway.setHistoryMessages(claude ? historyMessages.slice(0, -1) : historyMessages);
         await chat(gateway, runId, "error", { errorMessage: summary, errorDetail: cause });
         const failure = page.locator(".chat-run-failure-row");
@@ -1478,8 +1496,38 @@ suite.define(() => {
           expect(await actions.allTextContents()).toEqual(["Choose another model", "Cancel"]);
           if (claude) {
             await failure.getByText(/^Trying again at /).waitFor();
-            expect(await failure.count()).toBe(1);
-            expect(await page.locator(".chat-footer").getByRole("alert").count()).toBe(0);
+            const assertSearchRecovery = async () => {
+              expect(await failure.count()).toBe(1);
+              expect(
+                await actions.evaluateAll((buttons) =>
+                  buttons.every((button) => {
+                    const rect = button.getBoundingClientRect();
+                    return (
+                      rect.left >= 0 &&
+                      rect.right <= innerWidth &&
+                      button.contains(
+                        document.elementFromPoint(
+                          rect.x + rect.width / 2,
+                          rect.y + rect.height / 2,
+                        ),
+                      )
+                    );
+                  }),
+                ),
+              ).toBe(true);
+              expect(
+                await page
+                  .locator(
+                    ".chat-thread .chat-run-failure-row, .chat-footer .chat-run-failure-row, .chat-footer .chat-error",
+                  )
+                  .count(),
+              ).toBe(0);
+              expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
+              expect(
+                await page.getByText("No matches in the messages loaded so far.").isVisible(),
+              ).toBe(true);
+            };
+            await assertSearchRecovery();
             if (finish === "Claude late receipt") {
               await gateway.setHistoryMessages(historyMessages);
               await gateway.emitGatewayEvent("session.message", {
@@ -1492,6 +1540,19 @@ suite.define(() => {
               });
               await page
                 .locator('.chat-run-failure-row:not([data-chat-row-key^="fallback-run-error"])')
+                .getByRole("button", { name: "Cancel", exact: true })
+                .waitFor();
+              await assertSearchRecovery();
+              await search.fill("needs a short break");
+              await assertSearchRecovery();
+              await search.fill("relevant code");
+              await page.locator(".chat-thread").getByText(partial, { exact: true }).waitFor();
+              expect(await page.locator(".chat-thread .chat-run-failure-row").count()).toBe(0);
+              expect(await failure.count()).toBe(1);
+              expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
+              await search.press("Escape");
+              await page
+                .locator(".chat-thread .chat-run-failure-row")
                 .getByRole("button", { name: "Cancel", exact: true })
                 .waitFor();
               expect(await failure.count()).toBe(1);
@@ -1598,7 +1659,10 @@ suite.define(() => {
           expect(await gateway.getRequests("chat.send")).toHaveLength(2);
         } else if (!knownReset) {
           await gateway.resolveDeferred("chat.send", {
-            __mockError: { code: "INVALID_REQUEST", message: "Synthetic pre-admission rejection" },
+            __mockError: {
+              code: "INVALID_REQUEST",
+              message: "Synthetic pre-admission rejection",
+            },
           });
           const outgoing = page.locator('.chat-send-status[data-send-state="failed"]');
           await outgoing.getByText("Not sent", { exact: true }).waitFor();

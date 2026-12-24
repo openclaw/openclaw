@@ -298,6 +298,21 @@ export function createChatViewFrame(
         )
       : messages;
   });
+  const failureActionsRunId = props.runActive
+    ? undefined
+    : chatFailureRunId(props.runError, props.selectedSession);
+  const failureReceipt = createMemo(() => {
+    const runId = props.runError ? props.runError.runId : failureActionsRunId;
+    if (runId) {
+      for (const message of threadMessages()) {
+        const receipt = readRunFailureNotice(message, { audience: "desktop" });
+        if (receipt?.runId === runId) {
+          return receipt;
+        }
+      }
+    }
+    return undefined;
+  });
   const threadProps: ChatThreadProps = merge(presentation ?? props, {
     get messages() {
       return threadMessages();
@@ -322,17 +337,10 @@ export function createChatViewFrame(
       props.startupStatus?.phase === "starting_model",
     retryAt: props.startupStatus?.phase === "retrying" ? props.startupStatus.retryAt : undefined,
     get fallbackRunError() {
-      const error = props.runError;
-      // The saved receipt belongs to the transcript, including replacements.
-      return error?.runId &&
-        threadMessages().some((message) => readRunFailureNotice(message)?.runId === error.runId)
-        ? undefined
-        : (error ?? undefined);
+      return failureReceipt() ? undefined : (props.runError ?? undefined);
     },
     readUsageLimitDetails,
-    failureActionsRunId: props.runActive
-      ? undefined
-      : chatFailureRunId(props.runError, props.selectedSession),
+    failureActionsRunId,
     failureRetirement: (runId) => retiredFailures()(runId),
     questionPrompts: props.gatewayQuestionPrompts,
     agents: props.agentsList?.agents,
@@ -443,6 +451,7 @@ export function createChatViewFrame(
     attachmentDropHandlers,
     commentSourceBubbles,
     threadProps,
+    failureReceipt,
     displayQueue,
     historyLoadState,
     historyFailed,
