@@ -7,6 +7,7 @@ import {
 import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveDefaultTelegramAccountId } from "./account-selection.js";
 import type { ResolvedTelegramAccount } from "./accounts.js";
+import { isNumericTelegramSenderUserId, resolveTelegramSenderGroup } from "./allow-from.js";
 import { resolveTelegramSecurityDmRoute } from "./dm-session-key.js";
 import {
   resolveTelegramDirectToolPolicy,
@@ -30,6 +31,7 @@ const collectTelegramSecurityWarnings =
     restrictSenders: {
       surface: "Telegram groups",
       openScope: "any member in allowed groups",
+      mentionGated: false,
       groupPolicyPath: "channels.telegram.groupPolicy",
       groupAllowFromPath: "channels.telegram.groupAllowFrom",
     },
@@ -37,6 +39,7 @@ const collectTelegramSecurityWarnings =
       surface: "Telegram groups",
       routeAllowlistPath: "channels.telegram.groups",
       routeScope: "group",
+      mentionGated: false,
       groupPolicyPath: "channels.telegram.groupPolicy",
       groupAllowFromPath: "channels.telegram.groupAllowFrom",
     },
@@ -58,7 +61,26 @@ export const telegramSecurityAdapter = {
     );
     return resolveTelegramDirectToolPolicy({ ...params, directConfig });
   },
-  resolveDmPolicy: resolveTelegramDmPolicy,
+  resolveDmPolicy(params) {
+    const dmPolicy = resolveTelegramDmPolicy(params);
+    return {
+      ...dmPolicy,
+      allowFrom: (dmPolicy.allowFrom ?? []).flatMap((entry) => {
+        const group = resolveTelegramSenderGroup(params.cfg.accessGroups, entry);
+        if (!group) {
+          return [entry];
+        }
+        return group.limitsSenders
+          ? group.members
+              .map(({ value }) => value.replace(/^(telegram|tg):/i, ""))
+              .filter(isNumericTelegramSenderUserId)
+          : ["*"];
+      }),
+      ...(dmPolicy.policy === "allowlist"
+        ? { approveHint: `Add numeric Telegram user IDs to ${dmPolicy.allowFromPath}allowFrom.` }
+        : {}),
+    };
+  },
   dmRouting: {
     resolveDmRoute: (ctx) =>
       resolveTelegramSecurityDmRoute(resolveDefaultTelegramAccountId(ctx.cfg), ctx),

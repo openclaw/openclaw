@@ -88,6 +88,24 @@ describe("Telegram security audit findings", () => {
     ]);
   });
 
+  it.each([
+    ["missing", {}, "At least one Telegram group or topic has no sender allowlist in effect"],
+    [
+      "wildcard",
+      { groupAllowFrom: ["*"] },
+      'At least one Telegram group or topic uses a sender allowlist with "*" or an access group that matches every sender',
+    ],
+  ])("reports %s message access with text commands off", async (id, config, reason) => {
+    const findings = await audit({ groups: { "-1": {} }, ...config }, { text: false });
+    expect(findings).toMatchObject([
+      {
+        checkId: `channels.telegram.groups.allowFrom.${id}`,
+        severity: "critical",
+        detail: `${reason}; any member there can send messages to the agent.`,
+      },
+    ]);
+  });
+
   it("accepts a static access group with numeric Telegram senders in DM allowFrom", async () => {
     const findings = await audit(
       { dmPolicy: "allowlist", allowFrom: ["accessGroup:owners"] },
@@ -140,7 +158,6 @@ const accessGroups: OpenClawConfig["accessGroups"] = {
 async function strangerIsAdmitted(config: ResolvedTelegramAccount["config"], pairedIds: string[]) {
   const telegramCfg = { groupPolicy: "allowlist" as const, ...config };
   const cfg: OpenClawConfig = { channels: { telegram: telegramCfg }, accessGroups };
-  // One id per listed group, plus an unlisted group; each with no topic, an unlisted topic and listed topics.
   const groups = Object.entries(config.groups ?? {});
   for (const chatId of ["-100999", ...groups.map(([id]) => id).filter((id) => id !== "*")]) {
     const topicIds = groups.flatMap(([, group]) => Object.keys(group?.topics ?? {}));

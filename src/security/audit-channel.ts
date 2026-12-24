@@ -243,7 +243,7 @@ export async function collectChannelSecurityAuditCore(params: {
       return auditState;
     }
 
-    if (input.dmPolicy !== "open" && auditState.admittedPrincipals.length === 0) {
+    if (input.dmPolicy !== "open" && !hasWildcard && auditState.admittedPrincipals.length === 0) {
       findings.push({
         checkId: `channels.${input.provider}.dm.locked`,
         severity: "info",
@@ -372,7 +372,6 @@ export async function collectChannelSecurityAuditCore(params: {
           policyPath: dmPolicy.policyPath,
           allowFromPath: dmPolicy.allowFromPath,
           approveHint: dmPolicy.approveHint,
-          // Setup plugins omit the runtime pairing adapter; their package metadata declares it.
           supportsPairing:
             Boolean(plugin.pairing) ||
             findBundledChannelCatalogMetadata(plugin.id)?.doctorCapabilities?.dmSupportsPairing ===
