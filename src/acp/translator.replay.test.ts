@@ -119,6 +119,33 @@ it("assigns the same legacy fallback IDs regardless of history page layout", asy
   expect(await readSessionReplayChunks(paged, "session")).toEqual(expected);
 });
 
+it("keeps generated fallback IDs distinct from stored transcript IDs", async () => {
+  const gateway = createAcpGateway(
+    vi.fn().mockResolvedValue({
+      messages: [
+        {
+          role: "user",
+          content: "Stored pending",
+          __openclaw: { id: "openclaw-replay-pending-1" },
+        },
+        { role: "user", content: "Stored positional", __openclaw: { id: "openclaw-replay-1" } },
+        { role: "user", content: "Stored seq", __openclaw: { id: "openclaw-replay-seq-2" } },
+        { role: "user", content: "Legacy" },
+        { role: "user", content: "Legacy seq", __openclaw: { seq: 2 } },
+      ],
+    }),
+  );
+  const replay = await readSessionReplayChunks(gateway, "session");
+  expect(replay.map((chunk) => chunk.messageId)).toEqual([
+    "openclaw-replay-pending-1",
+    "openclaw-replay-1",
+    "openclaw-replay-seq-2",
+    "openclaw-replay-2",
+    "openclaw-replay-seq-2-2",
+  ]);
+  expect(new Set(replay.map((chunk) => chunk.messageId)).size).toBe(replay.length);
+});
+
 it.each([
   [undefined, false],
   [undefined, true],
