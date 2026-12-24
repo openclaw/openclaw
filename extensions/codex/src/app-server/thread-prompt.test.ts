@@ -207,6 +207,28 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
     expect(base).toContain(`"provider":"openai","modelId":"gpt-5.6-luna","promptMode":"full"`);
   });
 
+  it("offers a quiet stop or a self-directed next turn in a work-only thread", () => {
+    const params = { agentId: "main", modelId: "test", promptMode: "minimal" as const };
+    const config = { agents: { defaults: { continuation: { enabled: true } } } };
+    const options = {
+      dynamicTools: [
+        namespace([tool("continue_work")], CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE),
+      ],
+    };
+    const base = resolveCodexOpenClawBaseInstructions({ ...params, config }, options);
+    expect(base).toContain("Ask for another turn with `continue_work` while you finish this one");
+    expect(base).toContain(
+      "It's fine to stop exploring. If the user is still waiting for a result",
+    );
+    expect(base).not.toMatch(/`continue_delegate`|`request_compaction`|CONTINUE_WORK:/);
+    expect(resolveCodexOpenClawBaseInstructions({ ...params, config: {} }, options)).not.toContain(
+      "## Continuation & Delegation",
+    );
+    expect(
+      resolveCodexOpenClawBaseInstructions({ ...params, config }, { dynamicTools: [] }),
+    ).not.toContain("## Continuation & Delegation");
+  });
+
   it("resolves supervised guidance from the native provider without an outer plan", () => {
     const supervised = {
       agentId: "main",

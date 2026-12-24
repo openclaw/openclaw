@@ -2,6 +2,7 @@ import { isRestartEnabled } from "../config/commands.flags.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { describeSystemAgentConfigConflict } from "../system-agent/setup-config-snapshot.js";
 import { buildPromisedWorkPromptSection } from "./promised-work-prompt.js";
+import { continuationChoices } from "./system-prompt-continuation.js";
 import type { ProviderSystemPromptContribution } from "./system-prompt-contribution.js";
 import { buildOpenClawControlSection } from "./system-prompt-control.js";
 import { buildDocumentationSection } from "./system-prompt-documentation.js";
@@ -35,6 +36,9 @@ export function buildAgentHarnessBasePrompt(params: {
   const availableTools = new Set([...params.toolNames].map((name) => name.trim().toLowerCase()));
   const overrides = params.promptContribution?.sectionOverrides;
   const toolGuidance = listToolPromptGuidance(availableTools);
+  const choices = params.config?.agents?.defaults?.continuation?.enabled
+    ? continuationChoices(availableTools)
+    : [];
   const sections: (readonly (string | undefined | false)[])[] = [
     [HARNESS_IDENTITY, ""],
     [!isMinimal && COMMUNICATION_GUIDANCE],
@@ -45,6 +49,7 @@ export function buildAgentHarnessBasePrompt(params: {
         ? []
         : buildExecutionBiasSection(),
     buildPromisedWorkPromptSection(),
+    choices.length ? ["## Continuation & Delegation", ...choices, ""] : [],
     [normalizeProviderPromptBlock(params.promptContribution?.stablePrefix)],
     buildRuntimeContextSection(),
     [""],
