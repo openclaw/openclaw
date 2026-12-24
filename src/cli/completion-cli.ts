@@ -199,7 +199,8 @@ function generateZshArgs(cmd: Command): string {
         opt.required || opt.optional
           ? `${opt.optional ? "::" : ":"}${opt.attributeName()}:${choices ? `(${choices})` : ""}`
           : "";
-      const optionSpec = (flag: string) => (argument && flag.startsWith("--") ? `${flag}=` : flag);
+      const optionSpec = (flag: string) =>
+        argument ? `${flag}${flag.startsWith("--") ? "=" : "+"}` : flag;
       if (alternate) {
         return `"${visibility}(${name} ${alternate})"{${optionSpec(name)},${optionSpec(alternate)}}"[${desc}]${argument}"`;
       }
