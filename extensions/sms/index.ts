@@ -3,7 +3,7 @@ import { defineBundledChannelEntry } from "openclaw/plugin-sdk/channel-entry-con
 export default defineBundledChannelEntry({
   id: "sms",
   name: "SMS",
-  description: "Twilio SMS/MMS channel plugin for OpenClaw messages.",
+  description: "SMS/MMS channel plugin for OpenClaw messages.",
   importMetaUrl: import.meta.url,
   plugin: {
     specifier: "./channel-plugin-api.js",

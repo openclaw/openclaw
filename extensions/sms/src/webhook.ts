@@ -12,9 +12,22 @@ import {
 import { assertSmsCredentialOwnerAvailable } from "./credential-availability.js";
 import {
   createSmsDeliveryRecorder,
+  isSignalWireDeliveryStatusForm,
   isTwilioDeliveryStatusForm,
   type SmsDeliveryRecorder,
 } from "./delivery-observations.js";
+import {
+  describeSignalWireCallbackStatus,
+  isSignalWireInboundStatus,
+  parseSignalWireInboundForm,
+  readSignalWireWebhookForm,
+  resolveSignalWireWebhookRoute,
+  SIGNALWIRE_SIGNATURE_HEADER,
+  SignalWireWebhookFormError,
+  type SignalWireWebhookRoute,
+  verifySignalWireSignature,
+} from "./signalwire-webhook.js";
+import { isSameSignalWireProject } from "./signalwire.js";
 import {
   readTwilioWebhookForm,
   respondTwiml,
@@ -122,6 +135,81 @@ export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
     maxTrackedKeys: 1,
   });
   const deliveryCallbackKey = accountRouteRateLimitKey(params.account);
+
+  function logDeliveryVerdict(verdict: Awaited<ReturnType<SmsDeliveryRecorder["record"]>>) {
+    const messageSid = verdict.record.messageSid;
+    if (verdict.duplicate) {
+      params.log?.info?.(`SMS delivery callback ignored duplicate for message ${messageSid}`);
+    } else {
+      params.log?.info?.(
+        `SMS delivery observation ${verdict.record.status} recorded for message ${messageSid}`,
+      );
+    }
+  }
+
+  async function handleSignalWireRequest(request: {
+    form: Record<string, string>;
+    kind: SignalWireWebhookRoute["kind"];
+    res: ServerResponse;
+  }): Promise<true> {
+    const { form, res } = request;
+    if (request.kind === "status") {
+      if (!isSameSignalWireProject(form.AccountSid, params.account.accountSid)) {
+        params.log?.warn?.("SMS delivery callback ignored missing or mismatched project");
+        respondTwiml(res, 200);
+        return true;
+      }
+      if (deliveryCallbackRateLimiter.isRateLimited(deliveryCallbackKey)) {
+        params.log?.warn?.("SMS delivery callback rate limit exceeded");
+        respondTwiml(res, 503, "Service unavailable");
+        return true;
+      }
+      if (!isSignalWireDeliveryStatusForm(form)) {
+        params.log?.warn?.(
+          `SMS delivery callback ignored SignalWire status ${describeSignalWireCallbackStatus(form)}`,
+        );
+        respondTwiml(res, 200);
+        return true;
+      }
+      deliveryRecorder ??= createSmsDeliveryRecorder();
+      const verdict = await deliveryRecorder.record({ account: params.account, form });
+      logDeliveryVerdict(verdict);
+      res.setHeader(SMS_WEBHOOK_ACCEPTED_HEADER, SMS_WEBHOOK_ACCEPTED_VALUE);
+      respondTwiml(res, 200);
+      return true;
+    }
+    if (!isSignalWireInboundStatus(form)) {
+      params.log?.warn?.("SMS webhook ignored a SignalWire status form on the inbound route");
+      respondTwiml(res, 200);
+      return true;
+    }
+    const parsed = parseSignalWireInboundForm(form, params.account);
+    if (!parsed.ok) {
+      params.log?.warn?.(`SMS webhook ignored SignalWire message: ${parsed.reason}`);
+      respondTwiml(res, 200);
+      return true;
+    }
+    const senderKey = rateLimitKey({ account: params.account, subject: parsed.message.from });
+    if (inboundDispatchRateLimiter.isRateLimited(senderKey)) {
+      params.log?.warn?.("SMS webhook callback rate limit exceeded");
+      respondTwiml(res, 429, "Rate limit exceeded");
+      return true;
+    }
+    const aggregateKey = accountRouteRateLimitKey(params.account);
+    if (validatedInboundAggregateRateLimiter.isRateLimited(aggregateKey)) {
+      params.log?.warn?.(`SMS webhook aggregate rate limit exceeded for ${aggregateKey}`);
+      respondTwiml(res, 429, "Rate limit exceeded");
+      return true;
+    }
+    const verdict = await params.ingress.enqueue(form);
+    if (verdict.duplicate) {
+      params.log?.warn?.(`SMS webhook ignored replayed message ${parsed.message.messageSid}`);
+    }
+    res.setHeader(SMS_WEBHOOK_ACCEPTED_HEADER, SMS_WEBHOOK_ACCEPTED_VALUE);
+    respondTwiml(res, 200);
+    return true;
+  }
+
   return async (req: IncomingMessage, res: ServerResponse) => {
     if (req.method !== "POST") {
       respondTwiml(res, 405, "Method not allowed");
@@ -142,9 +230,13 @@ export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
     }
 
     let form: Record<string, string>;
+    let signalWireRoute: SignalWireWebhookRoute | undefined;
     try {
       try {
-        form = await readTwilioWebhookForm(req);
+        form =
+          params.account.provider === "signalwire"
+            ? await readSignalWireWebhookForm(req)
+            : await readTwilioWebhookForm(req);
       } catch (error) {
         if (isRequestBodyLimitError(error, "PAYLOAD_TOO_LARGE")) {
           await sendHttpRequestRejection(req, res, 413, "Payload too large", TWIML_CONTENT_TYPE);
@@ -161,11 +253,37 @@ export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
           );
           return true;
         }
+        if (error instanceof SignalWireWebhookFormError) {
+          if (invalidRequestRateLimited) {
+            return rejectInvalidRequestRateLimit({ key: clientAddressKey, log: params.log, res });
+          }
+          params.log?.warn?.("SMS webhook rejected a malformed SignalWire request");
+          respondTwiml(res, 400, "Bad request");
+          return true;
+        }
         throw error;
       }
       assertSmsCredentialOwnerAvailable(params.account);
 
-      if (!params.account.dangerouslyDisableSignatureValidation) {
+      if (params.account.provider === "signalwire") {
+        signalWireRoute = resolveSignalWireWebhookRoute(req.url, params.account.publicWebhookUrl);
+        const ok =
+          signalWireRoute !== undefined &&
+          verifySignalWireSignature({
+            signature: headerValue(req.headers[SIGNALWIRE_SIGNATURE_HEADER]),
+            url: signalWireRoute.url,
+            signingKey: params.account.webhookSigningKey,
+            form,
+          });
+        if (!ok) {
+          if (invalidRequestRateLimited) {
+            return rejectInvalidRequestRateLimit({ key: clientAddressKey, log: params.log, res });
+          }
+          params.log?.warn?.("SMS webhook rejected invalid SignalWire signature");
+          respondTwiml(res, 403, "Invalid signature");
+          return true;
+        }
+      } else if (!params.account.dangerouslyDisableSignatureValidation) {
         const ok = verifyTwilioSignature({
           signature: headerValue(req.headers["x-twilio-signature"]),
           url: resolveTwilioWebhookSignatureUrl({
@@ -191,6 +309,10 @@ export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
     } finally {
       clientInFlightLimiter.release(clientAddressKey);
       preAuthInFlightLimiter.release(preAuthInFlightKey);
+    }
+
+    if (signalWireRoute) {
+      return await handleSignalWireRequest({ form, kind: signalWireRoute.kind, res });
     }
 
     if (isTwilioDeliveryStatusForm(form)) {
@@ -222,13 +344,7 @@ export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
       }
       deliveryRecorder ??= createSmsDeliveryRecorder();
       const verdict = await deliveryRecorder.record({ account: params.account, form });
-      if (verdict.duplicate) {
-        params.log?.info?.(`SMS delivery callback ignored duplicate for message ${messageSid}`);
-      } else {
-        params.log?.info?.(
-          `SMS delivery observation ${verdict.record.status} recorded for message ${messageSid}`,
-        );
-      }
+      logDeliveryVerdict(verdict);
       res.setHeader(SMS_WEBHOOK_ACCEPTED_HEADER, SMS_WEBHOOK_ACCEPTED_VALUE);
       respondTwiml(res, 200);
       return true;

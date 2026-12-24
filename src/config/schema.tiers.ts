@@ -98,7 +98,8 @@ channels.slack.channels.*.enabled channels.slack.channels.*.requireMention
 channels.slack.channels.*.users channels.slack.dm.enabled channels.slack.relay.authToken
 channels.slack.requireMention channels.slack.signingSecret channels.slack.userTokenReadOnly
 channels.slack.accounts.*.relay.authToken channels.slack.accounts.*.signingSecret
-channels.sms.accounts.*.authToken channels.sms.authToken
+channels.sms.accounts.*.authToken channels.sms.accounts.*.webhookSigningKey
+channels.sms.authToken channels.sms.webhookSigningKey
 channels.telegram.botToken channels.telegram.direct.*.allowFrom channels.telegram.direct.*.dmPolicy
 channels.telegram.direct.*.enabled channels.telegram.groups.*.allowFrom
 channels.telegram.groups.*.enabled channels.telegram.groups.*.groupPolicy

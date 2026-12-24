@@ -75,6 +75,28 @@ export function parseSmsPublicWebhookUrl(value: string): URL | undefined {
   return url;
 }
 
+export function isSmsPublicHttpsUrl(value: string): boolean {
+  return !value.includes("#") && parseSmsPublicWebhookUrl(value)?.protocol === "https:";
+}
+
+export const SIGNALWIRE_STATUS_CALLBACK_PARAM = "openclaw_sms_event";
+const SIGNALWIRE_STATUS_CALLBACK_VALUE = "status";
+
+export function resolveSignalWireStatusCallbackUrl(publicWebhookUrl: string): string {
+  const baseUrl = publicWebhookUrl.trim();
+  if (!isSmsPublicHttpsUrl(baseUrl)) {
+    return "";
+  }
+  const queryIndex = baseUrl.indexOf("?");
+  const query = queryIndex === -1 ? "" : baseUrl.slice(queryIndex + 1);
+  if (new URLSearchParams(query).has(SIGNALWIRE_STATUS_CALLBACK_PARAM)) {
+    return "";
+  }
+  const separator = queryIndex === -1 ? "?" : query ? "&" : "";
+  const callbackUrl = `${baseUrl}${separator}${SIGNALWIRE_STATUS_CALLBACK_PARAM}=${SIGNALWIRE_STATUS_CALLBACK_VALUE}`;
+  return callbackUrl.length > SMS_STATUS_CALLBACK_MAX_LENGTH ? "" : callbackUrl;
+}
+
 function parseTwilioRetryPolicies(overrides: URLSearchParams): string[] {
   const policies = overrides
     .getAll("rp")

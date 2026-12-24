@@ -9,6 +9,10 @@ import { dispatchSmsInboundEvent, type SmsChannelRuntime } from "./inbound.js";
 import { looksLikeSmsPhoneNumber, normalizeSmsPhoneNumber } from "./phone.js";
 import { getSmsRuntime } from "./runtime.js";
 import {
+  parseSignalWireInboundForm,
+  resolveSignalWireIngressIdentity,
+} from "./signalwire-webhook.js";
+import {
   buildTwilioInboundMessage,
   resolveTwilioInboundSender,
   resolveTwilioMessageSid,
@@ -31,10 +35,26 @@ export type SmsIngressLog = Partial<Record<"info" | "warn" | "error", (message: 
 
 class SmsIngressPermanentError extends Error {}
 
+function resolveTwilioIngressIdentity(form: Record<string, string>) {
+  const eventId = resolveTwilioMessageSid(form);
+  if (!eventId) {
+    return undefined;
+  }
+  const sender = resolveTwilioInboundSender(form);
+  return { eventId, laneKey: sender ? `sender:${sender}` : `event:${eventId}` };
+}
+
 function parseSmsIngressForm(
   form: Record<string, string>,
   account: ResolvedSmsAccount,
 ): SmsInboundMessage {
+  if (account.provider === "signalwire") {
+    const parsed = parseSignalWireInboundForm(form, account);
+    if (!parsed.ok) {
+      throw new SmsIngressPermanentError("SMS ingress payload is invalid.");
+    }
+    return parsed.message;
+  }
   const message = buildTwilioInboundMessage(form);
   if (!message) {
     throw new SmsIngressPermanentError("SMS ingress payload is invalid.");
@@ -112,15 +132,17 @@ export function createSmsIngressSpool(params: {
   >({
     queue,
     inspect: (form, context) => {
-      const eventId = resolveTwilioMessageSid(form);
-      if (!eventId) {
+      const identity =
+        params.account.provider === "signalwire"
+          ? resolveSignalWireIngressIdentity(form)
+          : resolveTwilioIngressIdentity(form);
+      if (!identity) {
         if (context.phase === "claim") {
           throw new SmsIngressPermanentError("SMS ingress payload is invalid.");
         }
         throw new Error("SMS webhook is missing MessageSid.");
       }
-      const sender = resolveTwilioInboundSender(form);
-      return { eventId, laneKey: sender ? `sender:${sender}` : `event:${eventId}` };
+      return identity;
     },
     payload: {
       version: SMS_INGRESS_PAYLOAD_VERSION,

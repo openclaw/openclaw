@@ -263,6 +263,12 @@ async function requestTwilioApi(params: {
   init?: Omit<RequestInit, "headers"> & { headers?: Record<string, string> };
   timeoutMs?: number;
 }): Promise<string> {
+  if (params.account.provider !== "twilio") {
+    throw new PlatformMessageNotDispatchedError("The Twilio API requires a Twilio SMS account.", {
+      cause: undefined,
+      retryable: false,
+    });
+  }
   const baseUrl =
     params.api === "accounts"
       ? `${TWILIO_ACCOUNTS_URL}/${encodeURIComponent(params.account.accountSid)}`

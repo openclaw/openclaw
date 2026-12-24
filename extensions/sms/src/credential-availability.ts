@@ -10,7 +10,18 @@ export function assertSmsCredentialOwnerAvailable(account: ResolvedSmsAccount): 
     return;
   }
   const current = resolveSmsAccount(runtimeConfig, account.accountId);
-  if (current.accountSid !== account.accountSid || current.authToken !== account.authToken) {
+  if (
+    current.provider !== account.provider ||
+    current.accountSid !== account.accountSid ||
+    current.authToken !== account.authToken ||
+    (account.provider === "signalwire" &&
+      (!current.enabled ||
+        current.signalwireSpaceUrl !== account.signalwireSpaceUrl ||
+        current.webhookSigningKey !== account.webhookSigningKey ||
+        current.fromNumber !== account.fromNumber ||
+        current.webhookPath !== account.webhookPath ||
+        current.publicWebhookUrl !== account.publicWebhookUrl))
+  ) {
     throw new Error(`SMS credentials changed for ${account.accountId}; retry the operation.`);
   }
 }

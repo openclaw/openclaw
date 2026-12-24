@@ -7,7 +7,10 @@ import {
 } from "openclaw/plugin-sdk/gateway-runtime";
 import { registerPluginHttpRoute } from "openclaw/plugin-sdk/webhook-ingress";
 import { createSmsIngressSpool, type SmsIngressLog } from "./ingress-spool.js";
-import { resolveTwilioStatusCallbackUrl } from "./public-webhook-url.js";
+import {
+  resolveSignalWireStatusCallbackUrl,
+  resolveTwilioStatusCallbackUrl,
+} from "./public-webhook-url.js";
 import type { ResolvedSmsAccount } from "./types.js";
 import { createSmsWebhookHandler, type SmsWebhookHandlerParams } from "./webhook.js";
 
@@ -57,7 +60,46 @@ function stopSmsWebhookRoute(webhookPath: string, route: SmsActiveRoute): Promis
   return stopTask;
 }
 
+function collectSmsPolicyWarnings(account: ResolvedSmsAccount): string[] {
+  const warnings: string[] = [];
+  if (account.dmPolicy === "allowlist" && account.allowFrom.length === 0) {
+    warnings.push("- SMS: dmPolicy=allowlist with empty allowFrom rejects every sender.");
+  }
+  if (account.dmPolicy === "open" && !account.allowFrom.includes("*")) {
+    warnings.push('- SMS: dmPolicy=open should set allowFrom=["*"] or explicit sender numbers.');
+  }
+  return warnings;
+}
+
+function collectSignalWireStartupWarnings(account: ResolvedSmsAccount): string[] {
+  const warnings: string[] = [];
+  if (
+    !account.accountSid ||
+    !account.authToken ||
+    !account.signalwireSpaceUrl ||
+    !account.fromNumber ||
+    !account.webhookSigningKey
+  ) {
+    warnings.push(
+      "- SMS: SignalWire accountSid, authToken, signalwireSpaceUrl, fromNumber, and webhookSigningKey are required.",
+    );
+  }
+  if (!resolveSignalWireStatusCallbackUrl(account.publicWebhookUrl)) {
+    warnings.push(
+      "- SMS: publicWebhookUrl is required as an HTTPS URL for SignalWire signature validation.",
+    );
+  }
+  warnings.push(...collectSmsPolicyWarnings(account));
+  warnings.push(
+    "- SMS: SignalWire inbound MMS accepts JPEG, PNG, GIF, and text attachments; outbound MMS supports one JPEG, PNG, or GIF up to 500,000 bytes including the caption.",
+  );
+  return warnings;
+}
+
 export function collectSmsStartupWarnings(account: ResolvedSmsAccount): string[] {
+  if (account.provider === "signalwire") {
+    return collectSignalWireStartupWarnings(account);
+  }
   const warnings: string[] = [];
   if (
     !account.accountSid ||
@@ -80,12 +122,7 @@ export function collectSmsStartupWarnings(account: ResolvedSmsAccount): string[]
       "- SMS: publicWebhookUrl must be a properly encoded absolute HTTP(S) URL with a valid hostname, no embedded credentials, and remain within OpenClaw's 4,000-character callback safety limit; OpenClaw will omit the per-message delivery callback until fixed.",
     );
   }
-  if (account.dmPolicy === "allowlist" && account.allowFrom.length === 0) {
-    warnings.push("- SMS: dmPolicy=allowlist with empty allowFrom rejects every sender.");
-  }
-  if (account.dmPolicy === "open" && !account.allowFrom.includes("*")) {
-    warnings.push('- SMS: dmPolicy=open should set allowFrom=["*"] or explicit sender numbers.');
-  }
+  warnings.push(...collectSmsPolicyWarnings(account));
   return warnings;
 }
 

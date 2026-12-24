@@ -102,6 +102,7 @@ export type HostedOutboundMediaStore = {
     mediaAccess?: OutboundMediaAccess;
     proxyUrl?: string;
     requestInit?: RequestInit;
+    optimizeImages?: boolean;
     validateBeforePersist?: (media: {
       buffer: Buffer;
       contentType?: string;
@@ -422,6 +423,7 @@ export function createHostedOutboundMediaStore(
         mediaAccess: params.mediaAccess,
         ...(params.proxyUrl ? { proxyUrl: params.proxyUrl } : {}),
         ...(params.requestInit ? { requestInit: params.requestInit } : {}),
+        ...(params.optimizeImages !== undefined ? { optimizeImages: params.optimizeImages } : {}),
       });
       await params.validateBeforePersist?.(media);
       const id = createId();

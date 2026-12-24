@@ -70,6 +70,8 @@ If the platform must fetch media from a public URL, use `createHostedOutboundMed
 - When the store is full, `overflowPolicy: "evict-oldest"` (the default) removes the oldest item. Use
   `"reject-new"`, on both backing stores too, when a URL must stay valid until it expires.
 - Use `validateBeforePersist` to inspect the bytes and throw to reject them. Treat the buffer as read-only.
+- By default, images can be resized or re-encoded to fit `maxBytes`. Pass `optimizeImages: false` to keep
+  the original bytes and reject images that don't fit.
 
 ### Inbound attachments and local files
 

@@ -3,31 +3,28 @@ import {
   resolveChannelMediaMaxBytes,
 } from "openclaw/plugin-sdk/account-helpers";
 import { normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
-import {
-  DEFAULT_ACCOUNT_ID,
-  hasConfiguredAccountValue,
-  resolveAccountEntry,
-  type OpenClawConfig,
-} from "openclaw/plugin-sdk/account-resolution";
+import { DEFAULT_ACCOUNT_ID, type OpenClawConfig } from "openclaw/plugin-sdk/account-resolution";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import {
-  hasConfiguredSecretInput,
   resolveSecretInputString,
   type SecretInputStringResolution,
   type SecretInputStringResolutionMode,
 } from "openclaw/plugin-sdk/secret-input";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  getSignalWireWebhookPathIssue,
+  getSmsChannelConfig,
+  getSmsProviderConfigIssues,
+  hasConfiguredTwilioSmsAccount,
+  hasSmsBaseAccount,
+  readSmsAccountConfig,
+} from "./account-config.js";
 import { normalizeSmsAllowFrom, normalizeSmsPhoneNumber } from "./phone.js";
 import { parseSmsPublicWebhookUrl } from "./public-webhook-url.js";
 import type { ResolvedSmsAccount, SmsChannelConfig } from "./types.js";
 
 const CHANNEL_ID = "sms";
-const DEFAULT_WEBHOOK_PATH = "/webhooks/sms";
 const DEFAULT_TEXT_CHUNK_LIMIT = 1500;
-
-function getChannelConfig(cfg: OpenClawConfig): SmsChannelConfig | undefined {
-  return cfg?.channels?.[CHANNEL_ID] as SmsChannelConfig | undefined;
-}
 
 function parseList(raw: unknown): string[] {
   if (!raw) {
@@ -51,35 +48,12 @@ function parseTextChunkLimit(raw: unknown): number {
   return DEFAULT_TEXT_CHUNK_LIMIT;
 }
 
-function firstNonBlankEnv(...values: Array<string | undefined>): string | undefined {
-  return values.find((value) => value?.trim());
-}
-
-function hasBaseAccount(channelCfg: SmsChannelConfig | undefined): boolean {
-  return (
-    [
-      channelCfg?.accountSid,
-      channelCfg?.fromNumber,
-      channelCfg?.messagingServiceSid,
-      process.env.TWILIO_ACCOUNT_SID,
-      process.env.TWILIO_AUTH_TOKEN,
-      process.env.TWILIO_PHONE_NUMBER,
-      process.env.TWILIO_SMS_FROM,
-      process.env.TWILIO_MESSAGING_SERVICE_SID,
-    ].some((value) => hasConfiguredAccountValue(value)) ||
-    hasConfiguredSecretInput(channelCfg?.authToken)
-  );
-}
-
-const {
-  listAccountIds: listSmsAccountIds,
-  resolveDefaultAccountId: resolveDefaultSmsAccountId,
-  resolveAccountConfig: resolveMergedSmsAccountConfig,
-} = createAccountListHelpers<Record<string, unknown> & SmsChannelConfig>(CHANNEL_ID, {
-  fallbackAccountIdWhenEmpty: false,
-  hasImplicitDefaultAccount: (cfg) => hasBaseAccount(getChannelConfig(cfg)),
-  omitKeys: ["defaultAccount"],
-});
+const { listAccountIds: listSmsAccountIds, resolveDefaultAccountId: resolveDefaultSmsAccountId } =
+  createAccountListHelpers<Record<string, unknown> & SmsChannelConfig>(CHANNEL_ID, {
+    fallbackAccountIdWhenEmpty: false,
+    hasImplicitDefaultAccount: (cfg) => hasSmsBaseAccount(getSmsChannelConfig(cfg), process.env),
+    omitKeys: ["defaultAccount"],
+  });
 
 export { listSmsAccountIds, resolveDefaultSmsAccountId };
 
@@ -94,90 +68,126 @@ function readSmsAccount(
   cfg: OpenClawConfig,
   accountId: string | null | undefined,
   mode: SecretInputStringResolutionMode,
-): { account: ResolvedSmsAccount; tokenStatus: SecretInputStringResolution["status"] } {
-  const channelCfg = getChannelConfig(cfg) ?? {};
+): {
+  account: ResolvedSmsAccount;
+  configured: boolean;
+  tokenStatus: SecretInputStringResolution["status"];
+  signingKeyStatus?: SecretInputStringResolution["status"];
+} {
+  const channel = getSmsChannelConfig(cfg);
   const id = normalizeOptionalAccountId(accountId) ?? resolveDefaultSmsAccountId(cfg);
-  const accountConfig = resolveAccountEntry(channelCfg.accounts, id);
-  const merged = resolveMergedSmsAccountConfig(cfg, id);
-
-  const useEnvFallbacks = id === DEFAULT_ACCOUNT_ID;
-  const envAccountSid = useEnvFallbacks ? process.env.TWILIO_ACCOUNT_SID : undefined;
-  const envAuthToken = useEnvFallbacks ? process.env.TWILIO_AUTH_TOKEN : undefined;
-  const envFromNumber = useEnvFallbacks
-    ? firstNonBlankEnv(process.env.TWILIO_PHONE_NUMBER, process.env.TWILIO_SMS_FROM)
-    : undefined;
-  const envMessagingServiceSid = useEnvFallbacks
-    ? process.env.TWILIO_MESSAGING_SERVICE_SID
-    : undefined;
-  const envWebhookPath = useEnvFallbacks ? process.env.SMS_WEBHOOK_PATH : undefined;
-  const envPublicWebhookUrl = useEnvFallbacks ? process.env.SMS_PUBLIC_WEBHOOK_URL : undefined;
-  const envAllowFrom = useEnvFallbacks ? process.env.SMS_ALLOWED_USERS : undefined;
-  const envTextChunkLimit = useEnvFallbacks ? process.env.SMS_TEXT_CHUNK_LIMIT : undefined;
-  const envDisableSignatureValidation = useEnvFallbacks
-    ? process.env.SMS_DANGEROUSLY_DISABLE_SIGNATURE_VALIDATION
-    : undefined;
-
-  const webhookPath = (merged.webhookPath ?? envWebhookPath ?? DEFAULT_WEBHOOK_PATH).trim();
-  const publicWebhookUrl = (merged.publicWebhookUrl ?? envPublicWebhookUrl ?? "").trim();
+  const { account: merged, provider, webhookPath } = readSmsAccountConfig(channel, id, process.env);
+  const path = id === DEFAULT_ACCOUNT_ID ? "channels.sms" : `channels.sms.accounts.${id}`;
+  if (!provider) {
+    throw new Error(`${path}.provider must be "twilio" or "signalwire".`);
+  }
+  const enabled = merged.enabled !== false;
+  const issues = getSmsProviderConfigIssues(merged, provider, provider === "signalwire");
+  if (provider === "signalwire" && enabled) {
+    const conflict = getSignalWireWebhookPathIssue(channel, id, webhookPath, process.env);
+    if (conflict) {
+      issues.push(conflict);
+    }
+  }
+  if (mode === "strict" && enabled && issues.length) {
+    throw new Error(issues.map(({ field, message }) => `${path}.${field}: ${message}`).join(" "));
+  }
+  const secretMode = provider === "signalwire" && !enabled ? "inspect" : mode;
   const authToken = resolveSecretInputString({
-    value: merged.authToken ?? envAuthToken,
-    path:
-      id === DEFAULT_ACCOUNT_ID
-        ? "channels.sms.authToken"
-        : `channels.sms.accounts.${id}.authToken`,
-    mode,
+    value: merged.authToken,
+    path: `${path}.authToken`,
+    mode: secretMode,
   });
+  const signingKey =
+    provider === "signalwire"
+      ? resolveSecretInputString({
+          value: merged.webhookSigningKey,
+          path: `${path}.webhookSigningKey`,
+          mode: secretMode,
+        })
+      : undefined;
+  const env = id === DEFAULT_ACCOUNT_ID ? process.env : {};
   const account: ResolvedSmsAccount = {
     accountId: id,
-    enabled: channelCfg.enabled !== false && accountConfig?.enabled !== false,
-    accountSid: (merged.accountSid ?? envAccountSid ?? "").trim(),
+    enabled,
+    provider,
+    accountSid: (merged.accountSid ?? "").trim(),
     authToken: authToken.value ?? "",
-    fromNumber: normalizeSmsPhoneNumber(merged.fromNumber ?? envFromNumber ?? ""),
-    messagingServiceSid: (merged.messagingServiceSid ?? envMessagingServiceSid ?? "").trim(),
+    ...(provider === "signalwire"
+      ? {
+          signalwireSpaceUrl: merged.signalwireSpaceUrl?.toLowerCase(),
+          webhookSigningKey: signingKey?.value,
+        }
+      : {}),
+    fromNumber:
+      provider === "signalwire"
+        ? (merged.fromNumber ?? "")
+        : normalizeSmsPhoneNumber(merged.fromNumber ?? ""),
+    messagingServiceSid: (merged.messagingServiceSid ?? "").trim(),
     defaultTo: normalizeSmsPhoneNumber(merged.defaultTo ?? ""),
-    webhookPath: webhookPath || DEFAULT_WEBHOOK_PATH,
-    publicWebhookUrl,
-    dangerouslyDisableSignatureValidation:
-      merged.dangerouslyDisableSignatureValidation === true ||
-      envDisableSignatureValidation === "true",
+    webhookPath,
+    publicWebhookUrl: merged.publicWebhookUrl ?? "",
+    dangerouslyDisableSignatureValidation: merged.dangerouslyDisableSignatureValidation === true,
     dmPolicy: merged.dmPolicy ?? "pairing",
-    allowFrom: parseList(merged.allowFrom ?? envAllowFrom),
-    textChunkLimit: parseTextChunkLimit(merged.textChunkLimit ?? envTextChunkLimit),
+    allowFrom: parseList(merged.allowFrom ?? env.SMS_ALLOWED_USERS),
+    textChunkLimit: parseTextChunkLimit(merged.textChunkLimit ?? env.SMS_TEXT_CHUNK_LIMIT),
     mediaMaxBytes: resolveChannelMediaMaxBytes({
       cfg,
       accountId: id,
       resolveChannelLimitMb: () => merged.mediaMaxMb,
     }),
   };
-  return { account, tokenStatus: authToken.status };
+  return {
+    account,
+    configured:
+      issues.length === 0 && (provider === "signalwire" || hasConfiguredTwilioSmsAccount(merged)),
+    tokenStatus: authToken.status,
+    signingKeyStatus: signingKey?.status,
+  };
 }
 
 export function inspectSmsAccount(cfg: OpenClawConfig, accountId?: string | null) {
-  const { account, tokenStatus } = readSmsAccount(cfg, accountId, "inspect");
-  const configured = Boolean(
-    account.accountSid &&
-    tokenStatus !== "missing" &&
-    (account.fromNumber || account.messagingServiceSid),
+  const { account, configured, tokenStatus, signingKeyStatus } = readSmsAccount(
+    cfg,
+    accountId,
+    "inspect",
   );
   return {
     accountId: account.accountId,
+    provider: account.provider,
     name: account.fromNumber || account.messagingServiceSid || "SMS",
     enabled: account.enabled,
     configured,
     tokenStatus,
+    ...(signingKeyStatus ? { signingKeyStatus } : {}),
     webhookPath: account.webhookPath,
-    signatureValidation: account.dangerouslyDisableSignatureValidation
-      ? "configured"
-      : !account.publicWebhookUrl
-        ? "missing-public-url"
-        : parseSmsPublicWebhookUrl(account.publicWebhookUrl)
+    signatureValidation:
+      account.provider === "signalwire"
+        ? configured
           ? "configured"
-          : "invalid-public-url",
+          : "unconfigured"
+        : account.dangerouslyDisableSignatureValidation
+          ? "configured"
+          : !account.publicWebhookUrl
+            ? "missing-public-url"
+            : parseSmsPublicWebhookUrl(account.publicWebhookUrl)
+              ? "configured"
+              : "invalid-public-url",
   };
 }
 
 export function isSmsAccountConfigured(account: ResolvedSmsAccount): boolean {
-  return Boolean(
-    account.accountSid && account.authToken && (account.fromNumber || account.messagingServiceSid),
-  );
+  if (account.provider === "signalwire") {
+    return (
+      getSmsProviderConfigIssues(
+        {
+          ...account,
+          messagingServiceSid: account.messagingServiceSid || undefined,
+        },
+        account.provider,
+        true,
+      ).length === 0
+    );
+  }
+  return hasConfiguredTwilioSmsAccount(account);
 }

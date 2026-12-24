@@ -18,6 +18,7 @@ export const advanceSmsTestAccountId = (): string => `test-${++testAccountSequen
 export const createSmsTestAccount = (overrides: Partial<Account> = {}): Account => ({
   accountId: `test-${testAccountSequence}`,
   enabled: true,
+  provider: "twilio",
   accountSid: "AC123",
   authToken: "secret",
   fromNumber: SMS_TEST_FROM,
@@ -31,6 +32,22 @@ export const createSmsTestAccount = (overrides: Partial<Account> = {}): Account 
   textChunkLimit: 1500,
   ...overrides,
 });
+
+export const SIGNALWIRE_TEST_PROJECT = "11111111-2222-4333-8444-555555555555";
+export const SIGNALWIRE_TEST_SIGNING_KEY = "PSKtestsigningkey0000000000000000";
+
+export const createSignalWireTestAccount = (overrides: Partial<Account> = {}): Account =>
+  createSmsTestAccount({
+    provider: "signalwire",
+    accountSid: SIGNALWIRE_TEST_PROJECT,
+    authToken: "signalwire-api-token",
+    signalwireSpaceUrl: "sample.signalwire.com",
+    webhookSigningKey: SIGNALWIRE_TEST_SIGNING_KEY,
+    fromNumber: "+12505550199",
+    webhookPath: "/webhooks/sms/signalwire",
+    publicWebhookUrl: "https://gateway.example.com/webhooks/sms/signalwire",
+    ...overrides,
+  });
 
 export const createSmsTestDeliveryRecorder = (
   record = vi.fn<SmsDeliveryRecorder["record"]>(async ({ account, form }) => ({

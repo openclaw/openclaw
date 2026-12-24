@@ -8,7 +8,7 @@ import {
   type SmsDeliveryRecord,
 } from "./delivery-observations.js";
 import type { ResolvedSmsAccount } from "./types.js";
-import { createSmsTestAccount } from "./webhook.test-support.js";
+import { createSignalWireTestAccount, createSmsTestAccount } from "./webhook.test-support.js";
 
 const getSmsRuntime = vi.hoisted(() => vi.fn());
 vi.mock("./runtime.js", async (importOriginal) => ({
@@ -27,7 +27,7 @@ type ObservationStore = Required<
   Pick<PluginStateKeyedStore<SmsDeliveryRecord>, "observe" | "compareAndApply" | "entries">
 >;
 
-function createStore(): ObservationStore {
+function createStore(register = true): ObservationStore {
   const values = new Map<string, SmsDeliveryRecord>();
   const observe = (key: string) => ({
     value: structuredClone(values.get(key)),
@@ -52,8 +52,19 @@ function createStore(): ObservationStore {
     entries: async () =>
       [...values].map(([key, value]) => ({ key, value, createdAt: value.lastObservedAt })),
   };
-  getSmsRuntime.mockReturnValue({ state: { openKeyedStore: () => store } });
+  if (register) {
+    getSmsRuntime.mockReturnValue({ state: { openKeyedStore: () => store } });
+  }
   return store;
+}
+
+function createProviderStores() {
+  const stores = { twilio: createStore(false), signalwire: createStore(false) };
+  const openKeyedStore = vi.fn(({ namespace }: { namespace: string }) =>
+    namespace === "signalwire-delivery-observations-v1" ? stores.signalwire : stores.twilio,
+  );
+  getSmsRuntime.mockReturnValue({ state: { openKeyedStore } });
+  return { ...stores, openKeyedStore };
 }
 
 async function latestRecord(): Promise<SmsDeliveryRecord> {
@@ -302,5 +313,94 @@ describe("SMS delivery observations", () => {
     };
     expect(firstOpen).toHaveBeenCalledExactlyOnceWith(expectedOptions);
     expect(secondOpen).toHaveBeenCalledExactlyOnceWith(expectedOptions);
+  });
+
+  describe("SignalWire", () => {
+    const signalWire = createSignalWireTestAccount();
+    const messageSid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+    const recordSignalWire = async (fields: Record<string, string>, observedAt = 100) => {
+      using now = vi.spyOn(Date, "now");
+      now.mockReturnValue(observedAt);
+      return await createSmsDeliveryRecorder().record({
+        account: signalWire,
+        form: { MessageSid: messageSid, ...fields },
+      });
+    };
+
+    it("stores callbacks in a separate namespace without message content", async () => {
+      const stores = createProviderStores();
+      await recordCallback(statusForm("delivered", { MessageSid: messageSid }));
+      const result = await recordSignalWire({
+        MessageStatus: "undelivered",
+        ErrorCode: "30003",
+        AccountSid: signalWire.accountSid,
+        From: "+15557654321",
+        To: "+15551234567",
+        Body: "private message",
+      });
+
+      expect(result.record).toMatchObject({
+        messageSid,
+        status: "undelivered",
+        observations: [{ source: "callback", status: "undelivered", errorCode: "30003" }],
+      });
+      expect(JSON.stringify(result.record)).not.toMatch(/\+1555|private message/);
+      expect(JSON.stringify(result.record)).not.toContain(signalWire.accountSid);
+      expect(stores.openKeyedStore.mock.calls.map(([options]) => options.namespace)).toEqual([
+        "twilio-delivery-observations-v1",
+        "signalwire-delivery-observations-v1",
+      ]);
+      await expect(listRecentSmsDeliveryRecords(createAccount())).resolves.toMatchObject([
+        { messageSid, status: "delivered" },
+      ]);
+      await expect(
+        listRecentSmsDeliveryRecords(
+          createSignalWireTestAccount({ accountSid: signalWire.accountSid.toUpperCase() }),
+        ),
+      ).resolves.toMatchObject([{ messageSid, status: "undelivered" }]);
+    });
+
+    it.each([
+      ["an inbound status", { MessageStatus: "received" }],
+      ["an unknown status", { MessageStatus: "read" }],
+      ["a malformed message ID", { MessageStatus: "sent", MessageSid: "bad id" }],
+    ])("rejects %s", async (_name, fields) => {
+      const stores = createProviderStores();
+      await expect(recordSignalWire(fields)).rejects.toThrow(
+        "Invalid SignalWire delivery status callback.",
+      );
+      expect(stores.openKeyedStore).not.toHaveBeenCalled();
+    });
+
+    it("keeps the MMS flag, drops malformed error codes, and never downgrades", async () => {
+      createProviderStores();
+      await recordSignalWire({ MessageStatus: "sent", ErrorCode: "<bad code>" }, 100);
+      {
+        using now = vi.spyOn(Date, "now");
+        now.mockReturnValue(200);
+        await recordInitialSmsDeliveryResult({
+          account: signalWire,
+          result: { sid: messageSid, to: "+15551234567", status: "queued" },
+          mms: true,
+        });
+      }
+      await recordSignalWire({ MessageStatus: "delivered", NumMedia: "0" }, 300);
+
+      const [record] = await listRecentSmsDeliveryRecords(signalWire);
+      expect(record).toMatchObject({ status: "delivered", mms: true, lastObservedAt: 300 });
+      expect(record?.observations.map(({ status }) => status)).toEqual([
+        "sent",
+        "queued",
+        "delivered",
+      ]);
+      expect(record?.observations[0]).not.toHaveProperty("errorCode");
+    });
+
+    it("marks MMS from callback media counts", async () => {
+      createProviderStores();
+      const result = await recordSignalWire({ MessageStatus: "queued", NumMedia: "1" });
+      expect(result.record.mms).toBe(true);
+    });
   });
 });
