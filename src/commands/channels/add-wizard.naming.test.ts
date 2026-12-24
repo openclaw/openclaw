@@ -81,7 +81,10 @@ it.each([
   persisted.length = 0;
   const text = vi.fn(async () => "Help desk");
   await runChannelsAddWizardFlow({
-    writeSnapshot: { snapshot: createTestConfigSnapshot({ channels }), writeOptions: {} },
+    writeSnapshot: {
+      snapshot: createTestConfigSnapshot({ channels, gateway: { mode: "remote" } }),
+      writeOptions: {},
+    },
     runtime: createNonExitingRuntime(),
     prompter: createWizardPrompter({
       confirm: vi.fn(async ({ message }) => message.startsWith("Name these")),

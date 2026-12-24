@@ -33,7 +33,7 @@ import { parseAccountSelector } from "./account-selector.js";
 import { persistChannelPluginConfig } from "./plugin-config-persistence.js";
 import { channelLabel } from "./runtime-label.js";
 import { requireValidConfigForWrite } from "./shared.js";
-import { prepareAddedChannelStart } from "./start-added-account.js";
+import { startReaddedAccounts } from "./start-readded-accounts.js";
 
 const loadOnboardChannels = createLazyPromise(() => import("../../flows/channel-setup.js"));
 
@@ -287,11 +287,6 @@ export async function channelsAddCommand(
           channel: selectedChannel,
         });
 
-        const startAddedAccount = await prepareAddedChannelStart({
-          previousConfig: cfg,
-          targets: [{ channel: selectedChannel, accountId: applied.accountId }],
-          runtime,
-        });
         const committed = await persistChannelPluginConfig({
           cfg: nextConfig,
           setup: {
@@ -304,6 +299,11 @@ export async function channelsAddCommand(
           baseHash: writeSnapshot.snapshot.hash,
           runtime,
         });
+        await startReaddedAccounts(
+          cfg,
+          [{ channel: selectedChannel, accountId: applied.accountId }],
+          runtime,
+        );
         runtime.log(
           `Added ${plugin.meta.label ?? channelLabel(selectedChannel)} account "${applied.accountId}".`,
         );
@@ -329,7 +329,6 @@ export async function channelsAddCommand(
             ...effectContext(),
           });
         }
-        await startAddedAccount?.();
       },
     );
   } catch (err) {

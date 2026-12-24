@@ -86,14 +86,7 @@ openclaw channels remove --channel telegram
 openclaw channels remove --channel telegram --delete
 ```
 
-`remove` turns the account off and keeps its settings. `--delete` removes the settings without asking. A running Gateway stops the account first.
-
-When you add a deleted account back with `channels add`, the command asks a running local Gateway to start it, even if you had stopped it manually. If it cannot confirm the start, it prints a command to run next. These cases need a [manual start](#per-account-recovery-non-destructive):
-
-- Crash-loop protection is active.
-- Other settings for the channel, such as `dmPolicy`, are still in the config and the Gateway counts them as a configured account. This happens with WhatsApp, iMessage, and Zalo Personal, and when the credentials are in the Gateway's environment.
-
-With `gateway.reload.mode: "off"`, restart the Gateway to apply the change.
+`remove` turns the account off and keeps its settings. `--delete` removes the settings without asking. A running Gateway stops the account first. If you add a deleted account back with `channels add`, a running local Gateway starts it again, unless automatic starts are off or paused.
 
 ### Guided setup
 

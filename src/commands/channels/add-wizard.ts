@@ -36,7 +36,7 @@ import { resolveChannelSetupOwner } from "../channel-setup/owner.js";
 import { withCommandPluginMetadata } from "../config-validation.js";
 import type { ChannelChoice } from "../onboard-types.js";
 import { persistChannelPluginConfig } from "./plugin-config-persistence.js";
-import { prepareAddedChannelStart } from "./start-added-account.js";
+import { startReaddedAccounts } from "./start-readded-accounts.js";
 
 type InitialWizardChannelTarget =
   | { kind: "omitted" }
@@ -374,15 +374,10 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
     channel,
     accountId: accountIds[channel] ?? DEFAULT_ACCOUNT_ID,
   }));
-  const startAddedAccounts = clientHosted
-    ? undefined
-    : await prepareAddedChannelStart({
-        previousConfig: cfg,
-        targets: configuredAccounts,
-        runtime,
-      });
   await commitWizardConfig(nextConfig);
-  await startAddedAccounts?.();
+  if (!clientHosted) {
+    await startReaddedAccounts(cfg, configuredAccounts, runtime);
+  }
   if (operatorProfile && operatorIdentity) {
     await linkOperatorAccount(operatorProfile, operatorIdentity, prompter);
   }

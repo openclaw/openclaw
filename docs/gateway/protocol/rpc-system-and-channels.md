@@ -71,8 +71,10 @@ These methods require operator read access:
 `started` in `channels.start` means the channel is running, not that it is connected. If the
 channel configuration changes during a sign-in, start again.
 
-`channels.start` also accepts `manual: false`. The start then respects the limits on automatic
-starts, such as crash-loop protection.
+After `channels remove --delete` saves, it sends `channels.stop` with `removed: true`. That stops
+nothing. If an earlier call stopped the account, it ties that stop to the deletion. After setup
+saves the account again, `channels.start` with `afterRemoval: true` lifts only such a stop, and the
+usual automatic start rules apply. The result is `{ channel, accountId }`.
 
 ### Channel DM pairing
 

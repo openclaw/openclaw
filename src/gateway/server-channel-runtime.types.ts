@@ -22,6 +22,8 @@ export type ChannelAccountStopOutcome =
 
 export type StopChannelOptions = {
   manual?: boolean;
+  /** The settings of an already stopped account were deleted. Records that without stopping it. */
+  removed?: boolean;
   routeHandoff?: boolean;
   strict?: boolean;
 };
@@ -98,5 +100,6 @@ export type ChannelAccountLifecycle = {
   ) => ((shouldContinue: () => boolean) => Promise<boolean>) | undefined;
   resetRestartAttempts: (channelId: ChannelId, accountId: string) => void;
   isManuallyStopped: (channelId: ChannelId, accountId: string) => boolean;
+  releaseRemovalStop: (channelId: ChannelId, accountId: string) => boolean;
   isAccountListed: (channelId: ChannelId, accountId: string) => boolean;
 };

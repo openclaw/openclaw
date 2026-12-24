@@ -40,11 +40,6 @@ vi.mock("./plugin-config-persistence.js", () => ({
     return { path: "/tmp/openclaw.json" };
   },
 }));
-// mock-isolation: Keeps this flow from contacting a Gateway on the test machine.
-vi.mock("./start-added-account.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./start-added-account.js")>()),
-  prepareAddedChannelStart: async () => undefined,
-}));
 // mock-isolation: No agents are configured, so routing prompts stay out of this flow.
 vi.mock("../agents.config.js", () => ({ buildAgentSummaries: async () => [] }));
 
@@ -59,7 +54,10 @@ async function runFlow(profileId: string) {
     }),
   });
   await runChannelsAddWizardFlow({
-    writeSnapshot: { snapshot: createTestConfigSnapshot({}), writeOptions: {} },
+    writeSnapshot: {
+      snapshot: createTestConfigSnapshot({ gateway: { mode: "remote" } }),
+      writeOptions: {},
+    },
     runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() } as never,
     prompter,
     initialChannel: "discord",

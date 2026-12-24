@@ -1,16 +1,21 @@
+import { setImmediate } from "node:timers/promises";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../../test/helpers/wizard-prompter.js";
+import * as configModule from "../../config/config.js";
+import { getRuntimeConfigSourceSnapshot } from "../../config/runtime-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../../config/types.js";
+import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
+import { wizardHandlers } from "../../gateway/server-methods/wizard.js";
+import { createWizardSessionTracker } from "../../gateway/server-wizard-sessions.js";
 import { createNonExitingRuntime } from "../../runtime.js";
 import { createTestConfigSnapshot } from "../test-runtime-config-helpers.js";
 import { runChannelsAddWizardFlow } from "./add-wizard.js";
-import { prepareAddedChannelStart } from "./start-added-account.js";
 
 const hoisted = vi.hoisted(() => ({
   persisted: [] as OpenClawConfig[],
   observeWrite: vi.fn<(options?: object) => void>(),
-  startAdded: vi.fn(async () => {}),
   agents: [
     { id: "main", isDefault: true },
     { id: "helper", isDefault: false },
@@ -51,14 +56,10 @@ vi.mock("./plugin-config-persistence.js", async (importOriginal) => ({
   ),
 }));
 
-vi.mock("./start-added-account.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./start-added-account.js")>()),
-  prepareAddedChannelStart: vi.fn(async () => hoisted.startAdded),
-}));
-
 afterEach(() => {
   hoisted.persisted.length = 0;
   vi.clearAllMocks();
+  vi.unstubAllEnvs();
 });
 
 const runtime = createNonExitingRuntime();
@@ -67,7 +68,7 @@ it.each([
   { name: "a Gateway client", clientHosted: true },
   { name: "the terminal", clientHosted: false },
 ])("routes a targeted channel to the setup agent from $name", async ({ clientHosted }) => {
-  const config: OpenClawConfig = {};
+  const config: OpenClawConfig = { gateway: { mode: "remote" } };
   const prompter = createWizardPrompter(
     { confirm: vi.fn(async () => true) },
     { selectValues: ["helper"] },
@@ -88,19 +89,13 @@ it.each([
     { agentId: "helper", match: { channel: "whatsapp", accountId: "default" } },
   ]);
   expect(onConfigured).toHaveBeenCalledWith([{ channel: "whatsapp", accountId: "default" }]);
-  expect(hoisted.startAdded).toHaveBeenCalledTimes(clientHosted ? 0 : 1);
-  if (!clientHosted) {
-    expect(prepareAddedChannelStart).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ targets: [{ channel: "whatsapp", accountId: "default" }] }),
-    );
-  }
   const steps = [prompter.intro, prompter.outro, prompter.note, prompter.select];
   for (const step of steps) {
     expect(vi.mocked(step).mock.calls.length > 0).toBe(!clientHosted);
   }
 });
 
-it("does not release WhatsApp linking before the Gateway applies its saved account", async () => {
+it("starts a hosted WhatsApp account after the Gateway applies the saved config", async () => {
   const persisted = Promise.withResolvers<void>();
   let apply: (() => void) | undefined;
   hoisted.observeWrite.mockImplementationOnce((writeOptions) => {
@@ -108,25 +103,42 @@ it("does not release WhatsApp linking before the Gateway applies its saved accou
     apply = () => claim?.settle("applied");
     persisted.resolve();
   });
-  const onConfigured = vi.fn();
-  const flow = runChannelsAddWizardFlow({
-    writeSnapshot: { snapshot: createTestConfigSnapshot({}), writeOptions: {} },
-    agentId: "helper",
-    runtime,
-    prompter: createWizardPrompter(),
-    initialChannel: "whatsapp",
-    deferDeviceLinkToClient: true,
-    onConfigured,
-  });
-  await persisted.promise;
-  await new Promise<void>((resolve) => {
-    setImmediate(resolve);
+  using read = vi.spyOn(configModule, "readConfigFileSnapshot");
+  read.mockResolvedValue(createTestConfigSnapshot(getRuntimeConfigSourceSnapshot() ?? {}));
+  vi.stubEnv("OPENCLAW_SKIP_CHANNELS", undefined);
+  vi.stubEnv("OPENCLAW_SKIP_PROVIDERS", undefined);
+  const channelWizardRunner: GatewayRequestContext["channelWizardRunner"] = (opts, wizardRuntime) =>
+    runChannelsAddWizardFlow({
+      ...opts,
+      writeSnapshot: { snapshot: createTestConfigSnapshot({}), writeOptions: {} },
+      agentId: "helper",
+      runtime: wizardRuntime,
+      prompter: createWizardPrompter(),
+      initialChannel: "whatsapp",
+      deferDeviceLinkToClient: true,
+    });
+  const startChannel = vi.fn();
+  const context = { ...createWizardSessionTracker(), channelWizardRunner } as GatewayRequestContext;
+  context.startChannel = startChannel;
+  context.releaseRemovalStop = () => true;
+  const flow = expectDefined(
+    wizardHandlers["wizard.start"],
+    "wizard.start",
+  )({
+    req: { type: "req", id: "start", method: "wizard.start" },
+    params: { flow: "channels", channel: "whatsapp" },
+    context,
+    client: null,
+    respond: vi.fn(),
+    isWebchatConnect: () => false,
   });
   try {
-    expect(onConfigured).not.toHaveBeenCalled();
+    await Promise.race([persisted.promise, flow]);
+    await setImmediate();
+    expect(startChannel).not.toHaveBeenCalled();
   } finally {
     apply?.();
     await flow;
   }
-  expect(onConfigured).toHaveBeenCalledWith([{ channel: "whatsapp", accountId: "default" }]);
+  expect(startChannel).toHaveBeenCalledWith("whatsapp", "default", { preserveManualStop: true });
 });

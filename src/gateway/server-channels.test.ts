@@ -2061,6 +2061,28 @@ describe("server-channels auto restart", () => {
 
   registerChannelAutostartRecoveryTests({ createManager, installTestRegistry, stayRunning });
 
+  it.each([
+    { name: "removed", stops: [{}, { removed: true }], released: true, running: true },
+    { name: "operator", stops: [{}], released: false, running: false },
+    { name: "operator after", stops: [{}, { removed: true }, {}], released: false, running: false },
+    { name: "not stopped", stops: [{ removed: true }], released: false, running: true },
+  ])("releases only a removal stop ($name)", async ({ stops, released, running }) => {
+    const startAccount = vi.fn(stayRunning);
+    const manager = setupChannel({ startAccount });
+    const account = ["discord", DEFAULT_ACCOUNT_ID] as const;
+    const automatic = { preserveManualStop: true };
+    await manager.startChannel(...account);
+    for (const options of stops) {
+      await manager.stopChannel(...account, options);
+    }
+    await manager.startChannel(...account, automatic);
+    expect(startAccount).toHaveBeenCalledOnce();
+    expect(manager.releaseRemovalStop(...account)).toBe(released);
+    await manager.startChannel(...account, automatic);
+    expect(startAccount).toHaveBeenCalledTimes(released ? 2 : 1);
+    expect(readAccount(manager)?.running).toBe(running);
+  });
+
   it("suppresses ambient channel autostart while allowing manual starts", async () => {
     const startAccount = vi.fn(async (_ctx: ChannelGatewayContext<TestAccount>) => {});
     const manager = setupChannel(

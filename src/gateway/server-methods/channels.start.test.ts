@@ -1,8 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import * as readOnly from "../../channels/plugins/read-only.js";
 import { getChannelPlugin as getRegisteredChannelPlugin } from "../../channels/plugins/registry.js";
+import * as runtimeSnapshot from "../../config/runtime-snapshot.js";
 import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -23,7 +24,8 @@ const mocks = vi.hoisted(() => ({
   getChannelPlugin: vi.fn(),
 }));
 
-vi.mock("../../config/config.js", () => ({
+vi.mock("../../config/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/config.js")>()),
   getRuntimeConfig: mocks.getRuntimeConfig,
   readConfigFileSnapshot: mocks.readConfigFileSnapshot,
 }));
@@ -35,6 +37,8 @@ vi.mock("../../channels/plugins/index.js", () => ({
 }));
 
 import { channelsHandlers } from "./channels.js";
+
+afterEach(() => vi.unstubAllEnvs());
 
 const selection = { channel: "whatsapp", accountId: "default-account" };
 const accountConfig = {
@@ -184,21 +188,27 @@ it("explains a successful manual start while configuration publication is deferr
   );
 });
 
-it("starts under automatic startup limits when manual is false", async () => {
+it.each([
+  { state: "matching config", same: true, skip: undefined },
+  { state: "different config", same: false, skip: undefined },
+  { state: "startup suppressed", same: true, skip: "1" },
+])("handles a re-added account with $state", async ({ same, skip }) => {
+  const sourceConfig = { channels: { whatsapp: { enabled: true } } };
+  using snapshot = vi.spyOn(runtimeSnapshot, "getRuntimeConfigSourceSnapshot");
+  snapshot.mockReturnValue(same ? { channels: { whatsapp: { enabled: true } } } : {});
+  mocks.readConfigFileSnapshot.mockResolvedValue({ sourceConfig });
   mocks.getChannelPlugin.mockReturnValue({ ...pluginBase, gateway: { startAccount: vi.fn() } });
-  const startChannel = vi.fn<GatewayRequestHandlerOptions["context"]["startChannel"]>(
-    async () => new Map([[selection.accountId, { status: "handed-off" }]]),
-  );
-  const options = createOptions({ ...selection, manual: false }, { startChannel });
+  const releaseRemovalStop = vi.fn(() => true);
+  const options = createOptions({ ...selection, afterRemoval: true }, { releaseRemovalStop });
+  const { channel, accountId } = selection;
+  vi.stubEnv("OPENCLAW_SKIP_CHANNELS", skip);
+  vi.stubEnv("OPENCLAW_SKIP_PROVIDERS", undefined);
   await invoke("start", options);
-  expect(startChannel).toHaveBeenCalledExactlyOnceWith(selection.channel, selection.accountId, {
-    manual: false,
-  });
-  expectReply(options.respond, {
-    ...selection,
-    started: true,
-    outcome: { status: "handed-off" },
-  });
+  expect(releaseRemovalStop).toHaveBeenCalledExactlyOnceWith(channel, accountId);
+  expectReply(options.respond, selection);
+  expect(vi.mocked(options.context.startChannel).mock.calls).toStrictEqual(
+    same && !skip ? [[channel, accountId, { preserveManualStop: true }]] : [],
+  );
 });
 
 describe("channelsHandlers channels.logout", () => {
@@ -372,7 +382,9 @@ it("stops the recorded default account while plugin callbacks are paused", async
     }),
   });
   await invoke("stop", options);
-  expect(stopChannel).toHaveBeenCalledExactlyOnceWith("whatsapp", "default-account");
+  expect(stopChannel).toHaveBeenCalledExactlyOnceWith(selection.channel, selection.accountId, {
+    removed: undefined,
+  });
   expectReply(options.respond, { ...selection, stopped: true });
   expect(refuse).not.toHaveBeenCalled();
 });
@@ -419,7 +431,7 @@ it.each(["start", "stop"] as const)(
       expect(action === "start" ? startChannel : stopChannel).toHaveBeenCalledWith(
         "whatsapp",
         "default-account",
-        ...(action === "start" ? [{ manual: true }] : []),
+        action === "start" ? { manual: true } : { removed: undefined },
       );
       expectReply(
         options.respond,

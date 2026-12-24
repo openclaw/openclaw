@@ -459,7 +459,7 @@ describe("channelsRemoveCommand", () => {
       callOrder.push("lifecycle");
     });
     plugin.lifecycle = { onAccountRemoved };
-    gatewayMocks.callGateway.mockImplementationOnce(async () => {
+    gatewayMocks.callGateway.mockImplementation(async () => {
       callOrder.push("stop");
       return { stopped: true };
     });
@@ -493,7 +493,12 @@ describe("channelsRemoveCommand", () => {
     expect(firstWrittenChannelsConfig()?.channels?.["external-chat"]).toEqual({
       accounts: { default: { token: "default-token" } },
     });
-    expect(callOrder).toEqual(["delete", "stop", "lifecycle", "persist", "output"]);
+    expect(callOrder).toEqual(["delete", "stop", "lifecycle", "persist", "output", "stop"]);
+    expect(gatewayMocks.callGateway).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        params: { channel: "external-chat", accountId: "work", removed: true },
+      }),
+    );
     expect(runtime.log).toHaveBeenCalledWith('Deleted external-chat account "work".');
 
     configMocks.writeConfigFile.mockClear();
@@ -509,6 +514,21 @@ describe("channelsRemoveCommand", () => {
     );
     expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
     await scope.drain();
+  });
+
+  it("keeps an ordinary stop when the deletion is not saved", async () => {
+    const plugin = installWorkAccountChannel();
+    plugin.gateway = { startAccount: vi.fn() };
+    configMocks.replaceConfigFile.mockRejectedValueOnce(new Error("config changed"));
+    const params = { channel: "external-chat", accountId: "work" };
+    await expect(
+      channelsRemoveCommand({ channel: params.channel, account: "work", delete: true }, runtime, {
+        hasFlags: true,
+      }),
+    ).rejects.toThrow("config changed");
+    expect(gatewayMocks.callGateway).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ method: "channels.stop", params }),
+    );
   });
 
   it.each([

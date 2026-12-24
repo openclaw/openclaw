@@ -1,5 +1,6 @@
 import {
   type ChannelsStartParams,
+  type ChannelsStopParams,
   ErrorCodes,
   validateChannelsStartParams,
   validateChannelsStopParams,
@@ -46,6 +47,7 @@ import {
   type ChannelAccountParams,
   resolveRuntimeAccountSnapshot,
 } from "./channels-account.js";
+import { startReaddedChannelAccount } from "./channels-readd.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type {
@@ -56,12 +58,15 @@ import type {
 } from "./types.js";
 import { assertValidParams, type Validator } from "./validation.js";
 
+type ChannelOperationParams = ChannelsStartParams & ChannelsStopParams;
+type ChannelAccountChange = ChannelAccountParams & { request: ChannelOperationParams };
+
 function resolveChannelOperationParams(params: {
   method: "channels.start" | "channels.stop" | "channels.logout";
   rawParams: unknown;
   respond: RespondFn;
-  validate: Validator<ChannelsStartParams>;
-}): { params: ChannelsStartParams; channelId: ChannelId; plugin: ChannelPlugin } | null {
+  validate: Validator<ChannelOperationParams>;
+}): { params: ChannelOperationParams; channelId: ChannelId; plugin: ChannelPlugin } | null {
   const rawParams = params.rawParams;
   if (!assertValidParams(rawParams, params.validate, params.method, params.respond)) {
     return null;
@@ -100,12 +105,10 @@ function resolveChannelOperationParams(params: {
   return { params: rawParams, channelId, plugin };
 }
 
-type ChannelAccountOperationParams = ChannelAccountParams & Pick<ChannelsStartParams, "manual">;
-
 function channelAccountOperationHandler(
   method: "channels.start" | "channels.stop",
-  validate: Validator<ChannelsStartParams>,
-  run: (params: ChannelAccountOperationParams) => Promise<unknown>,
+  validate: Validator<ChannelOperationParams>,
+  run: (params: ChannelAccountChange) => Promise<unknown>,
 ): GatewayRequestHandler {
   return async ({ params, respond, context }) => {
     const resolved = resolveChannelOperationParams({
@@ -123,10 +126,10 @@ function channelAccountOperationHandler(
         await run({
           channelId: resolved.channelId,
           accountId: resolved.params.accountId,
-          manual: resolved.params.manual,
           cfg: context.getRuntimeConfig(),
           context,
           plugin: resolved.plugin,
+          request: resolved.params,
         }),
         undefined,
       );
@@ -190,19 +193,20 @@ function channelStatusFailureMessage(value: unknown): string | null {
   return record.error;
 }
 
-async function changeChannelAccount(
-  params: ChannelAccountOperationParams,
-  action: "start" | "stop",
-) {
+async function changeChannelAccount(params: ChannelAccountChange, action: "start" | "stop") {
   const accountId = resolveChannelGatewayAccountId(params, () =>
     params.context.getRuntimeSnapshot({ channelId: params.channelId, inspectAccounts: false }),
   );
+  if (action === "start" && params.request.afterRemoval) {
+    await startReaddedChannelAccount(params.context, params.channelId, accountId);
+    return { channel: params.channelId, accountId };
+  }
   const outcomes =
     action === "start"
-      ? await params.context.startChannel(params.channelId, accountId, {
-          manual: params.manual !== false,
-        })
-      : await params.context.stopChannel(params.channelId, accountId);
+      ? await params.context.startChannel(params.channelId, accountId, { manual: true })
+      : await params.context.stopChannel(params.channelId, accountId, {
+          removed: params.request.removed,
+        });
   const outcome = action === "start" && outcomes ? outcomes.get(accountId) : undefined;
   if (action === "start" && !outcome) {
     throw new Error(`Channel ${params.channelId} did not report a start outcome for ${accountId}`);

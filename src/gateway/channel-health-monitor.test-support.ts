@@ -18,6 +18,7 @@ export function createMockChannelManager(overrides?: Partial<ChannelManager>): C
     setAmbientAutostartSuppressedChannelIds: vi.fn(),
     isAmbientAutostartSuppressed: vi.fn(() => false),
     markChannelLoggedOut: vi.fn(),
+    releaseRemovalStop: vi.fn(() => false),
     isHealthMonitorEnabled: vi.fn(() => true),
     isAccountListed: vi.fn(() => true),
     isManuallyStopped: vi.fn(() => false),

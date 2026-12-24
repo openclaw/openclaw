@@ -4025,7 +4025,6 @@
 ["src/gateway/server-methods/channel-pairing.test.ts","../../pairing/pairing-store.js","7e4df1aa951fe7c5384468d077ed3de96eaf226ff87f932c1ed22e685a5e80bd",1]
 ["src/gateway/server-methods/channel-pairing.test.ts","./local-state-owner.js","8a51e6f85135d6d86a0632dc8d7b431fb4afd2c22e60b8a91365c52293b9367a",1]
 ["src/gateway/server-methods/channels.start.test.ts","../../channels/plugins/index.js","9d46d8bfe8aa3badacd612d51b6730edacad7cf569ae62c625f76a8532317177",1]
-["src/gateway/server-methods/channels.start.test.ts","../../config/config.js","433b69b60e722d348b698b9982de20a8f863f61768ebffeb4a85401910254f8d",1]
 ["src/gateway/server-methods/chat-reply-media.large-video.test.ts","../../config/config.js","2ef8c9e858778b651d1a937ad8c62022bbb5e723c628fe5070c29d712d163b5c",1]
 ["src/gateway/server-methods/chat-reply-media.large-video.test.ts","../../media/ffmpeg-exec.js","ab8e8009d0b67ccbe2204705be7094374ef37df8def8dc9ee3f2f76e40fa9ad3",1]
 ["src/gateway/server-methods/chat-reply-media.large-video.test.ts","../http-utils.js","55c246e0791826e8729303c57a703e2e14d242805735cd2f5b34e1771e4fa60b",1]

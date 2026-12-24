@@ -29,6 +29,7 @@ import {
   takeWizardTerminalResult,
 } from "../server-wizard-sessions.js";
 import { formatForLog } from "../ws-log.js";
+import { startReaddedChannelAccount } from "./channels-readd.js";
 import {
   noteWizardExternalUrlHandoff,
   startGatewayWizard,
@@ -151,7 +152,17 @@ export const wizardHandlers: GatewayRequestHandlers = {
             ? context.channelWizardRunner(
                 {
                   channel: params.channel,
-                  onConfigured: (accounts) => wizardSession.setConfiguredAccounts(accounts),
+                  onConfigured: (accounts) => {
+                    wizardSession.setConfiguredAccounts(accounts);
+                    for (const { channel, accountId } of accounts) {
+                      startReaddedChannelAccount(context, channel, accountId).catch(
+                        (error: unknown) =>
+                          context.logGateway.warn(
+                            `${channel}/${accountId} not started: ${formatForLog(error)}`,
+                          ),
+                      );
+                    }
+                  },
                   beforePersistentEffect: async () => wizardSession.lockCancellation(),
                   assertPersistentEffectCurrent: () =>
                     wizardSession.assertPersistentEffectCurrent(),

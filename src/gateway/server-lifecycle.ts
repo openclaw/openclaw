@@ -703,6 +703,7 @@ export async function prepareGatewayLifecycle(params: {
     startChannel,
     stopChannel,
     markChannelLoggedOut,
+    releaseRemovalStop: channelManager.releaseRemovalStop,
     refreshGatewayHealthSnapshotWithRuntime,
     registerConnectionDependentSidecars: connectionDependentSidecarStopOwner.publish,
     unregisterConnectionDependentSidecar: connectionDependentSidecarStopOwner.remove,

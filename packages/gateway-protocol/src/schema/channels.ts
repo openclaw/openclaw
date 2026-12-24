@@ -626,11 +626,14 @@ export const ChannelsLogoutParamsSchema = closedObject({
   accountId: Type.Optional(Type.String()),
 });
 
-export const ChannelsStopParamsSchema = closedObject(ChannelsLogoutParamsSchema.properties);
+export const ChannelsStopParamsSchema = closedObject({
+  ...ChannelsLogoutParamsSchema.properties,
+  removed: Type.Optional(Type.Literal(true)),
+});
 
 export const ChannelsStartParamsSchema = closedObject({
   ...ChannelsLogoutParamsSchema.properties,
-  manual: Type.Optional(Type.Literal(false)),
+  afterRemoval: Type.Optional(Type.Literal(true)),
 });
 
 export const WebLoginStartParamsSchema = closedObject({

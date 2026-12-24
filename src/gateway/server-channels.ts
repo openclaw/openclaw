@@ -172,7 +172,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     getLoadedChannelPluginEntryById(channelId, getPluginRegistry())?.plugin;
   const channelStores = new Map<ChannelId, ChannelRuntimeStore>();
   const restarts = new Map<string, RetrySupervisor>();
-  const manuallyStopped = new Set<string>();
+  const manuallyStopped = new Map<string, "operator" | "removal">();
   const recoveryStopTimedOut = new Set<string>();
   const pendingAutoRestarts = new Set<string>();
   let autostartSuppression: ChannelAutostartSuppression | null = null;
@@ -411,14 +411,12 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       const reason = suppression ? "autostart-suppressed" : "ambient-suppressed";
       for (const id of accountIds) {
         releaseRouteHandoff(store, id);
-        if (!store.tasks.has(id)) {
-          setStoppedRuntime(channelId, id, {
-            restartPending: false,
-            lastError:
-              suppression?.message ??
-              "ambient channel credentials suppressed; configure the channel or start the gateway with --ambient-channels",
-          });
-        }
+        setStoppedRuntime(channelId, id, {
+          restartPending: false,
+          lastError:
+            suppression?.message ??
+            "ambient channel credentials suppressed; configure the channel or start the gateway with --ambient-channels",
+        });
         startOutcomes.set(id, { status: "skipped", reason });
       }
       return startOutcomes;
@@ -929,6 +927,13 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     accountId?: string,
     optsLocal: StopChannelOptions = {},
   ) => {
+    if (optsLocal.removed && accountId) {
+      const key = restartKey(channelId, accountId);
+      if (manuallyStopped.has(key)) {
+        manuallyStopped.set(key, "removal");
+      }
+      return;
+    }
     const manual = optsLocal.manual ?? true;
     const retainCleanupOwner = manual || !optsLocal.routeHandoff;
     const plugin = getLoadedChannelPluginEntryById(channelId, registry)?.plugin;
@@ -956,7 +961,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       Array.from(knownIds, async (id): Promise<ChannelAccountStopOutcome> => {
         const rKey = restartKey(channelId, id);
         if (manual) {
-          manuallyStopped.add(rKey);
+          manuallyStopped.set(rKey, "operator");
         }
         restarts.get(rKey)?.cancel();
         const currentStop = store.stops.get(id);
@@ -1405,6 +1410,10 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     isAmbientAutostartSuppressed: (channelId) =>
       ambientAutostartSuppressedChannelIds.has(channelId),
     markChannelLoggedOut,
+    releaseRemovalStop: (channelId, accountId) => {
+      const key = restartKey(channelId, accountId);
+      return manuallyStopped.get(key) === "removal" && manuallyStopped.delete(key);
+    },
     isManuallyStopped: (channelId, accountId) =>
       manuallyStopped.has(restartKey(channelId, accountId)),
     hasCurrentAccountTask: (channelId, accountId) => {
