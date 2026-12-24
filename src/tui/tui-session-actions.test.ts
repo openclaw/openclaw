@@ -183,6 +183,27 @@ it("drops a stale live message when an automatic reset rotates the lifecycle rev
   expect(rendered).toContain("Preheat the oven");
   expect(rendered).not.toContain("Christmas list");
 });
+it("preserves the reset-triggering pending prompt when the lifecycle revision rotates", async () => {
+  const h = selectHistoryHarness(
+    [userMessage("Remind me of the brownie recipe", "fresh-user", 1)],
+    { lifecycleRevision: "rev-2" },
+    { currentSessionId: "session-main", sessionInfo: { lifecycleRevision: "rev-1" } },
+  );
+  reduceTuiSessionProjection(h.state, {
+    type: "sendPending",
+    message: {
+      role: "user",
+      content: "What should I eat today?",
+      idempotencyKey: "pending-run:user",
+    },
+    runId: "pending-run",
+    scope: readTuiSessionProjectionScope(h.state),
+  });
+  await h.loadHistory();
+  const rendered = renderChat(h.chatLog);
+  expect(rendered).toContain("Remind me of the brownie recipe");
+  expect(rendered).toContain("What should I eat today?");
+});
 const switchSession = (name: "A" | "B") => ({
   key: `agent:main:${name}`,
   sessionId: `session-${name.toLowerCase()}`,

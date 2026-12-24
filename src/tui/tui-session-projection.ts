@@ -70,27 +70,54 @@ export function readTuiSessionProjectionScope(
   };
 }
 
+function isSameTuiSessionProjectionScope(
+  current: SessionProjectionScope,
+  scope: SessionProjectionScope,
+): boolean {
+  return (
+    agentSessionKeysMatchByRequestKey(current.sessionKey, scope.sessionKey) &&
+    current.agentId === scope.agentId &&
+    (current.sessionId === scope.sessionId ||
+      (current.sessionId === undefined && scope.sessionId !== undefined))
+  );
+}
+
+function createRotatedTuiSessionProjection(
+  current: SessionProjectionState,
+  scope: SessionProjectionScope,
+): SessionProjectionState {
+  const pendingEntries = current.entries.filter((entry) => entry.pending);
+  if (pendingEntries.length === 0) {
+    return createSessionProjection(scope);
+  }
+  return {
+    ...createSessionProjection(scope),
+    entries: pendingEntries,
+    messages: pendingEntries.map((entry) => entry.message),
+    runs: current.runs,
+  };
+}
+
 export function getTuiSessionProjection(state: TuiStateAccess): SessionProjectionState {
   const scope = readTuiSessionProjectionScope(state);
   const current = state.sessionProjection;
-  if (
-    current &&
-    agentSessionKeysMatchByRequestKey(current.scope.sessionKey, scope.sessionKey) &&
-    current.scope.agentId === scope.agentId &&
-    (current.scope.sessionId === scope.sessionId ||
-      (current.scope.sessionId === undefined && scope.sessionId !== undefined)) &&
-    current.scope.lifecycleRevision === scope.lifecycleRevision
-  ) {
-    if (
-      current.scope.sessionKey === scope.sessionKey &&
-      current.scope.sessionId === scope.sessionId &&
-      current.scope.lifecycleRevision === scope.lifecycleRevision
-    ) {
-      return current;
+  if (current && isSameTuiSessionProjectionScope(current.scope, scope)) {
+    if (current.scope.lifecycleRevision === scope.lifecycleRevision) {
+      if (
+        current.scope.sessionKey === scope.sessionKey &&
+        current.scope.sessionId === scope.sessionId
+      ) {
+        return current;
+      }
+      const projection = { ...current, scope: { ...current.scope, ...scope } };
+      state.sessionProjection = projection;
+      return projection;
     }
-    const projection = { ...current, scope: { ...current.scope, ...scope } };
-    state.sessionProjection = projection;
-    return projection;
+    if (current.scope.lifecycleRevision !== undefined && scope.lifecycleRevision !== undefined) {
+      const projection = createRotatedTuiSessionProjection(current, scope);
+      state.sessionProjection = projection;
+      return projection;
+    }
   }
   const projection = createSessionProjection(scope);
   state.sessionProjection = projection;
