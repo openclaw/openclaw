@@ -3318,7 +3318,7 @@ class GatewayBootstrapAuthTest {
   private fun installControlPageGateway(
     authMethod: String?,
     rejectSharedToken: Boolean = false,
-    onConnectionCheck: () -> Unit = {},
+    onConnectionCheck: (() -> Unit)? = null,
     onOperatorConnect: (JsonObject) -> Unit = {},
   ) {
     gatewayServer.dispatcher =
@@ -3339,7 +3339,11 @@ class GatewayBootstrapAuthTest {
               ) {
                 val frame = Json.parseToJsonElement(text).jsonObject
                 val id = frame["id"]?.jsonPrimitive?.content ?: return
-                if (frame["method"]?.jsonPrimitive?.content == "health" && (frame["params"] as? JsonObject)?.containsKey("probe") == true) onConnectionCheck()
+                val method = frame["method"]?.jsonPrimitive?.content
+                if (onConnectionCheck != null && method != "connect" && method != "agents.list") {
+                  if (method == "health" && (frame["params"] as? JsonObject)?.containsKey("probe") == true) onConnectionCheck()
+                  return
+                }
                 val payload =
                   if (frame["method"]?.jsonPrimitive?.content == "connect") {
                     val role =
