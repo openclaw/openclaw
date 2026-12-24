@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import type { AcpRuntimeEvent, AcpRuntimeTurnResult } from "acpx/runtime";
 import type { consumeAcpTurnStream } from "openclaw/plugin-sdk/acp-runtime";
 import { estimateTokens, IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
@@ -12,7 +11,6 @@ import {
   onAgentEvent as subscribeAgentEvent,
   type setActiveEmbeddedRun,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { buildEmbeddedRunPayloads } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -174,7 +172,7 @@ async function captureActiveRun(
   });
 }
 
-function makeRecorder(onPersist?: () => void) {
+function makeRecorder() {
   let persisted = false;
   return {
     hasPersisted: () => persisted,
@@ -182,7 +180,6 @@ function makeRecorder(onPersist?: () => void) {
     getAdmissionReceipt: () => ({ entryId: "user-entry-1" }),
     resolveMessage: async () => undefined,
     persistApproved: vi.fn(async () => {
-      onPersist?.();
       persisted = true;
     }),
     markSentToProvider: vi.fn(),
@@ -1524,7 +1521,7 @@ it("bounds restored attachments together without a host-bounded seed", async () 
   expect(first.turn.attachments).toEqual([{ data: "image-2", mediaType: "image/png" }]);
 });
 
-function seedSwitchHistory() {
+it("seeds a switch into an ACP agent with a bounded view its reply records", async () => {
   const reply = (text: string, timestamp: number) => ({
     role: "assistant",
     provider: "mock",
@@ -1550,10 +1547,6 @@ function seedSwitchHistory() {
     buildSessionContext: () => ({ messages: history }),
   });
   handoffMock.emit.mockClear();
-}
-
-it("seeds a switch into an ACP agent with a bounded view its reply records", async () => {
-  seedSwitchHistory();
   let announcedBeforeReply: unknown[] = [];
   streamMock.consume.mockImplementationOnce(
     async ({ onPromptStarted, onOutputEvent }: Parameters<typeof consumeAcpTurnStream>[0]) => {
@@ -1591,19 +1584,6 @@ it("seeds a switch into an ACP agent with a bounded view its reply records", asy
   ]);
 });
 
-const permissionRequest = {
-  sessionId: "native-session-1",
-  inferredKind: "edit",
-  raw: {
-    sessionId: "native-session-1",
-    toolCall: { toolCallId: "tool-1", title: "Write notes.md" },
-    options: [
-      { optionId: "allow", kind: "allow_once", name: "Allow" },
-      { optionId: "reject", kind: "reject_once", name: "Reject" },
-    ],
-  },
-};
-
 describe("runAcpHarnessAttempt assistant segments", () => {
   const chunk = (text: string, messageId?: string): AcpRuntimeEvent => ({
     type: "text_delta",
@@ -1619,902 +1599,183 @@ describe("runAcpHarnessAttempt assistant segments", () => {
   };
   const thought: AcpRuntimeEvent = { type: "text_delta", stream: "thought", text: "Thinking." };
   const usage: AcpRuntimeEvent = usageUpdate(10_000);
-  async function steering(abortSignal?: AbortSignal, waitForTranscriptCommit?: boolean) {
-    const rows: string[] = [];
-    const saved = new Set<string>();
-    const history: unknown[] = [{ role: "user", content: "original" }];
-    transcriptMock.appendStrict.mockImplementation(async ({ message, preparation }) => {
-      preparation.source();
-      if (saved.has(message.idempotencyKey)) {
-        return { kind: "result", result: { message } };
-      }
-      saved.add(message.idempotencyKey);
-      const block =
-        message.content[0]?.type === "thinking" ? message.content[1] : message.content[0];
-      rows.push(message.role === "toolResult" ? message.toolCallId : (block?.text ?? block?.type));
-      history.push(message);
-      return { kind: "result", result: { message, anchor: { entryId: String(history.length) } } };
-    });
+  const start = { ...tool, status: "in_progress" as const };
+  const prior = chunk("First", "before");
+  const answer = chunk("Answer", "last");
+  const prefix = chunk("An", "last");
+  const suffix = chunk("swer", "last");
+  const pair = ["toolCall", "read-1"];
+  it.each([
+    [
+      "two steers",
+      [prior, start, "S", "S2", tool, answer],
+      ["First", "S", "S2", ...pair, "Answer"],
+    ],
+    ["open answer", [prior, tool, prefix, "S", suffix], ["First", ...pair, "S", "Answer"]],
+    ["Stop", [prior, tool, prefix, "S", "stop"], ["First", ...pair, "S"]],
+    ["identified", [prefix, "S", suffix], ["S", "Answer"]],
+    ["anonymous", [chunk("An"), "S", chunk("swer")], ["S", "Answer"]],
+    ["late confirmation", [prior, start, "late"], ["First", "S", ...pair, "Answer"]],
+    ["last answer", [answer, "S"], ["S", "Answer"]],
+    ["fallback", [prior, tool, "S"], ["First", ...pair, "S", "First"]],
+    ["known tool", [start, prefix, start, "S", suffix, tool], ["S", ...pair, "Answer"]],
+    [
+      "later tool",
+      [prior, tool, "S", chunk("Next"), { ...tool, toolCallId: "second" }, answer],
+      ["First", ...pair, "S", "Next", "toolCall", "second", "Answer"],
+    ],
+    ["settle during save", [prior, tool, "saving"], ["First", ...pair, "S", "First"]],
+    ["Stop during save", [prior, tool, "saving", "stop"], ["First", ...pair, "S"]],
+    ["no steer", [prior, tool, answer], [...pair, "Answer"]],
+    ["rejected", [prior, tool, "reject", answer], [...pair, "Answer"]],
+    ["retry", [prior, tool, "S", answer], ["S", "First", ...pair, "Answer"]],
+    ["failed twice", [prior, tool, "S", answer], ["S", ...pair, "Answer"]],
+    ["silent end", ["S", prior, tool, chunk("NO_REPLY")], ["S", ...pair, "First"]],
+    [
+      "tool inside a message",
+      [prefix, start, chunk("sw", "last"), "S", chunk("er", "last"), tool],
+      ["S", ...pair, "Answer"],
+    ],
+  ] as const)("saves ACP progress: %s", async (name, events, expected) => {
     let run: Parameters<typeof setActiveEmbeddedRun>[1];
     await captureActiveRun((handle) => (run = handle));
-    const send = (text = "first", onQueueAccepted?: () => void, persist?: () => void) => {
-      const userTurnTranscriptRecorder = makeRecorder(() => {
-        persist?.();
-        rows.push(text);
-        history.push({ role: "user", content: text, __openclaw: { steerTargetRunId: "run-1" } });
-      });
-      return run.messageInjectionV2!.queueMessage(
-        text,
-        { userTurnTranscriptRecorder, onQueueAccepted, abortSignal, waitForTranscriptCommit },
-        () => {},
-        "run",
-      );
-    };
-    streamMock.consume.mockImplementation(actualStream.consumeAcpTurnStream);
-    const runtime = makeRuntime();
-    runtime.getCapabilities = async () => ({ controls: [], steer: true });
-    runtime.steerTurn = async () => {};
-    return { runtime, send, rows, history, abort: () => run.abort() };
-  }
-
-  const unavailable = "⚠ UNAVAILABLE (code 503): busy";
-  const verification = "⚠ Verification Required";
-  it.each([
-    ["held", unavailable, ["before", "S", "after"]],
-    ["late", unavailable, ["before", "S", "after"]],
-    ["late ended", unavailable, ["before", "S", "after"]],
-    ["late retry", unavailable, ["before", "S", "again", "S2"]],
-    ["late failed", unavailable, ["before", "S"]],
-    ["late partial", "⚠ UNAVAIL", ["before", "S", "after"]],
-    ["earlier silent 404", "⚠ NOT_FOUND (code 404): missing", ["S", "after"]],
-    ["late silent 404", "⚠ NOT_FOUND (code 404): missing", ["S", "after"]],
-    ["late silent verification", verification, ["S", `NO_REPLY\n${verification}`]],
-    ["retry drain", unavailable, ["before", "S", "again", "S2"]],
-    ["retry verification", unavailable, ["before", "S"]],
-    ["steer during retry verification", unavailable, ["before", "S"]],
-    ["steer after retry verification", unavailable, ["Checking...", "toolCall", "read-1", "S"]],
-    ["pre-tool answer", unavailable, ["Visible.", "toolCall", "read-1", "S", "after"]],
-    ["pre-tool silent", unavailable, ["Visible.", "toolCall", "read-1", "S", "NO_REPLY"]],
-    ["earlier 404", "⚠ NOT_FOUND (code 404): missing", ["before", "S", "after"]],
-    ["earlier verification", verification, ["before", "S", verification]],
-    ["warning", "⚠ Check the config", ["before", "S", "⚠ Check the config"]],
-    ["other agent", unavailable, [`before\n${unavailable}`, "S", "NO_REPLY"]],
-  ] as const)("classifies a notice across steering: %s", async (scenario, notice, expected) => {
-    const { runtime, send, rows } = await steering();
-    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(scenario !== "other agent");
-    const receipts: ReturnType<typeof send>[] = [];
-    const onPartialReply = vi.fn();
-    runtime.runTurn = async function* ({ text }) {
-      const retry = text === "continue";
-      if (scenario.startsWith("pre-tool")) {
-        if (!retry) {
-          yield chunk("Visible.", "m1");
-          yield tool;
-          yield chunk(notice);
-          await send("S");
-        } else {
-          yield chunk(scenario === "pre-tool silent" ? "NO_REPLY" : "after");
-        }
-        return;
+    const rows: string[] = [];
+    const stop = new AbortController();
+    const saving = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const handoffs: string[] = [];
+    const signatures: string[] = [];
+    let failures = name === "retry" ? 1 : name === "failed twice" ? 2 : 0;
+    transcriptMock.appendStrict.mockImplementation(async ({ message, preparation }) => {
+      preparation.source();
+      const block = message.content[0];
+      if (block?.text === "First" && failures > 0) {
+        failures--;
+        throw new Error("append failed");
       }
-      if (scenario.startsWith("steer ")) {
-        if (retry) {
-          if (scenario === "steer after retry verification") {
-            yield chunk(verification);
-            await send("S");
+      if (message.idempotencyKey.includes(":commentary:")) {
+        signatures.push(message.idempotencyKey);
+        expect(message).toMatchObject({ stopReason: "stop", excludeFromContext: true });
+        expect(JSON.parse(block.textSignature)).toEqual({
+          v: 1,
+          id: message.idempotencyKey,
+          phase: "commentary",
+        });
+      }
+      rows.push(message.role === "toolResult" ? message.toolCallId : (block?.text ?? block?.type));
+      return { kind: "result", result: { message, anchor: { entryId: String(rows.length) } } };
+    });
+    const onAgentEvent: NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]> = (event) => {
+      if (event.data.kind === "preamble") {
+        handoffs.push(String(event.data.itemId));
+      }
+    };
+    const runtime = Object.assign(makeRuntime(), {
+      getCapabilities: async () => ({ controls: [], steer: true }),
+      steerTurn: vi.fn(async (request: { assertActive?: () => void }) => request.assertActive?.()),
+    });
+    streamMock.consume.mockImplementation(
+      async ({
+        onPromptStarted,
+        onOutputEvent,
+      }: {
+        onPromptStarted: () => void;
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        onPromptStarted();
+        for (const event of events) {
+          if (typeof event !== "string") {
+            await onOutputEvent?.(event);
+          } else if (event === "stop") {
+            stop.abort();
           } else {
-            await send("S");
-            yield chunk(verification);
+            const text = event === "S2" ? "S2" : "S";
+            const recorder = makeRecorder();
+            const persistApproved = async () => {
+              if (event === "saving") {
+                saving.resolve();
+                await resume.promise;
+              }
+              rows.push(text);
+              return recorder.persistApproved();
+            };
+            if (event === "reject") {
+              runtime.steerTurn.mockRejectedValueOnce(new Error("declined"));
+            }
+            if (event === "late") {
+              runtime.steerTurn.mockImplementationOnce(async (request) => {
+                request.assertActive?.();
+                vi.useFakeTimers({ toFake: ["Date"] });
+                await onOutputEvent?.(tool);
+                await onOutputEvent?.(answer);
+                vi.setSystemTime(Date.now() + 1200);
+              });
+            }
+            const sent = run.messageInjectionV2!.queueMessage(
+              text,
+              { userTurnTranscriptRecorder: { ...recorder, persistApproved } },
+              () => {},
+              "run",
+            );
+            if (event === "reject") {
+              await expect(sent).rejects.toThrow("declined");
+            } else if (event === "saving") {
+              void sent;
+              await saving.promise;
+            } else {
+              await sent;
+            }
           }
-        } else if (scenario === "steer during retry verification") {
-          yield chunk("before");
-          yield chunk("\n" + notice);
-        } else {
-          yield chunk("Checking...", "m1");
-          yield tool;
-          yield chunk(notice);
         }
-        return;
-      }
-      if (retry && scenario !== "retry drain" && scenario !== "late retry") {
-        yield chunk(
-          scenario === "retry verification"
-            ? verification
-            : scenario === "late failed"
-              ? unavailable
-              : "after",
-        );
-        return;
-      }
-      const late = scenario.startsWith("late");
-      const id =
-        (late && scenario !== "late ended") || scenario === "earlier silent 404" ? undefined : "m1";
-      yield chunk(retry ? "again" : scenario.includes("silent") ? "NO_REPLY" : "before", id);
-      if (late) {
-        yield chunk(`\n${notice}`, id);
-        if (id) {
-          yield { ...tool, status: "in_progress" };
-        }
-      }
-      const accepted = Promise.withResolvers<void>();
-      receipts.push(send(retry ? "S2" : "S", accepted.resolve));
-      await accepted.promise;
-      if (late) {
-        expect(JSON.stringify(onPartialReply.mock.calls)).not.toContain("⚠");
-      }
-      if (!late) {
-        yield scenario.startsWith("earlier")
-          ? chunk(notice, id && "m2")
-          : chunk(`\n${notice}`, "m1");
-      } else if (scenario === "late partial") {
-        yield chunk("ABLE (code 503): busy");
-      }
-    };
-    const result = await runAttempt(makeInput({ onPartialReply }), runtime);
-    await Promise.all(receipts);
-    expect.soft(rows).toEqual(expected);
-    const answers = expected.filter(
-      (s) => !["S", "S2", "NO_REPLY", "toolCall", "read-1"].includes(s),
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
     );
-    expect.soft(result.assistantTexts).toEqual(answers);
-    if (scenario === "retry drain" || scenario === "late retry" || scenario === "late failed") {
-      expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 503 } });
-    } else if (scenario.endsWith("retry verification")) {
-      expect(result.terminal).toMatchObject({
-        kind: "failed",
-        error: { cause: expect.any(ProviderAuthFailure) },
-      });
-    } else {
-      expect(result.terminal.kind).toBe("ok");
-    }
-    if (scenario !== "other agent") {
-      expect(onPartialReply.mock.calls.map(([reply]) => reply.text)).toEqual(answers);
-    }
-  });
-
-  it.each([
-    ["completed tool", [tool], ["toolCall", "read-1", "first", "after"]],
-    [
-      "statusless update after completion",
-      [tool, { type: "tool_call", toolCallId: "read-1", text: "Read details" }],
-      ["toolCall", "read-1", "first", "after"],
-    ],
-    [
-      "parallel tools",
-      [
-        { ...tool, status: "in_progress" },
-        { ...tool, toolCallId: "read-2", status: "in_progress" },
-        { ...tool, toolCallId: "read-2" },
-        tool,
-      ],
-      ["toolCall", "read-1", "toolCall", "read-2", "first", "after"],
-    ],
-    [
-      "silent-token prefix",
-      [chunk("T1"), tool, chunk("No")],
-      ["T1", "toolCall", "read-1", "No", "first", "after"],
-    ],
-    [
-      "text between tools",
-      [tool, chunk("middle"), { ...tool, toolCallId: "read-2" }],
-      ["toolCall", "read-1", "middle", "toolCall", "read-2", "first", "after"],
-    ],
-    [
-      "silent tool follow-up",
-      [chunk("Visible."), tool, chunk("NO_REPLY")],
-      ["Visible.", "toolCall", "read-1", "first", "after"],
-    ],
-  ] as const)("keeps the ACP transcript in order: %s", async (_, events, expected) => {
-    const { runtime, send, rows } = await steering();
-    runtime.runTurn = async function* () {
-      yield* events;
-      await send();
-      yield chunk("after");
-    };
-    expect((await runAttempt(makeInput(), runtime)).terminal.kind).toBe("ok");
-    expect(rows).toEqual(expected);
-  });
-
-  it.each([
-    [false, true],
-    [true, false],
-  ])(
-    "preserves a message across a tool update (steered: %s, completed: %s)",
-    async (steer, completed) => {
-      const { runtime, send, rows } = await steering();
-      runtime.runTurn = async function* () {
-        if (steer) {
-          await send();
-        }
-        yield chunk("Hello wor", "m1");
-        yield { ...tool, status: completed ? "completed" : "in_progress" };
-        yield chunk("ld", "m1");
-      };
-      const result = await runAttempt(makeInput(), runtime);
-      expect(result.assistantTexts).toEqual(["Hello world"]);
-      expect(rows).toEqual([
-        ...(steer ? ["first"] : []),
-        ...(completed ? ["toolCall", "read-1"] : []),
-        "Hello world",
-      ]);
-      expect(transcriptMock.appendStrict.mock.calls.at(-1)?.[0].message).not.toMatchObject({
-        __openclaw: { runTerminal: false },
-      });
-    },
-  );
-
-  it.each([
-    ["Hello wor", "ld", "Hello world", "none"],
-    ["Hello wor", "ld", "ld", "new tool"],
-    ["Hello wor", "ld", "Hello world", "completed"],
-    ["Hello wor", "ld", "Hello world", "in_progress"],
-    ["No", ", that file is missing.", "No, that file is missing.", "after tool"],
-    ["NO_", "REPLY", "NO_REPLY", "none"],
-  ])(
-    "keeps an identified message intact across acceptance: %s",
-    async (before, after, answer, status) => {
-      const { runtime, send, rows } = await steering();
-      const accepted = Promise.withResolvers<void>();
-      let receipt: ReturnType<typeof send> | undefined;
-      const onPartialReply = vi.fn();
-      runtime.runTurn = async function* () {
-        if (status === "completed") {
-          yield chunk("Earlier", "m0");
-        }
-        if (status === "after tool") {
-          yield chunk("Checking...", "m0");
-          yield tool;
-        } else if (status === "completed" || status === "in_progress") {
-          yield { ...tool, status: "in_progress" };
-        }
-        yield chunk(before, "m1");
-        if (status === "completed" || status === "in_progress") {
-          yield { ...tool, status: status === "completed" ? "completed" : "in_progress" };
-        }
-        receipt = send("first", accepted.resolve);
-        await accepted.promise;
-        if (status === "new tool") {
-          yield tool;
-        }
-        yield chunk(after, "m1");
-        if (status === "in_progress") {
-          yield tool;
-        }
-        if (answer !== "NO_REPLY") {
-          expect(onPartialReply).toHaveBeenLastCalledWith({ text: answer });
-        }
-      };
-      const result = await runAttempt(makeInput({ onPartialReply }), runtime);
-      await receipt;
-      if (status === "new tool") {
-        expect(rows).toEqual([before, "first", "toolCall", "read-1", after]);
-        return;
-      }
-      if (status === "none" && answer === "Hello world") {
-        expect(transcriptMock.appendStrict.mock.calls[0]?.[0].message).not.toMatchObject({
-          __openclaw: { runTerminal: false },
-        });
-      }
-      expect(result.assistantTexts).toEqual([answer]);
-      expect(rows).toEqual(
-        answer === "NO_REPLY"
-          ? ["first", answer]
-          : [
-              ...(status === "completed" ? ["Earlier", "toolCall", "read-1"] : []),
-              ...(status === "after tool" ? ["Checking...", "toolCall", "read-1"] : []),
-              answer,
-              "first",
-              ...(status === "in_progress" ? ["toolCall", "read-1"] : []),
-              "NO_REPLY",
-            ],
-      );
-      if (answer === "NO_REPLY") {
-        expect(onPartialReply).not.toHaveBeenCalled();
-      }
-    },
-  );
-
-  it.each(["preamble", "running tool", "Stop"])(
-    "hands off steered text once: %s",
-    async (scenario) => {
-      const { runtime, send, rows, abort } = await steering();
-      const oneTool = scenario === "running tool";
-      const preambles = new Map<unknown, unknown>();
-      const previews: Record<string, unknown>[] = [];
-      const unsubscribe = subscribeAgentEvent(({ stream, data }) => {
-        if (stream === "item" && data.kind === "preamble") {
-          preambles.set(data.itemId, data.progressText);
-        } else if (stream === "assistant") {
-          previews.push(data);
-        }
-      });
-      vi.useFakeTimers({ toFake: ["Date"] });
-      const start = Date.now();
-      runtime.runTurn = async function* () {
-        yield chunk("T1", "m1");
-        vi.setSystemTime(start + 100);
-        yield { ...tool, status: "in_progress" };
-        if (!oneTool) {
-          yield tool;
-          yield chunk("T2", "m2");
-          yield { ...tool, toolCallId: "read-2", status: "in_progress" };
-        }
-        vi.setSystemTime(start + 500);
-        await send("S1");
-        if (oneTool) {
-          await send("S2");
-        }
-        abort();
-      };
-      try {
-        expect((await runAttempt(makeInput(), runtime)).terminal.kind).toBe("aborted");
-      } finally {
-        unsubscribe();
-      }
-      expect(rows).toEqual(oneTool ? ["T1", "S1", "S2"] : ["T1", "toolCall", "read-1", "T2", "S1"]);
-      if (oneTool) {
-        expect(transcriptMock.appendStrict.mock.calls[0]?.[0].message.timestamp).toBe(start);
-      } else if (scenario === "preamble") {
-        expect(
-          preambles.get(transcriptMock.appendStrict.mock.calls[0]?.[0].message.idempotencyKey),
-        ).toBe("");
-      } else {
-        expect(previews.at(-1)).toMatchObject({ text: "", replace: true, replaceable: true });
-        expect(previews.at(-1)?.itemId).not.toBe(previews.at(-2)?.itemId);
-      }
-    },
-  );
-
-  it.each([
-    "held",
-    "write",
-    "drain",
-    "drain failure",
-    "submission",
-    "callback Stop",
-    "callback error",
-    "guard closed",
-  ])("saves only the accepted input on interruption: %s", async (phase) => {
-    const { runtime, send, rows, abort } = await steering(undefined, phase !== "held");
-    const accepted = Promise.withResolvers<void>();
-    let receipt: ReturnType<typeof send> | undefined;
-    const authority = new AbortController();
-    const input = makeInput({
-      onAgentEvent: async () => {
-        if (receipt && phase === "callback Stop") {
-          abort();
-        }
-      },
-      onPartialReply: async () => {
-        if (receipt && phase === "callback error") {
-          throw new Error("output failed");
-        }
-      },
-    });
-    input.hostCapabilities = {
-      ...input.hostCapabilities,
-      assertActive: () => authority.signal.throwIfAborted(),
-    };
-    const append = transcriptMock.appendStrict.getMockImplementation()!;
-    if (phase === "submission") {
-      runtime.steerTurn = async () => abort();
-    } else if (phase !== "held" && !phase.startsWith("callback")) {
-      transcriptMock.appendStrict.mockImplementationOnce(async (params) => {
-        if (phase === "guard closed") {
-          authority.abort();
-        } else {
-          abort();
-        }
-        if (phase === "drain failure") {
-          throw new Error("interrupted write");
-        }
-        return append(params);
-      });
-    }
-    runtime.runTurn = async function* () {
-      if (phase === "submission") {
-        yield tool;
-      }
-      yield chunk("T2", "m2");
-      receipt = send("S", accepted.resolve);
-      await (phase === "submission" ? receipt : accepted.promise);
-      if (phase === "held") {
-        expect.soft(await Promise.race([receipt, nextTurn("pending")])).toBeUndefined();
-        abort();
-      } else if (phase === "write") {
-        yield thought;
-      } else if (phase.startsWith("callback")) {
-        yield chunk(" continued", "m2");
-      }
-    };
-    const result = await runAttempt(input, runtime);
-    const failed = phase === "guard closed" || phase === "callback error";
-    expect.soft(result.terminal.kind).toBe(failed ? "failed" : "aborted");
-    expect.soft(rows).toEqual(["S"]);
-    expect.soft(result.assistantTranscriptOwned).not.toBe(true);
-    if (phase === "held") {
-      expect.soft(result.assistantTexts).toEqual(["T2"]);
-    }
-    expect(await Promise.race([receipt, nextTurn("pending")])).toBeUndefined();
-  });
-
-  it("shows m2 before Stop while the m1 append is blocked", async () => {
-    const { runtime, send, rows, abort } = await steering();
-    const accepted = Promise.withResolvers<void>();
-    const blocked = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const append = transcriptMock.appendStrict.getMockImplementation()!;
-    transcriptMock.appendStrict.mockImplementationOnce(async (params) => {
-      blocked.resolve();
-      await release.promise;
-      return append(params);
-    });
-    let receipt: ReturnType<typeof send> | undefined;
-    runtime.runTurn = async function* () {
-      yield chunk("first", "m1");
-      receipt = send("S", accepted.resolve);
-      await accepted.promise;
-      yield chunk("second", "m2");
-      yield chunk(" tail", "m2");
-    };
-    const onAgentEvent = vi.fn();
-    const callbacks: string[] = [];
+    let ended = false;
     const attempt = runAttempt(
-      makeInput({
-        onAgentEvent,
-        onAssistantMessageStart: () => {
-          callbacks.push("start");
-        },
-        onPartialReply: ({ text }: { text: string }) => {
-          callbacks.push(text);
-        },
-      }),
+      makeInput({ abortSignal: stop.signal, onAgentEvent }),
       runtime,
-    );
-    await blocked.promise;
-    await nextTurn();
-    const live = onAgentEvent.mock.calls.flatMap(([event]) =>
-      event.stream === "assistant" ? [event.data] : [],
-    );
-    expect.soft(live.map((event) => event.text)).toEqual(["first", "second", "second tail"]);
-    expect.soft(live.at(-1)?.itemId).not.toBe(live[0]?.itemId);
-    expect.soft(live.some((event) => event.replace)).toBe(false);
-    abort();
-    release.resolve();
-    expect((await attempt).terminal.kind).toBe("aborted");
-    expect(callbacks).toEqual(["start", "first", "start", "second", "second tail"]);
-    expect(rows).toEqual(["S"]);
-    await expect(receipt).resolves.toBeUndefined();
-  });
-
-  it("submits both steers before the running tool ends", async () => {
-    const { runtime, send, rows } = await steering();
-    const submitted: string[] = [];
-    let receipts: Promise<unknown> | undefined;
-    runtime.steerTurn = async ({ text }) => {
-      submitted.push(text);
-    };
-    runtime.runTurn = async function* () {
-      yield { ...tool, status: "in_progress" };
-      yield chunk("Hello wor", "m1");
-      receipts = Promise.all([send(), send("second")]);
-      await nextTurn();
-      expect.soft(submitted).toEqual(["first", "second"]);
-      yield tool;
-      yield chunk("ld", "m1");
-      yield chunk("after", "m2");
-      await nextTurn();
-    };
-    expect((await runAttempt(makeInput(), runtime)).terminal.kind).toBe("ok");
-    await receipts;
-    expect(rows).toEqual(["Hello world", "first", "second", "toolCall", "read-1", "after"]);
-  });
-
-  it.each([thought, tool])("flushes a held steer at the next $type boundary", async (event) => {
-    const { runtime, send, rows } = await steering();
-    const accepted = Promise.withResolvers<void>();
-    runtime.runTurn = async function* () {
-      yield chunk("before", "m1");
-      const receipt = send("first", accepted.resolve);
-      await accepted.promise;
-      yield event;
-      expect.soft(rows).toEqual(["before", "first"]);
-      yield chunk("after", "m2");
-      await receipt;
-    };
-    expect((await runAttempt(makeInput(), runtime)).terminal.kind).toBe("ok");
-  });
-
-  it("keeps a rejected steer out of the transcript", async () => {
-    const { runtime, send, rows } = await steering();
-    const submitted = Promise.withResolvers<void>();
-    const ack = Promise.withResolvers<void>();
-    runtime.steerTurn = async () => {
-      submitted.resolve();
-      await ack.promise;
-    };
-    let receipt: Promise<unknown> | undefined;
-    runtime.runTurn = async function* () {
-      yield chunk("be");
-      receipt = expect(send("reject")).rejects.toThrow("not accepted");
-      await submitted.promise;
-      yield chunk("fore");
-    };
-    const attempt = runAttempt(makeInput(), runtime);
-    await submitted.promise;
-    await nextTurn();
-    ack.reject(new Error("not accepted"));
-    await receipt;
-    expect((await attempt).terminal.kind).toBe("ok");
-    expect(rows).toEqual(["before"]);
-  });
-
-  it.each([
-    ["ok", true],
-    ["aborted", false],
-    ["aborted", false, true],
-    ["aborted", true],
-    ["aborted", true, false, true],
-    ["aborted", true, false, true, true],
-  ] as const)(
-    "does not replay a steered turn (agent RPC unless held) %#",
-    async (end, later, duringSave?: boolean, held?: boolean, earlier?: boolean) => {
-      const { runtime, send, rows, history, abort } = await steering();
-      const authority = new AbortController();
-      const stop = () => {
-        abort();
-        if (!held) {
-          authority.abort();
-        }
-      };
-      const accepted = Promise.withResolvers<void>();
-      let receipt: ReturnType<typeof send> | undefined;
-      runtime.runTurn = async function* () {
-        if (earlier) {
-          await send("EARLIER");
-        }
-        if (!held || earlier) {
-          yield chunk("PRIOR", "m1");
-          yield tool;
-        }
-        if (held) {
-          yield chunk("FINAL", "m2");
-        }
-        receipt = send("STEERED", accepted.resolve, duringSave ? stop : undefined);
-        await accepted.promise;
-        if (end === "aborted" && !later && !duringSave) {
-          stop();
-        }
-        if (later && !held) {
-          yield chunk("FINAL");
-        }
-        if (end === "aborted" && later) {
-          stop();
-        }
-      };
-      const input = makeInput();
-      input.hostCapabilities = {
-        ...input.hostCapabilities,
-        assertActive: () => authority.signal.throwIfAborted(),
-      };
-      const result = await runAttempt(input, runtime);
-      await receipt;
-      expect(result.terminal.kind).toBe(end);
-      if (end !== "ok") {
-        expect(result.assistantTranscriptOwned).not.toBe(true);
-        expect.soft(transcriptMock.appendStrict).toHaveBeenCalledTimes(held && !earlier ? 0 : 3);
-        if (!held) {
-          expect(history[1]).toMatchObject({ __openclaw: { runTerminal: false } });
-        }
-        const payloads = buildEmbeddedRunPayloads({
-          ...result,
-          sessionKey: "test",
-          runAborted: true,
-          currentAssistant: result.currentAttemptAssistant,
-        });
-        expect.soft(payloads.map((p) => p.text)).not.toContain("PRIOR");
-      }
-      expect
-        .soft(rows)
-        .toEqual([
-          ...(earlier ? ["EARLIER"] : []),
-          ...(held && !earlier ? [] : ["PRIOR", "toolCall", "read-1"]),
-          "STEERED",
-          ...(end === "ok" ? ["FINAL"] : []),
-        ]);
-      if (end !== "ok" && later) {
-        history.push({
-          role: "assistant",
-          content: [
-            { type: "text", text: "FINAL" },
-            { type: "text", text: "[Response interrupted]" },
-          ],
-          provider: "openclaw",
-          model: "gateway-injected",
-          stopReason: "stop",
-          openclawAbort: { aborted: true, runId: "run-1" },
-          idempotencyKey: "run-1:assistant",
-        });
-      }
-      const turn = streamMock.consume.mock.calls[0]?.[0].turn;
-      vi.mocked(runtime.getStatus).mockResolvedValue({
-        ...(await runtime.getStatus({ handle: turn.handle })),
-        lastRequestId: turn.requestId,
+    ).finally(() => {
+      ended = true;
+    });
+    if (events.some((event) => event === "saving")) {
+      await saving.promise;
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
       });
-      sessionMock.openModelContext.mockResolvedValue({
-        getBranch: () =>
-          history.map((message, i) => ({
-            type: "message",
-            id: i ? String(i) : "user-entry-1",
-            parentId: i === 0 ? null : i === 1 ? "user-entry-1" : String(i - 1),
-            message,
-          })),
-        buildSessionContext: () => ({ messages: history }),
-      });
-      streamMock.consume.mockResolvedValueOnce({ terminalStatus: "completed" });
-      const next = await runAttempt(makeInput({ runId: "run-2", prompt: "NEXT" }), runtime);
-      expect(next.terminal.kind).toBe("ok");
-      const prompt = streamMock.consume.mock.calls[1]?.[0].turn.text;
-      expect(prompt).toContain("NEXT");
-      expect(prompt).not.toContain("PRIOR");
-      if (end !== "ok" && later) {
-        expect(prompt.match(/FINAL/gu)).toHaveLength(1);
-      }
-      expect(prompt).not.toContain("STEERED");
-      expect(prompt).not.toContain("EARLIER");
-      if (end === "ok" || !later) {
-        expect(prompt).not.toContain("Conversation context before this turn:");
-      }
-    },
-  );
-
-  it.each([
-    [[], ["before"], ["NO_REPLY"]],
-    [[chunk("after")], ["before", "after"], ["after"]],
-    [
-      [chunk("after"), tool],
-      ["before", "after"],
-      ["after", "toolCall", "read-1", "NO_REPLY"],
-    ],
-    [
-      [chunk("one"), tool, chunk("two")],
-      ["before", "two"],
-      ["one", "toolCall", "read-1", "two"],
-    ],
-  ] as const)(
-    "delivers each answer once and stores tool order (case %#)",
-    async (events, answers, tail) => {
-      const { runtime, send, rows, history } = await steering();
-      seedSwitchHistory();
-      runtime.runTurn = async function* ({ requestId }) {
-        yield chunk("before");
-        await send();
-        yield* events;
-        vi.mocked(runtime.getStatus).mockResolvedValueOnce({
-          usage: { perRequest: { [requestId]: { totalTokens: 12 } } },
-        });
-      };
-      const onAgentEvent = vi.fn();
-      const result = await runAttempt(makeInput({ onAgentEvent }), runtime);
-      expect(result.terminal.kind).toBe("ok");
-      const live = onAgentEvent.mock.calls.flatMap(([event]) =>
-        event.stream === "assistant" ? [event.data.itemId] : [],
-      );
-      const saved = transcriptMock.appendStrict.mock.calls.map(([p]) => p.message);
-      const visible = saved.filter(
-        (m) =>
-          m.role === "assistant" &&
-          m.content[0]?.type === "text" &&
-          m.content[0].text !== "NO_REPLY",
-      );
-      expect(visible.map((m) => m.idempotencyKey)).toEqual(live);
-      expect(new Set(live).size).toBe(live.length);
+      resume.resolve();
+      expect(ended).toBe(false);
+    }
+    const result = await attempt;
+    expect(result.terminal.kind).toBe(stop.signal.aborted ? "aborted" : "ok");
+    expect(rows).toEqual(expected);
+    expect(failures).toBe(0);
+    expect(result.assistantTexts).toEqual([
+      name === "Stop" ? "An" : stop.signal.aborted ? "First" : expected.at(-1),
+    ]);
+    expect(result).not.toHaveProperty("answerSegments");
+    if (!stop.signal.aborted) {
+      expect(result.assistantTranscriptIdempotencyKey).toMatch(/:acp:assistant$/u);
+    }
+    const superseded = result.assistantTexts[0] !== "First";
+    for (const key of signatures) {
+      expect(handoffs.filter((id) => id === key)).toHaveLength(superseded ? 1 : 0);
+    }
+    if (name === "late confirmation") {
+      const [progress, call] = transcriptMock.appendStrict.mock.calls;
+      assert(progress && call);
+      expect(progress[0].message.timestamp).toBeLessThanOrEqual(call[0].message.timestamp);
+    }
+    if (name === "two steers") {
+      const { buildEmbeddedRunPayloads } =
+        await import("openclaw/plugin-sdk/agent-runtime-test-contracts");
       const payloads = buildEmbeddedRunPayloads({
         ...result,
-        sessionKey: "test",
-        currentAssistant: result.currentAttemptAssistant,
+        lastAssistant: result.lastAssistant,
+        sessionKey: "agent:agent-1:session-1",
       });
-      expect(payloads.map((p) => p.text)).toEqual(answers);
-      expect.soft(rows).toEqual(["before", "first", ...tail]);
-      expect.soft(history.at(-1)).toMatchObject({ usage: { totalTokens: 12 } });
-      if (tail.at(-1) === "NO_REPLY") {
-        expect(history.at(-1)).toMatchObject({ endTurn: false });
-      }
-      expect(result.currentAttemptAssistant?.usage.totalTokens).toBe(12);
-      expect(saved.filter((m) => m["__openclaw"]?.contextHandoff)).toHaveLength(1);
-    },
-  );
-
-  it.each(["steer", "answer", "written", "before tool"] as const)(
-    "continues after a failed %s write",
-    async (failed) => {
-      const { runtime, send, rows } = await steering();
-      if (failed !== "steer") {
-        const append = transcriptMock.appendStrict.getMockImplementation()!;
-        transcriptMock.appendStrict.mockImplementationOnce(async (params) => {
-          if (failed === "written") {
-            await append(params);
-          }
-          throw new Error("answer failed");
-        });
-      }
-      let receipt: ReturnType<typeof send> | undefined;
-      const held = failed === "answer";
-      const accepted = Promise.withResolvers<void>();
-      runtime.runTurn = async function* () {
-        yield chunk("before", held ? "m1" : undefined);
-        receipt = send("first", accepted.resolve, () => {
-          if (failed === "steer") {
-            throw new Error("steer failed");
-          }
-        });
-        await accepted.promise;
-        if (failed === "before tool") {
-          yield chunk("pre-tool");
-          yield tool;
-          yield chunk("No");
-          yield chunk("w after");
-        } else if (!held) {
-          yield chunk("after");
-        }
-      };
-      const result = await runAttempt(makeInput(), runtime);
-      expect
-        .soft(await Promise.race([receipt, nextTurn("pending")]))
-        .toEqual(
-          failed === "steer"
-            ? { transcriptCommit: "unconfirmed", errorMessage: "steer failed" }
-            : undefined,
-        );
-      expect.soft(result.terminal.kind).toBe("ok");
-      expect(rows).toEqual([
-        "before",
-        ...(failed === "steer" ? [] : ["first"]),
-        ...(failed === "before tool"
-          ? ["pre-tool", "toolCall", "read-1", "Now after"]
-          : [held ? "NO_REPLY" : "after"]),
-      ]);
-    },
-  );
-
-  it.each(["write", "read"])("keeps the answer boundary on a failed final %s", async (failure) => {
-    const { runtime, send, rows } = await steering();
-    runtime.runTurn = async function* () {
-      yield chunk("before");
-      await send();
-      if (failure === "write") {
-        transcriptMock.appendStrict.mockRejectedValueOnce(new Error("terminal write failed"));
-      } else {
-        yield chunk("after");
-        sessionMock.openModelContext.mockRejectedValueOnce(new Error("late read failed"));
-      }
-    };
-    const result = await runAttempt(makeInput(), runtime);
-    expect(result.terminal.kind).toBe("failed");
-    expect(rows).toEqual(failure === "write" ? ["before", "first"] : ["before", "first", "after"]);
-    expect(result.assistantTranscriptOwned === true).toBe(failure === "read");
-    expect(result).toMatchObject({ answerSegments: [{ textEnd: 1 }] });
-    const payloads = buildEmbeddedRunPayloads({
-      ...result,
-      sessionKey: "test",
-      currentAssistant: result.currentAttemptAssistant,
-    });
-    expect(payloads.filter((p) => p.text === "before")).toHaveLength(1);
-  });
-
-  it.each([
-    ["ok", "refused"],
-    ["aborted", "refused"],
-    ["ok", "accepted"],
-    ["aborted", "accepted"],
-    ["timeout", "accepted"],
-    ["ok", "early"],
-    ["ok", "output"],
-    ["ok", "tool"],
-    ["failed", "early"],
-  ])("settles the turn independently of delivery: %s / %s", async (end, response) => {
-    const { runtime, send, rows, abort } = await steering();
-    const submitted = Promise.withResolvers<void>();
-    const ack = Promise.withResolvers<void>();
-    runtime.steerTurn = async ({ assertActive }) => {
-      assertActive?.();
-      submitted.resolve();
-      await ack.promise;
-    };
-    let receipt: ReturnType<typeof send> | undefined;
-    runtime.runTurn = async function* () {
-      yield chunk("before");
-      if (response === "tool") {
-        yield { ...tool, status: "in_progress" };
-      }
-      receipt = send();
-      await submitted.promise;
-      if (response === "tool") {
-        yield tool;
-      }
-      if (response === "output") {
-        yield chunk("after");
-      }
-      if (end === "aborted") {
-        abort();
-      }
-      if (end === "failed") {
-        throw new Error("stream failed");
-      }
-    };
-    vi.useFakeTimers();
-    const attempt = runAttempt(makeInput({ timeoutMs: end === "timeout" ? 30 : 5000 }), runtime);
-    await submitted.promise;
-    const early = response === "early" || response === "output" || response === "tool";
-    await vi.advanceTimersByTimeAsync(early ? 0 : end === "ok" ? 2000 : end === "timeout" ? 30 : 0);
-    const result = await Promise.race([attempt, nextTurn("pending" as const)]);
-    expect(result === "pending" ? result : result.terminal.kind).toBe(early ? "pending" : end);
-    const settledRows = [...rows];
-    if (response === "refused") {
-      const refusal = new Error("not accepted");
-      const checked = expect(receipt).rejects.toBe(refusal);
-      ack.reject(refusal);
-      await checked;
-    } else {
-      ack.resolve();
-      await expect(receipt).resolves.toBeUndefined();
+      expect(payloads.map((p) => p.text)).toEqual(["Answer"]);
     }
-    expect((await attempt).terminal.kind).toBe(end);
-    expect(rows).toEqual(
-      early
-        ? [
-            "before",
-            "first",
-            ...(response === "tool" ? ["toolCall", "read-1"] : []),
-            ...(end === "ok" ? [response === "output" ? "after" : "NO_REPLY"] : []),
-          ]
-        : [...settledRows, ...(response === "accepted" ? ["first"] : [])],
-    );
   });
-
-  it("persists an acknowledged steer when the caller cancels during submission", async () => {
-    const caller = new AbortController();
-    const { runtime, send, rows } = await steering(caller.signal);
-    runtime.steerTurn = async ({ assertActive }) => {
-      assertActive?.();
-      caller.abort();
-      await nextTurn();
-    };
-    runtime.runTurn = async function* () {
-      yield chunk("before");
-      await send();
-      yield chunk("after");
-    };
-    expect((await runAttempt(makeInput(), runtime)).terminal.kind).toBe("ok");
-    expect(rows).toEqual(["before", "first", "after"]);
-  });
-
-  it.each([false, true])(
-    "carries silence only through an empty steer (denied: %s)",
-    async (denied) => {
-      const { runtime, send } = await steering();
-      runtime.runTurn = async function* () {
-        yield tool;
-        yield chunk("NO_REPLY");
-        await send();
-        if (denied) {
-          await streamMock.consume.mock.calls[0]?.[0].turn.onPermissionRequest(permissionRequest, {
-            signal: new AbortController().signal,
-          });
-        }
-      };
-      const result = await runAttempt(makeInput(), runtime);
-      if (denied) {
-        expect(result.terminal).toMatchObject({
-          kind: "failed",
-          error: { userMessage: expect.stringContaining("permission") },
-        });
-      } else {
-        expect(result.assistantTexts).toEqual(["NO_REPLY"]);
-      }
-    },
-  );
-
   it.each([
     {
       name: "one visible message split into chunks",
@@ -3198,6 +2459,19 @@ describe("runAcpHarnessAttempt assistant segments", () => {
 });
 
 describe("runAcpHarnessAttempt native permission requests", () => {
+  const permissionRequest = {
+    sessionId: "native-session-1",
+    inferredKind: "edit",
+    raw: {
+      sessionId: "native-session-1",
+      toolCall: { toolCallId: "tool-1", title: "Write notes.md" },
+      options: [
+        { optionId: "allow", kind: "allow_once", name: "Allow" },
+        { optionId: "reject", kind: "reject_once", name: "Reject" },
+      ],
+    },
+  };
+
   async function answerPermission(
     overrides: Record<string, unknown>,
     request: unknown = permissionRequest,
@@ -4901,6 +4175,58 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     assert(typeof text === "string", "The prompt must reach the ACP boundary");
     return text;
   };
+  it.each([false, true])(
+    "does not replay ACP progress tools before an interrupted answer (delivered message: %s)",
+    async (delivered) => {
+      const key = "synced-user:acp:prev:acp:tool:read-1";
+      const runtime = missed([
+        ...(delivered
+          ? [
+              {
+                role: "assistant",
+                idempotencyKey: "delivery:message:1",
+                content: [{ type: "text", text: "INTERIM" }],
+                usage,
+                stopReason: "stop",
+                timestamp: 0,
+              },
+            ]
+          : []),
+        {
+          role: "assistant",
+          idempotencyKey: key + ":call",
+          content: [{ type: "toolCall", id: "read-1", name: "read", arguments: {} }],
+          usage,
+          stopReason: "toolUse",
+          timestamp: 1,
+        },
+        {
+          role: "toolResult",
+          idempotencyKey: key + ":result",
+          toolCallId: "read-1",
+          toolName: "read",
+          content: [{ type: "text", text: "PRIOR_RESULT" }],
+          timestamp: 2,
+        },
+        {
+          role: "user",
+          content: "STEERED",
+          __openclaw: { steerTargetRunId: "run-1" },
+          timestamp: 3,
+        },
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "INTERRUPTED" }],
+          usage,
+          stopReason: "aborted",
+          timestamp: 4,
+        },
+      ]);
+      await runAttempt(makeInput(), runtime);
+      expect(sent()).toContain("STEERED");
+      expect(sent()).not.toContain("PRIOR_RESULT");
+    },
+  );
   const largeMissedHistory = [
     { role: "user", content: `OLDEST-TURN ${"O".repeat(40_000)}`, timestamp: 10 },
     {

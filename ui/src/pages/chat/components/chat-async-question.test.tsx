@@ -170,7 +170,6 @@ it.each([
     openclawStreamFallback: { source: "segment", itemId: "streaming", replacementText: "Working" },
   },
   { __openclaw: { mirrorOrigin: "codex-app-server" } },
-  { __openclaw: { mirrorOrigin: "acpx", runTerminal: false } },
 ])("does not retire reminders on an unsuccessful or nonterminal reply: %j", (overrides) => {
   expectPending(
     [question("old", "run-1"), terminal("run-1"), { ...terminal("run-2"), ...overrides }],

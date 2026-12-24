@@ -60,8 +60,7 @@ function terminalOutcome(message: unknown): "successful" | "settled" | null {
   if (
     metadata?.runTerminal === true ||
     readLiveTerminalRunId(message) !== null ||
-    (metadata?.runTerminal !== false &&
-      metadata?.mirrorOrigin !== "codex-app-server" &&
+    (metadata?.mirrorOrigin !== "codex-app-server" &&
       (phase === "final_answer" || stopReason === "stop" || failed))
   ) {
     return failed || phase === "commentary" || isAssistantHeartbeatAckForDisplay(message)

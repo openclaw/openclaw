@@ -100,20 +100,12 @@ describe("chat history terminal recovery", () => {
   ];
   it.each([
     { stopReason: "stop", content: "Done.", retired: true },
-    {
-      stopReason: "stop",
-      content: "Before",
-      mirrorOrigin: "acpx",
-      runTerminal: false,
-      retired: false,
-    },
-    { stopReason: "stop", content: "Imported", mirrorOrigin: "acpx", retired: true },
     { stopReason: "toolUse", content: "Working.", retired: false },
     { stopReason: "toolUse", content: signedAnswer, retired: false },
     { stopReason: "toolUse", content: signedAnswer, runTerminal: true, retired: true },
   ])(
     "recovers a status-only row from a saved $stopReason reply (case $#)",
-    async ({ stopReason, content, mirrorOrigin, runTerminal, retired }) => {
+    async ({ stopReason, content, runTerminal, retired }) => {
       const runId = "native";
       const state = createState({
         sessionInfo: { key: "main", kind: "direct", updatedAt: 2, status: "done" },
@@ -122,7 +114,7 @@ describe("chat history terminal recovery", () => {
             role: "assistant",
             content,
             stopReason,
-            __openclaw: { id: "saved-answer", runId, mirrorOrigin, runTerminal },
+            __openclaw: { id: "saved-answer", runId, runTerminal },
           },
           { role: "system", __openclaw: { kind: "compaction", id: "boundary" } },
         ],
