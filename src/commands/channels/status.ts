@@ -13,6 +13,7 @@ import { parseTimeoutMsWithFallback } from "../../cli/parse-timeout.js";
 import { withProgress } from "../../cli/progress.js";
 import { callGateway } from "../../gateway/call.js";
 import { isGatewaySecretRefUnavailableError } from "../../gateway/credentials.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime, type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
@@ -96,15 +97,18 @@ export async function channelsStatusCommand(
                     return;
                   }
                   receivedStatus = result;
-                  const { resolveGatewayMissingOfficialExternalPluginRepairHints } =
-                    await import("./status.runtime.js");
-                  missingHints = await withLiveStateReads(() =>
-                    resolveGatewayMissingOfficialExternalPluginRepairHints(
-                      result,
-                      request,
-                      connection,
-                    ),
-                  ).catch(() => []);
+                  missingHints = await racePromiseWithAbortSignal(async () => {
+                    const { resolveGatewayMissingOfficialExternalPluginRepairHints } =
+                      await import("./status.runtime.js");
+                    connection.throwIfAborted();
+                    return withLiveStateReads(() =>
+                      resolveGatewayMissingOfficialExternalPluginRepairHints(
+                        result,
+                        request,
+                        connection,
+                      ),
+                    );
+                  }, connection).catch(() => []);
                 },
         });
       },

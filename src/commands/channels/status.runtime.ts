@@ -143,6 +143,7 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
     appliedConfigHash?: string | null;
     runtimeConfig?: Pick<OpenClawConfig, "plugins">;
   }>("config.get", {}, { signal });
+  signal.throwIfAborted();
   if (
     typeof gatewayConfig?.path !== "string" ||
     !path.isAbsolute(gatewayConfig.path) ||
@@ -158,6 +159,7 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
       realpath(snapshot.path),
       realpath(gatewayConfig.path),
     ]);
+    signal.throwIfAborted();
     if (localPath !== gatewayPath) {
       return [];
     }

@@ -18,6 +18,7 @@ import { GatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { GatewayTransportError } from "../gateway/transport-error.js";
 import type { resolveMissingOfficialExternalChannelPluginRepairHints } from "../plugins/official-external-plugin-repair-hints.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { settlesWithin } from "../shared/settle-within.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { channelsStatusCommand } from "./channels/status.js";
 import { createCapturingTestRuntime } from "./test-runtime-config-helpers.js";
@@ -263,7 +264,11 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       }>
     >();
 
-    function respondWith(payload: Record<string, unknown>, connectionError?: Error) {
+    function respondWith(
+      payload: Record<string, unknown>,
+      connectionError?: Error,
+      connection = new AbortController().signal,
+    ) {
       mocks.callGateway.mockImplementation(
         async ({
           onResponse,
@@ -274,7 +279,7 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
             result: typeof payload,
           ) => Promise<void>;
         }) => {
-          await onResponse?.(request, new AbortController().signal, payload);
+          await onResponse?.(request, connection, payload);
           if (connectionError) {
             throw connectionError;
           }
@@ -446,6 +451,55 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       expect(output).toContain(`Discord: Configured, but blocked by ${setting}.`);
       expect(output).not.toContain(installCommand);
     });
+
+    it.each(["deadline", "interrupt"] as const)(
+      "settles on %s while the optional config read is still pending",
+      async (cause) => {
+        const scope = new AsyncWorkScope();
+        const deadline = new AbortController();
+        const reason = new Error(cause);
+        const readStarted = Promise.withResolvers<void>();
+        const releaseRead = Promise.withResolvers<void>();
+        const { runtime, logs, errors } = createCapturingTestRuntime();
+        respondWith(
+          { channelAccounts: { matrix: [{ accountId: "work", configured: true }] } },
+          reason,
+          cause === "interrupt" ? scope.signal : deadline.signal,
+        );
+        vi.mocked(configFile.readConfigFileSnapshot, { partial: true }).mockImplementationOnce(
+          async () => {
+            if (cause === "interrupt") {
+              scope.beginClose(reason);
+            } else {
+              deadline.abort(reason);
+            }
+            readStarted.resolve();
+            await releaseRead.promise;
+            return { path: configPath, valid: true, config };
+          },
+        );
+        const outcome = scope
+          .run(() => channelsStatusCommand({}, runtime))
+          .catch((error: unknown) => error);
+        try {
+          await readStarted.promise;
+          expect(await settlesWithin(outcome, 1000)).toBe(true);
+          if (cause === "interrupt") {
+            expect(await outcome).toBe(reason);
+            expect(logs.join("\n")).not.toContain("Gateway reachable.");
+          } else {
+            expect(await outcome).toBeUndefined();
+            expect(logs.join("\n")).toContain("matrix work");
+          }
+          expect(errors).toEqual([]);
+          expect(mocks.requireValidConfigFileSnapshot).not.toHaveBeenCalled();
+        } finally {
+          releaseRead.resolve();
+          await outcome;
+        }
+        expect(request).not.toHaveBeenCalled();
+      },
+    );
 
     it("preserves the status reply if the connection closes during config verification", async () => {
       respondWith({ channelAccounts: {} }, new Error("connection closed"));
