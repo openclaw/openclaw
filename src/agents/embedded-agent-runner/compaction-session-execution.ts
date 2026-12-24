@@ -89,7 +89,16 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
   } = runtime;
   const { policy, initial } = runtime.thinking;
   const attemptedThinking = new Set<ThinkLevel>();
-  const rejectedCompactionRequests = new Map<string, Error>();
+  type RequestFailure = CheckpointSummaryError["requestFailures"][number];
+  const rejected = new Map<string, [RequestFailure, ...RequestFailure[]]>();
+  const resolveRetry = (request: RequestFailure) =>
+    resolveThinkingRetry({
+      ...request,
+      model: effectiveModel,
+      attempted: attemptedThinking,
+      canRetry: policy.canRetry,
+      retryOnLevel: policy.retryOnLevel,
+    });
   let thinking = initial;
   let compactionSessionManager: unknown = null;
 
@@ -212,6 +221,13 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
 
     while (true) {
       attemptedThinking.add(thinking.providerThinkingLevel ?? "off");
+      const rejectedCompactionRequests = new Map<string, Error>();
+      // Two cold attempts can reject the same bytes with different offers.
+      // Replay the first still usable offer, or the original failure if spent.
+      for (const [key, failures] of rejected) {
+        const offer = failures.find((request) => resolveRetry(request)?.level) ?? failures[0];
+        rejectedCompactionRequests.set(key, rejectedModelRequestError(offer.message, offer));
+      }
       const systemPromptText = initialSystemPromptText;
       const sessionToolAllowlist = toSessionToolAllowlist(collectRegisteredToolNames(customTools));
       let session: AgentSession | undefined;
@@ -452,24 +468,20 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           if (request.aborted) {
             continue;
           }
-          const rejection = resolveThinkingRetry({
-            ...request,
-            model: effectiveModel,
-            attempted: attemptedThinking,
-            canRetry: policy.canRetry,
-            retryOnLevel: policy.retryOnLevel,
-          });
+          const rejection = resolveRetry(request);
           if (!rejection) {
             continue;
           }
-          // Keep the first usable offer. A rebuilt summary can repeat either cold
-          // request, so remember each rejected body with its own error.
+          // Select one next level, but remember every actual rejection.
+          // Suppressed attempts have no request key and never grow the list.
           fallbackThinking ??= rejection.level;
-          if (request.requestKey && !rejectedCompactionRequests.has(request.requestKey)) {
-            rejectedCompactionRequests.set(
-              request.requestKey,
-              rejectedModelRequestError(request.message, request),
-            );
+          if (request.requestKey) {
+            const prior = rejected.get(request.requestKey);
+            if (prior) {
+              prior.push(request);
+            } else {
+              rejected.set(request.requestKey, [request]);
+            }
           }
         }
         if (fallbackThinking) {

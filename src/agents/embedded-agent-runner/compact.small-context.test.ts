@@ -390,6 +390,15 @@ it.each([
     "next offer",
     { first: multipleOffers, second: multipleOffers, sameBody: true, outcome: "next offer" },
   ],
+  [
+    "separate offers for the same body",
+    {
+      first: { ...structuredEffort, message: "Unsupported value. Supported values are: medium." },
+      second: structuredEffort,
+      sameBody: true,
+      outcome: "next offer",
+    },
+  ],
   ["same body", { sameBody: true, second: effortFailure, outcome: "blocked" }],
   ["distinct bodies", { second: effortFailure, outcome: "blocked" }],
   [

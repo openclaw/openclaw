@@ -42,9 +42,9 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
     // Responses names the control with a dot. Use the same rejection rule
     // without giving it Completions-specific configuration advice.
     if (
-      error?.code === "unsupported_parameter" ||
       isUnsupportedReasoningEffortParameterError(
         raw.replace(/\breasoning\.effort\b/gi, "reasoning_effort"),
+        error?.code,
       )
     ) {
       return { raw, requiresReasoning: false, unsupportedParameter: true };

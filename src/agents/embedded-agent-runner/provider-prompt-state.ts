@@ -361,8 +361,11 @@ async function recordProviderPrompt(params: {
     ...(payload.cachePrefix ? { cachePrefix: payload.cachePrefix } : {}),
     ...(payload.wire ? { wire: payload.wire } : {}),
   };
-  const rejected = params.state.lastRejected;
-  if (rejected?.scopeDigest === snapshot.scopeDigest && rejected.digest === snapshot.digest) {
+  const contextRejection = params.state.lastRejected;
+  if (
+    contextRejection?.scopeDigest === snapshot.scopeDigest &&
+    contextRejection.digest === snapshot.digest
+  ) {
     throw new Error(
       "Context overflow: refusing to resend the byte-identical provider payload after a " +
         `context rejection (payloadBytes=${snapshot.byteWeight}).`,

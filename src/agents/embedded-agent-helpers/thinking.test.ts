@@ -45,16 +45,21 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBe(expected);
   });
 
-  it("does not change effort when the provider rejects the parameter itself", () => {
-    const message = "The requested parameter is not supported for this model";
-    const error = { message, param: "reasoning.effort", code: "unsupported_parameter" };
-    for (const info of [
-      captureApiRejection(message, { error }),
-      { message: JSON.stringify({ error }) },
-    ]) {
-      expect(pickFallbackThinkingLevel({ ...info, attempted: new Set(["high"]) })).toBeUndefined();
-    }
-  });
+  it.each([
+    ["The requested parameter is not supported for this model", undefined],
+    ["Unsupported value: high. Supported values are: low.", "low"],
+  ] as const)(
+    "uses only explicit offers with an unsupported_parameter code (%s)",
+    (message, expected) => {
+      const error = { message, param: "reasoning.effort", code: "unsupported_parameter" };
+      for (const info of [
+        captureApiRejection(message, { error }),
+        { message: JSON.stringify({ error }) },
+      ]) {
+        expect(pickFallbackThinkingLevel({ ...info, attempted: new Set(["high"]) })).toBe(expected);
+      }
+    },
+  );
 
   it.each([
     ["glm-5.1", "low"],
