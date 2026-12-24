@@ -112,7 +112,6 @@ vi.mock("../embedded-agent-runner/run-entry.js", async (importOriginal) => {
 const runCliAgentMock = vi.hoisted(() => vi.fn());
 const runEmbeddedAgentMock = vi.hoisted(() => vi.fn());
 const executePreparedCliRunMock = vi.hoisted(() => vi.fn());
-const hasClaudeSessionMock = vi.hoisted(() => vi.fn(() => false));
 vi.mock("../cli-runner.js", () => ({
   runCliAgent: runCliAgentMock,
 }));
@@ -120,11 +119,6 @@ vi.mock("../cli-runner.js", () => ({
 vi.mock("../cli-runner/execute.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cli-runner/execute.runtime.js")>()),
   executePreparedCliRun: executePreparedCliRunMock,
-}));
-
-vi.mock("../cli-runner/cli-live-session-registry.js", () => ({
-  getCliLiveSessionGeneration: vi.fn(() => undefined),
-  hasCliLiveSession: hasClaudeSessionMock,
 }));
 
 vi.mock("../model-selection.js", async () => ({
@@ -306,8 +300,6 @@ describe("CLI attempt execution", () => {
     vi.mocked(runEmbeddedAgentEntry).mockClear();
     executePreparedCliRunMock.mockReset();
     resetGeneratedMediaTaskActivityForTests();
-    hasClaudeSessionMock.mockReset();
-    hasClaudeSessionMock.mockReturnValue(false);
     cliBackendsTesting.setDepsForTest({
       resolvePluginSetupCliBackend: () => undefined,
       resolvePluginSetupRegistry: () => ({ cliBackends: [] }) as never,
@@ -496,7 +488,6 @@ describe("CLI attempt execution", () => {
         lifecycleRevision: "admitted-revision",
       };
       const { runCli } = await createCliSession(sessionKey, sessionEntry);
-      hasClaudeSessionMock.mockReturnValue(true);
       runCliAgentMock.mockResolvedValueOnce(makeCliResult("completion delivered"));
       const admittedEntry: SessionEntry = {
         ...sessionEntry,
@@ -1244,7 +1235,6 @@ describe("CLI attempt execution", () => {
     const { sessionStore, runCli } = await createBoundSession(sessionKey, cliSessionId, {
       transcript: false,
     });
-    hasClaudeSessionMock.mockReturnValue(true);
     const abortError = Object.assign(new Error("aborted after media admission"), {
       name: "AbortError",
     });
@@ -1466,7 +1456,6 @@ describe("CLI attempt execution", () => {
     await fs.mkdir(projectsDir, { recursive: true });
     const sessionEntry = makeClaudeCliSessionEntry("openclaw-sid", cliSessionId);
     const { sessionStore, runCli } = await createCliSession(sessionKey, sessionEntry);
-    hasClaudeSessionMock.mockReturnValue(true);
     runCliAgentMock.mockResolvedValueOnce(makeCliResult("ok", cliSessionId));
 
     await runCli();

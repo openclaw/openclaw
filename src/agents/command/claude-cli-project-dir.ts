@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveEnvironmentValue } from "../../infra/process-env.js";
 
 const MAX_SANITIZED_PROJECT_LENGTH = 200;
 
@@ -9,10 +10,14 @@ export function resolveClaudeCliProjectsDir(
   homeDir?: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const configuredDir = homeDir === undefined ? env.CLAUDE_CONFIG_DIR?.trim() : undefined;
+  const configuredDir =
+    homeDir === undefined ? resolveEnvironmentValue(env, "CLAUDE_CONFIG_DIR")?.trim() : undefined;
   const configDir = configuredDir
     ? path.resolve(configuredDir)
-    : path.join(normalizeOptionalString(homeDir) || env.HOME || os.homedir(), ".claude");
+    : path.join(
+        normalizeOptionalString(homeDir) || resolveEnvironmentValue(env, "HOME") || os.homedir(),
+        ".claude",
+      );
   return path.join(configDir.normalize("NFC"), "projects");
 }
 
