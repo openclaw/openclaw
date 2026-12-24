@@ -8,9 +8,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasComputerConsent } from "../gateway/desktop/computer-consent.js";
 import * as computer from "../gateway/desktop/computer-process.js";
 import * as machine from "../infra/current-machine-identity.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { setupGatewayDesktop } from "../wizard/setup.desktop.js";
+import * as shared from "../wizard/setup.shared.js";
 
 const provider = "cua-computer";
 const active = { plugins: { entries: { [provider]: { enabled: true } } } };
@@ -146,6 +148,34 @@ it("does not start a proof or save a choice without a stable computer identity",
     expect(await read()).toEqual({});
   });
 });
+
+it.each(["checking", "saving"])(
+  "does not grant desktop access when the CLI stops during %s",
+  async (phase) => {
+    await fixture({}, async ({ attempt, read, check }) => {
+      const work = new AsyncWorkScope();
+      const stop = new DOMException("CLI stopping (SIGINT)", "AbortError");
+      const write = shared.writeWizardConfigFile;
+      using save = vi
+        .spyOn(shared, "writeWizardConfigFile")
+        .mockImplementation(async (config, options) => {
+          work.beginClose(stop);
+          return write(config, options);
+        });
+      check.mockImplementationOnce(async ({ signal }) => {
+        expect(signal.aborted).toBe(false);
+        if (phase === "checking") {
+          work.beginClose(stop);
+          signal.throwIfAborted();
+        }
+      });
+      await expect(work.run(() => attempt(["allow"]))).rejects.toThrow("CLI stopping (SIGINT)");
+      expect(check).toHaveBeenCalledOnce();
+      expect(save).toHaveBeenCalledTimes(phase === "saving" ? 1 : 0);
+      expect(await read()).toEqual({});
+    });
+  },
+);
 
 it("explains missing Linux test prerequisites without saving access", async () => {
   await fixture({}, async ({ attempt, read, check }) => {

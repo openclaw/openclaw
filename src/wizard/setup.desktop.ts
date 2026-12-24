@@ -2,6 +2,7 @@ import { hostname } from "node:os";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { WizardPrompter } from "./prompts.js";
 import { readSetupConfigAuthority, writeWizardConfigFile } from "./setup.shared.js";
 
@@ -54,11 +55,15 @@ async function readDesktopTarget(
   ) {
     return undefined;
   }
+  const signal = scope?.signal ?? getAsyncWorkSignal() ?? new AbortController().signal;
+  const assertSetupCurrent = () => {
+    signal.throwIfAborted();
+    scope?.assertCurrent();
+  };
   const effects: DesktopSetupScope = {
-    signal: scope?.signal ?? new AbortController().signal,
+    signal,
     assertCurrent() {
-      scope?.signal.throwIfAborted();
-      scope?.assertCurrent();
+      assertSetupCurrent();
       assertCurrent();
     },
   };
@@ -71,8 +76,9 @@ async function readDesktopTarget(
         baseSnapshot: snapshot,
         mergeBase: current,
         allowConfigSizeDrop: false,
-        writeOptions: { assertConfigPathForWrite: scope?.assertCurrent },
+        writeOptions: { assertConfigPathForWrite: assertSetupCurrent },
       });
+      assertSetupCurrent();
       return committed.nextConfig;
     },
   };
