@@ -59,7 +59,10 @@ export async function buildExecAutoReviewInputForShellCommand(params: {
   if (!boundSingleCommand) {
     return undefined;
   }
-  if (segment.resolution?.policyBlocked === true || isBlockedShellWrapperCommand(segment.argv)) {
+  if (
+    segment.resolution?.policyBlocked === true ||
+    isBlockedShellWrapperCommand(segment.argv, "review")
+  ) {
     return undefined;
   }
   if ((await detectUnsafeExecControlShellCommand(command)) !== null) {

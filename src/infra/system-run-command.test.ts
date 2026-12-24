@@ -24,6 +24,17 @@ test("keeps rawless sh -lc fail-closed", () => {
   expect(extractShellCommandFromArgv(["/bin/sh", "-lc", "echo hi"])).toBeNull();
 });
 
+test.skipIf(process.platform === "win32")(
+  "keeps the full uppercase CMD invocation on POSIX",
+  () => {
+    const command = ["CMD.EXE", "/D", "/S", "/C", "echo", "safe"];
+    expect(resolveSystemRunCommandRequest({ command, rawCommand: "echo safe" })).toMatchObject({
+      ok: false,
+      details: { code: "RAW_COMMAND_MISMATCH" },
+    });
+  },
+);
+
 test("normalizes non-string argv and empty requests", () => {
   expect(resolveSystemRunCommandRequest({})).toMatchObject({
     ok: true,

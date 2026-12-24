@@ -462,7 +462,10 @@ export function extractBindableShellWrapperInlineCommand(
   return extractShellWrapperCommand(argv, rawCommand).command;
 }
 
-export function isBlockedShellWrapperCommand(argv: string[], rawCommand?: string | null): boolean {
+export function isBlockedShellWrapperCommand(
+  argv: string[],
+  purpose: "binding" | "review" = "binding",
+): boolean {
   const candidate = resolveShellWrapperCandidate(argv);
   if (!candidate) {
     return false;
@@ -472,8 +475,13 @@ export function isBlockedShellWrapperCommand(argv: string[], rawCommand?: string
   if (!wrapper) {
     return false;
   }
-  if (wrapper === "cmd" && hasCmdUnreviewedStartupBeforeInlineCommand(candidate.argv)) {
-    return true;
+  if (wrapper === "cmd") {
+    if (hasCmdUnreviewedStartupBeforeInlineCommand(candidate.argv)) {
+      return true;
+    }
+    if (purpose === "review" && /^cmd(?:\.exe)?$/iu.test(argv[0] ?? "")) {
+      return false;
+    }
   }
   if (wrapper === "powershell") {
     const { command, valueTokenIndex } = resolvePowerShellInlineCommandMatch(candidate.argv);
@@ -498,6 +506,6 @@ export function isBlockedShellWrapperCommand(argv: string[], rawCommand?: string
   if (wrapper === "posix" && OPAQUE_STARTUP_FILE_SHELL_WRAPPERS.has(baseExecutable)) {
     return true;
   }
-  const extracted = extractShellWrapperCommand(argv, rawCommand);
+  const extracted = extractShellWrapperCommand(argv);
   return extracted.isWrapper && extracted.command === null;
 }

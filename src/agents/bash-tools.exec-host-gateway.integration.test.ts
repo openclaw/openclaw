@@ -603,6 +603,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "echo start && node --conditions dev ./main.mjs --version",
   ])("rechecks the script after approval for %s", async (command) => {
     allowNodeChain();
+    fs.writeFileSync(path.join(binDir, "zsh"), "", { mode: 0o755 });
     const script = path.join(root, "main.mjs");
     fs.writeFileSync(script, "");
     vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
