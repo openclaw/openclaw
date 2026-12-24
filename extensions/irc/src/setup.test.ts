@@ -236,13 +236,13 @@ describe("irc setup", () => {
     {
       name: "keeps omitted settings on the same host",
       input: { host: "IRC.example.com", nick: "renamed" },
-      expected: { ...savedConnection, host: "IRC.example.com", nick: "renamed" },
+      expected: { ...savedConnection, nick: "renamed" },
     },
     {
       name: "keeps omitted settings when the port and TLS setting are repeated",
       saved: { host: " IRC.example.com " },
       input: { host: "irc.example.com", port: "6667", tls: false, nick: "openclaw" },
-      expected: savedConnection,
+      expected: { ...savedConnection, host: " IRC.example.com " },
     },
     {
       name: "clears omitted options on another host",
@@ -304,10 +304,16 @@ describe("irc setup", () => {
     const next = await addAccountAgain(cfg, "work", input);
     expect(next.channels?.irc?.accounts?.work).toEqual({
       ...work,
-      ...input,
+      nick: "renamed",
       enabled: true,
       password,
     });
+  });
+
+  it("saves the host of a new named account that shares the default server", async () => {
+    const input = { host: savedConnection.host, nick: "work" };
+    const next = await addAccountAgain(ircConfig(savedConnection), "work", input);
+    expect(next.channels?.irc?.accounts?.work).toEqual({ ...input, enabled: true });
   });
 
   it("configures host and nick via setup prompts", async () => {
