@@ -1,16 +1,10 @@
 import { hasExecYieldWake } from "../agents/bash-tools.exec-notify.js";
-import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
   resolveSessionYieldedRequesterRunId,
   resolveSessionYieldWait,
 } from "../agents/subagents/registry/subagent-registry-read.js";
-import {
-  isRestartResumeEntryOutOfScope,
-  restartResumeMarkerMatchesRun,
-} from "../config/sessions/session-restart-resume-scope.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
-import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { hasAgentRunContextExecutionOwner } from "../infra/agent-run-registry.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { chatRef } from "../sessions/chat-ref.js";
@@ -52,8 +46,9 @@ export async function sweepUnreachableSessionYields(
   resolveGatewayContext: GatewayContextResolver,
   signal: AbortSignal,
 ): Promise<void> {
-  const projection = getSessionRowProjection(resolveGatewayContext());
-  if (!projection) {
+  const context = resolveGatewayContext();
+  const projection = getSessionRowProjection(context);
+  if (!projection || context?.unavailableGatewayMethods?.size) {
     return;
   }
   await projection.prepareSelection({ metadataOnly: true, includeCatalog: false });
@@ -74,6 +69,7 @@ export async function sweepUnreachableSessionYields(
     }
     discoveredKeys?.add(sessionKey);
     if (
+      context?.agentDatabaseStartup?.isAgentInputRecoveryPending(storeTarget.agentId, sessionKey) ||
       hasAgentRunContextExecutionOwner(entry.lifecycleRunId!) ||
       isSessionControllerWorkActive(
         storeTarget.storePath,
@@ -88,7 +84,6 @@ export async function sweepUnreachableSessionYields(
       hasRetainedSessionContinuation(sessionKey, agentId, resolveGatewayContext) ||
       hasExecYieldWake({ sessionKey, agentId }) ||
       resolveSessionYieldWait(sessionKey, entry, agentId) !== "unreachable" ||
-      isAwaitingRestartRecovery(entry) ||
       (await shouldWake(chatRef({ agentId, storePath: storeTarget.storePath, sessionKey })))
     ) {
       continue;
@@ -113,22 +108,5 @@ function isParkedSessionYield(entry: InternalSessionEntry): boolean {
     entry.archivedAt === undefined &&
     !entry.incognito &&
     resolveSessionYieldedRequesterRunId(entry) !== undefined
-  );
-}
-
-function isAwaitingRestartRecovery(entry: InternalSessionEntry): boolean {
-  const marker = entry.resumeAfterRestart;
-  if (
-    marker &&
-    !isRestartResumeEntryOutOfScope(entry) &&
-    restartResumeMarkerMatchesRun(marker, entry.lifecycleRunId)
-  ) {
-    return true;
-  }
-  const run = subagentRuns.get(entry.lifecycleRunId!);
-  return (
-    run?.expectsCompletionMessage === true &&
-    subagentRuns.isCompletionAuthorityRetired(run) &&
-    run.execution.lifecycleGeneration !== getAgentEventLifecycleGeneration()
   );
 }

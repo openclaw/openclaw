@@ -18,12 +18,12 @@ import {
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
-import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -59,9 +59,7 @@ it.for([
   "retained-continuation",
   "native-child",
   "exec-completion",
-  "restart-marked",
-  "restart-custody",
-  "current-run-custody",
+  "restart-recovery",
 ] as const)("settles only an unreachable parked lifecycle (%s)", (shape) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = { agents: { entries: { main: {} } } };
@@ -94,7 +92,7 @@ it.for([
         event: { ...event, runId, sessionId: target.sessionId },
       });
     }
-    if (shape === "restart-marked") {
+    if (shape === "restart-recovery") {
       await patchSessionEntryCore(target, () => ({ resumeAfterRestart: { sourceRunId: runId } }));
     }
     const entry = loadExactSessionEntry(target)!.entry;
@@ -112,27 +110,6 @@ it.for([
         cleanupCompletedAt: 95,
       }),
     );
-    if (shape === "restart-custody" || shape === "current-run-custody") {
-      const restored = createSubagentRunRecord({
-        runId,
-        childSessionKey: sessionKey,
-        childAgentId: "main",
-        requesterSessionKey: "agent:main:main",
-        requesterAgentId: "main",
-        expectsCompletionMessage: true,
-        pauseReason: "sessions_yield",
-        execution: {
-          status: "terminal",
-          startedAt: 100,
-          endedAt: 120,
-          ...(shape === "current-run-custody" && {
-            lifecycleGeneration: getAgentEventLifecycleGeneration(),
-          }),
-        },
-      });
-      subagentRuns.set(runId, restored);
-      subagentRuns.retireCompletionAuthority(restored);
-    }
     if (shape === "pending-child") {
       subagentRuns.set(
         "synthetic-grandchild",
@@ -163,6 +140,19 @@ it.for([
       storePath: target.storePath,
     });
     bindSessionRowProjection(context, () => projection);
+    const lockedMethods = new Set(["chat.send"]);
+    const recovered = createDeferredCore();
+    const accessRetry = Object.assign(async () => {}, { settled: Promise.resolve() });
+    const deferred = new Map<string, typeof accessRetry | (() => Promise<void>)>([
+      [sessionKey, accessRetry],
+    ]);
+    if (shape === "restart-recovery") {
+      context.unavailableGatewayMethods = lockedMethods;
+      context.agentDatabaseStartup = createAgentDatabaseStartupObservation(
+        new Map(),
+        new AbortController().signal,
+      );
+    }
     const execCompletion =
       shape === "exec-completion" ? createDeferredCore<SessionEventOutcome>() : undefined;
     const execAccepted = createDeferredCore<{ ok: true }>();
@@ -236,10 +226,26 @@ it.for([
         shape === "retained-continuation" ||
         shape === "native-child" ||
         shape === "exec-completion" ||
-        shape === "restart-marked" ||
-        shape === "restart-custody"
+        shape === "restart-recovery"
       ) {
         expect(settled.status).toBeUndefined();
+        if (shape === "restart-recovery") {
+          context.agentDatabaseStartup!.registerInputRecovery("main", {
+            sessions: new Map(),
+            completion: recovered.promise,
+            deferred,
+          });
+          lockedMethods.clear();
+          await clock.advanceBy(60_000);
+          expect(loadExactSessionEntry(target)!.entry.status).toBeUndefined();
+          recovered.resolve();
+          await recovered.promise;
+          await clock.advanceBy(60_000);
+          expect(loadExactSessionEntry(target)!.entry.status).toBeUndefined();
+          deferred.set(sessionKey, async () => {});
+          await clock.advanceBy(60_000);
+          expect(loadExactSessionEntry(target)!.entry.status).toBe("failed");
+        }
         if (retained) {
           expect(retained).toBeDefined();
           retained!.release();
@@ -270,7 +276,6 @@ it.for([
       await timers.skillUsageCleanup();
       retained?.release();
       subagentRuns.delete("completed-original-task");
-      subagentRuns.delete(runId);
       subagentRuns.delete("synthetic-grandchild");
       projection.dispose();
     }
