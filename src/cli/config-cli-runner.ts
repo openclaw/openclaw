@@ -598,10 +598,10 @@ export async function runConfigOperations(params: {
           OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,
         });
         const command = formatRecoveryCommand(`openclaw gateway install --force --port ${port}`);
-        hint += ` If this Gateway runs as a service installed by OpenClaw, run \`${command}\` instead, with the same environment variables as this config command.`;
+        hint += ` For an OpenClaw-installed service, preserve its credentials and run \`${command}\` instead with the service's environment.`;
         const activePort = resolveGatewayPort(nextConfig);
         if (activePort !== port) {
-          hint += ` OPENCLAW_GATEWAY_PORT currently selects port ${activePort}; set it to ${port} where you run CLI commands or start the Gateway yourself.`;
+          hint += ` OPENCLAW_GATEWAY_PORT currently selects port ${activePort}; set it to ${port} for the CLI and Gateway, inside any target container.`;
         }
       }
     } else if (plan.hotReasons.length > 0) {

@@ -1342,10 +1342,10 @@ describe("config cli", () => {
 
   describe("config apply hints - issue #80722", () => {
     const serviceHint = (port: number, cli = "openclaw") =>
-      `If this Gateway runs as a service installed by OpenClaw, run \`${cli} gateway install --force --port ${port}\` instead, with the same environment variables as this config command.`;
+      `For an OpenClaw-installed service, preserve its credentials and run \`${cli} gateway install --force --port ${port}\` instead with the service's environment.`;
 
     const overrideHint = (active: number, port: number) =>
-      ` OPENCLAW_GATEWAY_PORT currently selects port ${active}; set it to ${port} where you run CLI commands or start the Gateway yourself.`;
+      ` OPENCLAW_GATEWAY_PORT currently selects port ${active}; set it to ${port} for the CLI and Gateway, inside any target container.`;
 
     it.each([
       {
