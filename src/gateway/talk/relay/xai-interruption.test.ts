@@ -224,7 +224,8 @@ describe("dropped relay call", () => {
     {
       name: "the route is opaque",
       opaque: true,
-      message: "Realtime provider error.",
+      message:
+        "Realtime provider connection dropped and the session could not be resumed. Start a new Talk session.",
     },
   ])(
     "sends one reason before closing an xAI call when $name",
