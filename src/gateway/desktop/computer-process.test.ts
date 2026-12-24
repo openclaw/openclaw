@@ -33,6 +33,7 @@ afterEach(async () => {
 function createChildFixture(
   options: {
     startupError?: string;
+    spawnError?: Error;
     finalizationError?: RegExp;
     check?: "verified" | "ordinary";
   } = {},
@@ -94,6 +95,9 @@ function createChildFixture(
     spawn: async (params) => {
       params.assertCurrent?.();
       inputs.push(params);
+      if (options.spawnError) {
+        throw options.spawnError;
+      }
       return run;
     },
     cancel: () => run.cancel(),
@@ -166,6 +170,30 @@ async function expectJoinedFailure(
 }
 
 describe("Gateway computer process", () => {
+  it.runIf(process.platform === "linux")(
+    "joins native launch cleanup even when spawn fails",
+    async () => {
+      const gate = createDeferredCore();
+      const cleanup = vi.fn(() => gate.promise);
+      using launch = vi.spyOn(nativeLaunch, "prepareNativeComputerLaunch");
+      launch.mockImplementationOnce(async (command) => ({ ...command, cleanup }));
+      const f = createChildFixture({
+        check: "verified",
+        spawnError: new Error("spawn failed"),
+        finalizationError: /spawn failed/,
+      });
+      await expect(f.child.ready).rejects.toThrow("spawn failed");
+      const closing = f.child.close();
+      const observed = observe(closing);
+      const rejected = expect(closing).rejects.toThrow("spawn failed");
+      f.extinction.resolve();
+      await whileHeld(gate, async () => {
+        await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce());
+        expect(observed.settled).not.toHaveBeenCalled();
+      });
+      await rejected;
+    },
+  );
   it.runIf(process.platform === "linux").each(["verified", "ordinary"] as const)(
     "binds the check-only worker to the selected seat and requires proof: %s",
     async (check) => {

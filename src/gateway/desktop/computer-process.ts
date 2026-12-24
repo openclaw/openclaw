@@ -67,6 +67,7 @@ export function startComputerHostProcess(params: {
   let buffer = "";
   let failure: Error | undefined;
   let desktop: DesktopComputerLease | undefined;
+  let cleanupLaunch: (() => Promise<void>) | undefined;
   const lifetime = new AbortController();
   const signal = params.check
     ? AbortSignal.any([params.check.signal, lifetime.signal])
@@ -133,6 +134,7 @@ export function startComputerHostProcess(params: {
       } finally {
         lifetime.abort();
         desktop?.release();
+        await cleanupLaunch?.();
       }
       if (waitFailure) {
         throw waitFailure;
@@ -229,7 +231,9 @@ export function startComputerHostProcess(params: {
           }
         } else {
           const { prepareNativeComputerLaunch } = await import("./native-computer-launch.js");
-          command = await prepareNativeComputerLaunch(command, signal);
+          const prepared = await prepareNativeComputerLaunch(command, signal);
+          cleanupLaunch = prepared.cleanup;
+          command = { argv: prepared.argv, env: prepared.env };
         }
         assertActive();
       }

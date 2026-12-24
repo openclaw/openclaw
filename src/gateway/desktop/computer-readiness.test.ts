@@ -6,6 +6,12 @@ import type { GatewayComputerService } from "./computer-service.js";
 import { computerCapabilities } from "./computer.test-support.js";
 
 vi.mock("./computer-readiness-window.js", () => ({ openReadinessWindow: vi.fn() }));
+vi.mock("./native-computer-launch.js", () => ({
+  openNativeReadinessWindow: async (
+    { title, field }: { title: string; field: string },
+    open: typeof openReadinessWindow,
+  ) => open({ title, field, env: {} }),
+}));
 afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();

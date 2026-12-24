@@ -7,6 +7,7 @@ import {
 } from "../../plugins/computer-use-contract.js";
 import { openReadinessWindow } from "./computer-readiness-window.js";
 import type { GatewayComputerService } from "./computer-service.js";
+import { openNativeReadinessWindow } from "./native-computer-launch.js";
 
 type Step =
   | "provider"
@@ -74,7 +75,13 @@ export async function checkGatewayComputerReadiness(options: {
     }
     step = "window";
     assertCurrent();
-    fixture = openReadinessWindow({ title, field, env: options.env });
+    fixture =
+      process.platform === "darwin"
+        ? openReadinessWindow({ title, field, env: options.env })
+        : await openNativeReadinessWindow(
+            { title, field, signal: cancelled, assertCurrent },
+            openReadinessWindow,
+          );
     const signal = AbortSignal.any([cancelled, fixture.lost]);
     await racePromiseWithAbortSignal(fixture.ready, signal);
     const request = {

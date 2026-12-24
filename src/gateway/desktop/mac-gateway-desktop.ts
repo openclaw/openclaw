@@ -97,6 +97,9 @@ async function install(options: Options, home: string) {
     },
   );
   if (!exists) {
+    if (!options.interactive) {
+      throw new Error("Run desktop setup to install the matching signed helper");
+    }
     check(options);
     await fs.mkdir(parent, { recursive: true, mode: 0o700 });
     if ((await fs.realpath(parent)) !== parent) {

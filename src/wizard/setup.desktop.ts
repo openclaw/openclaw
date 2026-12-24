@@ -18,7 +18,7 @@ const checkGuidance = new Map([
   ["capture", "Allow screen capture and accessibility access to the test window."],
   ["click", "Allow pointer input and keep the test window active."],
   ["focus", "The test field did not receive focus. Keep the desktop unlocked and retry."],
-  ["type", "Check keyboard input permissions and retry."],
+  ["type", "Check text input and accessibility permissions and retry."],
   ["readback", "OpenClaw could not verify the typed text. Keep the test window active and retry."],
   ["cleanup", "The test did not close cleanly. Close the test window before retrying."],
   ["timeout", "The test timed out. Unlock the desktop and retry."],
@@ -106,7 +106,7 @@ export async function setupGatewayDesktop(params: {
   await prompter.note(
     [
       `Agents with the computer tool can see private content on ${host}, open apps, click and type, even from chat on another device.`,
-      "OpenClaw starts a helper when needed. Stay at that computer to approve permissions and let OpenClaw click and type in a temporary test window.",
+      "OpenClaw starts a helper when needed. Stay at that computer to approve permissions and let OpenClaw click and enter text in a temporary test window.",
       `To retry or turn this off later, run ${resume} on ${host}.`,
     ].join("\n"),
     title,
@@ -150,7 +150,7 @@ export async function setupGatewayDesktop(params: {
   const plugin = enablePluginInConfig(current, provider);
   if (!plugin.enabled) {
     await prompter.note(
-      `Desktop control is blocked: ${plugin.reason}. Review the Gateway plugin policy.`,
+      `Desktop control: ${plugin.reason}. Review the Gateway plugin policy.`,
       title,
     );
     return config;

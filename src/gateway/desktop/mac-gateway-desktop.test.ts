@@ -153,6 +153,15 @@ it("resumes without prompting and stops on disable", async () => {
   lease.release();
   expect(options.onStop).not.toHaveBeenCalled();
 });
+it("never downloads a missing helper on a passive probe", async () => {
+  mac.installed = false;
+  await expect(
+    acquireMacGatewayDesktop({ ...fixture().options, interactive: false }),
+  ).rejects.toThrow("verified");
+  expect(mac.fetch).not.toHaveBeenCalled();
+  expect(mac.spawn).not.toHaveBeenCalled();
+});
+
 it("does not prompt during passive startup", async () => {
   const { options } = fixture("accessibility");
   await expect(acquireMacGatewayDesktop({ ...options, interactive: false })).rejects.toThrow(
