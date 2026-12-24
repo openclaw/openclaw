@@ -126,25 +126,29 @@ describe("Control UI service worker HTTP recovery", () => {
 
   it("leaves only the marked Gateway health check to the browser", async () => {
     const worker = createFetchServiceWorker("https://control.example/");
-    const probe = new Request(worker.scope + "healthz", {
+    const probe = {
+      url: worker.scope + "healthz",
       cache: "no-store",
-      headers: { "X-OpenClaw-Reachability-Probe": "1" },
+      credentials: "same-origin",
+      destination: "",
+      headers: new Headers({ "X-OpenClaw-Reachability-Probe": "1" }),
       redirect: "error",
-    });
+    } satisfies Partial<ServiceWorkerFetchRequest>;
     worker.fetch.mockResolvedValue(new Response(null, { status: 401 }));
     expect(await worker.dispatch(probe)).toBeUndefined();
     expect(worker.fetch).not.toHaveBeenCalled();
     expect(worker.cacheMatch).not.toHaveBeenCalled();
     expect(worker.windowClients[0].postMessage).not.toHaveBeenCalled();
-    for (const request of [
-      new Request(probe, { headers: {} }),
-      new Request(probe, { cache: "default" }),
-      new Request(probe, { redirect: "follow" }),
-      new Request(probe, { credentials: "include" }),
-      new Request(probe.url + "?extra", probe),
-      new Request(worker.scope + "other/healthz", probe),
-    ]) {
-      expect((await worker.dispatch(request))?.status).toBe(401);
+    for (const override of [
+      { headers: new Headers() },
+      { cache: "default" },
+      { redirect: "follow" },
+      { credentials: "include" },
+      { destination: "image" },
+      { url: probe.url + "?extra" },
+      { url: worker.scope + "other/healthz" },
+    ] satisfies Partial<ServiceWorkerFetchRequest>[]) {
+      expect((await worker.dispatch({ ...probe, ...override }))?.status).toBe(401);
     }
     expect(worker.windowClients[0].postMessage).toHaveBeenCalledOnce();
   });
