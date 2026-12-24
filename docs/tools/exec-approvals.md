@@ -494,7 +494,6 @@ and `cwd: "/work"` to `system.run.prepare`. Follow normal approval and pass the
 returned plan to `system.run`. Direct invocation skips login startup.
 Absolute script paths can change `$0`.
 
-
 Package-manager exec forms (`npx`, `npm exec`, `pnpm exec|dlx|node`,
 `yarn exec|dlx`, `bunx`) match the package manager itself. **Always allow
 here** binds its full arguments and working directory. An entry for `git` does
@@ -611,13 +610,10 @@ Approval-backed interpreter/runtime runs are conservative:
 
 - Exact argv/cwd/env context is always bound.
 - On the gateway, every original wrapper executable and the final executable are bound before review and re-checked before launch; node hosts capture and re-check the same identities locally. Protected executables bind by real path, writable ones also by content hash. A changed resolution, including a new executable earlier on `PATH`, denies the run. Identity-only binding does not restrict eligible `allow-always` decisions.
-- Direct shell script and runtime file forms are best-effort bound to one local file snapshot. Package-manager wrappers that resolve to one file (`pnpm exec`, `pnpm node`, `npm exec`, `npx`) are unwrapped first.
-- If exactly one local file cannot be identified (package scripts, eval forms, loader chains, multi-file forms), approval-backed execution is denied. Use sandboxing, a separate host, or an explicit allowlist/full workflow instead.
+- Script approvals require one verifiable local file. Package-manager wrappers that resolve to one file (`pnpm exec`, `pnpm node`, `npm exec`, `npx`) are unwrapped first. For multiple files, use an explicit allowlist or sandbox.
+- The Gateway can approve supported inline code by command text. After changing `PATH`, use absolute executable paths.
 
-For remote node commands, the approval plan pins the direct executable and one
-script snapshot, not every executable inside a shell wrapper. Revalidation of
-inner commands starts at the node's local policy evaluation, so substitutions
-during the remote approval wait are not detected.
+Nodes check the executable and script for changes. If a wrapper hides the script, a node can refuse before prompting.
 
 In `mode=auto`, reviewer-approved unpinned execution needs the whole dispatch
 chain identity-bound: the authorization plan succeeds, every candidate uses
