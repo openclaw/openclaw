@@ -702,10 +702,63 @@ export function publishChatSessionProjectionMessages(
   return projection;
 }
 
-// Marks locally injected presentation (e.g. the /usage cost card) to be kept live across
-// same-thread history reconciliation so a pending in-place update can still find it.
 function isLocalPresentationMessage(message: unknown): boolean {
   return asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.localPresentation === true;
+}
+
+function retainLocalPresentationEntryOrder(
+  previous: SessionProjectionState,
+  projection: SessionProjectionState,
+): SessionProjectionState {
+  let entries = projection.entries;
+  let changed = false;
+  for (const cardEntry of projection.entries) {
+    if (!isLocalPresentationMessage(cardEntry.message)) {
+      continue;
+    }
+    const cardId = readSessionMessageIdentity(cardEntry.message)?.id;
+    if (cardId === undefined) {
+      continue;
+    }
+    const previousIndex = previous.entries.findIndex(
+      (entry) => readSessionMessageIdentity(entry.message)?.id === cardId,
+    );
+    if (previousIndex < 0) {
+      continue;
+    }
+    let anchorSequence: number | null = null;
+    for (let index = previousIndex - 1; index >= 0; index -= 1) {
+      const sequence = previous.entries[index]?.identity?.sequence;
+      if (sequence !== undefined && sequence !== null) {
+        anchorSequence = sequence;
+        break;
+      }
+    }
+    if (anchorSequence === null) {
+      continue;
+    }
+    const withoutCard = entries.filter(
+      (entry) =>
+        !(
+          isLocalPresentationMessage(entry.message) &&
+          readSessionMessageIdentity(entry.message)?.id === cardId
+        ),
+    );
+    const found = withoutCard.findIndex((entry) => {
+      const sequence = entry.identity?.sequence;
+      return sequence !== undefined && sequence !== null && sequence > anchorSequence;
+    });
+    const at = found < 0 ? withoutCard.length : found;
+    const next = [...withoutCard.slice(0, at), cardEntry, ...withoutCard.slice(at)];
+    if (next.length === entries.length && next.every((entry, index) => entry === entries[index])) {
+      continue;
+    }
+    entries = next;
+    changed = true;
+  }
+  return changed
+    ? { ...projection, entries, messages: entries.map((entry) => entry.message) }
+    : projection;
 }
 
 const userIdentities = new WeakMap<
@@ -1000,6 +1053,7 @@ export function reduceChatSessionProjection(
       admitRetainedSubmissionProjection(owner, projection),
       submissions,
     );
+    projection = retainLocalPresentationEntryOrder(current, projection);
   } else if (event.type === "sendPending" && event.runId && isPendingSendMessage(event.message)) {
     projection = retainChatInputOrder(current, projection, submissions, event.runId);
   }

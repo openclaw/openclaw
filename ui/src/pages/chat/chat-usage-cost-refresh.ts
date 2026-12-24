@@ -5,9 +5,6 @@ import type { ChatCommandHost } from "./chat-commands.ts";
 import { publishChatSessionProjectionMessages } from "./history-merge.ts";
 
 const USAGE_COST_REFRESH_POLL_MS = 250;
-// Mirrors the retry budget the card used to run inline (two attempts, waiting 5s
-// then 10s) so a cold cost cache still converges — but now after the command has
-// settled its outbox item, so a newer chat message is never held behind the reads.
 const USAGE_COST_REFRESH_WAIT_MS = [5_000, 10_000] as const;
 
 export type UsageCostRefreshOptions = {
@@ -19,14 +16,6 @@ export type UsageCostRefreshOptions = {
   isCurrent: () => boolean;
 };
 
-/**
- * Converges a partial `/usage cost` card in the background. The command has already
- * published the first card and settled the chat outbox; this re-reads the cost cache
- * on the old retry schedule and swaps the card in place when the aggregates turn fresh.
- * It is connection- and session-scoped: it stops as soon as `isCurrent()` goes false
- * (only a connection change cancels; a thread switch leaves the card where it is) and
- * always within the bounded wait window. Fails soft — the partial card stays on screen.
- */
 export function runUsageCostCardRefresh(options: UsageCostRefreshOptions): Promise<void> {
   return refreshUsageCostCardInBackground(options);
 }
@@ -46,7 +35,6 @@ async function refreshUsageCostCardInBackground(options: UsageCostRefreshOptions
       return;
     }
     if (!refreshed.fresh) {
-      // Still converging; keep the card as-is and give it one more window.
       continue;
     }
     replaceUsageCostCardMessage(options.host, options.cardMessageId, refreshed.content);
@@ -77,8 +65,6 @@ function replaceUsageCostCardMessage(
     (message) => readSessionMessageIdentity(message)?.id === messageId,
   );
   if (index === -1) {
-    // The card is no longer on screen (session reset, cleared, or scrolled out of the
-    // projection); there is nothing to refresh and nothing to leave behind.
     return;
   }
   const updated = [...messages];

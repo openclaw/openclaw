@@ -65,11 +65,6 @@ type SlashCommandResult = {
   trackRunId?: string;
   pendingInputRunId?: string;
   failed?: boolean;
-  /**
-   * Set when the cost card was rendered from a non-fresh cache and a background refresh
-   * should converge it. Carries the resolved agent query so the refresh reads with the
-   * same scope as the initial command instead of falling back to all visible agents.
-   */
   usageCostRefresh?: { agentId?: string };
 };
 

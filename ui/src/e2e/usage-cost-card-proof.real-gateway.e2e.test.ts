@@ -81,7 +81,7 @@ async function waitForControlUiAssetsReady(baseUrl: string): Promise<void> {
           return false;
         }
       },
-      { timeout: 180_000, intervals: [1000] },
+      { timeout: 180_000, interval: 1000 },
     )
     .toBe(true);
 }
@@ -176,27 +176,31 @@ suite.define(() => {
                   const frame = tryParseFrame(message);
                   if (frame?.type === "req") {
                     const method = String(frame.method);
-                    requests.set(frame.id, { method, params: asRecord(frame.params) });
+                    const params = asRecord(frame.params);
+                    const id = typeof frame.id === "string" ? frame.id : undefined;
+                    if (id !== undefined) {
+                      requests.set(id, { method, params });
+                    }
                     trace.push({
                       atMs: elapsed(),
                       dir: "page>gw",
                       kind: "req",
                       method,
-                      id: frame.id,
+                      id,
                     });
                     if (method === "sessions.usage") {
                       usageRequests.push({
                         method,
                         atMs: elapsed(),
-                        projection: frame.params?.projection,
+                        projection: params.projection,
                       });
                       note(
-                        `req sessions.usage id=${String(frame.id).slice(0, 8)} range=${String(frame.params?.range)} projection=${String(frame.params?.projection)} agentId=${String(frame.params?.agentId)} agentScope=${String(frame.params?.agentScope)}`,
+                        `req sessions.usage id=${String(id).slice(0, 8)} range=${String(params.range)} projection=${String(params.projection)} agentId=${String(params.agentId)} agentScope=${String(params.agentScope)}`,
                       );
                     } else if (method === "chat.send") {
-                      chatSendRequests.push({ atMs: elapsed(), params: asRecord(frame.params) });
+                      chatSendRequests.push({ atMs: elapsed(), params });
                       note(
-                        `req chat.send message=${JSON.stringify(String(asRecord(frame.params).message ?? "").slice(0, 60))}`,
+                        `req chat.send message=${JSON.stringify(String(params.message ?? "").slice(0, 60))}`,
                       );
                     }
                   }
@@ -317,7 +321,7 @@ suite.define(() => {
             await expect
               .poll(async () => (await paneText()).includes(CACHE_NOTE), {
                 timeout: 30_000,
-                intervals: [250],
+                interval: 250,
               })
               .toBe(true);
             note("partial card published (cache note visible)");
@@ -336,7 +340,7 @@ suite.define(() => {
 
             // 2. The background refresh re-reads with the resolved agent (the scoping fix)
             // and its window response is held open.
-            await expect.poll(() => held.length, { timeout: 60_000, intervals: [500] }).toBe(1);
+            await expect.poll(() => held.length, { timeout: 60_000, interval: 500 }).toBe(1);
             expect(windowReads[1]?.role).toBe("refresh");
             expect(windowReads[1]?.params).toMatchObject({
               agentId: "main",
@@ -348,7 +352,7 @@ suite.define(() => {
             await controls.composer.fill(SAME_THREAD_MESSAGE);
             await controls.send.click();
             await expect
-              .poll(() => chatSendDeliveries.length, { timeout: 30_000, intervals: [250] })
+              .poll(() => chatSendDeliveries.length, { timeout: 30_000, interval: 250 })
               .toBeGreaterThan(0);
             expect(chatSendDeliveries[0]?.ok).toBe(true);
             expect(chatSendDeliveries[0]?.stillHeld).toBe(true);
@@ -369,7 +373,7 @@ suite.define(() => {
             await expect
               .poll(async () => (await paneText()).includes(SAME_THREAD_MESSAGE), {
                 timeout: 20_000,
-                intervals: [250],
+                interval: 250,
               })
               .toBe(true);
             const afterReloadText = await paneText();
@@ -414,7 +418,7 @@ suite.define(() => {
                     text.includes(`Last 30 days: $${cost.toFixed(2)}`)
                   );
                 },
-                { timeout: 30_000, intervals: [250] },
+                { timeout: 30_000, interval: 250 },
               )
               .toBe(true);
             const finalText = await paneText();
@@ -517,10 +521,13 @@ suite.define(() => {
                 ws.onMessage((message) => {
                   const frame = tryParseFrame(message);
                   if (frame?.type === "req") {
-                    requests.set(frame.id, {
-                      method: String(frame.method),
-                      params: asRecord(frame.params),
-                    });
+                    const id = typeof frame.id === "string" ? frame.id : undefined;
+                    if (id !== undefined) {
+                      requests.set(id, {
+                        method: String(frame.method),
+                        params: asRecord(frame.params),
+                      });
+                    }
                   }
                   server.send(message);
                 });
@@ -569,11 +576,11 @@ suite.define(() => {
             await expect
               .poll(async () => (await paneText()).includes(CACHE_NOTE), {
                 timeout: 30_000,
-                intervals: [250],
+                interval: 250,
               })
               .toBe(true);
             note("first (partial) card published");
-            await expect.poll(() => held.length, { timeout: 45_000, intervals: [250] }).toBe(1);
+            await expect.poll(() => held.length, { timeout: 45_000, interval: 250 }).toBe(1);
             note("refresh read in flight and held; disconnecting the gateway socket now");
 
             for (const socket of routedSockets) {
@@ -692,10 +699,13 @@ suite.define(() => {
                 ws.onMessage((message) => {
                   const frame = tryParseFrame(message);
                   if (frame?.type === "req") {
-                    requests.set(frame.id, {
-                      method: String(frame.method),
-                      params: asRecord(frame.params),
-                    });
+                    const id = typeof frame.id === "string" ? frame.id : undefined;
+                    if (id !== undefined) {
+                      requests.set(id, {
+                        method: String(frame.method),
+                        params: asRecord(frame.params),
+                      });
+                    }
                   }
                   server.send(message);
                 });
@@ -744,24 +754,24 @@ suite.define(() => {
             await expect
               .poll(async () => (await paneText()).includes(CACHE_NOTE), {
                 timeout: 30_000,
-                intervals: [250],
+                interval: 250,
               })
               .toBe(true);
             note("partial card published on thread A");
-            await expect.poll(() => held.length, { timeout: 45_000, intervals: [250] }).toBe(1);
+            await expect.poll(() => held.length, { timeout: 45_000, interval: 250 }).toBe(1);
             note("refresh read held; switching to thread B");
 
             const bItem = page.locator(
               `.sidebar-recent-session[data-session-key="${sessionKeyB}"] a`,
             );
             await expect
-              .poll(() => bItem.count(), { timeout: 20_000, intervals: [500] })
+              .poll(() => bItem.count(), { timeout: 20_000, interval: 500 })
               .toBeGreaterThan(0);
             await bItem.click();
             await expect
               .poll(async () => (await paneText()).includes("Thread B probe"), {
                 timeout: 15_000,
-                intervals: [250],
+                interval: 250,
               })
               .toBe(true);
             note("switched to thread B while refresh read still held");
@@ -792,7 +802,7 @@ suite.define(() => {
                     text.includes(`Last 30 days: $${AGENT_COST.toFixed(2)}`)
                   );
                 },
-                { timeout: 15_000, intervals: [250] },
+                { timeout: 15_000, interval: 250 },
               )
               .toBe(true);
             const aText = await paneText();

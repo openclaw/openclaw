@@ -59,6 +59,26 @@ describe("snapshot write serialization and scheduling", () => {
     vi.useRealTimers();
   });
 
+  it("keeps local-presentation command cards out of the durable snapshot", async () => {
+    const value: ChatSessionSnapshot = {
+      ...snapshot(),
+      messages: [
+        { role: "user", content: "hello", __openclaw: { id: "user-1", seq: 1 } },
+        {
+          role: "system",
+          content: "Usage cost (partial)",
+          __openclaw: { id: "usage-card-1", localPresentation: true },
+        },
+      ],
+    };
+    writeSnapshotFixture(store, sessionKey, value);
+    await store.flush();
+    const restored = await store.read(sessionKey);
+    expect(restored?.messages).toEqual([
+      { role: "user", content: "hello", __openclaw: { id: "user-1", seq: 1 } },
+    ]);
+  });
+
   it.each([
     { hasMore: false as const, completeSnapshot: true as const, totalMessages: 1_100 },
     { hasMore: true as const, nextOffset: 1_100, totalMessages: 1_500 },

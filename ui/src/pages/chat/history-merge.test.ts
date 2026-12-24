@@ -629,8 +629,37 @@ it("keeps a local-presentation usage card across a same-thread history reload", 
   publishMessages(owner, [card], { scope });
   expect(cardPresent()).toBe(true);
 
-  // A same-thread history reload replays only the server transcript; the locally injected
-  // card has no server entry, so reconciliation would drop it unless it is kept live.
   snapshot(owner, [persistedMessage("user", "hello", "srv-1", 1)], { scope });
   expect(cardPresent()).toBe(true);
+});
+
+it("keeps a local-presentation usage card above a later same-thread message across a history reload", () => {
+  const owner = emptyPane();
+  const scope: SessionProjectionScope = {
+    sessionKey: "agent:main:shared",
+    sessionId: "shared-session",
+  };
+  const card = {
+    role: "system",
+    content: "Usage cost (partial)",
+    timestamp: 1,
+    __openclaw: { id: "usage-card-1", localPresentation: true },
+  };
+  const indexOfId = (id: string) =>
+    owner.chatMessages.findIndex((msg) => readSessionMessageIdentity(msg)?.id === id);
+
+  snapshot(owner, [persistedMessage("user", "earlier", "srv-earlier", 1)], { scope });
+  publishMessages(owner, [...owner.chatMessages, card], { scope });
+  expect(indexOfId("usage-card-1")).toBeGreaterThan(indexOfId("srv-earlier"));
+
+  snapshot(
+    owner,
+    [
+      persistedMessage("user", "earlier", "srv-earlier", 1),
+      persistedMessage("user", "later", "srv-later", 2),
+    ],
+    { scope },
+  );
+
+  expect(indexOfId("usage-card-1")).toBeLessThan(indexOfId("srv-later"));
 });

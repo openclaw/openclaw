@@ -194,6 +194,12 @@ export async function parseSnapshotRecord(
 export const CHAT_SNAPSHOT_PROJECTION_VERSION = 20;
 const CHAT_SNAPSHOT_MESSAGE_LIMIT = 80;
 
+function isLocalPresentationSnapshotMessage(message: unknown): boolean {
+  return (
+    asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.["localPresentation"] === true
+  );
+}
+
 export async function createSnapshotRecord(
   sessionKey: string,
   pending: { savedAt: number; snapshot: ChatSessionSnapshot },
@@ -201,7 +207,14 @@ export async function createSnapshotRecord(
   let snapshot: ChatSessionSnapshot;
   let weight: number;
   try {
-    const source = pending.snapshot;
+    const pendingSnapshot = pending.snapshot;
+    const withoutCards = pendingSnapshot.messages.filter(
+      (message) => !isLocalPresentationSnapshotMessage(message),
+    );
+    const source =
+      withoutCards.length === pendingSnapshot.messages.length
+        ? pendingSnapshot
+        : { ...pendingSnapshot, messages: withoutCards };
     const changes: Partial<ChatSessionSnapshot> = {};
     let start = Math.max(0, source.messages.length - CHAT_SNAPSHOT_MESSAGE_LIMIT);
     const order = start > 0 ? chatHistoryTrimOrder(source.messages) : undefined;
