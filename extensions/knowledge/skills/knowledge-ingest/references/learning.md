@@ -115,11 +115,11 @@ owner's time zone).
    and `lessons`. Give each lesson its exact supporting `excerpt`, claim `kind`,
    `text` and any known subject and dates. Read later messages for withdrawals.
    Only for a confirmed change or fulfilled promise, put each obsolete copy in
-   `replaces` with its `correctionRef` and an exact `quote` from that old claim.
+   `replaces` with its `correctionRef` and full old claim text as `quote`.
    Keep the same subject and kind. A fulfilled promise becomes an event or fact.
    Reuse the text and kind of a saved outcome. Skip other duplicates.
-   Skip unread, missing or empty histories without
-   advancing their checkpoints. Never use listing activity as a message timestamp.
+   Skip unread, missing or empty histories without advancing their checkpoints.
+   Never use listing activity as a message timestamp.
    The batch saves lessons, replacements and checkpoint together. Recover any
    uncertain receipt before moving on.
 5. A published receipt has a `checkpoint` item and one `lesson…` item per new

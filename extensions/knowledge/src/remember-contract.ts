@@ -175,7 +175,7 @@ const replaces = Type.Array(
     { additionalProperties: false },
   ),
   {
-    description: "For each obsolete claim, copy its knowledge_grep correctionRef and quote its text.",
+    description: "Copy the old claim’s correctionRef and full text.",
     uniqueItems: true,
   },
 );
@@ -191,13 +191,16 @@ export const FinishConversationInput = Type.Object(
     through: Type.Integer({
       minimum: 0,
       maximum: 8_640_000_000_000_000,
-      description: "Last processed message time in ms. Verify saved through on refresh.",
+      description: "Last processed message time in ms.",
     }),
     lessons: Type.Array(
       Type.Object(
         {
           ...RememberItem.properties,
-          excerpt: Type.String({ ...RememberInput.properties.excerpt, description: excerptGuidance }),
+          excerpt: Type.String({
+            ...RememberInput.properties.excerpt,
+            description: excerptGuidance,
+          }),
           replaces: Type.Optional(replaces),
         },
         { additionalProperties: false },
@@ -210,19 +213,19 @@ export const FinishConversationInput = Type.Object(
 export type FinishConversationInput = Static<typeof FinishConversationInput>;
 
 const refreshInstruction =
-  "On recoverBoundary alone after a full read, finish with the same sessionKey, through and lessons: [].";
+  "For recoverBoundary alone, reuse sessionKey, through and lessons: [].";
 
 export const conversationTools = {
   plan_conversations: {
     kind: "query",
-    description: `Pass each listed sessionKey and updatedAt. Skip covered chats. Learn only newer messages in pending chats. ${refreshInstruction}`,
+    description: `List sessionKey and updatedAt. Process pending chats with knowledge_finish_conversation. ${refreshInstruction}`,
     input: ConversationPlanInput,
     output: ConversationPlan,
     tool: { name: "knowledge_plan_conversations", label: "Plan conversation learning" },
   },
   finish_conversation: {
     kind: "action",
-    description: `Save cited lessons and checkpoint after a complete nonempty read. Use [] for no lessons. On alreadyPublished count only a new checkpointReceipt.`,
+    description: `Save cited lessons and checkpoint after a full nonempty read. ${refreshInstruction} Count only new receipts.`,
     input: FinishConversationInput,
     output: Type.Object(
       {

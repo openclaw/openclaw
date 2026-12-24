@@ -627,8 +627,8 @@ export class StorageIngestion extends StorageLifecycle {
         if (replacement?.kind !== "claim" || (byHash && replacement.hash !== byHash)) {
           throw new Error("The saved outcome changed. Read it again before correcting.");
         }
-        if (!quote.trim() || !before.body.includes(quote)) {
-          throw new Error("The quote does not match the old claim. Check its correctionRef.");
+        if (!quote.trim() || before.body.trim() !== quote.trim()) {
+          throw new Error("The quote does not match the full old claim. Check its correctionRef.");
         }
         const redirects = mergeRedirects(data.records);
         const previous = claimSubjects(before, redirects);
@@ -637,7 +637,7 @@ export class StorageIngestion extends StorageLifecycle {
         const newKind = replacement.metadata.claim_kind;
         const fulfilled = oldKind === "commitment" && (newKind === "fact" || newKind === "event");
         if (
-          (previous.length && !previous.some((id) => next.includes(id))) ||
+          (previous.length && next.length && !previous.some((id) => next.includes(id))) ||
           (oldKind !== newKind && !fulfilled)
         ) {
           throw new Error("The claims appear unrelated. Check the subject and claim kind.");

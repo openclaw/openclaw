@@ -15,7 +15,7 @@ type ConversationWindow = {
   exhausted?: boolean;
   released?: boolean;
   hasMessages?: boolean;
-  sources?: { user: boolean; text: string }[];
+  sources?: string[];
 };
 
 function validActivity(updatedAt: number | undefined): updatedAt is number {
@@ -349,7 +349,7 @@ export class ConversationScribeWork {
           ) {
             const text = extractTextFromChatContent(row.content, { normalizeText: (s) => s });
             if (text) {
-              window.sources?.push({ user: row.role === "user", text });
+              window.sources?.push(text);
             }
           }
         }
@@ -540,9 +540,8 @@ export class ConversationScribeWork {
     }
     if (corrections.length) {
       const messages = window.sources ?? [];
-      const typed = messages.some((s) => s.user);
       for (const excerpt of corrections) {
-        if (!messages.some((s) => (!typed || s.user) && s.text.includes(excerpt))) {
+        if (!messages.some((text) => text.includes(excerpt))) {
           throw new Error(
             "A correction needs an exact quote from the new messages. Nothing was published.",
           );

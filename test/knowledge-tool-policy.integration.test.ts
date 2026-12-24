@@ -1826,7 +1826,11 @@ it("persists observed listing activity through the plugin-harness tool surface",
   const msgs = [
     "We chose glass for underwater legibility. The travel plan is open. It is still pending approval.",
     sent,
-  ].map((content, i) => ({ role: "user", timestamp: 1002 + i, content }));
+  ].map((content, i) => ({
+    role: content === sent ? "assistant" : "user",
+    timestamp: 1002 + i,
+    content,
+  }));
   let listedAt = 1046;
   const gateway = vi
     .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
@@ -1865,7 +1869,12 @@ it("persists observed listing activity through the plugin-harness tool surface",
     excerpt: "We chose glass for underwater legibility.",
     text: "Team chose glass.",
     kind: "decision",
-    replaces: copies.map(({ correctionRef }) => ({ correctionRef, quote: "acrylic" })),
+    replaces: await Promise.all(
+      copies.map(async ({ id, correctionRef }) => ({
+        correctionRef,
+        quote: (await f.detail(id)).body,
+      })),
+    ),
   };
   const open = async (runId: string, extra?: Record<string, unknown>) => {
     const { attempt } = await admittedAttempt(runId, {
@@ -1925,7 +1934,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
   const target = { correctionRef: promise.correctionRef, quote: promiseText };
   await expect(fin(s1, [{ ...lesson, replaces: [target] }])).rejects.toThrow(/unrelated/);
   await expect(
-    fin(s1, [{ ...lesson, replaces: [{ ...target, quote: "acrylic" }] }]),
+    fin(s1, [{ ...lesson, replaces: [{ ...lesson.replaces[0], quote: "acrylic" }] }]),
   ).rejects.toThrow(/does not match/);
   const fulfilled = { ...outcome, excerpt: sent, replaces: [target] };
   await expect(
