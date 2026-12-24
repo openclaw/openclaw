@@ -14,93 +14,99 @@ Channel receive paths follow one flow:
 platform event -> inbound facts/context -> agent reply -> message delivery
 ```
 
-Use `openclaw/plugin-sdk/channel-inbound` for inbound event normalization,
-formatting, roots, and orchestration. Use
-`openclaw/plugin-sdk/channel-outbound` for native send, receipt, durable
-delivery, and live preview behavior.
+Use `openclaw/plugin-sdk/channel-inbound` to receive events and dispatch replies. Use
+`openclaw/plugin-sdk/channel-outbound` to send messages, track receipts, and show live
+previews.
 
 ## Core helpers
 
+Use `runtime.channel.inbound.buildContext` from the host that registered the
+channel. After selecting the final agent and session, call the
+[channel ingress resolver](/plugins/sdk-channel-ingress#runtime-resolver)
+with the matching `contextBinding`. For an admitted event, pass its exact result
+alongside your normalized facts.
+
+```ts
+const ctx = await runtime.channel.inbound.buildContext({
+  ...facts,
+  channelIngress: result,
+});
+```
+
+Each result can be used for one build attempt, even if the build fails. Only channels bundled
+with OpenClaw or installed as trusted official plugins get a trusted participant identity from
+it; other plugins can use the resolver for policy decisions. Never reconstruct that identity
+from context fields. Use `channelIngress: "unsupported"` only on a receive path known to lack
+ingress support.
+
+Pass sender and chat metadata through `facts.channelContext`. Plugin hooks receive it as
+`ctx.channelContext`. For channel-specific fields, augment `PluginHookChannelSenderContext` or
+`PluginHookChannelChatContext` from `openclaw/plugin-sdk/channel-inbound`. The standalone
+`buildChannelInboundEventContext` is deprecated and cannot establish participant identity.
+
 ```ts
 import {
-  buildChannelInboundEventContext,
   runChannelInboundEvent,
   dispatchChannelInboundReply,
 } from "openclaw/plugin-sdk/channel-inbound";
 ```
 
-- `buildChannelInboundEventContext(...)`: projects normalized channel facts
-  into the prompt/session context. Pass channel-owned sender/chat metadata
-  through `channelContext`, which plugin hooks see as `ctx.channelContext`.
-  Augment `PluginHookChannelSenderContext` or `PluginHookChannelChatContext`
-  from this subpath for channel-specific fields. This public standalone builder
-  is non-authoritative and cannot mint participant evidence. Bundled production
-  receive paths use the host-injected registered
-  `runtime.channel.inbound.buildContext` and pass the exact
-  [channel ingress](/plugins/sdk-channel-ingress) resolver result as
-  `channelIngress`. Resolve that result with `contextBinding` after final route
-  selection. Core accepts it once only when the same active plugin record,
-  lifecycle epoch, agent, session, message, event, and admission scope still
-  match; receive paths must not rebuild participant provenance from context fields. Only a named,
-  source-proven unsupported path passes `channelIngress: "unsupported"`.
 - `runChannelInboundEvent(...)`: runs ingest, classify, preflight, resolve,
   record, dispatch, and finalize for one inbound platform event.
 - `dispatchChannelInboundReply(...)`: records and dispatches an already
   assembled inbound reply with a delivery adapter.
 
-For replies, channel plugins decode the platform reference and hydrate accessible
-parent messages. Pass the reference as `reply.replyToId` even when the parent
-cannot be fetched, and pass available text and sender facts as
-`supplemental.quote`. Core applies the configured context visibility policy and
-renders the reply relationship for the model. Quoted bot text is context for the
-current message; it does not independently admit a bot-authored turn. Self-authored
-quote text is preserved by default. Self-authored quote media is skipped by
-default; callers can explicitly set `suppressSelfQuoteBody: true` or
-`suppressSelfQuoteMedia: false` when resolving supplemental media.
+### Replies and quotes
 
-Native command adapters must authorize the sender before preparing a configured
-binding. `resolveCommandAuthorization(...)` from
-`openclaw/plugin-sdk/command-auth-native` returns an optional `assertOwnerCurrent`
-callback carrying the host's admitted owner check. It cannot grant ownership;
-the callback is absent when no owner check was bound. Capture the authorization
-result before awaited preparation, combine its callback with current channel and
-command-policy checks, and pass the resulting callback as `assertActive` to
-`ensureConfiguredBindingRouteReady`. ACP preparation checks it before later
-backend effects, including queued controls, handle reopening, and session
-replacement. Accepted control and close results still settle after revocation;
-revocation blocks the next effect. The optional callback preserves existing
-callers that do not carry channel-request authority.
+Pass the platform's reply reference as `reply.replyToId`, even when you cannot fetch the parent
+message. Pass available parent text and sender facts as `supplemental.quote`. Core applies the
+configured context visibility and shows the relationship to the model. Quoted bot text does not
+by itself admit a bot-authored turn.
 
-Results from `resolveCommandAuthorization(...)` and the preferred
-`await resolveCommandAuthorizationAsync(...)` also expose
-`assertAuthorizedCurrent?: () => void`. This rechecks the original command
-admission against current command policy; `isAuthorizedSender` remains an
-admission snapshot. Retain this callback across awaited preparation and recheck
-it before a command effect, including for non-owner senders. It does not grant
-ownership or replace channel, pairing, or `assertOwnerCurrent` checks.
+Quotes of the bot's own messages keep their text and skip their media. To change that, set
+`suppressSelfQuoteBody: true` or `suppressSelfQuoteMedia: false`.
 
-For intentional skips, `logInboundDrop({ log, channel, reason, target?, onceKey?, hint? })`
-formats a diagnostic through the supplied logger. Use a default-level logger and
-an actionable `hint` for mention-gated groups. Set `onceKey` to an account/conversation
-scope, such as `JSON.stringify([accountId, conversationId])`, to suppress repeats
-for that channel and reason. The process-local cache retains 512 recently used
-keys; evicted keys can log again. Omit `onceKey` for per-message logging. Keep
-message bodies and sender details out of default-level diagnostics.
+To display the quoted message ID in the Control UI, set the optional
+`MsgContext.ExternalReply` to `{ channelLabel, messageId }` only after your adapter's
+quote visibility policy permits showing the immediate parent's ID. Omit the field
+if the parent is hidden or its ID is unknown. Both strings must be nonempty after
+trimming. The limits are 80 UTF-16 code units for the channel label and 256 for
+the message ID. OpenClaw saves this attribution in the transcript for display only.
 
-For a group-setting hint, use `resolveChannelGroupsConfigPath({ cfg, channel, accountId, groups })`
-from `openclaw/plugin-sdk/channel-policy`. Pass the exact groups map selected by
-the channel owner, without cloning it: `resolveChannelGroups(cfg, channel, accountId)`
-for shared group-policy resolution, or the resolved account's map for a plugin
-with its own inheritance rules. This identifies the authored root or account map
-without replacing inherited wildcard or per-group policies.
+### Command authorization
 
-For media-only inbound events, keep the message body and command text empty and
-pass one `ChannelInboundMediaInput` fact per native attachment. When an ambient
-history line or another text-only carrier must describe those facts, use
-`formatMediaPlaceholderText(media)`. It classifies each fact from `kind`, MIME
-type, then path or URL extension; undownloaded native attachments should still
-contribute one type-only fact each. Do not use the formatter to synthesize the
-primary inbound body.
+Call `await resolveCommandAuthorizationAsync(...)` from
+`openclaw/plugin-sdk/command-auth-native` before you prepare a configured binding.
+`isAuthorizedSender` is a snapshot, so keep these callbacks and call them again after any
+`await` and before a command takes effect:
+
+| Callback                  | Checks                                                            |
+| ------------------------- | ----------------------------------------------------------------- |
+| `assertAuthorizedCurrent` | The sender is still allowed to run the command.                   |
+| `assertOwnerCurrent`      | The sender is still an owner. Absent when no owner check applies. |
+
+For `ensureConfiguredBindingRouteReady`, combine `assertOwnerCurrent` with your own channel and
+command-policy checks and pass the result as `assertActive`.
+
+### Log skipped messages
+
+`logInboundDrop({ log, channel, reason, target?, onceKey?, hint? })` logs an intentional skip.
+Use a default-level logger and an actionable `hint` for mention-gated groups. Set `onceKey` to
+an account and conversation, such as `JSON.stringify([accountId, conversationId])`, to log each
+reason once instead of per message. Keep message bodies and sender details out of these logs.
+
+For a hint that names a group setting, get the config path from
+`resolveChannelGroupsConfigPath({ cfg, channel, accountId, groups })` in
+`openclaw/plugin-sdk/channel-policy`. Pass the original groups map, not a copy: the result of
+`resolveChannelGroups(cfg, channel, accountId)`, or your account's own map if your plugin has
+its own inheritance rules.
+
+### Media
+
+For a media-only event, keep the message body and command text empty and pass one
+`ChannelInboundMediaInput` per attachment, including attachments you did not download. When a
+text-only history line must describe attachments, use `formatMediaPlaceholderText(media)`. Do
+not use it to create the main message body.
 
 Normalize plugin-owned attachment records with `toInboundMediaFacts(...)`, then
 pass the resulting ordered array through the context's `media` field:
@@ -115,23 +121,19 @@ const media = toInboundMediaFacts([
 const ctx = runtime.channel.reply.finalizeInboundContext({ Body: caption, media });
 ```
 
-`toInboundMediaFacts` is exported from this subpath. `finalizeInboundContext` is
-not: it is reached through the injected plugin runtime as
-`runtime.channel.reply.finalizeInboundContext`.
+Call `finalizeInboundContext` through the injected runtime, as shown; this subpath does not
+export it. Keep the array order: position identifies the attachment.
 
-Array position is attachment identity. Per-fact `transcribed`, `messageId`, and
-`workspaceDir` replace the legacy parallel index/workspace fields. The
-`MediaPath`, `MediaPaths`, `MediaUrl`, `MediaUrls`, `MediaType`, `MediaTypes`,
-`MediaTranscribedIndexes`, `MediaWorkspaceDir`, and `MediaStaged` context fields,
-plus `buildChannelInboundMediaPayload(...)`, remain available only as deprecated
-compatibility. The compatibility registry deprecated them on 2026-07-24 with a
-`removeAfter` date of 2026-10-01; see the
-[removal timeline](/plugins/sdk-migration/removal-timeline). New plugins should
-not construct or read them.
+Each fact can carry `transcribed`, `messageId`, and `workspaceDir`. These older fields and
+`buildChannelInboundMediaPayload(...)` were deprecated on 2026-07-24 with a `removeAfter` date
+of 2026-10-01 (see the [removal timeline](/plugins/sdk-migration/removal-timeline)). Do not
+use them in new plugins: `MediaPath`, `MediaPaths`, `MediaUrl`, `MediaUrls`, `MediaType`,
+`MediaTypes`, `MediaTranscribedIndexes`, `MediaWorkspaceDir`, and `MediaStaged`.
 
-Bundled/native channels that already receive the injected plugin runtime
-object can call the same helpers under `runtime.channel.inbound.*` instead of
-importing this subpath directly:
+### Call the helpers through the runtime
+
+Channels that receive the injected plugin runtime can call the same helpers under
+`runtime.channel.inbound.*`:
 
 ```ts
 await runtime.channel.inbound.run({
@@ -145,22 +147,16 @@ await runtime.channel.inbound.run({
 });
 ```
 
-Assemble `dispatchChannelInboundReply(...)` inputs for compatibility
-dispatchers that keep platform delivery in the delivery adapter. New send
-paths should use message adapters and durable message helpers from
-`channel-outbound` instead.
+Use `dispatchChannelInboundReply(...)` when platform delivery stays in the delivery adapter.
+New send paths should use message adapters and the durable helpers from `channel-outbound`.
 
 ## Debouncing
 
-`createInboundDebouncer` from `openclaw/plugin-sdk/channel-inbound-debounce`
-releases a keyed queue when the flush's `admission` promise settles and keeps its
-`completion` promise available to `drain()`. New `onFlush` callbacks should use
-the supplied `createFlush` helper or return those two promises explicitly.
-
-Plugins built against the stable `v2026.7.x` releases can still return a
-Promise or thenable. The host waits for that result for both admission and
-completion, preserving same-key ordering and rejection handling. No removal date
-has been announced for this runtime compatibility path.
+`createInboundDebouncer` from `openclaw/plugin-sdk/channel-inbound-debounce` batches messages
+per key. In `onFlush`, use the supplied `createFlush` helper, or return the `admission` and
+`completion` promises yourself. The next batch for that key starts when `admission` settles;
+`drain()` waits for `completion`. Returning a single promise, as plugins for `v2026.7.x` do,
+still works.
 
 When an authorized Stop makes your channel drop the sender's pending batched
 messages (for example with `cancelKey`), set `MsgContext.CommandCancelledQueuedCount`
@@ -169,42 +165,38 @@ The Stop reply then reports them as cancelled queued messages. Leave it unset ot
 
 ## Platform-selected history windows
 
-When the platform owns recent history, pass the selected entries as
-`message.inboundHistory` and set
-`sessionTranscript: { historyLimit, historyKind: "recent" }`. The host renders that
-configured window without merging stored transcript rows back into it.
-Without `"recent"`, existing transcript enrichment and the legacy defensive
-20-entry prompt cap remain unchanged.
+When the platform supplies recent history, pass the entries as `message.inboundHistory` and set
+`sessionTranscript: { historyLimit, historyKind: "recent" }`. OpenClaw then uses exactly that
+window. Without `"recent"`, it adds stored transcript rows and caps the prompt at 20 entries.
 
-The channel owns bounded fetching, current account/conversation permissions,
-reset boundaries, and current-message exclusion. A history failure must not
-silently restore stale cached content. Keep the selected snapshot consistent
-between formatted context and structured history.
+Your channel fetches the history, checks current permissions, applies reset boundaries, and
+leaves out the current message. If the fetch fails, do not fall back to stale cached content.
 
-For plaintext context, `buildHistoryContext(...)` and
-`buildHistoryContextFromEntries(...)` from `openclaw/plugin-sdk/reply-history`
-also accept `historyKind: "recent"`. Their default `"pending"` framing is
-unchanged; use these helpers instead of inventing command-sensitive markers.
+For plaintext context, `buildHistoryContext(...)` and `buildHistoryContextFromEntries(...)` from
+`openclaw/plugin-sdk/reply-history` also accept `historyKind: "recent"`. The default is
+`"pending"`.
+
+### Clear only the history you used
+
+For pending channel history, call `createChannelHistoryWindow(...).capture(...)` when you
+assemble context, before any asynchronous work. It returns handles, each with its row as
+`entry`. Filter them, then pass them as `history.capturedEntries` to the turn finalizer, or as
+`capturedEntries` to the window's `clear(...)`.
+
+Only captured messages are removed, so later ones stay available for the next turn. An empty
+capture removes nothing. If you omit the field, the whole window is cleared. Do not rebuild
+handles from copied `InboundHistory`, and use the recording helpers rather than editing the
+history array.
 
 ## Agent group dispatch
 
-The shared inbound dispatcher coordinates qualified `broadcast` entries before
-the ordinary single-agent call. Pass the real channel, account, conversation,
-thread, and root message identity through the inbound context. Core owns
-participant selection, agent/session rebinding, bounded sibling-final digests,
-continuation identities, and synchronous `maxTurns` reservations. Channel
-plugins own admission facts and platform encoding; do not implement another
-participant loop in a plugin.
+OpenClaw runs `broadcast` groups for you: it picks participants, routes their sessions, and
+enforces `maxTurns`. Pass the real channel, account, conversation, thread, and root message
+identity in the inbound context, and put prepared participant mentions in
+`MsgContext.GroupThread`. Do not write your own participant loop.
 
-`MsgContext.GroupThread` carries prepared participant mention facts as a data-only
-contract. Shared context types do not depend on mention matching or channel
-registries; the admission resolver owns mention matching before dispatch.
-
-A turn is one participant run started by the coordinator. Its previews,
-chunks, and message-tool sends can produce multiple physical messages. Do not
-buffer or count deliveries to enforce `maxTurns`. The group budget is
-process-local and non-resumable. Configured ACP bindings retain exclusive
-ownership of their route.
+A turn is one participant's run, which can produce several messages, so do not count deliveries
+to enforce `maxTurns`. The count does not survive a Gateway restart.
 
 See [Broadcast groups](/channels/broadcast-groups) for the operator config and
 [Inbound mention policy](/plugins/sdk-channel-plugins#inbound-mention-policy)
@@ -212,20 +204,13 @@ for participant-aware admission.
 
 ## Internal turn sources
 
-`MsgContext.InternalTurnSource` identifies an internal wake: `"heartbeat"`,
-`"cron"`, or `"exec"`. Leave it unset for ordinary channel messages. It keeps
-internal turns from resetting sessions or replacing the conversation binding;
-it does not grant execution authority or replace `InputProvenance`.
+`MsgContext.InternalTurnSource` marks an internal wake: `"heartbeat"`, `"cron"`, or `"exec"`.
+Leave it unset for ordinary channel messages. It stops the turn from resetting the session or
+replacing the conversation binding. It grants no authority.
 
-Keep `Provider` and `Surface` for transport identity, and keep the reply route in
-`OriginatingChannel` and `OriginatingTo`. An internal wake may have no transport
-or explicit reply target. Do not put a wake label in those channel fields.
-
-For existing SDK callers, inbound finalization and session-recording entrypoints
-translate legacy `Provider` values `"heartbeat"`, `"cron-event"`, and
-`"exec-event"` into `InternalTurnSource`. They remove those labels from channel
-fields while preserving a real reply route. New callers should set the typed
-source directly.
+Keep `Provider` and `Surface` for transport identity, and the reply route in
+`OriginatingChannel` and `OriginatingTo`. Do not put a wake label in those fields. The older
+`Provider` values `"heartbeat"`, `"cron-event"`, and `"exec-event"` are still translated.
 
 ## Receive acknowledgment policy
 
@@ -240,101 +225,58 @@ inbound event. Its `ackPolicy` selects the stage accepted by `shouldAckAfter(...
 | `after_durable_send`   | After durable outbound delivery commits.                                  |
 | `manual`               | No stage qualifies automatically; the caller decides when to acknowledge. |
 
-The helper defaults to `after_receive_record`, not `manual`. Callers still
-perform the work and invoke `ack()` or `nack(error)`; selecting a policy does
-not itself persist, dispatch, or send a message.
+The default is `after_receive_record`. The policy does not persist, dispatch, or send anything;
+you still do the work and call `ack()` or `nack(error)`.
 
 ## Delivery settlement contract
 
-`ChannelInboundTurnPlan.delivery` owns the native send for each logical reply
-payload. On the routed API, core runs `reply_payload_sending`, calls
-`preparePayload`, and then assigns exactly one `message_sending` owner:
+`ChannelInboundTurnPlan.delivery` sends each reply payload. OpenClaw runs
+`reply_payload_sending`, calls `preparePayload`, and then runs `message_sending` once:
 
-- a declared `durable` branch runs the hook inside shared durable delivery;
-- a direct `deliver` branch runs the hook in core before the native adapter;
-- an exceptional provider funnel can use
-  `deliverWithProviderMessageSending` when it must choose durable delivery or
-  native finalization inside that funnel.
+| Delivery option                     | Use                                                                                                                                                                            |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `durable`                           | OpenClaw sends through shared durable delivery and runs the hook there.                                                                                                        |
+| `deliver`                           | OpenClaw runs the hook, then calls your adapter. Do not run `message_sending` again in the callback.                                                                           |
+| `deliverWithProviderMessageSending` | Only when your code must choose between the other two after it starts. It cannot be combined with them. Type the plan as `ChannelInboundTurnPlan<"provider_message_sending">`. |
 
-Do not apply `message_sending` again inside a normal `deliver` callback. Use
-the provider-owned callback only when the branch cannot be declared before
-entering the provider funnel; it is mutually exclusive with `deliver` and
-`durable`. Existing direct and durable plans keep using
-`ChannelInboundTurnPlan`; explicitly type the exceptional funnel as
-`ChannelInboundTurnPlan<"provider_message_sending">`. Caller-assembled
-`dispatchChannelInboundReply(...)` remains the
-compatibility boundary and keeps its caller-provided dispatcher ownership.
+`preparePayload` may return `null` to suppress a payload. Hooks and native delivery then do not
+run for it.
 
-Low-level `createReplyDispatcher(...)` callbacks from
-`openclaw/plugin-sdk/reply-runtime` may return `ambiguous: true` when a send may
-have completed but its outcome is unconfirmed. Core records existing `unknown`
-custody and `failedAfterSend` receipt counts, suppressing duplicate fallbacks
-without attesting observed delivery. A settled `suppression` with reason
-`channel_transform` records `suppressed` custody. The receipt's
-`anyVisibleDelivered` remains conservative: it includes uncertain sends.
-A proven no-send can still belong to the durable recovery queue. Core retains
-that retry owner and records `failedBeforeSend` without issuing a caption or
-final fallback; it does not count the failed attempt as observed delivery.
+Low-level `createReplyDispatcher(...)` callbacks from `openclaw/plugin-sdk/reply-runtime` may
+return `ambiguous: true` when a send may have completed but you cannot confirm it. OpenClaw then
+does not send a duplicate fallback.
 
-`preparePayload` may return `null` when channel policy intentionally suppresses the
-logical payload. Core records a typed non-visible result and skips durable selection,
-`message_sending`, and native delivery, so a later modifying hook cannot resurrect
-content the channel rejected.
+Your delivery result can contain:
 
-Core also owns terminal `message_sent` observation when the adapter opts in.
-Keep these responsibilities separate so one payload cannot produce duplicate
-modifier or terminal events.
+| Field                    | Contract                                                                                                                                       |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `content`                | The visible text the provider accepted, after native formatting. Omit it to report the prepared payload text. Media-only sends can omit it.    |
+| `messageIds` / `receipt` | Provider identities for the visible send. Prefer a `MessageReceipt`.                                                                           |
+| `visibleReplySent`       | Set to `false` only when nothing visible was sent, including a preview.                                                                        |
+| `suppression`            | Why a send was intentionally skipped. Hook cancellation can also include `cancelReason` and metadata.                                          |
+| `finalization`           | A promise for a delayed final step of the same payload, such as closing or editing a streaming card. Its fields override the immediate result. |
 
-The delivery result fields have these meanings:
+Set the adapter's `observeMessageSent` option to `true` when OpenClaw should emit `message_sent`
+events for its non-durable sends, and do not emit them yourself. Durable sends always emit them.
 
-| Field                    | Contract                                                                                                                                                                                                                     |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `content`                | Provider-accepted visible text for the logical payload after native formatting or finalization. Omit it to use the prepared payload text for terminal observation. Media-only sends can omit it.                             |
-| `messageIds` / `receipt` | Actual provider identities for the visible send. Prefer a `MessageReceipt`; core uses its primary provider id for `message_sent`.                                                                                            |
-| `visibleReplySent`       | Set to `false` only when the provider produced no visible preview or final message. Core does not emit a successful `message_sent` for that result.                                                                          |
-| `suppression`            | Typed intentional no-send reason after a modifying hook or payload policy settles. Hook cancellation can also include `cancelReason` and metadata. Core never calls the direct native adapter for a core-owned suppression.  |
-| `finalization`           | A promise for delayed native settlement of the same logical payload, such as closing or editing an in-place streaming card. Its resolved fields override the immediate result before terminal observation and `onDelivered`. |
+Return one result per payload. `finalization` is not a second send and must not rerun
+`reply_payload_sending` or `message_sending`. `onDelivered` receives the settled result,
+including suppressed results with `visibleReplySent: false`.
 
-Set the delivery adapter's `observeMessageSent` option to `true` when core
-should emit the standard plugin and internal `message_sent` events for this
-adapter's non-durable sends. Do not return this option from `deliver`, and do
-not emit those events in the plugin too. Durable sends already emit through
-the shared outbound owner and are not duplicated.
+Set `record.sessionKey` only when a native command runs in one session but should update
+another. The default is `ctxPayload.SessionKey ?? route.sessionKey`. It affects inbound metadata
+and transcript context, not dispatch routing, and must be non-empty without surrounding
+whitespace.
 
-Return one result per logical payload. `finalization` is not a second send and
-must not rerun `reply_payload_sending` or `message_sending`. As soon as
-`deliver` returns, core observes the finalization promise's rejection so it
-cannot become unhandled; core still awaits the original promise after reply
-dispatch settles. It then emits at most one terminal observation per payload
-with the finalized content and provider id. `onDelivered`, when present,
-receives the settled result after that observation.
+`recordInboundSession` rejects before dispatch while the agent database is still starting, so
+your transport can retry the message. Other metadata write failures reach `onRecordError`
+without failing the turn.
 
-`onDelivered` also receives settled suppressed results. A suppressed result
-has `visibleReplySent: false`, does not emit `message_sent`, and does not count
-as a visible queued reply. This lets plugins distinguish hook cancellation
-from provider failure without inventing a native message identity.
+### Report failed sends
 
-By default, routed turns record inbound metadata against
-`ctxPayload.SessionKey ?? route.sessionKey`. Set `record.sessionKey` only when a
-native command intentionally executes in one command session while updating a
-different provider-routed target session. The override affects inbound metadata,
-transcript-context merge, and record-stage diagnostics; it does not change dispatch
-routing or hook correlation. An explicit override must be non-empty and contain no
-surrounding whitespace.
-
-The shared `recordInboundSession` recorder joins its metadata writer before
-returning, so dispatch cannot race creation of the session store. If the agent
-database is still awaiting startup inspection, recording rejects before dispatch
-so the channel transport can retry the inbound message. Other metadata write
-failures still reach `onRecordError` without failing the turn. The promise passed
-to `trackSessionMetaTask` includes asynchronous error reporting; reporting and
-automatic session maintenance remain outside foreground completion.
-
-Reject `deliver` or `finalization` when native delivery fails. If no provider
-send was attempted, throw `PlatformMessageNotDispatchedError` from
-`openclaw/plugin-sdk/error-runtime`; core suppresses a false `message_sent`
-event. If a native send became visible before a later operation failed,
-preserve the visible subset on the error:
+Reject `deliver` or `finalization` when native delivery fails. If you never attempted a send,
+throw `PlatformMessageNotDispatchedError` from `openclaw/plugin-sdk/error-runtime`. If something
+became visible before the failure, report it:
 
 ```ts
 import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
@@ -346,49 +288,32 @@ throw createChannelPartialDeliveryError(cause, {
 });
 ```
 
-Errors created by this helper retain the original failure in `cause`. After
-`isChannelPartialDeliveryError(error)`, `error.cause` is `unknown`; structural
-envelopes may omit it.
+Do not report `visibleReplySent: false` after any preview, draft, attachment, or final message
+became visible. The original failure is in `error.cause`, which has type `unknown` and may be
+missing.
 
-Core emits a failed terminal observation with that provider-visible content and
-identity, then keeps the delivery failed so callers do not mistake partial
-success for a clean send. Do not report `visibleReplySent: false` after any
-preview, draft, attachment, or final message became visible.
+### Previews and sending hooks
 
-When `reply_payload_sending` or `message_sending` is registered, those hooks
-must settle before anything provider-visible is created because either hook
-can rewrite or cancel the logical payload. An eager native preview would leak
-pre-rewrite content or leave a cancelled draft behind. Buffer preview content
-until the accepted payload reaches `deliver`; compatibility dispatchers that
-start previews earlier must suppress that eager preview while either hook is
-registered. Use the finalizable live-preview helpers from
-[Channel outbound API](/plugins/sdk-channel-outbound) for new preview paths.
+The `reply_payload_sending` and `message_sending` hooks can rewrite or cancel a reply. When
+either is registered, do not show a native preview until the payload reaches `deliver`;
+otherwise users can see text the hook would have changed. For new preview paths, use the
+live-preview helpers in [Channel outbound API](/plugins/sdk-channel-outbound).
 
 ## Migration
 
-`runtime.channel.turn` is a deprecated compatibility alias for shipped plugins
-compiled before the inbound rename. It is the same object as
-`runtime.channel.inbound`, including its runtime-bound `dispatch` helper.
-New and migrated plugins should use:
+`runtime.channel.turn` is a deprecated alias of `runtime.channel.inbound`. Use:
 
 - `runtime.channel.inbound.run(...)` for raw inbound events.
 - `runtime.channel.inbound.dispatchReply(...)` for assembled reply contexts.
 - `runtime.channel.inbound.buildContext(...)` for inbound context payloads.
-- `runtime.channel.inbound.runPreparedReply(...)`, deprecated, only for
-  channel-owned prepared dispatch paths that already assemble their own
-  dispatch closure.
 
-`turn` and `runPreparedReply` are carried by the `plugin-runtime-api-compat-aliases`
-compatibility record, whose earliest removal review date is 2026-10-01. That
-date is a review date and not a scheduled removal: the alias stays until every
-enumerated surface is proven to have no bundled or published reader.
-
-New plugin code should not introduce `turn`-named channel APIs. Keep model or
-agent turn vocabulary inside agent/provider code; channel plugins use inbound,
-message, delivery, and reply terms.
+`runtime.channel.inbound.runPreparedReply(...)` is also deprecated. Use it only when your
+channel already assembles its own dispatch closure. Neither has a scheduled removal; their
+earliest removal review date is 2026-10-01 (compatibility record
+`plugin-runtime-api-compat-aliases`).
 
 ## Related
 
-- [Channel ingress API](/plugins/sdk-channel-ingress) — the resolver whose result this page consumes as `channelIngress`
-- [Channel outbound API](/plugins/sdk-channel-outbound) — the send side of the same channel plugin
-- [Building channel plugins](/plugins/sdk-channel-plugins) — the full channel plugin walkthrough
+- [Channel ingress API](/plugins/sdk-channel-ingress): the resolver whose result this page consumes as `channelIngress`
+- [Channel outbound API](/plugins/sdk-channel-outbound): the send side of the same plugin
+- [Building channel plugins](/plugins/sdk-channel-plugins): the full walkthrough

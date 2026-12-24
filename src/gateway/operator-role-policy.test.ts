@@ -155,7 +155,7 @@ function roleFixture() {
   const cfg = roleConfig();
   const client = identifiedClient(profile.id);
   const context = { getRuntimeConfig: () => cfg };
-  return { profile, cfg, client, context, capture: (id = profile.id) => captureRole(id, context) };
+  return { profile, cfg, client, context };
 }
 
 function identifiedClient(profileId: string): GatewayClient {
@@ -641,7 +641,6 @@ describe("operator role policy", () => {
         ).toMatchObject({ code: "FORBIDDEN" });
         sql.expectIdle();
 
-        // Model a committed owner deletion, including the same publication used by profile writers.
         runOpenClawStateWriteTransaction(({ db }) => {
           db.prepare("DELETE FROM user_profiles WHERE id = ?").run(profile.id);
           publishUserProfileAuthorityChange(db, profile.id);

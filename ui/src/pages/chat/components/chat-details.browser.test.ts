@@ -1,7 +1,7 @@
 import type { ProgressCard } from "@openclaw/gateway-protocol";
 import { createComponent, createSignal, merge } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { observeResize } from "../../../lib/reactive/observers.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { stubResizeObserver } from "../../../test-helpers/resize-observer.ts";
@@ -179,7 +179,6 @@ describe("chat Details presentation", () => {
 
       await expect.poll(() => panel.classList.contains("chat-details--docked")).toBe(true);
       if (section === "machine") {
-        // Wait for the shared lazy import rather than charging cold compilation to the DOM assertion.
         await loadChatDetailsEnvironmentBody();
       }
       const selector =
@@ -412,7 +411,6 @@ describe("chat Details presentation", () => {
   it.each(["transcript paint", "explicit open"] as const)(
     "keeps automatic Details quiet until %s and retains it through later hydration",
     async (release) => {
-      // A cold lazy import must not accidentally satisfy the initial hold assertion.
       await import("./chat-details-session.tsx");
       await page.viewport(1700, 900);
       const { update, open, conversation, trigger, panel } = await fixture(
@@ -460,6 +458,47 @@ describe("chat Details presentation", () => {
     },
   );
 
+  it("keeps same-pane tools independent while retaining outside and toast dismissal rules", async () => {
+    const { pane, conversation, trigger, panel } = await fixture();
+    const tools = document.createElement("div");
+    tools.className = "sidebar-region__right-runtime";
+    const closeTool = document.createElement("button");
+    tools.append(closeTool);
+    pane.append(tools);
+    const point = (target: EventTarget) => {
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, composed: true }));
+      flush();
+    };
+
+    trigger.click();
+    await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(panel.getAttribute("role")).toBe("dialog");
+    point(closeTool);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const dialog = document.createElement("dialog");
+    dialog.append(document.createElement("button"));
+    pane.append(dialog);
+    dialog.showModal();
+    await userEvent.keyboard("{Escape}");
+    expect(dialog.open).toBe(false);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const toast = document.createElement("button");
+    toast.className = "app-toast-lane--top-right";
+    pane.append(toast);
+    point(toast);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    point(conversation);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    trigger.click();
+    await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
+    const neighbor = document.createElement("div");
+    neighbor.className = "sidebar-region";
+    pane.append(neighbor);
+    neighbor.append(tools);
+    point(closeTool);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("automatically docks within the available pane, preserves intent, and releases its column", async () => {
     await page.viewport(1700, 900);
     const { update, updateChat, frame, conversation, footer, trigger, panel } = await fixture(
@@ -473,7 +512,6 @@ describe("chat Details presentation", () => {
       1320,
     );
     await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
-    // The first docked view also resolves the lazy session module.
     await expect
       .poll(() => panel.querySelector(".chat-details-session"), { timeout: 5_000 })
       .not.toBeNull();
@@ -495,7 +533,6 @@ describe("chat Details presentation", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     const metadata = session.querySelector(".chat-details-session")!;
-    // A side panel consumes pane width even when the desktop stays wide.
     frame.style.width = "900px";
     await expect
       .poll(() => trigger.getAttribute("aria-expanded"), { timeout: 5_000 })
@@ -519,7 +556,6 @@ describe("chat Details presentation", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     trigger.click();
     await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
-    // ResizeObserver and the native popover settle on the browser's rendering turn.
     const shown = new Promise<void>((resolve) => {
       panel.addEventListener("toggle", () => resolve(), { once: true });
     });
@@ -594,7 +630,6 @@ describe("chat Details presentation", () => {
           }),
         { container: panel },
       );
-    // Load the public boundary, then measure a fresh scroll owner before its first layout turn.
     const prepared = mountContent();
     await expect
       .poll(() => panel.querySelector(".chat-environment__branch-controls button.chat-pr__diff"))
@@ -609,7 +644,6 @@ describe("chat Details presentation", () => {
       expect(headingBounds.left - panelBounds.left).toBeCloseTo(17);
       expect(panelBounds.right - headingBounds.right).toBeCloseTo(17);
     };
-    // Measure both widths before the scroll owner's first scheduled layout read.
     for (const width of [600, 300]) {
       panel.style.width = width + "px";
       expectHeadingInsets();
@@ -818,7 +852,7 @@ describe("chat Details presentation", () => {
       "desktop",
     );
     const togglePanel = () => {
-      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      trigger.click();
       flush();
     };
     togglePanel();
@@ -831,7 +865,6 @@ describe("chat Details presentation", () => {
     togglePanel();
     await expect.poll(() => getComputedStyle(panel).display).toBe("none");
     togglePanel();
-    // Read the first painted layout, not the synchronous layout inside the click handler.
     await new Promise(requestAnimationFrame);
     expect(heights()).toEqual(initial);
   });

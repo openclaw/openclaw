@@ -31,6 +31,12 @@ import {
   validatePackageEntry,
   validateToolPluginProject,
 } from "./plugins-authoring-metadata.js";
+import {
+  CLAWHUB_GUIDANCE,
+  CLAWHUB_VALIDATE,
+  PLUGIN_PACKAGE_FILES,
+  writeClawHubWorkflow,
+} from "./plugins-clawhub-scaffold.js";
 import { buildPluginControlUi, writePluginBuildManifest } from "./plugins-control-ui-build.js";
 import { writeFeaturePluginScaffold } from "./plugins-feature-scaffold.js";
 
@@ -59,8 +65,10 @@ type PluginsInitOptions = {
   type?: string;
 };
 
+const SCAFFOLD_RELOAD_GUIDANCE =
+  "This starter lets running turns switch to a reloaded plugin at the next model step. Remove `reload.turnHandover` from `openclaw.plugin.json` before keeping in-memory state that later calls in the same turn need.";
+
 const SUPPORTED_PLUGIN_SCAFFOLD_TYPES = ["tool", "provider", "feature"] as const;
-const CLAWHUB_PACKAGE_PUBLISH_WORKFLOW_REF = "9d49df109d4ad3dc8a6ecf05d26b39f46d294721";
 const TOOL_PLUGIN_API_RANGE = ">=2026.5.17";
 
 function writeJsonFile(filePath: string, value: unknown): void {
@@ -115,7 +123,6 @@ function loadPluginEntryModule(params: { rootDir: string; entryPath: string }): 
 }
 
 export async function loadToolPlugin(params: { rootDir: string; entryPath: string }) {
-  // Tool and feature helpers publish the same static authoring metadata.
   const loaded = loadPluginEntryModule(params);
   const mod =
     loaded && typeof loaded === "object"
@@ -199,8 +206,6 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
     syncTempFile: true,
     syncParentDir: true,
   });
-  // Retire the derived pointer before publishing the authored declaration;
-  // failed retirement must leave the previous authored pointer and assets usable.
   if (browserSource) {
     await (
       await root(realRootDir, { symlinks: "reject" })
@@ -335,9 +340,8 @@ export async function runPluginsInitCommand(
   }
 
   if (type === "feature") {
-    writeFeaturePluginScaffold({ rootDir, id, name });
+    writeFeaturePluginScaffold({ rootDir, id, name, reloadGuidance: SCAFFOLD_RELOAD_GUIDANCE });
   } else if (type === "provider") {
-    // Model references reserve `/` as the provider/model separator.
     const providerId = id.startsWith("@") ? id.slice(1).replace("/", "-") : id;
     const envVar = `${providerId
       .replace(/[^a-z0-9]+/giu, "_")
@@ -361,9 +365,9 @@ export async function runPluginsInitCommand(
       scripts: {
         build: "tsc -p tsconfig.json",
         test: "vitest run --config ./vitest.config.ts",
-        validate: "npm run build && clawhub package validate . --out .clawhub-validation",
+        validate: `npm run build && ${CLAWHUB_VALIDATE}`,
       },
-      files: ["dist", "openclaw.plugin.json", "README.md"],
+      files: PLUGIN_PACKAGE_FILES,
       peerDependencies: {
         openclaw: `>=${VERSION}`,
       },
@@ -547,6 +551,8 @@ describe(${idLiteral}, () => {
 
 OpenClaw provider plugin for ${name}.
 
+${SCAFFOLD_RELOAD_GUIDANCE}
+
 ## Commands
 
 \`\`\`bash
@@ -556,7 +562,7 @@ npm test
 npm run validate
 \`\`\`
 
-\`npm run validate\` builds the plugin and runs \`clawhub package validate . --out .clawhub-validation\`.
+${CLAWHUB_GUIDANCE}
 
 ## Provider Setup
 
@@ -587,34 +593,10 @@ npm exec clawhub -- package trusted-publisher set ${packageName} \\
 
 Future release publishes can run through the manually dispatched \`.github/workflows/clawhub-publish.yml\` action without a long-lived ClawHub token. Run it first with \`dry_run=true\`, then rerun with \`dry_run=false\` after the preview is clean.
 `;
-    const workflowSource = `name: ClawHub Publish
-
-on:
-  workflow_dispatch:
-    inputs:
-      dry_run:
-        description: Preview without publishing
-        required: true
-        type: boolean
-        default: true
-
-jobs:
-  publish:
-    permissions:
-      actions: read
-      contents: read
-      id-token: write
-    uses: openclaw/clawhub/.github/workflows/package-publish.yml@${CLAWHUB_PACKAGE_PUBLISH_WORKFLOW_REF}
-    with:
-      dry_run: \${{ inputs.dry_run }}
-`;
-
     writeJsonFile(path.join(rootDir, "package.json"), packageManifest);
     fs.writeFileSync(path.join(rootDir, "src/index.ts"), indexSource);
     fs.writeFileSync(path.join(rootDir, "src/index.test.ts"), testSource);
     fs.writeFileSync(path.join(rootDir, "README.md"), readmeSource);
-    fs.mkdirSync(path.join(rootDir, ".github/workflows"), { recursive: true });
-    fs.writeFileSync(path.join(rootDir, ".github/workflows/clawhub-publish.yml"), workflowSource);
     writeJsonFile(path.join(rootDir, PLUGIN_MANIFEST_FILENAME), {
       id,
       name,
@@ -630,6 +612,7 @@ jobs:
         ],
       },
       configSchema: createConfigSchema(),
+      reload: { turnHandover: true },
       activation: { onStartup: true, providers: [providerId], capabilities: ["provider"] },
     });
   } else {
@@ -640,11 +623,12 @@ jobs:
       private: true,
       scripts: {
         build: "tsc -p tsconfig.json",
+        validate: `npm run plugin:validate && ${CLAWHUB_VALIDATE}`,
         "plugin:build": "npm run build && openclaw plugins build --entry ./dist/index.js",
         "plugin:validate": "npm run build && openclaw plugins validate --entry ./dist/index.js",
         test: "vitest run --config ./vitest.config.ts",
       },
-      files: ["dist", "openclaw.plugin.json", "README.md"],
+      files: PLUGIN_PACKAGE_FILES,
       peerDependencies: {
         openclaw: TOOL_PLUGIN_API_RANGE,
       },
@@ -652,6 +636,7 @@ jobs:
         typebox: "^1.1.38",
       },
       devDependencies: {
+        clawhub: "latest",
         openclaw: "latest",
         typescript: "7.0.2",
         vitest: "^3.2.0",
@@ -693,14 +678,18 @@ describe(${idLiteral}, () => {
 
 Simple OpenClaw tool plugin.
 
+${SCAFFOLD_RELOAD_GUIDANCE}
+
 ## Build
 
 \`\`\`bash
 npm install
 npm run plugin:build
-npm run plugin:validate
+npm run validate
 npm test
 \`\`\`
+
+${CLAWHUB_GUIDANCE}
 `;
 
     writeJsonFile(path.join(rootDir, "package.json"), packageManifest);
@@ -713,10 +702,12 @@ npm test
       description,
       version: packageManifest.version,
       configSchema: createConfigSchema(),
+      reload: { turnHandover: true },
       activation: { onStartup: true },
       contracts: { tools: ["echo"] },
     });
   }
+  writeClawHubWorkflow(rootDir);
   writeJsonFile(path.join(rootDir, "tsconfig.json"), {
     compilerOptions: {
       target: "ES2022",

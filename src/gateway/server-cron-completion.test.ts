@@ -77,7 +77,6 @@ async function createCompletionFixture(
   };
   const generation = { sessionId: source.sessionId, lifecycleRevision: "creator-generation" };
   const executionSessionKey = `agent:main:cron:${kind}-job`;
-  // Keep the v2026.9.9 persisted shape independent of current job defaults.
   const releasedJob = {
     id: `${kind}-job`,
     agentId: "main",
@@ -111,7 +110,6 @@ async function createCompletionFixture(
     await replaceSessionEntry(scope, {
       sessionId: scope.sessionId,
       updatedAt: 1,
-      // A tempting unrelated route must not become the source result destination.
       delivery: normalizeSessionDeliveryState({
         context: { channel: "telegram", to: "123" },
       }),
@@ -253,11 +251,9 @@ async function createCompletionFixture(
           cronStoreKey(cronStorePath),
           job.id,
         );
-        // v2026.9.9 receipts predate this column; migration assigns the unknown default.
         db.prepare(
           "UPDATE cron_run_receipts SET delivery_attempt_state = 'unknown' WHERE receipt_id = ?",
         ).run(receipt.receiptId);
-        // A retained terminal receipt uses only columns shipped in v2026.9.9.
         db.prepare(
           `INSERT INTO cron_run_receipts (
             cursor_id, receipt_id, store_key, job_id, config_revision, agent_id, request_run_id,
@@ -339,9 +335,6 @@ async function withCompletionFixture(
   });
 }
 
-// Exercise the shared Gateway completion entry point with real conversation persistence,
-// target resolution, and durable notification delivery. Only the channel I/O is synthetic.
-// Command execution and script evaluation belong to their respective runner suites.
 describe("completion announcement", () => {
   const confirmed = { deliveryAttempted: true, delivered: true };
 
@@ -441,7 +434,12 @@ describe("completion announcement", () => {
                 ]),
               },
             });
-            expect(history?.delivery?.resolved).toBeUndefined();
+            expect(history?.delivery?.resolved).toMatchObject({
+              ok: true,
+              channel: "telegram",
+              to: "123",
+            });
+            expect(history?.delivery?.resolved?.accountId).toBeUndefined();
           }
         } finally {
           await cron.stopAndDrain!();
@@ -504,13 +502,17 @@ describe("completion announcement", () => {
   });
 
   it.each([
-    { kind: "script", failure: "none" },
-    { kind: "script", failure: "rejected" },
-    { kind: "script", failure: "uncertain" },
+    { kind: "script", failure: "none", accountId: undefined },
+    { kind: "script", failure: "rejected", accountId: undefined },
+    { kind: "script", failure: "uncertain", accountId: undefined },
+    { kind: "command", failure: "rejected", accountId: "work" },
   ] as const)(
     "adds the $kind result only after confirmed notification (failure=$failure)",
-    async ({ kind: payloadKind, failure }) => {
-      await withCompletionFixture("script", async (fixture) => {
+    async ({ kind: payloadKind, failure, accountId }) => {
+      await withCompletionFixture(payloadKind, async (fixture) => {
+        if (accountId) {
+          fixture.cfg.bindings = [{ agentId: "main", match: { channel: "telegram", accountId } }];
+        }
         fixture.sendText.mockImplementation(async () => {
           expect(await fixture.messages(fixture.destination)).toEqual([]);
           if (failure === "uncertain") {
@@ -529,7 +531,7 @@ describe("completion announcement", () => {
           return { channel: "telegram", messageId: "notification-message" };
         });
 
-        const result = await fixture.finalize();
+        const result = await fixture.finalize({ traceResolvedFailure: payloadKind === "command" });
         if (failure === "none") {
           expect(await fixture.recordHistory(result)).toMatchObject({
             delivered: true,
@@ -548,7 +550,11 @@ describe("completion announcement", () => {
         expect(result).toMatchObject({
           deliveryAttempted: true,
           delivered: failure === "uncertain" ? undefined : failure === "none",
+          delivery: {
+            resolved: { ok: true, channel: "telegram", to: "123" },
+          },
         });
+        expect(result.delivery.resolved?.accountId).toBe(accountId);
         if (failure !== "none") {
           expect(result).toMatchObject({
             deliveryError: expect.stringContaining(
@@ -744,8 +750,6 @@ describe("completion announcement", () => {
 
   it("routes a route-less job to its session-key owner's default destination", async () => {
     await withCompletionFixture("script", async (fixture) => {
-      // The job names its agent only through its session key; the resolver's
-      // fallback agent must not select the defaults.
       fixture.job.agentId = undefined;
       fixture.job.delivery = { mode: "announce" };
       const cfg = {

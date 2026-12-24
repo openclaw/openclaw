@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { onSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
@@ -248,7 +249,7 @@ it.for(["turn", "reset"] as const)(
   "joins a turn completion and concurrent %s in physical FIFO order",
   async (operation, { signal }) => {
     await withFixture(async (f) => {
-      const entered = createDeferredCore();
+      const entered = createTestCheckpoint();
       const release = createDeferredCore();
       const order: string[] = [];
       const stopIdentity = onSessionIdentityMutation((change) => {
@@ -269,10 +270,7 @@ it.for(["turn", "reset"] as const)(
       });
       let second: Promise<unknown> | undefined;
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(entered.promise, first, "turn skipped completion"),
-          signal,
-        );
+        await entered.waitBefore(first, "turn skipped completion", signal);
         second =
           operation === "turn"
             ? f.append({
@@ -558,10 +556,8 @@ it("commits a pending-input turn with zero host SQL", async () => {
       expect(readCommittedTranscriptMessageSequence(turn.appendedMessages[0]!)).toBe(1);
       expect(pending!.state).toBe("consumed");
       expect(sql.queries, `T1 host SQL observations: ${sql.queries.length}`).toEqual([]);
-      expect(grantStates.length).toBeGreaterThan(0);
       expect(new Set(grantStates)).toEqual(new Set(["queued"]));
       expect(committed).toHaveBeenCalledOnce();
-      expect(observedCustody.length).toBeGreaterThan(0);
       expect(new Set(observedCustody)).toEqual(new Set(["consumed"]));
       expect(turnRequests.length, "pending-input promotion request budget").toBeLessThanOrEqual(2);
     } finally {

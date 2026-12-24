@@ -5,8 +5,9 @@ import {
   normalizeTelegramChatId,
   normalizeTelegramOutboundTarget,
   parseTelegramTarget,
+  replaceTelegramTargetChatId,
 } from "./src/targets.js";
-import { resolveTelegramSendThreadSpec } from "./src/thread-spec.js";
+import { buildTelegramThreadParams, resolveTelegramSendThreadSpec } from "./src/thread-spec.js";
 
 type Route = { to?: string; threadId?: string | number | null };
 type Fact = Readonly<{
@@ -16,6 +17,36 @@ type Fact = Readonly<{
   threadId?: number;
   threadScope?: string;
 }>;
+
+export function configuredDeliveryTargetsMatch(params: {
+  left: Route & { to: string };
+  right: Route & { to: string };
+}): boolean | undefined {
+  const resolve = (route: Route & { to: string }) => {
+    const target = parseTelegramTarget(normalizeTelegramOutboundTarget(route.to));
+    const chatId = normalizeTelegramLookupTarget(target.chatId)?.toLowerCase();
+    if (!chatId) {
+      return undefined;
+    }
+    return {
+      chatId,
+      ...buildTelegramThreadParams(
+        resolveTelegramSendThreadSpec({
+          targetMessageThreadId: target.messageThreadId,
+          targetDirectMessagesTopicId: target.directMessagesTopicId,
+          messageThreadId: parseTelegramThreadId(route.threadId),
+          chatType: target.chatType,
+        }),
+      ),
+    };
+  };
+  const [left, right] = [params.left, params.right].map(resolve);
+  return left && right
+    ? left.chatId === right.chatId &&
+        left.message_thread_id === right.message_thread_id &&
+        left.direct_messages_topic_id === right.direct_messages_topic_id
+    : undefined;
+}
 
 export function captureTransportContext(result: {
   meta?: Record<string, unknown>;
@@ -119,5 +150,9 @@ export function resolveDeliveryPlacement(params: {
       }
     }
   }
-  return {};
+  const preparedInput = facts[0]?.requestedTo;
+  return typeof preparedInput === "string" &&
+    normalizeTelegramChatId(parseTelegramTarget(preparedInput).chatId) === undefined
+    ? { canonicalTo: replaceTelegramTargetChatId(preparedInput, chatId) }
+    : {};
 }

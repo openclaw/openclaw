@@ -50,11 +50,11 @@ const freshContract = (scope: string) =>
     `./channel-entry-contract.js?scope=${scope}`,
   );
 
-function createSidecarRoot(artifactRoot = "dist", pluginId = "fixture", importer = "index.js") {
+function createSidecarRoot(artifactRoot = "dist") {
   const tempRoot = tempDirs.make("openclaw-channel-entry-contract-");
-  const pluginRoot = path.join(tempRoot, artifactRoot, "extensions", pluginId);
+  const pluginRoot = path.join(tempRoot, artifactRoot, "extensions", "fixture");
   fs.mkdirSync(pluginRoot, { recursive: true });
-  const importerPath = path.join(pluginRoot, importer);
+  const importerPath = path.join(pluginRoot, "index.js");
   fs.writeFileSync(importerPath, "export default {};\n", "utf8");
   return { tempRoot, pluginRoot, importerPath };
 }
@@ -176,8 +176,6 @@ async function expectBuiltArtifactNodeRequireFastPath(
 
     const { pluginRoot, importerPath } = createSidecarRoot(artifactRoot);
     const sidecarPath = path.join(pluginRoot, "fast-path-sidecar.cjs");
-    // CommonJS so `nodeRequire` succeeds without falling back to the source loader, even
-    // inside built plugin artifacts with a `type: "module"` package boundary.
     fs.writeFileSync(sidecarPath, "module.exports = { sentinel: 7 };\n", "utf8");
 
     expect(

@@ -25,7 +25,6 @@ export type SubagentRunIdentity = GenerationalSubagentRun & {
   requesterStorePath?: string;
 };
 
-/** Durable execution identity is independent of the host runtime incarnation. */
 export function getSubagentRunIdentity(entry: SubagentRunIdentity): string {
   return JSON.stringify([
     entry.runId,
@@ -68,7 +67,6 @@ export function isSameSubagentRun(
 
 const runtimeKeys = new WeakMap<object, object>();
 
-/** A host execution incarnation survives metadata copies, but not Gateway recovery adoption. */
 export function getSubagentRunRuntimeKey(entry: object): object {
   let key = runtimeKeys.get(entry);
   if (!key) {
@@ -78,12 +76,10 @@ export function getSubagentRunRuntimeKey(entry: object): object {
   return key;
 }
 
-/** Row producers associate aliases before retaining them or publishing an immutable copy. */
 export function bindSubagentRunRuntimeKey(entry: object, key: object): void {
   runtimeKeys.set(entry, key);
 }
 
-/** Hydration keeps an existing host incarnation unless its producer supplied a fresh one. */
 export function retainSubagentRunRuntimeOwner(
   current: SubagentRunIdentity | undefined,
   next: SubagentRunIdentity,
@@ -96,7 +92,6 @@ export function retainSubagentRunRuntimeOwner(
   }
 }
 
-/** Accepted collector launch changes its address, not its queued physical execution. */
 export function isQueuedSubagentRunRekey(
   previous: SubagentRunIdentity,
   next: SubagentRunIdentity,
@@ -139,7 +134,6 @@ export function isSameSubagentRunOwner(
   );
 }
 
-/** The live row when `observed`'s owner still holds its run id; otherwise `observed` itself. */
 export function currentSubagentRunOrObserved<T extends SubagentRunIdentity>(
   runs: ReadonlyMap<string, T>,
   observed: T,
@@ -157,7 +151,6 @@ function normalizeGeneration(entry: ComparableSubagentRun): number {
   return asFiniteNumber(entry.generation) ?? 0;
 }
 
-/** Orders runs that share a child session, including legacy rows without a generation. */
 export function compareSubagentRunGeneration(
   left: ComparableSubagentRun,
   right: ComparableSubagentRun,
@@ -173,7 +166,6 @@ export function compareSubagentRunGeneration(
   return left.runId.localeCompare(right.runId);
 }
 
-/** Keeps the newest generation at the grouping key prepared by the caller. */
 export function recordLatestSubagentRun<T extends ComparableSubagentRun>(
   map: Map<string, T>,
   key: string,
@@ -185,7 +177,6 @@ export function recordLatestSubagentRun<T extends ComparableSubagentRun>(
   }
 }
 
-/** Selects the newest matching generation from an existing group. */
 export function latestSubagentRun<T extends ComparableSubagentRun>(
   runs: Iterable<T>,
   matches?: (entry: T) => boolean,
@@ -214,7 +205,6 @@ export function isSubagentRunGenerationCandidate(
   );
 }
 
-/** Allocates a durable monotonic generation within one child session. */
 export function nextSubagentRunGeneration(
   runs: Iterable<GenerationalSubagentRun>,
   childSessionKey: string,

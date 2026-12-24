@@ -1,5 +1,4 @@
 // @vitest-environment node
-// Channel wizard controller: closing a wizard releases its session before a replacement starts.
 import { describe, expect, it, vi } from "vitest";
 import { WizardSession } from "../../../../src/wizard/session.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";

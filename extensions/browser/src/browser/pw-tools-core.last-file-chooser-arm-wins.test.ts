@@ -229,7 +229,6 @@ describe("pw-tools-core", () => {
     const matches = waitForURL.mock.calls[0]?.[0] as (url: URL) => boolean;
     expect(matches(new URL("https://example.com/oauth/callback?code=1"))).toBe(true);
     expect(matches(new URL("https://example.com/callback/done"))).toBe(false);
-    // `**/*callback*` as a RegExp backtracks quadratically on this page-chosen URL.
     const longUrl = new URL(`https://example.com/${"callback".repeat(50_000)}/`);
     const started = Date.now();
     expect(matches(longUrl)).toBe(false);

@@ -3,6 +3,7 @@ import {
   bindMessageInjectionAdmission,
   MessageInjectionAcceptedUnconfirmedError,
 } from "../../../auto-reply/reply/message-injection-authority.js";
+import type { UserMessage } from "../../../llm/types.js";
 import { resolveReplyMessageInjectionFailure } from "../../../sessions/session-controller.message-injection-failure.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../../sessions/user-turn-transcript.test-support.js";
@@ -151,7 +152,9 @@ it("keeps a steer through a long tool and delivers it at the next model boundary
     customTools: [
       {
         ...createStubTool("hold"),
-        execute: async () => {
+        interruptible: true,
+        execute: async (_id, _params, signal) => {
+          signal?.addEventListener("abort", () => release.resolve(), { once: true });
           started.resolve();
           await release.promise;
           return { content: [{ type: "text", text: "Tool complete" }], details: {} };
@@ -165,6 +168,7 @@ it("keeps a steer through a long tool and delivers it at the next model boundary
   const accepted = vi.fn();
   const waiting = observe(
     steerActiveSessionWithOptionalDeliveryWait(session, "Pending correction", {
+      steeringTiming: "after-tool",
       waitForTranscriptCommit: true,
       onQueueAccepted: accepted,
     }),
@@ -221,7 +225,7 @@ it.each([
       undefined,
       undefined,
       undefined,
-      { closedSignal: closed.signal, withdrawnYieldMail: [] },
+      { closedSignal: closed.signal, withdrawnMail: [] },
     ),
   );
   await vi.advanceTimersByTimeAsync(0);
@@ -250,6 +254,44 @@ it.each([
   });
   expect(f.queue).toEqual([]);
   expect(f.listeners).toHaveLength(0);
+});
+
+it("collects accepted session mail before closing returns and refuses a send still in flight", async () => {
+  const { session } = await createTestSession();
+  const closed = new AbortController();
+  const withdrawnMail: UserMessage[] = [];
+  const send = (text: string) =>
+    steerActiveSessionWithOptionalDeliveryWait(
+      session,
+      text,
+      {
+        waitForTranscriptCommit: false,
+        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+          input: { text, provenance: { kind: "inter_session", sourceTool: "sessions_send" } },
+          target: createTestUserTurnTranscriptTarget(),
+        }),
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { closedSignal: closed.signal, withdrawnMail },
+    );
+  await send("first");
+  await send("second");
+  const inFlight = observe(send("in flight"));
+
+  closed.abort();
+  // No await in between: the attempt saves this list once, right after closing.
+  expect(withdrawnMail.map((entry) => JSON.stringify(entry.content))).toEqual([
+    expect.stringContaining("first"),
+    expect.stringContaining("second"),
+  ]);
+  await inFlight.done;
+  expect(inFlight.result.error).toBeInstanceOf(Error);
+  expect(withdrawnMail).toHaveLength(2);
+  expect(session.getSteeringMessages()).toEqual([]);
 });
 
 it("retains real enqueued input when admission cleanup fails", async () => {
@@ -663,7 +705,6 @@ it.each(["claim", "text", "image"] as const)(
         );
       }
       expect(steer).toHaveBeenCalledTimes(kind === "claim" ? 0 : 1);
-      // A later permitted answer must still consume the original pending question.
       await steerActiveSessionWithOptionalDeliveryWait(
         session,
         "Continue",
@@ -681,3 +722,40 @@ it.each(["claim", "text", "image"] as const)(
     }
   },
 );
+
+it("does not consume a recording as a plain text answer to a pending question", async () => {
+  const sessionKey = "agent:main:question-recording";
+  const abort = new AbortController();
+  const pending = runAgentHarnessGatewayQuestion({
+    questions: [
+      { id: "answer", header: "Answer", question: "Continue?", isSecret: true, options: [] },
+    ],
+    sessionKey,
+    timeoutMs: 60000,
+    signal: abort.signal,
+    gatewayCall: vi.fn<AgentHarnessQuestionGatewayCall>(),
+    delivery: { onBlockReply: vi.fn(async () => undefined) },
+  });
+  const steer = vi.fn<Session["steer"]>(async () => undefined);
+  const media = [
+    { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true as const },
+  ];
+  const options = { isInboundUserMessage: true, media };
+  try {
+    await expect(
+      claimEmbeddedPendingUserInputAnswer("Listen to this", options, sessionKey),
+    ).resolves.toBe(false);
+    await steerActiveSessionWithOptionalDeliveryWait(
+      { steer, subscribe: () => () => {} },
+      "Listen to this",
+      options,
+      sessionKey,
+    );
+    expect(steer).toHaveBeenCalledOnce();
+    expect(steer.mock.calls[0]?.[3]).toBe(media);
+    await expect(pending).resolves.toMatchObject({ status: "cancelled" });
+  } finally {
+    abort.abort();
+    await pending;
+  }
+});

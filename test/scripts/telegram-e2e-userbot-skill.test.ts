@@ -34,7 +34,6 @@ async function killProcessTrees(roots: number[]) {
   }
   const pids = new Set(roots);
   const groups = new Set(roots);
-  // Freeze before killing: detached descendants must not fork or lose their ancestry.
   for (const group of groups) {
     signalGroup(group, "SIGSTOP");
   }
@@ -51,7 +50,6 @@ async function killProcessTrees(roots: number[]) {
       do {
         discovered = false;
         for (const [pid, ppid, pgid] of rows) {
-          // Linux kernel threads report pgid 0; they are never test descendants.
           if (!pid || ppid === undefined || !pgid) {
             continue;
           }
@@ -85,7 +83,6 @@ type NodeTestResult = {
 };
 
 async function runNodeTests(files: string[], deadline: Promise<unknown>) {
-  // Separate reporters preserve completed files even when another file hangs.
   const runs = files.map((file) => {
     const child = childProcess.spawn(
       testNodeExecPath,
@@ -201,7 +198,6 @@ describe("repository Telegram E2E skill", () => {
       socket = connection;
       connection.once("close", () => socketClosed.resolve());
       connection.resume();
-      // Both observable events gate the deadline, independent of child scheduling.
       void okClosed.promise.then(() => deadline.resolve());
     });
     try {

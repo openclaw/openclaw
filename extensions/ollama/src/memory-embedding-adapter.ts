@@ -11,7 +11,7 @@ import {
   createOllamaEmbeddingProvider,
   type OllamaEmbeddingClient,
 } from "./embedding-provider.js";
-import { getOllamaLatestDedupeKey } from "./model-id.js";
+import { getOllamaLatestDedupeKey, normalizeOllamaWireModelId } from "./model-id.js";
 
 const OLLAMA_EMBEDDING_CACHE_EXCLUDED_HEADERS = ["authorization", "content-type", "x-api-key"];
 
@@ -37,7 +37,6 @@ async function readOllamaEmbeddingModelDigest(
     try {
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
-        // Embedding-only proxies need not implement Ollama model discovery.
         if (response.status === 404 || response.status === 405) {
           return undefined;
         }
@@ -72,8 +71,6 @@ async function readOllamaEmbeddingModelDigest(
   } finally {
     localServiceLease?.release();
   }
-  // URLs, transport causes, and malformed JSON may contain credentials. Only
-  // report the origin, known route, and a reason owned by this adapter.
   const base = URL.parse(client.baseUrl);
   const endpoint =
     base && (base.protocol === "http:" || base.protocol === "https:")
@@ -87,6 +84,7 @@ export const ollamaMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
   defaultModel: DEFAULT_OLLAMA_EMBEDDING_MODEL,
   transport: "remote",
   authProviderId: "ollama",
+  resolveIndexModel: normalizeOllamaWireModelId,
   create: async (options) => {
     const providerId = options.provider?.trim() || "ollama";
     const { provider, client } = await createOllamaEmbeddingProvider({
@@ -102,8 +100,6 @@ export const ollamaMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
       ? createHash("sha256").update(JSON.stringify(identityHeaders)).digest("hex")
       : undefined;
     const modelDigest = await readOllamaEmbeddingModelDigest(client);
-    // Keep the shipped default endpoint identity; the digest versions its model content.
-    // Explicit/custom routes also need endpoint-scoped identity.
     const usesLegacyDefaultIdentity =
       providerId === "ollama" &&
       client.baseUrl === OLLAMA_DEFAULT_BASE_URL &&

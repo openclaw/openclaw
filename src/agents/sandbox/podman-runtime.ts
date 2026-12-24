@@ -15,8 +15,6 @@ import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import { mountTargetCoversPodmanInit, PODMAN_INIT_PATH } from "./podman-init-mount.js";
 import type { SandboxConfig, SandboxDockerConfig, SandboxWorkspaceAccess } from "./types.js";
 
-// Matches the other sandbox engine control calls: on a busy host `podman info` waits on
-// storage locks for several seconds while the engine is still healthy.
 const SANDBOX_ENGINE_PROBE_TIMEOUT_MS = 30_000;
 const PODMAN_KEEP_ID_MAPPING_MIN_VERSION = [4, 3] as const;
 const PODMAN_GPUS_MIN_VERSION = [5, 0] as const;
@@ -178,8 +176,6 @@ async function assertSupportedPodmanConnection(remoteSocketPath: string): Promis
   const configuredName = process.env.CONTAINER_CONNECTION;
   let useConfiguredHost = Boolean(configuredUri);
   if (configuredUri !== undefined && configuredName) {
-    // Podman 4.8 switched to connection-first; older clients use HOST presence.
-    // `info` reports the server version, which cannot decide client-side selection.
     const client = await probePodman(["--version"]);
     const version = /^podman(?:-remote)?(?:\.exe)? version (\d+)\.(\d+)\.\d+(?:[-+]\S+)?$/u.exec(
       client.stdout.trim(),
@@ -198,8 +194,6 @@ async function assertSupportedPodmanConnection(remoteSocketPath: string): Promis
   } else if (configuredName) {
     selected = connections.find((entry) => entry.Name === configuredName);
   } else {
-    // OpenClaw supplies no Podman global connection flag, so Podman's documented
-    // selection order reaches the saved default after the env overrides above.
     selected = connections.find((entry) => entry.Default === true);
   }
   const selectedUri =
@@ -216,7 +210,6 @@ async function assertSupportedPodmanConnection(remoteSocketPath: string): Promis
     throw unsupportedRemoteError();
   }
   if (selectedUri && !selectedUri.startsWith("unix://")) {
-    // Named/default connections carry their own identity; SSHKEY belongs to HOST.
     const identity = useConfiguredHost
       ? process.env.CONTAINER_SSHKEY || ""
       : typeof selected?.Identity === "string"
@@ -251,8 +244,6 @@ async function assertSupportedPodmanConnection(remoteSocketPath: string): Promis
 let processRuntimeInfo: Promise<PodmanSandboxRuntimeInfo> | undefined;
 
 export function resolvePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeInfo> {
-  // Discovery also scans every container's state. Keep the process-owned facts;
-  // bound commands pin this endpoint instead of following later context changes.
   return (processRuntimeInfo ??= probePodmanSandboxRuntimeInfo().catch((error: unknown) => {
     processRuntimeInfo = undefined;
     throw error;
@@ -293,7 +284,6 @@ export async function validateSandboxContainerEngineTarget(
     );
   }
   if (engine.id === "podman") {
-    // Recorded resources must belong to the endpoint captured by this process.
     const runtimeInfo = await resolvePodmanSandboxRuntimeInfo();
     assertPodmanSandboxTarget(expectedTarget, runtimeInfo.target);
   }
@@ -320,7 +310,6 @@ export function bindPodmanSandboxEngine(
 ): SandboxContainerEngine {
   return {
     ...PODMAN_SANDBOX_ENGINE,
-    // Native execution must not follow later CONTAINER_HOST/CONNECTION changes.
     globalArgs: target.globalArgs.length ? target.globalArgs : ["--remote=false"],
   };
 }
@@ -374,13 +363,10 @@ export function resolvePodmanSandboxCreatePolicy(params: {
     params.dockerTmpfsSource === "default"
       ? {
           ...params.cfg,
-          // The shared default includes bare /run, but Podman mounts its init there.
-          // Validate operator mounts before adding the owner-managed /run mount below.
           tmpfs: params.cfg.tmpfs.filter((entry) => entry !== "/run"),
         }
       : params.cfg;
   const hasInitMountConflict =
-    // workdir is also the managed workspace bind target, not only the process cwd.
     mountTargetCoversPodmanInit(params.cfg.workdir) ||
     cfg.tmpfs.some((entry) => mountTargetCoversPodmanInit(entry.split(":", 1)[0] || "")) ||
     params.cfg.binds?.some((bind) => {
@@ -406,8 +392,6 @@ export function resolvePodmanSandboxCreatePolicy(params: {
   const extraCreateArgs = ["--http-proxy=false"];
   if (params.cfg.readOnlyRoot) {
     extraCreateArgs.push("--read-only-tmpfs=true");
-    // Make Podman's implicit writable mounts explicit so allocation caps their size.
-    // The engine preserves its nested init bind inside this owner-managed /run tmpfs.
     const mounted = new Set(
       [
         cfg.workdir,
@@ -432,8 +416,6 @@ export function resolvePodmanSandboxCreatePolicy(params: {
         "Rootless Podman sandbox user mapping",
       );
     }
-    // Map the invoking engine user to the selected container identity. Plain
-    // keep-id is insufficient when docker.user differs from the host UID/GID.
     extraCreateArgs.push("--userns", resolvePodmanKeepIdMode(params.cfg.user));
   }
   return { cfg, extraCreateArgs };

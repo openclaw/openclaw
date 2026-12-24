@@ -23,8 +23,6 @@ function createInlineObserver(document: Document) {
   const targets = new Map<Node, Set<Registration>>();
   let rebuildQueued = false;
   const deliver = (records: MutationRecord[]) => {
-    // Label edits cannot change anchor membership or href. Keep other child lists:
-    // cleanup may have emptied a removed subtree before these records are delivered.
     const changes = records.filter(
       (record) =>
         record.type !== "childList" ||
@@ -87,8 +85,6 @@ function createInlineObserver(document: Document) {
           observer.disconnect();
           documents.delete(document);
         } else if (!rebuildQueued) {
-          // Native observers cannot unobserve one target. Preserve queued work
-          // for retained providers before rebuilding once per removal batch.
           rebuildQueued = true;
           queueMicrotask(() => {
             rebuildQueued = false;
@@ -102,7 +98,6 @@ function createInlineObserver(document: Document) {
   };
 }
 
-/** Watch provider islands without observing the document or crossing shadow roots. */
 export function observeLinkReaderInline(host: HTMLElement, notify: () => void): () => void {
   const document = host.ownerDocument;
   let owner = documents.get(document);

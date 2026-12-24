@@ -14,7 +14,7 @@ type GatewayLogEvent = {
 
 export function parseIOSSimulatorTiming(line: string) {
   const match =
-    /^OPENCLAW_SIMULATOR_TIMING phase=(cold-boot|configure|ready|verify) seconds=(\d+\.\d{3}) exit=(\d{1,3})$/u.exec(
+    /^OPENCLAW_SIMULATOR_TIMING phase=(configure|ready|verify) seconds=(\d+\.\d{3}) exit=(\d{1,3})$/u.exec(
       line,
     );
   if (!match || Number(match[3]) > 255 || !Number.isFinite(Number(match[2]))) {
@@ -97,7 +97,6 @@ export function summarizeGatewayLanes(value: unknown) {
   };
 }
 
-// Diagnostic artifacts carry only these projections, never fixture logs or command output.
 export function summarizeGatewayLogs(text: string): GatewayLogEvent[] {
   const events: GatewayLogEvent[] = [];
   for (const line of stripVTControlCharacters(text.slice(-128 * 1024)).split("\n")) {
@@ -233,7 +232,6 @@ export async function collectGatewayProcessDiagnostics(
           outcome: "captured" as const,
           cpuPercent: Number(fields[1]),
           rssBytes: Number(fields[2]) * 1024,
-          // Only the primary BSD process state matters; flags and text are discarded.
           state: state && ["I", "R", "S", "T", "U", "Z"].includes(state) ? state : "other",
         }
       : { outcome: "unavailable" as const },

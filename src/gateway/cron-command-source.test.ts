@@ -128,7 +128,6 @@ it("refuses the next saved command when its requester now requires a sandbox", a
           lastError: expect.stringContaining("Create an agent-turn automation"),
         });
 
-        // Historical admin-authored commands have no saved requester to restore.
         const local = await cron.add({ ...definition, name: "Local command" });
         await cron.run(local.id, "force");
         expect(fs.readFileSync(marker, "utf8")).toBe("xx");
@@ -140,7 +139,6 @@ it("refuses the next saved command when its requester now requires a sandbox", a
   );
 });
 
-/** Real durable cron owner and real OS commands; only the original device's listing changes. */
 it.each(["source removal", "named-person Stop"] as const)(
   "applies %s to a real admitted Cron command",
   async (change) => {

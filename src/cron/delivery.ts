@@ -1,5 +1,4 @@
-/** Channel notifications share outbound's durable send and conversation-write owner. */
-import type { ReplyPayload } from "../auto-reply/reply-payload.js";
+import { copyReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
 import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
 import { createChannelReplyTransform } from "../channels/message/reply-transform.js";
@@ -13,6 +12,7 @@ import type { CliDeps } from "../cli/deps.types.js";
 import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { TtsAutoMode } from "../config/types.tts.js";
+import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-sqlite.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { outboundDeliveryQueueName } from "../infra/outbound/delivery-queue-namespaces.js";
 import { resolveAgentOutboundIdentity } from "../infra/outbound/identity.js";
@@ -23,8 +23,7 @@ import type { ChatRef } from "../sessions/chat-ref.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import {
   buildDirectCronDeliveryIdempotencyKey,
-  DIRECT_CRON_DELIVERY_COMPLETION_RETENTION,
-  isCompletedDirectCronDelivery,
+  readDirectCronDeliveryReceipt,
   logCronDeliveryWarn,
   maybeApplyTtsToCronPayloads,
   retryTransientDirectCronDelivery,
@@ -32,10 +31,11 @@ import {
 } from "./isolated-agent/delivery-dispatch-policy.js";
 import {
   appendCronRunInspectionLink,
+  labelCronDeliveryPayloads,
   normalizeDirectCronDeliveryPayloads,
 } from "./isolated-agent/delivery-payload-normalization.js";
 import { createCronRunDiagnosticsFromError } from "./run-diagnostics.js";
-import { createCronExecutionId } from "./run-id.js";
+import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "./run-id.js";
 import type {
   CronRunDiagnostics,
   CronDeliveryTrace,
@@ -56,7 +56,6 @@ type CronAnnounceResult =
   | { status: "sent"; payloads: ReplyPayload[]; diagnostics?: CronRunDiagnostics }
   | { status: "suppressed"; reason: string; skipReason?: NormalizeReplySkipReason };
 
-/** Sends the configured notification through the outbound conversation owner. */
 export async function sendCronAnnouncePayloadStrict(params: {
   deps: CliDeps;
   cfg: OpenClawConfig;
@@ -64,10 +63,11 @@ export async function sendCronAnnouncePayloadStrict(params: {
   jobId: string;
   target: CronAnnounceTarget;
   payload: ReplyPayload | ReplyPayload[];
-  /** The isolated finalizer already selected the visible reply lanes. */
   admittedReasoning?: true;
+  dropReplyMedia?: true;
   abortSignal: AbortSignal;
   bestEffort?: boolean;
+  jobName?: string;
   tts?: { auto?: TtsAutoMode };
   inspectionUrl?: string;
   sessionGeneration?: ChatRef;
@@ -89,14 +89,68 @@ export async function sendCronAnnouncePayloadStrict(params: {
     accountId: delivery.accountId,
     messaging: getLoadedChannelPluginForRead(channelId)?.messaging,
   });
+  const sourcePayloads = Array.isArray(params.payload) ? params.payload : [params.payload];
   const normalized = normalizeDirectCronDeliveryPayloads({
-    deliveryPayloads: Array.isArray(params.payload) ? params.payload : [params.payload],
+    deliveryPayloads: params.dropReplyMedia
+      ? sourcePayloads.map((source) => {
+          const {
+            mediaUrl: _url,
+            mediaUrls: _urls,
+            attachments: _attachments,
+            ...payload
+          } = source;
+          return copyReplyPayloadMetadata(source, payload);
+        })
+      : sourcePayloads,
     channelTransform: transform ? { apply: transform } : undefined,
   });
   if (normalized.kind === "suppress") {
     return { status: "suppressed", reason: normalized.reason, skipReason: normalized.reason };
   }
   const fence = params.completion?.deliveryAttemptFence;
+  const context = fence?.standingGrantAuthority?.context;
+  const queueContext = context
+    ? {
+        stateDir: context.environment.OPENCLAW_STATE_DIR,
+        workerContext: context,
+        supervisorMode: context.environment.OPENCLAW_SUPERVISOR_MODE,
+      }
+    : captureDeliveryQueueStateContext();
+  const handle = fence?.standingGrantAuthority?.handle;
+  const cronRunReceipt = handle
+    ? {
+        receiptId: handle.receiptId,
+        storeKey: handle.storeKey,
+        jobId: handle.jobId,
+        startedAtMs: handle.startedAtMs,
+        configRevision: handle.configRevision,
+        scheduleActivatedAtMs: params.completion?.job.state.scheduleActivatedAtMs ?? null,
+      }
+    : undefined;
+  let recipientReached = false;
+  const reachRecipient = () => {
+    if (!recipientReached) {
+      recipientReached = true;
+      params.onDeliveryState?.("unknown");
+    }
+  };
+  const completedResult = (
+    receipt: Awaited<ReturnType<typeof readDirectCronDeliveryReceipt>>,
+  ): CronAnnounceResult => {
+    reachRecipient();
+    if (
+      cronRunReceipt !== undefined &&
+      receipt.cronRunReceipt?.receiptId === cronRunReceipt.receiptId &&
+      receipt.cronRunReceipt.storeKey === cronRunReceipt.storeKey &&
+      receipt.cronRunReceipt.jobId === cronRunReceipt.jobId &&
+      receipt.cronRunReceipt.startedAtMs === cronRunReceipt.startedAtMs &&
+      receipt.cronRunReceipt.configRevision === cronRunReceipt.configRevision
+    ) {
+      params.onDeliveryState?.("delivered");
+      return { status: "sent", payloads: [] };
+    }
+    return { status: "suppressed", reason: "adapter_returned_no_identity" };
+  };
   const id = params.completion
     ? buildDirectCronDeliveryIdempotencyKey({
         jobId: params.jobId,
@@ -107,11 +161,9 @@ export async function sendCronAnnouncePayloadStrict(params: {
   const queueName = outboundDeliveryQueueName({ sessionGeneration: params.sessionGeneration });
   if (id) {
     try {
-      if (await isCompletedDirectCronDelivery(id, queueName)) {
-        fence?.assertCurrent();
-        params.onDeliveryState?.("delivered");
-        // Completed receipts retain no payload projection; never reconstruct one from new input.
-        return { status: "sent", payloads: [] };
+      const receipt = await readDirectCronDeliveryReceipt(id, queueName, queueContext);
+      if (receipt.status === "completed") {
+        return completedResult(receipt);
       }
     } catch (error) {
       if (!params.bestEffort) {
@@ -132,7 +184,11 @@ export async function sendCronAnnouncePayloadStrict(params: {
       })
     : normalized.payload;
   const payloads = appendCronRunInspectionLink(
-    prepared.filter((payload) => hasReplyPayloadContent(payload, { trimText: true })),
+    labelCronDeliveryPayloads(
+      prepared.filter((payload) => hasReplyPayloadContent(payload, { trimText: true })),
+      { id: params.jobId, name: params.jobName },
+      params.cfg,
+    ),
     params.inspectionUrl,
     channelId,
   );
@@ -145,13 +201,6 @@ export async function sendCronAnnouncePayloadStrict(params: {
     sessionKey: params.target.sessionKey,
   });
   const identity = resolveAgentOutboundIdentity(params.cfg, params.agentId);
-  let recipientReached = false;
-  const reachRecipient = () => {
-    if (!recipientReached) {
-      recipientReached = true;
-      params.onDeliveryState?.("unknown");
-    }
-  };
   return await retryTransientDirectCronDelivery({
     jobId: params.jobId,
     signal: params.abortSignal,
@@ -172,9 +221,10 @@ export async function sendCronAnnouncePayloadStrict(params: {
           threadId: delivery.threadId,
           payloads,
           session,
+          // Media paths still named in the text resolve against Gateway-managed media only.
+          ...(params.dropReplyMedia ? { mediaAccess: { localRoots: [] } } : {}),
           transcriptRoute: params.transcriptRoute,
           onTranscriptDiagnostic: params.onTranscriptDiagnostic,
-          // Completion rows name the run that produced them; alerts have no run result.
           ...(params.completion
             ? {
                 transcriptProvenance: {
@@ -229,7 +279,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
           },
         },
         undefined,
-        undefined,
+        queueContext,
         params.sessionGeneration,
         params.admittedReasoning,
         (batchConfirmed, bookkeepingError) => {
@@ -246,6 +296,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
             params.onDeliveryState?.("delivered");
           }
         },
+        cronRunReceipt,
       );
       if (durableMessageBatchMayHaveReachedRecipient(result)) {
         reachRecipient();
@@ -263,37 +314,45 @@ export async function sendCronAnnouncePayloadStrict(params: {
           ),
         };
       }
-      if (
-        result.status === "failed" &&
-        id &&
-        (await waitForCompletedDirectCronDelivery({
+      if (result.status === "failed" && id) {
+        const receipt = await waitForCompletedDirectCronDelivery({
           id,
           queueName,
+          context: queueContext,
           signal: params.abortSignal,
-        }))
-      ) {
-        fence?.assertCurrent();
-        params.onDeliveryState?.("delivered");
-        return { status: "sent" as const, payloads: deliveredPayloads };
+        });
+        if (receipt) {
+          return completedResult(receipt);
+        }
       }
       if (result.status === "failed" || result.status === "partial_failed") {
         throw result.error;
       }
-      if (result.status === "sent" && !confirmed) {
-        throw new Error(
-          "The full automation result could not be confirmed as delivered. Check the destination before running the automation again to avoid duplicate messages.",
-        );
+      if (result.status === "sent") {
+        if (!confirmed) {
+          throw new Error(
+            "The full automation result could not be confirmed as delivered. Check the destination before running the automation again to avoid duplicate messages.",
+          );
+        }
+        return {
+          status: "sent",
+          payloads: deliveredPayloads,
+          ...(diagnostics ? { diagnostics } : {}),
+        };
       }
-      return result.status === "sent"
-        ? {
-            status: "sent" as const,
-            payloads: deliveredPayloads,
-            ...(diagnostics ? { diagnostics } : {}),
-          }
-        : {
-            status: "suppressed" as const,
-            reason: recipientReached ? "adapter_returned_no_identity" : result.reason,
-          };
+      if (
+        id &&
+        (result.reason === "no_visible_result" || result.reason === "adapter_returned_no_identity")
+      ) {
+        const receipt = await readDirectCronDeliveryReceipt(id, queueName, queueContext);
+        if (receipt.status === "completed") {
+          return completedResult(receipt);
+        }
+      }
+      return {
+        status: "suppressed",
+        reason: recipientReached ? "adapter_returned_no_identity" : result.reason,
+      };
     },
   });
 }

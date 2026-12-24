@@ -61,8 +61,6 @@ export async function readClaudeCatalogMetadata(
   };
   await readWindow(Math.min(fileSize, CLAUDE_METADATA_WINDOW_BYTES), false);
   const prefixReadToEnd = fileOffset >= fileSize;
-  // Commands append metadata after conversation rows. Read at most the last MiB too,
-  // charging the same budget; never interpret a clipped JSONL line as a record.
   const tailOffset = Math.max(fileOffset, fileSize - CLAUDE_METADATA_WINDOW_BYTES);
   skipPartial = tailOffset > fileOffset;
   if (skipPartial) {
@@ -185,8 +183,6 @@ export function safeSessionFileForScan(
   const key = `${sessionId}\0${resolved}`;
   let pending = context.safeFiles.get(key);
   if (!pending) {
-    // Canonical path + stat are valid only for this assembled scan. Sharing the promise prevents
-    // index fallback and discovery from serially resolving the same file twice.
     const request = safeSessionFile(context.root, context.resolvedRoot, candidate, sessionId);
     pending = request.catch(() => {
       context.complete = false;
@@ -201,7 +197,6 @@ export function safeSessionFileForScan(
 }
 
 export function createCatalogJsonReader<T>(project: (value: unknown) => T) {
-  // Each format retains only its projection, valid for the same file identity.
   const cache = new Map<string, CatalogJsonCacheEntry<T>>();
   return async (
     filePath: string,
@@ -272,8 +267,6 @@ export async function readProjectsTreeSnapshot(
 ): Promise<ClaudeProjectsTreeSnapshot> {
   let slot = projectTreeSlots.get(root);
   if (slot?.pending) {
-    // An in-flight read is as fresh as any poll that arrives during it; only a forced refresh
-    // (just-created session lookups) must observe writes that landed after that read began.
     if (!options.forceRefresh) {
       return slot.pending;
     }
@@ -281,7 +274,6 @@ export async function readProjectsTreeSnapshot(
     return readProjectsTreeSnapshot(root, options);
   }
   if (!slot) {
-    // Reserve the watcher owner before yielding so concurrent cold polls share the full read.
     slot = { watch: createDirtyDirectoryWatch(root), hardExpiresAt: 0 };
   }
   const current = slot;
@@ -300,7 +292,6 @@ export async function readProjectsTreeSnapshot(
   if (!full && dirty.size === 0 && previous) {
     return previous;
   }
-  // Attach before reading: concurrent writes remain dirty for the next snapshot.
   current.pending = (async () => {
     let complete = true;
     const onReadFailure = () => {
@@ -379,7 +370,6 @@ export async function readProjectsTreeSnapshot(
       current.hardExpiresAt = performance.now() + CLAUDE_SESSION_SCAN_HARD_TTL_MS;
     }
     if (!complete) {
-      // Another dirty directory must not postpone recovery of an earlier failed read.
       current.hardExpiresAt = Math.min(
         current.hardExpiresAt,
         performance.now() + CLAUDE_PARTIAL_SCAN_TTL_MS,
@@ -415,8 +405,6 @@ export function gatewayClaudeScanOptions(allowProcessHomeFallback?: boolean): {
   includeDesktop: boolean;
 } {
   const configDir = configuredClaudeConfigDir();
-  // Upstream Claude Code's "Respect CLAUDE_CONFIG_DIR everywhere" convention replaces ~/.claude.
-  // Claude Desktop uses the user's app data independently, so isolated scans exclude its metadata.
   return {
     ...(configDir ? { configDir } : {}),
     includeDesktop: allowProcessHomeFallback !== false,

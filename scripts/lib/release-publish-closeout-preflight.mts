@@ -27,7 +27,6 @@ export function inspectPublishReleasePage(input: {
   dependencyEvidenceRequired?: boolean;
   runGh: PublishPreflightGh;
 }) {
-  // Check the exact notes the pinned publisher will render before child dispatch.
   const notes = loadPublicationReleaseNotes({
     rootDir: process.cwd(),
     toolingRoot: input.toolingRoot,
@@ -39,7 +38,6 @@ export function inspectPublishReleasePage(input: {
   let mainPackageVersion: unknown;
   let lookup: ReturnType<typeof readPublishPreflightRelease> | undefined;
   if (version && classifyReleaseTrain(version) === "extended-stable") {
-    // Retirement remains bound to the publisher main context, not Latest.
     mainPackageVersion = requirePreflightRecord(
       JSON.parse(
         execFileSync("git", ["show", `${input.toolingSha}:package.json`], { encoding: "utf8" }),
@@ -47,8 +45,6 @@ export function inspectPublishReleasePage(input: {
       "publisher package.json",
     ).version;
     lookup = readPublishPreflightRelease(input.runGh, input.repo, input.tag);
-    // A public page retains the version observed when it was first rendered.
-    // Drafts can be replaced and must use the currently published regular stable.
     if (
       lookup.state === "found" &&
       !lookup.release.draft &&
@@ -80,7 +76,6 @@ export function inspectPublishReleasePage(input: {
     return undefined;
   }
   const release = lookup.release;
-  // The publisher's gh release view turns a nullable REST body into an empty string.
   const body = release.body ?? "";
   if (typeof body !== "string") {
     throw new Error("Existing release body is missing.");
@@ -233,8 +228,6 @@ export function inspectStableCloseoutPreflight(input: {
     const sourceErrors = result.errors.filter((reason: string) =>
       /^(?:main (?:package\.json|CHANGELOG\.md|changelog)|release tag package\.json)/u.test(reason),
     );
-    // Main absorbs the shipped version/changelog after publication. Readiness
-    // is advisory here; making it a publish prerequisite would deadlock the release.
     add(
       "main-source",
       sourceErrors.length ? "WARN" : "PASS",

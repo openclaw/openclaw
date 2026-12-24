@@ -1,5 +1,9 @@
 import path from "node:path";
 import { expect, it } from "vitest";
+import {
+  createThemeDefinitionFixture,
+  createThemePaletteFixture,
+} from "../../../test/helpers/theme-fixture.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
 import {
@@ -15,6 +19,96 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
+  it("keeps the profile palette from the first reload frame until the catalog answers", async () => {
+    await suite.withPage({ colorScheme: "light", serviceWorkers: "block" }, async ({ page }) => {
+      const profileId = "theme-reader";
+      const id = "user/slate";
+      const entries = { "ui.theme": id, "ui.themeMode": "system" };
+      const definition = createThemeDefinitionFixture({
+        dark: createThemePaletteFixture({
+          background: "#171717",
+          card: "#171717",
+          popover: "#252525",
+          primary: "#efefef",
+        }),
+      });
+      const theme = {
+        id,
+        name: definition.name,
+        description: definition.description,
+        source: "user",
+        modes: ["dark"],
+      };
+      const catalog = {
+        theme,
+        definition,
+        current: { id, mode: "system", scope: "profile", overrides: {} },
+        themes: [theme],
+      };
+      const scenario = {
+        presenceUsers: [{ id: profileId, name: "Reader", self: true }],
+        methodResponses: { "users.prefs.get": { status: "ok", entries }, "themes.list": catalog },
+        deferredMethods: ["themes.list"],
+        awaitInitialRoster: false,
+      };
+      const gateway = await installMockGateway(page, scenario);
+      await installControlUiMockBootstrapDocument(page, {
+        ...createControlUiMockBootstrapConfig(scenario),
+        preferences: { profileId, entries, config: {} },
+      });
+      await page.addInitScript(() => {
+        const frames = new Set<string>();
+        Reflect.set(window, "paletteFrames", frames);
+        const sample = () => {
+          if (document.body) {
+            const root = document.documentElement;
+            const style = getComputedStyle(root);
+            frames.add(
+              [
+                root.dataset.theme,
+                ...["--bg", "--popover", "--primary"].map((key) =>
+                  style.getPropertyValue(key).trim(),
+                ),
+              ].join(":"),
+            );
+          }
+          requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      });
+      await page.goto(`${suite.server.baseUrl}chat/main/dashboard/theme-reader`);
+      await gateway.waitForRequest("themes.list");
+      await gateway.resolveDeferred("themes.list", catalog);
+      await page.locator('html[data-theme="custom"]').waitFor();
+      await page.reload();
+      await gateway.waitForRequest("themes.list");
+      await page.waitForFunction(() => Reflect.get(window, "paletteFrames").size > 0);
+      expect(await page.evaluate(() => Array.from(Reflect.get(window, "paletteFrames")))).toEqual([
+        "custom:#171717:#252525:#efefef",
+      ]);
+      await gateway.resolveDeferred("themes.list", {
+        ...catalog,
+        definition: createThemeDefinitionFixture({
+          dark: createThemePaletteFixture({ background: "#242424" }),
+        }),
+      });
+      await page.waitForFunction(
+        () =>
+          getComputedStyle(document.documentElement).getPropertyValue("--bg").trim() === "#242424",
+      );
+      await installControlUiMockBootstrapDocument(page, {
+        ...createControlUiMockBootstrapConfig(scenario),
+        preferences: { profileId: "another-reader", entries, config: {} },
+      });
+      await page.route("**/*.js*", (route) =>
+        route.request().url().includes("theme-boot") ? route.continue() : route.abort(),
+      );
+      await page.reload({ waitUntil: "commit" });
+      await page.waitForFunction(() => Reflect.get(window, "paletteFrames")?.size > 0);
+      expect(await page.locator("html").getAttribute("data-theme")).toBe("light");
+    });
+  });
+
   it.each(["confirmed", "failed"] as const)(
     "keeps the document profile's theme while the Gateway confirms the viewer (%s)",
     async (outcome) => {
@@ -23,10 +117,8 @@ suite.define(() => {
         async ({ page }) => {
           const profileId = "synthetic-pending-viewer";
           const config = { ui: { prefs: { sidebarEntries: ["route:cron"] } } };
-          // Operator config read after hello; it must apply whether or not identity resolves.
           const liveConfig = { ui: { prefs: { ...config.ui.prefs, locale: "de" } } };
           const entries = { "ui.theme": "phosphor", "ui.themeMode": "dark" };
-          // Presence omits the viewer, so its identity arrives only through users.self.
           const scenario = {
             authMethod: "trusted-proxy" as const,
             authMode: "trusted-proxy" as const,
@@ -53,7 +145,6 @@ suite.define(() => {
           );
           await installControlUiMockBootstrapDocument(page, bootstrap);
           await page.addInitScript(() => {
-            // A returning browser already mirrors the profile theme for first paint.
             const gatewayUrl = `ws://${location.host}`;
             localStorage.setItem(
               `openclaw.control.settings.v1:${gatewayUrl}`,
@@ -73,7 +164,6 @@ suite.define(() => {
           await page.goto(`${suite.server.baseUrl}chat/main/dashboard/synthetic-pending-viewer`);
           await page.getByText("Pending viewer ready.", { exact: true }).waitFor();
           await gateway.waitForRequest("users.self");
-          // Leave the connected shell time to reconcile before the viewer is confirmed.
           await gateway.waitForRequest("config.get");
           await page.waitForTimeout(300);
           if (outcome === "confirmed") {

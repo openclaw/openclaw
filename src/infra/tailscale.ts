@@ -39,10 +39,7 @@ import { TailscaleServeDisabledError } from "./tailscale-serve-disabled-error.js
 const TAILSCALE_STATUS_ATTEMPTS = 3;
 const TAILSCALE_STATUS_RETRY_DELAY_MS = 500;
 const TAILSCALE_ROUTE_START_TIMEOUT_MS = 15_000;
-// Join sudo signal helpers (up to 5s each) and the worker's 2s escalation grace.
 const TAILSCALE_ROUTE_STOP_TIMEOUT_MS = 15_000;
-// Sudo versions phrase `-n` credential failures differently. Require its prefix
-// so an authorized Tailscale retry keeps ownership of every operational error.
 const SUDO_NONINTERACTIVE_AUTH_ERROR =
   /^sudo: (?:a password is required|no password was provided|a terminal is required|no tty present|no askpass program specified)/im;
 
@@ -164,8 +161,6 @@ export type TailscaleRouteClaim = {
   stop: () => Promise<void>;
 };
 
-// Foreground startups replace the daemon's shared Serve config using an ETag.
-// Serialize our starts and owned stops, not the lifetime of each claim.
 const serializeTailscaleRouteOperation = createAsyncLock();
 
 type TailscaleRouteOwnerFailure = Pick<
@@ -183,8 +178,6 @@ function routeClaimError(
   if (
     mode === "serve" &&
     (message.code !== null || startupDeadlineExpired) &&
-    // Serve can exit zero or wait for policy enablement until our deadline stops it.
-    // Inspect its final output after retirement; additional diagnostics stay fatal.
     /^\s*Serve is not enabled on your tailnet\.(?:\s+(?:To enable, visit:\s+)?https:\/\/\S+)?\s*$/u.test(
       output,
     )
@@ -280,7 +273,6 @@ async function startTailscaleRouteOwner(
         });
         worker.once("error", (error) => {
           failure = toErrorObject(error, "Tailscale route owner failed");
-          // Failed exec has no process to stop; close publishes its runtime diagnosis.
           if (worker.pid !== undefined) {
             reject(failure);
           }
@@ -304,7 +296,6 @@ async function startTailscaleRouteOwner(
                 );
               }
             });
-          // Physical completion ends cleanup escalation even while diagnosis waits on I/O.
           resolveExit(
             `worker ${reason}${cliCode !== undefined ? `; CLI code ${cliCode ?? "unknown"}` : ""}`,
           );
@@ -367,7 +358,6 @@ async function startTailscaleRouteOwner(
   }
 }
 
-/** Claim the Gateway route, adopting only its recognized legacy root handler. */
 export async function claimTailscaleRoute(
   mode: "serve" | "funnel",
   target: number,
@@ -380,11 +370,11 @@ export async function claimTailscaleRoute(
   );
 }
 
-/** Claim a private HTTPS Serve port without adopting or clearing existing routes. */
 export async function claimTailscaleServePort(
   target: number,
   httpsPort: number,
   assertCurrent: () => void,
+  signal?: AbortSignal,
 ): Promise<TailscaleRouteClaim> {
   for (const [name, port] of [
     ["target", target],
@@ -400,13 +390,12 @@ export async function claimTailscaleServePort(
       target,
       httpsPort,
       assertCurrent,
+      signal,
       info: () => undefined,
     }),
   );
 }
 
-// Startup failure cleanup stays inside the queued operation. Only a returned
-// claim's stop reenters the queue, so cleanup cannot deadlock its own startup.
 async function claimTailscaleRouteOwned(
   params: {
     target: number;
@@ -425,7 +414,6 @@ async function claimTailscaleRouteOwned(
       params.signal?.throwIfAborted();
       params.assertCurrent?.();
     } catch (error) {
-      // An owner denial must never be retried as a local CLI permission failure.
       authorityDenied = true;
       throw error;
     }
@@ -454,8 +442,6 @@ async function claimTailscaleRouteOwned(
       params.gatewayPort === undefined
         ? undefined
         : extractTailscaleServeGatewayUrls(stdout, params.gatewayPort, true);
-    // Foreground claims require a free port. Never clear sibling handlers or
-    // infer ownership from the new ephemeral backend instead of the Gateway port.
     if (routes?.some((url) => !new URL(url).port)) {
       assertCurrent();
       await exec(["serve", "--yes", "--https=443", "--set-path=/", "off"]);
@@ -481,7 +467,11 @@ async function claimTailscaleRouteOwned(
   try {
     claim = await start(tailscaleBin);
   } catch (error) {
-    if (authorityDenied || params.signal?.aborted || !isPermissionDeniedError(error)) {
+    if (authorityDenied || params.signal?.aborted) {
+      throw error;
+    }
+    const hint = tailscalePermissionHint(error);
+    if (!hint) {
       throw error;
     }
     try {
@@ -496,8 +486,7 @@ async function claimTailscaleRouteOwned(
         throw sudoError;
       }
       throw new Error(
-        `Tailscale ${mode} needs elevated access and non-interactive sudo failed: ${detail}. ` +
-          "Run `sudo tailscale set --operator=$USER` once so the unprivileged path succeeds.",
+        `Tailscale ${mode} needs elevated access and non-interactive sudo failed: ${detail}. ${hint}`,
         { cause: sudoError },
       );
     }
@@ -511,7 +500,6 @@ async function claimTailscaleRouteOwned(
   };
 }
 
-/** Resolve the hostname after Serve startup, while the local daemon may still be settling. */
 export async function getTailnetHostnameAfterServe(
   exec: typeof runExec = runExec,
 ): Promise<string> {
@@ -521,8 +509,6 @@ export async function getTailnetHostnameAfterServe(
       const { stdout } = await exec(candidate, ["status", "--json"], {
         timeoutMs: 5000,
         maxBuffer: 16 * 1024 * 1024,
-        // Hostname discovery is best-effort. Avoid scary command-failure logs while the
-        // local daemon settles after Serve configuration.
         logOutput: false,
       });
       return stdout ? parsePossiblyNoisyJsonObject(stdout) : {};
@@ -566,13 +552,18 @@ function extractExecErrorText(err: unknown) {
   return { stdout, stderr, message, code };
 }
 
-function isPermissionDeniedError(err: unknown): boolean {
+function tailscalePermissionHint(err: unknown): string | undefined {
   const { stdout, stderr, message, code } = extractExecErrorText(err);
-  if (code.toUpperCase() === "EACCES") {
-    return true;
+  if (
+    (stderr.trim() || stdout.trim() || message.trim()).endsWith(
+      "must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket",
+    )
+  ) {
+    return "Check `tailscale serve status --json` for path or Unix socket handlers. Tailscale checks all handlers, even for an operator.";
   }
   const combined = normalizeLowercaseStringOrEmpty(`${stdout}\n${stderr}\n${message}`);
-  return (
+  if (
+    code.toUpperCase() === "EACCES" ||
     combined.includes("permission denied") ||
     combined.includes("access denied") ||
     combined.includes("not permitted") ||
@@ -581,7 +572,10 @@ function isPermissionDeniedError(err: unknown): boolean {
     combined.includes("must be run with sudo") ||
     combined.includes("requires sudo") ||
     combined.includes("need sudo")
-  );
+  ) {
+    return "Run `sudo tailscale set --operator=$USER` once so the unprivileged path succeeds.";
+  }
+  return undefined;
 }
 
 export async function hasTailscaleFunnelRouteForPort(port: number): Promise<boolean> {
@@ -602,13 +596,6 @@ export async function hasTailscaleFunnelRouteForPort(port: number): Promise<bool
 const TAILSCALE_LOOPBACK_PROXY_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
 function tailscaleProxyMatchesLoopbackPort(proxy: string, port: number): boolean {
-  // Tailscale stores the Proxy field as a full URL string (e.g.
-  // "http://127.0.0.1:18789", "http://127.0.0.1:18789/",
-  // "https+insecure://localhost:18789/api"), or as the bare forms accepted
-  // by `tailscale funnel/serve` ("localhost:18789", "18789"). Strip any
-  // RFC 3986 scheme (ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) "://") and
-  // any trailing path before host/port match — covers documented Tailscale
-  // target schemes such as `http`, `https`, and `https+insecure`.
   const stripped = proxy.replace(/^[a-z][a-z0-9+\-.]*:\/\//i, "").replace(/\/.*$/, "");
   if (stripped === String(port)) {
     return true;

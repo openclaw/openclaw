@@ -46,6 +46,17 @@ describe("sandbox fs bridge anchored ops", () => {
     });
   });
 
+  it("protects OpenClaw ID keys under a mapped workspace", async () => {
+    const filePath = "openclaw-id/gateway-v2.key";
+    await fs.mkdir(path.join(workspaceDir, "openclaw-id"));
+    await fs.writeFile(path.join(workspaceDir, filePath), "fixture");
+    await expect(bridge.readFile({ filePath })).rejects.toThrow(/OpenClaw ID identity key/);
+    await expect(bridge.writeFile({ filePath, data: "changed" })).rejects.toThrow(
+      /OpenClaw ID identity key/,
+    );
+    await expect(bridge.remove({ filePath })).rejects.toThrow(/OpenClaw ID identity key/);
+  });
+
   it.each([
     { name: "uncapped", contents: "hello", maxBytes: undefined },
     { name: "chunked", contents: "x".repeat(64 * 1024 + 1), maxBytes: 64 * 1024 + 1 },

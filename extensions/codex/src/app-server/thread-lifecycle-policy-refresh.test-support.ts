@@ -35,7 +35,6 @@ export function createUnobservedThreadClient(
   };
 }
 
-// Mirrors the production budget: Codex reports a slow thread shutdown only after 10s.
 const CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS = 10_000;
 
 type PolicyRefreshFixtures = {
@@ -52,7 +51,6 @@ type PolicyRefreshFixtures = {
   writeCodexAppServerBinding: typeof writeRawCodexAppServerBinding;
 };
 
-/** Keep policy refresh cases under the binding suite's existing lifecycle setup and cleanup. */
 export function registerThreadPolicyRefreshTests({
   createParams,
   createThreadLifecycleAppServerOptions,
@@ -114,7 +112,6 @@ export function registerThreadPolicyRefreshTests({
     [
       { nativeStatus: "systemError", outcome: "unloaded", sibling: true },
       { nativeStatus: "idle", outcome: "unloaded", sibling: true },
-      // Live Codex teardown with MCP servers confirms its unload about 2s after unsubscribe.
       { nativeStatus: "idle", outcome: "unloaded", sibling: true, slow: true },
       { nativeStatus: "systemError", outcome: "timeout", sibling: true },
       { nativeStatus: "idle", outcome: "timeout", sibling: false },
@@ -226,7 +223,6 @@ export function registerThreadPolicyRefreshTests({
         await vi.advanceTimersByTimeAsync(0);
         if (closing) {
           await resumeRequested.promise;
-          // Consume most of the existing teardown budget before native rejects.
           await vi.advanceTimersByTimeAsync(1_500);
           rejectClosing.resolve();
           await closingRejected.promise;
@@ -530,7 +526,6 @@ export function registerThreadPolicyRefreshTests({
         baseInstructions: expect.any(String),
         developerInstructions: genericPolicy,
         refreshableInstructions: firstSkills,
-        // Creation carries the catalog natively, so compaction restores this one.
         nativeRefreshableInstructions: firstSkills,
       });
       expect(request.mock.calls.find(([method]) => method === "thread/start")?.[1]).toEqual(
@@ -573,7 +568,6 @@ export function registerThreadPolicyRefreshTests({
           CodexIncognitoPolicyChangeError,
         );
         expect(threadCalls().map(([method]) => method)).toEqual(["thread/start"]);
-        // The refusal keeps the ephemeral conversation retained for a corrected turn.
         expect(hasCodexAppServerLiveThread(client, first.threadId)).toBe(true);
         return;
       }
@@ -586,8 +580,6 @@ export function registerThreadPolicyRefreshTests({
           baseInstructions: expect.any(String),
           developerInstructions: genericPolicy,
           refreshableInstructions: skills,
-          // A refresh never rewrites native instructions, so the creation-time
-          // catalog stays recorded as the one compaction will restore.
           nativeRefreshableInstructions: firstSkills,
         },
       });
@@ -614,8 +606,6 @@ export function registerThreadPolicyRefreshTests({
           },
         ],
       ]);
-      // The delivered catalog travels with the binding so cleanup retains it and
-      // an unchanged catalog on the next turn is not re-delivered.
       await retainCodexAppServerLiveThread(
         client,
         second.threadId,

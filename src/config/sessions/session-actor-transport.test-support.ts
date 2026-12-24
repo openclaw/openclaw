@@ -44,7 +44,6 @@ type Fault = {
   disclosureRevoked?: boolean;
 };
 
-/** Real transaction kernels and native receipts with publication and transport faults. */
 function createFixture() {
   const fixture = createSessionCompoundWorkerFixture();
   const { database } = fixture;
@@ -83,7 +82,10 @@ function createFixture() {
         options,
         open: () => database,
         admit: (stage, publication, transferList) => admit(stage, publication, transferList),
-        writeTransaction: (_label, _owner, write) => {
+        writeTransaction: (_label, _owner, write, _diagnostics, singleStatement) => {
+          if (!singleStatement) {
+            admit("transaction");
+          }
           const result = runOpenClawAgentWriteTransaction((db) => {
             const value = write(db);
             if (fault.transactionError) {
@@ -140,7 +142,6 @@ function createFixture() {
                 return;
               }
               postMessage(message, transferList);
-              // Native admission blocks synchronously; its host runs on this fixture's isolate.
               admission.service();
             });
           const native: SqliteWorkerOperationContext = { port: admission.port };

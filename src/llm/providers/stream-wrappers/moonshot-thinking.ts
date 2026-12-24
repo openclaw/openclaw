@@ -57,7 +57,6 @@ function resolveAlwaysThinkingEffort(
   directMoonshotModel: boolean,
 ): MoonshotAlwaysThinkingEffort | undefined {
   const effort = MOONSHOT_ALWAYS_THINKING[modelId as keyof typeof MOONSHOT_ALWAYS_THINKING];
-  // K3-family max effort is the direct Moonshot API contract; proxies map effort themselves.
   return effort && (effort !== "max" || directMoonshotModel) ? effort : undefined;
 }
 
@@ -147,8 +146,6 @@ export function createMoonshotThinkingWrapper(
   thinkingKeep?: MoonshotThinkingKeep,
   finalizePayload?: MoonshotPayloadFinalizer,
 ): StreamFn {
-  // Catalog imports need only the policy. Resolve the default transport when a stream starts;
-  // an explicitly supplied stream keeps its synchronous invocation contract.
   const underlying: StreamFn =
     baseStreamFn ?? (async (...args) => (await loadDefaultStream()).streamSimple(...args));
   return function moonshotThinkingStream(model, context, options) {

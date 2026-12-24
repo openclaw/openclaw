@@ -150,7 +150,7 @@ struct ConnectionSettingsView: View {
 
     private var connectionStatusTint: Color {
         if self.hasLocalGatewayFailure { return .red }
-        switch ControlChannel.shared.state {
+        switch ControlChannel.shared.gatewayStatus {
         case .connected: return .green
         case .connecting, .disconnected, .degraded: return .orange
         }
@@ -221,7 +221,7 @@ struct ConnectionSettingsView: View {
     }
 
     private var controlStatusLine: String {
-        GatewayConnectionPresentation(state: ControlChannel.shared.state).statusLine
+        GatewayConnectionPresentation(state: ControlChannel.shared.gatewayStatus).statusLine
     }
 
     // MARK: - Gateway
@@ -459,7 +459,7 @@ extension ConnectionSettingsView {
         LabeledContent {
             HStack(spacing: 8) {
                 Button("Retry now") {
-                    Task { await HealthStore.shared.refresh(onDemand: true) }
+                    Task { await HealthStore.shared.refresh(.retryNow) }
                 }
                 .disabled(self.healthStore.isRefreshing)
                 Button("Open logs") { self.revealLogs() }

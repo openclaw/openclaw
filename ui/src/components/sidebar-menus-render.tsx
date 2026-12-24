@@ -31,6 +31,7 @@ import {
   canSplitSessionView,
   runSessionNavigationAction,
 } from "../lib/sessions/session-menu-navigation.ts";
+import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
 import { showToast } from "../lib/toast.ts";
 import { shareAgentAsTemplate } from "../pages/templates/creator-owner.ts";
 import { canCreateTemplateDraft } from "../pages/templates/draft-navigation.ts";
@@ -53,6 +54,7 @@ import {
 import "../styles/sidebar-menus.css";
 import { canRetryGatewayStatus } from "./gateway-status.ts";
 import { sessionMenuReasons } from "./session-menu-access.ts";
+import { moveSessionFromMenu } from "./session-menu-move.ts";
 import { SessionMenu, type SessionMenuAction } from "./session-menu-solid.tsx";
 import {
   createNestedSession,
@@ -60,7 +62,7 @@ import {
   runSessionAction,
   runBatchSessionAction,
 } from "./session-organizer-menu.runtime.ts";
-import { moveSessionFromMenu, sessionMenuPlacementAction } from "./session-placement-action.ts";
+import { sessionMenuPlacementAction } from "./session-placement-action.ts";
 import { resolveAgentMenuSessionKey } from "./sidebar-agent-menu-session-key.ts";
 import { isUpdateAttentionForced } from "./sidebar-attention-dismissals.ts";
 import { isReleaseUpdateAvailable } from "./sidebar-attention-update.ts";
@@ -72,7 +74,7 @@ import type { MenuEntry } from "./solid/menu.tsx";
 export { SidebarCatalogMenu as CatalogSessionMenu } from "./app-sidebar-catalog-menu.runtime.tsx";
 export { createSessionMenuWork } from "./session-menu-work.ts";
 
-const OpenClawIdIdentityMenu = lazy(() => import("./openclaw-id/identity-menu.tsx"), {
+export const OpenClawIdIdentityMenu = lazy(() => import("./openclaw-id/identity-menu.tsx"), {
   export: "OpenClawIdIdentityMenu",
 });
 
@@ -98,7 +100,6 @@ function renderSidebarMenus(
   revision: () => number,
 ): JSX.Element {
   const avatars = projectOwner(agentMenuAvatars, (owner) => owner);
-  // Read through without copying identities or filtering same-owner publications.
   const projected = new Proxy(menus, {
     get(target, key, receiver) {
       if (getObserver()) {
@@ -110,7 +111,6 @@ function renderSidebarMenus(
   return [
     <Show when={projected.railPinMenuPosition} keyed>
       {(menu) => {
-        // Moves stay within the pin's rail group: sections above the separator, the rest below.
         const group = isRailSectionPin(menu.entry);
         const entries = [...projected.railPins]
           .filter(([entry, element]) => element.isConnected && isRailSectionPin(entry) === group)
@@ -226,7 +226,6 @@ function renderSidebarMenus(
                   view.sessionDataContext?.navigation.update({ navCollapsed: false });
                   patchSettings({ sidebarAgentsMode: "roster" });
                   view.sessionDataContext?.agentSelection.setScope(null);
-                  view.onNavigate?.("sessions");
                   void projected.commit().then((committed) => {
                     if (!committed) {
                       return;
@@ -360,7 +359,6 @@ function renderSidebarMenus(
         const trigger = projected.triggers.get("session") ?? null;
         const pluginActionSignal = () => projected.pluginActionLifetime.signal;
         const currentSession = () => view.findSidebarMenuSessionByKey(menu.session.key);
-        // Read again at dispatch: session updates can arrive before the menu rerenders.
         const currentPluginSession = () =>
           view.sessionData.sessionsResult?.sessions.find(
             (row) => row.key === menu.session.key && row.sessionId === menu.session.sessionId,
@@ -375,8 +373,6 @@ function renderSidebarMenus(
             view.pinnedSessions.observedRow(menu.session.key);
           return row?.sessionId === menu.session.sessionId ? row : undefined;
         };
-        // Appearance editing keeps this menu open. Refresh its row without adopting
-        // a replacement session that happens to reuse the captured key.
         const session = createMemo(
           () => {
             const current = currentSession();
@@ -473,7 +469,7 @@ function renderSidebarMenus(
               ),
               target: { key: session().key, agentId: session().agentId },
               sessionId: session().sessionId ?? null,
-              isChild: session().isChild,
+              isChild: canPromoteSidebarSession(session()),
               pinned: view.sessionOrganizer.isPersonalSessionPin(session().key),
               pinnable: session().pinnable,
               unread: allUnread(),
@@ -511,7 +507,6 @@ function renderSidebarMenus(
                 context()?.gateway.snapshot.client,
                 session().key,
               ),
-              // Forks and empty children share parent-scoped sessions.create admission.
               disabledReason: actionDisabledReasons().fork,
               onCreate: () => {
                 void createNestedSession(view.sessionOrganizer, session()).finally(() => {

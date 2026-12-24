@@ -3,7 +3,6 @@ import { getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
 import * as workerCpu from "../../src/infra/worker-cpu.js";
 
-/** Block an actual worker filesystem observation while its host continues processing retirement. */
 export function useWorkspaceFilesystemBlock(
   method: "statSync" | "lstat" | "mutationExists" = "statSync",
 ) {

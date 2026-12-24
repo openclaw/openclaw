@@ -7,6 +7,7 @@ import { withLocalWorkspaceStore } from "../../gateway/worker-environments/local
 import * as backoff from "../../infra/backoff.js";
 import { runCommandBuffered } from "../../process/exec.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
 import {
@@ -80,15 +81,11 @@ const finalization = (status: "completed" | "failed", token: unknown) => ({
 it("hands a workspace lease to a waiting sandbox call before later checkpoints", async () => {
   await withOpenClawTestState({ label: "sandbox-lease-handoff" }, async ({ env, workspaceDir }) => {
     const params = { worktreeId: "own-worktree", env };
-    const entered = createDeferred();
-    const release = createDeferred();
+    const enteredGate = createEnteredGate();
     const retry = createDeferred();
     const order: string[] = [];
-    const holder = withLocalWorkspaceStore(params, async () => {
-      entered.resolve();
-      await release.promise;
-    });
-    await entered.promise;
+    const holder = withLocalWorkspaceStore(params, enteredGate.wait);
+    await enteredGate.entered;
     const sleep = vi.spyOn(backoff, "sleepWithAbort").mockImplementation(() => retry.promise);
     const { backend, bind } = createLocalSandbox(workspaceDir, () => {}, {
       runShellCommand: async () => {
@@ -99,9 +96,8 @@ it("hands a workspace lease to a waiting sandbox call before later checkpoints",
     bind({ provision: (run, signal) => withLocalWorkspaceStore({ ...params, signal }, run) });
     const tool = backend.runShellCommand({ script: "true" });
     try {
-      // A different workspace drains earlier worker commands without sharing this lease.
       await withLocalWorkspaceStore({ ...params, worktreeId: "other-worktree" }, async () => {});
-      release.resolve();
+      enteredGate.release();
       await holder;
       for (let cycle = 0; cycle < 3; cycle++) {
         await withLocalWorkspaceStore(params, async () => {
@@ -112,7 +108,7 @@ it("hands a workspace lease to a waiting sandbox call before later checkpoints",
       expect((await tool).stdout.toString()).toBe("finished");
       expect(order).toEqual(["tool", "checkpoint", "checkpoint", "checkpoint"]);
     } finally {
-      release.resolve();
+      enteredGate.release();
       retry.resolve();
       sleep.mockRestore();
       await Promise.allSettled([holder, tool]);
@@ -152,13 +148,9 @@ it.each(["timeout", "abort"])(
       { label: "sandbox-lease-deadline" },
       async ({ env, workspaceDir }) => {
         const params = { worktreeId: "own-worktree", env };
-        const entered = createDeferred();
-        const release = createDeferred();
-        const holder = withLocalWorkspaceStore(params, async () => {
-          entered.resolve();
-          await release.promise;
-        });
-        await entered.promise;
+        const enteredGate = createEnteredGate();
+        const holder = withLocalWorkspaceStore(params, enteredGate.wait);
+        await enteredGate.entered;
         const command = vi.fn(async () => ({
           code: 0,
           stdout: Buffer.alloc(0),
@@ -190,7 +182,7 @@ it.each(["timeout", "abort"])(
           expect(command).not.toHaveBeenCalled();
         } finally {
           vi.useRealTimers();
-          release.resolve();
+          enteredGate.release();
           await holder;
         }
         await backend.runShellCommand({ script: "true" });

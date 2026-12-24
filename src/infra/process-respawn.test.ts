@@ -1,4 +1,3 @@
-// Covers process respawn behavior across supervisors.
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -45,6 +44,7 @@ vi.mock("./container-environment.js", () => ({
   isContainerEnvironment: () => isContainerEnvironmentMock(),
 }));
 
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import {
   respawnGatewayProcessForUpdate,
   resolveGatewayRestartDecision,
@@ -71,8 +71,7 @@ it("does not respawn or schedule a launchd handoff while Doctor owns maintenance
         detail: expect.stringContaining("maintenance"),
       });
     }
-    expect(spawnMock).not.toHaveBeenCalled();
-    expect(scheduleLaunchdHandoffMock).not.toHaveBeenCalled();
+    expectNoCalls(spawnMock, scheduleLaunchdHandoffMock);
   } finally {
     owner.release();
   }
@@ -161,8 +160,7 @@ describe("restartGatewayProcessWithFreshPid", () => {
 
     expect(resolveGatewayRestartDecision()).toEqual({ mode: "disabled", reason: "no-respawn" });
     expect(restartGatewayProcessWithFreshPid()).toEqual({ mode: "disabled" });
-    expect(triggerOpenClawRestartMock).not.toHaveBeenCalled();
-    expect(spawnMock).not.toHaveBeenCalled();
+    expectNoCalls(triggerOpenClawRestartMock, spawnMock);
   });
 
   it.each([
@@ -183,8 +181,7 @@ describe("restartGatewayProcessWithFreshPid", () => {
       mode: "start-after-exit",
       waitForPid: process.pid,
     });
-    expect(triggerOpenClawRestartMock).not.toHaveBeenCalled();
-    expect(spawnMock).not.toHaveBeenCalled();
+    expectNoCalls(triggerOpenClawRestartMock, spawnMock);
   });
 
   it("returns failed when the launchd handoff cannot be scheduled", () => {
@@ -205,9 +202,7 @@ describe("restartGatewayProcessWithFreshPid", () => {
     const result = restartGatewayProcessWithFreshPid();
 
     expect(result.mode).toBe("supervised");
-    expect(scheduleLaunchdHandoffMock).not.toHaveBeenCalled();
-    expect(triggerOpenClawRestartMock).not.toHaveBeenCalled();
-    expect(spawnMock).not.toHaveBeenCalled();
+    expectNoCalls(scheduleLaunchdHandoffMock, triggerOpenClawRestartMock, spawnMock);
   });
 
   it.each([
@@ -234,8 +229,7 @@ describe("restartGatewayProcessWithFreshPid", () => {
       mode: "disabled",
       detail: "unmanaged: use in-process restart to keep custom supervisor PID tracking stable",
     });
-    expect(triggerOpenClawRestartMock).not.toHaveBeenCalled();
-    expect(spawnMock).not.toHaveBeenCalled();
+    expectNoCalls(triggerOpenClawRestartMock, spawnMock);
   });
 
   it("returns supervised when OPENCLAW_SYSTEMD_UNIT is set", () => {
@@ -251,8 +245,7 @@ describe("restartGatewayProcessWithFreshPid", () => {
     });
 
     expect(restartGatewayProcessWithFreshPid()).toEqual({ mode: "supervised" });
-    expect(triggerOpenClawRestartMock).not.toHaveBeenCalled();
-    expect(spawnMock).not.toHaveBeenCalled();
+    expectNoCalls(triggerOpenClawRestartMock, spawnMock);
   });
 
   it("returns supervised when OpenClaw gateway task markers are set on Windows", () => {
@@ -271,8 +264,7 @@ describe("restartGatewayProcessWithFreshPid", () => {
       mode: "supervised",
       exitCode: 305419896,
     });
-    expect(triggerOpenClawRestartMock).not.toHaveBeenCalled();
-    expect(spawnMock).not.toHaveBeenCalled();
+    expectNoCalls(triggerOpenClawRestartMock, spawnMock);
   });
 
   it("rejects a task-supervisor child without its private restart marker", () => {
@@ -320,12 +312,70 @@ describe("restartGatewayProcessWithFreshPid", () => {
     const result = restartGatewayProcessWithFreshPid();
 
     expect(result.mode).toBe("disabled");
-    expect(triggerOpenClawRestartMock).not.toHaveBeenCalled();
-    expect(spawnMock).not.toHaveBeenCalled();
+    expectNoCalls(triggerOpenClawRestartMock, spawnMock);
   });
 });
 
 describe("respawnGatewayProcessForUpdate", () => {
+  const execve = Object.getOwnPropertyDescriptor(process, "execve");
+  const setExecve = (value: typeof process.execve) =>
+    Object.defineProperty(process, "execve", { configurable: true, writable: true, value });
+
+  beforeEach(() => {
+    setExecve(undefined);
+  });
+
+  afterEach(() => {
+    if (execve) {
+      Object.defineProperty(process, "execve", execve);
+    }
+  });
+
+  it.each(["linux", "darwin"] as const)("keeps the process and its terminal on %s", (platform) => {
+    setupUpdate(platform, 4141, import.meta.filename);
+    const replace = vi.fn((): never => {
+      throw new Error("process replaced");
+    });
+    setExecve(replace);
+
+    expect(respawnGatewayProcessForUpdate({ env: { OPENCLAW_TEST_HANDOFF: "1" } })).toEqual({
+      mode: "failed",
+      detail: "process replaced",
+    });
+    expect(replace).toHaveBeenCalledExactlyOnceWith(
+      process.execPath,
+      [process.execPath, import.meta.filename, "gateway", "run"],
+      expect.objectContaining({ OPENCLAW_TEST_HANDOFF: "1" }),
+    );
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it("does not replace the process when the entry file is missing", () => {
+    setupUpdate("linux", 4242, path.join(tempDirs.make("openclaw-respawn-entry-"), "openclaw.mjs"));
+    const replace = vi.fn((): never => {
+      throw new Error("process replaced");
+    });
+    setExecve(replace);
+
+    expect(respawnGatewayProcessForUpdate()).toMatchObject({
+      mode: "failed",
+      detail: expect.stringContaining("ENOENT"),
+    });
+    expect(replace).not.toHaveBeenCalled();
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it("spawns on Windows even when execve exists", () => {
+    setupUpdate("win32", 4343, import.meta.filename);
+    const replace = vi.fn((): never => {
+      throw new Error("process replaced");
+    });
+    setExecve(replace);
+
+    expect(respawnGatewayProcessForUpdate()).toMatchObject({ mode: "spawned", pid: 4343 });
+    expect(replace).not.toHaveBeenCalled();
+  });
+
   it("keeps OPENCLAW_NO_RESPAWN semantics for update restarts", () => {
     process.env.OPENCLAW_NO_RESPAWN = "1";
 

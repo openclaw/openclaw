@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { tryBeginGatewaySuspendAdmission } from "../../process/gateway-work-admission.js";
 import { create, providerService as service } from "./provider-lifecycle.test-support.js";
@@ -551,12 +548,8 @@ describe("worker environment service", () => {
   }) => {
     const environmentId = "worker-replaced-during-stop";
     const attached = await seedAttached(environmentId, "session-old");
-    const stopEntered = createDeferred();
-    const stopReturned = createDeferred();
-    const stop = vi.fn(async () => {
-      stopEntered.resolve();
-      await stopReturned.promise;
-    });
+    const stopGate = createEnteredGate();
+    const stop = vi.fn(stopGate.wait);
     const tunnelManager = {
       stop,
       stopAll: vi.fn(async () => {}),
@@ -568,12 +561,9 @@ describe("worker environment service", () => {
     const reconciling = workerService.reconcileOnce();
     let replacement: Environment;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          stopEntered.promise,
-          reconciling,
-          "Reconciliation settled before stopping the old owner",
-        ),
+      await stopGate.waitForEntry(
+        reconciling,
+        "Reconciliation settled before stopping the old owner",
         signal,
       );
       expect(stop).toHaveBeenCalledWith(environmentId, attached.ownerEpoch);
@@ -585,7 +575,7 @@ describe("worker environment service", () => {
         support.attachedPatch(environmentId, "session-new"),
       );
     } finally {
-      stopReturned.resolve();
+      stopGate.release();
       await withinTest(reconciling, signal);
     }
 

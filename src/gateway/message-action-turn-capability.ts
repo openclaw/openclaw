@@ -24,13 +24,8 @@ import {
 } from "../utils/message-channel-normalize.js";
 import type { CronAuthenticatedChannelRequester } from "./cron-creator-authority-grant.types.js";
 
-const DEFAULT_TTL_MS = 15 * 60_000;
-const MAX_TTL_MS = 24 * 60 * 60_000;
 const MAX_ACTIVE_CAPABILITIES = 4096;
-const RUN_LIFETIME_EXPIRES_AT_MS = Number.MAX_SAFE_INTEGER;
-const CAPABILITY_COMPLETION_GRACE_MS = 60_000;
 
-/** Host-only scheduled grant; never serialized or passed to channel plugins. */
 type ScheduledMessageActionAuthority = {
   policy: ScheduledToolPolicyContext;
   discordReadAccountFor?: DiscordReadAccountFor;
@@ -39,7 +34,6 @@ type ScheduledMessageActionAuthority = {
   channelRequester?: CronAuthenticatedChannelRequester;
 };
 
-/** Host-only delivery restriction; carries no channel, requester, or source privilege. */
 type MessageActionDeliveryAttempt = {
   beforeAttempt: () => Promise<void>;
   assertCurrent: SessionSourceAssertion;
@@ -51,7 +45,6 @@ type PromptReactionBinding = {
   react: CurrentPromptReaction;
 };
 
-/** Private handoff from authenticated dashboard admission to the exact reply run. */
 export type DashboardMessageReadAdmission = Readonly<{
   agentId: string;
   runId: string;
@@ -62,7 +55,6 @@ export type DashboardMessageReadAdmission = Readonly<{
 }>;
 
 export type MessageActionAuthorization = {
-  /** Native source redeemed only for provider-authorized reads. */
   channelReadSource?: Required<
     Pick<
       AgentRuntimeMessageActionContextBase,
@@ -89,11 +81,8 @@ type MessageActionRequesterIdentity = {
 };
 
 type AgentRuntimeMessageActionContextBase = MessageActionRequesterIdentity & {
-  expiresAtMs: number;
-  /** Process-local owner reference revalidated before privileged Gateway use. */
   turnCapability?: string;
   sessionId?: string;
-  /** Durable session entry that owns restart-recovery receipt state. */
   sourceReplySessionKey?: string;
   toolContext?: InternalChannelThreadingToolContext;
 };
@@ -136,7 +125,6 @@ const invocationConfig = new AsyncLocalStorage<{
   resolve: () => OpenClawConfig;
 }>();
 
-/** Bound local requests retain one admitted invocation's resolved configuration. */
 export function withMessageActionInvocationConfig<T>(
   token: string | undefined,
   resolve: (() => OpenClawConfig) | undefined,
@@ -157,22 +145,6 @@ export function isTrustedMessageActionTurnIngress(provider: string | null | unde
   return normalized !== undefined && isDeliverableMessageChannel(normalized);
 }
 
-function resolveTtlMs(value: number | undefined): number {
-  if (!Number.isFinite(value) || value === undefined || value <= 0) {
-    return DEFAULT_TTL_MS;
-  }
-  return Math.min(Math.trunc(value), MAX_TTL_MS);
-}
-
-/** Mirrors agent timeout semantics while leaving unlimited runs to explicit revocation. */
-export function resolveMessageActionTurnCapabilityLifetime(
-  timeoutMs: number,
-): { expiresWithRun: true } | { ttlMs: number } {
-  return Number.isFinite(timeoutMs) && timeoutMs > 0
-    ? { ttlMs: timeoutMs + CAPABILITY_COMPLETION_GRACE_MS }
-    : { expiresWithRun: true };
-}
-
 function copyToolContext(
   context: InternalChannelThreadingToolContext | undefined,
 ): InternalChannelThreadingToolContext | undefined {
@@ -189,20 +161,10 @@ function copyToolContext(
     currentMessageId: context.currentMessageId,
     currentSourceTurnId: normalizeOptionalString(context.currentSourceTurnId),
     replyToMode: context.replyToMode,
-    // Reply-to-first state is intentionally shared across actions in one turn.
-    // Preserve only this trusted process-local mutable reference.
     hasRepliedRef: context.hasRepliedRef,
     sameChannelThreadRequired: context.sameChannelThreadRequired,
     skipCrossContextDecoration: context.skipCrossContextDecoration,
   };
-}
-
-function sweepExpiredMessageActionTurnCapabilities(nowMs: number): void {
-  for (const [token, capability] of capabilitiesByToken) {
-    if (nowMs >= capability.expiresAtMs) {
-      capabilitiesByToken.delete(token);
-    }
-  }
 }
 
 type MessageActionTurnInput = {
@@ -215,16 +177,9 @@ type MessageActionTurnInput = {
     source: UserTurnPromptReactionSource;
     recorder: UserTurnTranscriptRecorder;
   };
-  expiresWithRun?: boolean;
-  ttlMs?: number;
-  nowMs?: number;
 } & MessageActionAuthorization &
   MessageActionRequesterIdentity;
 
-/**
- * Mint an opaque capability from admitted channel/dashboard input or a live cron occurrence.
- * Unattested Gateway agent requests never receive this token.
- */
 export function mintMessageActionTurnCapability(params: MessageActionTurnInput): string {
   const agentId = normalizeAgentId(params.agentId);
   const runId = params.runId.trim();
@@ -232,10 +187,6 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
   if (!agentId || !runId || !sessionKey) {
     throw new Error("message action turn capability requires agent, run, and session identity");
   }
-  const nowMs = params.nowMs ?? Date.now();
-  sweepExpiredMessageActionTurnCapabilities(nowMs);
-  // A bounded fail-closed store prevents abandoned long-running turns from
-  // growing process memory without creating a second persistent state path.
   pruneMapToMaxSize(capabilitiesByToken, MAX_ACTIVE_CAPABILITIES - 1);
   const token = randomBytes(32).toString("base64url");
   const capability: MessageActionTurnCapability = {
@@ -243,9 +194,6 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
     agentId,
     runId,
     sessionKey,
-    expiresAtMs: params.expiresWithRun
-      ? RUN_LIFETIME_EXPIRES_AT_MS
-      : nowMs + resolveTtlMs(params.ttlMs),
     sessionId: normalizeOptionalString(params.sessionId),
     sourceReplySessionKey: normalizeOptionalString(params.sourceReplySessionKey),
     requesterAccountId: normalizeOptionalString(params.requesterAccountId),
@@ -256,7 +204,7 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
     toolContext: copyToolContext(params.toolContext),
   };
   const assertActive = () => {
-    if (capabilitiesByToken.get(token) !== capability || Date.now() >= capability.expiresAtMs) {
+    if (capabilitiesByToken.get(token) !== capability) {
       throw new Error("message action turn capability is no longer active");
     }
   };
@@ -350,7 +298,6 @@ type MessageActionTurnCapabilityLookup = {
   runId?: string;
   sessionKey: string;
   sessionId?: string;
-  nowMs?: number;
 };
 
 function resolveStoredMessageActionTurnCapability(
@@ -361,15 +308,8 @@ function resolveStoredMessageActionTurnCapability(
     return undefined;
   }
   const capability = capabilitiesByToken.get(token);
-  if (!capability) {
-    return undefined;
-  }
-  const nowMs = params.nowMs ?? Date.now();
-  if (nowMs >= capability.expiresAtMs) {
-    capabilitiesByToken.delete(token);
-    return undefined;
-  }
   if (
+    !capability ||
     capability.agentId !== normalizeAgentId(params.agentId) ||
     capability.runId !== params.runId?.trim() ||
     capability.sessionKey !== params.sessionKey.trim() ||
@@ -380,7 +320,6 @@ function resolveStoredMessageActionTurnCapability(
   return capability;
 }
 
-/** Serializable context deliberately excludes host-only grants and their closures. */
 export function resolveMessageActionTurnCapability(
   params: MessageActionTurnCapabilityLookup,
 ): AgentRuntimeMessageActionContext | undefined {
@@ -391,7 +330,6 @@ export function resolveMessageActionTurnCapability(
   return copyMessageActionTurnContext(capability);
 }
 
-/** The caller's minted turn is still live; this checks no run authority. */
 export function isMessageActionTurnCurrent(identity: {
   agentId: string;
   sessionKey: string;
@@ -420,7 +358,6 @@ function copyMessageActionTurnContext(
   capability: MessageActionTurnCapability,
 ): AgentRuntimeMessageActionContext {
   return {
-    expiresAtMs: capability.expiresAtMs,
     sessionId: capability.sessionId,
     sourceReplySessionKey: capability.sourceReplySessionKey,
     ...selectMessageActionRequesterIdentity(capability),
@@ -428,7 +365,6 @@ function copyMessageActionTurnContext(
   };
 }
 
-/** Redeems private authority only in the host that owns the opaque capability. */
 export function resolveMessageActionTurnAuthorization(
   params: MessageActionTurnCapabilityLookup,
 ): (AgentRuntimeMessageActionContext & MessageActionAuthorization) | undefined {
@@ -444,7 +380,6 @@ export function resolveMessageActionTurnAuthorization(
     : undefined;
 }
 
-/** Publish only after the runtime has committed and consumed this exact user input. */
 export function advanceMessageActionPrompt(params: {
   runId?: string;
   agentId?: string;
@@ -471,15 +406,13 @@ export function advanceMessageActionPrompt(params: {
     ) {
       continue;
     }
-    // A new non-WebChat input must not leave the previous prompt target current.
     if (capability.promptReactionBinding?.recorder === params.recorder) {
       continue;
     }
     capability.promptReactionBinding =
       source &&
       params.recorder &&
-      receipt &&
-      receipt.sessionId === params.sessionId &&
+      (!receipt || receipt.sessionId === params.sessionId) &&
       source.agentId === capability.agentId &&
       source.sessionKey === capability.sessionKey
         ? { source, recorder: params.recorder, react: source.createReaction(params.recorder) }
@@ -487,7 +420,6 @@ export function advanceMessageActionPrompt(params: {
   }
 }
 
-/** Current-prompt callbacks never enter channel authorization or serialized runtime context. */
 export function resolveCurrentPromptReaction(
   params: MessageActionTurnCapabilityLookup,
 ): CurrentPromptReaction | undefined {

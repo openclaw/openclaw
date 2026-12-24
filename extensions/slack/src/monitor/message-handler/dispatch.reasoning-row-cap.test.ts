@@ -16,8 +16,6 @@ import {
   settle,
 } from "./dispatch.native-stream.test-support.js";
 
-// An explicit progress.maxLines caps the task rows of each native stream message.
-
 const toolStarts = (from: number, to: number) =>
   range(from, to).map((index) =>
     toolStart({ command: `pnpm test --filter case-${index}` }, { itemId: `tool-${index}` }),
@@ -35,7 +33,6 @@ it.each([
   );
 });
 
-/** Distinct task ids per message, in first-seen order, without their hash suffix. */
 function rowIdsPerMessage(messages: NativeStreamCall[][]): string[][] {
   return messages.map((message) => [
     ...new Set(
@@ -71,7 +68,6 @@ it("rolls at an explicit maxLines and delivers every row once", async () => {
   for (const ids of rows) {
     expect(ids.length).toBeLessThanOrEqual(8);
   }
-  // Twenty rows, each on exactly one message, cards in order.
   expect(rows.flat().toSorted()).toEqual(
     [
       ...range(1, 8).map((index) => `reasoning_${index}`),
@@ -110,7 +106,6 @@ it("caps the quiet card's reasoning rows at an explicit maxLines", async () => {
 
   const messages = expectStreamMessages();
   const rows = rowIdsPerMessage(messages);
-  // The summary row takes one of the four slots on every message.
   for (const ids of rows) {
     expect(ids.length).toBeLessThanOrEqual(4);
     expect(ids[0]).toBe("openclaw_summary");

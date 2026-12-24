@@ -13,6 +13,7 @@ import {
   listCandidateAuthProfileStores,
   prepareCandidateAuthProfileCredentialRead,
 } from "../../agents/auth-profiles/candidate-stores.js";
+import { resolveDefaultTokenProfileId } from "../../agents/auth-profiles/identity.js";
 import { resolveSharedAuthStorePath } from "../../agents/auth-profiles/path-resolve.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
@@ -20,6 +21,7 @@ import {
   resolveProviderConfigSecretInput,
   resolveProviderEntryApiKeyProfileReference,
 } from "../../agents/model-auth-provider-config.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import {
   captureBillingRoutesBeforeAuthStoreWrite,
   reportCommittedBillingRouteChanges,
@@ -38,13 +40,11 @@ import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import {
   normalizeManualAuthProvider,
-  resolveDefaultTokenProfileId,
   validateOpenAICodexApiKeyInput,
 } from "./auth-manual-input.js";
 import { allowProviderModelsInConfig } from "./auth-model-policy.js";
 import { loadValidConfigSnapshotOrThrow, updateConfig } from "./shared.js";
 
-/** Saves a manual key without changing model selection or connection settings. */
 export async function saveModelProviderApiKey(params: {
   config?: OpenClawConfig;
   provider: string;
@@ -164,7 +164,6 @@ export async function saveModelProviderApiKey(params: {
       try {
         return await operation();
       } catch (error) {
-        // Only a direct pre-effect refusal is retryable; cleanup failures remain failures.
         if (!(error instanceof AuthProfileCredentialPublicationPendingError)) {
           throw error;
         }
@@ -173,8 +172,6 @@ export async function saveModelProviderApiKey(params: {
       }
     }
   };
-  // A new key, or a re-saved key whose failure window the save clears, can take over routes
-  // from a profile listed after it. A healthy re-save keeps its routes, so skip that comparison.
   const keyExists = store.profiles[profileId] !== undefined;
   const reactivatesKey = keyExists && isProfileInCooldown(store, profileId);
   const previousRoutes =
@@ -197,8 +194,6 @@ export async function saveModelProviderApiKey(params: {
       assertCurrent: params.assertCurrent,
     });
   });
-  // A key can activate an existing explicit order before any config write.
-  // Routes are compared only from the pre-write map, so an empty map cannot report a change.
   const billingRouteWarnings =
     changedEligibility && previousRoutes && previousRoutes.size > 0
       ? await reportCommittedBillingRouteChanges({
@@ -262,10 +257,9 @@ export async function saveModelProviderApiKey(params: {
       { cause: error },
     );
   });
-  // `warning` means the provider settings may not be live yet; billing notices travel separately.
   const warning =
     configChanged && !(application.claimed && (await application.result) === "applied")
-      ? "API key saved, but the Gateway has not confirmed applying the provider settings. Run `openclaw gateway restart` to apply them."
+      ? `API key saved, but the Gateway has not confirmed applying the provider settings. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply them.`
       : undefined;
   return {
     profileId,

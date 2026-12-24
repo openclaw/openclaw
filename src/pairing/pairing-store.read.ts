@@ -3,7 +3,6 @@ import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-w
 import { resolveAllowFromAccountId, safeChannelKey } from "./pairing-store-keys.js";
 import type { PairingChannel } from "./pairing-store.types.js";
 
-/** Prepare current allowlist facts; the channel owner still admits the message. */
 export async function readChannelAllowFromStore(
   channel: PairingChannel,
   env: NodeJS.ProcessEnv = process.env,
@@ -17,9 +16,7 @@ export async function readChannelAllowFromStore(
     { type: "pairing.allowFrom", input: { channel: channelKey, accountId: resolvedAccountId } },
     { context, current: true },
   );
-  // Boot and Doctor own initialization. Absence grants no pairing permission.
   if (result === undefined) {
-    // Keep the native empty-map lookup's refusal of inherited account keys.
     const allowFrom: Record<string, string[]> = {};
     return (allowFrom[resolvedAccountId] ?? []).slice();
   }

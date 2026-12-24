@@ -43,7 +43,6 @@ import {
 } from "./tool-usage.kernel.js";
 import { transcriptSerializedBytes } from "./transcript-payload.js";
 
-/** Prepared SessionManager appends share the actor's transaction and its live admission. */
 export function applySessionActorAppend(
   append: SessionActorAppend,
   state: SessionActorStoredState,
@@ -90,7 +89,6 @@ export function applySessionActorAppend(
     database: database.db,
     databasePath: database.path,
     admit,
-    checkMessage: (facts: unknown) => context.admit("transaction", facts),
   };
   const applyToolUsage = () => {
     const usage = append.toolUsage;
@@ -127,8 +125,6 @@ export function applySessionActorAppend(
       throw new Error("Session actor initializer lost its session identity");
     }
     if (absent && !heldTranscript) {
-      // Acquire only previously unheld transcript facts after the initializer claims its target.
-      // A retained tombstone window already carries the complete hydrated preimage.
       Object.assign(
         state,
         hydrateSessionActorState(
@@ -147,7 +143,6 @@ export function applySessionActorAppend(
     }
     return { ...bound, ...initialEntry?.fence };
   };
-  // Complete actor identities admit the initializer without re-reading its pending rows.
   const initializationBatch =
     append.header &&
     append.kind === "metadata" &&
@@ -168,8 +163,6 @@ export function applySessionActorAppend(
     if (!snapshot.ok) {
       throw new SessionTranscriptWriterClaimReboundError(snapshot.error);
     }
-    // A fresh carrier publishes the rewrite's watermark in the same transaction.
-    // A duplicate carrier leaves the changed prompt as the only mutation.
     if (
       !modelPromptProjection.result.unchanged &&
       snapshot.value.after.updatedAt === modelPromptProjection.before.updatedAt
@@ -204,7 +197,6 @@ export function applySessionActorAppend(
           initializationBatch?.cursor,
         );
         if (initializationBatch && input.initialModel) {
-          // Each append already advanced the actor; settlement only persists that watermark.
           initializationBatch.settle(
             true,
             initializationBatch.cursor.batch.events.length,
@@ -246,7 +238,6 @@ export function applySessionActorAppend(
     if (decodeMetadataAppendEvent(append.header).type !== "session") {
       throw new Error("Session actor header must be a session event");
     }
-    // The required thinking append publishes the whole initialization transaction.
     header = metadata(
       append.header,
       undefined,

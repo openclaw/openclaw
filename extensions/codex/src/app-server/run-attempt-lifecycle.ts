@@ -25,9 +25,6 @@ export function shouldKeepCodexSharedAbortOpen(params: {
   if (params.explicitCancellationObserved || terminal.aborted || terminal.externalAbort) {
     return false;
   }
-  // Memory attempts are preparatory. Failed attempts can still enter runner
-  // retries or model fallback. The reply orchestrator owns the shared terminal
-  // freeze after those paths settle.
   return params.trigger === "memory" || !params.attemptSucceeded;
 }
 
@@ -37,7 +34,6 @@ export function withCodexAppServerFastModeServiceTier(
   configuredAppServer: Pick<CodexAppServerRuntimeOptions, "serviceTier"> = appServer,
 ): CodexAppServerRuntimeOptions {
   const fastMode = typeof params.fastMode === "function" ? params.fastMode() : params.fastMode;
-  // Ultrafast starts from Fast; the actual turn revalidates native account/model access.
   const configuredServiceTier =
     configuredAppServer.serviceTier === "ultrafast" ? "priority" : configuredAppServer.serviceTier;
   const serviceTier = fastMode === undefined ? configuredServiceTier : fastMode ? "priority" : null;
@@ -57,7 +53,6 @@ export function estimateCodexAppServerProjectedTurnTokens(params: {
 
 export async function ensureCodexWorkspaceDirOnce(workspaceDir: string): Promise<void> {
   const normalized = path.resolve(workspaceDir);
-  // Workspace teardown clears this cache before cleanup; never stat a stable path per turn.
   if (codexWorkspaceDirCache.has(normalized)) {
     return;
   }
@@ -83,7 +78,7 @@ export async function runCodexAgentEndHook(
 ): Promise<void> {
   const sideEffectParams = {
     ...hookParams,
-    ctx: { ...hookParams.ctx, config: params.config },
+    ctx: { ...hookParams.ctx, config: params.config, agentHarnessId: "codex" },
   };
   if (!params.messageChannel && !params.messageProvider) {
     await awaitAgentEndSideEffects(sideEffectParams);

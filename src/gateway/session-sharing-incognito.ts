@@ -12,18 +12,20 @@ type IncognitoSessionSharingTarget = {
 };
 
 export class SessionMutationFactsUnavailableError extends Error {
+  readonly retryable: boolean;
   constructor(options?: ErrorOptions) {
+    const restartRequired = options?.cause instanceof SessionSharingAuthorityUnknownError;
     super(
-      options?.cause instanceof SessionSharingAuthorityUnknownError
+      restartRequired
         ? "Session access facts are unavailable after an uncertain write; restart the Gateway to restore this session."
         : "Session access facts are unavailable; retry after session storage is ready.",
       options,
     );
     this.name = "SessionMutationFactsUnavailableError";
+    this.retryable = !restartRequired;
   }
 }
 
-/** Capture only existing memory state; the caller owns disclosure and effect authorization. */
 export function captureSessionSharingMemoryFacts(
   target: IncognitoSessionSharingTarget,
   assertCurrent: () => void,
@@ -54,7 +56,6 @@ export function captureSessionSharingMemoryFacts(
   const readCurrent = () => {
     assertCurrent();
     captured.binding?.actor.assertReadable();
-    // A creation admission may precede its owner; pin the first owner it observes.
     owner ??= memorySessionActorOwners.read(location);
     const current = owner?.readSession(canonicalKey, captured.authority);
     if (!current?.entry) {
@@ -92,7 +93,6 @@ export function captureSessionSharingMemoryFacts(
   };
 }
 
-/** Synchronous callers receive detached facts, never a retained authority or a new owner. */
 export function readSessionSharingMemoryFacts(target: IncognitoSessionSharingTarget) {
   let active = true;
   try {

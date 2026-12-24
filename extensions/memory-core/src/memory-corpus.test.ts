@@ -61,7 +61,6 @@ it.each(["banked", "consumed"])("preserves the %s budget across a pause", async 
   const startedAt = performance.now();
   const result = search(async (signal, control) => {
     if (budget === "consumed") {
-      // The overdue timer has not been serviced when the owned phase starts.
       vi.spyOn(performance, "now").mockReturnValue(startedAt + 30_000);
     } else {
       await vi.advanceTimersByTimeAsync(5_000);

@@ -31,7 +31,7 @@ import {
 import { createSessionsArchive } from "./archive-actions.ts";
 import { createSessionGroups } from "./custom-groups.ts";
 import { resolveSessionDeleteOutcome } from "./delete-outcome.ts";
-import { buildSessionsListQuery } from "./list-query.ts";
+import { buildSessionsListQuery, sessionRouteOptions } from "./list-query.ts";
 import { createSessionsDialog } from "./page-dialog.ts";
 import type { SessionsPageRequestScope } from "./request-scope.ts";
 import { createSessionsRosterReadiness } from "./roster-readiness.ts";
@@ -41,6 +41,7 @@ import {
   updateSelectedSessions,
   type SessionDeleteRow,
 } from "./selection.ts";
+import { loadSessionDevices } from "./session-devices.ts";
 import type { SessionsAdvancedFiltersProps } from "./sessions-filters.tsx";
 import { createSessionsPageMenu } from "./sessions-page-menu.ts";
 import { createSessionsPageMutations } from "./sessions-page-mutations.ts";
@@ -64,10 +65,10 @@ export function createSessionsPage(
   application: ApplicationContext,
   initialRouteData?: SessionsRouteData,
 ) {
-  let routeData = initialRouteData;
+  let routeData = initialRouteData ?? sessionRouteOptions(application.router.getState().location);
   let active = true;
   function setRouteData(next?: SessionsRouteData) {
-    if (routeData === next) {
+    if (!next || routeData === next) {
       return;
     }
     routeData = next;
@@ -76,7 +77,6 @@ export function createSessionsPage(
     publish();
   }
 
-  // Query and mutation decisions read these facts synchronously; the projection only observes.
   const observation = observeState<SessionsPageState>({
     sortColumn: "updated",
     sortDir: "desc",
@@ -94,6 +94,8 @@ export function createSessionsPage(
     includeUnknown: false,
     statusFilter: "active",
     searchQuery: "",
+    deviceFilter: null,
+    deviceOptions: [],
     groupFilter: null,
     ownerFilter: null,
     ownerOptions: [],
@@ -109,12 +111,10 @@ export function createSessionsPage(
     state,
     captureScope: captureRequestScope,
     isCurrent: isRequestScopeCurrent,
-    listOptions: (scope) => sessionListOptions(scope.context, ""),
+    listOptions: (scope) => ({ ...sessionListOptions(scope.context, ""), excludeSubagents: true }),
   });
   let deepLinkSessionKey: string | null = null;
 
-  // Async completions belong to one context/capability/connection/scope epoch. Bump
-  // before releasing locks so stale finally blocks cannot clear newer work.
   let pageEpoch = 0;
   let pluginActionLifetime = new AbortController();
   let commandRetirement = Promise.withResolvers<void>();
@@ -165,7 +165,6 @@ export function createSessionsPage(
     selectedDeleteDisabledReason,
   } = mutations;
   const observeAgentScope = watchAgentScope(() => {
-    // Keep same-connection list serialization.
     retirePageOperations();
     transcriptSearch.reset();
     if (!deepLinkSessionKey) {
@@ -189,9 +188,9 @@ export function createSessionsPage(
       onIdentityChange: ({ presentationChanged }) => {
         appliedListResult = listBinding?.sessions.listSnapshot(listBinding.query).result;
         state.result = null;
+        state.deviceOptions = [];
         state.error = null;
         state.selectedSessions = new Map();
-        // A replacement client retires reads and selections, not the reader's place.
         if (presentationChanged) {
           transcriptSearch.reset("");
           deepLinkSessionKey = null;
@@ -311,14 +310,14 @@ export function createSessionsPage(
 
   function applyRouteData() {
     const data = routeData;
-    if (!data) {
-      return;
-    }
     state.statusFilter = data.statusFilter;
-    state.activeMinutes = "";
-    state.limit = String(SESSIONS_PAGE_DEFAULT_LIMIT);
-    state.includeGlobal = true;
-    state.includeUnknown = Boolean(data.linkedSessionKey);
+    state.deviceFilter = data.deviceFilter ?? null;
+    if (data.linkedSessionKey || deepLinkSessionKey) {
+      state.activeMinutes = "";
+      state.limit = String(SESSIONS_PAGE_DEFAULT_LIMIT);
+      state.includeGlobal = true;
+      state.includeUnknown = Boolean(data.linkedSessionKey);
+    }
     if (data.linkedSessionKey) {
       state.searchQuery = "";
       state.selectedSessions = new Map();
@@ -345,7 +344,6 @@ export function createSessionsPage(
     const current = listBinding;
     const transcriptKey = JSON.stringify(sessionListOptions(application, ""));
     if (current?.sessions !== sessions || current.key !== key) {
-      // An event refresh can already own the old query's request.
       if (current?.sessions === sessions && sessions.listSnapshot(current.query).loading) {
         void loadSessionList(current);
       }
@@ -354,7 +352,6 @@ export function createSessionsPage(
       if (current?.sessions !== sessions || current.transcriptKey !== transcriptKey) {
         transcriptSearch.reset();
       }
-      // Retired rows cannot be selected under replacement text, even during debounce.
       state.result = null;
       state.error = null;
       state.selectedSessions = new Map();
@@ -375,7 +372,6 @@ export function createSessionsPage(
       applyListSnapshot(binding, snapshot);
     };
     const stopList = sessions.subscribeList(query, apply);
-    // A held archive changes row visibility without publishing a new list result.
     const stopArchiveVisibility = sessions.subscribe(() => apply(sessions.listSnapshot(query)));
     unsubscribeList = () => {
       stopList();
@@ -449,7 +445,6 @@ export function createSessionsPage(
     options: { force?: boolean; offset?: number; append?: boolean } = {},
   ): Promise<void> {
     if (listRequest) {
-      // Only the bound query may queue mutation invalidation in its managed owner.
       if (options.force && unsubscribeList) {
         void binding.sessions.refreshList({ ...binding.query, ...options });
       }
@@ -458,8 +453,6 @@ export function createSessionsPage(
     if (!captureRequestScope()) {
       return Promise.resolve();
     }
-    // Claim before refreshList publishes. Only this connection's completion may
-    // release the slot; the next query is read from page state, never queued here.
     const completion = createDeferredCore();
     const pending = completion.promise.finally(() => {
       if (listRequest !== pending) {
@@ -480,16 +473,42 @@ export function createSessionsPage(
     searchTimer = undefined;
   }
 
+  function navigateFilters() {
+    const search = new URLSearchParams();
+    if (state.statusFilter !== "active") {
+      search.set("status", state.statusFilter);
+    }
+    if (state.deviceFilter) {
+      search.set("device", state.deviceFilter);
+    }
+    application.navigate("sessions", search.size ? { search: `?${search}` } : undefined);
+  }
+
+  async function loadDevices() {
+    const scope = captureRequestScope();
+    if (!scope) {
+      return;
+    }
+    const options = await loadSessionDevices(scope);
+    if (isRequestScopeCurrent(scope)) {
+      state.deviceOptions = options;
+    }
+  }
+
   function updateFilters(next: Parameters<SessionsAdvancedFiltersProps["onFiltersChange"]>[0]) {
     state.activeMinutes = next.activeMinutes;
     state.limit = next.limit;
     state.includeGlobal = next.includeGlobal;
     state.includeUnknown = next.includeUnknown;
+    const deviceChanged = state.deviceFilter !== next.deviceFilter;
+    state.deviceFilter = next.deviceFilter;
     state.groupFilter = next.groupFilter;
     state.ownerFilter = next.ownerFilter;
     state.selectedSessions = new Map();
-    // Explicit filter edits leave deep-link mode; load the full roster.
     deepLinkSessionKey = null;
+    if (deviceChanged) {
+      navigateFilters();
+    }
     void refreshSessionList();
   }
 
@@ -501,14 +520,9 @@ export function createSessionsPage(
     clearSearchTimer();
     state.selectedSessions = new Map();
     deepLinkSessionKey = null;
-    // Route navigation changes the managed query; mask the old view's rows
-    // until its current list subscription publishes.
     state.loading = true;
     state.error = null;
-    application.navigate(
-      "sessions",
-      statusFilter === "active" ? undefined : { search: `?status=${statusFilter}` },
-    );
+    navigateFilters();
     synchronize();
   }
 
@@ -543,7 +557,6 @@ export function createSessionsPage(
       transcriptSearchAvailable: application.gateway.snapshot.phase === "connected",
       agentIdentityById: agentIdentityById(),
       personGroupingAvailable,
-      // Keep the stored Person preference while the owner roster is unavailable.
       groupBy:
         personGroupingAvailable || state.groupBy !== "person" ? state.groupBy : ("none" as const),
       categoryCatalog: categoryCatalog.read(),
@@ -566,6 +579,7 @@ export function createSessionsPage(
         params: { key: "", archivedOnly: true, deleteTranscript: true },
       }),
       deleteSelectedDisabledReason: selectedDeleteDisabledReason(),
+      onFiltersOpen: () => void loadDevices(),
       onFiltersChange: (next: Parameters<typeof updateFilters>[0]) => updateFilters(next),
       onClearFilters: () => {
         state.searchQuery = "";
@@ -574,6 +588,7 @@ export function createSessionsPage(
           limit: String(SESSIONS_PAGE_DEFAULT_LIMIT),
           includeGlobal: true,
           includeUnknown: false,
+          deviceFilter: null,
           groupFilter: null,
           ownerFilter: null,
         });
@@ -605,9 +620,7 @@ export function createSessionsPage(
         state.groupBy = mode;
         try {
           getSafeLocalStorage()?.setItem(GROUP_BY_STORAGE_KEY, mode);
-        } catch {
-          // Storage may be unavailable or full; the in-memory selection still applies.
-        }
+        } catch {}
       },
       onAssignCategory: groups.assign,
       onRequestNewCategory: (sessionKey?: string): void =>
@@ -707,7 +720,6 @@ export function createSessionsPage(
   });
   return {
     actions,
-    // Retire presentation waits without changing an issued mutation's settlement.
     observeCommandCompletion: <T>(completion: Promise<T>): Promise<T | void> =>
       Promise.race([completion, commandRetirement.promise]),
     setRouteData,

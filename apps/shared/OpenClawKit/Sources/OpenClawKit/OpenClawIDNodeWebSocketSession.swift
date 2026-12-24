@@ -1,9 +1,6 @@
 import Foundation
 import Synchronization
 
-/// One role per session: a node session runs over the node key and an operator session over a
-/// human (owner or member) key's tunnel. The Gateway decides each key's role; this session only
-/// refuses to send a connect for any other role.
 public final class OpenClawIDNodeWebSocketSession: WebSocketSessioning, Sendable {
     public enum Role: String, Sendable { case node, `operator` }
 
@@ -29,8 +26,6 @@ public final class OpenClawIDNodeWebSocketSession: WebSocketSessioning, Sendable
             tunnel: self.tunnel, origin: self.origin, request: request, role: self.role.rawValue))
     }
 
-    /// Separate worker ingress requires its own admission credential, not a Gateway
-    /// role upgrade. The fixed path and role cannot be used for chat/operator RPCs.
     public func prepareWorkerWebSocket() async throws -> WebSocketTaskBox {
         guard self.role == .node else { throw OpenClawIDNodeTransportError.wrongRoute }
         guard var components = URLComponents(url: self.origin, resolvingAgainstBaseURL: false) else {
@@ -46,8 +41,6 @@ public final class OpenClawIDNodeWebSocketSession: WebSocketSessioning, Sendable
         return WebSocketTaskBox(task: task)
     }
 
-    /// Opens an operator WebSocket for a local proxy and returns only after the Gateway
-    /// accepted the upgrade, so the proxy never acknowledges an unknown or refused upstream.
     public func prepareWebSocket(request: URLRequest) async throws -> WebSocketTaskBox {
         guard self.role == .operator else { throw OpenClawIDNodeTransportError.wrongRoute }
         let task = OpenClawIDNodeWebSocketTask(
@@ -112,7 +105,6 @@ actor OpenClawIDNodeWebSocketIO {
                     guard response.selectedProtocol == nil else {
                         throw OpenClawIDNodeTransportError.invalidHead
                     }
-                    await tunnel.received()
                 }
                 return reader
             } catch {
@@ -171,9 +163,6 @@ actor OpenClawIDNodeWebSocketIO {
             payload = .binary(bytes)
         @unknown default: throw OpenClawIDNodeTransportError.unsupportedOpcode
         }
-        // GatewayChannel sends JSON as binary; worker clients may send text. Both
-        // forms must prove the route-specific role before using the tunnel key. Node and
-        // worker connects carry no operator scopes; the Gateway caps an operator's scopes.
         if !self.connectSent {
             guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   object["type"] as? String == "req", object["method"] as? String == "connect",
@@ -183,17 +172,12 @@ actor OpenClawIDNodeWebSocketIO {
             else { throw OpenClawIDNodeTransportError.nodeRoleRequired }
             self.connectSent = true
         }
-        // The server fixes the role at handshake; later payloads are ordinary protocol
-        // messages, not fresh authentication. Avoid reparsing large worker frames here.
         let frame = try OpenClawIDNodeTunnelCodec.message(payload)
         let previous = self.writer
-        // Actor reentrancy alone does not preserve write order across await.
         let task = Task {
             if let previous { _ = try? await previous.value }
             try Task.checkCancellation()
             let reader = try await self.open()
-            // This is queue admission, not an assertion that a sent request can be
-            // retracted. Retiring an already-started write must not corrupt framing.
             if let lifetime, !lifetime.performIfActive({}, onFinish: {}) { throw CancellationError() }
             try Task.checkCancellation()
             do { try await reader.stream.write(frame) } catch {
@@ -223,7 +207,6 @@ actor OpenClawIDNodeWebSocketIO {
         guard let frame = try await reader.next(limit: OpenClawIDNodeTunnelProtocol.maximumFrameBytes) else {
             throw OpenClawIDNodeTransportError.closed
         }
-        await self.tunnel.received()
         do {
             switch try OpenClawIDNodeTunnelCodec.decodeMessage(frame) {
             case let .text(text): return .string(text)
@@ -240,7 +223,7 @@ actor OpenClawIDNodeWebSocketIO {
 
     func ping() async throws {
         _ = try await self.open()
-        try await self.tunnel.checkLiveness()
+        try await self.tunnel.ping()
     }
 
     func close(code: UInt16?, reason: String) async {
@@ -252,8 +235,6 @@ actor OpenClawIDNodeWebSocketIO {
         self.writer = nil
         if let reader = self.reader {
             let stream = reader.stream
-            // The close handshake is best effort, bounded even if the peer stops reading.
-            // Reset is the cancellation fallback; it must release a stalled write's lock.
             do {
                 try await openClawIDNodeDeadline(.seconds(1), clock: .init()) {
                     try await withTaskCancellationHandler {
@@ -262,8 +243,6 @@ actor OpenClawIDNodeWebSocketIO {
                         try await stream.write(OpenClawIDNodeTunnelCodec.message(.close(code, reason)))
                         try await stream.finish()
                     } onCancel: {
-                        // A queued writer may be waiting for an earlier, uncanceled write.
-                        // Interrupt the stream before the deadline joins that writer chain.
                         Task { await stream.reset(code: 4) }
                     }
                 }
@@ -321,7 +300,6 @@ private final class OpenClawIDNodeWebSocketTask: WebSocketRequestSending, Sendab
         Task {
             await self.io.close(
                 code: UInt16(exactly: closeCode.rawValue),
-                // Preserve lossy decoding so malformed close-reason bytes retain their diagnostic text.
                 // swiftlint:disable:next optional_data_string_conversion
                 reason: reason.map { String(decoding: $0, as: UTF8.self) } ?? "")
             self.taskState.withLock { $0 = .completed }

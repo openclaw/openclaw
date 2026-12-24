@@ -5,13 +5,15 @@ read_when:
 title: "Zalo"
 ---
 
-Status: experimental. Direct messages and group chats are both implemented. The [Capabilities](#capabilities) table below reflects verified behavior on Zalo Bot Creator / Marketplace bots.
+Status: experimental. The Zalo channel lets the Gateway run a Zalo bot for direct messages and group chats.
+
+This page covers **Zalo Bot Creator / Marketplace bots**. Zalo Official Account (OA) bots are a different product and may behave differently.
 
 ## Bundled plugin
 
-Zalo ships as a bundled plugin in current OpenClaw releases, so packaged builds do not need a separate install.
+Zalo is bundled with OpenClaw, so most installs need nothing extra.
 
-On an older build or a custom install that excludes Zalo, install the npm package directly:
+On a custom install that excludes Zalo, install the npm package:
 
 - Install: `openclaw plugins install @openclaw/zalo`
 - Pinned version: `openclaw plugins install @openclaw/zalo@<version>` (pin only for reproducible installs)
@@ -20,7 +22,7 @@ On an older build or a custom install that excludes Zalo, install the npm packag
 
 ## Quick setup
 
-1. Create a bot token at [https://bot.zaloplatforms.com](https://bot.zaloplatforms.com) (sign in, create a bot, configure settings). The token is `numeric_id:secret`. For Marketplace bots the usable runtime token may appear in the bot's welcome message.
+1. Create a bot at [https://bot.zaloplatforms.com](https://bot.zaloplatforms.com) and copy its token (`numeric_id:secret`). For Marketplace bots, the token may appear in the bot's welcome message.
 2. Set the token, either as env `ZALO_BOT_TOKEN=...` (default account only) or in config.
 3. Check `openclaw channels status --probe`; start the Gateway if it is offline. Config changes follow [hot reload](/gateway/configuration/hot-reload). If you changed the service environment, restart the Gateway to load it.
 4. Approve the pairing code on first DM contact (default DM policy is pairing).
@@ -43,30 +45,19 @@ Minimal config:
 }
 ```
 
-Multi-account: add more entries under `channels.zalo.accounts.<id>`, each with its own `botToken`/`name`. `channels.zalo.botToken` (flat, no `accounts`) is a legacy single-account shorthand. Prefer `accounts.<id>.*` for new configs.
+For several bots, add more entries under `channels.zalo.accounts.<id>`, each with its own `botToken` and `name`.
 
-## What it is
-
-Zalo is a Vietnam-focused messaging app. Its Bot API lets the Gateway run a bot for both 1:1 conversations and group chats. Replies go back to Zalo. The model never chooses channels.
-
-This page covers **Zalo Bot Creator / Marketplace bots**. **Zalo Official Account (OA) bots** are a different product surface and may behave differently. This page does not cover them.
-
-## How it works
-
-- Inbound messages are normalized into the shared channel envelope with media placeholders.
-- Replies always route back to the same Zalo chat. Quote-reply is not used (`replyToMode` is fixed off).
-- Long-polling (`getUpdates`) by default. Webhook mode available via `channels.zalo.webhookUrl`.
-- Groups require an @mention to trigger the bot. This is not configurable per channel.
+<a id="how-it-works" />
+<a id="what-it-is" />
 
 ## Limits
 
-| Limit                         | Value                                                                    |
-| ----------------------------- | ------------------------------------------------------------------------ |
-| Outbound text chunk size      | 2000 characters (Zalo API limit)                                         |
-| Media size (inbound/outbound) | `channels.zalo.mediaMaxMb`, default `5` MB                               |
-| Webhook request body          | 1 MB, 30s read timeout                                                   |
-| Webhook rate limit            | 120 requests / 60s per path+client IP, then HTTP 429                     |
-| Webhook replay tombstones     | 30 days, up to 20,000 completed events per account (keyed by message id) |
+| Limit                         | Value                                                    |
+| ----------------------------- | -------------------------------------------------------- |
+| Outbound text chunk size      | 2000 characters (Zalo API limit)                         |
+| Media size (inbound/outbound) | `channels.zalo.mediaMaxMb`, default `5` MB               |
+| Webhook request body          | 1 MB, 30s read timeout                                   |
+| Webhook rate limit            | 120 requests / 60s per path and client IP, then HTTP 429 |
 
 ## Access control
 
@@ -81,46 +72,39 @@ This page covers **Zalo Bot Creator / Marketplace bots**. **Zalo Official Accoun
 
 ### Groups
 
-Group chats are supported by the plugin (`chatTypes: ["direct", "group"]`) and gated by mention plus group policy:
+Groups always require an @mention. This cannot be changed. Group policy also applies:
 
 - `channels.zalo.groupPolicy`: `open` | `allowlist` | `disabled`.
 - `channels.zalo.groupAllowFrom` restricts which sender IDs can trigger the bot in groups. Falls back to `allowFrom` when unset.
-- Default resolution: when `channels.zalo` is configured, an unset `groupPolicy` resolves to `open`. When `channels.zalo` is missing entirely, runtime defaults to `allowlist`.
-- Reported real-world caveat: on some Marketplace-bot setups the bot could not be added to a group at all. If you hit that, verify with your bot's Zalo Bot Platform settings. It is a platform-side constraint, not an OpenClaw policy.
+- When `groupPolicy` is unset, it is `open` if `channels.zalo` is configured. Without a `channels.zalo` block, it is `allowlist`.
+- Some Marketplace bots cannot be added to a group at all. That is a Zalo restriction; check the bot's Zalo Bot Platform settings.
 
 ## Long-polling vs webhook
 
-- Default: long-polling (no public URL required). Ordinary messages are processed in order. An authorized sender can use `/stop` to interrupt a running turn without waiting for earlier messages to finish.
-- Webhook mode: set `channels.zalo.webhookUrl` and `channels.zalo.webhookSecret`.
-  - Webhook URL must use HTTPS.
-  - Webhook secret must be 8-256 characters.
-  - Zalo sends events with an `X-Bot-Api-Secret-Token` header, checked with a constant-time comparison.
-  - Gateway HTTP handles webhook requests at `channels.zalo.webhookPath` (defaults to the webhook URL's path).
-  - Requests must use `Content-Type: application/json` (or a `+json` media type).
-  - OpenClaw returns HTTP 200 only after it durably stores the raw event. Storage failures return HTTP 500. The durable `200` carries `x-openclaw-delivery-accepted: durable`. Reverse proxies can require that header to distinguish OpenClaw acceptance from a generic `200`. Authentication, validation, and storage-error responses omit it.
-  - getUpdates polling and webhook are mutually exclusive per Zalo API docs.
+- Default: long-polling. No public URL is required.
+- Webhook mode: set `channels.zalo.webhookUrl` and `channels.zalo.webhookSecret`. Zalo does not allow polling and a webhook at the same time.
+  - The URL must use HTTPS, and the secret must be 8-256 characters.
+  - The Gateway listens at `channels.zalo.webhookPath`, which defaults to the path of the webhook URL.
+  - Zalo sends the secret in the `X-Bot-Api-Secret-Token` header. A proxy must keep that header and `Content-Type: application/json`.
+  - A `200` with the header `x-openclaw-delivery-accepted: durable` means OpenClaw stored the event. A storage failure returns HTTP 500.
 
-## Supported message types
+An authorized sender can send `/stop` to interrupt a running turn.
 
-- Text: full support, chunked to 2000 characters.
-- Unsupported inbound events (such as link previews): available text follows normal authorization and agent processing. Events without usable text are logged at the default log level with resend guidance; no automatic reply is sent.
-- Media: inbound/outbound, capped by `mediaMaxMb`.
-- Photo captions: truncated to fit the 2000-character limit, including polling replies.
-- Reactions, threads, polls, native commands: not supported by the plugin.
-- Streaming: the plugin declares block-streaming capability. Zalo has no dedicated outbound queue/merge-text tuning knobs, unlike some other regional channels. Verify current behavior in your environment if this matters for your use case.
+<a id="supported-message-types" />
 
 ## Capabilities
 
-| Feature                  | Status                            |
-| ------------------------ | --------------------------------- |
-| Direct messages          | Supported                         |
-| Groups                   | Supported (mention-gated)         |
-| Media (inbound/outbound) | Supported, capped by `mediaMaxMb` |
-| Reactions                | Not supported                     |
-| Threads                  | Not supported                     |
-| Polls                    | Not supported                     |
-| Native commands          | Not supported                     |
-| Reply-to / quote         | Not used (fixed off)              |
+| Feature                  | Status                                                       |
+| ------------------------ | ------------------------------------------------------------ |
+| Direct messages          | Supported                                                    |
+| Groups                   | Supported (mention required)                                 |
+| Text                     | Supported, chunked to 2000 characters                        |
+| Media (inbound/outbound) | Supported, capped by `mediaMaxMb`                            |
+| Photo captions           | Supported, cut to 2000 characters                            |
+| Link previews            | Text only. An event without text is logged and gets no reply |
+| Reply-to / quote         | Not used                                                     |
+| Reactions, threads       | Not supported                                                |
+| Polls, native commands   | Not supported                                                |
 
 ## Delivery targets (CLI/cron)
 
@@ -144,7 +128,7 @@ openclaw message send --channel zalo --target group:987654321 --message "hi"
 - Confirm the webhook URL uses HTTPS
 - Confirm the secret is 8-256 characters
 - Confirm the gateway HTTP endpoint is reachable on the configured path
-- Confirm getUpdates polling is not also running (they are mutually exclusive)
+- Confirm no other process is polling with the same token
 - A burst of requests can return HTTP 429 (120 requests / 60s per path+IP). Back off and retry
 
 ## Configuration reference
@@ -170,9 +154,7 @@ Full configuration: [Configuration](/gateway/configuration)
 | `channels.zalo.accounts.<id>.responsePrefix` | Outbound response prefix override                 | -                     |
 | `channels.zalo.defaultAccount`               | Default account when multiple are configured      | `default`             |
 
-`channels.zalo.botToken`, `channels.zalo.dmPolicy`, and other flat top-level keys are the legacy single-account shorthand for the fields above. Both forms are supported.
-
-Env option: `ZALO_BOT_TOKEN=...` resolves the default account's token only.
+The flat keys, such as `channels.zalo.botToken` and `channels.zalo.dmPolicy`, are a legacy shorthand for a single account. Both forms work.
 
 ## Related
 

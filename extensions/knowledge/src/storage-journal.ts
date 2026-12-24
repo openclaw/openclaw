@@ -7,8 +7,8 @@ import {
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import type { AttachInput } from "./attachment-contract.js";
-import { attachChunk } from "./attachments.js";
-import { fileStamp, settledStamp } from "./evidence-files.js";
+import { attachChunks } from "./attachments.js";
+import { fileStamp } from "./evidence-files.js";
 import type { GitChange } from "./git-history.js";
 import { SourceCheckInput, type SourceIdentity } from "./ingestion-contract.js";
 import { releaseSupersessionGuards } from "./lifecycle.js";
@@ -27,35 +27,57 @@ import {
 } from "./storage-types.js";
 import { checkpointKey } from "./store-manifest.js";
 import { textWindow } from "./text-window.js";
-import { cachePublishedRecords } from "./vault-scan.js";
+import { cachePublishedRecords, settleCatalogPublication } from "./vault-scan.js";
 import { digest } from "./vault.js";
-/** Journal reads and recovery: resume, history, revisions, mutation receipts and source checks. */
 export class StorageJournal extends StorageBase {
   async attach(input: AttachInput, access: VaultAccess) {
+    return (await this.attachMany([input], access))[0]!;
+  }
+  async attachMany(
+    inputs: AttachInput[],
+    access: VaultAccess,
+    recoveryFileIds?: ReadonlyMap<string, string>,
+  ) {
     access.assertCurrent();
     if (!this.config.writesEnabled) {
       throw new Error("Knowledge writes are disabled.");
     }
-    if (input.expectedVaultId && input.expectedVaultId !== this.config.vaultId) {
+    if (
+      inputs.some((input) => input.expectedVaultId && input.expectedVaultId !== this.config.vaultId)
+    ) {
       throw new Error("Connected vault changed; do not upload this file here.");
     }
+    if (new Set(inputs.map((input) => input.requestId)).size !== inputs.length) {
+      throw new Error("Only one chunk per attachment request can be submitted together.");
+    }
+    if (!inputs.length) {
+      return [];
+    }
     await this.initialize(access);
-    this.assertReadable();
-    return this.store.withDatabase((db) => {
-      const before = this.identity(db, new PublicationFiles(this.config.root));
-      return attachChunk(
-        db,
-        this.config.root,
-        scopeKey(access.scope),
-        input,
-        () => access.assertCurrent(),
-        this.hook,
-        () => {
-          this.assertCheckpoint(db, before);
+    const results = [];
+    for (let offset = 0; offset < inputs.length; offset += 64) {
+      const group = inputs.slice(offset, offset + 64);
+      results.push(
+        ...this.store.withDatabase((db) => {
           this.assertNoPendingPublication(db);
-        },
+          const before = this.identity(db, new PublicationFiles(this.config.root));
+          return attachChunks(
+            db,
+            this.config.root,
+            scopeKey(access.scope),
+            group,
+            () => access.assertCurrent(),
+            this.hook,
+            () => {
+              this.assertCheckpoint(db, before);
+              this.assertNoPendingPublication(db);
+            },
+            recoveryFileIds,
+          );
+        }),
       );
-    });
+    }
+    return results;
   }
   resume(access: VaultAccess, requested: string): Receipt {
     access.assertCurrent();
@@ -117,29 +139,35 @@ export class StorageJournal extends StorageBase {
       this.assertCheckpoint(db, plan.before);
       const verified = new Map<string, string>();
       const scopedRoot = path.join(files.root, plan.scope);
+      const scanCache = this.real.scanCache(scopedRoot);
       const rememberStamp = (relative: string) => {
-        if (plan.originals) {
-          const stamp = fileStamp(scopedRoot, relative);
-          if (settledStamp(stamp)) {
-            verified.set(relative, stamp);
-          }
+        if (plan.originals || scanCache.preview) {
+          verified.set(relative, fileStamp(scopedRoot, relative));
         }
       };
       try {
-        // A reused immutable source is not a file change, but is still fenced on replay.
         const destinations = new Set(plan.changes.map((change) => change.path));
         for (const [p, raw] of Object.entries(plan.descriptors ?? {})) {
           if (!destinations.has(`${plan.scope}/${p}`) && files.read(`${plan.scope}/${p}`) !== raw) {
             throw new Error("conflict");
           }
         }
-        for (const change of plan.changes) {
-          access.assertCurrent();
-          files.publish(
-            change,
-            (stage) => this.hook(`${stage}:${change.path}`),
+        const publish = (changes: typeof plan.changes) =>
+          files.publishGroup(
+            changes,
             Boolean(plan.members),
+            access.assertCurrent,
+            (stage, change) => this.hook(stage + ":" + change.path),
           );
+        let start = 0;
+        for (const [index, change] of plan.changes.entries()) {
+          if (change.before !== null || change === manifestChange) {
+            if (index > start) {
+              publish(plan.changes.slice(start, index));
+            }
+            publish([change]);
+            start = index + 1;
+          }
         }
         this.hook("before-receipt");
         for (const [p, raw] of Object.entries(plan.descriptors ?? {})) {
@@ -182,7 +210,6 @@ export class StorageJournal extends StorageBase {
       }
       const after = JSON.stringify(plan.after),
         serializedReceipt = JSON.stringify(receipt);
-      // The publication hands its bounded excerpt to the exact-byte Git outbox.
       const excerptPath = plan.rememberPlan && `${plan.scope}/artifacts/${requestId}/excerpt.txt`;
       const gitChanges: GitChange[] = [...gitFiles].map(([file, raw]) => ({ path: file, raw }));
       for (const [relative, fileHash] of Object.entries(plan.originals ?? {})) {
@@ -194,8 +221,6 @@ export class StorageJournal extends StorageBase {
           : null;
       this.hook("before-settlement");
       access.assertCurrent();
-      // The accepted intent remains durable while files are published. The worker
-      // serializes publication; only receipt settlement needs SQLite's write lock.
       const result = runSqliteImmediateTransactionSync(
         db,
         () => {
@@ -256,13 +281,23 @@ export class StorageJournal extends StorageBase {
         },
         { operationLabel: "knowledge.resume" },
       );
-      if (result.state === "published" && verified.size) {
-        cachePublishedRecords(
-          this.real.scanCache(scopedRoot),
-          plan.records ?? [plan.record],
+      if (result.state === "published") {
+        const records = plan.records ?? [plan.record];
+        if (plan.originals) {
+          cachePublishedRecords(scanCache, records, verified, plan.descriptors ?? {});
+        }
+        settleCatalogPublication(
+          scanCache,
+          records,
           verified,
-          plan.descriptors ?? {},
+          plan.changes.flatMap((change) =>
+            change.path.startsWith(plan.scope + "/")
+              ? [change.path.slice(plan.scope.length + 1)]
+              : [],
+          ),
         );
+      } else {
+        scanCache.preview = undefined;
       }
       return result;
     });
@@ -283,8 +318,6 @@ export class StorageJournal extends StorageBase {
   history(access: VaultAccess, input: { offset?: number; limit?: number; id?: string }) {
     access.assertCurrent();
     return this.store.withDatabase((db) => {
-      // Pending manifests may be either side of the retained publication. Never
-      // allow a different vault to inherit operational history at the same path.
       const pending = db
         .prepare("SELECT plan FROM mutations WHERE state!='published' LIMIT 1")
         .get();
@@ -464,7 +497,7 @@ export class StorageJournal extends StorageBase {
       throw new Error("Invalid source identity.");
     }
     await this.initialize(access);
-    this.history(access, { limit: 1 }); // Same identity and pending-manifest fence as recovery reads.
+    this.history(access, { limit: 1 });
     const row = this.store.withDatabase((db) => this.sourceRow(db, scopeKey(access.scope), input));
     access.assertCurrent();
     return {

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { Value } from "typebox/value";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -7,6 +8,10 @@ import {
   listSessionParticipantsReadOnly,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import {
+  assertOwnedTranscriptWriteCommit,
+  withOwnedSessionTranscriptWrites,
+} from "../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 
@@ -31,9 +36,13 @@ import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js"
 import { waitForSessionParticipantRecording } from "../sessions/session-participant-recording.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
+import { createSteeredCliMessageInjection } from "./cli-runner/execute-plugin.steered-transcript.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "./embedded-agent-runner/run/attempt-queue-message.js";
 import type { EmbeddedAgentQueueMessageOptions } from "./embedded-agent-runner/runs.js";
-import { testing as embeddedRunsTesting } from "./embedded-agent-runner/runs.test-support.js";
+import {
+  createEmbeddedRunHandle,
+  testing as embeddedRunsTesting,
+} from "./embedded-agent-runner/runs.test-support.js";
 import {
   activeRun,
   createSessionsSendTestCaller,
@@ -50,6 +59,7 @@ import {
 } from "./sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+import { trySessionsSendActiveRunDelivery } from "./tools/sessions-send-tool.delivery.js";
 import { createSessionsSendTool } from "./tools/sessions-send-tool.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -102,6 +112,179 @@ beforeEach(() => {
 afterEach(() => {
   resetGatewayWorkAdmission();
   embeddedRunsTesting.resetActiveEmbeddedRuns();
+});
+
+it.each(["current", "revoked"] as const)(
+  "checks a %s parent writer independently of active child steering",
+  async (writer) => {
+    const childKey = "agent:leasing-ops:subagent:steering-child";
+    const { dir, scope, testConfig } = await steeringFixture(childKey);
+    const parent = {
+      agentId: scope.agentId,
+      sessionKey: "agent:leasing-ops:main",
+      sessionId: "parent-session",
+      storePath: scope.storePath,
+    };
+    await upsertSessionEntryCore(parent, { sessionId: parent.sessionId, updatedAt: 1 });
+    await upsertSessionEntryCore(scope, {
+      sessionId: scope.sessionId,
+      updatedAt: Date.now(),
+      spawnedBy: parent.sessionKey,
+    });
+    const queued = await activeRun(childKey, {
+      config: testConfig,
+      requesterSessionKey: parent.sessionKey,
+    });
+    const tool = sendTool(testConfig, parent.sessionKey);
+    const assertParent = vi.fn(() => {
+      if (writer === "revoked") {
+        throw new Error("parent writer revoked");
+      }
+    });
+    await withOwnedSessionTranscriptWrites(
+      {
+        sessionTarget: parent,
+        assertCommitAllowed: assertParent,
+        withTranscriptWrite: async (write) => await write(),
+      },
+      async () => {
+        const result = await withGatewayToolCallerIdentity(
+          createSessionsSendTestCaller(parent.sessionKey),
+          () =>
+            tool.execute("steer-child", {
+              mode: "steer",
+              sessionKey: childKey,
+              message: "check the latest revision",
+              timeoutSeconds: 0,
+            }),
+        );
+        expect(assertParent).toHaveBeenCalled();
+        if (writer === "revoked") {
+          expect(result.details).toMatchObject({ status: "error", error: "parent writer revoked" });
+          return;
+        }
+        expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "steered" });
+        assertOwnedTranscriptWriteCommit(parent);
+        expect(() => assertOwnedTranscriptWriteCommit(scope)).toThrow(
+          "session writer claim changed",
+        );
+      },
+    );
+    if (writer === "revoked") {
+      expect(queued).not.toHaveBeenCalled();
+      expect(userEntries(scope, dir)).toHaveLength(0);
+    } else {
+      expect(queued).toHaveBeenCalledOnce();
+      expect(userEntries(scope, dir)).toMatchObject([
+        { content: expect.stringContaining("check the latest revision") },
+      ]);
+    }
+    expect(userEntries(parent, dir)).toHaveLength(0);
+    expect(callGatewayMock.mock.calls.some(([req]) => req.method === "agent")).toBe(false);
+  },
+);
+
+it("saves a correction sent as the owner under the busy worker's writer", async () => {
+  const workerKey = "agent:leasing-ops:dashboard:worker";
+  const { dir, scope, testConfig } = await steeringFixture(workerKey);
+  const sender = { ...scope, sessionKey: "agent:leasing-ops:main", sessionId: "sender-session" };
+  await activeRun(workerKey, { config: testConfig, requesterSessionKey: sender.sessionKey });
+  const message = "use the South warehouse";
+  const result = await withOwnedSessionTranscriptWrites(
+    {
+      sessionTarget: sender,
+      assertCommitAllowed: () => {},
+      withTranscriptWrite: async (write) => await write(),
+    },
+    () =>
+      withGatewayToolCallerIdentity(createSessionsSendTestCaller(sender.sessionKey), () =>
+        trySessionsSendActiveRunDelivery(
+          {
+            cfg: testConfig,
+            callGateway: callGatewayMock,
+            runId: "owner-correction",
+            mode: "steer",
+            sendParams: {
+              message,
+              agentId: scope.agentId,
+              inputProvenance: { kind: "external_user", sourceTool: "sessions_send" },
+              sourceReplyDeliveryMode: "automatic",
+            },
+            sessionKey: workerKey,
+            sessionStoreTarget: { ...scope, canonicalKey: workerKey },
+          },
+          false,
+        ),
+      ),
+  );
+  expect(result).toEqual({
+    ok: true,
+    runId: "owner-correction",
+    targetDisposition: "steered",
+    steeredRunId: expect.any(String),
+  });
+  expect(userEntries(scope, dir)).toMatchObject([{ content: message }]);
+});
+
+it("tells the sender when a busy CLI worker has not read its correction yet", async () => {
+  const workerKey = "agent:leasing-ops:dashboard:worker";
+  const { dir, scope, testConfig } = await steeringFixture(workerKey);
+  const written = createDeferred();
+  const read = createDeferred();
+  await setSessionsSendTestActiveRun(
+    scope.sessionId,
+    {
+      ...createEmbeddedRunHandle(),
+      messageInjectionV2: createSteeredCliMessageInjection({
+        getInjection: () => ({
+          isAvailable: () => true,
+          queueMessage: async (_text, withCurrent, options) => {
+            await withCurrent(() => {});
+            options?.onInputWritten?.();
+            written.resolve();
+            await read.promise;
+          },
+        }),
+        signal: new AbortController().signal,
+        context: {
+          params: { runId: "busy-worker", cwd: dir, workspaceDir: dir },
+          backendResolved: { id: "claude-cli" },
+        },
+      }),
+    },
+    workerKey,
+    requesterKey,
+    testConfig,
+    scope.storePath,
+  );
+  const tool = sendTool(testConfig);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const send = withGatewayToolCallerIdentity(createSessionsSendTestCaller(requesterKey), () =>
+      tool.execute("unread-correction", {
+        mode: "steer",
+        sessionKey: workerKey,
+        message: "use the South warehouse",
+        timeoutSeconds: 0,
+      }),
+    );
+    await Promise.race([written.promise, send]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const { details } = await send;
+    expect(details).toMatchObject({
+      status: "accepted",
+      targetDisposition: "steered",
+      sessionKey: workerKey,
+      note: expect.stringContaining("not confirmed as read yet"),
+    });
+    expect(Value.Check(tool.outputSchema!, details)).toBe(true);
+    expect(userEntries(scope, dir)).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+    read.resolve();
+  }
+  await vi.waitFor(() => expect(userEntries(scope, dir)).toHaveLength(1));
+  expect(callGatewayMock.mock.calls.some(([request]) => request.method === "agent")).toBe(false);
 });
 
 it.each(["idle target", "missing", "different", "different account", "attach session"] as const)(
@@ -160,7 +343,6 @@ it.each(["idle target", "missing", "different", "different account", "attach ses
           timeoutSeconds: 0,
         }),
     );
-    // Mail carries no requester authority: another requester's steer joins the running turn.
     const joins = identity !== "idle target" && identity !== "missing";
     expect(result.details).toMatchObject({
       status: "accepted",
@@ -182,9 +364,7 @@ it.each([
   ["steer", true, false, true, false, false],
   ["steer", false, true, false, false, false],
   [undefined, false, false, false, true, false],
-  // A parent's default send must still reach its busy child's current run.
   [undefined, false, false, false, true, true],
-  // A peer's default send (no timeoutSeconds) does not wait, so it joins the busy run too.
   [undefined, false, false, false, false, true],
 ] as const)(
   "persists steering provenance: mode=%s alternateStore=%s hiddenRun=%s refreshedDisplay=%s ownChild=%s defaultTimeout=%s",
@@ -227,7 +407,6 @@ it.each([
     const prompt = session.prompt("wait for another session");
     const pending: Promise<unknown>[] = [prompt];
     try {
-      // Dispatch can await transport initialization; synchronize on provider entry.
       await Promise.race([initialResponseStarted.promise, prompt]);
       expect(streamMocks.streamSimple).toHaveBeenCalledOnce();
       const queueMessage = vi.fn(
@@ -287,8 +466,6 @@ it.each([
         }),
       );
       pending.push(send);
-      // The receipt returns at acceptance, with no time passing, while the
-      // receiver still holds the input for its next model boundary.
       const result = await send;
       expect(session.pendingMessageCount).toBe(1);
       expect(userEntries(scope, dir)).toHaveLength(1);
@@ -337,12 +514,72 @@ it.each([
       }
     } finally {
       vi.useRealTimers();
-      // Release even a late provider callback, then join work before fixture teardown.
       closing = true;
       held.release();
       await session.abort();
       await Promise.allSettled(pending);
       clearAgentRunContext(runId);
     }
+  },
+);
+
+it.each(["read-only", "full"] as const)(
+  "a %s sender's steer into a full-access target keeps its mode",
+  async (senderMode) => {
+    const targetKey = "agent:leasing-ops:dashboard:active-target";
+    const {
+      scope: { storePath },
+      testConfig,
+    } = await steeringFixture(targetKey, false, 1);
+    await upsertSessionEntryCore(
+      { agentId: "re-portal", sessionKey: requesterKey, storePath },
+      { sessionId: "requester-session", updatedAt: 1 },
+    );
+    const queue = await activeRun(targetKey, {
+      config: testConfig,
+      requesterSessionKey: requesterKey,
+    });
+    callGatewayMock.mockImplementation(async ({ method }: { method?: string }) =>
+      method === "agent" ? { runId: "ceiling-run", status: "accepted", acceptedAt: 1 } : undefined,
+    );
+    const tool = createSessionsSendTool({
+      agentSessionKey: requesterKey,
+      agentChannel: "telegram",
+      callGateway: callGatewayMock,
+      config: testConfig,
+      sessionPermissionPolicy: { root: "/workspace", mode: senderMode },
+    });
+    const caller = createSessionsSendTestCaller(requesterKey);
+    const result = await withGatewayToolCallerIdentity(
+      { ...caller, requesterOrigin: { ...caller.requesterOrigin, senderId: "bob" } },
+      () =>
+        tool.execute("ceiling-steer", {
+          mode: "steer",
+          sessionKey: targetKey,
+          message: "clean up the build directory",
+          timeoutSeconds: 0,
+        }),
+    );
+    const admissions = callGatewayMock.mock.calls.filter(([request]) => request.method === "agent");
+    if (senderMode === "full") {
+      expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "steered" });
+      expect(admissions).toHaveLength(0);
+      return;
+    }
+    expect(result.details, JSON.stringify(result.details)).toMatchObject({
+      status: "accepted",
+      targetDisposition: "queued",
+    });
+    expect(queue).not.toHaveBeenCalled();
+    expect(admissions).toHaveLength(1);
+    const request = admissions[0]?.[0] as {
+      params: { message: string };
+      agentToolCaller?: { senderPermissionMode?: string };
+    };
+    expect(request.agentToolCaller?.senderPermissionMode).toBe("read-only");
+    expect(request.params.message).toContain(
+      `This request came from session ${requesterKey}, which runs in Read only.`,
+    );
+    expect(request.params.message).toContain("clean up the build directory");
   },
 );

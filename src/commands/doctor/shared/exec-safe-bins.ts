@@ -19,9 +19,7 @@ import {
 import { getTrustedSafeBinDirs, isTrustedSafeBinPath } from "../../../infra/exec-safe-bin-trust.js";
 
 type ExecSafeBinCoverageHit = {
-  /** Config scope that owns the safeBins entry. */
   scopePath: string;
-  /** Normalized binary name from safeBins. */
   bin: string;
   kind: "missingProfile" | "riskySemantics";
   isInterpreter?: boolean;
@@ -37,11 +35,8 @@ type ExecSafeBinScopeRef = {
 };
 
 type ExecSafeBinTrustedDirHintHit = {
-  /** Config scope that owns the safeBins entry. */
   scopePath: string;
-  /** Binary name configured in safeBins. */
   bin: string;
-  /** Resolved executable path outside trusted safe-bin directories. */
   resolvedPath: string;
 };
 

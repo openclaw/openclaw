@@ -51,6 +51,7 @@ import {
   resolveApiKeyForProviderCore as resolveAuth,
   resolveEnvApiKey,
 } from "./model-auth.js";
+import { scopeModelCatalogAuth } from "./model-catalog-auth-scope.js";
 
 function withAuthState(
   run: Parameters<typeof withOpenClawTestState>[1],
@@ -115,7 +116,6 @@ vi.mock("./model-auth-env-vars.js", () => {
 
 vi.mock("../plugins/plugin-metadata-snapshot-required.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-metadata-snapshot-required.js")>()),
-  // Marker caches must read the same fixture policy as auth lookup from their first use.
   listKnownProviderAuthEnvVarNamesRuntime: () => [
     ...new Set(Object.values(providerEnvCandidates).flat()),
   ],
@@ -800,7 +800,6 @@ describe("resolveApiKeyForProviderCore — per-entry apiKey as profile ID refere
   });
 
   it("resolves profile reference even when provider sets auth: api-key explicitly (regression for clawsweeper P3)", async () => {
-    // Regression: explicit API-key mode must not send the profile ID as the bearer.
     const resolved = await resolveAuth({
       provider: "openrouter-minimax",
       cfg: {
@@ -853,6 +852,24 @@ describe("resolveApiKeyForProviderCore — per-entry apiKey as profile ID refere
     "rejects invalid $provider binding instead of sending a profile ID as a bearer",
     async ({ error, ...input }) => {
       await expect(resolveAuth(input)).rejects.toThrow(error);
+      const [profileId, credential] = Object.entries(input.store.profiles)[0]!;
+      const config: OpenClawConfig = {
+        ...input.cfg,
+        tools: {
+          media: {
+            models: [
+              { provider: credential.provider, profile: profileId, capabilities: ["audio"] },
+            ],
+          },
+        },
+      };
+      await expect(
+        resolveAuth({
+          ...input,
+          cfg: config,
+          store: scopeModelCatalogAuth({ config, store: input.store }),
+        }),
+      ).rejects.toThrow(error);
     },
   );
 });

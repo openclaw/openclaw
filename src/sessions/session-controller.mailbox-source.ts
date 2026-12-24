@@ -1,5 +1,4 @@
 import type { FollowupQueueDisposition } from "../auto-reply/get-reply-options.types.js";
-/** Exact input identity and custody; scheduling remains with the mailbox selector. */
 import type { FollowupRun, QueueSettings } from "../auto-reply/reply/queue/types.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -8,11 +7,13 @@ import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
+  type ReplyMessageInjectionTarget,
   type SessionControllerInput,
   type SessionControllerSourceCustody,
   type SessionControllerSourceInjection,
   type SessionControllerWithdrawalHold,
   inputCancellation,
+  replyMessageInjectionTargetOwner,
 } from "./session-controller.contracts.js";
 import { logSessionControllerPhase } from "./session-controller.diagnostics.js";
 import {
@@ -36,8 +37,6 @@ export function bindSessionControllerSource(
   }
   input.sourceAdapter?.authority?.assertCurrent?.();
   input.sourceAdapter?.signal?.throwIfAborted();
-  // A continuation binds its recorded requester here, before the mailbox can start it.
-  // Unattributed system work has no operatorAuthority; never infer the session owner.
   if (source.operatorAuthority) {
     input.sourceAdapter ??= {};
     input.sourceAdapter.initiatingPersonalOperator ??= source.operatorAuthority;
@@ -51,16 +50,51 @@ export function isSessionControllerSourceQueued(input: SessionControllerInput): 
   return input.phase === "preparing" || input.phase === "waiting" || input.phase === "injecting";
 }
 
-/**
- * Releases successors only after this reservation can no longer inject ahead of them:
- * its native acceptance, its settled outcome, a turn claim, or its retirement.
- */
+export function hasEarlierWaitingInput(input: SessionControllerInput): boolean {
+  return input.mailbox.entries.some(
+    (earlier) =>
+      earlier.sequence < input.sequence &&
+      isSessionControllerSourceQueued(earlier) &&
+      !earlier.claim &&
+      !earlier.injection?.accepted &&
+      !earlier.retirementRequested &&
+      !earlier.abortSignal.aborted,
+  );
+}
+
 export function settleSessionControllerSourceInjectionOrder(
   input: SessionControllerInput,
   consumed: boolean,
 ): void {
   input.injectionAttempted = true;
   input.injectionOrder.settle(consumed);
+}
+
+const publishedTurns = new WeakSet<SessionControllerInput>();
+
+export function publishSessionControllerTurn(
+  input: SessionControllerInput,
+  reason: "mailbox" | "agent.input.queued" = "mailbox",
+): void {
+  if (
+    input.sourceAdapter?.projectSessionActive === false ||
+    publishedTurns.has(input) ||
+    input.retirementRequested ||
+    input.abortSignal.aborted
+  ) {
+    return;
+  }
+  publishedTurns.add(input);
+  const publish = (reasonToPublish: string) =>
+    emitSessionLifecycleEvent({
+      sessionKey: input.mailbox.key,
+      agentId: input.target?.agentId,
+      reason: reasonToPublish,
+      scope: "runtime",
+    });
+  const settled = () => publish("mailbox");
+  void input.settlement.promise.then(settled, settled);
+  publish(reason);
 }
 
 export function notifySessionControllerInputSteering(input: SessionControllerInput): void {
@@ -72,10 +106,29 @@ export function notifySessionControllerInputSteering(input: SessionControllerInp
   });
 }
 
-/** Retains an early source through the exact native outcome, not just its ACK. */
+/** Marks a queued input as waiting behind a stuck turn and asks clients to reread its row. */
+export function markSessionControllerInputQueuedBehindStuckRun(
+  input: SessionControllerInput,
+): void {
+  if (input.queuedBehindStuckRun) {
+    return;
+  }
+  input.queuedBehindStuckRun = true;
+  emitSessionLifecycleEvent({
+    sessionKey: input.mailbox.key,
+    agentId: input.mailbox.owner.target?.agentId,
+    reason: "agent.input.queue-status",
+    scope: "runtime",
+  });
+}
+
 export function beginSessionControllerSourceInjection(
   input: SessionControllerInput,
-  options: { keepOrderOnDecline?: boolean; retryWithdrawnSteer?: boolean } = {},
+  options: {
+    keepOrderOnDecline?: boolean;
+    retryWithdrawnSteer?: boolean;
+    target?: ReplyMessageInjectionTarget;
+  } = {},
 ): SessionControllerSourceInjection {
   if (
     input.source?.operatorAuthority?.participationCeiling !== undefined ||
@@ -93,7 +146,7 @@ export function beginSessionControllerSourceInjection(
     input.custody.cancellationRetired ||
     input.abortSignal.aborted
   ) {
-    return { admit: async () => false, accepted() {}, finish() {} };
+    return { admit: async () => false, submitted() {}, accepted() {}, finish() {} };
   }
   const phase = input.phase;
   const olderReservations = input.mailbox.entries
@@ -101,7 +154,7 @@ export function beginSessionControllerSourceInjection(
       (entry) =>
         entry.sequence < input.sequence && entry.phase !== "consumed" && entry.claim === undefined,
     )
-    .map((entry) => entry.injectionOrder.settled);
+    .map((entry) => entry.injectionOrder.submitted);
   const predecessor =
     input.policy.mode === "interrupt" || olderReservations.length === 0
       ? Promise.resolve(true)
@@ -112,8 +165,6 @@ export function beginSessionControllerSourceInjection(
     settled: predecessor.then(() => outcome.promise),
     settle: outcome.resolve,
   };
-  // Install custody before any await. Neither withdrawal nor a turn claim may
-  // take this source until the captured native attempt proves its outcome.
   input.injectionAttempted = true;
   input.injection = pending;
   input.phase = "injecting";
@@ -132,6 +183,9 @@ export function beginSessionControllerSourceInjection(
   });
   let started = false;
   let finished = false;
+  // Retries supply a target up front. Channel steering binds it on acceptance,
+  // before source retirement can clear the steer-now control.
+  let receivingTurn = options.target?.[replyMessageInjectionTargetOwner].ownerSettlement;
   const finish = (consumed: boolean) => {
     if (finished || input.injection !== pending) {
       return;
@@ -153,6 +207,9 @@ export function beginSessionControllerSourceInjection(
     input.phase = phase;
     if (phase === "waiting" && input.custody.rpcAccepted) {
       notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+    }
+    if (consumed) {
+      input.consumingTurnSettlement = receivingTurn;
     }
     pending.settle(consumed);
     if (
@@ -218,17 +275,20 @@ export function beginSessionControllerSourceInjection(
         throw error;
       }
     },
+    submitted() {
+      if (started && !finished && input.injection === pending) {
+        input.injectionOrder.submit();
+      }
+    },
     accepted(accepted, steerNow) {
       if (!started || finished || input.injection !== pending) {
         return;
       }
       if (accepted) {
-        // Native acceptance releases successors; final settlement alone decides replay custody.
-        // Native commits can depend on later input, e.g. an answer to a pending question.
         settleSessionControllerSourceInjectionOrder(input, true);
         pending.accepted = true;
+        receivingTurn ??= steerNow?.target[replyMessageInjectionTargetOwner].ownerSettlement;
         input.steerNow = steerNow ?? input.steerNow;
-        // Accepted input changes the chat's pending rows without a transcript append.
         notifySessionControllerInputSteering(input);
       }
     },
@@ -241,7 +301,6 @@ export function retireSessionControllerSourceCancellation(input: SessionControll
   notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
 }
 
-/** Resolve inline/reset policy on the original input before publishing runnable work. */
 export function updateSessionControllerSourcePolicy(
   input: SessionControllerInput,
   requestedPolicy: QueueSettings,
@@ -272,7 +331,6 @@ export function updateSessionControllerSourcePolicy(
   }
 }
 
-/** Retain already-started source work independently of cancellation or turn selection. */
 export function trackSessionControllerSourceWork(
   input: SessionControllerInput,
   work: Promise<unknown>,
@@ -297,7 +355,6 @@ export function trackSessionControllerSourceWork(
   });
 }
 
-/** Publish the live-state change while the exact source still owns its retained cleanup. */
 export function markSessionControllerInputRetiring(input: SessionControllerInput): void {
   if (!input.retirementRequested) {
     input.retirementRequested = true;
@@ -307,7 +364,6 @@ export function markSessionControllerInputRetiring(input: SessionControllerInput
   }
 }
 
-/** Cancellation is not settlement of a native write, source adoption, or selected turn. */
 export function retireSessionControllerInput(input: SessionControllerInput): void {
   if (input.phase === "consumed") {
     return;
@@ -324,7 +380,6 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
   ) {
     return;
   }
-  // An unstarted producer must leave its claim wait before its cleanup can settle.
   const reject = input.reject;
   input.reject = undefined;
   reject?.(
@@ -361,7 +416,6 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
   if (input.mailbox.priority === input) {
     input.mailbox.priority = undefined;
   }
-  // Only an injection not yet started can truthfully be rejected by cancellation.
   injection?.settle(false);
   const dispose = input.custody.disposeSource;
   input.custody.disposeSource = undefined;
@@ -382,8 +436,6 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
     }
     input.mailbox.wake();
   };
-  // The receipt remains rejecting for callers; this observer prevents unhandled rejection
-  // when a source has no stop/reset waiter.
   void input.settlement.promise.catch(() => {});
   try {
     dispose?.();
@@ -398,7 +450,6 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
   }
 }
 
-/** Requests cancellation of one exact source; actual write/adoption settlement stays owned. */
 export function abortSessionControllerInput(
   input: SessionControllerInput,
   reason: unknown,
@@ -423,8 +474,6 @@ export function abortSessionControllerInput(
   ) {
     return false;
   }
-  // The requester authorizes new cancellation effects. The original execution
-  // authority may already be revoked; it cannot veto its own cleanup.
   assertCurrent();
   const wasRetiring = input.retirementRequested;
   input.retirementRequested = true;
@@ -432,14 +481,10 @@ export function abortSessionControllerInput(
   let committed = !operation || operation.abortSignal.aborted;
   try {
     try {
-      // The operation owner stamps the causal result BEFORE abort listeners run.
-      // Its upstream listener observes that result and never cancels a second time.
       if (operation && !committed) {
         committed = operation.abort(reason);
       }
     } finally {
-      // Backend cancellation may throw after committing the operation's abort.
-      // That still requires exact source cleanup; it is not a retryable refusal.
       committed ||= operation?.abortSignal.aborted === true;
       if (committed) {
         const cause = reason ?? operation?.abortSignal.reason;
@@ -469,13 +514,11 @@ export function abortSessionControllerInput(
   return committed;
 }
 
-/** Queued Stop joins notification and publication; raw preparation retains its own fence. */
 export async function captureSessionControllerSourceStopAcknowledgment(
   input: SessionControllerInput,
 ): Promise<void> {
   const adapter = input.sourceAdapter;
   const publication = adapter?.cancellationAcknowledgment?.bind(adapter);
-  // Raw preparation, injection, and claimed work retain their own settlement fence.
   const notification =
     input.custody.work?.size || input.injection || (input.claim && !input.claim.released)
       ? (input.custody.settling ?? input.custody.abandonment?.completion)
@@ -486,7 +529,6 @@ export async function captureSessionControllerSourceStopAcknowledgment(
   } catch (error) {
     failures.push(error);
   }
-  // Async abandonment may register the terminal write required by this ACK.
   try {
     await publication?.();
   } catch (error) {
@@ -524,29 +566,29 @@ export function holdSessionControllerSourceWithdrawal(
   }
   input.withdrawalHolds++;
   let released = false;
+  const cancellation = input[inputCancellation].signal;
+  // Cancellation invokes adapters while the input is still marked as cancelling.
+  const releaseCancelled = () => queueMicrotask(release);
   const release = () => {
     if (released || input.cancelling) {
       return;
     }
     released = true;
+    cancellation.removeEventListener("abort", releaseCancelled);
     input.withdrawalHolds--;
     if (input.retirementRequested || input.abortSignal.aborted) {
       retireSessionControllerInput(input);
     }
     input.mailbox.wake();
   };
+  cancellation.addEventListener("abort", releaseCancelled, { once: true });
   const commit = (reason?: unknown): boolean => {
     if (released || input.cancelling) {
       return false;
     }
-    // The successful durable discard commits this captured capability. Source
-    // or requester revocation during publication cannot veto its cleanup, and
-    // an index replacement cannot redirect it to a same-ID successor.
     markSessionControllerInputRetiring(input);
     input.cancelling = true;
     try {
-      // A committed access loss can already have stopped this exact input. The
-      // durable discard still succeeds, but must not cancel or publish twice.
       if (!input[inputCancellation].signal.aborted) {
         input[inputCancellation].abort(reason);
         input.sourceAdapter?.cancel?.(reason);
@@ -578,7 +620,6 @@ export function holdSessionControllerSourceWithdrawal(
   });
 }
 
-/** The same notification is reused when the cancelled source later finishes draining. */
 function notifySessionControllerSourceAbandonment(
   run: Pick<FollowupRun, "turnAdoptionLifecycle">,
   state: SessionControllerSourceCustody,
@@ -609,7 +650,6 @@ function notifySessionControllerSourceAbandonment(
   }
 }
 
-/** Completes one captured source's callbacks; never reacquires a mailbox. */
 export function completeSessionControllerSourceLifecycle(
   run: Pick<FollowupRun, "turnAdoptionLifecycle" | "controllerInput" | "controllerClaim">,
   state: SessionControllerSourceCustody,
@@ -620,9 +660,6 @@ export function completeSessionControllerSourceLifecycle(
   }
   state.completed = true;
   state.stopHeartbeat?.();
-  // Void callbacks run before the next cancellation effect; actual promises
-  // retain custody until they settle. Do not insert a synthetic await between
-  // two synchronous callbacks that can revoke the next effect's authority.
   const finish = (): void | Promise<void> => {
     const settle = () => run.turnAdoptionLifecycle?.onSettled?.();
     const afterFailure = (error: unknown): void | Promise<void> => {

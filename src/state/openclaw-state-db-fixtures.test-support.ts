@@ -39,7 +39,6 @@ export function expectCalls(count: number, ...mocks: MockInstance[]) {
 export function makeReadSource(directories: { make(prefix: string): string }, prefix: string) {
   const root = directories.make(prefix);
   const pathname = path.join(root, "source.sqlite");
-  // Transport fixtures need a filesystem identity, not a valid SQLite database.
   fs.writeFileSync(pathname, "synthetic read source");
   return { path: pathname, env: { OPENCLAW_STATE_DIR: root } };
 }

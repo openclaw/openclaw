@@ -18,7 +18,6 @@ const SURFACE_PATTERNS = [
   ["app", /^(?:apps\/|Swabble\/|appcast(?:-(?:arm64|x86_64))?\.xml$)/u],
   ["rootTest", /^test\//u],
   ["testFixture", /^test-fixtures\//u],
-  // Match reviewed skill owners so other hidden executables still fail safe.
   [
     "rootTooling",
     /^\.agents\/skills\/(?:openclaw-pr-maintainer\/scripts\/github-activity\.sh|openclaw-changelog-update\/scripts\/verify-release-notes\.mjs)$/u,
@@ -83,7 +82,6 @@ export function isTestSupportFileTarget(arg) {
   return /(?:^|[._-])(?:suite|test-(?:helpers|support))(?:[._-]|$)/u.test(basename);
 }
 
-// Artifact and Docker gates retain narrower target-ownership rules than the isTestOnly fact.
 /** @param {string} changedPath */
 export function isTestOnlyPath(changedPath) {
   return (

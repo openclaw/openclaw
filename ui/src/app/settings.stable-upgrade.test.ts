@@ -10,10 +10,6 @@ const scope = "wss://gateway.example";
 const settingsKey = "openclaw.control.settings.v1:" + scope;
 const pendingKey = "openclaw.control.serverPrefs.pending.v1:" + scope + ":profile:a";
 const group = { id: "first", label: "First", sessionKeys: ["agent:main:saved"] };
-// Synthetic state captured with the v2026.10.6 production writers (commit
-// fe06181dc5ecc01cf8904abbfc26925925efefbc): patchSettings, then an offline
-// pushServerUiPrefs(changedServerUiPrefs(before, next)) for profile a.
-// Add the later section layout and pending edit to exercise retirement alongside that older data.
 const stableSettings = {
   gatewayUrl: scope,
   theme: "claw",
@@ -72,9 +68,6 @@ it("preserves stable browser settings without reviving retired navigation when s
     pinnedAgentIds: ["research"],
     sessionKey: "agent:main:saved",
   });
-  // docs/web/control-ui/settings.md documents the intentional sidebarEntries
-  // retirement. Settings writes must neither delete its recoverable value nor promote
-  // the old shared-navigation mirror into private pins.
   expect(JSON.parse(localStorage.getItem(settingsKey)!)).toMatchObject({
     sidebarEntries: ["session:agent:main:saved", "route:cron"],
     personalSessionGroups: [group],
@@ -90,7 +83,6 @@ it.each(["stable", "personal-pins"])(
     ];
     const existingPins = ["route:usage", "session:agent:main:saved"];
     if (format === "personal-pins") {
-      // Newer installations stored personal pins and sections in the same profile snapshot.
       localStorage.setItem(
         settingsKey,
         JSON.stringify({
@@ -180,8 +172,6 @@ it("defaults the Talk chime preferences on for stable settings and keeps explici
   expect(loadSettings().talkChimeEnd).toBe(false);
 });
 
-// Captured by running the v2026.11.8 release writer (commit 2d4ab292114): patchSettings with
-// themeMode light, locale de and navWidth 320 on wss://gateway.example.
 const v20261108Settings =
   '{"gatewayUrl":"wss://gateway.example","theme":"claw","themeMode":"light","chatShowThinking":true,"chatShowToolCalls":true,"chatPersistCommentary":true,"navWidth":320,"sidebarAgentsMode":"chip","navigationByProfile":{},"sessionsByGateway":{"wss://gateway.example":{"sessionKey":"main","lastActiveSessionKey":"main"}},"locale":"de"}';
 

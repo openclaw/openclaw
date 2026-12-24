@@ -8,7 +8,6 @@ type MediaCapabilityProvider = {
   describeVideo?: unknown;
 };
 
-/** Image providers can use shared model dispatch; audio/video require registered methods. */
 export function providerSupportsCapability(
   provider: MediaCapabilityProvider | undefined,
   capability: MediaUnderstandingCapability,

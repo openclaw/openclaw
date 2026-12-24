@@ -1,4 +1,3 @@
-// Canonical GitHub facts and immutable identities shared by Barnacle decision owners.
 export const BARNACLE = new Map([
   [257215752, 2729701],
   [264559031, 2971289],
@@ -25,7 +24,6 @@ const PROTECTED = new Set([
 ]);
 const ROLES = new Set(["admin", "maintain", "write"]);
 const ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-// REST timeline names: https://docs.github.com/en/rest/using-the-rest-api/issue-event-types.
 const ACTIVITY_EVENTS = new Set([
   "renamed",
   "reopened",
@@ -82,25 +80,33 @@ export const verifiedComment = (comment, body, expectedAppId, existing = false) 
   (existing || comment.performed_via_github_app.id === expectedAppId);
 export const labelsOf = (pr) =>
   (pr.labels ?? []).map((label) => (typeof label === "string" ? label : label.name).toLowerCase());
+export function hasMaintainerMetadata(item) {
+  return ASSOCIATIONS.has(item.author_association) || labelsOf(item).includes("maintainer");
+}
 export function cheapProtection(pr, policy = "response") {
   if (pr.state !== "open" || pr.merged || pr.locked) {
     return "closed-or-merged";
   }
-  const advisoryLabel = policy === "stale" && pr.head ? SECURITY_BOUNDARY : null;
-  if (labelsOf(pr).some((label) => label !== advisoryLabel && PROTECTED.has(label))) {
+  const stale = policy === "stale";
+  if (
+    labelsOf(pr).some((label) => {
+      if (stale && (label === "maintainer" || (pr.head && label === SECURITY_BOUNDARY))) {
+        return false;
+      }
+      return PROTECTED.has(label);
+    })
+  ) {
     return "protected-label";
   }
   if (!pr.head && labelsOf(pr).includes("enhancement")) {
     return "protected-label";
   }
-  if (ASSOCIATIONS.has(pr.author_association)) {
+  if (!stale && ASSOCIATIONS.has(pr.author_association)) {
     return "maintainer-author";
   }
   return null;
 }
 
-// updated_at includes our own writes and review bots. Compare the actual
-// admission facts; human content edits are separately verified by the snapshot.
 export function admissionKey(item) {
   return JSON.stringify([
     item.state,
@@ -111,6 +117,7 @@ export function admissionKey(item) {
     item.user?.id,
     item.author_association,
     item.head?.sha,
+    item.milestone?.id,
     labelsOf(item).toSorted(),
     (item.assignees ?? []).map((user) => user.id ?? user.login).toSorted(),
   ]);
@@ -126,6 +133,7 @@ export async function freshTarget(github, context, number) {
 }
 
 export async function ownershipProtection(io, item) {
+  let maintainer = false;
   for (const user of [item.user, ...(item.assignees ?? [])]) {
     if (!user?.login) {
       return "unknown-ownership";
@@ -135,7 +143,7 @@ export async function ownershipProtection(io, item) {
         username: user.login,
       });
       if (ROLES.has(data.permission) || ROLES.has(data.role_name)) {
-        return "maintainer-ownership";
+        maintainer = true;
       }
     } catch (error) {
       if (error.status === 403 || error.status === 404) {
@@ -144,7 +152,7 @@ export async function ownershipProtection(io, item) {
       throw error;
     }
   }
-  return null;
+  return maintainer ? "maintainer-ownership" : null;
 }
 
 export function securityProtection(comments, pr) {
@@ -152,7 +160,6 @@ export function securityProtection(comments, pr) {
     if (comment.user?.id !== CLAWSWEEPER || comment.performed_via_github_app?.id !== 3306130) {
       continue;
     }
-    // Human text is explanatory; only the review owner's exact-head markers are authority.
     for (const marker of comment.body.matchAll(
       /<!--\s*clawsweeper-(security|verdict|review-state):([a-z-]+)([\s\S]*?)-->/g,
     )) {
@@ -261,6 +268,46 @@ export function reader(github, checksGithub, context, budget) {
     }
     throw new Error("Stale PR pagination incomplete after 100 pages; checkpoint unchanged");
   };
+  const repositoryIssues = async (params, initialMaxPages = 100) => {
+    const issues = new Map();
+    const visited = new Set();
+    let position = {};
+    let maxPages = initialMaxPages;
+    for (let page = 0; page < maxPages; page++) {
+      const { data, headers } = await call(github.rest.issues.listForRepo, {
+        ...params,
+        per_page: 100,
+        ...position,
+      });
+      for (const issue of data) {
+        if (!issues.has(issue.number)) {
+          issues.set(issue.number, issue);
+        }
+      }
+      const next = headers?.link?.match(/<([^>]+)>;\s*rel="next"/i)?.[1];
+      if (!next) {
+        return [...issues.values()];
+      }
+      const query = new URL(next).searchParams;
+      const key = ["after", "before", "page"].find((name) => query.get(name));
+      if (!key) {
+        throw new Error("Stale issue pagination missing position; checkpoint unchanged");
+      }
+      const value = query.get(key);
+      if (key === "page") {
+        maxPages = Math.min(maxPages, 100);
+      }
+      const marker = `${key}:${value}`;
+      if (visited.has(marker)) {
+        throw new Error("Stale issue pagination repeated a position; checkpoint unchanged");
+      }
+      visited.add(marker);
+      position = { [key]: value };
+    }
+    throw new Error(
+      `Stale issue pagination incomplete after ${maxPages} pages; checkpoint unchanged`,
+    );
+  };
   const graphql = async (query, variables) => {
     take("graphql");
     const response = await checksGithub.graphql(query, { ...context.repo, ...variables });
@@ -275,6 +322,7 @@ export function reader(github, checksGithub, context, budget) {
     github,
     call,
     pages,
+    repositoryIssues,
     graphql,
     reserve,
     init,
@@ -335,8 +383,6 @@ async function contentEdits(io, contents) {
     }
     protection = "incomplete-edit-history";
   };
-  // Bot comments need history even when REST timestamps match: a human can edit
-  // within the creation second. Human creation already covers that same instant.
   for (let offset = 0; offset < contents.length; offset += 25) {
     const batch = contents.slice(offset, offset + 25);
     if (batch.some((content) => !content.nodeId)) {
@@ -494,5 +540,20 @@ export async function snapshotOf(
     historyProtection,
     unstable,
     ...editHistory,
+  };
+}
+
+export async function snapshotAfterComment(comment, ...args) {
+  const first = await snapshotOf(...args);
+  if (!first.unstable) {
+    return first;
+  }
+  const settled = await snapshotOf(...args);
+  return {
+    ...settled,
+    unstable:
+      settled.unstable ||
+      admissionKey(first.pr) !== admissionKey(settled.pr) ||
+      time(settled.pr.updated_at) > time(comment.created_at) + 1000,
   };
 }
