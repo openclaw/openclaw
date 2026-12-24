@@ -77,6 +77,9 @@ async function retireExpiredServerCaptures(params: {
         envelope.manifest.carrier !== "postgres-schema" ||
         envelope.manifest.source.storeId !== storeId
       ) {
+        if (params.retained.has(directory)) {
+          throw new Error("PostgreSQL recovery manifest does not match its marked server copy.");
+        }
         continue;
       }
       const verified = await verifyMatchedPostgresBackup(directory, "exact");
