@@ -444,7 +444,11 @@ export function* loadOpenClawPluginsSteps(
       });
       const installOwner = resolvePluginCandidateInstallOwner(candidate);
       const policyId = normalizePluginPolicyId(manifest.id);
-      const { config: pluginConfig, ...entryPolicy } = context.normalized.entries[policyId] ?? {};
+      const {
+        config: pluginConfig,
+        enabled: _enabled,
+        ...entryPolicy
+      } = context.normalized.entries[policyId] ?? {};
       const preparedConfig: PreparedPluginConfig = { input: JSON.stringify(pluginConfig) };
       const degradedPlugin = findActiveDegradedPlugin(manifest.id);
       const { controlUi, schemaCacheKey: _schemaCacheKey, ...runtimeManifest } = manifest;
