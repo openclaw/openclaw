@@ -4,6 +4,7 @@ import type {
   RealtimeTranscriptionProviderPlugin,
   RealtimeTranscriptionWebSocketTransport,
 } from "openclaw/plugin-sdk/realtime-transcription-session";
+import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import {
   normalizeOptionalString,
   parseBooleanValue as readBoolean,
@@ -75,10 +76,14 @@ function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
   const encoding = normalizeOptionalString(raw.encoding);
   const endpointing = raw.endpointingMs ?? raw.endpointing;
   return {
-    credentials: resolvePlivoSttCredentials(
-      raw,
-      "plugins.entries.voice-call.config.streaming.providers.plivo.authToken",
-    ),
+    // Keep the configured account at the top level. The host passes this object back through
+    // this function, so nesting the pair would lose it and let the environment take over.
+    authId: normalizeOptionalString(raw.authId),
+    // `apiKey` is the slot the host resolves SecretRefs for; `authToken` is a plain-text alias.
+    apiKey: normalizeResolvedSecretInputString({
+      value: raw.apiKey ?? raw.authToken,
+      path: "plugins.entries.voice-call.config.streaming.providers.plivo.apiKey",
+    }),
     model: normalizeOptionalString(raw.model ?? raw.sttModel) ?? DEFAULT_MAYNA_MODEL,
     language: normalizeMaynaLanguage(raw.language),
     languages: normalizeMaynaLanguageList(raw.languages),
@@ -91,6 +96,10 @@ function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
         ? (false as const)
         : readFiniteNumber(endpointing),
   };
+}
+
+function resolveConfiguredCredentials(config: { authId?: string; apiKey?: string }) {
+  return resolvePlivoSttCredentials({ authId: config.authId, authToken: config.apiKey }, "apiKey");
 }
 
 /** Builds the Mayna realtime URL. Exported for tests. */
@@ -128,7 +137,7 @@ export function buildMaynaRealtimeTranscriptionProvider({
 >): RealtimeTranscriptionProviderPlugin {
   const isConfigured: NonNullable<RealtimeTranscriptionProviderPlugin["isConfigured"]> = ({
     providerConfig,
-  }) => Boolean(normalizeProviderConfig(providerConfig).credentials);
+  }) => Boolean(resolveConfiguredCredentials(normalizeProviderConfig(providerConfig)));
 
   return {
     id: "plivo",
@@ -142,7 +151,7 @@ export function buildMaynaRealtimeTranscriptionProvider({
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     createSession: (req) => {
       const normalized = normalizeProviderConfig(req.providerConfig);
-      const credentials = normalized.credentials;
+      const credentials = resolveConfiguredCredentials(normalized);
       const config = {
         ...req,
         model: normalized.model,

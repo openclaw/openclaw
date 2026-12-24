@@ -36,9 +36,6 @@
       ],
       "defaultModels": {
         "audio": "mayna-v1"
-      },
-      "autoPriority": {
-        "audio": 25
       }
     }
   },
@@ -47,5 +44,5 @@
     "additionalProperties": false,
     "properties": {}
   },
-  "description": "Plivo Mayna speech-to-text for voice notes and live calls."
+  "description": "Plivo Mayna speech-to-text for WAV and MP3 files and live calls."
 }

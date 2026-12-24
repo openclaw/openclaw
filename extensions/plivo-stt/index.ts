@@ -12,7 +12,6 @@ export default definePluginEntry({
       id: "plivo",
       capabilities: ["audio"],
       defaultModels: { audio: DEFAULT_MAYNA_MODEL },
-      autoPriority: { audio: 25 },
       transcribeAudio: transcribeMaynaAudio,
     });
     api.registerRealtimeTranscriptionProvider(buildMaynaRealtimeTranscriptionProvider);

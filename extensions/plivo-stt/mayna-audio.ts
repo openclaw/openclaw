@@ -5,6 +5,7 @@ import type {
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   DEFAULT_MAYNA_MODEL,
+  PLIVO_API_HOSTNAME,
   PLIVO_API_ORIGIN,
   applyMaynaLanguageParams,
   normalizeMaynaKeyterms,
@@ -32,20 +33,16 @@ export function readMaynaTranscript(payload: Record<string, unknown>): string | 
     }
     transcripts.push(channel.transcript.trim());
   }
-  const joined = transcripts.filter(Boolean).join("\n\n");
-  return joined || undefined;
+  // An empty string is a valid result: the audio had no speech.
+  return transcripts.length ? transcripts.filter(Boolean).join("\n\n") : undefined;
 }
 
 export async function transcribeMaynaAudio(
   params: AudioTranscriptionRequest,
 ): Promise<AudioTranscriptionResult> {
-  const {
-    assertOkOrThrowHttpError,
-    postTranscriptionRequest,
-    readProviderJsonObjectResponse,
-    resolveProviderHttpRequestConfigWithOriginTrust,
-    requireTranscriptionText,
-  } = await import("openclaw/plugin-sdk/provider-http");
+  const { assertOkOrThrowHttpError, readProviderJsonObjectResponse, requireTranscriptionText } =
+    await import("openclaw/plugin-sdk/provider-http");
+  const { fetchWithSsrFGuard } = await import("openclaw/plugin-sdk/ssrf-runtime");
 
   const mime = params.mime ?? "application/octet-stream";
   if (MAYNA_UNSUPPORTED_MIME.test(mime)) {
@@ -63,23 +60,13 @@ export async function transcribeMaynaAudio(
   }
 
   const model = params.model?.trim() || DEFAULT_MAYNA_MODEL;
-  const requestConfig = resolveProviderHttpRequestConfigWithOriginTrust({
-    baseUrl: params.baseUrl,
-    defaultBaseUrl: `${PLIVO_API_ORIGIN}/v1/Account`,
-    headers: params.headers,
-    request: params.request,
-    defaultHeaders: {
-      authorization: plivoBasicAuth(credentials),
-      "content-type": mime,
-    },
-    provider: "plivo",
-    capability: "audio",
-    transport: "media-understanding",
+  // The host can pass a base URL, headers and auth inherited from another audio provider's
+  // section. Ignore them, so the Plivo credentials and the audio only ever go to Plivo.
+  const headers = new Headers({
+    authorization: plivoBasicAuth(credentials),
+    "content-type": mime,
   });
-  const fetchFn = params.fetchFn ?? fetch;
-  const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } = requestConfig;
-
-  const url = new URL(`${baseUrl.replace(/\/+$/, "")}/${credentials.authId}/STT/`);
+  const url = new URL(`${PLIVO_API_ORIGIN}/v1/Account/${credentials.authId}/STT/`);
   url.searchParams.set("model", model);
   const query = params.query ?? {};
   applyMaynaLanguageParams(url.searchParams, {
@@ -88,15 +75,16 @@ export async function transcribeMaynaAudio(
     keyterms: normalizeMaynaKeyterms(query.keyterms ?? query.keyterm),
   });
 
-  const { response: res, release } = await postTranscriptionRequest({
+  const { response: res, release } = await fetchWithSsrFGuard({
     url: url.toString(),
-    headers,
-    body: new Uint8Array(params.buffer),
+    init: { method: "POST", headers, body: new Uint8Array(params.buffer) },
+    ...(params.fetchFn ? { fetchImpl: params.fetchFn } : {}),
     timeoutMs: params.timeoutMs,
-    ...(params.signal ? { signal: params.signal } : {}),
-    fetchFn,
-    allowPrivateNetwork,
-    dispatcherPolicy,
+    signal: params.signal,
+    requireHttps: true,
+    // Also stops a redirect from carrying the request to another host.
+    policy: { hostnameAllowlist: [PLIVO_API_HOSTNAME] },
+    auditContext: "plivo.stt",
   });
   try {
     await assertOkOrThrowHttpError(res, "Audio transcription failed", { requestHeaders: headers });

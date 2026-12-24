@@ -4,7 +4,8 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-export const PLIVO_API_ORIGIN = "https://api.plivo.com";
+export const PLIVO_API_HOSTNAME = "api.plivo.com";
+export const PLIVO_API_ORIGIN = `https://${PLIVO_API_HOSTNAME}`;
 export const DEFAULT_MAYNA_MODEL = "mayna-v1";
 // Mayna's own default is Hindi; OpenClaw users mostly expect English unless they say otherwise.
 export const DEFAULT_MAYNA_LANGUAGE = "en";

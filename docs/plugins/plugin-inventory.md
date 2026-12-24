@@ -358,7 +358,7 @@ Each entry lists the package, distribution route, and description.
 
 - **[pixverse](/plugins/reference/pixverse)** (`@openclaw/pixverse-provider`) - npm or ClawHub: `@openclaw/pixverse-provider`. OpenClaw PixVerse video generation provider plugin.
 
-- **[plivo-stt](/plugins/reference/plivo-stt)** (`@openclaw/plivo-stt`) - npm or ClawHub: `@openclaw/plivo-stt`. Plivo Mayna speech-to-text for voice notes and live calls.
+- **[plivo-stt](/plugins/reference/plivo-stt)** (`@openclaw/plivo-stt`) - npm or ClawHub: `@openclaw/plivo-stt`. Plivo Mayna speech-to-text for WAV and MP3 files and live calls.
 
 - **[qianfan](/plugins/reference/qianfan)** (`@openclaw/qianfan-provider`) - npm or ClawHub: `@openclaw/qianfan-provider`. Adds Qianfan model provider support to OpenClaw.
 
