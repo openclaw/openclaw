@@ -39,10 +39,17 @@ The sandbox must:
 A skill named `autoreview` inside the repository does not count. If the tool is unavailable,
 check these points. Do not give the agent host shell access instead.
 
-For a native install, follow the [skill export instructions](https://github.com/openclaw/autoreview#install-the-matching-development-skill)
-with an executable built for the sandbox guest. The installed skill directs a sandboxed
-agent to call its session's `autoreview` tool. The plugin verifies the native skill's build receipt in the sandbox before it starts a review.
-If verification fails, reinstall the skill for that sandbox. The Gateway still selects and runs the reviewer.
+Choose the native build for the **sandbox guest's OS and architecture**. On a matching machine,
+run `autoreview skill export --dir /absolute/staging/autoreview` and verify it with
+`autoreview skill verify --dir /absolute/staging/autoreview`. For a different host architecture,
+extract the guest archive and take its complete `autoreview/skills/autoreview` directory.
+Install that directory under the name `autoreview` in a protected skill root. It includes
+`SKILL.md`, `skill.json`, and `scripts/autoreview`. Keep the previous installation for rollback.
+[Native build and export instructions](https://github.com/openclaw/autoreview/blob/a2fc7b0/README.md#install-the-matching-development-skill)
+
+The installed skill directs the agent to call its session's `autoreview` tool.
+The plugin verifies the native receipt in the sandbox before starting a review. If verification
+fails, reinstall the skill for that guest. The Gateway selects and runs the reviewer.
 
 ## Inputs and results
 
