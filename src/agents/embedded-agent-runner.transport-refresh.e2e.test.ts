@@ -14,6 +14,7 @@ import type {
 } from "./embedded-agent-runner/run/types.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "./model-auth-markers.js";
 import { model as modelDefinition } from "./model-catalog-fixtures.test-support.js";
+import { buildOpenAICompletionsParams } from "./openai-transport-stream.js";
 import {
   buildEmbeddedRunnerAssistant,
   immediateEnqueue,
@@ -44,11 +45,13 @@ vi.doMock("./runtime-plugins.js", () => ({
 }));
 const { ModelRegistry } = await import("./sessions/model-registry.js");
 const { runEmbeddedAgent } = await import("./embedded-agent-runner/run.js");
+const { readRecordedModelServingContextLimit } = await import("./model-serving-context.js");
 const preparedModelRuntime = await import("./prepared-model-runtime.js");
 const { refreshPreparedModelRuntimeSnapshots } = preparedModelRuntime;
 const { log } = await import("./embedded-agent-runner/logger.js");
 const { prepareSystemAgentRunAdmission } = await import("./admitted-run-context.js");
 const { setRuntimeConfigSnapshot } = await import("../config/runtime-snapshot.js");
+const { replaceSessionEntry } = await import("../config/sessions/session-accessor.js");
 beforeEach(() => {
   attempt.mockReset();
   fixture.mocks.configuredAgentIds = ["test"];
@@ -65,7 +68,7 @@ function config(
     api?: "google-interactions" | "openai-responses";
     baseUrl?: string;
     noAuth?: boolean;
-    limits?: { contextWindow: number; maxTokens: number };
+    limits?: { contextWindow: number; maxTokens: number; contextTokens?: number };
   } = {},
 ) {
   const epoch = current ? "current" : "old";
@@ -131,6 +134,42 @@ function failure(sessionId: string, serverError = false) {
   });
 }
 
+const modelLimits = { contextWindow: 128_000, maxTokens: 32_768 };
+const servingWindow = 40_960;
+const inputTokens = 11_000;
+
+function createCompletionsServer(baseUrl: string) {
+  const requests: { baseUrl: string; maxTokens: number; status: number }[] = [];
+  const runAttempt = async ({ model, sessionId }: EmbeddedRunAttemptParams) => {
+    const payload = buildOpenAICompletionsParams(
+      { ...model, api: "openai-completions" },
+      { messages: [{ role: "user", content: "word ".repeat(7_040), timestamp: 1 }] },
+      undefined,
+    );
+    const maxTokens = Number(payload.max_tokens ?? payload.max_completion_tokens);
+    const requested = inputTokens + maxTokens;
+    const rejected = model.baseUrl === baseUrl && requested > servingWindow;
+    requests.push({ baseUrl: model.baseUrl, maxTokens, status: rejected ? 400 : 200 });
+    if (!rejected) {
+      return success(sessionId);
+    }
+    return makeEmbeddedRunnerAttempt({
+      sessionIdUsed: sessionId,
+      lastAssistant: buildEmbeddedRunnerAssistant({
+        provider: "local-fixture",
+        model: "chat",
+        stopReason: "error",
+        errorMessage:
+          "400 Requested token count exceeds the model's maximum context length. " +
+          `The model's maximum context length is ${servingWindow} tokens. ` +
+          `You requested a total of ${requested} tokens: ${inputTokens} tokens from the input ` +
+          `messages and ${maxTokens} tokens for the completion.`,
+      }),
+    });
+  };
+  return { requests, runAttempt };
+}
+
 type TransportCase = {
   label: string;
   credentialWithdrawn?: boolean;
@@ -176,6 +215,113 @@ async function run(
     admission.close();
   }
 }
+
+async function runStoredSession(cfg: OpenClawConfig, runId: string) {
+  await replaceSessionEntry(
+    {
+      agentId: "test",
+      sessionKey: `agent:test:${runId}`,
+      storePath: fixture.state.statePath("agents", "test", "agent", "openclaw-agent.sqlite"),
+    },
+    { sessionId: runId, updatedAt: Date.now() },
+  );
+  return await run(cfg, runId);
+}
+
+it("recovers the first turn by sending a smaller completion quota", async () => {
+  const baseUrl = `${oldUrl}/overflow-first-turn`;
+  const initial = config(false, {
+    baseUrl,
+    limits: { ...modelLimits, contextTokens: modelLimits.contextWindow },
+  });
+  const server = createCompletionsServer(baseUrl);
+  await publish(initial);
+  attempt.mockImplementation(server.runAttempt);
+
+  const result = await runStoredSession(initial, "overflow-first-turn");
+
+  expect(result.payloads?.[0]?.text).toBe("recovered");
+  expect(attempt.mock.calls.map(([p]) => [p.model.contextWindow, p.contextTokenBudget])).toEqual([
+    [128_000, 128_000],
+    [servingWindow, servingWindow],
+  ]);
+  expect(server.requests.map(({ status }) => status)).toEqual([400, 200]);
+  expect(server.requests[0]?.maxTokens).toBe(modelLimits.maxTokens);
+  expect(server.requests[1]?.maxTokens).toBeLessThanOrEqual(servingWindow - inputTokens);
+});
+
+it.each([
+  { label: "same endpoint", changed: false, route: "overflow-same" },
+  { label: "new endpoint", changed: true, route: "overflow-new" },
+])("sends the right quota after transport refresh ($label)", async ({ changed, route }) => {
+  const before = `${oldUrl}/${route}`;
+  const after = changed ? `${currentUrl}/${route}` : before;
+  const initial = config(false, { baseUrl: before, limits: modelLimits });
+  const current = config(true, { baseUrl: after, limits: modelLimits });
+  const server = createCompletionsServer(before);
+  await publish(initial);
+  attempt
+    .mockImplementationOnce(server.runAttempt)
+    .mockImplementationOnce(async ({ sessionId }) => {
+      await publish(current);
+      return failure(sessionId);
+    })
+    .mockImplementationOnce(server.runAttempt);
+
+  const result = await runStoredSession(initial, route);
+
+  expect(result.payloads?.[0]?.text).toBe("recovered");
+  const expectedWindow = changed ? modelLimits.contextWindow : servingWindow;
+  expect(
+    attempt.mock.calls.map(([p]) => [p.model.baseUrl, p.model.contextWindow, p.contextTokenBudget]),
+  ).toEqual([
+    [before, modelLimits.contextWindow, modelLimits.contextWindow],
+    [before, servingWindow, servingWindow],
+    [after, expectedWindow, expectedWindow],
+  ]);
+  expect(server.requests.map(({ baseUrl, status }) => [baseUrl, status])).toEqual([
+    [before, 400],
+    [after, 200],
+  ]);
+  expect(server.requests[0]?.maxTokens).toBe(modelLimits.maxTokens);
+  if (changed) {
+    expect(server.requests[1]?.maxTokens).toBe(modelLimits.maxTokens);
+  } else {
+    expect(server.requests[1]?.maxTokens).toBeLessThanOrEqual(servingWindow - inputTokens);
+  }
+});
+
+it("records an overflow only on the endpoint that rejects the request after refresh", async () => {
+  const before = `${oldUrl}/overflow-record`;
+  const after = `${currentUrl}/overflow-record`;
+  const initial = config(false, { baseUrl: before, limits: modelLimits });
+  const current = config(true, { baseUrl: after, limits: modelLimits });
+  const server = createCompletionsServer(after);
+  await publish(initial);
+  attempt
+    .mockImplementationOnce(async ({ sessionId }) => {
+      await publish(current);
+      return failure(sessionId);
+    })
+    .mockImplementation(server.runAttempt);
+
+  const result = await runStoredSession(initial, "overflow-record");
+
+  const recordedLimit = (baseUrl: string) =>
+    readRecordedModelServingContextLimit({
+      id: "chat",
+      provider: "local-fixture",
+      api: "openai-completions",
+      baseUrl,
+    });
+  expect(recordedLimit(before)).toBeUndefined();
+  expect(recordedLimit(after)?.tokens).toBe(servingWindow);
+  expect(result.payloads?.[0]?.text).toBe("recovered");
+  expect(server.requests.map(({ baseUrl, status }) => [baseUrl, status])).toEqual([
+    [after, 400],
+    [after, 200],
+  ]);
+});
 
 it("sends typed Interactions records again after a strict proxy retry with a warm schema cache", async () => {
   const { finalizeAgentTools } = await import("./agent-tools.finalize.js");

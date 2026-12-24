@@ -80,6 +80,10 @@ type EmbeddedRunOverflowRecoveryOutcome =
 
 type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
   requestModel?: Pick<Model, "id" | "provider" | "api" | "baseUrl" | "input">;
+  adoptServingContextWindow: (
+    route: Pick<Model, "id" | "api" | "baseUrl">,
+    tokens: number,
+  ) => boolean;
   aborted: boolean;
   signalOwnedInterruption: boolean;
   promptError: unknown;
@@ -348,8 +352,19 @@ export async function recoverEmbeddedRunOverflow(
   if (isCompactionFailure || input.state.overflowRecoveryAttempted) {
     return surface(isCompactionFailure ? "compaction_failure" : "context_overflow", overflowText);
   }
-  input.state.overflowRecoveryAttempted = true;
   const retry = () => retryFromTranscript(input);
+  const windowAdopted =
+    reportedWindow !== undefined &&
+    reportedWindow < input.contextTokenBudget &&
+    input.requestModel?.api === "openai-completions" &&
+    input.adoptServingContextWindow(input.requestModel, reportedWindow);
+  if (windowAdopted && input.attemptCompactionCount === 0) {
+    log.warn(
+      `context overflow detected; retrying ${provider}/${model} within the server's ${reportedWindow}-token limit`,
+    );
+    return await retry();
+  }
+  input.state.overflowRecoveryAttempted = true;
   if (input.attemptCompactionCount > 0) {
     log.warn(
       `context overflow persisted after in-attempt compaction for ${provider}/${model}; retrying once without another compaction`,

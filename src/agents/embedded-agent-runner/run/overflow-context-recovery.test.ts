@@ -85,6 +85,7 @@ async function withRecovery(
       contextEngine,
       contextTokenBudget: 200_000,
       genericCompactionRecoveryAllowed: true,
+      adoptServingContextWindow: () => false,
       aborted: false,
       signalOwnedInterruption: false,
       promptError,
@@ -123,6 +124,59 @@ async function withRecovery(
     admission.close();
   }
 }
+
+it("retries within a smaller server window before compacting history once", async () => {
+  const manager = SessionManager.inMemory("/tmp/workspace");
+  await manager.appendMessageAsync(makeUserMessage("Earlier request", 1));
+  await manager.appendMessageAsync(
+    buildEmbeddedRunnerAssistant({
+      content: [{ type: "text", text: "Earlier answer. ".repeat(12_000) }],
+      timestamp: 2,
+    }),
+  );
+  await manager.appendMessageAsync(makeUserMessage("Continue", 3));
+  await withRecovery(manager, "run-smaller-window", async (input) => {
+    const compact = vi.fn<ContextEngine["compact"]>(async () => ({
+      ok: true,
+      compacted: true,
+      result: { summary: "Earlier exchange", tokensBefore: 45_000, tokensAfter: 2_000 },
+    }));
+    input.contextEngine.compact = compact;
+    const prepareCompactedTranscriptRetry = vi.fn(async () => {});
+    const recovery: RecoveryParams = {
+      ...input,
+      attempt: makeAttemptResult({ messagesSnapshot: manager.buildSessionContext().messages }),
+      promptError: new Error("Context window exceeded: maximum context length is 40960 tokens."),
+      requestModel: {
+        id: "fixture-model",
+        provider: "fixture-provider",
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:1/smaller-window/v1",
+        input: ["text"],
+      },
+      adoptServingContextWindow: () => true,
+      prepareCompactedTranscriptRetry,
+    };
+    await expect(recoverEmbeddedRunOverflow(recovery)).resolves.toEqual({ action: "retry" });
+    expect(compact).not.toHaveBeenCalled();
+    expect(input.state.overflowRecoveryAttempted).toBe(false);
+
+    const narrowed = { ...recovery, contextTokenBudget: 40_960 };
+    await expect(recoverEmbeddedRunOverflow(narrowed)).resolves.toEqual({ action: "retry" });
+    expect(compact).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ tokenBudget: 40_960 }),
+    );
+    expect(input.state.overflowRecoveryAttempted).toBe(true);
+
+    await expect(recoverEmbeddedRunOverflow(narrowed)).resolves.toMatchObject({
+      action: "surface",
+      kind: "context_overflow",
+      userText: expect.stringContaining("Context overflow: prompt too large for the model."),
+    });
+    expect(compact).toHaveBeenCalledOnce();
+    expect(prepareCompactedTranscriptRetry).toHaveBeenCalledTimes(2);
+  });
+});
 
 it("rejects a changed active transcript without losing a known compaction", async () => {
   const adoptCompactionTranscript = vi.fn(async () => undefined);

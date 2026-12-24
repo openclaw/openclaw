@@ -74,6 +74,10 @@ export async function prepareEmbeddedRunRuntime(
     let attemptedEndpoint = initialSnapshot.effectiveModel.baseUrl;
     let attemptedProfile = initialSnapshot.lastProfileId;
     let attemptedThinking = new Set<ThinkLevel>();
+    type ServingRoute = Pick<ProviderRuntimeModel, "id" | "api" | "baseUrl">;
+    const isSameRoute = (left: ServingRoute, right: ServingRoute) =>
+      left.id === right.id && left.api === right.api && left.baseUrl === right.baseUrl;
+    let servingWindow: { route: ServingRoute; tokens: number } | undefined;
     const snapshot = () => {
       const current = transport.snapshot();
       const admitted = transport === initial ? current : initial.snapshot();
@@ -88,6 +92,12 @@ export async function prepareEmbeddedRunRuntime(
         attemptedEndpoint = effectiveModel.baseUrl;
         attemptedProfile = current.lastProfileId;
       }
+      const narrowed =
+        servingWindow !== undefined &&
+        isSameRoute(servingWindow.route, effectiveModel) &&
+        servingWindow.tokens < (admitted.contextTokenBudget ?? 0)
+          ? servingWindow.tokens
+          : undefined;
       return {
         ...current,
         effectiveModel,
@@ -99,6 +109,18 @@ export async function prepareEmbeddedRunRuntime(
         authoredContextTokenCap: admitted.authoredContextTokenCap,
         contextWindowInfo: admitted.contextWindowInfo,
         outerContextTokenMeta: admitted.outerContextTokenMeta,
+        ...(narrowed !== undefined && {
+          effectiveModel: {
+            ...effectiveModel,
+            contextWindow: narrowed,
+            ...(effectiveModel.contextTokens !== undefined && {
+              contextTokens: Math.min(effectiveModel.contextTokens, narrowed),
+            }),
+          },
+          contextTokenBudget: narrowed,
+          contextWindowInfo: { tokens: narrowed, source: "model" as const },
+          outerContextTokenMeta: { contextTokens: narrowed, contextTokensSource: undefined },
+        }),
       };
     };
     const hasStaticConfiguredTransport = (config: typeof params.config) =>
@@ -143,6 +165,18 @@ export async function prepareEmbeddedRunRuntime(
       getApiKeyInfo: () => transport.getApiKeyInfo(),
       resolveRunAttemptAuthProfileStore: () => transport.resolveRunAttemptAuthProfileStore(),
       snapshot,
+      adoptServingContextWindow: (route: ServingRoute, tokens: number) => {
+        const { contextTokenBudget, effectiveModel } = snapshot();
+        if (
+          !isSameRoute(route, effectiveModel) ||
+          contextTokenBudget === undefined ||
+          tokens >= contextTokenBudget
+        ) {
+          return false;
+        }
+        servingWindow = { route, tokens };
+        return true;
+      },
       refreshTransportForConnectionError: async () => {
         const current = snapshot();
         const source = current.activePreparedAuthPlan.credentialSource;
