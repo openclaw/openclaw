@@ -27,7 +27,6 @@ export type EmbeddingProviderCreateOptions = {
   };
   dimensions?: number;
   taskType?: string;
-  /** Resolved opt-in, after checking the selected model and agent overrides. */
   mediaModalities?: readonly EmbeddingMediaModality[];
 };
 

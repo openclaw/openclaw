@@ -106,15 +106,15 @@ async function prepareEmbeddingServer(
   }
   if (media) {
     const service = provider.localService;
+    if (!service || !path.isAbsolute(service.command)) {
+      throw new Error("Expected an absolute llama-server path.");
+    }
+    const version = await queryServerVersion(service.command, undefined, {
+      cwd: service.cwd,
+      env: { ...process.env, ...service.env },
+      killSignal: "SIGKILL",
+    });
     try {
-      if (!service || !path.isAbsolute(service.command)) {
-        throw new Error("Expected an absolute llama-server path.");
-      }
-      const version = await queryServerVersion(service.command, undefined, {
-        cwd: service.cwd,
-        env: { ...process.env, ...service.env },
-        killSignal: "SIGKILL",
-      });
       validateServerVersionOutput(service.command, version);
     } catch (cause) {
       throw new Error(

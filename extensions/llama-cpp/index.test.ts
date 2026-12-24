@@ -444,6 +444,18 @@ describe("llama.cpp provider plugin", () => {
     },
   );
 
+  it("preserves the missing library diagnostic when the media probe cannot launch", async () => {
+    const diagnostic = new Error(
+      "Missing llama-server shared library libssl.so.3. Install libssl3t64.",
+    );
+    mocks.queryVersion.mockRejectedValueOnce(diagnostic);
+    await expect(
+      createEmbedding({ ...fixture.options, mediaModalities: ["image"] }),
+    ).rejects.toThrow(diagnostic.message);
+    expect(mocks.ensureModel).not.toHaveBeenCalled();
+    expect(mocks.prepareServer).not.toHaveBeenCalled();
+  });
+
   it("refuses media on unverified weights and external servers before fetching a projector", async () => {
     await expect(
       createEmbedding({ ...fixture.options, mediaModalities: ["image"] }),
@@ -454,6 +466,23 @@ describe("llama.cpp provider plugin", () => {
     ).rejects.toThrow("loopback");
     expect(mocks.ensureModel).toHaveBeenCalledTimes(1);
     expect(mocks.prepareServer).not.toHaveBeenCalled();
+  });
+
+  it("keeps explicit direct-model EmbeddingGemma 2 text-only for partial indexing", async () => {
+    const cacheDir = path.resolve("custom-cache");
+    fixture.providerConfig.params = { modelCacheDir: cacheDir };
+    const local = { modelPath: path.join(cacheDir, CACHE_FILE) };
+    const service = expectDefined(fixture.providerConfig.localService, "local service");
+    service.args = ["--model", local.modelPath, "--embedding"];
+    const mediaModalities = llamaCppEmbeddingProviderAdapter.mediaModalities?.(
+      { model: DEFAULT_MODEL },
+      { config: fixture.config, local },
+    );
+    expect(mediaModalities).toEqual([]);
+    const result = await createEmbedding({ ...fixture.options, local, mediaModalities });
+    expect(result.provider?.model).toBe(DEFAULT_MODEL);
+    expect(result.runtime?.inlineMedia).toBeUndefined();
+    expect(mocks.queryVersion).not.toHaveBeenCalled();
   });
 
   it("requires an explicit embedding model for direct-model services", async () => {

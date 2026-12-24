@@ -172,8 +172,16 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
 
   private matchesTextScope(scopeHash: string): boolean {
     const { multimodal, extraPaths } = this.settings;
-    const text = { enabled: false, modalities: [], maxFileBytes: multimodal.maxFileBytes };
-    if (scopeHash === this.resolveConfiguredMemoryScopeHash(text)) {
+    const matches = (paths: typeof extraPaths) =>
+      [false, true].some(
+        (enabled) =>
+          scopeHash ===
+          this.resolveConfiguredMemoryScopeHash(
+            { enabled, modalities: [], maxFileBytes: multimodal.maxFileBytes },
+            paths,
+          ),
+      );
+    if (matches(extraPaths)) {
       return true;
     }
     const isMediaOnly = (entry: (typeof extraPaths)[number]) => {
@@ -193,7 +201,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     if (removed === 0) {
       return false;
     }
-    if (scopeHash === this.resolveConfiguredMemoryScopeHash(text, previous)) {
+    if (matches(previous)) {
       return true;
     }
     const last = extraPaths.at(-1);
@@ -201,7 +209,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       removed > 1 &&
       last !== undefined &&
       isMediaOnly(last) === true &&
-      scopeHash === this.resolveConfiguredMemoryScopeHash(text, extraPaths.slice(0, -1))
+      matches(extraPaths.slice(0, -1))
     );
   }
 
@@ -319,8 +327,6 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
           configuredScopeHash: meta.scopeHash,
         }).status === "valid"
       ) {
-        // Admit the wider scope before the first incremental write. If interrupted,
-        // a text-only reader must never see media rows under the old identity.
         const database = this.database;
         const expanded = await database.updateIndexStructure(
           {

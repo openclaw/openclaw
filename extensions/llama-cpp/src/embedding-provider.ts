@@ -9,6 +9,7 @@ import {
   resolveLegacyLlamaCppModelCacheDir,
   resolveLlamaCppEmbeddingModel,
   resolveLlamaCppModelCacheDir,
+  resolveLlamaCppPresetPath,
 } from "./defaults.js";
 
 function readIdentityLocalOptions(
@@ -56,6 +57,10 @@ export const llamaCppEmbeddingProviderAdapter: EmbeddingProviderAdapter = {
   defaultModel: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   transport: "local",
   mediaModalities: ({ model }, selection) => {
+    const service = selection?.config.models?.providers?.[LLAMA_CPP_PROVIDER_ID]?.localService;
+    if (selection && !resolveLlamaCppPresetPath(service)) {
+      return [];
+    }
     const local = selection ? readIdentityLocalOptions(selection) : { modelPath: model };
     return resolveLlamaCppEmbeddingModel(local).isDefault ? ["image", "audio"] : [];
   },

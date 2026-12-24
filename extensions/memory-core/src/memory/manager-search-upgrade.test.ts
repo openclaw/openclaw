@@ -353,7 +353,7 @@ it("rebuilds a persisted v2026.11.5 CJK scope hash on normal search", async () =
   await closeManager(reopened);
 });
 
-it.each(["enable", "force", "change paths", "interrupt", "media folder", "append audio"] as const)(
+it.each(["enable", "force", "change paths", "interrupt", "media folder", "append audio", "skip"])(
   "reuses text only for additive media indexing: %s",
   async (mode) => {
     const media = path.join(fixture.paths.workspace, "media");
@@ -361,12 +361,14 @@ it.each(["enable", "force", "change paths", "interrupt", "media folder", "append
     await fs.writeFile(path.join(media, "diagram.png"), "png");
     await fs.writeFile(path.join(media, "meeting.wav"), "wav");
     await fs.writeFile(path.join(media, "unsupported.webp"), "webp");
+    const skipped = mode === "skip";
+    let supportsMedia = !skipped;
     registerEmbeddingProvider({
       id: "gemini",
-      mediaModalities: () => ["image", "audio"],
+      mediaModalities: () => (supportsMedia ? ["image", "audio"] : []),
       create: async () => ({ provider: null }),
     });
-    const folder = mode === "media folder" || mode === "append audio";
+    const folder = mode === "media folder" || mode === "append audio" || skipped;
     if (folder) {
       await fixture.seedSessionTranscript({
         sessionId: "media-upgrade",
@@ -395,9 +397,10 @@ it.each(["enable", "force", "change paths", "interrupt", "media folder", "append
           : !enabled && mode === "change paths"
             ? []
             : [media],
-        multimodal: { enabled },
+        multimodal: { enabled, allowPartial: skipped },
       });
-    const dbPath = await publishIndex(config(false));
+    const dbPath = await publishIndex(config(skipped));
+    supportsMedia = true;
     const note = "memory/2026-01-12.md";
     const before = withDatabase(dbPath, (db) => {
       db.prepare("UPDATE memory_index_chunks SET updated_at = 17 WHERE path = ?").run(note);

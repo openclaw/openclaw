@@ -529,7 +529,6 @@ export function buildLlamaServerPreset(
       newline,
     );
   }
-  // Keep the text route untouched, including when another agent shares this router.
   if (params.embeddingProjectorPath && embeddingPath) {
     sections.set(
       mediaId,
@@ -541,7 +540,6 @@ export function buildLlamaServerPreset(
       {
         model: assertIniValue(embeddingPath, "llama.cpp embedding model path"),
         mmproj: assertIniValue(params.embeddingProjectorPath, "llama.cpp embedding projector path"),
-        // Keep the unproven projector off accelerators without changing the text worker.
         device: "none",
         "mmproj-device": "none",
         "split-mode": "none",
