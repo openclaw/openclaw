@@ -258,6 +258,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     bindSharedPluginModuleLoader({
       instance: params.instance,
       rootDir: params.rootDir,
+      sourcePath: params.source,
       preparedIdentity: params.preparedBundledIdentity,
       cache,
       loader,
@@ -396,6 +397,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     }
     const bunNeedsNativeSource =
       Boolean(process.versions.bun) &&
+      !artifact.moduleFacts(capturedSource)?.nativeScope.modeSpecificImports &&
       supportsBunRuntimeOnResolveTargets() &&
       (bunSourceFacts?.hasComputedImport === true ||
         bunSourceFacts?.staticImports.some(

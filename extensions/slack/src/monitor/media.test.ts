@@ -804,12 +804,11 @@ describe("resolveSlackAttachmentContent", () => {
   });
 
   it("extracts text from forwarded shared attachments", async () => {
-    const result = await resolveAttachments({
-      attachments: [{ is_share: true, author_name: "Bob", text: "Please review this" }],
-    });
+    const forward = { is_share: true, author_name: "Bob", text: "Please review this" };
+    const result = await resolveAttachments({ attachments: [forward] });
 
     expect(result).toEqual({
-      text: "[Forwarded message from Bob]\nPlease review this",
+      textByAttachment: new Map([[forward, "[Forwarded message from Bob]\nPlease review this"]]),
       media: [],
       unavailableMediaCount: 0,
     });

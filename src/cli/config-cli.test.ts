@@ -1065,7 +1065,7 @@ describe("config cli", () => {
 
     it("emits structured JSON and actionable stderr for a missing patch file", async () => {
       const file = "/nonexistent/openclaw-config-json-patch.json5";
-      const message = `--file not found: ${file}`;
+      const message = `--file not found: ${file}. Check the path and try again.`;
       await expect(runConfigPatch(file, "--dry-run", "--json")).rejects.toThrow(ExitError);
 
       expectNoCalls(mockReadConfigFileSnapshot, mockWriteConfigFile);
@@ -1080,9 +1080,10 @@ describe("config cli", () => {
         },
         refsChecked: 0,
         skippedExecRefs: 0,
-        errors: [{ kind: "schema", message: expect.stringContaining(message) }],
+        errors: [{ kind: "schema", message }],
       });
       expectErrorIncludes(message);
+      expect(getMockCallOutput(mockError)).not.toContain("ENOENT");
     });
 
     it("keeps distinct resolvability failures when messages are identical but refs differ", async () => {

@@ -36,6 +36,7 @@ import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js
 import {
   subagentLateExecCompletionRunId,
   subagentLateExecCompletionSourceId,
+  settleRetiredSubagentControllerInput,
 } from "./subagent-controller-inputs.js";
 import { watchdogWorkFor } from "./subagent-delivery-state.js";
 import { persistWatchdogDecision } from "./subagent-registry-completion-runtime.js";
@@ -515,6 +516,7 @@ export async function deliverLateExecCompletion(
   } finally {
     if (controllerInput && !controllerInput.custody.rpcAdopted) {
       retireSessionControllerInput(controllerInput);
+      settleRetiredSubagentControllerInput(controllerInput);
     }
     const release = () => {
       parentCurrent?.release();

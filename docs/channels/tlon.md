@@ -8,12 +8,18 @@ title: "Tlon"
 Tlon is a decentralized messenger built on Urbit. OpenClaw connects to your Urbit ship and
 responds to DMs, group DMs, and group chat messages.
 
-<a id="bundled-plugin" />
 <a id="capabilities" />
 
-The plugin ships bundled with OpenClaw. It supports threads, rich text, images, and owner approvals.
-Reactions work only via the [bundled skill](#bundled-skill). Polls are not supported. On a custom
-install that excludes the plugin, run `openclaw plugins install @openclaw/tlon`.
+It supports threads, rich text, images, and owner approvals. Reactions work only via the
+[bundled skill](#bundled-skill). Polls are not supported.
+
+<a id="bundled-plugin" />
+
+## Install
+
+```bash
+openclaw plugins install @openclaw/tlon
+```
 
 ## Setup
 
@@ -60,8 +66,8 @@ Only do this for a ship URL you trust; it disables SSRF protection for that acco
 }
 ```
 
-IPv6 literals need brackets, such as `http://[::1]:8080`. `openclaw doctor --fix` migrates the
-retired `channels.tlon.allowPrivateNetwork` key.
+IPv6 literals need brackets, such as `http://[::1]:8080`. `openclaw doctor --fix` migrates
+`channels.tlon.allowPrivateNetwork` from older configs.
 
 ## Group channels
 
@@ -192,9 +198,8 @@ request is pending must be resent.
 - Without `ownerShip`, enable clubs through `clubRules`; unknown clubs are dropped with a log message.
 - Named accounts can override `accounts.<id>.clubPolicy` and `accounts.<id>.clubRules`.
 
-After upgrading from versions without club rules, enable each existing club once. Old pending requests
-grant no standing club access. Approving an old DM request adds the ship to `dmAllowlist`, but its
-message is not processed and must be resent.
+After upgrading from a version without club rules, enable each existing club once. If you approve a DM
+request from before the upgrade, the sender must resend the message.
 
 ## Auto-accept settings
 
@@ -239,8 +244,6 @@ direct Urbit operations: activity, channels, contacts, groups, hooks, message hi
 - Received messages survive a Gateway restart. A crash during handoff can replay a turn, so agent
   actions with external side effects may run twice.
 - The agent gets the last 10 messages of a thread as context.
-- Message-tool replies in direct messages, inside group threads, or to a different thread are not
-  recorded in the session history.
 - Asking for a channel summary (for example "summarize this channel") runs a built-in history
   summary instead of a normal reply.
 - `channels.tlon.mediaMaxMb` limits each image in MiB, with a 6 MiB ceiling. Precedence:

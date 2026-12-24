@@ -19,6 +19,7 @@ import {
   type CompactedDeadlineEvidence,
   isTimingItem,
   matchCompletedReplies,
+  persistentChainLostError,
   restoreCompactedResponsesDeadline,
 } from "./openai-responses-input-replay.js";
 import {
@@ -889,9 +890,7 @@ export class PersistentResponsesTurn {
             this.#replay ? "provider-replay" : "request",
           ))
       ) {
-        throw new Error(
-          "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-        );
+        throw persistentChainLostError();
       }
     }
     if (this.#transitionIndex === undefined) {
@@ -923,6 +922,7 @@ export class PersistentResponsesTurn {
     );
   }
 
+  // Only commit() advances these: a failed request must stay retryable from the last confirmed response.
   #identity?: string;
   #previous?: ResponsesContinuationState;
   #replay?: readonly unknown[];
@@ -939,19 +939,15 @@ export class PersistentResponsesTurn {
       params.missingDeadline &&
       !this.#discardsTiming(params.request.input ?? [], params.missingDeadline)
     ) {
-      throw new Error(
-        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-      );
+      throw persistentChainLostError();
     }
     const identity = connectionIdentity(params);
-    const compacted = this.#compacted;
-    this.#compacted = false;
     const previous =
-      compacted && this.#previous
+      this.#compacted && this.#previous
         ? compactedToolBaseline(this.#previous, params.request, params.messages)
         : this.#previous;
     const { request, continuationStatus } = resolveResponsesContinuationRequest(
-      previous && (params.resumingTool || compacted)
+      previous
         ? {
             ...previous,
             lastRequest: { ...previous.lastRequest, service_tier: params.request.service_tier },
@@ -963,20 +959,18 @@ export class PersistentResponsesTurn {
       (this.#identity !== undefined && this.#identity !== identity) ||
       ((this.#identity !== undefined || params.resumingTool) && continuationStatus !== "continued")
     ) {
-      throw new Error(
-        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-      );
+      throw persistentChainLostError();
     }
     if (!previous) {
       this.#transitionIndex = persistentTransitionIndex(params.request.input ?? []);
     }
-    this.#identity = identity;
-    this.#previous = undefined;
     const replay = this.#replay ? [...this.#replay, ...(request.input ?? [])] : undefined;
     const wire = replay ? { ...params.request, input: replay } : request;
     return {
       request: previous ? wire : undefined,
       commit: (response: ContinuationResponse) => {
+        this.#identity = identity;
+        this.#compacted = false;
         this.#previous = recordResponsesContinuationState(previous, params.request, response, true);
         const stored = params.request.store === true && response.store === true;
         this.#replay = stored

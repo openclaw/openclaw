@@ -13,7 +13,8 @@ export function createWorkerTaskPoolMemory(
 ) {
   let budget: WorkerPoolMemoryBudget | undefined;
   let growth = 0;
-  const bulkLimit = () => (budget ? Math.min(maxWorkers, budget.floor + growth) : maxWorkers);
+  const bulkLimit = (ceiling: number) =>
+    budget ? Math.min(ceiling, budget.floor + growth) : ceiling;
   return {
     sync(slots: number, closed: boolean): void {
       if (budget && !budget.isCurrent()) {
@@ -29,9 +30,15 @@ export function createWorkerTaskPoolMemory(
         growth = held;
       }
     },
-    workerLimit(task: QueuedTask, activeTasks: number): number {
+    workerLimit(task: QueuedTask, activeTasks: number, extraWorkers: number): number {
       const pointRead = task.options.pointRead === true;
-      if (budget && !pointRead && activeTasks >= bulkLimit() && bulkLimit() < maxWorkers) {
+      const ceiling = maxWorkers + extraWorkers;
+      if (
+        budget &&
+        !pointRead &&
+        activeTasks >= bulkLimit(ceiling) &&
+        bulkLimit(ceiling) < ceiling
+      ) {
         if (budget.admitGrowth()) {
           growth++;
         } else if (task.memoryWaitStartedAt === undefined) {
@@ -39,7 +46,7 @@ export function createWorkerTaskPoolMemory(
           budget.waitStarted();
         }
       }
-      return bulkLimit() + Number(pointRead);
+      return bulkLimit(ceiling) + Number(pointRead);
     },
     dispatched(task: QueuedTask, slots: number): void {
       finishWorkerTaskWaits(task, budget);

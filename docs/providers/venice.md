@@ -77,39 +77,28 @@ Anonymized models:
 | `claude-sonnet-4-6` | Claude Sonnet 4.6 (via Venice) | 1M      | Recommended, coding, vision |
 | `openai-gpt-56-sol` | GPT-5.6 Sol (via Venice)       | 1M      | Recommended, vision         |
 
-Deprecated rows stay selectable but are hidden from pickers:
+OpenClaw refreshes this list from Venice, and falls back to the tables above when
+Venice is unreachable. Run `openclaw models list --all --provider venice` to see
+current models.
+
+These deprecated models still work but are hidden from pickers:
 `zai-org-glm-4.6` (use `zai-org-glm-4.7`), `google-gemma-3-27b-it` (use
 `google-gemma-4-31b-it`), and `kimi-k2-5` (use `kimi-k2-6`).
 
-The tables above are the seed catalog. At runtime OpenClaw refreshes it from
-the Venice `/models` API and falls back to the seed catalog if the API is
-unreachable. Listing models needs no auth; inference requires a valid API key.
-Venice may keep accepting retired model IDs as provider-owned aliases, but the
-OpenClaw catalog advertises only IDs returned by `/models`. Run
-`openclaw models list --all --provider venice` to see current models.
-
 ## Capabilities
 
-| Feature          | Support                                                |
-| ---------------- | ------------------------------------------------------ |
-| Streaming        | All models                                             |
-| Function calling | All visible seed models; live rows follow API metadata |
-| Vision/Images    | Models marked "vision" above                           |
-| JSON mode        | Via `response_format`                                  |
+| Feature          | Support                                                 |
+| ---------------- | ------------------------------------------------------- |
+| Streaming        | All models                                              |
+| Function calling | All models in the tables above; varies for other models |
+| Vision/Images    | Models marked "vision" above                            |
+| JSON mode        | Via `response_format`                                   |
 
-- Grok-backed Venice models (`grok-4-5` and similar) get the same tool-schema
-  compat patch as the native xAI provider.
-- For DeepSeek V4 models such as `deepseek-v4-pro` or `deepseek-v4-flash`,
-  OpenClaw fills the required `reasoning_content` replay field on assistant
-  messages when Venice omits it, and strips `thinking`/`reasoning`/
-  `reasoning_effort` from the request (Venice rejects DeepSeek's native
-  `thinking` control on these models).
-- **Prompt caching:** for the native `https://api.venice.ai/api/v1` endpoint,
-  OpenClaw sends a stable `prompt_cache_key` for related requests. An explicit
-  request cache key takes precedence over the session ID. `cacheRetention: "none"`
-  suppresses this routing hint; it does not disable Venice's automatic cache.
-  Custom endpoints keep their configured behavior. Venice manages
-  provider-specific caching, including Claude cache markers. See
+- OpenClaw cannot control thinking on DeepSeek V4 models through Venice, because
+  Venice rejects DeepSeek's `thinking` control.
+- Venice manages prompt caching, including Claude cache markers.
+  `cacheRetention: "none"` removes OpenClaw's cache routing hint; it does not
+  turn off Venice's automatic cache. See
   [Venice prompt caching](https://docs.venice.ai/guides/features/prompt-caching).
 
 ## Pricing
@@ -117,43 +106,22 @@ OpenClaw catalog advertises only IDs returned by `/models`. Run
 Venice uses a credit-based system; anonymized models cost roughly the direct API
 price plus a small Venice fee. See [venice.ai/pricing](https://venice.ai/pricing).
 
-OpenClaw reads live prices from Venice's public
-[`GET /api/v1/models`](https://docs.venice.ai/api-reference/endpoint/models/list)
-response during model discovery, in USD per million tokens. Seed catalog prices
-are the offline fallback:
+OpenClaw uses Venice's live prices for its cost estimates, and built-in prices
+when Venice is unreachable. A model shown at zero may have an unknown price; it
+is not necessarily free. When a model has extended pricing and a prompt exceeds
+its token threshold, the higher rate applies to the whole request.
 
-- Missing or invalid live prices keep the full seed schedule for known models.
-  Unknown models without valid pricing show zero estimates; that does not mean
-  the model is free. Explicit API zero rates are valid.
-- Extended pricing applies to the entire request only when total prompt input
-  (uncached input, cache reads, and cache writes) **exceeds**
-  `context_token_threshold`. Output tokens do not select the tier, and a request
-  exactly at the threshold uses base rates. Base and extended rates always come
-  from one schedule; an invalid extended schedule is not combined with seed
-  catalog or other-source prices.
-- Explicit `models.providers.venice.models[].cost` entries override catalog
-  estimates, including zero. Omitted `cost` or `{}` inherits the catalog
-  schedule. Partial flat overrides inherit missing base rates and remove
-  inherited tiers; explicit `tieredPricing` wins, and `tieredPricing: []`
-  selects flat pricing. Agent-local root `models.json` prices keep highest
-  priority.
+To set your own prices, use `models.providers.venice.models[].cost`:
 
-In `models.mode: "merge"`, onboarding leaves generated catalog rows out of your
-config so they cannot become price pins; re-onboarding preserves existing model
-entries, aliases, and selection. In `models.mode: "replace"`, onboarding keeps
-explicit seed rows because that mode disables discovery. Existing serialized
-costs are never removed or migrated automatically: to resume catalog pricing in
-merge mode, back up your config and remove only unwanted `cost` fields.
+| Value                | Effect                                                          |
+| -------------------- | --------------------------------------------------------------- |
+| Omitted or `{}`      | Uses Venice's prices                                            |
+| Some rates           | Missing base rates come from Venice; extended tiers are removed |
+| `tieredPricing: []`  | Flat pricing, no extended tier                                  |
+| `tieredPricing` list | Your tiers                                                      |
 
-Make sizing-only edits in your source config without copying generated model
-rows back into it; replacing a whole model array from a runtime snapshot can
-persist inherited costs as explicit overrides. Discovery reuses its existing
-fetched rows and cache, and usage display makes no price requests, so a running
-Gateway does not immediately adopt every upstream price change. Hosted catalog
-rows and prices activate together with the next
-[hosted catalog update](/concepts/models#hosted-catalog-updates), without a
-restart. Historical recorded costs are preserved; current pricing
-fills only missing costs or unknown-price zero placeholders. See
+A `cost` saved in your config never updates by itself. To return to Venice's
+prices, back up your config and remove the `cost` fields you do not want. See
 [Token use and costs](/reference/token-use).
 
 ## Troubleshooting

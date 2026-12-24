@@ -602,6 +602,11 @@ describe("session accessor SQLite conformance", () => {
       message: expect.objectContaining({ content: "first attempt" }),
       messageId: eventId,
     });
+    expect(appended?.anchor?.displaySeq).toBe(1);
+    expect(replayed?.anchor).toMatchObject({
+      displaySeq: appended?.anchor?.displaySeq,
+      recordTimestampMs: appended?.anchor?.recordTimestampMs,
+    });
     await expect(loadTranscriptEvents(scope)).resolves.toEqual([
       expect.objectContaining({ type: "session" }),
       expect.objectContaining({

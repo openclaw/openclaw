@@ -1,10 +1,10 @@
 ---
-summary: "Reference for defineToolPlugin, definePluginEntry, defineChannelPluginEntry, and defineSetupPluginEntry"
+summary: "Plugin entry helpers, and reference for SDK runtimes that plugins load on demand"
 title: "Plugin entry points"
 sidebarTitle: "Entry Points"
 read_when:
   - You need the exact type signature of defineToolPlugin, definePluginEntry, or defineChannelPluginEntry
-  - You want to understand registration mode (full vs setup vs CLI metadata)
+  - You want to understand registration mode (full, setup, or CLI metadata)
   - You are looking up entry point options
 ---
 
@@ -19,7 +19,7 @@ All plugin APIs are [experimental](/plugins/sdk-overview#api-stability), includi
 | `PluginHookBeforeModelRequestEvent`, `PluginHookBeforeModelRequestResult`                    | [Model request hooks](/plugins/hooks/prompt-and-session#final-model-request-policy) |
 | `PluginMetricFamilyDeclaration`, `PluginMetricLabels`, `PluginMetrics`, `PluginMetricFamily` | [Plugin metrics](/gateway/prometheus#plugin-metric-families)                        |
 
-Gateway adapters publish to GitHub through `GatewayRequestHandlerOptions.context.githubPublicationService` (`core` or `gateway-runtime`). Prepare capabilities with `prepareGitHubPublicationRequesterV2` or `preparePersonalGitHubSessionActionV2` from `gateway-runtime`, and release them when the operation settles. See the [GitHub publication method mapping](/plugins/sdk-migration/how-to-migrate#await-github-publication-operations).
+Gateway adapters publish to GitHub through `GatewayRequestHandlerOptions.context.githubPublicationService`. See the [GitHub publication method mapping](/plugins/sdk-migration/how-to-migrate#await-github-publication-operations).
 
 <Tip>
   **Looking for a walkthrough?** See [Tool Plugins](/plugins/tool-plugins),
@@ -27,7 +27,9 @@ Gateway adapters publish to GitHub through `GatewayRequestHandlerOptions.context
   [Provider Plugins](/plugins/sdk-provider-plugins) for step-by-step guides.
 </Tip>
 
-## Where each section moved
+<a id="where-each-section-moved" />
+
+## Entry reference
 
 - <a id="tool-policy-vocabulary" />[Tool policy vocabulary](/plugins/sdk-entrypoints/tool-policy-and-sandbox#tool-policy-vocabulary)
 - <a id="sandbox-bind-parsing" />[Sandbox bind parsing](/plugins/sdk-entrypoints/tool-policy-and-sandbox#sandbox-bind-parsing)
@@ -43,8 +45,6 @@ Gateway adapters publish to GitHub through `GatewayRequestHandlerOptions.context
 ## Plugin shapes
 
 OpenClaw classifies loaded plugins as `plain-capability`, `hybrid-capability`, `hook-only`, or `non-capability`. See [Plugin shapes](/plugins/architecture#plugin-shapes), or run `openclaw plugins inspect <id>`.
-
-Managed agent-database schema extension belongs to private worker backends, not the typed public SDK. Bundled backend authors follow the [private worker schema-extension contract](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access.md#private-worker-schema-extensions).
 
 ## Offline worker runtime artifacts
 
@@ -68,48 +68,42 @@ const artifacts = await prepareWorkerRuntimeArtifacts({
 const workerPath = workerBundleArchiveRelativePath(artifacts.workerBundle.tarballSha256);
 ```
 
-Qualification inspects only this installation's bundled plugins. It does not load configured external plugin paths or change the configuration.
+Qualification covers only this installation's bundled plugins, not configured external plugin paths.
 
-The output directory must not exist, its parent must exist, and it must be outside the installed package. The result records the build, plugins, platform, architecture, archive paths, sizes, and SHA-256 digests. A failed export removes its output. Keep a successful export until the transfer finishes. This API always exports a preassembled dependency bundle, not an npm-install archive.
+The output directory must not exist, its parent must exist, and it must be outside the installed package. The result records the build, plugins, platform, architecture, archive paths, sizes, and SHA-256 digests. Keep the export until the transfer finishes.
 
 The Crabbox plugin's lazy `cli-runtime-api` artifact installs and checks transferred archives:
 
-| Function                                                            | Use                                                                                                                                                                                                                                                                                        |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `createCrabboxOfflineRuntimeSetup`                                  | Takes absolute archive paths, sizes, digests, build and manifest identity, and `workerPath` as the worker archive's `packageRelativePath`. Returns a credential-free command. Run it as the intended runtime user on a matching platform with Node and archive extraction tools installed. |
-| `createCrabboxRuntimeCacheVerification`                             | Takes the same identity without local paths. Returns a command that rejects missing or corrupt caches without installing. It does not hash every installed file.                                                                                                                           |
-| `readCrabboxRuntimeInstallation`, `parseCrabboxRuntimeInstallation` | Validate the command's stdout, or a decoded result, against the expected identity. Stdout must have exactly one `openclaw.runtime-installed:` line of at most 16 KiB. The receipt records `installed` or `existing-verified`.                                                              |
+| Function                                                            | Use                                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `createCrabboxOfflineRuntimeSetup`                                  | Takes absolute archive paths, sizes, digests, build and manifest identity, and `workerPath` as the worker archive's `packageRelativePath`. Returns a credential-free command. Run it as the runtime user on a matching platform with Node and archive extraction tools installed. |
+| `createCrabboxRuntimeCacheVerification`                             | Takes the same identity without local paths. Returns a command that rejects missing or corrupt caches without installing. It does not hash every installed file.                                                                                                                  |
+| `readCrabboxRuntimeInstallation`, `parseCrabboxRuntimeInstallation` | Validate the command's stdout, or a decoded result, against the expected identity. The receipt records `installed` or `existing-verified`.                                                                                                                                        |
 
-These commands do not allocate a machine, enroll a node, or grant execution authority. Verify again before later use.
+Verify again before later use.
 
 ## Code Mode executor runtime
 
-Use `openclaw/plugin-sdk/code-mode-executor-runtime` to implement the `quickjs` executor. Code Mode has two selectable IDs: `node`, owned by core, and `quickjs`, supplied by a plugin. Declare `quickjs` in `contracts.codeModeExecutors` and export `codeModeExecutor` from the plugin's top-level `code-mode-executor-api` artifact. The host loads it only when QuickJS is selected.
+Use `openclaw/plugin-sdk/code-mode-executor-runtime` to implement the `quickjs` executor. Declare `quickjs` in `contracts.codeModeExecutors` and export `codeModeExecutor` from the plugin's top-level `code-mode-executor-api` artifact. OpenClaw loads it only when QuickJS is selected. If the selected executor is missing or disabled, Code Mode fails; it never uses a less isolated one.
 
-Selected bundled executors work despite global plugin disablement or a restrictive allowlist, but explicit denies and disabled entries still apply. External executors follow the full plugin policy. A missing or disabled executor fails; the host never substitutes a less isolated one.
+`CodeModeExecutor.execute(input, options)` receives guest source, tool declarations, namespace descriptors, resource limits, and a host bridge. Return a completion, a failure, or a waiting result with a `CodeModeExecutorContinuation`:
 
-`CodeModeExecutor.execute(input, options)` receives guest source, tool declarations, namespace descriptors, resource limits, and a scoped host bridge. Return a bounded completion or failure, or a waiting result with a `CodeModeExecutorContinuation`:
-
-- `resume` transfers custody once.
+- `resume` continues the run. You can call it once.
 - `retainedBytes` reports a size estimate.
-- `dispose` joins cleanup, keeps failed cleanup retryable, and has no effect on a consumed continuation.
+- `dispose` cleans up. It can be retried after a failure and does nothing after `resume`.
 
-Executors own their engine and suspended state. Core owns permissions, approvals, tool dispatch, delivery, expiry, and cancellation.
-
-The controller's `__openclaw*` hook protocol is experimental. Before you evaluate `CODE_MODE_CONTROLLER_SOURCE`, register `__openclawHostTakeBridgeReply` next to `__openclawHostRequest`. To settle, stage replies host-side and call `__openclawSettleBridge()` with no arguments; the controller pulls replies until the callback returns `undefined`. Return each reply as an object with own data properties `id`, `ok`, and `json`, never through property assignment on a guest object. Executors that called `__openclawSettleBridge(id, ok, payload)` must move to this form.
+The controller's `__openclaw*` hook protocol is experimental. Before you evaluate `CODE_MODE_CONTROLLER_SOURCE`, register `__openclawHostTakeBridgeReply` next to `__openclawHostRequest`. To settle, stage replies on the host and call `__openclawSettleBridge()` with no arguments; the controller pulls replies until the callback returns `undefined`. Return each reply as an object with own data properties `id`, `ok`, and `json`, never through property assignment on a guest object. The older `__openclawSettleBridge(id, ok, payload)` form is not supported.
 
 ## Native MCP App adapters
 
 A harness that owns MCP connections can implement `acquireMcpAppRuntime` alongside `loadMcpToolCatalog`. It receives the session identity, configured server names, session tool overrides, requester identity, and an `assertCurrent` guard. Return a `SessionMcpRuntimeLease` over the existing connection; do not create a second client to launch an App.
 
-- For a cold session, call the optional `prepareSession` callback. Its envelope (`version: 1`, `purpose: "mcp-app"`) has `params` with host capabilities, credentials, environment, and session facts. Run the native session lifecycle inside its `run` callback, then borrow the resulting connection. Do not submit a model turn. Return `undefined` only when no preparation or existing binding is available.
-- Implement `assertOwnerCurrent` to revalidate the exact thread and client. `callTool` accepts optional `_meta` and `assertCurrent`; run the guard immediately before upstream I/O. Metadata does not grant permission.
+- For a cold session, call the optional `prepareSession` callback. Its envelope has `version: 1`, `purpose: "mcp-app"`, and `params` with host capabilities, credentials, environment, and session facts. Start the native session inside its `run` callback, then use the resulting connection. Do not submit a model turn. Return `undefined` only when no preparation or existing binding is available.
+- Implement `assertOwnerCurrent` to recheck the exact thread and client. `callTool` accepts optional `_meta` and `assertCurrent`; run the guard immediately before the request. Metadata does not grant permission.
 - Publish entrypoints, structured settings, and mention discovery in `McpToolCatalog` without adding model tools.
-- `canReadLocalFiles(serverName)` is only for a transport that can read host-local files. Remote transports do not receive host `file:` URIs.
+- `canReadLocalFiles(serverName)` is only for a transport that can read files on the Gateway host.
 
-Codex app-server `mcpServer/resource/read` does not accept `_meta`, so native remote MCP reads cannot request metadata-selected representations. Managed MCP clients still forward resource `_meta`.
-
-Bundled adapters also use the private `codex-mcp-projection` facade and `createHarnessMcpFormResourceContext` with `AgentHarnessMcpFormResourceParamsV1` (`version: 1`). These are not public SDK exports.
+Codex app-server `mcpServer/resource/read` does not accept `_meta`, so native remote MCP reads cannot request metadata-selected representations.
 
 ## MCP subprocess runtime
 
@@ -120,7 +114,7 @@ const { mcpStdioRuntime } = await import("openclaw/plugin-sdk/agent-harness-runt
 const { createMcpStdioClient } = await mcpStdioRuntime.load();
 ```
 
-`createMcpStdioClient(params)` starts a caller-owned MCP proxy subprocess. OpenClaw owns the process and its descendants, framing, JSON-RPC validation, initialization, deadlines, and shutdown.
+`createMcpStdioClient(params)` starts an MCP proxy subprocess for your plugin. OpenClaw handles the process and its descendants, message framing, deadlines, and shutdown.
 
 | Parameter                                                                 | Meaning                                                                                                                                                                                      |
 | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -132,16 +126,16 @@ const { createMcpStdioClient } = await mcpStdioRuntime.load();
 The client exposes:
 
 - `isAvailable()`: whether initialization completed and the connection is usable.
-- `request(method, params, { timeoutMs, signal? })`: waits for startup and returns the object result. An already-aborted signal, a full pending limit, or a non-timeout JSON-RPC error rejects only that call. Cancellation or timeout after admission retires the whole connection.
+- `request(method, params, { timeoutMs, signal? })`: waits for startup and returns the object result. An already-aborted signal, a full pending limit, or a JSON-RPC error rejects only that call. Cancelling or timing out a request in progress closes the whole connection.
 - `stop()`: rejects pending requests and waits for process cleanup. It rejects with `proxy cleanup could not be confirmed` if cleanup is uncertain. It never stops a separate service behind the proxy's socket.
 
-Malformed frames, incompatible initialization, write failures, and unexpected exit also retire the connection. Create a new client to reconnect. Unexpected-exit errors include up to 32 KiB of stderr.
+Malformed frames, failed initialization, write failures, and unexpected exit also close the connection. Create a new client to reconnect. Unexpected-exit errors include up to 32 KiB of stderr.
 
-After a successful `stop()`, optional `cleanupResult` describes a forced shutdown: `reason: "forced-relay-exit"`, `signalRequested`, `exit`, `durationMs`, `escalationAfterMs`, and `signalError` when signal delivery failed but exit was confirmed. It is absent for ordinary cleanup.
+If `stop()` had to force the process to exit, `cleanupResult` describes it: `reason: "forced-relay-exit"`, `signalRequested`, `exit`, `durationMs`, `escalationAfterMs`, and `signalError`.
 
 ## Workspace access
 
-Use `openclaw/plugin-sdk/agent-workspace-runtime` to declare, register, and acquire `AgentWorkspaceAccess`. Declare a remote workspace during registration so callers cannot fall back to local files, register its bridge when ready, and release it when the service stops. Provide the optional version-1 `memoryResource` identity to find retained write history. See [workspace files on the harness host](/plugins/sdk-agent-harness/core-ownership#workspace-files-on-the-harness-host) and [memory SDK migration](/concepts/memory-provenance#memory-sdk-migration).
+Use `openclaw/plugin-sdk/agent-workspace-runtime` to serve a workspace that lives on another host. See [workspace files on the harness host](/plugins/sdk-agent-harness/core-ownership#workspace-files-on-the-harness-host) and [memory SDK migration](/concepts/memory-provenance#memory-sdk-migration).
 
 Access that has not started or has stopped throws `WorkspaceAccessUnavailableError` with code `WORKSPACE_ACCESS_UNAVAILABLE`. Check it with `isWorkspaceAccessUnavailableError(error)`, not by message text.
 
@@ -154,7 +148,7 @@ Access that has not started or has stopped throws `WorkspaceAccessUnavailableErr
 
 ### Remote memory files
 
-The optional `memoryFiles` provider keeps workspace Memory files on the host while the index, embedding providers, and sessions stay on Gateway. It supplies discovery, inspection, reads, and change notifications for indexing and `memory_get`. Stopping the binding revokes access and subscriptions.
+The optional `memoryFiles` provider keeps workspace Memory files on the host while the index, embedding providers, and sessions stay on Gateway.
 
 - The Memory file worker supports `--files <workspace>` and receives no embedding credentials.
 - `createWorkspaceMemoryFileClient` maps Gateway and host paths. Supply `request` for one JSON exchange, `subscribe` for the `--watch-files` JSON-line stream, and the binding's abort signal.
@@ -163,19 +157,19 @@ The optional `memoryFiles` provider keeps workspace Memory files on the host whi
 
 ### Remote Skills
 
-Task-time Skill preparation uses remote discovery. Workspace-owned sources use the remote provider; bundled, plugin, Library, Workshop, and user-level sources stay on Gateway. Channel-native menus use Gateway-owned Skills only; remote menu support is tracked in [Enterprise #241](https://github.com/openclaw/openclaw-enterprise/issues/241).
+Workspace-owned Skills come from the remote provider. Bundled, plugin, Library, Workshop, and user-level Skills stay on Gateway. Channel-native menus list Gateway Skills only.
 
-| API                                      | Use                                                                                                                                                                                                                                                                                                                            |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `skillResources`                         | Optional provider for Skill reads. `readInstructions` reads the selected instruction file; `readSkillFiles` supplies a bundle for worker delivery. `readWorkspaceSkillResources` reads a bounded bundle. Check each file's requested and resolved path; admitting the Skill directory does not admit every child.              |
-| `installSkillDependencies`               | Installs dependencies on the host through the worker's `installDependencies` operation. Gateway selects the recipe and runs install policy. Missing host support fails without installing on Gateway.                                                                                                                          |
-| `watchSkills(request, onChange, signal)` | Reports Skill source changes until aborted. Send `change` after the initial scan and later edits, `unavailable` if watching stops, and `available` only after coverage is restored and missed edits are reconciled. Without it, or after `unavailable`, Skills refresh on each call. `skills.load.watch: false` disables both. |
+| API                                      | Use                                                                                                                                                                                                                                                            |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `skillResources`                         | Optional provider for Skill reads. `readInstructions` reads the selected instruction file; `readSkillFiles` supplies a bundle for worker delivery. `readWorkspaceSkillResources` reads a bounded bundle. Check each file's requested and resolved path.        |
+| `installSkillDependencies`               | Installs dependencies on the host. Without host support it fails; it does not install on Gateway.                                                                                                                                                              |
+| `watchSkills(request, onChange, signal)` | Reports Skill source changes until aborted. Send `change` after the initial scan and later edits, `unavailable` if watching stops, and `available` once you have caught up. Without it, Skills refresh on each call. `skills.load.watch: false` disables both. |
 
-The paired-node file-transfer adapter connects discovery, resource reads, watching, and dependency installation through `workspace.skills`. It does not implement remote Skill install, update, or remove, or ClawHub operations; see [Enterprise #242](https://github.com/openclaw/openclaw-enterprise/issues/242).
+The paired-node file-transfer adapter does not support remote Skill install, update, or remove, or ClawHub operations.
 
 ## Agent tool execution availability
 
-A listed tool can keep its definition while its executor refuses a call, and some owner-restricted executors still serve scoped reads. Do not infer permission from tool presence, and do not remove refused definitions from the model's tool list. Trusted result receipts determine each outcome.
+A listed tool can still refuse a call. Do not infer permission from tool presence, and do not remove refused tools from the model's tool list.
 
 | Surface                   | Refusal                                                |
 | ------------------------- | ------------------------------------------------------ |
@@ -193,7 +187,7 @@ A listed tool can keep its definition while its executor refuses a call, and som
 
 `buildAgentWorkspaceInstructionSnapshot(contextFiles, workspaceDir)` renders the root instruction document from already-bounded context. An empty string is a successful capture; keep preparation failures distinguishable and retryable.
 
-Provider adapters own native project-document discovery, memory tools, path projection, context order, and instruction carriers. Agents API can use the instruction-only snapshot at session creation. It does not support per-turn developer instructions, persona refresh, turn-scoped memory guidance, native forks, or hosted path projection.
+Agents API does not support per-turn developer instructions, persona refresh, or turn-scoped memory guidance.
 
 ## Subagent progress references
 
@@ -201,7 +195,7 @@ Provider adapters own native project-document discovery, memory tools, path proj
 
 ## Subagent depth policy
 
-`resolveSubagentCapabilities({ depth, maxSpawnDepth })` from `openclaw/plugin-sdk/agent-harness-runtime` returns the normalized depth, role (`main`, `orchestrator`, or `leaf`), and control scope (`children` or `none`). Pass the session's spawn depth and the current `agents.defaults.subagents.maxSpawnDepth`, or omit it for the host default. Do not substitute a stored role or scope.
+`resolveSubagentCapabilities({ depth, maxSpawnDepth })` from `openclaw/plugin-sdk/agent-harness-runtime` returns the normalized depth, role (`main`, `orchestrator`, or `leaf`), and control scope (`children` or `none`). Pass the session's spawn depth and the current `agents.defaults.subagents.maxSpawnDepth`, or omit it for the default.
 
 ## Tool failure diagnostics
 
@@ -209,7 +203,7 @@ Provider adapters own native project-document discovery, memory tools, path proj
 
 ## ACP harness turns
 
-Pass optional `currentInboundContext` to `resolveAgentHarnessBeforePromptBuildResult` from `openclaw/plugin-sdk/agent-harness-runtime` to combine the prompt with its inbound context before prompt hooks run. Frame ordinary chat with prose section labels so a leading file path cannot become a native slash command.
+Pass optional `currentInboundContext` to `resolveAgentHarnessBeforePromptBuildResult` from `openclaw/plugin-sdk/agent-harness-runtime` to combine the prompt with its inbound context before prompt hooks run. Label ordinary chat text so a leading file path cannot become a native slash command.
 
 | Result field                  | Contains                                                                                        |
 | ----------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -217,7 +211,7 @@ Pass optional `currentInboundContext` to `resolveAgentHarnessBeforePromptBuildRe
 | `threadDeveloperInstructions` | Policy without that context, when context is present. Includes hook `systemPrompt` replacements |
 | `turnDeveloperInstructions`   | The wrapped context, when present                                                               |
 
-Host `requestApproval` returns an ID. Call `waitForApproval` with it, then recheck the turn's signal and authority before you allow the native operation. Use the plugin approval timeout, not the agent-run timeout. Put complete action evidence in optional `reviewEvidence`. Control UI reviewers read it through `approval.get` with the exact ID and `includeReviewEvidence: true`; it never appears in events, lists, history, channels, or push notifications. Optional `detail` is limited to 16,384 characters.
+Host `requestApproval` returns an ID. Call `waitForApproval` with it, then recheck the turn's signal and authority before you allow the native operation. Use the plugin approval timeout, not the agent-run timeout. Put complete action evidence in optional `reviewEvidence`; Control UI reviewers read it, and it never appears in events, lists, history, channels, or push notifications. Optional `detail` is limited to 16,384 characters.
 
 ## Session persistence
 
@@ -233,7 +227,7 @@ Host `requestApproval` returns an ID. Call `waitForApproval` with it, then reche
 | List sessions by persisted key             | `listSessionEntriesByKeyAsync` (`session-store-runtime` or `runtime.agent.session`)                                                                                                                                     |
 | Disclose entries after awaited preparation | `runtime.agent.session.withSessionEntriesAsync` (also `session-store-runtime`)                                                                                                                                          |
 
-Bundled integrations use the private-local `session-transcript-runtime` subpath, which has no public TypeScript declarations, for `appendAssistantMirrorMessageByIdentity` and `withSessionTranscriptWrite`. See [transcript migration](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation). Synchronous SQLite helpers stay available through 2026-12-31; see the [compatibility timeline](/plugins/sdk-migration/removal-timeline) and [session and command preparation](/plugins/sdk-migration#session-and-command-preparation).
+Synchronous SQLite helpers stay available through 2026-12-31; see the [compatibility timeline](/plugins/sdk-migration/removal-timeline), [session and command preparation](/plugins/sdk-migration#session-and-command-preparation), and [transcript migration](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation).
 
 `listSessionEntriesByKeyAsync` takes one `keySelection`:
 
@@ -245,9 +239,7 @@ Bundled integrations use the private-local `session-transcript-runtime` subpath,
 - `{ kind: "agent-namespace", namespace }` matches an agent-key prefix followed
   by a colon across the store's agent namespaces.
 
-`withSessionEntriesAsync` takes `stores: [{ agentId, storePath, sessionKeys }]` and runs a synchronous callback over the selected entries. Optional `involvingProfileId` matches exact canonical owners or direct participants. Optional `profileRelation` takes a numeric GitHub account target and `owned` or `involving` (which adds recorded mentions). The two intersect. Recheck configuration, session IDs, and your own policy inside the callback, then serialize without awaiting; a returned Promise is rejected.
-
-`readSessionTranscriptCatalogPage` takes an optional second argument that captures an actor-currentness assertion. Call it at final serialization if you await after the read.
+`withSessionEntriesAsync` takes `stores: [{ agentId, storePath, sessionKeys }]` and runs a synchronous callback over the selected entries. Optional `involvingProfileId` matches owners or direct participants. Optional `profileRelation` takes a numeric GitHub account target and `owned` or `involving` (which adds recorded mentions). An entry must match both when you set both. Apply your own policy inside the callback and serialize there; a returned Promise is rejected.
 
 ## Skill authoring
 
@@ -268,33 +260,33 @@ Bundled integrations use the private-local `session-transcript-runtime` subpath,
 - `writeSkillFile` and `removeSkillFile` validate, then change one file of one skill. They refuse a skill name that is not one plain folder name and a folder that a link moves outside the root.
 - `commitSkillChange({ config, agentId, skillName, apply })` runs `apply`, refreshes skill discovery, and dispatches one `skill_changed` hook with `source: "plugin"`, the `pluginId`, and the before and after artifacts. A failed `apply` dispatches nothing. Serialize overlapping changes to one skill.
 
-Call these inside a plugin call (a tool, hook, command, service, or `api.lifecycle.runInBackgroundContext` work). If the plugin is disabled, replaced, or unloaded, they throw `PluginInstanceUnavailableError` and commit nothing.
+Call these inside a plugin call (a tool, hook, command, service, or `api.lifecycle.runInBackgroundContext` work). If the plugin is disabled, replaced, or unloaded, they throw `PluginInstanceUnavailableError` and change nothing.
 
-Refusals throw `SkillAuthoringError` with a message that says what to change and a `code`: `invalid_path`, `path_escape`, `too_large`, `invalid_frontmatter`, `unsafe_content`, or `no_skills_root`. Versioning, drafts, and naming rules stay with the plugin.
+Refusals throw `SkillAuthoringError` with a message that says what to change and a `code`: `invalid_path`, `path_escape`, `too_large`, `invalid_frontmatter`, `unsafe_content`, or `no_skills_root`.
 
 ## Stateful CLI commands
 
-`runWithLocalStateOwner` from `openclaw/plugin-sdk/cli-state-owner` routes a command to the local Gateway, or takes exclusive offline ownership. It never replays an uncertain Gateway mutation locally.
+`runWithLocalStateOwner` from `openclaw/plugin-sdk/cli-state-owner` sends a command to the running local Gateway, or runs it offline when no Gateway is running. If a Gateway change has an uncertain result, it is not repeated locally.
 
-| Option                         | Use                                                                                                                                                                                       |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `method`, `params`, `target`   | Gateway method, serializable params, and diagnostic target.                                                                                                                               |
-| `runLocal`                     | Offline work. Open databases and mutation-capable state only here, with the admitted config, environment, abort signal, and owner assertion. Close plugin-owned stores before it returns. |
-| `databaseEngine: "configured"` | Use the configured database engines. Commands routed to a running Gateway do not need PostgreSQL credentials in the CLI process.                                                          |
-| `onForeignOwner: "refuse"`     | For commands that require an offline Gateway.                                                                                                                                             |
-| `scopes`                       | Authorization scopes. Defaults to `operator.admin`.                                                                                                                                       |
+| Option                         | Use                                                                                                                              |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| `method`, `params`, `target`   | Gateway method, serializable params, and diagnostic target.                                                                      |
+| `runLocal`                     | Offline work. Open databases and make changes only here. Close plugin-owned stores before it returns.                            |
+| `databaseEngine: "configured"` | Use the configured database engines. Commands routed to a running Gateway do not need PostgreSQL credentials in the CLI process. |
+| `onForeignOwner: "refuse"`     | For commands that require an offline Gateway.                                                                                    |
+| `scopes`                       | Authorization scopes. Defaults to `operator.admin`.                                                                              |
 
-After a multi-request operation has started on the Gateway, reject `runLocal` before any local work if a later request loses its owner.
+If an operation needs several requests and has started on the Gateway, do not switch to `runLocal` when a later request fails.
 
-From `openclaw/plugin-sdk/gateway-runtime`: `captureLocalStateMutationGuard` binds the expected owner and request authority in a Gateway handler, `runWithLocalStateMutationOwner` adds channel authority scope for transport effects, and `isImplicitLocalGatewayTargetFromCli` keeps explicit and configured remote targets. Pass the returned assertion to your writer and publication boundaries. Use versioned RPC names, because an updated Gateway does not mean an updated plugin.
+In a Gateway handler, use `captureLocalStateMutationGuard` from `openclaw/plugin-sdk/gateway-runtime` and pass its assertion to your writer. For channel sends, use `runWithLocalStateMutationOwner`. `isImplicitLocalGatewayTargetFromCli` tells you whether the command targets the local Gateway by default. Use versioned RPC names, because an updated Gateway does not mean an updated plugin.
 
 ## Prepared Decision HTTP runtime
 
-`openclaw/plugin-sdk/decisions-http-runtime` executes provider-owned JSON Decision protocols. Import it lazily. `evaluateDecisionHttp(context, route)` takes the prepared V2 context; `executeDecisionHttp(execution)` takes the same facts explicitly.
+`openclaw/plugin-sdk/decisions-http-runtime` runs JSON Decision protocols for a provider. Import it lazily. `evaluateDecisionHttp(context, route)` takes the prepared V2 context; `executeDecisionHttp(execution)` takes the same facts explicitly.
 
 The route supplies the base URL, relative endpoint path, serialized body (omit it for a GET), and a decoder. Optional fields: `authHeaders` replaces the default `Authorization: Bearer` header, `statusReason` maps a provider status, and `maxResponseBytes` changes the 1 MiB read bound.
 
-The executor makes one request with the deadline, guarded fetch, no redirects, and credential-reflection rejection. It never discovers credentials or retries.
+It makes one request, follows no redirects, and never discovers credentials or retries.
 
 | Status        | Classified as                  |
 | ------------- | ------------------------------ |
@@ -303,16 +295,16 @@ The executor makes one request with the deadline, guarded fetch, no redirects, a
 | 400, 413, 422 | Unsupported input              |
 | Other         | Transport                      |
 
-A decoder that throws returns an invalid response. Cancellation and admission errors pass through. The provider owns eligibility, retention controls, retries, and validation of decoded results.
+A decoder that throws returns an invalid response. Your provider handles eligibility, retention controls, retries, and validation of decoded results.
 
 ## OpenAI-compatible Decisions runtime
 
-`openclaw/plugin-sdk/decisions-openai-runtime` supplies the native Decisions codec used by OpenAI, Celeris, Nace, and ClawRouter. Import it only from a lazy decision runtime.
+`openclaw/plugin-sdk/decisions-openai-runtime` supplies the Decisions codec for OpenAI-compatible endpoints. Import it only from a lazy decision runtime.
 
-- `evaluateOpenAICompatibleDecision(batch, context, route)` takes a prepared V2 context and a `{ provider, baseUrl, modelId? }` route. `baseUrl` is the API prefix before `/decisions`; `modelId` changes only the wire model. It never discovers credentials or builds conversation history. Check endpoint eligibility first.
-- `supportsOpenAIDecisionBatch(batch, reasoning)` checks protocol kinds, image and question bounds, and automatic reasoning. Malformed contracts throw; valid but unsupported requests return `false`.
+- `evaluateOpenAICompatibleDecision(batch, context, route)` takes a prepared V2 context and a `{ provider, baseUrl, modelId? }` route. `baseUrl` is the API prefix before `/decisions`; `modelId` changes only the model name sent to the endpoint. Check that the endpoint supports Decisions first.
+- `supportsOpenAIDecisionBatch(batch, reasoning)` checks whether a batch fits the protocol. Malformed contracts throw; valid but unsupported requests return `false`.
 
-Results keep Boolean, choice, and score distributions, token usage, and per-question refusals. `ModelInferenceCapabilitiesSchema` from the `decisions` subpath is the canonical schema for catalog augmentation. Declaring a capability does not grant account entitlement.
+Results keep Boolean, choice, and score distributions, token usage, and per-question refusals. Use `ModelInferenceCapabilitiesSchema` from the `decisions` subpath to declare catalog capabilities.
 
 ## Resource profile
 
@@ -324,17 +316,15 @@ Results keep Boolean, choice, and score distributions, token usage, and per-ques
 
 ### Node workspace process environment
 
-A node-host workspace lease may expose `processEnvironment`. Call `prepare` after generic environment sanitization, `assertCurrent` immediately before a process effect, and `redactOutput` for diagnostics. Saved copies expire with the lease. It is host-local and never a wire environment override.
+A node-host workspace lease may expose `processEnvironment`. Call `prepare` after generic environment sanitization, `assertCurrent` immediately before you start a process, and `redactOutput` for diagnostics. Saved copies expire with the lease.
 
 From `process-runtime`:
 
 | Export                        | Use                                                                                                                         |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `AGENT_GIT_CONFIG_PARAMETERS` | Host-owned agent Git maintenance defaults. Append after resolving inherited Git configuration.                              |
+| `AGENT_GIT_CONFIG_PARAMETERS` | Git maintenance defaults for agents. Append after inherited Git configuration.                                              |
 | `createBoundedLineFramer`     | Bounded LF-delimited byte streams. Keeps incomplete lines and leaves CR handling to the caller.                             |
 | `stripGatewayAllocatorEnv`    | Removes `MALLOC_CONF` and jemalloc `LD_PRELOAD` entries in place from a copied child environment. Never pass `process.env`. |
-
-Node duplex calls may supply `assertCurrent` to add caller-owned liveness.
 
 ### Session Share catalog commands
 
@@ -344,11 +334,11 @@ Node duplex calls may supply `assertCurrent` to add caller-owned liveness.
 | `openclaw.sessions.catalog.read.v1` (node)                                             | `profileRelation`                                           |
 | `session-share.catalog.list/read` (outbound Gateway, advertised in `features.methods`) | List accepts `profileRelation`, never `includeOriginalPath` |
 
-Allow node commands on the receiver, and advertise and approve them on the source. The only source target is `{ type: "github-account", id: "123" }`, with `owned` or `involving`. Receivers use the legacy list/read pair only when the catalog pair is absent. These selectors narrow publication, not reader authority. See [Session Share](/plugins/session-share).
+Allow the node commands on the receiver, and advertise and approve them on the source. The only source target is `{ type: "github-account", id: "123" }`, with `owned` or `involving`. See [Session Share](/plugins/session-share).
 
 ## Native embedding wire codecs
 
-`openclaw/plugin-sdk/embedding-native-runtime` supplies native wire builders and vector readers for Google, Bedrock, and Voyage. It does not resolve credentials, fetch URLs, retry, or set billing rates. Validate the selected offer, enforce request and response limits, and reject unsupported input before dispatch. Stage native synchronous batch results until every vector is validated.
+`openclaw/plugin-sdk/embedding-native-runtime` builds requests and reads vectors for Google, Bedrock, and Voyage embeddings. It does not resolve credentials, fetch URLs, retry, or set billing rates. Enforce request and response limits, reject unsupported input before you send, and store batch results only after every vector is validated.
 
 ## Related
 

@@ -12,15 +12,9 @@ import {
   decodeTestObservations,
   maxDependencyEdges,
 } from "../../scripts/lib/ci-test-observations.mjs";
+import { createObservationContext } from "./ci-observation-context.test-support.js";
 
-const context = {
-  repository: "example/project",
-  revision: "a".repeat(40),
-  tree: "b".repeat(40),
-  configDigest: "c".repeat(64),
-  lockDigest: "d".repeat(64),
-  environmentDigest: "e".repeat(64),
-};
+const context = createObservationContext();
 const file = { file: "src/example.test.ts", project: "unit", pool: "forks" };
 function receipts(options: { skipped?: number; interrupted?: boolean; failed?: boolean } = {}) {
   const row = (kind: string, value: unknown) =>
@@ -943,21 +937,22 @@ export function compactTestObservations(observations) {
     expect(report.invocations[0]?.files[0]).toMatchObject({ complete: false, outcome: "unknown" });
   });
 
-  it("includes global setup dependencies and rejects ambiguous cache bindings", () => {
+  it.each([1, 2])("joins setup dependencies and rejects ambiguous bindings in v%i", (version) => {
+    const entry = (deps: number[]) => (version === 1 ? deps : { at: 1, deps });
     const graph = {
-      version: 1,
+      version,
       projects: {
         unit: {
           modules: ["src/example.ts", "test/setup.ts"],
-          files: { [file.file]: [0] },
-          globalSetup: [1],
+          files: { [file.file]: entry([0]) },
+          globalSetup: entry([1]),
         },
       },
     };
     const log = receipts().join("\n");
     expect(
       collectTestObservations(log, context, graph).invocations[0]?.files[0]?.dependencies,
-    ).toContain("test/setup.ts");
+    ).toEqual([file.file, "src/example.ts", "test/setup.ts"]);
     const mixed = log + "\n" + log.replaceAll("run-1", "run-2").replaceAll('"bun"', '"node"');
     expect(
       collectTestObservations(mixed, context, graph).invocations.every(
@@ -966,7 +961,7 @@ export function compactTestObservations(observations) {
           run.files[0]?.dependencyReason === "ambiguous-runtime",
       ),
     ).toBe(true);
-    graph.projects.unit.globalSetup = [99];
+    graph.projects.unit.globalSetup = entry([99]);
     expect(
       collectTestObservations(log, context, graph).invocations[0]?.files[0]?.dependencies,
     ).toBeNull();
@@ -998,6 +993,19 @@ export function compactTestObservations(observations) {
       record: {
         version: 1,
         projects: { unit: { modules: [], files: { [file.file]: [99] } } },
+      },
+      reason: "invalid-record",
+    },
+    {
+      record: {
+        version: 2,
+        projects: {
+          unit: {
+            modules: ["src/example.ts"],
+            files: { [file.file]: { at: 1, deps: [0] } },
+            globalSetup: {},
+          },
+        },
       },
       reason: "invalid-record",
     },

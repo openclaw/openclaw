@@ -1183,7 +1183,9 @@ it("shows Running while Recent is pending and after Recent times out or is rejec
   expect(controller.loading).toBe(false);
   const other = { ...active, key: "agent:work:other", sessionId: "other", hasActiveRun: false };
   request.mockResolvedValueOnce(sessionActivityListing([other], { hasMore: false }));
-  await controller.load(client, filters, "retry");
+  const retry = controller.load(client, filters, "retry");
+  expect(controller.initialReadPending).toBe(true);
+  await retry;
   expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
   expect(controller.error).toBeUndefined();
 });

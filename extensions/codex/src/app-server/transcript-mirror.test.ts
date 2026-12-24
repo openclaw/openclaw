@@ -10,7 +10,10 @@ import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/hook-runtime";
-import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  createMockPluginRegistry,
+  loadUserTurnTranscriptRecorderFactoryForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -37,6 +40,7 @@ import {
 } from "./transcript-history-projection.js";
 import {
   codexTranscriptMirrorRuntime,
+  createCodexAppServerUserMessagePersistenceNotifier,
   importCodexThreadHistoryToTranscript,
   mirrorPromptAtTurnStartBestEffort,
 } from "./transcript-mirror.js";
@@ -56,12 +60,18 @@ const mirrorBestEffort = codexTranscriptMirrorRuntime.mirrorBestEffort;
 
 const publishTranscript = vi.hoisted(() => vi.fn());
 
-vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
+vi.mock("openclaw/plugin-sdk/codex-session-transcript-runtime", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>();
+    await importOriginal<typeof import("openclaw/plugin-sdk/codex-session-transcript-runtime")>();
   return {
     ...actual,
-    publishSessionTranscriptUpdateByIdentity: publishTranscript,
+    withCodexSessionTranscriptMirrorWrite: (
+      params: Parameters<typeof actual.withCodexSessionTranscriptMirrorWrite>[0],
+      run: Parameters<typeof actual.withCodexSessionTranscriptMirrorWrite>[1],
+    ) =>
+      actual.withCodexSessionTranscriptMirrorWrite(params, (transcript) =>
+        run({ ...transcript, publishCommittedUpdate: (update) => publishTranscript({ update }) }),
+      ),
   };
 });
 
@@ -350,6 +360,72 @@ describe("mirrorTranscript", () => {
     expect(await readTranscriptMessages(target)).toEqual(published);
   });
 
+  it("publishes nested tool rows with the anchors of their committed history order", async () => {
+    const target = await createTarget("openclaw-codex-mirror-nested-order-");
+    const now = Date.now();
+    const toolCall = (id: string, parentToolCallId: string | undefined, offset: number) =>
+      attachCodexMirrorIdentity(
+        castAgentMessage({
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id,
+              name: "exec",
+              arguments: {},
+              ...(parentToolCallId ? { parentToolCallId } : {}),
+            },
+          ],
+          stopReason: "toolUse",
+          timestamp: now + offset,
+        }),
+        `turn-1:tool:${id}:call`,
+      );
+    const toolResult = (id: string, offset: number) =>
+      attachCodexMirrorIdentity(
+        castAgentMessage({
+          role: "toolResult",
+          toolCallId: id,
+          toolName: "exec",
+          content: [{ type: "text", text: `${id} done` }],
+          timestamp: now + offset,
+        }),
+        `turn-1:tool:${id}:result`,
+      );
+    const nestedId = "exec-2f0c5c4e-6f0b-4f0e-9c1d-1a2b3c4d5e6f";
+    const messages = [
+      mirroredUser("run the script", "turn-1:prompt", now),
+      toolCall("cell-1", undefined, 1),
+      toolCall(nestedId, "cell-1", 2),
+      toolResult(nestedId, 3),
+      toolResult("cell-1", 4),
+      mirroredAssistant("script finished", "turn-1:assistant", now + 5),
+    ];
+
+    await mirrorMessages(target, messages);
+
+    const history = (await readSessionTranscriptEvents(target)).flatMap((event) => {
+      const entry = asOptionalRecord(event);
+      return entry?.type === "message" && typeof entry.id === "string" ? [entry.id] : [];
+    });
+    const updates = publishTranscript.mock.calls.map(
+      ([params]) =>
+        params.update as {
+          messageId: string;
+          anchor?: { entryId: string; rawSeq: number; activeMessagePosition: number };
+        },
+    );
+    expect(updates.map((update) => update.messageId)).toEqual(history);
+    expect(updates.map((update) => update.anchor?.entryId)).toEqual(history);
+    const anchors = updates.map((update) => update.anchor!);
+    for (const [index, anchor] of anchors.entries()) {
+      expect(anchor.activeMessagePosition).toBe(index);
+      if (index > 0) {
+        expect(anchor.rawSeq).toBeGreaterThan(anchors[index - 1]!.rawSeq);
+      }
+    }
+  });
+
   it("keeps assistant ownership when live update publication fails", async () => {
     publishTranscript.mockRejectedValueOnce(new Error("publish failed"));
     const target = await createTarget("openclaw-codex-mirror-publish-failure-");
@@ -357,6 +433,7 @@ describe("mirrorTranscript", () => {
 
     const result = await mirrorMessages(target, [assistantMessage]);
 
+    expect(publishTranscript).toHaveBeenCalledOnce();
     expect(result.assistantMirrorIdentitiesOwned).toEqual(["turn-1:assistant"]);
     expect(await readMirrorRaw(target)).toContain('"role":"assistant"');
   });
@@ -564,6 +641,65 @@ describe("mirrorTranscript", () => {
 
   describe("projected transcript persistence", () => {
     registerCodexEventProjectorTestLifecycle();
+
+    it.each(["active", "blocked", "lost"] as const)(
+      "confirms a recording after annotation fails only if admission remains active (%s)",
+      async (admission) => {
+        const target = await createTarget("openclaw-codex-recording-annotation-");
+        const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+        const recorder = createRecorder({
+          input: { text: "recording" },
+          target: { ...target, sessionEntry: undefined },
+          message: {
+            role: "user",
+            content: "recording",
+            timestamp: 1,
+            __openclaw: {
+              chatSendRuntime: { recordingRevision: "recording" },
+              media: [
+                { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true },
+              ],
+            },
+          },
+        });
+        await recorder.persistApproved();
+        expect(recorder.getPersistedMessage?.()?.excludeFromContext).toBe(true);
+        const onUserMessagePersisted = vi.fn();
+        const annotateCurrentUserTurn = vi.fn(async () => {
+          if (admission === "blocked") {
+            recorder.markBlocked();
+          } else if (admission === "lost") {
+            vi.spyOn(recorder, "getAdmissionReceipt").mockReturnValue(undefined);
+          }
+          throw new Error("annotation unavailable");
+        });
+        const params = await projectorParams(target, {
+          userTurnTranscriptRecorder: recorder,
+          hostCapabilities: createCodexTestHostCapabilities({ annotateCurrentUserTurn }),
+          onUserMessagePersisted,
+        });
+        const notifyUserMessagePersisted =
+          createCodexAppServerUserMessagePersistenceNotifier(params);
+        await mirrorPromptAtTurnStartBestEffort({
+          ...settlementOptionsForPrompt(params),
+          notifyUserMessagePersisted,
+          upstreamUserText: "recording",
+        });
+        await recorder.waitForRuntimePersistence();
+        expect(annotateCurrentUserTurn).toHaveBeenCalledOnce();
+        if (admission === "active") {
+          await settle(params, snapshot([mirroredUser("recording", "turn-1:prompt")]), {
+            notifyUserMessagePersisted,
+          });
+        }
+        expect(onUserMessagePersisted).toHaveBeenCalledTimes(admission === "active" ? 1 : 0);
+        const messages = await readTranscriptMessages(target);
+        expect(messages).toHaveLength(1);
+        expect(asOptionalRecord(messages[0])?.excludeFromContext).toBe(
+          admission === "active" ? undefined : true,
+        );
+      },
+    );
 
     it.each([false, true])(
       "freezes receipt occurrences before continuation arrives (retry=%s)",

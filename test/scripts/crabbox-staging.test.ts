@@ -31,11 +31,7 @@ import {
   createFixtureDiagnostics,
   type FixtureDiagnostics,
 } from "../helpers/fixture-diagnostics.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { createDeferred, withinTest } from "../helpers/promise.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { preparedScriptWrapperEnv } from "./prepared-script-wrapper.test-support.js";
@@ -45,13 +41,7 @@ const repository = fileURLToPath(new URL("../../", import.meta.url));
 const capsuleUrl = resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxSourceCapsule);
 const wrapperSource = new URL("../../scripts/crabbox-wrapper.mts", import.meta.url);
 const wrapperUrl = resolveRuntimeWorkerUrl(scriptModuleEntrypoints.crabboxWrapper);
-let fixtureReceipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  fixtureReceipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await fixtureReceipts?.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "if-opened");
 
 const artifactBytes = Buffer.from([0, 255, 128, 10, 65]);
 type Receipt = {
@@ -171,7 +161,7 @@ function createFixture(diagnostics?: FixtureDiagnostics) {
     cli,
     `#!/usr/bin/env -S ${JSON.stringify(nodeExecutable)} ${nodeArgs.join(" ")}
 import fs from 'node:fs';
-${fixtureReceiptClientSource(fixtureReceipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(nodePolicy)}, JSON.stringify({entry:'claims-cli', nodeArgs:process.execArgv.filter(flag=>${JSON.stringify(nodeArgs)}.includes(flag))}) + '\\n');
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
@@ -364,7 +354,7 @@ process.kill(process.pid,'SIGKILL');`,
   ) =>
     withinTest(
       Promise.race([
-        receipt ? fixtureReceipts.waitFor(path, "ready") : phase(path),
+        receipt ? getReceipts().waitFor(path, "ready") : phase(path),
         operation.then(() => {
           expect(existsSync(path), "fixture never reached its synchronization point: " + path).toBe(
             true,
@@ -1392,8 +1382,36 @@ fs.opendirSync=(path,...args)=>{const directory=originalDirectory(path,...args);
 describe.skipIf(process.platform === "win32")(
   "staging recovery through the real producer and wrapper",
   () => {
+    it.runIf(process.platform === "linux" && lstatSync(tmpdir()).birthtimeMs > 0)(
+      "checks birthtime after Linux device renumbering",
+      async () =>
+        withFixture(async (f) => {
+          const stage = await f.prepare();
+          const path = join(stage.root, "staging.json");
+          const receipt = JSON.parse(readFileSync(path, "utf8"));
+          for (const identity of [
+            receipt.syncRootIdentity,
+            receipt.rootIdentity,
+            receipt.payloadIdentity,
+            receipt.claims.anchor,
+          ]) {
+            identity.dev = String(BigInt(identity.dev) + 1n);
+            identity.stable.volume = "device:" + identity.dev;
+          }
+          const original = JSON.stringify(receipt);
+          const payload = receipt.payloadIdentity.stable;
+          payload.birthtimeNs = String(BigInt(payload.birthtimeNs) + 1n);
+          writeFileSync(path, JSON.stringify(receipt));
+          expect((await f.recover(stage)).report.reason).toContain("identity changed");
+          writeFileSync(path, original);
+          const { report } = await f.recover(stage);
+          expect(report.recovered, report.reason).toBe(true);
+          expect(existsSync(stage.root)).toBe(false);
+        }),
+    );
+
     it(
-      "recovers unchanged staging during shared Git writes and preserves changed staging",
+      "recovers unchanged staging during shared Git writes in a large store and preserves changed staging",
       async () =>
         withFixture(async (f) => {
           const before = f.git("rev-parse", "HEAD");
@@ -1423,11 +1441,28 @@ describe.skipIf(process.platform === "win32")(
 import cp from "node:child_process";
 import {join,basename} from "node:path";
 import {syncBuiltinESMExports} from "node:module";
+const repo=${JSON.stringify(f.source)};
+const fanout=join(repo,".git/objects/ab");
+fs.mkdirSync(fanout,{recursive:true});
+const loose=fs.lstatSync(join(repo,"source.txt"),{bigint:true});
+const {readdirSync,opendirSync,lstatSync}=fs;
+const name=i=>i.toString(16).padStart(38,"0");
+let extra=250_001;
+fs.readdirSync=(path,...args)=>path===fanout?Array.from({length:extra},(_,i)=>name(i)):readdirSync(path,...args);
+fs.opendirSync=(path,...args)=>{
+  const dir=opendirSync(path,...args);
+  if(path===fanout){
+    let i=0;
+    dir.readSync=()=>i<extra?{name:name(i++)}:null;
+  }
+  return dir;
+};
+fs.lstatSync=(path,...args)=>typeof path==="string"&&path.startsWith(fanout+"/")?loose:lstatSync(path,...args);
 const spawn=cp.spawn;
 cp.spawn=(binary,args,options)=>{
   const child=spawn(binary,args,options);
   if(basename(binary)==="git"&&args.includes("fsck")){
-    const repo=${JSON.stringify(f.source)};
+    extra=0;
     const packs=join(repo,".git/objects/pack");
     const now=new Date(Date.now()+60000);
     for(const name of fs.readdirSync(packs)){if(name.endsWith(".pack"))fs.utimesSync(join(packs,name),now,now);}
@@ -1447,8 +1482,8 @@ syncBuiltinESMExports();
               .filter(Boolean)
               .join(" "),
           });
-          expect(existsSync(marker)).toBe(true);
           expect(recovered.status, recovered.stderr + recovered.stdout).toBe(0);
+          expect(existsSync(marker)).toBe(true);
           expect(recovered.report).toMatchObject({ id: stage.receipt.id, recovered: true });
           const policies = f.nodePolicies();
           expect(new Set(policies.map(({ entry }) => entry))).toEqual(
@@ -1725,6 +1760,53 @@ registerHooks({ load(url, context, nextLoad) {
     );
 
     it(
+      "recovers settled diagnostics after the linked worktree and its branch are gone",
+      async () =>
+        withFixture(async (f) => {
+          const checkout = join(f.root, "task");
+          f.git("worktree", "add", "-b", "task", checkout);
+          const stage = await f.prepare(admit + diagnostics + "cap.staging.settled();" + preserve, {
+            before: `ctx.repository=${JSON.stringify(checkout)};`,
+          });
+          f.git("worktree", "remove", "--force", checkout);
+          f.git("branch", "-D", "task");
+          const result = await f.recover(stage, [
+            "--witness-repo",
+            f.source,
+            "--witness-ref",
+            "refs/heads/main",
+          ]);
+          expect(result.report.recovered, result.stdout + result.stderr).toBe(true);
+          expect(existsSync(stage.root)).toBe(false);
+          expect(existsSync(checkout)).toBe(false);
+          const retained = join(f.source, ".git/.crabbox/wrapper-artifacts");
+          const [saved] = readdirSync(retained);
+          expect(readFileSync(join(retained, saved!, "runs/lease/output.bin"))).toEqual(
+            artifactBytes,
+          );
+        }),
+      90_000,
+    );
+
+    it(
+      "refuses to replace recorded diagnostics with missing or changed staging files",
+      async () =>
+        withFixture(async (f) => {
+          const stage = await f.prepare(admit + diagnostics + "cap.staging.settled();" + preserve);
+          const output = join(stage.source, ".crabbox/runs/lease/output.bin");
+          rmSync(stage.destination!, { recursive: true });
+          rmSync(output);
+          expect((await f.recover(stage)).report.recovered).toBe(false);
+          writeFileSync(output, "wrong");
+          expect((await f.recover(stage)).report.recovered).toBe(false);
+          writeFileSync(output, artifactBytes);
+          expect((await f.recover(stage)).report.recovered).toBe(true);
+          expect(existsSync(stage.root)).toBe(false);
+        }),
+      90_000,
+    );
+
+    it(
       "reconciles only independently retained added outputs and resumes interrupted removal",
       async () =>
         withFixture(async (f) => {
@@ -1825,6 +1907,10 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
           expect(
             readdirSync(stage.root).filter((name) => /^artifacts-[a-f0-9]{64}\.json$/u.test(name)),
           ).toHaveLength(1);
+          const output = join(stage.source, ".crabbox/runs/lease/output.bin");
+          writeFileSync(output, "wrong");
+          expect((await f.recover(stage)).report.recovered).toBe(false);
+          writeFileSync(output, artifactBytes);
           expect((await f.recover(stage)).report.recovered).toBe(true);
           expect(existsSync(stage.root)).toBe(false);
           expect(readFileSync(join(stage.destination!, "runs/lease/output.bin"))).toEqual(
@@ -2019,7 +2105,7 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
             `#!/usr/bin/env node
 import fs from 'node:fs';
 import {spawn} from 'node:child_process';
-${fixtureReceiptClientSource(fixtureReceipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 const args=process.argv.slice(2);
 const run=()=>{const child=spawn(${JSON.stringify(git)},args,{stdio:'inherit'});child.on('exit',(code)=>process.exit(code??1));};
 if(args.includes('fsck')&&!fs.existsSync(${JSON.stringify(release)})){

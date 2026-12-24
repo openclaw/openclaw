@@ -160,6 +160,26 @@ struct ChatSessionSidebarModelTests {
         #expect(ChatSessionSidebarModel.ViewOptions().includes(SessionRow(key: key)) == !automation)
     }
 
+    @Test(arguments: [
+        ("agent:main:planning:active-memory:012345abcdef", "Active Memory recall", true),
+        ("agent:main:active-memory:abcdef012345", nil, true),
+        (" agent:main:active-memory:ABCDEF012345 ", nil, true),
+        ("agent:main:planning", nil, false),
+        ("agent:main:active-memory:abcdef01234", nil, false),
+        ("agent:main:active-memory:abcdef01234g", nil, false),
+        ("agent:main:active-memory:abcdef012345:child", nil, false),
+        ("agent::active-memory:abcdef012345", nil, false),
+    ] as [(String, String?, Bool)])
+    func `active memory recall rows are system rows, not automation rows`(
+        key: String, label: String?, recall: Bool)
+    {
+        var row = SessionRow(key: key)
+        row.label = label
+        #expect(ChatSessionSidebarModel.ViewOptions().includes(row) == !recall)
+        #expect(ChatSessionSidebarModel.ViewOptions(showAutomation: true).includes(row) == !recall)
+        #expect(ChatSessionSidebarModel.ViewOptions(showSystem: true).includes(row))
+    }
+
     @Test func `sidebar system classification uses exact provenance and explicit names only`() throws {
         let rows = try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: Data(#"""
         [

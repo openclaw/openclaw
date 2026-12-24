@@ -484,6 +484,11 @@ it("uses admission-time session generation, model lock, policy, and goal context
   const entry = makeEntry({
     sessionId: operation.sessionId,
     modelSelectionLocked: true,
+    providerOverride: "anthropic",
+    modelOverride: "claude",
+    modelOverrideSource: "user",
+    modelOverrideFallbackOriginProvider: "anthropic",
+    modelOverrideFallbackOriginModel: "claude",
     updatedAt: 2,
   });
   const { start } = sessionFixture(makeEntry(), entry);
@@ -503,6 +508,7 @@ it("uses admission-time session generation, model lock, policy, and goal context
     sessionId: "admitted-session",
     sessionFile: "main",
     modelSelectionLocked: true,
+    hasAutoFallbackProvenance: true,
   });
   expect(turn.queued.currentInboundContext).toEqual({ text: "fresh goal" });
   expect(turn.sendPolicy).toBe("deny");
@@ -513,18 +519,52 @@ it("uses admission-time session generation, model lock, policy, and goal context
   );
 });
 
+it("uses the agent backups for a one-turn primary selection in a visible child", async () => {
+  const entry = makeEntry({
+    spawnDepth: 1,
+    providerOverride: "anthropic",
+    modelOverride: "worker",
+    modelOverrideSource: "auto",
+    modelOverrideFallbackOriginProvider: "anthropic",
+    modelOverrideFallbackOriginModel: "worker",
+  });
+  const queued = createRun();
+  queued.run.sessionKey = "agent:main:visible";
+  queued.run.hasSessionModelOverride = true;
+  queued.run.modelOverrideSource = "auto";
+  queued.run.subagentSpawnLineage = true;
+  const { start } = sessionFixture(entry);
+  const turn = await start(
+    { sessionKey: queued.run.sessionKey, opts: { modelOverride: "anthropic/claude" } },
+    queued,
+  );
+  const { resolveModelFallbackOptions } = await import("./agent-runner-run-params.js");
+  expect(
+    resolveModelFallbackOptions(turn.queued.run, {
+      agents: {
+        defaults: {
+          model: { primary: "anthropic/claude", fallbacks: ["agent/backup"] },
+          subagents: { model: { fallbacks: ["child/backup"] } },
+        },
+      },
+    }).modelFallbackAvailability,
+  ).toMatchObject({ kind: "active", models: ["agent/backup"] });
+});
+
 it("clears queued generation facts when only the lifecycle revision advances", async () => {
   const initial = makeEntry({ lifecycleRevision: "queued-revision" });
   const entry = makeEntry({ lifecycleRevision: "admitted-revision", updatedAt: 2 });
   const { start } = sessionFixture(initial, entry);
   state.loadEntry.mockReturnValue(entry);
   const queued = createRun();
+  queued.run.hasAutoFallbackProvenance = true;
   queued.run.cliSessionBindingFacts = { provider: "claude-cli" } as never;
   queued.run.autoFallbackPrimaryProbe = { provider: "anthropic", model: "claude" } as never;
   const turn = await start({}, queued);
   expect(turn.queued.run).toMatchObject({
     cliSessionBindingFacts: undefined,
     autoFallbackPrimaryProbe: undefined,
+    hasAutoFallbackProvenance: undefined,
   });
 });
 

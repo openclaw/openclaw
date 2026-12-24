@@ -19,6 +19,7 @@ import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import * as modelResolution from "./embedded-agent-runner/model.registry-resolution.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
+import { previewModelFallbackAttempt } from "./model-fallback-plan.js";
 import { resolveFallbackRateLimitModel } from "./model-fallback-rate-limit-model.js";
 import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
 import { runWithModelFallback } from "./model-fallback-runner.js";
@@ -169,6 +170,27 @@ it("reads prepared fallback routes without plugin work and keeps reload generati
         errorMessage: "429 Too Many Requests; Retry-After: 120 seconds",
       }),
     );
+    const changeAt = vi.fn();
+    const preview = withPreparedModelRuntimePluginGenerationScope(
+      first.generation,
+      () =>
+        withPluginRuntimeGenerationScope(
+          { metadataSnapshot: first.metadata, pluginRegistry: first.generation.pluginRegistry },
+          () =>
+            previewModelFallbackAttempt({
+              cfg: first.config,
+              agentId: "main",
+              provider: "synthetic-first",
+              model: "primary",
+              manifestPlugins: first.metadata,
+              authStore: null,
+              onEligibilityChangeAt: changeAt,
+            }),
+        ),
+      () => firstSnapshot,
+    );
+    expect(preview?.provider).toBe("synthetic-second");
+    expect(changeAt.mock.calls[0]?.[0]).toBeGreaterThan(Date.now() + 120_000);
     expect((await run(first)).result).toBe("synthetic-second/backup");
     expect((await run(next)).result).toBe("synthetic-first/primary");
     expect((await run(next, firstSnapshot)).result).toBe("synthetic-first/primary");

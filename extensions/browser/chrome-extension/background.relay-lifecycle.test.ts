@@ -150,7 +150,13 @@ describe("authenticated relay debugger lifetime", () => {
     f.seed(99, true);
     f.old.receive({ type: "auth.invalid" });
     await waitCalled(f.old.close);
+    expect(await runtime(f.h, "getStatus")).toMatchObject({
+      paired: true,
+      state: "error",
+      hint: expect.stringContaining("Pair manually"),
+    });
     const next = await f.replacement();
+    expect(await runtime(f.h, "getStatus")).not.toHaveProperty("hint");
     await f.attach(next);
     await enable(next, 2);
     expectRuntime(next);

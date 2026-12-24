@@ -88,7 +88,7 @@ describe("fal video generation provider", () => {
         return;
       }
       await generation;
-      expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}`);
+      expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}/image-to-video`);
       expect(getSubmitBody()).toEqual({ prompt: "Animate this", image_url: image });
     },
   );
@@ -455,13 +455,17 @@ describe("fal video generation provider", () => {
     await expect(generateVideo()).rejects.toThrow("fal video generation response malformed");
   });
 
-  it.each([{}, { status: "ALMOST_DONE" }])("rejects status %j immediately", async (response) => {
+  it.each([
+    [{}, "fal video generation response malformed"],
+    [{ status: "ALMOST_DONE" }, "fal video generation response malformed"],
+    [{ status: "COMPLETED", error: "The image link has expired." }, "The image link has expired."],
+  ])("rejects status %j immediately", async (response, message) => {
     mockFalProviderRuntime();
     fetchGuardMock
       .mockResolvedValueOnce(releasedJson(queueSubmission))
       .mockResolvedValueOnce(releasedJson(response));
 
-    await expect(generateVideo()).rejects.toThrow("fal video generation response malformed");
+    await expect(generateVideo()).rejects.toThrow(message);
     expect(fetchGuardMock).toHaveBeenCalledTimes(2);
   });
 

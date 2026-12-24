@@ -1,74 +1,86 @@
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
-import { hasSteeredReplyInput } from "../../sessions/session-controller.original-reply.js";
-import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
 import { ToolAuthorizationError } from "./common.js";
-import type { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
-import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
+import {
+  getGatewayToolCallerIdentity,
+  withGatewayToolCallerIdentity,
+} from "./gateway-caller-context.js";
+import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
 
 export const asUserRefusal = operatorRefusalText(
   "session-owner-required",
-  "start a session as you",
+  "act as you for this worker request",
 );
 
+export async function withOrchestratorOwner<T>(
+  source: { agentId?: string; sessionId?: string; signal?: AbortSignal },
+  run: () => Promise<T>,
+): Promise<T> {
+  const caller = getGatewayToolCallerIdentity();
+  const gateway = getInProcessGatewayToolContext();
+  if (
+    !caller?.operationalRunInstance ||
+    !gateway ||
+    !source.agentId ||
+    !source.sessionId ||
+    caller.agentId !== source.agentId ||
+    !gateway.isSessionOrchestrator?.(source.agentId) ||
+    caller.operatorAuthority
+  ) {
+    return await run();
+  }
+  const { prepareSessionSystemTurnAuthority } =
+    await import("../../gateway/session-sharing-authorization-async.js");
+  const principal = await prepareSessionSystemTurnAuthority({
+    context: gateway,
+    agentId: caller.agentId,
+    sessionKey: caller.sessionKey,
+    sessionId: source.sessionId,
+    assertCurrent: () => source.signal?.throwIfAborted(),
+  });
+  if (!principal) {
+    return await run();
+  }
+  try {
+    return await withGatewayToolCallerIdentity(
+      { ...caller, operatorAuthority: principal.authority },
+      run,
+    );
+  } finally {
+    principal.release();
+  }
+}
+
 export function captureOrchestratorGrant(
-  opts: SessionsSpawnToolOptions,
+  source: { agentId: string; sessionKey: string; sandboxed?: boolean; assertActive?: () => void },
   gateway: GatewayRequestContext,
 ) {
-  const agentId = opts.requesterAgentIdOverride;
-  const sessionKey = opts.agentSessionKey;
+  const { agentId } = source;
+  const caller = getGatewayToolCallerIdentity();
+  const authority = caller?.operatorAuthority;
   if (
-    !agentId ||
-    !sessionKey ||
-    !opts.requesterTurnRunId ||
-    !opts.expectedParentSessionId ||
-    opts.sandboxed ||
-    opts.requesterIsSubagent
+    source.sandboxed ||
+    !caller?.operationalRunInstance ||
+    caller.agentId !== agentId ||
+    caller.sessionKey !== source.sessionKey ||
+    caller.personalToolUser !== undefined ||
+    !authority?.grant.owner ||
+    authority.participationCeiling ||
+    !gateway.isSessionOrchestrator?.(agentId)
   ) {
     return undefined;
   }
-  const source = getRpcSourceForGateway(opts.requesterTurnRunId, gateway.resolveGatewayContext);
-  const target = source?.input.target;
-  const grant = source?.adapter.createSessionsAsUser;
-  const operatorSource = source?.adapter.admittedOperatorAuthority?.source;
-  if (
-    !source ||
-    !grant ||
-    !operatorSource ||
-    target?.agentId !== agentId ||
-    target.sessionKey !== sessionKey
-  ) {
-    return undefined;
-  }
-  const isOriginalInput = () => {
-    const claim = source.input.claim;
-    return Boolean(
-      claim?.inputs.length === 1 && claim.operation && !hasSteeredReplyInput(claim.operation),
-    );
-  };
   return {
-    agentId,
-    isOriginalInput,
-    profileId: grant.profileId,
-    matchesCaller: (caller: ReturnType<typeof getGatewayToolCallerIdentity>) =>
-      caller?.agentId === agentId &&
-      caller.sessionKey === sessionKey &&
-      caller.operatorAuthority?.grant.owner &&
-      caller.operatorAuthority.source === operatorSource &&
-      caller.operatorAuthority.profileId === grant.profileId &&
-      !caller.operatorAuthority.participationCeiling &&
-      caller.personalToolUser === undefined,
-    commitGuard: (runId: string, signal?: AbortSignal) =>
-      composeSessionSourceAssertion([grant.assertCurrent, opts.assertActive], (check) => {
+    profileId: authority.profileId,
+    commitGuard: (signal?: AbortSignal) =>
+      composeSessionSourceAssertion([source.assertActive], (check) => {
         signal?.throwIfAborted();
-        opts.signal?.throwIfAborted();
+        authority.signal?.throwIfAborted();
         check();
         if (
           gateway.resolveGatewayContext?.() !== gateway ||
-          !gateway.isSessionOrchestrator?.(agentId) ||
-          getRpcSourceForGateway(runId, gateway.resolveGatewayContext, target) !== source ||
-          !isOriginalInput()
+          !gateway.isSessionOrchestrator?.(agentId)
         ) {
           throw new ToolAuthorizationError(asUserRefusal);
         }

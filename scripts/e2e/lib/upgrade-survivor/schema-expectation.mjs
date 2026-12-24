@@ -335,6 +335,9 @@ function readSeededAgents(stateDir, configFile, artifactRoot) {
         if (!entry.name.startsWith("openclaw-agent.sqlite")) {
           continue;
         }
+        if (entry.name === "openclaw-agent.sqlite.trajectories" && entry.isDirectory()) {
+          continue;
+        }
         assert(entry.isFile(), `non-file baseline SQLite specimen: ${entry.name}`);
         files.push({ relative: `agents/${agentId}/agent/${entry.name}`, kind: "sqlite-runtime" });
       }

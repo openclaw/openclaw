@@ -10,25 +10,16 @@ sidebarTitle: "Setup"
 
 Install the plugin, register the bot and Teams app, point Teams at a reachable endpoint, and verify the result.
 
-## Bundled plugin
+<a id="bundled-plugin" />
+<a id="goals" />
 
-Microsoft Teams ships as a bundled plugin in current OpenClaw releases; no separate install is required in the normal packaged build.
-
-On an older build or a custom install that excludes bundled Teams, install the npm package directly:
+## Install the plugin
 
 ```bash
 openclaw plugins install @openclaw/msteams
 ```
 
-Use the bare package to follow the current official release tag. Pin an exact version only when you need a reproducible install.
-
-Local checkout (running from a git repo):
-
-```bash
-openclaw plugins install ./path/to/local/msteams-plugin
-```
-
-Details: [Plugins](/tools/plugin)
+Pin an exact version only when you need a reproducible install. See [Plugins](/tools/plugin).
 
 ## Quick setup
 
@@ -42,34 +33,15 @@ teams login
 teams status   # verify you're logged in and see your tenant info
 ```
 
-<Note>
-The Teams CLI is published under the `@preview` dist-tag (see the install command above). Commands and flags may change between releases.
-</Note>
+The Teams CLI is a preview release; commands and flags may change.
 
 **2. Start a tunnel** (Teams cannot reach localhost)
 
-Install and authenticate the devtunnel CLI if needed ([getting started guide](https://learn.microsoft.com/en-us/azure/developer/dev-tunnels/get-started)).
+Follow [Local development](#local-development-tunneling). Your endpoint is `https://<tunnel-id>.devtunnels.ms/api/messages`.
 
-```bash
-# One-time setup (persistent URL across sessions):
-devtunnel create my-openclaw-bot --allow-anonymous
-devtunnel port create my-openclaw-bot -p 18789 --protocol auto
-
-# Each dev session:
-devtunnel host my-openclaw-bot
-# Your endpoint: https://<tunnel-id>.devtunnels.ms/api/messages
-```
-
-<Note>
-`--allow-anonymous` is required because Teams cannot authenticate with devtunnels. Each incoming bot request is still validated by the Teams SDK.
-</Note>
-
-Alternatives: `ngrok http 18789` or `tailscale funnel 18789` (URLs may change each session). Use your configured Gateway port if it differs. When configuring a reverse proxy, expose only the required webhook path.
-
-New installations use only the Gateway port. Doctor preserves port `3978` on
-existing installations with a one-shot `channels.msteams.legacyWebhook` pin.
-After moving the callback and verifying delivery through the Gateway port,
-remove that pin to close the old port.
+If you upgraded from a version that listened on port `3978`, Doctor keeps that
+port open with a `channels.msteams.legacyWebhook` pin. Move the callback to the
+Gateway port, verify delivery, then remove the pin to close the old port.
 
 **3. Create the app**
 
@@ -79,7 +51,7 @@ teams app create \
   --endpoint "https://<your-tunnel-url>/api/messages"
 ```
 
-This creates an Entra ID (Azure AD) application, generates a client secret, builds and uploads a Teams app manifest (with icons), and registers a Teams-managed bot (no Azure subscription needed). The output includes `CLIENT_ID`, `CLIENT_SECRET`, `TENANT_ID`, and a **Teams App ID**; it also offers to install the app in Teams directly.
+This registers the bot and uploads the Teams app. No Azure subscription is needed. The output includes `CLIENT_ID`, `CLIENT_SECRET`, `TENANT_ID`, and a **Teams App ID**; it also offers to install the app in Teams directly.
 
 **4. Configure OpenClaw** using the credentials from the output:
 
@@ -121,31 +93,16 @@ teams app get <teamsAppId> --install-link
 teams app doctor <teamsAppId>
 ```
 
-Runs diagnostics across bot registration, AAD app config, manifest validity, and SSO setup.
-
 For production, consider [federated authentication](/channels/msteams/authentication#federated-authentication-certificate-plus-managed-identity) (certificate or managed identity) instead of client secrets.
 
 <Note>
 Group chats are blocked by default (`channels.msteams.groupPolicy: "allowlist"`). To allow group replies, set `channels.msteams.groupAllowFrom`, or use `groupPolicy: "open"` to allow any member (mention-gated).
 </Note>
 
-## Goals
-
-- Talk to OpenClaw via Teams DMs, group chats, or channels.
-- Replies always go back to the channel they arrived on.
-- Default to safe channel behavior (mentions required unless configured otherwise).
-
 <details>
 <summary><strong>Manual setup (without the Teams CLI)</strong></summary>
 
-### How it works
-
-1. Check that the Microsoft Teams plugin is available (bundled in current releases).
-2. Create an **Azure Bot** (App ID + secret + tenant ID).
-3. Build a **Teams app package** referencing the bot, including the [RSC permissions](/channels/msteams/manifest-and-permissions#current-teams-rsc-permissions-manifest).
-4. Upload/install the Teams app into a team (or personal scope for DMs).
-5. Configure `msteams` in `~/.openclaw/openclaw.json` (or env vars) and start the gateway.
-6. The Gateway serves Bot Framework webhook traffic on `/api/messages` at `gateway.port` (default `18789`), with Teams SDK JWT authentication.
+<a id="how-it-works" />
 
 ### Step 1: Create Azure Bot
 
@@ -158,11 +115,11 @@ Group chats are blocked by default (`channels.msteams.groupPolicy: "allowlist"`)
    | **Subscription**   | Select your Azure subscription                           |
    | **Resource group** | Create new or use existing                               |
    | **Pricing tier**   | **Free** for dev/testing                                 |
-   | **Type of App**    | **Single Tenant** (recommended; see note below)          |
+   | **Type of App**    | **Single Tenant**                                        |
    | **Creation type**  | **Create new Microsoft App ID**                          |
 
 <Warning>
-Creation of new multi-tenant bots was deprecated after 2025-07-31. Use **Single Tenant** for new bots.
+Azure deprecated new multi-tenant bots after 2025-07-31.
 </Warning>
 
 3. Click **Review + create** then **Create** (~1-2 minutes).
@@ -197,28 +154,7 @@ Creation of new multi-tenant bots was deprecated after 2025-07-31. Use **Single 
 
 ### Step 6: Configure OpenClaw
 
-```json5
-{
-  bindings: [{ agentId: "main", match: { channel: "msteams", accountId: "default" } }],
-  channels: {
-    msteams: {
-      enabled: true,
-      tenantId: "<TENANT_ID>",
-      webhook: { path: "/api/messages" },
-      accounts: {
-        default: {
-          appId: "<APP_ID>",
-          appPassword: "<APP_PASSWORD>",
-        },
-      },
-    },
-  },
-}
-```
-
-Environment variables configure only the default account. See [Multiple bot
-accounts](/channels/msteams/configuration#multiple-bot-accounts) for additional
-bot registrations and routing.
+Use the config from [Quick setup](#quick-setup), step 4, with the credentials from step 2 above.
 
 ### Step 7: Run the gateway
 
@@ -239,6 +175,10 @@ devtunnel port create my-openclaw-bot -p 18789 --protocol auto
 devtunnel host my-openclaw-bot
 ```
 
+`--allow-anonymous` is required because Teams cannot sign in to devtunnels. The Teams SDK still validates each bot request.
+
+Install the devtunnel CLI first if needed ([getting started guide](https://learn.microsoft.com/en-us/azure/developer/dev-tunnels/get-started)).
+
 Alternatives: `ngrok http 18789` or `tailscale funnel 18789` (URLs may change each session). Use your configured Gateway port if it differs. When configuring a reverse proxy, expose only the required webhook path.
 
 If the tunnel URL changes, update the endpoint:
@@ -255,7 +195,7 @@ teams app update <teamsAppId> --endpoint "https://<new-url>/api/messages"
 teams app doctor <teamsAppId>
 ```
 
-Checks bot registration, AAD app, manifest, and SSO configuration in one pass.
+This checks bot registration, the Entra ID app, the manifest, and SSO.
 
 **Send a test message:**
 

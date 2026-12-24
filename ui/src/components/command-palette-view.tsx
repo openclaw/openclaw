@@ -208,7 +208,11 @@ function PaletteSearch(props: {
         ? t("palette.searchFailed")
         : current().sessionSearchPartial
           ? t("palette.searchPartial")
-          : null,
+          : current().sessionSearchTruncation === "more"
+            ? t("palette.searchMore")
+            : current().sessionSearchTruncation === "none-recent"
+              ? t("palette.searchNoneRecent")
+              : null,
     ].filter((notice): notice is string => Boolean(notice));
   const searchSettled = () =>
     Boolean(current().searchQuery.trim()) &&

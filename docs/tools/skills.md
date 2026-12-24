@@ -1,11 +1,11 @@
 ---
 title: "Skills"
 sidebarTitle: "Skills"
-summary: "Skills teach your agent how to use tools. Learn how they load, how to write and publish a SKILL.md, and how gating, allowlists, and skill search work."
+summary: "Skills teach your agent how to use tools. Learn how to write, install, share, and restrict them."
 read_when:
   - Creating, adding, or modifying skills
   - Changing skill gating, allowlists, or load rules
-  - Understanding skill precedence and snapshot behavior
+  - Checking which skill wins when names collide
 ---
 
 Skills are markdown instruction files that teach the agent how and when to use
@@ -47,16 +47,11 @@ When the same skill name appears in several places, the highest source wins:
 When `OPENCLAW_STATE_DIR` is not `~/.openclaw`, `~/.agents/skills` is not loaded.
 Publish a Workshop skill to the managed library when several agents need it.
 
-When a session uses a different execution workspace, OpenClaw also loads that
-workspace's `skills/` and `.agents/skills/`, after all sources above. Managed
-worktree sessions keep their source workspace as the skill source. A selected
-nested workspace does not use its parent repository's skills.
+If a session runs in a different workspace, OpenClaw also loads that workspace's `skills/` and
+`.agents/skills/` at the lowest precedence. It does not load skills from a parent repository.
 
-OpenClaw finds `SKILL.md` up to 6 levels below a root, so you can group skills in
-subfolders. It does not look below a directory that contains `SKILL.md`. The skill
-name, slash command, and allowlist entry come from the `name` frontmatter field, or
-from the directory name when `name` is missing. Invalid skill files are reported and
-skipped.
+You can group skills in subfolders, up to 6 levels deep. A skill's name, slash command, and allowlist
+entry come from its `name` field, or from the directory name when `name` is missing.
 
 <Note>
   Codex CLI's native `$CODEX_HOME/skills` directory is **not** an OpenClaw
@@ -77,15 +72,13 @@ the node. Restart the node host after changing them. See
 
 ## Personal skills on a shared Gateway
 
-On a shared Gateway, signed-in operators can keep a personal skill library without
-permission to change workspace skills or Gateway configuration. Open
-**Plugins → Skills → My skills** to create a skill, import a `SKILL.md` or ZIP
-bundle, or add one from ClawHub. You can also ask the agent, which uses its
-`skill_library` tool; ask explicitly to use the new revision in the current session
-or to share it.
+On a shared Gateway, each signed-in operator can keep a personal skill library. It does not need
+permission to change workspace skills or Gateway configuration. Open **Plugins → Skills → My skills** to
+create a skill, import a `SKILL.md` or ZIP file, or add one from ClawHub. You can also
+[ask the agent](/tools/skill-workshop/personal-library).
 
-This needs an authenticated [Gateway profile](/concepts/user-model); a shared token
-does not identify a person. With a single admin, keep using `<workspace>/skills`.
+You need an authenticated [Gateway profile](/concepts/user-model). A shared token does not identify a
+person.
 
 ### Ownership and sharing
 
@@ -104,29 +97,21 @@ isolation from the Gateway operator. Keep credentials out of skill content.
 
 ### Revisions and session selection
 
-Saving publishes a new revision of `SKILL.md` and all supporting files. An edit based
-on an old revision fails with a conflict. Rollback selects a kept revision.
+Saving publishes a new revision. If someone else saved first, your edit fails with a conflict. You can
+roll back to a kept revision.
 
-Sessions keep the skills and revisions they selected. New sessions get published
-changes; in an existing session, attach or refresh the skill. Removing a skill only
-affects new selections. Disabling it removes it from new-session defaults.
+New sessions use the latest revisions. An existing session keeps the revisions it has until you attach or
+refresh the skill. A new session selects up to 64 enabled library skills, personal skills first.
 
-A new session selects up to 64 enabled library skills, personal skills first. Agent
-allowlists, required binaries, and OS restrictions still apply.
+| Limit                     | Value                                  |
+| ------------------------- | -------------------------------------- |
+| Files per skill           | 256                                    |
+| Size per file / per skill | 1 MiB / 8 MiB                          |
+| Skill files per turn      | 8 MiB total                            |
+| Unfinished ZIP uploads    | 16 per Gateway profile, 32 per Gateway |
+| Upload expiry             | 1 hour after it begins                 |
 
-| Limit                        | Value                                  |
-| ---------------------------- | -------------------------------------- |
-| Files per managed bundle     | 256                                    |
-| Size per file / per bundle   | 1 MiB / 8 MiB                          |
-| Delivered resources per turn | 8 MiB total                            |
-| Unfinished ZIP uploads       | 16 per Gateway profile, 32 per Gateway |
-| Upload expiry                | 1 hour after it begins                 |
-
-When selected skills exceed the delivery limit, supporting files are omitted with a
-notice. A skill whose instructions do not fit is reported as unavailable.
-
-Library data lives in `state/openclaw.sqlite` and `skill-library/` in the state
-directory. Do not edit it directly. Use the editor, the
+Do not edit library files on disk. Use the Control UI, the
 [Skills library CLI](/cli/skills#personal-skill-library), or the agent.
 
 <a id="agent-skill-allowlists" />
@@ -143,20 +128,17 @@ An allowlist controls which skills an agent can use, whatever their location. Se
 | `agents.entries.*.skills: []`          | No skills for that agent                               |
 | `agents.entries.*.skills` with entries | The **final** set; it does not merge with the defaults |
 
-An allowlist is not a shell authorization boundary. If the agent can use `exec`,
-constrain it with sandboxing, OS-user isolation, exec deny/allowlists, and
-per-resource credentials.
+An allowlist does not limit what the agent can do in a shell. If the agent can use `exec`, restrict it with
+sandboxing, a separate OS user, or exec allowlists.
 
 ## Plugins and skills
 
-Plugins ship skills by listing `skills` directories in `openclaw.plugin.json`, with
-paths relative to the plugin root. They load when the plugin is enabled, at the lowest
-precedence. If two plugins use the same skill name, the first plugin root wins. If
-plugin skills are missing, increase `skills.limits.maxSkillsLoadedPerSource`.
+Plugins can include skills, listed as `skills` directories in `openclaw.plugin.json`. They load when the
+plugin is enabled, at the lowest precedence. If plugin skills are missing, increase
+`skills.limits.maxSkillsLoadedPerSource`.
 
-Gate a plugin skill with `metadata.openclaw.requires`. For multi-account channel
-plugins, gate on the channel subtree (for example, `channels.discord`), not a root
-token field. An eligible skill does not grant tool access. See
+Plugin authors can gate a skill with `metadata.openclaw.requires`. For channel plugins with several
+accounts, gate on the channel (for example, `channels.discord`), not on a token field. See
 [Plugins](/tools/plugin).
 
 ## Reference a skill in a prompt
@@ -169,20 +151,14 @@ turns:
 Use $github and $release_notes to summarize this change for the release.
 ```
 
-- One message can reference up to eight skills. Extra or allowlist-hidden references
-  return an error.
-- A Skill Library slug works as `$<slug>` when it contains a lowercase letter and
-  matches one skill. Exact command and skill names take precedence.
-- Uppercase variables such as `$HOME`, `$PATH`, and `$EDITOR` stay ordinary text;
-  use `$home`, `$path`, or `$editor` for skills with those names.
-  Escape a reference as `\$name` to keep it literal.
-- `/release_notes ...` is the standalone command form on channels. It can call a tool
-  directly when the skill declares `command-dispatch: tool`.
+- One message can reference up to eight skills. More, or a skill the agent cannot use, returns an error.
+- Uppercase variables such as `$HOME` and `$PATH` stay ordinary text. To keep another word literal, write
+  `\$name`.
+- A [Skill Library](#personal-skills-on-a-shared-gateway) slug works as `$<slug>` when it matches one
+  skill.
+- `/release_notes ...` runs a skill as a command on channels.
 - Turning off a skill for one chat also turns off its `$` reference there.
-- In the New session composer, selecting a registered project adds its `skills/` and
-  `.agents/skills/` entries.
-- Skills with `disable-model-invocation: true` appear in the picker but not in the
-  model's prompt.
+- Skills with `disable-model-invocation: true` appear in the picker but not in the model's prompt.
 
 ## Create a skill
 
@@ -232,17 +208,15 @@ Use $github and $release_notes to summarize this change for the release.
   </Step>
 </Steps>
 
-Tell the model _what_ to do, not how to be an AI. If the skill uses `exec`, do not let
-untrusted input inject commands. Check [clawhub.ai](https://clawhub.ai) before building
-from scratch.
+Tell the model _what_ to do, not how to be an AI. If the skill uses `exec`, do not let untrusted input
+inject commands.
 
 <a id="skillmd-format" />
 
 ## SKILL.md format
 
-OpenClaw follows the [AgentSkills](https://agentskills.io) spec. Frontmatter is parsed
-as YAML, or as single-line `key: value` pairs if YAML fails. `metadata` can be a JSON5
-object or a YAML mapping.
+OpenClaw follows the [AgentSkills](https://agentskills.io) spec. `metadata` can be a JSON5 object or a YAML
+mapping.
 
 | Field                      | Required | Default | Description                                                                                                    |
 | -------------------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------- |
@@ -350,32 +324,17 @@ metadata:
 
 ## Config overrides
 
-Enable, disable, and configure skills under `skills.entries` in
-`~/.openclaw/openclaw.json`. For example, the bundled `coding-agent` skill is opt-in: set
-`skills.entries.coding-agent.enabled: true`.
+Enable, disable, and configure skills under `skills.entries` in `~/.openclaw/openclaw.json`. For example, to
+use the bundled `coding-agent` skill, set `skills.entries.coding-agent.enabled: true`.
 
-`skills.entries.<key>.env` and `apiKey` reach commands and CLI backends that the agent run
-starts on the **host**. They do not reach the sandbox or change the Gateway process. Keep
-secrets out of prompts and logs.
-
-See [Skills config](/tools/skills-config#per-skill-entries-skills-entries) for every key
-and [sandboxed env vars](/tools/skills-config#sandboxed-skills-and-env-vars) for passing
-secrets into a sandbox.
+`skills.entries.<key>.env` and `apiKey` apply to **host** runs, not to sandboxes. See
+[Skills config](/tools/skills-config#per-skill-entries-skills-entries) for every key and
+[sandboxed env vars](/tools/skills-config#sandboxed-skills-and-env-vars) for sandbox secrets.
 
 ## Skill Workshop
 
-[Skill Workshop](/tools/skill-workshop) lets an agent save and update its own skills.
-Every change applies immediately, is announced, and can be undone.
-
-```bash
-openclaw skills workshop list
-openclaw skills workshop changes
-openclaw skills workshop show hello-world
-openclaw skills workshop archive hello-world --reason "Replaced by greeting"
-openclaw skills workshop restore hello-world
-```
-
-See [`openclaw skills workshop`](/cli/skills#skill-workshop) for every option.
+[Skill Workshop](/tools/skill-workshop) lets an agent save and update its own skills. You can undo every
+change. To manage them from a terminal, see [`openclaw skills workshop`](/cli/skills#skill-workshop).
 
 ## Installing from ClawHub
 
@@ -397,18 +356,14 @@ See [`openclaw skills workshop`](/cli/skills#skill-workshop) for every option.
 
 - Installs go to the workspace `skills/` directory. `--global` installs to
   `~/.openclaw/skills` for all local agents, subject to allowlists.
-- Git and local installs expect `SKILL.md` at the source root. `--as <slug>` overrides the
-  name. `openclaw skills update` covers ClawHub installs only; reinstall Git or local
-  sources to refresh them.
-- ClawHub tracking uses `.clawhub/lock.json` in the workspace and `.clawhub/origin.json` in
-  each skill. Rename a pre-July 2026 `.clawdhub` directory to `.clawhub` before updating,
-  and merge any existing metadata.
-- `verify` checks the `clawhub.skill.verify.v1` trust envelope and exits non-zero on
-  failure. ClawHub pages also show scan results; publishers can request a rescan with
+- Git and local installs need `SKILL.md` at the source root. `--as <slug>` overrides the name.
+  `openclaw skills update` covers ClawHub installs only, so reinstall Git and local skills to update them.
+- If the workspace or a skill has a `.clawdhub` directory, rename it to `.clawhub` before you update, and
+  merge any existing metadata.
+- `verify` exits non-zero on failure. Publishers can request a new scan with
   `clawhub skill rescan @owner/<slug>`.
-- Gateway clients can install a private zip with `skills.upload.begin`,
-  `skills.upload.chunk`, and `skills.upload.commit`, then
-  `skills.install({ source: "upload", ... })`. This requires
+- Gateway clients can install a private zip with `skills.upload.begin`, `skills.upload.chunk`, and
+  `skills.upload.commit`, then `skills.install({ source: "upload", ... })`. This requires
   `skills.install.allowUploadedArchives: true`.
 
 <a id="publishing-to-clawhub" />
@@ -439,28 +394,19 @@ a publisher handle such as `@alice` or `@your-org`. Publishing for an organizati
   [Sandboxing](/gateway/sandboxing) and [Security](/gateway/security).
 </Warning>
 
-- **Symlinks:** workspace, project-agent, and extra-dir skills must resolve inside their
-  root unless `skills.load.allowSymlinkTargets` trusts the target. `~/.openclaw/skills` and
-  `~/.agents/skills` accept symlinked skill folders, but each `SKILL.md` must stay inside
-  its skill directory. `skill-card.md` files must be regular files, at most 256 KiB. See
-  [Symlinked skill roots](/tools/skills-config#symlinked-skill-roots).
-- **Install policy:** `security.installPolicy` runs a trusted local command before skill
-  installs, updates, and dependency installs. The install is blocked when the command does
-  not return a valid decision. See
+- **Symlinks:** a workspace, project-agent, or extra-dir skill must not point outside its directory unless you
+  trust the target. See [Symlinked skill roots](/tools/skills-config#symlinked-skill-roots).
+- **Install policy:** `security.installPolicy` runs your own check before skill installs and updates. See
   [Operator install policy](/tools/skills-config#operator-install-policy-security-installpolicy).
 
 ## Snapshots and refresh
 
-Each session starts with a snapshot of eligible skills and their prerequisites. Existing
-sessions pick up changed skills on their next turn, after a rescan. Managed library skills
-keep their revision until you attach or refresh them.
+A session picks up changed skills on its next turn. Managed library skills keep their revision until you
+attach or refresh them.
 
-- A rescan runs when you install, update, remove, or edit a skill, change skill config, or
-  start the Gateway.
-- With `skills.load.watch` enabled (the default), file changes under skill roots also
-  trigger a rescan, with a full check every 30 minutes. Set `skills.load.watch: false` to
-  turn this off.
-- To reload an externally changed skill at once, open Skills and choose Refresh.
+OpenClaw looks for changes when you install, update, remove, or edit a skill, change skill config, or start the
+Gateway. With `skills.load.watch` enabled (the default), it also watches the skill files. To reload at once,
+open Skills in the Control UI and choose Refresh.
 
 **Remote macOS nodes:** if the Gateway runs on Linux and a **macOS node** is connected with
 `system.run` allowed, macOS-only skills can be eligible when the node has the required
@@ -470,39 +416,29 @@ binaries. The agent runs them with `exec` and `host=node`.
 
 Skills that do not fit in the prompt stay available through these tools:
 
-| Tool                                  | Behavior                                                                                                                                                                     |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `skills_search({ query, limit? })`    | Searches eligible names, descriptions, and instruction text. Default limit 5, max 20; query 1-1,000 characters. Returns names, locations, short descriptions, and `hasMore`. |
-| `skills_read({ name })`               | Loads the complete `SKILL.md` with its location. Instructions omitted from the prompt directory are limited to 256 KiB and rejected if larger.                               |
-| `skills_read({ name, relativePath })` | Reads a companion file relative to `SKILL.md`, for example `references/workflow.md`. Local Gateway skills only; UTF-8 text up to 256 KiB.                                    |
+| Tool                                  | Behavior                                                                                                                                                              |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `skills_search({ query, limit? })`    | Searches names, descriptions, and instructions. Default limit 5, max 20; query 1-1,000 characters. Returns names, locations, short descriptions, and `hasMore`.       |
+| `skills_read({ name })`               | Loads the complete `SKILL.md`, up to 256 KiB.                                                                                                                         |
+| `skills_read({ name, relativePath })` | Reads a companion file, for example `references/workflow.md`. Local Gateway skills only; UTF-8 text up to 256 KiB. Symlinks and paths outside the skill are rejected. |
 
-- **Scope:** search covers the session's eligible skills, not ClawHub. It does not install
-  skills or grant permission to run their commands.
-- **Policy:** a `read` grant also permits `skills_read`. An explicit `skills_read` denial
-  wins. When reads are denied, search uses metadata only.
-- **Partial results:** `coverage` reports `bodyIndexed`, `metadataOnly`, and
-  `truncatedBodies`. An empty result with partial coverage does not prove that no skill
+- Search covers the skills the session can use, not ClawHub.
+- Allowing `read` also allows `skills_read`, unless you deny `skills_read`. When reads are denied, search does
+  not look inside the instructions.
+- If `coverage` shows that some skills were searched only in part, an empty result does not prove that no skill
   applies.
-- **Companion files:** traversal, symlinks, and hardlinks are rejected. Sandbox, remote
-  workspace, and node-hosted skills provide instructions only.
-- **Tool Search:** in its default `tools` mode, call `dispatch_action` with
-  `{"id":"skills_read","args":{"name":"<name>"}}` or
-  `{"id":"skills_search","args":{"query":"<query>"}}`.
-- **Code Mode:** use `await skills.search(query, limit)`, `await skills.read(name)`,
-  `await skills.read(name, relativePath)`, and `await skills.list(offset)` (up to 20
-  entries; default offset 0).
-- **File access:** with `tools.fs.workspaceOnly`, `read` can still read the selected skill
-  directories, without write, list, or exec access.
-- **Tool allowlists:** an explicit `toolsAllow: []` run has no skill tools.
-- **Remote runs:** remote-exec turns deliver at most 256 skills within the 8 MiB limit.
-  Dedicated remote workers do not get the search tools.
+- With `tools.fs.workspaceOnly`, `read` can still read the skill directories.
+- A run with `toolsAllow: []` has no skill tools. Dedicated remote workers do not have the search tools.
+- In [Code Mode](/tools/code-mode), use `await skills.search(query, limit)`, `await skills.read(name)`,
+  `await skills.read(name, relativePath)`, and `await skills.list(offset)`. In
+  [Tool Search](/tools/tool-search), call `dispatch_action` with
+  `{"id":"skills_search","args":{"query":"<query>"}}` or `{"id":"skills_read","args":{"name":"<name>"}}`.
 
 ## Token impact
 
-Each eligible skill adds about 97 characters plus its `name`, `description`, and `location`
-to the system prompt, so keep descriptions short. If the block exceeds
-`skills.limits.maxSkillsPromptChars`, OpenClaw shortens or omits descriptions first, then
-skills. Run `openclaw skills check` to see the result.
+Each skill adds about 97 characters plus its `name`, `description`, and `location` to the system prompt, so keep
+descriptions short. Above `skills.limits.maxSkillsPromptChars`, OpenClaw shortens descriptions first and then
+leaves out skills. Run `openclaw skills check` to see the result.
 
 ## Related
 

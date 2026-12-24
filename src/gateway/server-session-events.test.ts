@@ -63,6 +63,22 @@ function sessionEntry(lifecycleRevision?: string) {
   };
 }
 
+function committedAnchor(entryId: string, activeMessagePosition: number, displaySeq?: number) {
+  return {
+    agentId: "main",
+    sessionId: "sess-main",
+    sessionKey: "agent:main:main",
+    storePath: "/tmp/explicit-sessions.sqlite",
+    generation: "generation-1",
+    entryId,
+    rawSeq: 40,
+    effectiveParentId: null,
+    activeMessagePosition,
+    ...(displaySeq !== undefined ? { displaySeq } : {}),
+    recordTimestampMs: 1_700_000_000_000,
+  };
+}
+
 function holdMessageRead() {
   const entered = createDeferred();
   const release = createDeferred<ReturnType<typeof storedMessage>>();
@@ -168,7 +184,7 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
     }
   });
 
-  it("reads canonical content and placement from the target's explicit store", async () => {
+  it("keeps the stored seq and placement for an SDK publish without an anchor", async () => {
     loadAccessorSessionEntryReadOnlyMock.mockReturnValue(sessionEntry());
     const transcriptPosition = { source: "replacement-generation", rawSeq: 10 };
     readSessionMessageByIdAsyncMock.mockResolvedValueOnce({
@@ -206,6 +222,61 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
         content: "replacement",
         __openclaw: expect.objectContaining({ transcriptPosition }),
       }),
+    });
+  });
+
+  it("publishes content and placement from the commit anchor without reading back", async () => {
+    loadAccessorSessionEntryReadOnlyMock.mockReturnValue(sessionEntry());
+    const { broadcastToConnIds, handler } = createHandler(false);
+    await handler({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      target: transcriptTarget("/tmp/explicit-sessions.sqlite"),
+      messageId: "same-id",
+      messageSeq: 1,
+      message: { role: "assistant", content: "committed" },
+      anchor: committedAnchor("same-id", 6, 9),
+    });
+    expect(readSessionMessageByIdAsyncMock).not.toHaveBeenCalled();
+    expect(readSessionMessageCountAsyncMock).not.toHaveBeenCalled();
+    expect(broadcastToConnIds).toHaveBeenCalledOnce();
+    expectBroadcast(broadcastToConnIds, {
+      messageId: "same-id",
+      messageSeq: 9,
+      message: expect.objectContaining({
+        content: "committed",
+        __openclaw: expect.objectContaining({
+          id: "same-id",
+          seq: 9,
+          recordTimestampMs: 1_700_000_000_000,
+          transcriptPosition: expect.objectContaining({ rawSeq: 40 }),
+        }),
+      }),
+    });
+  });
+
+  it("reads the stored seq when the commit anchor has no display seq", async () => {
+    loadAccessorSessionEntryReadOnlyMock.mockReturnValue(sessionEntry());
+    readSessionMessageByIdAsyncMock.mockResolvedValueOnce({
+      found: true,
+      oversized: false,
+      seq: 4,
+      message: { role: "assistant", content: "stored", __openclaw: { id: "same-id" } },
+    });
+    const { broadcastToConnIds, handler } = createHandler(false);
+    await handler({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      target: transcriptTarget("/tmp/explicit-sessions.sqlite"),
+      messageId: "same-id",
+      message: { role: "assistant", content: "committed" },
+      anchor: committedAnchor("same-id", 6),
+    });
+    expect(readSessionMessageByIdAsyncMock).toHaveBeenCalledOnce();
+    expectBroadcast(broadcastToConnIds, {
+      messageId: "same-id",
+      messageSeq: 4,
+      message: expect.objectContaining({ content: "stored" }),
     });
   });
 

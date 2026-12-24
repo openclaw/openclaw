@@ -5,7 +5,7 @@ description: Investigate OpenClaw pnpm test memory growth, Vitest OOMs, RSS spik
 
 # OpenClaw Test Heap Leaks
 
-For `pnpm test` memory investigations, read `../openclaw-test-performance/SKILL.md` first for commands and proof routing. For runtime closures use [the dedicated harness](#validating-runtime-fixes-not-test-memory).
+For `pnpm test` memory investigations, use [metric collection](../openclaw-test-performance/SKILL.md#metric-collection) and [verification](../openclaw-test-performance/SKILL.md#verification). For runtime closures, use [the dedicated harness](#validating-runtime-fixes-not-test-memory).
 
 ## Workflow
 

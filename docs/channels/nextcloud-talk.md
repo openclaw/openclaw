@@ -68,8 +68,8 @@ Minimal config:
 - Set `apiUser` + `apiPassword` so OpenClaw can tell DMs from rooms. Without them, every conversation is treated as a room. Attachments also need this API account.
 - With `webhookPublicUrl` also set, `openclaw channels status` checks the bot and warns when the `response` feature is missing.
 - For a Nextcloud host on a trusted private network, set `channels.nextcloud-talk.network.dangerouslyAllowPrivateNetwork: true`.
-- Webhook requests are signed with the bot secret; invalid signatures are rejected and rate limited. OpenClaw returns `200` with `x-openclaw-delivery-accepted: durable` only after the message is stored, and `500` if storage fails. Access checks run afterwards, so `200` does not mean the sender is allowed.
-- The listener admits 64 concurrent unauthenticated body reads; more receive `HTTP/1.1 429`, and those deliveries may be lost. If you reach this limit, cap concurrency at your reverse proxy.
+- Webhook requests are signed with the bot secret; invalid signatures are rejected and rate limited. A `200` response means the message was stored, not that the sender is allowed.
+- More than 64 concurrent webhook requests get `429`, and those deliveries may be lost. If you reach this limit, cap concurrency at your reverse proxy.
 
 Pre-July-2026 JSON replay caches under `<state-dir>/nextcloud-talk/replay-dedupe/`
 stop Doctor with recovery guidance. [Upgrade through `2026.9.5`](/install/updating#upgrading-very-old-versions)
@@ -79,9 +79,8 @@ and run its Doctor before installing the latest version.
 
 New installations use only the Gateway port. Older installations listened on port
 `8788`; Doctor keeps that working with a `legacyWebhook: { port: 8788, host: "0.0.0.0" }`
-pin. `openclaw doctor --fix` also migrates the retired `webhookPort` and
-`webhookHost` settings to `legacyWebhook`. The deprecated TypeScript input fields
-stay source-compatible until the next Plugin SDK major.
+pin. `openclaw doctor --fix` also migrates `webhookPort` and `webhookHost` to
+`legacyWebhook`.
 
 Nextcloud stores the callback URL, so OpenClaw cannot change it for you. To move
 to the Gateway port:
@@ -139,6 +138,8 @@ Path rules:
 
 On Talk 21 and later, the agent sees the quoted message's text and author, subject to the context-visibility policy. Quoted files contribute only their caption or filename.
 
+For new incoming replies, the Control UI shows the visible parent’s Talk message ID above the reply. The label contains only the ID and channel name.
+
 ## Inbound file shares
 
 Share the file into the Talk conversation. Uploading it only to Nextcloud Files does not notify the bot.
@@ -162,6 +163,15 @@ Use a dedicated Nextcloud user with an app password, writable Files storage, and
 ## Silent sends
 
 Use the message tool's `silent: true` option to post without Talk notifications, including mentions. Silent attachments require the server's `media-caption` capability (Talk 18+); without it the send fails.
+
+## Starting an agent turn in another room
+
+Use the message tool with `action: "send"`, `run: true`, and an explicit Talk room
+token to post a request and start a turn in that room's existing OpenClaw session.
+The destination must be a group or public room with its own session for the
+sending agent. The sending account needs `apiUser` and `apiPassword` (or
+`apiPasswordFile`) with access to that room. Direct chats and rooms that share a
+session across accounts are refused.
 
 ## Configuration reference (Nextcloud Talk)
 
