@@ -55,12 +55,19 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       subscriptions: WorkboardSubscriptionStore;
       attachments: WorkboardKeyedStore<PersistedWorkboardAttachment>;
       ready?: Promise<void>;
+      cancelPendingAdmission?: () => void;
       close?: () => void | Promise<void>;
       runWithWriteAuthority?: WorkboardWriteAuthority;
       readWriteToken?: () => string | undefined;
     },
   ) {
-    super(stores.close, stores.ready, stores.runWithWriteAuthority, stores.readWriteToken);
+    super(
+      stores.close,
+      stores.ready,
+      stores.runWithWriteAuthority,
+      stores.readWriteToken,
+      stores.cancelPendingAdmission,
+    );
     this.store = this.trackCardStore(store);
     this.boardStore = this.track(stores.boards, { sessions: true });
     this.sessionsBoardStore = stores.sessionsBoard;

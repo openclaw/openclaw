@@ -119,6 +119,18 @@ it.each(["repairing", "restarting"] as const)(
   },
 );
 
+it("settles the selected legacy release with matching config in another state directory", async () => {
+  const f = await fixture();
+  const config = path.join(path.dirname(resolvePrefix()), "owner.json");
+  await fs.writeFile(f.file, JSON.stringify({ ...f.trial, config }));
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(path.dirname(resolvePrefix()), "other-profile"));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
+  const captured = await captureLegacyTrial(f.root, f.trial.buildId);
+  expect(captured).toBeDefined();
+  expect(await observeLegacyTrialReadiness(f.trial.buildId, f.root, captured)).toBeDefined();
+  await expect(fs.stat(f.file)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it("keeps the admitted activation ledger across asynchronous trial discovery", async () => {
   const f = await fixture();
   const original = { env: { ...process.env } };

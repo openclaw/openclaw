@@ -248,15 +248,16 @@ export async function observeLegacyTrialReadiness(
   if (!trial || !runningRoot) {
     return undefined;
   }
-  const receipt = await disarmLegacyTrial(runningRoot, trial);
-  if (receipt) {
-    const prefix = resolvePrefix();
-    await attachInstallerGitWrapper(
-      path.resolve(path.dirname(servingGitReleaseSlot(prefix)), trial.previous),
-      prefix,
-    );
+  const settled = await disarmLegacyTrial(runningRoot, trial);
+  if (!settled) {
+    return undefined;
   }
-  return receipt && (() => recoverLegacyTrialRun(receipt));
+  const { prefix, receipt } = settled;
+  await attachInstallerGitWrapper(
+    path.resolve(path.dirname(servingGitReleaseSlot(prefix)), trial.previous),
+    prefix,
+  );
+  return () => recoverLegacyTrialRun(receipt);
 }
 
 export async function announceReady(buildId: string | null): Promise<void> {

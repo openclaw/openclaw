@@ -3,7 +3,10 @@ import path from "node:path";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { ignoreMissingPath } from "../infra/errno.js";
-import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
+import {
+  resolveGitReleasePrefixForRoot,
+  servingGitReleaseSlot,
+} from "../infra/git-release-paths.js";
 import { sendUpdateResultTelemetry } from "../infra/update-result-telemetry.js";
 import { persistInterruptedUpdateObservationAsync } from "../infra/update-run-interruption-worker.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
@@ -84,25 +87,19 @@ export async function captureLegacyTrial(
   if (!root || !buildId) {
     return undefined;
   }
-  const prefix = resolvePrefix();
+  const prefix = resolveGitReleasePrefixForRoot(root) ?? resolvePrefix();
   const trial = await readLegacyTrial(prefix);
-  if (
-    !trial ||
-    trial.attempts < 1 ||
-    trial.version !== VERSION ||
-    trial.buildId !== buildId ||
-    !(await matchesSelectedRelease(root, trial.target, prefix))
-  ) {
-    return undefined;
-  }
-  return trial;
+  return trial &&
+    trial.attempts > 0 &&
+    trial.version === VERSION &&
+    trial.buildId === buildId &&
+    (await matchesSelectedRelease(root, trial.target, prefix))
+    ? trial
+    : undefined;
 }
 
-export async function disarmLegacyTrial(
-  root: string,
-  trial: LegacyTrial,
-): Promise<LegacyTrialReceipt | undefined> {
-  const prefix = resolvePrefix();
+export async function disarmLegacyTrial(root: string, trial: LegacyTrial) {
+  const prefix = resolveGitReleasePrefixForRoot(root) ?? resolvePrefix();
   if (!(await matchesSelectedRelease(root, trial.target, prefix))) {
     return undefined;
   }
@@ -114,7 +111,7 @@ export async function disarmLegacyTrial(
   if (current) {
     await fs.rm(path.join(prefix, "releases", ".trial"), { force: true });
   }
-  return receipt;
+  return { receipt, prefix };
 }
 
 export async function recoverLegacyTrialRun(receipt: LegacyTrialReceipt): Promise<boolean> {

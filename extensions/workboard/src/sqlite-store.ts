@@ -18,6 +18,7 @@ import { unwrapWorkboardSqliteResult } from "./sqlite-store-errors.js";
 type WorkboardSqliteStores = WorkboardPersistence & {
   ready: Promise<void>;
   readWriteToken(this: void): string | undefined;
+  cancelPendingAdmission?(this: void): void;
   close(this: void): Promise<void>;
   runWithWriteAuthority: WorkboardWriteAuthority;
 };
@@ -47,8 +48,8 @@ export function createWorkboardSqliteStores(options: {
     const pending = await (trial ?? pendingReleaseTrial(activation.signal));
     if (pending) {
       await pending.committed;
+      activation.signal.throwIfAborted();
     }
-    activation.signal.throwIfAborted();
     return openWorker();
   };
   let sealed = false;
@@ -160,6 +161,7 @@ export function createWorkboardSqliteStores(options: {
       delete: bindOperation("attachments.delete", true),
       entries: bindOperation("attachments.entries"),
     },
+    cancelPendingAdmission: () => activation.abort(),
     close() {
       sealed = true;
       activation.abort();

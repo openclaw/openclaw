@@ -135,6 +135,15 @@ describe("Workboard SQLite facade cleanup", () => {
     expect(close).toHaveBeenCalledTimes(2);
   });
 
+  it("closes with a read waiting on a trial and no launcher stop frame", async () => {
+    launcher("trial");
+    const store = WorkboardStore.openSqlite(workerModuleUrl);
+    await store.ready();
+    const read = store.list();
+    await Promise.all([expect(read).rejects.toThrow(), store.close()]);
+    expect(openEngineWorkerStore).not.toHaveBeenCalled();
+  });
+
   it.each(["commit", "separate profile", "stop", "other"] as const)(
     "defers trial admission until the matching launcher commits (%s)",
     async (outcome) => {
