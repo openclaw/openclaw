@@ -1,5 +1,6 @@
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { isSystemEventStoreCurrent } from "../../../infra/system-event-ownership.js";
+import { getSystemEventStorePath } from "../../../infra/system-event-ownership.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
 import {
   resolveInternalSessionKey,
@@ -35,6 +36,9 @@ export function readPendingSubagentResults(params: {
   if (!agentId) {
     return undefined;
   }
+  const currentStorePath =
+    getSystemEventStorePath(sessionKey, agentId) ??
+    resolvePhysicalSessionStorePath({ sessionKey, agentId }, config);
   let pendingResultCount = 0;
   let stalled = 0;
   const latest = new Map<string, SubagentRunReadRecord>();
@@ -43,7 +47,7 @@ export function readPendingSubagentResults(params: {
     if (
       entry.requesterSessionKey !== sessionKey ||
       (entry.requesterAgentId ?? sessionOwner) !== agentId ||
-      !isSystemEventStoreCurrent(sessionKey, entry.requesterStorePath, agentId)
+      entry.requesterStorePath !== currentStorePath
     ) {
       continue;
     }

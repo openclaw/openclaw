@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { resolvePhysicalSessionStorePath } from "../../config/sessions/session-store-path.js";
 import { publishSystemEventStoreResolver } from "../../infra/system-event-ownership.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
@@ -9,6 +10,7 @@ import {
 } from "../code-mode.test-support.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
+import { listUnsettledRequesterChildrenInRuns } from "../subagents/registry/subagent-registry-requester-yield.js";
 import { persistRegistryFixture } from "../subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../subagents/registry/subagent-registry-state.js";
 import { clearToolSearchCatalog } from "../tool-search-catalog.js";
@@ -20,6 +22,10 @@ const createRun = (overrides: Parameters<typeof createSubagentRunRecord>[0]) =>
     childSessionKey: `agent:main:subagent:${overrides.runId}`,
     requesterSessionKey: ownerKey,
     requesterAgentId: "main",
+    requesterStorePath: resolvePhysicalSessionStorePath(
+      { sessionKey: ownerKey, agentId: "main" },
+      {},
+    ),
     ...overrides,
   });
 const persistedRun = (overrides: Parameters<typeof createRun>[0]) =>
@@ -114,42 +120,72 @@ it("filters foreign and unbound store records before selecting the latest child 
   await withRegistry(async () => {
     const endedAt = Date.now() - 120_000;
     const childKey = "agent:main:subagent:store-check";
-    publishSystemEventStoreResolver(() => "/stores/current");
-    try {
-      const current = createRun({
-        runId: "current",
-        childSessionKey: childKey,
-        generation: 1,
-        requesterStorePath: "/stores/current",
-        endedAt,
-        expectsCompletionMessage: true,
-      });
-      const foreignSuccessor = createRun({
-        runId: "foreign-successor",
-        childSessionKey: childKey,
-        generation: 2,
-        requesterStorePath: "/stores/foreign",
-        endedAt,
-        expectsCompletionMessage: true,
-      });
-      const unbound = createRun({
-        runId: "unbound",
-        generation: 1,
-        requesterStorePath: undefined,
-        endedAt,
-        expectsCompletionMessage: true,
-      });
-      subagentRuns.set(current.runId, current);
-      subagentRuns.set(foreignSuccessor.runId, foreignSuccessor);
-      subagentRuns.set(unbound.runId, unbound);
-      const result = await createTool().execute("list", { action: "list", recentMinutes: 1 });
-      expect(result.details).toMatchObject({
-        pendingResultCount: 1,
-        queuedResultCount: 1,
-        text: expect.stringMatching(/1 queued.*sessions_yield/),
-      });
-    } finally {
-      publishSystemEventStoreResolver(undefined);
+    const localStore = resolvePhysicalSessionStorePath(
+      { sessionKey: ownerKey, agentId: "main" },
+      {},
+    );
+    for (const [storePath, withResolver] of [
+      [localStore, false],
+      ["/stores/current", true],
+    ] as const) {
+      subagentRuns.clear();
+      if (withResolver) {
+        publishSystemEventStoreResolver(() => storePath);
+      }
+      try {
+        const current = createRun({
+          runId: "current",
+          childSessionKey: childKey,
+          generation: 1,
+          requesterStorePath: storePath,
+          endedAt,
+          expectsCompletionMessage: true,
+        });
+        const foreignSuccessor = createRun({
+          runId: "foreign-successor",
+          childSessionKey: childKey,
+          generation: 2,
+          requesterStorePath: "/stores/foreign",
+          endedAt,
+          expectsCompletionMessage: true,
+          delivery: { status: "delivered" },
+        });
+        const unbound = createRun({
+          runId: "unbound",
+          childSessionKey: childKey,
+          generation: 3,
+          requesterStorePath: undefined,
+          endedAt,
+          expectsCompletionMessage: true,
+          delivery: { status: "delivered" },
+        });
+        const unboundOther = createRun({
+          runId: "unbound-other",
+          generation: 1,
+          requesterStorePath: undefined,
+          endedAt,
+          expectsCompletionMessage: true,
+        });
+        subagentRuns.set(current.runId, current);
+        subagentRuns.set(foreignSuccessor.runId, foreignSuccessor);
+        subagentRuns.set(unbound.runId, unbound);
+        subagentRuns.set(unboundOther.runId, unboundOther);
+        const result = await createTool().execute("list", { action: "list", recentMinutes: 1 });
+        expect(result.details).toMatchObject({
+          pendingResultCount: 1,
+          queuedResultCount: 1,
+          text: expect.stringMatching(/1 queued.*sessions_yield/),
+        });
+        expect(
+          listUnsettledRequesterChildrenInRuns({
+            requesterSessionKey: ownerKey,
+            requesterAgentId: "main",
+            runs: subagentRuns,
+          }).map((child) => child.runId),
+        ).toEqual(withResolver ? ["current"] : ["current", "unbound-other"]);
+      } finally {
+        publishSystemEventStoreResolver(undefined);
+      }
     }
   });
 });

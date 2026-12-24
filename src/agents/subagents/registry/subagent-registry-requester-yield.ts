@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ProgressContinuationState } from "../../../channels/progress-continuation.js";
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
+import { getSystemEventStorePath } from "../../../infra/system-event-ownership.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
@@ -214,10 +217,47 @@ export function listUnsettledRequesterChildrenInRuns(params: {
   }
   const excludedTurnRunId = params.excludeRequesterTurnRunId?.trim() || undefined;
   const latestByChildSessionKey = new Map<string, SubagentRunRecord>();
-  for (const entry of getSubagentRequesterRunCandidates(params.runs, requesterSessionKey)) {
-    if (!params.requesterAgentId || resolveRecordedRequester(entry) === params.requesterAgentId) {
-      recordLatestSubagentRun(latestByChildSessionKey, entry.childSessionKey, entry);
+  const storePathsByAgent = new Map<string, { gateway?: string; current: string }>();
+  const resolveStoreScope = (agentId: string) => {
+    let scope = storePathsByAgent.get(agentId);
+    if (!scope) {
+      const gateway = getSystemEventStorePath(requesterSessionKey, agentId);
+      scope = {
+        gateway,
+        current:
+          gateway ??
+          resolvePhysicalSessionStorePath(
+            { sessionKey: requesterSessionKey, agentId },
+            getRuntimeConfigSnapshot() ?? {},
+          ),
+      };
+      storePathsByAgent.set(agentId, scope);
     }
+    return scope;
+  };
+  for (const entry of getSubagentRequesterRunCandidates(params.runs, requesterSessionKey)) {
+    const ownerAgentId = resolveRecordedRequester(entry);
+    if (params.requesterAgentId && ownerAgentId !== params.requesterAgentId) {
+      continue;
+    }
+    const { gateway, current } = resolveStoreScope(ownerAgentId);
+    if (gateway !== undefined) {
+      if (entry.requesterStorePath !== gateway) {
+        continue;
+      }
+    } else if (entry.requesterStorePath !== undefined) {
+      if (entry.requesterStorePath !== current) {
+        continue;
+      }
+      const existing = latestByChildSessionKey.get(entry.childSessionKey);
+      if (existing && existing.requesterStorePath === undefined) {
+        latestByChildSessionKey.set(entry.childSessionKey, entry);
+        continue;
+      }
+    } else if (latestByChildSessionKey.get(entry.childSessionKey)?.requesterStorePath === current) {
+      continue;
+    }
+    recordLatestSubagentRun(latestByChildSessionKey, entry.childSessionKey, entry);
   }
   const now = params.now ?? Date.now();
   const children: UnsettledRequesterChild[] = [];
