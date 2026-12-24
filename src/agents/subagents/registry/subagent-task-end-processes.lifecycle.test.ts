@@ -83,7 +83,7 @@ function failure(data: Record<string, unknown>) {
   };
 }
 
-async function startChildProcesses(childKey: string, runId?: string): Promise<number[]> {
+async function startChildProcesses(childKey: string, runId?: string) {
   const pidOf = (text: string | undefined) => Number(/PID=(\d+)/.exec(text ?? "")?.[1]);
   return withEnvAsync(
     {
@@ -118,10 +118,13 @@ async function startChildProcesses(childKey: string, runId?: string): Promise<nu
       const left = await exec.execute("left", {
         command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
       });
-      return [
-        ...ids.map((id) => pidOf(getSession(id)?.aggregated)),
-        pidOf((left.details as { aggregated: string }).aggregated),
-      ];
+      return {
+        commandId: ids[1]!,
+        pids: [
+          ...ids.map((id) => pidOf(getSession(id)?.aggregated)),
+          pidOf((left.details as { aggregated: string }).aggregated),
+        ],
+      };
     },
   );
 }
@@ -214,7 +217,7 @@ it.each<EndCause>([
       expectsCompletionMessage: false,
       ...(spawnMode ? { spawnMode } : {}),
     });
-    const pids = await startChildProcesses(childKey, retryBinding ? runId : undefined);
+    const { pids } = await startChildProcesses(childKey, retryBinding ? runId : undefined);
     try {
       expect(pids.every(isPidAlive)).toBe(true);
       using lookup = retryBinding
@@ -279,14 +282,14 @@ it.skipIf(process.platform === "win32")(
       completionTarget: "parent",
       expectsCompletionMessage: true,
     });
-    const other = await startChildProcesses(childSessionKey);
+    const { pids: other } = await startChildProcesses(childSessionKey);
     const owned: number[] = [];
     const binding = createDeferredCore<[]>();
     using _ = vi
       .spyOn(bindings, "listSessionBindingsBySessionAsync")
       .mockReturnValueOnce(binding.promise);
     try {
-      owned.push(...(await startChildProcesses(childSessionKey, runId)));
+      owned.push(...(await startChildProcesses(childSessionKey, runId)).pids);
       const terminalReply = { disposition: "visible" as const, text: "Started the checks." };
       const startedAt = Date.now();
       const { details } = await finishSessionsSendReply({
@@ -369,9 +372,10 @@ it.skipIf(process.platform === "win32").each([
       spawnMode: "session",
       expectsCompletionMessage: false,
     });
-    const pids = await startChildProcesses(childSessionKey, runId);
+    const { pids, commandId } = await startChildProcesses(childSessionKey, runId);
     try {
-      const command = liveInScope(childSessionKey).find((session) => !session.independentService)!;
+      const command = getSession(commandId)!;
+      expect(command.independentService).not.toBe(true);
       Object.assign(command, {
         agentId: "main",
         resumesYieldedRun: true,
@@ -391,6 +395,7 @@ it.skipIf(process.platform === "win32").each([
       });
       await fixture.settle();
       expect(liveInScope(childSessionKey).includes(command)).toBe(Boolean(held || bound || other));
+      expect(isPidAlive(pids[1]!)).toBe(true);
     } finally {
       for (const pid of pids.filter(isPidAlive)) {
         process.kill(pid, "SIGKILL");
@@ -425,7 +430,7 @@ it("a later publication of an ended child's row leaves a replacement session's p
     timeout: 30_000,
   });
   await fixture.settle();
-  const pids = await startChildProcesses(childKey);
+  const { pids } = await startChildProcesses(childKey);
   try {
     await renameRun(runId);
     expect(pids.filter(isPidAlive)).toEqual(pids);
