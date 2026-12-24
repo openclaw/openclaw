@@ -27,10 +27,7 @@ import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderClassifiedAssistantRequestFailureCopy,
 } from "../../shared/provider-run-failure-presentation.js";
-import {
-  formatRunFailurePresentationText,
-  type RunFailurePresentation,
-} from "../../shared/run-failure-notice.js";
+import { formatRunFailurePresentationText } from "../../shared/run-failure-notice.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
@@ -44,6 +41,7 @@ import {
   resolveExecutionApprovalFailureMessage,
 } from "./message-patterns.js";
 import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
+import { RUNNER_OFFLINE_PRESENTATION } from "./runner-offline-copy.js";
 import { extractFailoverSignalDetails } from "./signal-details.js";
 import type { FailoverReason } from "./signal.js";
 
@@ -86,12 +84,6 @@ const STORAGE_FAILURE_COPY: Record<GatewayStorageFailure, string> = {
   "57014":
     "PostgreSQL canceled a database operation or its statement timed out. Check the conversation for completed work before trying again. If it happens again, ask the operator to check PostgreSQL timeouts and server activity.",
 };
-
-export const RUNNER_OFFLINE_PRESENTATION = {
-  title: "The device runner is offline.",
-  description: "Reconnect it, retry later, or bring the session back to this gateway.",
-  recoveries: ["retry"],
-} satisfies RunFailurePresentation;
 
 const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> = {
   codex_node_disconnected: "Codex execution node disconnected. Start a fresh attempt.",

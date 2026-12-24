@@ -20,7 +20,7 @@ import type { WorkerDevicePlacementRequirement } from "./service-contract.js";
 
 type DevicePlacementEligibility =
   | { ok: true; availableSlots: number; node: NodeWorkerSupervisorNodeProof }
-  | { ok: false; error: string; issue?: NodeRunnerInventoryIssue; offline?: boolean };
+  | { ok: false; error: string; issue?: NodeRunnerInventoryIssue; offline?: true };
 
 export type WorkerNodePlacementAuthority = (
   node: NodeWorkerSupervisorNodeProof,
@@ -89,7 +89,9 @@ export async function resolveDevicePlacementEligibility(params: {
     return {
       ok: false,
       error: deviceUnavailableText(deviceId, availability),
-      offline: !availability.issue && availability.unavailableReason === "disconnected",
+      ...(!availability.issue && availability.unavailableReason === "disconnected"
+        ? { offline: true }
+        : {}),
     };
   }
   const node = availability.node;
