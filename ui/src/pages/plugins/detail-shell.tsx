@@ -137,12 +137,20 @@ export function renderPluginDetailShell(props: {
         ) : undefined}
         <div
           class="plugin-catalog-detail__heading"
-          style={props.recoveryLayout ? { "align-self": "start" } : undefined}
+          style={
+            props.recoveryLayout ? { "align-self": "start", contain: "inline-size" } : undefined
+          }
         >
           <div class="plugin-catalog-detail__name">
             <div class="plugin-catalog-detail__title-row">
               <h1
                 id={titleId()}
+                title={props.recoveryLayout ? props.name : undefined}
+                style={
+                  props.recoveryLayout
+                    ? { "white-space": "nowrap", overflow: "hidden", "text-overflow": "ellipsis" }
+                    : undefined
+                }
                 ref={(element) => (heading = element)}
                 aria-label={props.headingContent ? props.name : undefined}
               >

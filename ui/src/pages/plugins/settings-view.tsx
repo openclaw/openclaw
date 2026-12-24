@@ -482,6 +482,7 @@ function PluginOverview(props: DetailProps): JSX.Element {
   }
   const renderExamples = () => (
     <PluginRecommendedPrompts
+      compactName={recoveryLayout()}
       id={plugin().id}
       name={plugin().name}
       prompts={props.prompts}

@@ -875,6 +875,8 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     [1280, "summary"],
     [400, "sidebar"],
     [1280, "sidebar"],
+    [400, "name"],
+    [1280, "name"],
     [400, "more"],
     [1280, "more"],
     [400, "empty"],
@@ -902,6 +904,10 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
             clawhubFamily: "bundle-plugin" as const,
           }
         : verified;
+      const releaseName =
+        scenario === "name"
+          ? "Calendar Plus for cross-time-zone planning and shared project availability across your entire organization"
+          : verified.name;
       const longDescription =
         "Find shared calendar availability for a project review, compare working hours across time zones, and suggest times when everyone on the team can join.";
       const remote = publishedRelease(verified.version, replacements);
@@ -938,6 +944,9 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         await example.waitFor();
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await settleLaunch(page);
+        const actions = page.locator(".plugin-catalog-detail__actions");
+        const initialActions = await actions.boundingBox();
+        expect(initialActions).not.toBeNull();
         const before = await example.boundingBox();
         expect(before).not.toBeNull();
         const readme = page.getByText("Calendar workflows", { exact: true });
@@ -978,7 +987,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         if (expands) {
           await gateway.setMethodResponse("plugins.inspect", {
             ...calendarInspection,
-            plugin: { ...verified, description: longDescription },
+            plugin: { ...verified, name: releaseName, description: longDescription },
             source: { ...calendarInspection.source, integrity: "a".repeat(64) },
           });
         }
@@ -999,6 +1008,8 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
               before,
               loading,
               after,
+              initialActions,
+              finalActions: await actions.boundingBox(),
               initialSummary,
               loadingSummary,
               finalSummary: await summary.boundingBox(),
@@ -1007,6 +1018,10 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
             }),
           );
         }
+        await page
+          .getByRole("heading", { name: releaseName, exact: true })
+          .waitFor({ timeout: 5000 });
+        expect(await actions.boundingBox()).toEqual(initialActions);
         expect(loading).toEqual(before);
         expect(await tool.boundingBox()).toEqual(initialTool);
         if (scenario === "more") {
