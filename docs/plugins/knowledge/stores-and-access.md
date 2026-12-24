@@ -205,6 +205,14 @@ If Knowledge reports that the vault root identity changed, pause retries and
 ask the store owner to review recovery. An accepted write belongs to the
 original vault directory; repeating the request cannot move it to another one.
 
+An interrupted edit doesn't stop reads if it changes only one active record and
+`vault.json`, and hasn't changed either file yet. The rest of the scope must also match
+what Knowledge last recorded; if anything else changed, or if writes are turned
+off, reads stay blocked. Lookups and browsing keep returning the last published
+records, without the waiting edit. New saves stay blocked until the edit is
+finished or recovered. Other interrupted writes stop reads too: new records, edits to inactive records, edits that add source files,
+batches, corrections and partly installed files.
+
 ### Recover an interrupted edit after a device number change
 
 If a remount changed the device number, the store owner can review **one accepted

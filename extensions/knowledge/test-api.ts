@@ -1,3 +1,4 @@
+export { interruptedEdit } from "./src/interrupted-edit.test-support.js";
 export { memoryFixture } from "./src/memory-provider.test-support.js";
 export { scribeSetup, setupIdempotencyKey, setupPrompt } from "./src/scribes-catalog.js";
 export { useTestTempDirs } from "./src/test-support.js";

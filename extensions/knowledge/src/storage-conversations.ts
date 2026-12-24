@@ -145,6 +145,7 @@ export class StorageConversations extends StorageIngestion {
     if (!Check(ConversationPlanInput, input) || access.scope.visibility !== "private") {
       throw new Error("Expected scoped conversation candidates and a private checkpoint.");
     }
+    this.assertReadable();
     return this.run(access, async (vault) => {
       const data = await vault.scan();
       const withdrawn = this.store.withDatabase((db) =>
@@ -260,6 +261,7 @@ export class StorageConversations extends StorageIngestion {
     }
     const when = new Date(input.through).toISOString();
     const attribution = input.sessionKey + " through " + when;
+    this.assertReadable();
     const { checkpoint, excerpts, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan();
       return this.store.withDatabase((db) => {
