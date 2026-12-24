@@ -753,7 +753,20 @@ function retainLocalPresentationEntryOrder(
     }
     let anchorSequence: number | null = null;
     for (let index = previousIndex - 1; index >= 0; index -= 1) {
-      const sequence = previous.entries[index]?.identity?.sequence;
+      const priorEntry = previous.entries[index];
+      let sequence = priorEntry?.identity?.sequence;
+      if (sequence === undefined || sequence === null) {
+        const sendKey = priorEntry?.identity?.idempotencyKey;
+        if (sendKey) {
+          const confirmed = projection.entries.find(
+            (entry) =>
+              entry.identity?.idempotencyKey === sendKey &&
+              entry.identity?.sequence !== undefined &&
+              entry.identity?.sequence !== null,
+          );
+          sequence = confirmed?.identity?.sequence;
+        }
+      }
       if (sequence !== undefined && sequence !== null) {
         anchorSequence = sequence;
         break;
