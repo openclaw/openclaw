@@ -13,6 +13,7 @@ import {
   persistSessionTranscriptTurn,
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { pairedOperator, recoveryFixture } from "../gateway/operator-run-recovery.test-support.js";
 import { runWithMemoryHistoryImportAdmission } from "../gateway/server-methods/memory-provider.js";
 import {
   createMemoryOperatorClient,
@@ -550,10 +551,12 @@ it("preserves scope, configured-agent, role and shared-Gateway gates for global 
           createOperatorClient({ profileName: "history-role-member", scopes: ["operator.admin"] }),
         ),
       ).rejects.toThrow("does not include this agent");
-      const client = createOperatorClient({
-        profileName: "history-retry-member",
-        scopes: ["operator.admin"],
-      });
+      const { client } = await recoveryFixture(
+        process.env.OPENCLAW_STATE_DIR!,
+        ensureProfileForEmail("history-retry-member@example.test").id,
+        { config: roleConfig, device: pairedOperator(), sourceIngress: "internal" },
+      );
+      client.internal!.operatorAccessAuthority = null;
       const requestId = randomUUID();
       const agentIds = ["ops", "main", "idle"];
       await expect(
