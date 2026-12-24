@@ -55,6 +55,7 @@ type DesktopObserverTokenEntry = {
   attachment: DesktopRfbAttachment;
   preauth?: RfbPreauthDescriptor;
   requester?: DesktopObserveRequester;
+  isAdmitted?: () => boolean;
   onAbandon?: () => Promise<void>;
   release?: () => void;
   audio?: ReturnType<typeof mintDesktopAudioObserver>;
@@ -79,6 +80,7 @@ export function mintDesktopObserverToken(params: {
   attachment: DesktopRfbAttachment;
   preauth?: RfbPreauthDescriptor;
   requester?: DesktopObserveRequester;
+  isAdmitted?: () => boolean;
   onAbandon?: () => Promise<void>;
   release?: () => void;
   nowMs?: number;
@@ -194,7 +196,7 @@ export function handleDesktopObserveUpgrade(
   const ingress = getRemoteControlUiIngressContext(req);
   const entry = observerTokens.consume(token);
   const isCurrent = () => hasCurrentDesktopObserveRequester(entry?.requester, req);
-  if (!entry || !isCurrent()) {
+  if (!entry || entry.isAdmitted?.() === false || !isCurrent()) {
     entry?.audio?.close();
     entry?.release?.();
     rejectWebSocketUpgrade(socket, { status: 401 });

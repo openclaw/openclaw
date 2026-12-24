@@ -696,7 +696,8 @@ export const environmentsHandlers: GatewayRequestHandlers = {
       if (!isSandboxDesktopRequest(params)) {
         return respondDesktopObserve({ request: params, respond, context, requester });
       }
-      if (!requester || !canObserveSandboxBrowser(client)) {
+      const connection = resolveDesktopObserveRequester({ client });
+      if (!requester || !connection || !canObserveSandboxBrowser(client)) {
         respondError(
           respond,
           ErrorCodes.INVALID_REQUEST,
@@ -734,7 +735,8 @@ export const environmentsHandlers: GatewayRequestHandlers = {
             target,
             registry: context.desktopSessionRegistry,
             control: params.control ?? false,
-            requester,
+            requester: connection,
+            isAdmitted: requester.isCurrent,
             session: caller,
           });
           caller.assertCurrent();

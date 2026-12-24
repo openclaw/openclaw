@@ -148,6 +148,7 @@ export async function observeSandboxDesktop(params: {
   registry: DesktopSessionRegistry;
   control: boolean;
   requester: DesktopObserveRequester;
+  isAdmitted: () => boolean;
   session: {
     chat: ChatRef;
     databaseIdentity: string;
@@ -156,7 +157,7 @@ export async function observeSandboxDesktop(params: {
     release: () => void;
   };
 }): Promise<DesktopObserveResult> {
-  const { target, registry, control, requester, session } = params;
+  const { target, registry, control, requester, isAdmitted, session } = params;
   const sourceKey = `sandbox:${target.containerId}:${target.noVncHost}:${target.noVncPort}`;
   const { attachment } = await registry.acquire({
     sourceKey,
@@ -202,6 +203,7 @@ export async function observeSandboxDesktop(params: {
     control,
     attachment,
     requester: { ...requester, signal, isCurrent },
+    isAdmitted,
     release,
     preauth: { auth: "vnc-password", credentials: { password: target.password } },
   });

@@ -93,6 +93,7 @@ it("authenticates single-use observations on the current noVNC port and closes t
       current: target,
     });
   };
+  let admitted = true;
   const options = {
     target: {
       containerId: "a".repeat(64),
@@ -103,6 +104,7 @@ it("authenticates single-use observations on the current noVNC port and closes t
     },
     registry,
     requester: { connId: "sandbox-operator", isCurrent: () => true },
+    isAdmitted: () => admitted,
     session: {
       chat,
       databaseIdentity,
@@ -114,7 +116,13 @@ it("authenticates single-use observations on the current noVNC port and closes t
   const expired = await observeSandboxDesktop({ ...options, control: false });
   clock.mockReturnValue(61_001);
   await expectUnauthorizedUpgrade(url + expired.wsPath, cleanup);
+  clock.mockReturnValue(1_000);
+  const refused = await observeSandboxDesktop({ ...options, control: false });
+  admitted = false;
+  await expectUnauthorizedUpgrade(url + refused.wsPath, cleanup);
+  clock.mockReturnValue(61_001);
   for (const control of [false, true]) {
+    admitted = true;
     const observed = await observeSandboxDesktop({
       ...options,
       target: { ...options.target, noVncPort: control ? restartedPort : noVncPort },
@@ -127,6 +135,7 @@ it("authenticates single-use observations on the current noVNC port and closes t
     const viewer = await connectRfbObserver(cleanup, url + observed.wsPath);
     expect(connectedBackend).toBe(control ? 1 : 0);
     expect(await viewer.nextFrame()).toEqual(Buffer.alloc(4));
+    admitted = false;
     if (control) {
       reset("unrelated-store");
     }
