@@ -203,50 +203,73 @@ it.each([false, true])(
   },
 );
 
-it("keeps a saved voice turn above the live captions that followed it", async () => {
-  await page.viewport(1440, 900);
-  fixture = createComposerContainer();
-  fixture.style.cssText = "display:block;height:900px;width:100%";
-  document.body.append(fixture);
-  const typed = { role: "assistant", content: "Typed answer.", __openclaw: { id: "m-1" } };
-  const props = createChatProps({
-    transcript: createChatTranscript(() => "talk-handoff", { canFollowEnd: () => true }),
-    paneId: "talk-handoff",
-    assistantName: "Assistant",
-    realtimeTalkActive: true,
-    messages: [typed],
-    readRealtimeTalkConversation: () => [
-      {
-        id: "rt-1",
-        role: "user",
-        text: "Spoken question.",
-        isStreaming: false,
-        transcriptId: "voice:call:1",
-        afterMessageId: "m-1",
-      },
-      {
-        id: "rt-2",
-        role: "assistant",
-        text: "Spoken answer.",
-        isStreaming: true,
-        afterMessageId: "m-1",
-      },
-    ],
-  });
-  renderChatPropsInto(fixture, props);
-  const order = () =>
-    [...fixture!.querySelectorAll(".chat-text, .agent-chat__voice-turn-text")].map((element) =>
-      element.textContent?.trim(),
-    );
-  await expect.poll(() => order().length).toBe(3);
-  props.messages = [
-    typed,
-    { role: "user", content: "Spoken question.", __openclaw: { id: "voice:call:1" } },
-  ];
-  renderChatPropsInto(fixture, props);
-  await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(2);
-  expect(order()).toEqual(["Typed answer.", "Spoken question.", "Spoken answer."]);
-});
+it.each([false, true])(
+  "advances speech only across saved captions (intervening typed turn: %s)",
+  async (intervening) => {
+    await page.viewport(1440, 900);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:900px;width:100%";
+    document.body.append(fixture);
+    const typed = { role: "assistant", content: "Typed answer.", __openclaw: { id: "m-1" } };
+    const props = createChatProps({
+      transcript: createChatTranscript(() => "talk-handoff", { canFollowEnd: () => true }),
+      paneId: "talk-handoff",
+      assistantName: "Assistant",
+      realtimeTalkActive: true,
+      messages: [typed],
+      readRealtimeTalkConversation: () => [
+        {
+          id: "rt-1",
+          role: "user",
+          text: "Spoken question.",
+          isStreaming: false,
+          transcriptId: "voice:call:1",
+          afterMessageId: "m-1",
+        },
+        {
+          id: "rt-2",
+          role: "assistant",
+          text: "Spoken answer.",
+          isStreaming: true,
+          afterMessageId: "m-1",
+        },
+      ],
+    });
+    renderChatPropsInto(fixture, props);
+    const order = () =>
+      [...fixture!.querySelectorAll(".chat-text, .agent-chat__voice-turn-text")].map((element) =>
+        element.textContent?.trim(),
+      );
+    await expect.poll(() => order().length).toBe(3);
+    const followUp = {
+      role: "user",
+      content: "Typed follow-up.",
+      __openclaw: { id: "typed-later" },
+    };
+    if (intervening) {
+      props.messages = [typed, followUp];
+      renderChatPropsInto(fixture, props);
+      await expect
+        .poll(order)
+        .toEqual(["Typed answer.", "Spoken question.", "Spoken answer.", "Typed follow-up."]);
+    }
+    props.messages = [
+      ...props.messages,
+      { role: "user", content: "Spoken question.", __openclaw: { id: "voice:call:1" } },
+    ];
+    renderChatPropsInto(fixture, props);
+    await expect
+      .poll(() => fixture!.querySelectorAll(".chat-text").length)
+      .toBe(intervening ? 3 : 2);
+    await expect
+      .poll(order)
+      .toEqual(
+        intervening
+          ? ["Typed answer.", "Spoken answer.", "Typed follow-up.", "Spoken question."]
+          : ["Typed answer.", "Spoken question.", "Spoken answer."],
+      );
+  },
+);
 
 it("keeps an interrupting voice caption below the reply it interrupted", async () => {
   await page.viewport(1440, 900);
