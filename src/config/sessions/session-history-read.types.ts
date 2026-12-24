@@ -64,6 +64,7 @@ export type SessionModelContextForkRead =
   | "latest-message"
   | "turn"
   | "token-pressure"
+  | "history"
   | SessionForkHistoryBudget;
 
 export type SessionModelContextForkFacts = {
