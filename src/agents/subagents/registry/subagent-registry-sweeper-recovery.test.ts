@@ -151,6 +151,31 @@ describe("subagent registry cleanup scheduling", () => {
 
   registerSubagentSweepRetainedAuthorityTests(killSessionEntry);
 
+  it("keeps a yielded parent's turn through restart until the handoff settles", async () => {
+    const endedAt = Date.now() - 6 * 60_000;
+    const { entry, runs, sweeper } = createHarness(
+      createSubagentRunRecord({
+        runId: "delivered",
+        createdAt: endedAt - 1000,
+        endedAt,
+        spawnMode: "session",
+        expectsCompletionMessage: true,
+        cleanupCompletedAt: endedAt,
+        delivery: { status: "delivered" },
+        requesterSettleWake: { status: "dispatching", attemptCount: 1, requesterYieldBatch: true },
+      }),
+    );
+    subagentRuns.retireCompletionAuthority(entry);
+
+    await sweeper.sweepOnce();
+    expect(runs.has(entry.runId)).toBe(true);
+
+    const settled = { ...entry, requesterSettleWake: undefined };
+    runs.set(entry.runId, copySubagentRunRuntimeOwner(entry, settled));
+    await sweeper.sweepOnce();
+    expect(runs.has(entry.runId)).toBe(false);
+  });
+
   it.each(["terminal", "running"] as const)(
     "only gives ended %s children requester-wake priority over pending cleanup",
     async (executionStatus) => {

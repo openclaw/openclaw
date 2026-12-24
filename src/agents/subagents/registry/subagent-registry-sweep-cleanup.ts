@@ -567,6 +567,7 @@ function hasSettledCleanupObligations(entry: SubagentRunRecord): boolean {
     getRecordedSubagentChildAuthority(entry).status !== "mismatch" &&
     typeof entry.execution.endedAt === "number" &&
     (entry.retireAfterSettle !== true || isSubagentRetirementSettled(entry)) &&
+    !entry.requesterSettleWake?.requesterYieldBatch &&
     (subagentRuns.isCompletionAuthorityRetired(entry) ||
       (!entry.killIntent && !entry.killReconciliation && !entry.requesterSettleWake)) &&
     !isDeliverySuspended(entry)
