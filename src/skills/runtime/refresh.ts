@@ -62,13 +62,21 @@ const runInDiscoveryContext = AsyncLocalStorage.snapshot();
 const SAFETY_REFRESH_MS = 30 * 60_000;
 const MAX_SOURCES = 128;
 const STALLED_AFTER_MS = 1_000;
-type Scan = { progress: Promise<void> };
+type Scan = {
+  progress: Promise<void>;
+  refreshEpoch: number;
+  generations?: Map<string, number>;
+  droppedResults?: Map<string, WorkspaceSkillSources>;
+};
 type Source = {
   selection: SkillsDiscoverySourceSelection;
   workspaceDir: string;
   environment: SkillsDiscoveryEnvironment;
   watch: boolean;
   dirty: boolean;
+  changeGeneration: number;
+  publishedGeneration: number;
+  publishedRefreshEpoch: number;
   scan?: Scan;
   sources?: WorkspaceSkillSources;
   fingerprint?: string;
@@ -87,12 +95,13 @@ type DiscoveryState = {
   pool?: ReturnType<typeof createOwnedWorkerTaskPool<SkillsDiscoveryInput, SkillsDiscoveryOutput>>;
   refreshTimer?: ReturnType<typeof setTimeout>;
   scan?: Scan;
+  refreshEpoch: number;
   closing?: Promise<void>;
 };
 
 const state = resolveGlobalSingleton<DiscoveryState>(
   SKILLS_DISCOVERY_KEY,
-  () => ({ sources: new Map(), plans: new Map(), catalog: new Map() }),
+  () => ({ sources: new Map(), plans: new Map(), catalog: new Map(), refreshEpoch: 0 }),
   () => closeSkillsWatchers(),
 );
 
@@ -150,6 +159,11 @@ export const {
   return pool();
 });
 
+function markSourceDirty(source: Source) {
+  source.dirty = true;
+  source.changeGeneration += 1;
+}
+
 function observeSource(source: Source) {
   if (
     !source.watch ||
@@ -178,7 +192,7 @@ function observeSource(source: Source) {
         observeOwnedDirectory(
           directory,
           () => {
-            source.dirty = true;
+            markSourceDirty(source);
             state.refreshTimer ??= runInDiscoveryContext(() =>
               setTimeout(() => {
                 state.refreshTimer = undefined;
@@ -221,15 +235,31 @@ async function settlePublishedSource({
 }: {
   key: string;
   source: Source;
-}): Promise<void> {
-  while (state.sources.get(key) === source && (source.dirty || source.scan || !source.sources)) {
+}): Promise<WorkspaceSkillSources | undefined> {
+  const requiredGeneration = source.changeGeneration;
+  while (state.sources.get(key) === source) {
+    if (
+      source.sources &&
+      source.publishedGeneration >= requiredGeneration &&
+      source.publishedRefreshEpoch === state.refreshEpoch
+    ) {
+      return undefined;
+    }
     const scan = source.scan ?? findWorkspaceScan(source) ?? state.scan ?? startScan();
-    const coversSource = source.scan === scan;
     await scan.progress;
-    if (coversSource && source.sources) {
-      return;
+    const dropped = scan.droppedResults?.get(key);
+    const droppedGeneration = scan.generations?.get(key);
+    if (
+      dropped &&
+      droppedGeneration !== undefined &&
+      droppedGeneration >= requiredGeneration &&
+      scan.refreshEpoch === state.refreshEpoch &&
+      state.sources.get(key) === source
+    ) {
+      return dropped;
     }
   }
+  return undefined;
 }
 
 function findWorkspaceScan({ workspaceDir }: Source): Scan | undefined {
@@ -247,7 +277,11 @@ function startScan(): Scan {
   let progress = trackProgress();
   let stallTimer: ReturnType<typeof setTimeout> | undefined;
   let scanningWorkspace: string | undefined;
-  const scan: Scan = { progress: progress.promise };
+  const scan: Scan = {
+    progress: progress.promise,
+    refreshEpoch: state.refreshEpoch,
+    droppedResults: new Map(),
+  };
   const releasedRequests = new Int32Array(
     new SharedArrayBuffer(selected.length * Int32Array.BYTES_PER_ELEMENT),
   );
@@ -258,6 +292,10 @@ function startScan(): Scan {
         getSkillsResourceVersion(source.workspaceDir),
       ]),
     );
+    const scanGenerations = new Map(
+      selected.map(([key, source]) => [key, source.changeGeneration]),
+    );
+    scan.generations = scanGenerations;
     for (const [, source] of selected) {
       source.dirty = false;
       source.scan = scan;
@@ -295,7 +333,7 @@ function startScan(): Scan {
         if (state.sources.get(key) !== source || source.scan !== scan) {
           continue;
         }
-        source.dirty = true;
+        markSourceDirty(source);
         if (!state.closing && !source.unavailable) {
           source.unavailable = true;
           bumpSkillsSnapshotVersion({
@@ -321,9 +359,15 @@ function startScan(): Scan {
       if (
         !source ||
         source !== selected.find(([key]) => key === result.key)?.[1] ||
-        source.scan !== scan ||
-        source.dirty
+        source.scan !== scan
       ) {
+        continue;
+      }
+      if (source.dirty) {
+        for (const entry of [...result.sources.entries, ...result.sources.executionEntries]) {
+          entry.skill = shareCatalogSkill(entry.skill);
+        }
+        scan.droppedResults?.set(result.key, result.sources);
         continue;
       }
       if (source.fingerprint !== undefined && source.fingerprint !== result.fingerprint) {
@@ -376,6 +420,8 @@ function startScan(): Scan {
         entry.skill = shareCatalogSkill(entry.skill);
       }
       source.sources = result.sources;
+      source.publishedGeneration = scanGenerations.get(result.key) ?? source.changeGeneration;
+      source.publishedRefreshEpoch = scan.refreshEpoch;
       source.fingerprint = result.fingerprint;
       source.watchDirectories = result.watchDirectories;
       observeSource(source);
@@ -418,7 +464,7 @@ function startScan(): Scan {
       if (source.scan === scan && source.workspaceDir !== scanningWorkspace) {
         Atomics.store(releasedRequests, index, 1);
         source.scan = undefined;
-        source.dirty = true;
+        markSourceDirty(source);
       }
     }
     if (state.scan === scan) {
@@ -474,6 +520,9 @@ async function registerSource(selection: SkillsDiscoverySourceSelection, watch?:
       environment,
       watch: watch !== false,
       dirty: true,
+      changeGeneration: 0,
+      publishedGeneration: -1,
+      publishedRefreshEpoch: -1,
       observations: new Map(),
     };
     state.sources.set(key, source);
@@ -499,11 +548,15 @@ async function publishRegisteredSource(
 ): Promise<WorkspaceSkillSources> {
   const { source } = registration;
   if (source.dirty || !source.sources) {
-    await settlePublishedSource(registration).catch((error: unknown) => {
+    const settled = await settlePublishedSource(registration).catch((error: unknown) => {
       if (source.retiredBy !== "refresh") {
         throw error;
       }
+      return undefined;
     });
+    if (settled) {
+      return settled;
+    }
   }
   if (!retried && source.retiredBy === "refresh") {
     return publishRegisteredSource(await registerSource(source.selection, source.watch), true);
@@ -681,11 +734,12 @@ export async function refreshSkillsDiscovery(
     reason?: "manual" | "workshop" | "config-change";
   } = {},
 ): Promise<void> {
+  state.refreshEpoch += 1;
   if (params.reason === "config-change") {
     await resetSkillsDiscoverySources(false);
   }
   for (const source of state.sources.values()) {
-    source.dirty = true;
+    markSourceDirty(source);
   }
   if (params.config) {
     const { listAgentIds, resolveAgentWorkspaceDir } =
