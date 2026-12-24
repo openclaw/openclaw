@@ -146,6 +146,7 @@ export type OpenClawIdOwnerDevice = {
 export type OpenClawIdSignedIn = {
   sub: string;
   email: string | null;
+  emailVerified?: boolean;
   name: string | null;
   exp: number;
   idToken: string;

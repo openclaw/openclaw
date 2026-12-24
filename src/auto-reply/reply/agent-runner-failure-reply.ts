@@ -147,6 +147,7 @@ export function resolveReplyFailureSummary(params: {
               message: params.message,
               reason: facts.reason,
               attempts,
+              requestedAttempt: facts.requestedAttempt,
               provider: facts.provider,
               code: facts.code,
               rateLimitRetriesExhausted: facts.rateLimitRetriesExhausted,

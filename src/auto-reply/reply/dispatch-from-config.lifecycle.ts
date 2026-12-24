@@ -512,7 +512,7 @@ export function createDispatchReplyOperationCoordinator(
       logVerbose(
         `dispatch-from-config: skipped reply operation admission for ${dispatchOperationSessionKey}; reason=${admission.reason}`,
       );
-      return { status: "busy" };
+      return { status: admission.reason === "aborted" ? "aborted" : "busy" };
     }
     if (
       replyTurnKind === "visible" &&

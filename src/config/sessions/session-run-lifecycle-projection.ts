@@ -467,11 +467,12 @@ export function projectSessionLifecyclePatch(
       operatorSource: params.restartOperatorSource ?? { kind: "unavailable", reason: "no-source" },
     });
   } else if (
-    params.gatewayShutdown &&
-    patch.status === "done" &&
     eventRunId &&
-    entry.lifecycleRunId === eventRunId &&
-    entry.resumeAfterRestart?.sourceRunId === eventRunId
+    entry.resumeAfterRestart?.sourceRunId === eventRunId &&
+    ((params.gatewayShutdown && patch.status === "done" && entry.lifecycleRunId === eventRunId) ||
+      (terminal?.stopReason === "aborted" &&
+        (entry.lifecycleRunId === eventRunId ||
+          (!entry.lifecycleRunId && entry.activeWriterRunId === eventRunId))))
   ) {
     patch.resumeAfterRestart = undefined;
   }

@@ -263,7 +263,7 @@ Open a plugin to see its description, skills, tools, MCP servers, README, and re
 | Installed, enabled  | **Ask OpenClaw**, **Disable**, **Uninstall**, **Settings** |
 | Bundled             | **Enable** or **Disable** only                             |
 
-- **Install** accepts the plugin's declared capabilities without changing your hook and model permissions. Install-policy warnings still need acknowledgment. Ready plugins become enabled; missing required configuration keeps them disabled.
+- **Install** accepts the plugin's declared capabilities without changing your hook and model permissions. Install-policy warnings still need acknowledgment. Ready plugins become enabled and [the default for the tools they serve](/plugins/manage-plugins#install-plugins); missing required configuration keeps them disabled.
 - **Settings** opens plugin configuration and **Permissions**.
 - Search covers [ClawHub](https://clawhub.ai/plugins). **Needs setup** means installed but missing configuration.
 - Install, enable, disable, and remove apply without a Gateway restart. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).

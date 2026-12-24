@@ -38,7 +38,7 @@ type ActivePrompt = {
   internal: boolean;
   replayCurrentTranscript?: EmbeddedRunAttemptParams["replayCurrentTranscript"];
   includeToolFailureInstruction?: true;
-  resumeAfterEngineCompaction?: true;
+  preserveActiveTurn?: true;
   afterRepetition?: true;
 };
 
@@ -209,6 +209,9 @@ export async function createEmbeddedRunSessionPromptState(input: {
     afterRepetition?: true;
     transcript?: readonly AgentMessage[];
   }) => {
+    if (params.onContextEngineTurnCandidate) {
+      activePrompt.preserveActiveTurn = true;
+    }
     if (options?.includeToolFailureInstruction) {
       activePrompt.includeToolFailureInstruction = true;
     }

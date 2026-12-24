@@ -124,7 +124,7 @@ export type EmbeddedRunAttemptInternalParams<
     | "beforeRecoveryCompaction"
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
-    resumeAfterEngineCompaction?: true;
+    preserveActiveTurn?: true;
     onBackgroundTranscript?: (manager: SessionManager) => void;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;

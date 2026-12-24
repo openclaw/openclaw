@@ -294,8 +294,12 @@ function createTranscriptRunContext(
       runtimeUserMessageByPersistedMessage.delete(message);
       publishPersistedUserEnvelope(runtimeMessage, persistence.persistedMessage);
       const recorder = takeRuntimeUserTurnTranscriptRecorder(message);
+      const target = persistence.anchor
+        ? undefined
+        : (persistence.sessionTarget ?? sessionManager.getSessionTarget());
       recorder?.markRuntimePersisted(persistence.persistedMessage, persistence.anchor, {
         appended: persistence.appended,
+        ...(target ? { committed: { entryId: persistence.entryId, target } } : {}),
       });
       advanceMessageActionPrompt({
         runId,

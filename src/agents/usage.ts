@@ -104,7 +104,11 @@ export function makeAssistantUsageSnapshot(pending: NormalizedUsage): AssistantU
     totalTokens: pending.total ?? input + output + cacheRead + cacheWrite,
     ...(pending.reasoningTokens !== undefined ? { reasoningTokens: pending.reasoningTokens } : {}),
   };
-  Object.assign(usage.cost, pending.cost);
+  Object.assign(
+    usage.cost,
+    pending.cost,
+    pending.costStatus ? { status: pending.costStatus } : undefined,
+  );
   return usage;
 }
 
@@ -302,7 +306,8 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       raw.output_tokens_details?.thinking_tokens,
   );
   const total = normalizeTokenCount(raw.total ?? raw.totalTokens ?? raw.total_tokens);
-  const costTotal = asFiniteNumber(raw.cost?.total);
+  const costStatus = raw.cost?.status;
+  const costTotal = costStatus === "unavailable" ? undefined : asFiniteNumber(raw.cost?.total);
   const cost: NormalizedUsage["cost"] =
     costTotal !== undefined && costTotal >= 0
       ? {
@@ -357,7 +362,7 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       ? { cacheTelemetry: { state: raw.cacheTelemetry.state } }
       : {}),
     ...(cost ? { cost } : {}),
-    ...(raw.cost?.status === "partial" ? { costStatus: "partial" } : {}),
+    ...(costStatus === "partial" || costStatus === "unavailable" ? { costStatus } : {}),
     ...(contextUsage ? { contextUsage } : {}),
     ...(raw.usageReport?.state === "available"
       ? { usageReport: { state: "available" } as const }
