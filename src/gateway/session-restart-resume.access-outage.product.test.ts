@@ -11,6 +11,7 @@ import {
   listSessionPendingInputs,
   readSessionPendingInput,
 } from "../config/sessions/session-pending-input-history.js";
+import * as pendingStore from "../config/sessions/session-pending-input-store.js";
 import * as restartRecovery from "../config/sessions/session-restart-recovery.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
@@ -27,7 +28,7 @@ const RUNNING = "INTERRUPTED_REQUEST";
 const FOLLOW_UP = "SAVED_FOLLOW_UP";
 const FRESH = "FRESH_MESSAGE";
 
-it.for(["new message", "stop", "failed stop", "handoff"] as const)(
+it.for(["new message", "stop", "failed stop", "handoff", "joined clear failure"] as const)(
   "keeps an interrupted turn while access is unavailable after a restart (%s)",
   { timeout: 120_000 },
   async (scenario, { signal }) =>
@@ -79,7 +80,24 @@ it.for(["new message", "stop", "failed stop", "handoff"] as const)(
           const before = fixture.requests.length;
           using authority = vi.spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority");
           using handoff = vi.spyOn(sessionEventTarget, "prepareSessionEventTargetForHost");
-          if (scenario === "handoff") {
+          const retryStarted = createDeferred();
+          if (scenario === "joined clear failure") {
+            authority.mockImplementation(async (params) => {
+              if (authority.mock.calls.length > 1) {
+                retryStarted.resolve();
+                // Hold this retry until the real Stop caller has cancelled its turn.
+                await vi.waitFor(
+                  () =>
+                    expect(() => params.assertCurrent?.()).toThrow(
+                      "The interrupted turn was stopped.",
+                    ),
+                  { timeout: 15_000 },
+                );
+              }
+              refuseWhileUnavailable();
+              return await prepareAuthority(params);
+            });
+          } else if (scenario === "handoff") {
             handoff.mockImplementation(async (...args) => {
               refuseWhileUnavailable();
               return await prepareTarget(...args);
@@ -94,6 +112,31 @@ it.for(["new message", "stop", "failed stop", "handoff"] as const)(
           await withinTest(attempted.promise, signal);
 
           const { sessionId } = (await readSessionEntryReadOnlyInWorker(target))!;
+          if (scenario === "joined clear failure") {
+            await withinTest(retryStarted.promise, signal);
+            const scope = { ...target, sessionId };
+            const saved = (await listSessionPendingInputs(scope)).items.find(
+              (input) =>
+                input.state === "queued" && JSON.stringify(input.message).includes(FOLLOW_UP),
+            );
+            expect(saved).toBeDefined();
+            using write = vi
+              .spyOn(pendingStore, "preparePendingInputStore")
+              .mockRejectedValue(new Error("Queue storage unavailable"));
+            await expect(
+              fixture.client.request("sessions.abort", {
+                key: target.sessionKey,
+                agentId: target.agentId,
+                clearQueued: true,
+              }),
+            ).rejects.toMatchObject({ code: "UNAVAILABLE" });
+            expect(write).toHaveBeenCalled();
+            expect(await savedMarker()).toBeUndefined();
+            expect((await readSessionPendingInput(scope, saved!.id))?.state).toBe("queued");
+            expect(fixture.requests).toHaveLength(before);
+            expect(fixture.errors).toEqual([]);
+            return;
+          }
           for (const attempt of [
             () => send(FRESH),
             () =>
@@ -219,17 +262,24 @@ it.for([true, false])(
           expect(saved?.state).toBe("queued");
           const pendingState = async () => (await readSessionPendingInput(scope, saved!.id))?.state;
           const createQueue = admission.createRestartAdmissionQueue;
+          let requests = 0;
           using queue = vi
             .spyOn(admission, "createRestartAdmissionQueue")
             .mockImplementation((n) => {
               const actual = createQueue(n);
+              const occupied = Array.from({ length: n }, () => actual.acquire(signal, () => false));
+              void release.promise.then(async () => {
+                for (const free of await Promise.all(occupied)) {
+                  free();
+                }
+              });
               return {
-                async acquire(abortSignal, isHuman, kind) {
-                  if (kind !== "custody") {
+                acquire(abortSignal, isHuman, kind) {
+                  const permit = actual.acquire(abortSignal, isHuman, kind);
+                  if (kind !== "custody" && ++requests === 2) {
                     admitted.resolve();
-                    await racePromiseWithAbortSignal(release.promise, abortSignal);
                   }
-                  return actual.acquire(abortSignal, isHuman, kind);
+                  return permit;
                 },
               };
             });
@@ -259,6 +309,13 @@ it.for([true, false])(
             expect
               .soft((await readSessionEntryReadOnlyInWorker(stopped))?.resumeAfterRestart)
               .toBeUndefined();
+            if (!clearQueued) {
+              // The stopped admission is gone. Replay must take a new permit.
+              await vi.waitFor(() => expect(requests).toBe(3), { timeout: 5_000 });
+              expect(fixture.requests.slice(before).some((body) => body.includes(FOLLOW_UP))).toBe(
+                false,
+              );
+            }
             expect.soft(await pendingState()).toBe(clearQueued ? "cancelled" : "queued");
             release.resolve();
             await withinTest(completed.promise, signal);

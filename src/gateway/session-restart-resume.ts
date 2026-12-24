@@ -1344,7 +1344,15 @@ async function resumeRestartStore(
           stop: async (clearQueued) => {
             clearSaved ||= clearQueued;
             stop.abort(new Error("The interrupted turn was stopped."));
-            await flight?.catch(() => {});
+            // A retry that reached queue settlement owns the Stop result. Only an
+            // access refusal before that point can be retried as a stopped turn.
+            try {
+              await flight;
+            } catch (error) {
+              if (!waiting || !isOperatorAuthorityUnavailable(error)) {
+                throw error;
+              }
+            }
             if (waiting) {
               await attempt();
             }
@@ -1366,6 +1374,7 @@ async function resumeRestartStore(
         (error) => log.warn(`Restart resume remains saved for ${sessionKey}: ${String(error)}`),
       );
     };
+    const preserved = new Set<RestartCustodyPreparation>();
     const pending: Promise<void>[] = [];
     for (const planned of plannedAdmissions) {
       const { sessionKey, session, entry, own, shared, isHuman, dependencies } = planned;
@@ -1377,41 +1386,51 @@ async function resumeRestartStore(
         (async () => {
           await Promise.all(dependencies);
           session.predecessors = undefined;
-          const admissionSignal = pendingTurn
-            ? AbortSignal.any([signal, pendingTurn.stop.signal])
-            : signal;
-          // Other requesters may still need shared custody. Cancel only this wait.
-          const waitForCustody = (preparation: RestartCustodyPreparation) =>
-            racePromiseWithAbortSignal(preparation.prepare(), admissionSignal);
-          let release: (() => void) | undefined;
-          try {
-            let custody: RestartCompletionCustody;
+          const admit = async (admissionSignal: AbortSignal) => {
+            // Shared checks take their own permit. Wait outside the session pool
+            // so a requester cannot occupy a slot needed by its child.
+            const waitForCustody = (preparation: RestartCustodyPreparation) =>
+              racePromiseWithAbortSignal(() => preparation.prepare(), admissionSignal);
+            if (own.sharedBy.size > 0) {
+              own.sharedBy.add(isHuman);
+              await waitForCustody(own);
+            }
+            for (const preparation of shared) {
+              await waitForCustody(preparation);
+            }
+            const release = await admissions.acquire(admissionSignal, isHuman);
             try {
-              if (own.sharedBy.size > 0) {
-                own.sharedBy.add(isHuman);
-                await waitForCustody(own);
-              }
-              for (const preparation of shared) {
-                await waitForCustody(preparation);
-              }
-              release = await admissions.acquire(admissionSignal, isHuman);
-              custody = await waitForCustody(own);
+              return { release, custody: await waitForCustody(own) };
+            } catch (error) {
+              release();
+              throw error;
+            }
+          };
+          let admitted: Awaited<ReturnType<typeof admit>> | undefined;
+          try {
+            try {
+              admitted = await admit(
+                pendingTurn ? AbortSignal.any([signal, pendingTurn.stop.signal]) : signal,
+              );
             } catch (error) {
               signal.throwIfAborted();
               if (!pendingTurn?.stop.signal.aborted) {
                 throw error;
               }
-              // Marker settlement needs the Gateway write guard, but no completion work.
-              custody = await prepareRestartCompletionCustody(
+            }
+            // Marker settlement can bypass occupied permits. Its empty custody
+            // must never be used to decide ownership of a preserved result.
+            const settlement =
+              admitted?.custody ??
+              (await prepareRestartCompletionCustody(
                 { context, signal, log },
                 { target, entries: [] },
-              );
-            }
+              ));
             signal.throwIfAborted();
             let blocked =
-              entry && (await resumeEntry(sessionKey, entry, custody, pendingTurn?.stop.signal));
+              entry && (await resumeEntry(sessionKey, entry, settlement, pendingTurn?.stop.signal));
             if (blocked && entry && pendingTurn?.stop.signal.aborted) {
-              blocked = await resumeEntry(sessionKey, entry, custody, pendingTurn.stop.signal);
+              blocked = await resumeEntry(sessionKey, entry, settlement, pendingTurn.stop.signal);
             }
             if (blocked && entry) {
               retryWhenAccessReturns(planned, entry, blocked.accessUnavailable);
@@ -1426,10 +1445,16 @@ async function resumeRestartStore(
             }
             pendingTurn?.finish();
             if (queued) {
-              await replayQueuedInputs(queued, custody, isHuman);
+              // Acknowledge Stop first. Replay stays inside this session's ordered
+              // work and must regain normal admission before its first dispatch.
+              admitted ??= await admit(signal);
+              await replayQueuedInputs(queued, admitted.custody, isHuman);
+              if (pendingTurn?.stop.signal.aborted) {
+                preserved.add(own);
+              }
             }
           } finally {
-            release?.();
+            admitted?.release();
           }
         })()
           .catch((error: unknown) => {
@@ -1442,7 +1467,10 @@ async function resumeRestartStore(
     throwIfSettledRejected(await Promise.allSettled(pending), "Restart session recovery failed");
     summary.publish();
     for (const { own, session } of preparations.values()) {
-      if (!waitingForAccess.has(own) && !pendingTurns.get(session)?.stop.signal.aborted) {
+      if (
+        !waitingForAccess.has(own) &&
+        (!pendingTurns.get(session)?.stop.signal.aborted || preserved.has(own))
+      ) {
         await own.resume();
       }
     }
