@@ -260,9 +260,18 @@ export function createPluginsPage(options: {
   });
   const catalogTask = createPluginsInventoryRequest(gateway, publish, {
     onComplete: (result, refreshInspection) => {
+      const selected = surface === "settings" ? activeRoutePluginId() : null;
+      const owner = selected && state.result?.plugins.find((plugin) => plugin.id === selected);
       replaceResult(result);
-      if (surface === "settings" && (refreshInspection || !details.inspection.receipt())) {
-        void showDetails(activeRoutePluginId());
+      // A loader can replace the row that owns a pending inspection. Its old
+      // receipt cannot publish against the new inventory, even for the same ID.
+      if (
+        surface === "settings" &&
+        (refreshInspection ||
+          !details.inspection.receipt() ||
+          (owner && !state.result?.plugins.includes(owner)))
+      ) {
+        void showDetails(selected);
       }
     },
     onError: (error) => {
