@@ -299,8 +299,10 @@ export async function executeWorkspaceManifestComputation(
     case "workspace.manifest.reference": {
       const { readActualWorkspaceManifestImpl } = await import("./workspace-actual-manifest.js");
       const input = decodeManifestValue(command);
-      const observed =
-        command.type === "workspace.manifest.initial" ? new Map<string, string>() : undefined;
+      const fingerprints =
+        command.type === "workspace.manifest.initial"
+          ? prepareLocalWorkspaceFingerprints(new Map<string, never>(), "", null, Date.now())
+          : undefined;
       const result = await withHashes(input.hashes, () =>
         readActualWorkspaceManifestImpl(
           {
@@ -314,19 +316,10 @@ export async function executeWorkspaceManifestComputation(
             preserveDirectories: input.preserveDirectories && new Set(input.preserveDirectories),
           },
           undefined,
-          observed && ((relative, identity) => observed.set(relative, identity)),
+          fingerprints && ((relative, identity) => fingerprints.observe(relative, identity)),
         ),
       );
-      if (observed) {
-        const fingerprints = prepareLocalWorkspaceFingerprints(
-          new Map<string, never>(),
-          "",
-          null,
-          Date.now(),
-        );
-        for (const [relative, identity] of observed) {
-          fingerprints.observe(relative, identity);
-        }
+      if (fingerprints) {
         const { manifest, rawManifest, manifestRef } = result.value;
         const records = createLocalWorkspaceManifestTree([
           ...manifest.entries,
@@ -337,7 +330,12 @@ export async function executeWorkspaceManifestComputation(
           value: {
             rawManifest,
             manifestRef,
-            projectionFingerprints: fingerprints.encode(records, records.get("")!.treeRef),
+            projectionFingerprints: fingerprints.encode(
+              records,
+              records.get("")!.treeRef,
+              undefined,
+              Date.now(),
+            ),
           },
         };
       }
