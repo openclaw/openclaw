@@ -250,6 +250,25 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBe("low");
   });
 
+  it.each([
+    { status: 400 },
+    { status: 429 },
+    { status: 503, details: "Unavailable" },
+    { status: 429, details: { error: { code: "rate_limit_exceeded" } } },
+    { details: { message: "Reasoning is required.", param: "reasoning.summary" } },
+  ])("ignores a wrapper effort offer after the final failure (%j)", (last) => {
+    const message = "Unsupported reasoning effort. Supported values are: low.";
+    const error = { message, param: "reasoning.effort", attempts: [last] };
+    for (const failure of [
+      { message: JSON.stringify({ error }) },
+      captureApiRejection(message, JSON.stringify(error)),
+    ]) {
+      expect(
+        pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) }),
+      ).toBeUndefined();
+    }
+  });
+
   it.each(["", "; Retry-After: 7 seconds"])(
     "takes both fields from the final proxy attempt with suffix %j",
     (suffix) => {

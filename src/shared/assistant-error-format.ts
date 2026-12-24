@@ -286,7 +286,9 @@ export function readPrimaryApiErrorCode(raw?: string): string | undefined {
       : undefined;
 }
 
-export function parseApiErrorInfo(raw?: string) {
+type ErrorDetailPurpose = "display" | "rejection";
+
+export function parseApiErrorInfo(raw?: string, purpose: ErrorDetailPurpose = "display") {
   const trimmed = normalizeOptionalString(raw);
   if (!trimmed) {
     return null;
@@ -294,22 +296,28 @@ export function parseApiErrorInfo(raw?: string) {
 
   const httpPrefix = extractLeadingHttpStatus(trimmed);
   const payload = parseApiErrorPayload(stripRetryTiming(httpPrefix?.rest ?? trimmed));
-  return payload ? apiErrorInfo(payload, httpPrefix?.code) : null;
+  return payload ? apiErrorInfo(payload, httpPrefix?.code, purpose) : null;
 }
 
-function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
+function apiErrorInfo(
+  initialPayload: ErrorPayload,
+  status?: number,
+  purpose: ErrorDetailPurpose = "display",
+) {
   let payload = initialPayload;
   let attemptStatus: unknown;
   const httpCode = status === undefined ? undefined : String(status);
   for (let depth = 0; depth < 4; depth++) {
     const attempts: unknown = asOptionalRecord(payload.error)?.attempts;
     const finalAttempt = Array.isArray(attempts) ? asOptionalRecord(attempts.at(-1)) : undefined;
-    const details = finalAttempt?.details;
-    if (!isErrorPayloadObject(details)) {
+    // Display can use a wrapper when the upstream supplied no full error.
+    // A retry needs that attempt's own status and field, even if the only
+    // detail was plain text. Never borrow the wrapper's effort offer.
+    if (!finalAttempt || (purpose === "display" && !isErrorPayloadObject(finalAttempt.details))) {
       break;
     }
-    payload = details;
-    attemptStatus = finalAttempt?.status;
+    attemptStatus = finalAttempt.status;
+    payload = asOptionalRecord(finalAttempt.details) ?? {};
   }
 
   const error = asOptionalRecord(payload.error);
@@ -371,15 +379,13 @@ export function captureApiRejection(message = "", details?: unknown): ApiRejecti
   }
   const outer = asOptionalRecord(body.error) ?? body;
   const proxy = Array.isArray(outer.attempts);
-  const info = apiErrorInfo(proxy ? { error: outer } : body);
+  const info = apiErrorInfo(proxy ? { error: outer } : body, undefined, "rejection");
   const text = (value: string) =>
     stripRetryTiming(extractLeadingHttpStatus(value)?.rest ?? value.trim());
   const wrapped = proxy && readStringField(outer, "message");
   const actual = text(message);
   const matched =
-    info.message && (text(info.message) === actual || (wrapped && text(wrapped) === actual))
-      ? info.message
-      : undefined;
+    (info.message && text(info.message) === actual) || (wrapped && text(wrapped) === actual);
   if (typeof details === "string" && !matched) {
     return { message };
   }
@@ -401,7 +407,7 @@ export function captureApiRejection(message = "", details?: unknown): ApiRejecti
   return {
     ...result,
     rejection: {
-      message: matched,
+      message: info.message ?? "",
       ...(info.upstreamStatus === undefined ? {} : { upstreamStatus: info.upstreamStatus }),
       ...(info.param ? { param: info.param } : {}),
       ...(info.code ? { code: info.code } : {}),

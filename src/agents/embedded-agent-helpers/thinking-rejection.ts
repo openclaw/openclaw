@@ -24,7 +24,7 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
   if (isNonValidationStatus(status)) {
     return undefined;
   }
-  const error = parseApiErrorInfo(envelope) ?? params.rejection;
+  const error = parseApiErrorInfo(envelope, "rejection") ?? params.rejection;
   const raw = error ? (error.message ?? "") : envelope;
   // A parsed attempt owns its own labels. Falling through to the wrapper
   // can hide its offer. Projected labels still survive a truncated body.

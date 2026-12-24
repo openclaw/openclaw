@@ -112,11 +112,22 @@ function previewErrorBody(body: string): string {
   const error = nested ?? payload;
   const attempts = error?.attempts;
   const last = Array.isArray(attempts) ? asOptionalRecord(attempts.at(-1)) : undefined;
-  if (last && asOptionalRecord(last.details)?.error) {
+  const detail = asOptionalRecord(last?.details);
+  if (
+    last &&
+    (detail?.error || typeof detail?.message === "string" || typeof last.status === "number")
+  ) {
     const { status, details } = last;
     const preview = {
       ...error,
-      attempts: [{ ...(status === undefined ? {} : { status }), details }],
+      // stableStringify emits literal undefined for an absent field, which
+      // would make a status-only diagnostic impossible to parse as JSON.
+      attempts: [
+        {
+          ...(status === undefined ? {} : { status }),
+          ...(details === undefined ? {} : { details }),
+        },
+      ],
     };
     const compact = stableStringify(nested ? { ...payload, error: preview } : preview);
     if (compact.length <= limit) {

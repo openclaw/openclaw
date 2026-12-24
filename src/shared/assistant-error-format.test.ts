@@ -182,23 +182,45 @@ it("takes only the final proxy field from the envelope and SDK inner body", () =
   const message = "Reasoning is required.";
   const field = fc.constantFrom("reasoning.effort", "reasoning.summary", "service_tier", undefined);
   fc.assert(
-    fc.property(field, fc.array(field, { minLength: 1, maxLength: 4 }), (param, fields) => {
-      const error = {
-        message,
-        param,
-        attempts: fields.map((name) => ({ details: { error: { message, param: name } } })),
-      };
-      const last = fields.at(-1);
-      for (const body of [error, { error }]) {
-        expect(captureApiRejection(message, JSON.stringify(body))).toStrictEqual({
+    fc.property(
+      field,
+      fc.array(fc.tuple(field, fc.boolean()), { minLength: 1, maxLength: 4 }),
+      (param, fields) => {
+        const error = {
           message,
-          rejection: last ? { message, param: last } : { message },
-        });
-      }
-    }),
+          param,
+          attempts: fields.map(([name, flat]) => {
+            const detail = { message, param: name };
+            return { details: flat ? detail : { error: detail } };
+          }),
+        };
+        const last = fields.at(-1)?.[0];
+        for (const body of [error, { error }]) {
+          expect(captureApiRejection(message, JSON.stringify(body))).toStrictEqual({
+            message,
+            rejection: last ? { message, param: last } : { message },
+          });
+        }
+      },
+    ),
     { numRuns: 128, seed: 24122026 },
   );
 });
+
+it.each([undefined, "Unavailable", { error: { code: "server_error" } }])(
+  "preserves a final status without inventing an upstream message (%j)",
+  (details) => {
+    const message = "Invalid reasoning_effort";
+    const outer = { message, attempts: [{ status: 503, details }] };
+    const raw = apiError(outer, "400 ");
+    const rejection = captureApiRejection("400 " + message, JSON.stringify(outer));
+    expect(rejection.rejection).toMatchObject({ upstreamStatus: 503, message: "" });
+    expect(parseError(raw, "rejection")).toMatchObject({ upstreamStatus: 503, message: undefined });
+    if (!details || typeof details === "string") {
+      expect(formatError(raw)).toBe("HTTP 400: " + message);
+    }
+  },
+);
 
 it("preserves distinct validation type and code after HTTP 502", () => {
   const error = {

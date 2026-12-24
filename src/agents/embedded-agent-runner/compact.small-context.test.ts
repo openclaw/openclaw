@@ -58,7 +58,10 @@ type CheckpointFailure = {
   message: string;
   param?: string;
   code?: string | number;
-  attempts?: { status?: number; details: { error: CheckpointFailure } }[];
+  attempts?: {
+    status?: number;
+    details?: string | { error: CheckpointFailure | { code: string } } | CheckpointFailure;
+  }[];
   type?: string;
   status?: number;
   streamCode?: string;
@@ -518,6 +521,52 @@ it.each([
         attempts: [
           { status: 400, details: { error: { message: "x".repeat(600) } } },
           { status: 503, details: { error: structuredEffort } },
+        ],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "final proxy status with plain text",
+    {
+      second: {
+        message: "Invalid reasoning_effort",
+        attempts: [{ status: 503, details: "Service unavailable" }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "final proxy status with only a provider code",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [{ status: 429, details: { error: { code: "rate_limit_exceeded" } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "long proxy history ending in a status alone",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [
+          { status: 400, details: { error: { message: "x".repeat(600) } } },
+          { status: 429 },
+        ],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "long proxy history ending in a flat summary rejection",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [
+          { status: 400, details: { error: { message: "x".repeat(600) } } },
+          { status: 400, details: summaryFailure },
         ],
       },
       outcome: "recovered",
