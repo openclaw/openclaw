@@ -784,12 +784,16 @@ export async function runCodexAppServerSideQuestion(
                 if (computerUseConfig.enabled) {
                   computerUse = await ensureCodexComputerUse({
                     client: forkClient,
-                    request: (method, requestParams, options) => {
+                    request: <T>(
+                      method: string,
+                      requestParams?: unknown,
+                      options?: { timeoutMs?: number; signal?: AbortSignal },
+                    ) => {
                       if (method === "thread/unsubscribe") {
-                        return forkClient.request(method, requestParams, options);
+                        return forkClient.request<T>(method, requestParams, options);
                       }
                       const scoped = currentRequestOptions();
-                      return forkClient.request(method, requestParams, {
+                      return forkClient.request<T>(method, requestParams, {
                         ...scoped,
                         timeoutMs: Math.min(
                           options?.timeoutMs ?? scoped.timeoutMs,
