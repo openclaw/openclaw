@@ -2367,8 +2367,7 @@ if(evicted)throw new Error('unjoined mirror was evicted');
           const stage = await f.prepare("", {
             before: "for(let i=0;i<64;i++)createStaging(ctx.staging,ctx.repository,'worktree');",
           });
-          const result = await f.program(
-            `const pages=[];let after;const output=console.log;
+          const collect = `const pages=[];let after;const output=console.log;
 for(let page=0;page<128;page++){
   let printed;console.log=value=>{printed=value;};
   try{await runStagingCommand(['inspect',...(after?['--after',after]:[])],ctx.staging,{binary:ctx.cli,cwd:ctx.repository});}finally{console.log=output;}
@@ -2377,19 +2376,25 @@ for(let page=0;page<128;page++){
   if(!inspection.nextCursor||inspection.nextCursor===after)throw new Error('inspection did not advance');
   after=inspection.nextCursor;
 }
-console.log(JSON.stringify(pages));`,
-            orderedDirectories([basename(stage.root)], "last"),
-          );
-          expect(result.status, result.stderr).toBe(0);
-          const pages = JSON.parse(result.stdout) as Inspection[];
-          expect(pages.length).toBeGreaterThan(1);
-          expect(pages.at(-1)?.incomplete).toBe(false);
-          for (const page of pages) {
-            expect(page.entries.length).toBeLessThanOrEqual(64);
+console.log(JSON.stringify(pages));`;
+          const slowClock =
+            "const {performance:clock}=await import('node:perf_hooks');let now=0;clock.now=()=>(now+=1_000);";
+          for (const prelude of ["", slowClock]) {
+            const result = await f.program(
+              collect,
+              prelude + orderedDirectories([basename(stage.root)], "last"),
+            );
+            expect(result.status, result.stderr).toBe(0);
+            const pages = JSON.parse(result.stdout) as Inspection[];
+            expect(pages.length).toBeGreaterThan(1);
+            expect(pages.at(-1)?.incomplete).toBe(false);
+            for (const page of pages) {
+              expect(page.entries.length).toBeLessThanOrEqual(64);
+            }
+            expect(pages.flatMap((page) => page.entries)).toContainEqual(
+              expect.objectContaining({ id: stage.receipt.id, status: "candidate" }),
+            );
           }
-          expect(pages.flatMap((page) => page.entries)).toContainEqual(
-            expect.objectContaining({ id: stage.receipt.id, status: "candidate" }),
-          );
           expect(existsSync(stage.root)).toBe(true);
           expect(readFileSync(f.calls, "utf8")).toBe("");
           expect((await f.recover(stage)).report.recovered).toBe(true);
