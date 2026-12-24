@@ -28,14 +28,17 @@ import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contra
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { selectResolvedUserProfileMetadataById } from "../../state/user-profiles-internal.js";
 import { CronAgentDeletionBlockedError } from "../agent-availability.js";
-import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
+import {
+  captureCronJobConfigRevision,
+  cronJobNameEntersPrompt,
+  resolveCronJobConfigRevision,
+} from "../config-revision.js";
 import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../execution-error-constants.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
-import { cronJobNameEntersPrompt } from "../service/jobs-tool-policy.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";

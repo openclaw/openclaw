@@ -94,12 +94,9 @@ function completeTurn(harness: Harness, threadId = "thread-1", turnId = "turn-1"
   });
 }
 
-async function allowNativeToolPreflight(
-  harness: ReturnType<typeof createInferenceReadyClientHarness>,
-  since = 0,
-) {
+async function allowToolPolicyPreflight(harness: Harness, reads = 1, since = 0) {
   let nextRequest = since;
-  for (let read = 0; read < 2; read += 1) {
+  for (let read = 0; read < reads; read += 1) {
     const request = await waitForHarnessRequest(harness, "configRequirements/read", nextRequest);
     nextRequest = harness.writes.length;
     harness.send({ id: request.id, result: { requirements: null } });
@@ -240,6 +237,7 @@ describe("Codex app-server main thread cleanup", () => {
       bindingStore: testCodexAppServerBindingStore,
     });
     await initialize(physical);
+    await allowToolPolicyPreflight(physical);
     await startTurn(physical, "thread-1", "turn-1");
 
     physical.send(
@@ -255,6 +253,7 @@ describe("Codex app-server main thread cleanup", () => {
     const secondRun = runCodexAppServerAttempt(secondParams, {
       bindingStore: testCodexAppServerBindingStore,
     });
+    await allowToolPolicyPreflight(physical, 1, secondRequestStart);
     await answer(physical, "thread/start", threadStartResult("thread-2"), secondRequestStart);
     await answer(physical, "turn/start", turnStartResult("turn-2"), secondRequestStart);
     physical.send({
@@ -350,7 +349,7 @@ describe("Codex app-server main thread cleanup", () => {
     });
     try {
       await initialize(physical);
-      await allowNativeToolPreflight(physical);
+      await allowToolPolicyPreflight(physical, 2);
       await startTurn(physical);
       await yieldEventLoop();
 
@@ -523,6 +522,7 @@ describe("Codex app-server main thread cleanup", () => {
         (error: unknown) => error,
       );
       await initialize(harness);
+      await allowToolPolicyPreflight(harness);
       await answer(harness, "thread/start", threadStartResult());
       const turnStart = await waitForHarnessRequest(harness, "turn/start");
 
@@ -575,6 +575,9 @@ describe("Codex app-server main thread cleanup", () => {
     const request = vi.fn(async (method: string) => {
       if (method === "config/read") {
         return { config: {}, origins: {}, layers: [] };
+      }
+      if (method === "configRequirements/read") {
+        return { requirements: null };
       }
       if (method === "thread/start") {
         return threadStartResult();
@@ -638,7 +641,7 @@ describe("Codex app-server main thread cleanup", () => {
       });
       await initialize(harness);
       await capabilities(harness);
-      await allowNativeToolPreflight(harness);
+      await allowToolPolicyPreflight(harness, 2);
       await startTurn(harness);
       await yieldEventLoop();
 
@@ -735,6 +738,7 @@ describe("Codex app-server main thread cleanup", () => {
     });
     const failure = run.catch((error: unknown) => error);
     await initialize(harness);
+    await allowToolPolicyPreflight(harness);
     await startTurn(harness);
     vi.spyOn(CodexAppServerEventProjector.prototype, "buildResult").mockImplementationOnce(() => {
       throw projectionError;
@@ -774,7 +778,7 @@ describe("Codex app-server main thread cleanup", () => {
     );
     await initialize(contaminated);
     await capabilities(contaminated);
-    await allowNativeToolPreflight(contaminated);
+    await allowToolPolicyPreflight(contaminated, 2);
     await answer(contaminated, "thread/start", threadStartResult());
 
     const turnStart = await waitForHarnessRequest(contaminated, "turn/start");
@@ -805,7 +809,7 @@ describe("Codex app-server main thread cleanup", () => {
     });
     await initialize(replacement);
     await capabilities(replacement);
-    await allowNativeToolPreflight(replacement);
+    await allowToolPolicyPreflight(replacement, 2);
     await answer(replacement, "thread/start", threadStartResult("thread-2"));
     await answer(replacement, "turn/start", turnStartResult("turn-2"));
     completeTurn(replacement, "thread-2", "turn-2");

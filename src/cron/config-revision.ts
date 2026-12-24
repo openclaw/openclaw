@@ -22,6 +22,14 @@ function configRevisionDefinition(projected: CronStoredJob) {
   return definition;
 }
 
+export function cronJobNameEntersPrompt(job: Pick<CronStoredJob, "payload">) {
+  return (
+    job.payload.kind === "agentTurn" ||
+    job.payload.kind === "systemEvent" ||
+    job.payload.kind === "script"
+  );
+}
+
 export function resolveCronJobConfigRevision(job: CronStoredJob): string {
   const projected = projectCronJobThroughStorageCodec({ ...job, updatedAtMs: 0, state: {} });
   return hashCronJobDefinition(configRevisionDefinition(projected));

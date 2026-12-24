@@ -295,9 +295,11 @@ it.for([
   ["settled in-flight edit", 0, 1],
   ["cold in-flight edit", 1, 1],
   ["changed definition", 0, 1],
+  ["execution name edit", 0, 1],
   ["metadata edit", 0, 2],
   ["manual before retry", 0, 2],
   ["provider backoff", 0, 3],
+  ["provider backoff, execution name edit", 0, 2],
   ["cold provider backoff", 3, 3],
   ["paused provider backoff", 0, 3],
   ["cold paused provider backoff", 3, 3],
@@ -394,11 +396,19 @@ it.for([
               payload: { kind: "agentTurn", message: "new task" },
             });
           }
+          if (attempt === 0 && scenario === "execution name edit") {
+            await current.cron.update(job.id, { name: "new execution name" });
+            const changed = await current.cron.readJob(job.id);
+            expect(changed).toMatchObject({
+              name: "new execution name",
+              state: { restartRetryConsumed: true },
+            });
+            expect(changed?.state.restartResume).toBeUndefined();
+          }
           if (attempt === 0 && scenario === "metadata edit") {
             const pending = (await current.cron.readJob(job.id))?.state.nextRunAtMs;
             expect(pending).toBe(clock.clock.now());
             const metadata = {
-              name: "renamed job",
               displayName: "new display name",
               description: "updated description",
             };
@@ -408,6 +418,19 @@ it.for([
               enabled: true,
               state: { nextRunAtMs: pending },
             });
+          }
+          if (attempt === 1 && scenario === "provider backoff, execution name edit") {
+            const pending = await current.cron.readJob(job.id);
+            expect(pending?.state.nextRunAtMs).toBeGreaterThan(clock.clock.now());
+            expect(pending?.state.runningAtMs).toBeUndefined();
+            await current.cron.update(job.id, { name: "new execution name" });
+            const changed = await current.cron.readJob(job.id);
+            expect(changed).toMatchObject({
+              name: "new execution name",
+              enabled: false,
+              state: { oneShotEnded: true },
+            });
+            expect(changed?.state.nextRunAtMs).toBeUndefined();
           }
           if (attempt === 1 && scenario.includes("paused provider backoff")) {
             const retry = (await current.cron.readJob(job.id))?.state.nextRunAtMs;

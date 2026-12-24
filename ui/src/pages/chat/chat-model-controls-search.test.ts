@@ -49,9 +49,10 @@ describe("chat model controls", () => {
     );
   });
 
-  it("shows a readable label for an unlisted model pinned to a personal account", async () => {
-    const pin =
-      "personal:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222";
+  it.each([
+    "personal:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222",
+    "personal:unavailable-profile",
+  ])("shows a readable label for an unlisted personal model pin %s", async (pin) => {
     const model = "fixture/reminder@" + pin;
     const container = await renderModelControls(
       headerState([{ id: "reminder", provider: "fixture", name: "Reminder" }]),

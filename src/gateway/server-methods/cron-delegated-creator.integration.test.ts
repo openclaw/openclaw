@@ -97,9 +97,20 @@ it.each([
           await tools.invoke(AUTOMATIONS_TOOL_NAME, {
             action: "update",
             jobId: job!.id,
-            job: { name: "Updated cron" },
+            job: { displayName: "Updated cron" },
           });
-          expect((await fixture.read())[0]?.createdActor).toEqual(job?.createdActor);
+          expect((await fixture.read())[0]).toMatchObject({
+            name: "Attributed cron",
+            displayName: "Updated cron",
+            createdActor: job?.createdActor,
+          });
+          await expect(
+            tools.invoke(AUTOMATIONS_TOOL_NAME, {
+              action: "update",
+              jobId: job!.id,
+              job: { name: "Changed execution name" },
+            }),
+          ).rejects.toThrow("original requester");
         } finally {
           clearGatewayContextResolver(admitted);
         }

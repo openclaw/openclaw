@@ -1,5 +1,4 @@
 import { splitTrailingAuthProfile } from "../../../../../src/agents/model-ref-profile.js";
-import { isUserModelAuthProfileId } from "../../../../../src/state/user-model-account-id.js";
 import type { ModelCatalogEntry } from "../../../api/types.ts";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import { chatModelKey, normalizeChatModelProviderId } from "../../../lib/chat/model-ref.ts";
@@ -84,7 +83,7 @@ export function resolveChatModelPickerLabel(
 ): string {
   if (!entry) {
     const { model, profile } = splitTrailingAuthProfile(fallbackLabel);
-    if (profile && isUserModelAuthProfileId(profile)) {
+    if (profile?.startsWith("personal:")) {
       return t("chat.modelControls.savedPersonalAccountModel", { model });
     }
   }

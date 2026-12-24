@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isCronJobActive } from "../active-jobs.js";
-import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { cronJobNameEntersPrompt, resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { reconcileCronSourceIdentity } from "../source-schedule.js";
 import {
@@ -105,7 +105,7 @@ export function finalizeUpdatedJob(params: {
       resolveCronJobConfigRevision({
         ...nextJob,
         enabled: job.enabled,
-        name: job.name,
+        name: cronJobNameEntersPrompt(nextJob) ? nextJob.name : job.name,
         displayName: job.displayName,
         description: job.description,
         ...(resolveForcePreservedOneShotAtMs(job) !== undefined

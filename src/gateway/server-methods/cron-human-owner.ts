@@ -10,16 +10,14 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
 import {
   CronJobConfigRevisionConflictError,
+  cronJobNameEntersPrompt,
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
 import {
   cronJobRequiresHostAdmin,
   resolveCronOwnerAccountReplacementRefusal,
 } from "../../cron/human-owner.js";
-import {
-  cronJobNameEntersPrompt,
-  cronJobUsesCurrentOwnerAccount,
-} from "../../cron/service/jobs-tool-policy.js";
+import { cronJobUsesCurrentOwnerAccount } from "../../cron/service/jobs-tool-policy.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";

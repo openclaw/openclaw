@@ -6,7 +6,7 @@ import { AutomationEditError, operatorRefusalText } from "../../gateway/operator
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
-import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { cronJobNameEntersPrompt, resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveScheduledRequester } from "../execution-context.js";
 import {
   clearCronOwnerAccountPins,
@@ -238,14 +238,6 @@ function resolveCronScriptCopyEditRevision(previous: CronStoredJob, next: CronSt
         }
       : {}),
   });
-}
-
-export function cronJobNameEntersPrompt(job: Pick<CronStoredJob, "payload">) {
-  return (
-    job.payload.kind === "agentTurn" ||
-    job.payload.kind === "systemEvent" ||
-    job.payload.kind === "script"
-  );
 }
 
 function runtimeAuthoritiesEqual(

@@ -129,9 +129,7 @@ For setup completed outside an active sign-in prompt, run
 `/codex plugins refresh`, then `/new` or `/reset`, and inspect status in the new
 conversation.
 
-New conversations pick up `codexPlugins` changes automatically. Side questions recheck current permissions before exposing apps retained by the parent thread. Run `/new` or
-`/reset` to refresh the current conversation. No gateway restart is needed to enable or
-disable a plugin.
+New conversations use current `codexPlugins` settings. Side questions recheck permissions for the parent’s apps. Use `/new` or `/reset` to refresh the current conversation.
 
 ## Scheduled automations
 
@@ -140,7 +138,7 @@ apps and approval limits. Scheduled runs use those limits and your current polic
 
 - **Unattended calls:** hosted apps require approval-free access at creation and execution.
   Registered native MCP calls with `allow_destructive_actions: true` can proceed independently.
-  Interactive approval requests for native plugins and hosted apps, including requests with an unverified origin, are declined on every saved run, including **Run now**. The run history records the reason.
+  Saved runs, including **Run now**, decline interactive native-plugin and hosted-app approvals, including unverified requests. Run history records the reason.
 - **Access loss:** a changed account or runtime, revoked app, narrower policy, or
   unavailable inventory stops app actions and reports how to restore access.
 - **`toolsAllow`:** a finite list must match the creator's available tools. If an
@@ -378,14 +376,12 @@ when `appServer.approvalPolicy` is `"never"`. This does not enable shell approva
 Requests with a missing or ambiguous plugin identity, a missing or mismatched turn
 id, or an unsafe schema are declined under every value.
 
-OpenClaw verifies each native MCP call’s plugin and server independently.
-Unlisted, inactive, or unidentified plugins and undeclared servers are declined.
-On interactive turns, other unverified requests require one-time consent. Saved automations decline them. Their custom forms must offer
-an explicit single-use choice. One-time responses omit unrelated fields and decline
-forms with incompatible required fields.
-Configured MCP servers keep their own policy, including with overlapping names.
-Computer Use keeps separate consent. `/btw` retains only permissions from both the
-saved parent and current settings. Use a normal turn for new access.
+OpenClaw checks native MCP approvals against the registered plugin and declared server.
+Unlisted, inactive or unidentified plugins and undeclared servers are declined.
+Other unverified requests require one-time consent in chat. Custom forms must offer
+a single-use choice. One-time responses omit unrelated fields and decline incompatible
+required fields. Configured MCP servers and Computer Use keep separate policies.
+`/btw` uses the parent’s and current approval limits. Use a normal turn for new access.
 
 Set `read_only: true` on a plugin entry to limit its connected apps to actions
 that both `app/read` and the hosted MCP server mark read-only. Missing or

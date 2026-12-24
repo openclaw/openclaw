@@ -28,6 +28,7 @@ import {
 } from "./codex-app-server.test-fixtures.js";
 import { createModelFixture } from "./model-fixture.test-support.js";
 import { resolveCodexNativeSkillIsolation } from "./native-skill-isolation.js";
+import { buildDisabledAppsConfigPatch } from "./plugin-thread-config.js";
 import type {
   CodexDynamicToolFunctionSpec,
   JsonObject,
@@ -3046,15 +3047,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
     const { client, request, endTurn } = await createBoundThreadHarness("thread-transient");
     const buildDenyAllPluginThreadConfig = vi.fn(async () => ({
       enabled: true,
-      configPatch: {
-        apps: {
-          _default: {
-            enabled: false,
-            destructive_enabled: false,
-            open_world_enabled: false,
-          },
-        },
-      },
+      configPatch: buildDisabledAppsConfigPatch(),
       fingerprint: "plugin-apps-deny-all",
       inputFingerprint: "plugin-apps-input-deny-all",
       policyContext: { fingerprint: "plugin-policy-deny-all", apps: {}, pluginAppIds: {} },
@@ -3104,7 +3097,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(buildDenyAllPluginThreadConfig).toHaveBeenCalledTimes(1);
     const requestCalls = request.mock.calls;
     expect(requestCalls.map(([method]) => method)).toEqual([
-      "config/read",
+      ...PREFLIGHT_METHODS,
       "thread/start",
       "thread/unsubscribe",
       ...PREFLIGHT_METHODS,
@@ -3123,6 +3116,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       (requestCalls.find(([method]) => method === "thread/start")?.[1] as { config?: unknown })
         ?.config,
     ).toMatchObject({
+      "features.apps": false,
       apps: {
         _default: {
           enabled: false,
