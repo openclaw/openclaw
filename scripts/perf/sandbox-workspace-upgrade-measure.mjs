@@ -897,12 +897,6 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       request.startedAtMs < firstFilesFinishedAtMs &&
       request.finishedAtMs > firstFilesStartedAtMs,
   );
-  if (!legacyBaseline) {
-    assert(
-      filesCutoverRequests.length > 0,
-      "No successful health request overlapped Files cutover",
-    );
-  }
   const workspaceLeaf = legacyBaseline ? "" : "shared-a4d26868";
   const workspacePath = path.join(data, "sandboxes", workspaceLeaf);
   const assertWorkspace = async (stage) => {

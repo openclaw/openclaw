@@ -52,9 +52,10 @@ Before the first run, put this acceptance rule in the PR:
   startup. Report separate latency distributions for successful requests that
   overlap a real operation on the exact old shared container and those that
   overlap the first Files request through completion of workspace preparation.
-  A repaired-layout timing sample without both observed overlaps fails
-  acceptance. An unpatched baseline may have no migration operation; that
-  distribution and any absent first-Files overlap are reported as null. Also compare the same first ten seconds
+  A repaired-layout timing sample without an observed overlap during runtime
+  retirement fails acceptance. Either arm can finish its first Files request
+  between health probes. Its first-Files health distribution is then null. An
+  unpatched baseline may also have no migration operation. Also compare the same first ten seconds
   after readiness in both arms, and health latency during the five subsequent
   Files requests, retaining only probes that overlap an actual request. During
   these short requests the worker sends the next health probe immediately after
