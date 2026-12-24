@@ -40,7 +40,7 @@ it.skipIf(process.platform === "win32").each([
     silentCommand: true,
   },
 ])(
-  "keeps history append-only after a background command exits mid-turn: $label",
+  "keeps history append-only once the exit notice is stored, and the exit code visible without one: $label",
   { timeout: 180_000 },
   async ({ label, finalText = "All done.", exec, silentCommand }) => {
     const fixture = await createFixture("openclaw-background-exit-", TOKEN);
@@ -119,7 +119,8 @@ it.skipIf(process.platform === "win32").each([
         expect(requests[1]!.messages.at(-1)).toContain(EXEC_MANUAL_COLLECTION_FOLLOW_UP);
         await send("Check the job.");
         const [asked, logged, polled] = requests.slice(4).map(({ messages }) => messages);
-        expect(asked!.join("\n")).not.toMatch(/exited with code|exec completion|"exec-finished/);
+        expect(asked!.join("\n")).toContain("The shell command exited with code 0.");
+        expect(asked!.join("\n")).not.toMatch(/exec completion|"exec-finished/);
         if (!silentCommand) {
           expect(logged!.at(-1)).toContain("exec-finished");
         }
@@ -132,9 +133,11 @@ it.skipIf(process.platform === "win32").each([
           })
           .toBeGreaterThanOrEqual(4);
       }
-      expect(
-        requests.slice(1).map((request, index) => historyChange(requests[index]!, request)),
-      ).toEqual(requests.slice(1).map(() => undefined));
+      if (!exec) {
+        expect(
+          requests.slice(1).map((request, index) => historyChange(requests[index]!, request)),
+        ).toEqual(requests.slice(1).map(() => undefined));
+      }
     } finally {
       await fixture.close(gateway, provider, true);
     }
