@@ -234,8 +234,10 @@ export function applyJobResult(
   const preserveOneShotSchedule = oneShotOccurrenceAtMs !== undefined;
   const ownsSchedule = opts.scheduleOwnership !== "stale";
   const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
+  const stopsAfterRun = result.status === "ok" && result.nextCheck?.delayMs === Infinity;
   const oneShotNextCheck =
     ownsSchedule &&
+    !stopsAfterRun &&
     !result.hasNoticeOverflow &&
     !preserveOneShotSchedule &&
     !opts.replaySchedule &&
@@ -355,7 +357,21 @@ export function applyJobResult(
       job.schedule.kind === "at"
         ? permanentFailure?.recovery !== undefined
         : isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule";
-    if (permanentFailure && (isPluginCommandCronJob(job) || (job.operatorSource && !canRecover))) {
+    if (stopsAfterRun && !isOneShotSchedule && isJobEnabled(job)) {
+      job.enabled = false;
+      job.state.nextRunAtMs = undefined;
+      if (!job.state.lastDelivered) {
+        opts.deferredNotifications.push({
+          kind: "auto-disabled",
+          skipRepairAfterPost: true,
+          job: cronNotificationJob(job),
+          text: `Automation "${job.name || job.id}" is finished and now off. ${result.result?.summary ?? ""}\nTo start it again, ask here or turn it back on in Automations.`,
+        });
+      }
+    } else if (
+      permanentFailure &&
+      (isPluginCommandCronJob(job) || (job.operatorSource && !canRecover))
+    ) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.startupCatchupAtMs = undefined;

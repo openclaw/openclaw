@@ -59,6 +59,7 @@ it("supplies the retained result as data without changing job instructions", () 
     job: {
       id: "watch",
       name: "Synthetic watch",
+      description: "So the owner knows when the queue drains. Pointless once it is empty.",
       payload: { kind: "agentTurn", message: "Check queue." },
       state: {
         lastMeaningfulResult: result,
@@ -73,6 +74,7 @@ it("supplies the retained result as data without changing job instructions", () 
   });
   expect(commandBody).toContain("Check queue.");
   expect(commandBody).toContain('["invoice-sync"]');
+  expect(commandBody).toContain("Pointless once it is empty.");
   expect(commandBody).toContain(
     "Previous meaningful automation result:\n" + JSON.stringify(result),
   );

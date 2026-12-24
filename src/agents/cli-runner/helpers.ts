@@ -120,6 +120,7 @@ export async function buildCliAgentSystemPrompt(params: {
   contextFiles?: EmbeddedContextFile[];
   bootstrap?: { bootstrapMode: BootstrapMode; bootstrapCompleted: boolean };
   bootstrapTruncationNotice?: string;
+  automationsPrompt?: string;
   skillsPrompt?: string;
   modelDisplay: string;
   agentId?: string;
@@ -199,6 +200,7 @@ export async function buildCliAgentSystemPrompt(params: {
     bootstrapMode: params.bootstrap?.bootstrapMode,
     bootstrapCompleted: params.bootstrap?.bootstrapCompleted,
     bootstrapTruncationNotice: params.bootstrapTruncationNotice,
+    automationsPrompt: params.automationsPrompt,
   });
 }
 

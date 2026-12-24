@@ -396,6 +396,26 @@ it("retains the last meaningful result across quiet checks and execution failure
   }
 });
 
+it("turns a finished automation off after its run and tells its owner", () => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt);
+  const result = { outcome: "done", summary: "Release 4.2 shipped." } as const;
+  const nextCheck = { delayMs: Infinity };
+  apply({ status: "ok", result });
+  expect(job.enabled).toBe(true);
+  expect(deferredNotifications).toEqual([]);
+  apply({ status: "ok", result, nextCheck, delivered: true });
+  expect(job.enabled).toBe(false);
+  expect(deferredNotifications).toEqual([]);
+  job.enabled = true;
+  apply({ status: "ok", result, nextCheck });
+  expect(job).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
+  expect(job.state.nextRunAtMs).toBeUndefined();
+  expect(job.state.autoDisabled).toBeUndefined();
+  expect(deferredNotifications).toMatchObject([
+    { kind: "auto-disabled", text: expect.stringContaining("Release 4.2 shipped.") },
+  ]);
+});
+
 function outcomeFixture(
   runAt: number,
   overrides: Partial<CronStoredJob> = {},

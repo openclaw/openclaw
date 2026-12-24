@@ -19,6 +19,7 @@ import {
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
 import { isHostSystemTurn } from "../../agent-tools.turn-authority.js";
+import { prepareAutomationsPrompt } from "../../automations-prompt.js";
 import {
   buildBootstrapPromptWarningNotice,
   buildBootstrapTruncationReportMeta,
@@ -381,6 +382,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     { preparedMemoryPrompt, preparedWatchedSessions },
     projectMemoryBootstrap,
     preparedTtsPreferences,
+    automationsPrompt,
   ] = await settleCurrentReadPreparations([
     prepareToolContextSections(
       initialPromptTools,
@@ -413,6 +415,13 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       : [],
     attempt.preparedTtsPreferences ??
       (effectivePromptMode === "full" ? prepareTtsPreferences() : undefined),
+    effectivePromptMode === "full"
+      ? prepareAutomationsPrompt({
+          chatType: runtimePrompt.runtimeInfo.chatType,
+          senderIsOwner: attempt.senderIsOwner,
+          profileId: readAdmittedRunOperatorAuthority(attempt.admittedRunContext)?.profileId,
+        })
+      : undefined,
   ] as const);
   params.setup.recordPrepWait?.("system-prompt.context", contextStartedAt);
   let currentWatchedSessions = preparedWatchedSessions;
@@ -498,6 +507,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       ),
       includeMemorySection,
       preparedMemoryPrompt,
+      automationsPrompt,
       projectMemoryBootstrap,
       activeProjectKeys,
       projectKey,
