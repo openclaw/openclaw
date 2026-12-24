@@ -19,7 +19,6 @@ import {
 import {
   buildNotifyMessageUpsert,
   DEFAULT_ACCOUNT_ID,
-  mockLoadConfig,
   resetWebInboundDedupeForTests,
   settleInboundWork,
   startInboxMonitor,
@@ -28,6 +27,7 @@ import {
   waitForInboundWorkDrained,
   type InboxOnMessage,
 } from "./monitor-inbox.test-harness.js";
+import { DEFAULT_WHATSAPP_SOCKET_TIMING } from "./socket-timing.js";
 
 const reactionStores = await vi.hoisted(async () =>
   (await import("./approval-reactions.test-support.js")).createWhatsAppReactionStores(),
@@ -53,7 +53,6 @@ vi.mock("openclaw/plugin-sdk/approval-gateway-runtime", () => ({
 }));
 
 async function withRetryClock(run: () => Promise<void>) {
-  // Drain milestones use real setImmediate; only retry clocks and timers advance virtually.
   vi.useFakeTimers({
     toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });
@@ -125,19 +124,37 @@ describe("web monitor inbox delivery and dedupe", () => {
   });
 
   it.each([
-    { domain: "lid", phone: "999" },
-    { domain: "hosted.lid", phone: "999" },
-    { domain: "lid", phone: "888" },
-    { domain: "hosted.lid", phone: "888" },
-  ])("retries unresolved @$domain DMs and authorizes mapped +$phone", ({ domain, phone }) =>
+    { domain: "lid", phone: "999", timeout: false },
+    { domain: "hosted.lid", phone: "999", timeout: true },
+    { domain: "lid", phone: "888", timeout: true },
+    { domain: "hosted.lid", phone: "888", timeout: false },
+  ])("retries unresolved @$domain DMs and checks +$phone", ({ domain, phone, timeout }) =>
     withRetryClock(async () => {
-      mockLoadConfig.mockReturnValue({
-        channels: { whatsapp: { dmPolicy: "allowlist", allowFrom: ["+999"] } },
+      let allowFrom = timeout ? ["+999"] : [" * ", "+777"];
+      const loadConfig = () => ({
+        channels: { whatsapp: { dmPolicy: "allowlist" as const, allowFrom } },
       });
       const onMessage = vi.fn();
       const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
-      const { listener, sock } = await startInboxMonitor(onMessage, { durableInboundQueue: queue });
-      const mapping = sock.signalRepository.lidMapping.getPNForLID;
+      const { listener, sock } = await startInboxMonitor(onMessage, {
+        cfg: loadConfig(),
+        loadConfig,
+        durableInboundQueue: queue,
+      });
+      const { getPNForLID, getLIDsForPNs } = sock.signalRepository.lidMapping;
+      if (timeout) {
+        getLIDsForPNs.mockImplementationOnce(async () => {
+          vi.setSystemTime(Date.now() + DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs);
+          return null;
+        });
+      }
+      getLIDsForPNs.mockImplementation(async (phones) => {
+        if (phones.includes("999@s.whatsapp.net")) {
+          getPNForLID.mockResolvedValue(`${phone}@s.whatsapp.net`);
+          return [{ lid: "12345@lid", pn: `${phone}@s.whatsapp.net` }];
+        }
+        return null;
+      });
       const upsert = buildNotifyMessageUpsert({
         id: nextMessageId("unresolved-lid"),
         remoteJid: `12345@${domain}`,
@@ -151,8 +168,9 @@ describe("web monitor inbox delivery and dedupe", () => {
         expect(onMessage).not.toHaveBeenCalled();
         expect(sock.readMessages).not.toHaveBeenCalled();
         expect(upsertPairingRequestMock).not.toHaveBeenCalled();
+        expect(getLIDsForPNs).toHaveBeenCalledTimes(timeout ? 1 : 0);
 
-        mapping.mockResolvedValue(`${phone}@s.whatsapp.net`);
+        allowFrom = ["+999"];
         await vi.advanceTimersByTimeAsync(1_000);
         await waitForInboundWorkDrained();
         expect(await queue.listPending({ limit: "all" })).toEqual([]);
@@ -163,8 +181,7 @@ describe("web monitor inbox delivery and dedupe", () => {
           expect(inboundMessage(onMessage).admission?.conversation.id).toBe("+999");
         }
 
-        // A completed redelivery with a lost mapping must not abort its batch sibling.
-        mapping.mockResolvedValue(null);
+        getPNForLID.mockResolvedValue(null);
         sock.ev.emit("messages.upsert", {
           type: "notify",
           messages: [
@@ -183,6 +200,38 @@ describe("web monitor inbox delivery and dedupe", () => {
       }
     }),
   );
+
+  it("skips directory lookup for old history and shares one lookup across new DMs", async () => {
+    const onMessage = vi.fn();
+    const { listener, sock } = await startInboxMonitor(onMessage, {
+      cfg: { channels: { whatsapp: { dmPolicy: "allowlist", allowFrom: ["+999"] } } },
+    });
+    const { getLIDsForPNs } = sock.signalRepository.lidMapping;
+    const lookup = createDeferred<null>();
+    const hidden = (id: string) =>
+      buildNotifyMessageUpsert({
+        id,
+        remoteJid: `${id}@lid`,
+        text: "ping",
+        timestamp: 1_700_000_000,
+      });
+    try {
+      sock.ev.emit("messages.upsert", { ...hidden("111"), type: "append" });
+      await waitForInboundWorkDrained();
+      expect(getLIDsForPNs).not.toHaveBeenCalled();
+
+      getLIDsForPNs.mockReturnValue(lookup.promise);
+      sock.ev.emit("messages.upsert", hidden("222"));
+      sock.ev.emit("messages.upsert", hidden("333"));
+      sock.ev.emit("messages.upsert", dmUpsert("known", "ordinary"));
+      await waitForMessageCalls(onMessage, 1);
+      expect(inboundMessage(onMessage).payload.body).toBe("ordinary");
+      expect(getLIDsForPNs).toHaveBeenCalledTimes(1);
+    } finally {
+      lookup.resolve(null);
+      await listener.close();
+    }
+  });
 
   it("dead-letters permanently unresolved LID DMs across monitor restarts", () =>
     withRetryClock(async () => {
@@ -203,7 +252,6 @@ describe("web monitor inbox delivery and dedupe", () => {
         await waitForInboundWorkDrained();
         expect(await queue.listPending({ limit: "all" })).toMatchObject([{ attempts: 1 }]);
         for (let attempt = 2; attempt <= 8; attempt += 1) {
-          // Closing joins worker settlement before the next monitor recovers the row.
           await listener.close();
           await vi.advanceTimersByTimeAsync(3 * 60_000);
           ({ listener, sock } = await startInboxMonitor(onMessage, { durableInboundQueue: queue }));
@@ -326,7 +374,6 @@ describe("web monitor inbox delivery and dedupe", () => {
       applied: true,
       approval: { status: "allowed", decision: "allow-once" },
     });
-    // Baileys' own-send echo carries no key participant; a linked phone's group reaction does.
     const ownReaction = (id: string, participant?: string) => ({
       key: { id, remoteJid, fromMe: true, participant },
       message: { reactionMessage: { text: "👍", key: { id: "approval-prompt", remoteJid } } },
@@ -349,12 +396,10 @@ describe("web monitor inbox delivery and dedupe", () => {
           }).messages,
         ],
       });
-      // The batch is handled in order, so the sibling arrives after the echo was classified.
       await waitForMessageCalls(onMessage, 1);
       await waitForInboundWorkDrained();
       expect(approvalResolver).not.toHaveBeenCalled();
 
-      // A reaction from the account holder's phone has an id this Gateway did not send.
       sock.ev.emit("messages.upsert", {
         type: "notify",
         messages: [ownReaction("owner-phone-reaction", "123@s.whatsapp.net")],
@@ -419,7 +464,6 @@ describe("web monitor inbox delivery and dedupe", () => {
     const upsert = dmUpsert(messageId, "first");
 
     sock.ev.emit("messages.upsert", upsert);
-    // Duplicate delivery of the same message id stays pending behind the first claim.
     sock.ev.emit("messages.upsert", upsert);
     await waitForMessageCalls(onMessage, 1);
     await settleInboundWork();
@@ -615,7 +659,6 @@ describe("web monitor inbox delivery and dedupe", () => {
         });
         await secondBuffered.promise;
         if (timing === "separate windows") {
-          // One upsert can cross debounce windows while its next durable append is pending.
           await vi.advanceTimersByTimeAsync(20);
           await secondAdopted.promise;
         }
@@ -707,7 +750,6 @@ describe("web monitor inbox delivery and dedupe", () => {
         },
       });
       sock.ev.emit("messages.upsert", dmUpsert(nextMessageId("debounce-close-reply-1"), "first"));
-      // Durable admission can complete after the virtual clock has already advanced.
       await firstBuffered.promise;
       await vi.advanceTimersByTimeAsync(50);
       await waitForMessageCalls(onMessage, 1);

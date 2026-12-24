@@ -5,7 +5,6 @@ import type { MSTeamsMonitorLogger } from "./monitor-types.js";
 import { getPendingUploadFs, removePendingUploadFs } from "./pending-uploads-fs.js";
 import type { MSTeamsTurnContext } from "./sdk-types.js";
 
-/** Run delayed upload/update work after the SDK route acknowledges the invoke. */
 export async function runMSTeamsFileConsentInvokeHandler(
   context: MSTeamsTurnContext,
   log: MSTeamsMonitorLogger,

@@ -145,6 +145,33 @@ struct ChatAttachmentRailTests {
         #expect(model.preparingAttachments.isEmpty)
     }
 
+    @Test func `failed attachments can be retried without keeping a discarded chat alive`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let recoverable = directory.appendingPathComponent("notes.pdf")
+        weak var retired: OpenClawChatViewModel?
+        do {
+            let model = OpenClawChatViewModel(
+                sessionKey: "main", transport: IOSGatewayChatTransport(gateway: GatewayNodeSession()))
+            retired = model
+            model.addAttachments(urls: [recoverable, directory.appendingPathComponent("gone.pdf")])
+            await Self.settled(model)
+
+            let tile = try #require(model.preparingAttachments.first)
+            let retry = try #require(tile.retry)
+            try Data(count: 2048).write(to: recoverable)
+            retry()
+            await Self.settled(model)
+            #expect(model.attachments.map(\.id) == [tile.id])
+            model.removeAttachment(tile.id)
+            #expect(model.preparingAttachments.first?.retry != nil)
+            #expect(!model.isAttachmentOwnerPinned)
+            model.detachTransport()
+        }
+        #expect(retired == nil)
+    }
+
     @Test func `send works while an image prepares and keeps its muted face once it fails`() {
         let model = OpenClawChatViewModel(
             sessionKey: "main", transport: IOSGatewayChatTransport(gateway: GatewayNodeSession()))
@@ -253,12 +280,16 @@ struct ChatAttachmentRailTests {
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent("voice-note-\(UUID()).m4a")
         await model.addVoiceNoteAttachment(fileURL: missing, durationSeconds: 4)
         let tooLong = FileManager.default.temporaryDirectory.appendingPathComponent("voice-note-\(UUID()).m4a")
-        try Data(count: OpenClawChatViewModel.maxAttachmentBytes + 1).write(to: tooLong)
+        defer { try? FileManager.default.removeItem(at: tooLong) }
+        try Data().write(to: tooLong)
+        let handle = try FileHandle(forWritingTo: tooLong)
+        try handle.truncate(atOffset: UInt64(GatewayAttachmentLimits.legacyClientFallback.maxBytes + 1))
+        try handle.close()
         await model.addVoiceNoteAttachment(fileURL: tooLong, durationSeconds: 300)
 
         #expect(model.preparingAttachments.map(\.failure) == [
             "Couldn’t attach voice note. Try recording again.",
-            "Voice note is over the 5 MB limit. Record a shorter one.",
+            "Voice note is too large to send.",
         ])
         #expect(model.preparingAttachments.allSatisfy { $0.retry == nil })
         #expect(model.errorText == nil)

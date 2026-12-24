@@ -6,8 +6,6 @@ import type {
   RunMediaUnderstandingFileResult,
   StructuredExtractionResult,
 } from "../../packages/media-understanding-common/src/types.js";
-// Public media-understanding runtime API types for file-based image/audio/video
-// helpers and direct structured extraction.
 import type { OpenClawConfig } from "../config/types.js";
 import type { StructuredExtractionRequest } from "./provider-types.js";
 
@@ -49,7 +47,6 @@ export type PrepareImageDescriptionInputParams = Pick<
 };
 
 type PreparedImageDescriptionInput = ImagesDescriptionInput & {
-  /** Size before normalization, for per-model attachment limits. */
   originalByteLength?: number;
 };
 
@@ -64,7 +61,6 @@ export type ExtractStructuredWithModelParams = Omit<
   StructuredExtractionRequest,
   "input" | "agentDir" | "signal" | "timeoutMs"
 > & {
-  /** At least one image input is required; text inputs provide supplemental context. */
   input: StructuredExtractionRequest["input"];
   agentDir?: string;
   timeoutMs?: number;

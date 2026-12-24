@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { ok } from "@openclaw/normalization-core/result";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { Value } from "typebox/value";
 import {
   ErrorCodes,
@@ -18,6 +20,7 @@ import type { SessionGitHubOptionsResult } from "../../../packages/gateway-proto
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { GitHubIdentityError } from "../../agents/github-read-identity.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { githubAccountAvatarUrl } from "../../shared/github-account-avatar.js";
 import { OpenClawStateLeaseAcquisitionError } from "../../state/openclaw-state-lease-error.js";
@@ -42,22 +45,26 @@ import {
   GitHubToolRebaseParamsSchema,
   type GitHubToolRebaseParams,
 } from "../github-publication-rebase.js";
-import {
-  prepareGitHubPublicationRequesterV2,
-  prepareGitHubPublicationTaskRequester,
-} from "../github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "../github-publication-requester.js";
 import { readSharedGitHubPublication } from "../github-publication-shared-read.js";
 import { prepareGitHubPublicationTaskWorkspace } from "../github-publication-task-workspace.js";
 import { WRITE_SCOPE, authorizeOperatorScopesForRequiredScope } from "../method-scopes.js";
-import { isParticipantPublicationMethod } from "../session-method-policy.js";
+import {
+  isGitHubPublicationReadMethod,
+  isParticipantPublicationMethod,
+} from "../session-method-policy.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
+import { SessionMutationFactsUnavailableError } from "../session-sharing-preparation.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
+import { SessionStoreUnavailableError } from "../session-utils-store-error.js";
 import { resolveLocalWorkspaceOwner } from "../worker-environments/local-workspace-projection.js";
 import { SessionWorkspaceReservationBusyError } from "../worker-environments/placement-workspace-reservation.kernel.js";
+import { workerCapacityErrorShape } from "../worker-overload-error.js";
 import {
   prepareGitHubPublicationOptionsRead,
   preparePersonalGitHubSessionActionV2,
 } from "./github-personal-authorization.js";
+import { createPhaseTimings } from "./phase-timings.js";
 import { respondError } from "./response.js";
 import { prepareSessionCreateRequestedCwd } from "./session-create-root.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -84,12 +91,47 @@ const validateGitHubAction: Validator<SessionGitHubMethodParams<"sessions.github
   );
 };
 const GITHUB_OPTIONS_TIMEOUT_MS = 5_000;
-// Model-facing: a bare missing-scope refusal gives a tool caller that cannot gain admin no next step.
 const PUBLICATION_SOURCE_WITHOUT_ADMIN =
   "Without it, workspacePath must be this conversation's own checkout, a folder inside an agent workspace, or a managed worktree of a registered project that is not owned by a session. Nothing was published.";
+type OptionsReadPhase =
+  | "session"
+  | "identity"
+  | "personalStatus"
+  | "pendingPersonal"
+  | "sharedReceipt"
+  | "workspace";
+function trackOptionsReads() {
+  const timing = createPhaseTimings<OptionsReadPhase>();
+  const pending = new Set<OptionsReadPhase>();
+  return {
+    async measure<T>(phase: OptionsReadPhase, run: () => Promise<T>) {
+      const duration = timing.scope(phase);
+      pending.add(phase);
+      try {
+        return await run();
+      } finally {
+        duration.finish();
+        pending.delete(phase);
+      }
+    },
+    snapshot() {
+      timing.flush(performance.now());
+      timing.close();
+      return {
+        githubOptionsPending: [...pending].join(","),
+        ...Object.fromEntries(
+          [...timing.totals].map(([name, ms]) => [`${name}Ms`, Math.round(ms)]),
+        ),
+      };
+    },
+  };
+}
+
 class GitHubOptionsTimeoutError extends Error {
-  constructor() {
+  readonly logMeta?: Record<string, unknown>;
+  constructor(logMeta?: Record<string, unknown>) {
     super("GitHub publication options timed out after 5 seconds; retry the request.");
+    this.logMeta = logMeta;
   }
 }
 const sessionGitHubFailureMessages = {
@@ -123,9 +165,7 @@ function defineSessionGitHubMethod<Method extends SessionGitHubMethod>(
     if (
       participant &&
       !isParticipantPublicationMethod(method, options.params) &&
-      !["sessions.github.readiness", "sessions.github.options", "sessions.github.status"].includes(
-        method,
-      )
+      !isGitHubPublicationReadMethod(method)
     ) {
       throw new Error(
         "Participation does not authorize this GitHub action or publisher selection.",
@@ -133,7 +173,6 @@ function defineSessionGitHubMethod<Method extends SessionGitHubMethod>(
     }
     const { agentId, sessionKey } = options.params;
     const key = sessionKey ?? getGatewayToolCallerIdentity()?.sessionKey;
-    // Explicit public owners follow request admission, not private deleted-session remapping.
     if (agentId !== undefined && key) {
       const owner = resolveRequestedSessionAgentId(
         options.context.getRuntimeConfig(),
@@ -156,29 +195,40 @@ function defineSessionGitHubMethod<Method extends SessionGitHubMethod>(
         error instanceof OpenClawStateLeaseAcquisitionError ? error.outcome : undefined;
       const busy = error instanceof SessionWorkspaceReservationBusyError;
       const timedOut = error instanceof GitHubOptionsTimeoutError;
+      const reading = isGitHubPublicationReadMethod(method);
+      const factsUnavailable = error instanceof SessionMutationFactsUnavailableError;
+      const unavailable =
+        busy ||
+        timedOut ||
+        (reading &&
+          (factsUnavailable ||
+            error instanceof SessionStoreUnavailableError ||
+            (error instanceof WorkerTaskError && error.code !== "failed") ||
+            classifyGatewayStorageFailure(error) !== undefined));
       const forbidden = acquisition
         ? acquisition.kind === "held"
-        : !publishing && method !== "sessions.github.action" && !busy && !timedOut;
+        : !publishing && method !== "sessions.github.action" && !unavailable;
       options.respond(
         false,
         undefined,
-        // In-process tool callers keep the typed failure, so a refusal reaches the model as one.
-        errorShapeFromError(forbidden ? ErrorCodes.FORBIDDEN : ErrorCodes.UNAVAILABLE, error, {
-          message: error instanceof Error ? error.message : sessionGitHubFailureMessages[method],
-          ...(acquisition
-            ? {
-                retryable: acquisition.kind === "store-unavailable",
-                details: { leaseAcquisition: acquisition },
-              }
-            : busy || timedOut
-              ? { retryable: true }
-              : publishing &&
-                  error instanceof GitHubPublicationKnownFailure &&
-                  "idempotencyKey" in options.params &&
-                  error.rejection?.idempotencyKey === options.params.idempotencyKey
-                ? { details: error.rejection }
-                : {}),
-        }),
+        (reading ? workerCapacityErrorShape(error, method) : undefined) ??
+          errorShapeFromError(forbidden ? ErrorCodes.FORBIDDEN : ErrorCodes.UNAVAILABLE, error, {
+            message: error instanceof Error ? error.message : sessionGitHubFailureMessages[method],
+            ...(acquisition
+              ? {
+                  retryable: acquisition.kind === "store-unavailable",
+                  details: { leaseAcquisition: acquisition },
+                }
+              : unavailable
+                ? { retryable: !factsUnavailable || error.retryable }
+                : publishing &&
+                    error instanceof GitHubPublicationKnownFailure &&
+                    "idempotencyKey" in options.params &&
+                    error.rejection?.idempotencyKey === options.params.idempotencyKey
+                  ? { details: error.rejection }
+                  : {}),
+          }),
+        ...(timedOut && error.logMeta ? [error.logMeta] : []),
       );
     }
   });
@@ -221,6 +271,7 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         return;
       }
       const caller = getGatewayToolCallerIdentity();
+      caller?.assertToolAllowed?.("github_publish");
       const sessionKey = caller?.sessionKey ?? params.sessionKey;
       if (
         !sessionKey ||
@@ -237,12 +288,15 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         sessionMutationAuthorization?.participationCeiling ??
         readParticipantPublicationAuthority("sessions.github.publish", params)
           ?.participationCeiling;
-      if (participant && params.selection !== undefined) {
+      if (participant && params.selection && params.selection.source !== "shared") {
         throw new Error(
           "Participant publication uses the shared publisher; account selection is unavailable.",
         );
       }
       if (!participant && params.selection?.source === "personal") {
+        if (params.pullRequestUrl !== undefined) {
+          throw new Error("Updating a named PR requires shared publication.");
+        }
         if (params.workspacePath !== undefined) {
           throw new Error("workspacePath requires the local agent publication handoff.");
         }
@@ -298,7 +352,7 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         sessionKey: loaded.canonicalKey,
         agentId: caller?.agentId ?? loaded.agentId,
       };
-      const admitted = await prepareGitHubPublicationRequesterV2(options, session);
+      const admitted = await admitGitHubPublicationRequester(session, { request: options });
       using _ = { [Symbol.dispose]: () => admitted.release() };
 
       if (params.workspacePath !== undefined && admitted.requester.snapshot.participation) {
@@ -330,14 +384,11 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
             ? await fs.realpath(params.workspacePath)
             : undefined;
           owner?.assertCurrent();
-          // Existing custody admits this checkout without granting arbitrary host paths.
           ownedCheckout = Boolean(owner && requestedPath && owner.worktree.path === requestedPath);
         }
         if (!ownedCheckout) {
           const cfg = context.getRuntimeConfig();
           const scopes = admitted.requester.snapshot.scopes;
-          // worktrees.create hands operator.write callers checkouts outside the agent
-          // workspace; refusing them here would leave that work unpublishable without admin.
           const managedWorktree = authorizeOperatorScopesForRequiredScope(WRITE_SCOPE, scopes)
             .allowed
             ? await resolveWriteScopedManagedWorktree(params.workspacePath, cfg)
@@ -373,6 +424,9 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
                 operatorAuthority: admitted.authority,
                 source: source.value!,
                 idempotencyKey: params.idempotencyKey,
+                pullRequestUrl: params.pullRequestUrl,
+                expectedPublisher:
+                  params.selection?.source === "shared" ? params.selection.expected : undefined,
                 policy: caller.workspacePublicationPolicy,
                 assertCurrent: () => {
                   selectedSession.readCurrent();
@@ -398,17 +452,16 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
       }
       if (task) {
         const runId = caller?.workspacePublicationRunId ?? caller?.operationalRunInstance?.runId;
-        const taskRequester = await prepareGitHubPublicationTaskRequester(
-          admitted.requester,
-          task,
-          {
+        const taskRequester = await admitGitHubPublicationRequester(task, {
+          transfer: admitted.requester,
+          origin: {
             ...session,
             sessionId: loaded.entry.sessionId,
             lifecycleRevision: loaded.entry.lifecycleRevision ?? null,
             ...(runId ? { runId } : {}),
           },
-          context.getCommittedRuntimeConfig ?? context.getRuntimeConfig,
-        );
+          getCommittedRuntimeConfig: context.getCommittedRuntimeConfig ?? context.getRuntimeConfig,
+        });
         using taskLifetime = {
           requester: taskRequester.requester,
           [Symbol.dispose]: taskRequester.release,
@@ -423,6 +476,8 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         respond(true, result);
         return;
       }
+      selectedSession.readCurrent();
+      selectedSession.release();
       const result = await coordinator.requestForSessionV2({
         ...params,
         ...session,
@@ -432,7 +487,6 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
           : {}),
       });
       admitted.requester.assertCurrent();
-      selectedSession.readCurrent();
       respond(true, result);
     },
   ),
@@ -459,12 +513,11 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
     validateSessionGitHubOptionsParams,
     async (options) => {
       const deadline = new AbortController();
+      const reads = trackOptionsReads();
       await raceWithTimeout(
         async () => {
-          using read = await prepareGitHubPublicationOptionsRead(
-            options,
-            options.params,
-            deadline.signal,
+          using read = await reads.measure("session", () =>
+            prepareGitHubPublicationOptionsRead(options, options.params, deadline.signal),
           );
 
           const coordinator = options.context.githubPublicationService;
@@ -480,23 +533,29 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
           const session = read.currentSession();
           const assertResponseCurrent = () => read.assertSessionUnchanged(session);
           let sharedUnavailableReason: SessionGitHubOptionsResult["sharedUnavailableReason"];
-          // Independent account and receipt owners can read concurrently. Target identity
-          // stays fenced after awaits; the admitted person's authority stays fixed.
           const [identity, personalSnapshot, pendingPersonal, latestShared] = await Promise.all([
-            prepareCurrentGitHubPublicationOptionsIdentity(
-              read.session.agentId,
-              assertResponseCurrent,
-            ).catch((error: unknown) => {
-              sharedUnavailableReason =
-                error instanceof GitHubIdentityError ? error.reason : "unverified";
-              return null;
-            }),
-            action ? service!.status(action) : null,
-            action ? coordinator.personalPending(action, session) : null,
-            coordinator.latestShared(
-              session,
-              options.params.idempotencyKey,
-              read.currentSessionRead,
+            reads
+              .measure("identity", () =>
+                prepareCurrentGitHubPublicationOptionsIdentity(
+                  read.session.agentId,
+                  assertResponseCurrent,
+                ),
+              )
+              .catch((error: unknown) => {
+                sharedUnavailableReason =
+                  error instanceof GitHubIdentityError ? error.reason : "unverified";
+                return null;
+              }),
+            action ? reads.measure("personalStatus", () => service!.status(action)) : null,
+            action
+              ? reads.measure("pendingPersonal", () => coordinator.personalPending(action, session))
+              : null,
+            reads.measure("sharedReceipt", () =>
+              coordinator.latestShared(
+                session,
+                options.params.idempotencyKey,
+                read.currentSessionRead,
+              ),
             ),
           ]);
           let shared: SessionGitHubOptionsResult["shared"] = identity
@@ -507,10 +566,12 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
               }
             : null;
           if (shared && read.sessionScoped) {
-            const source = await qualifyGitHubPublicationSource(
-              session,
-              assertResponseCurrent,
-              read.currentSessionRead,
+            const source = await reads.measure("workspace", () =>
+              qualifyGitHubPublicationSource(
+                session,
+                assertResponseCurrent,
+                read.currentSessionRead,
+              ),
             );
             if (!source.ok) {
               throw source.cause;
@@ -526,7 +587,6 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
             action && personalSnapshot
               ? service!.revalidateStatus(action, personalSnapshot)
               : personalSnapshot;
-          // Personal publication accounts are always issued by github.com.
           const avatarUrls = {
             ...(shared && identity?.host
               ? { shared: githubAccountAvatarUrl(identity.host, shared.accountId) }
@@ -547,8 +607,7 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         },
         GITHUB_OPTIONS_TIMEOUT_MS,
         () => {
-          const error = new GitHubOptionsTimeoutError();
-          // Revoke this read only; OAuth owns and settles any token rotation already started.
+          const error = new GitHubOptionsTimeoutError(reads.snapshot());
           deadline.abort(error);
           throw error;
         },

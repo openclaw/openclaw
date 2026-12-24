@@ -51,7 +51,7 @@ async function createFixture(
   );
   resources.defer(() => admission.close());
   const provider = overrides.provider ?? "anthropic";
-  const native = provider === "openai";
+  const openai = provider === "openai";
   const attempt = {
     config,
     runId: "attribution",
@@ -63,8 +63,8 @@ async function createFixture(
     model: makeProviderModelFixture({
       id: "test-model",
       provider,
-      api: native ? "openai-responses" : "anthropic-messages",
-      baseUrl: native ? "https://api.openai.com/v1" : "https://api.anthropic.com",
+      api: openai ? "openai-responses" : "anthropic-messages",
+      baseUrl: openai ? "https://api.openai.com/v1" : "https://api.anthropic.com",
     }),
     authProfileStore: { version: 1, profiles: {} },
     admittedRunContext: await admission.admit("embedded"),
@@ -137,7 +137,6 @@ it.each(["completion", "permission change"] as const)(
       await run.settle(fixture.result);
       return { signal, reasonAtAbort, run: new WeakRef(run) };
     })();
-    // Error matchers can materialize the lazy stack and hide the retained caller.
     await expectCollected(retained.run);
     expect(retained.signal.aborted).toBe(true);
     expect(retained.signal.reason).toBe(retained.reasonAtAbort);
@@ -184,7 +183,6 @@ it.each(
       execute,
     };
     let pending: ReturnType<AnyAgentTool["execute"]> | undefined;
-    // Built-ins must use the factory-forwarded callback, not the catalog hook path.
     codingTools.mockImplementation((options) =>
       surface === "built-in"
         ? [
@@ -251,15 +249,22 @@ it.each([
   { name: "inherited dashboard policy denied", inheritedDeny: true, expected: false },
   { name: "globally disabled", disabled: true, expected: false },
   { name: "session disabled", sessionDisabled: true, expected: false },
-  { name: "native OpenAI", native: true, expected: false, callable: true },
-  { name: "native denied", native: true, deny: true, expected: false },
-  { name: "native inherited denial", native: true, inheritedDeny: true, expected: false },
-  { name: "native disabled", native: true, disabled: true, expected: false },
-  { name: "native session disabled", native: true, sessionDisabled: true, expected: false },
-  { name: "native runtime denied", native: true, runtimeDenied: true, expected: false },
-  { name: "native execution denied", native: true, executionDenied: true, expected: false },
-  { name: "native tools disabled", native: true, toolsDisabled: true, expected: false },
-  { name: "native raw run", native: true, raw: true, expected: false },
+  { name: "native OpenAI", provider: "openai", expected: false, callable: true },
+  { name: "native Anthropic", provider: "anthropic", expected: false, callable: true },
+  {
+    name: "native Anthropic inherited denial",
+    provider: "anthropic",
+    inheritedDeny: true,
+    expected: false,
+  },
+  { name: "native denied", provider: "openai", deny: true, expected: false },
+  { name: "native inherited denial", provider: "openai", inheritedDeny: true, expected: false },
+  { name: "native disabled", provider: "openai", disabled: true, expected: false },
+  { name: "native session disabled", provider: "openai", sessionDisabled: true, expected: false },
+  { name: "native runtime denied", provider: "openai", runtimeDenied: true, expected: false },
+  { name: "native execution denied", provider: "openai", executionDenied: true, expected: false },
+  { name: "native tools disabled", provider: "openai", toolsDisabled: true, expected: false },
+  { name: "native raw run", provider: "openai", raw: true, expected: false },
 ])("keeps search guidance and admission truthful for $name on rebuild", async (scenario) => {
   const config: OpenClawConfig = {
     session: { store: storePath },
@@ -275,7 +280,6 @@ it.each([
     options?.onWebSearchConfiguration?.(scenario.configured === true);
     return [];
   });
-  // Invoke the real callback after dashboard metadata preparation, without a Gateway projection.
   await using fixture = await createFixture({
     config,
     runId: "search-guidance",
@@ -286,7 +290,7 @@ it.each([
         ? dashboardSessionKey
         : "agent:main:search-guidance",
     agentDir: state.agentDir(),
-    provider: scenario.native ? "openai" : "anthropic",
+    provider: scenario.provider ?? "messages-proxy",
     toolsAllow: scenario.runtimeDenied ? ["exec"] : ["web_search", "exec"],
     toolExecutionAllow: scenario.executionDenied ? ["read"] : undefined,
     disableTools: scenario.toolsDisabled,
@@ -314,7 +318,6 @@ it.each([
     expect(catalog.emptyExplicitToolAllowlistError).toBeNull();
     expect(catalog.toolSearchRunPlan.liveAllowedToolNames.has("web_search")).toBe(false);
   }
-  // A disabled factory never reports configuration, so rebuild must clear the old fact.
   codingTools.mockImplementation(() => []);
   attempt.toolOverrides = { webSearch: false };
   await result.refreshPermissionMode(null, () => {});
@@ -355,7 +358,6 @@ it.each(["full", null] as const)(
         participationCeiling,
       }),
     );
-    // An active explicit mode must not replace the saved default overrides on reset.
     fixture.attempt.execOverrides = { mode: "full" };
     await fixture.result.refreshPermissionMode(mode, () => {});
     const options = codingTools.mock.calls.at(-1)?.[0];

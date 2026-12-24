@@ -72,6 +72,7 @@ test("preserves selected Telegram forum quote after a queued Claude CLI turn", a
   const idle = Promise.withResolvers<Record<string, unknown>>();
   const queued = Promise.withResolvers<Record<string, unknown>>();
   const acknowledged = Promise.withResolvers<Record<string, unknown>>();
+  const idleStarted = Promise.withResolvers<void>();
   const slowStarted = Promise.withResolvers<void>();
   const releaseSlow = Promise.withResolvers<void>();
   const cliStarts: string[] = [];
@@ -118,6 +119,9 @@ test("preserves selected Telegram forum quote after a queued Claude CLI turn", a
         if (req.url === "/cli-start") {
           const start = JSON.parse(await readTelegramRequest(req)) as Record<string, unknown>;
           cliStarts.push(String(start.text));
+          if (start.text === "IDLE-QUOTE") {
+            idleStarted.resolve();
+          }
           if (start.text === "SLOW-QUOTE") {
             slowStarted.resolve();
             await releaseSlow.promise;
@@ -174,7 +178,11 @@ test("preserves selected Telegram forum quote after a queued Claude CLI turn", a
             }),
           );
           try {
+            await expect
+              .poll(() => api.updates.pendingPolls.size, { timeout: 30_000 })
+              .toBeGreaterThan(0);
             send("Reply exactly: IDLE-QUOTE", true);
+            await waitEvent(idleStarted.promise, "idle CLI activation");
             const idleSend = await waitEvent(idle.promise, "idle reply");
             expect(idleSend.reply_parameters).toMatchObject({
               message_id: 50,

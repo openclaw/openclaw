@@ -1,9 +1,9 @@
 import { Type } from "typebox";
+import { hasQueuedGoalTurn, recordGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
 import {
-  bindToolGoalContinuation,
-  releaseToolGoalContinuation,
-} from "../../auto-reply/reply/goal-continuation-return.js";
-import { SessionGoalTransitionError } from "../../config/sessions/goals-transitions.js";
+  SessionGoalTransitionError,
+  projectSessionGoal,
+} from "../../config/sessions/goals-transitions.js";
 import {
   clearSessionGoal,
   createSessionGoal,
@@ -14,6 +14,11 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionGoal } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  GOAL_CONTINUATION_SOURCE_TOOL,
+  type InputProvenance,
+} from "../../sessions/input-provenance.js";
+import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { stringEnum } from "../schema/typebox.js";
 import {
   type AnyAgentTool,
@@ -24,11 +29,13 @@ import {
 } from "./common.js";
 
 type GoalToolOptions = {
-  runId?: string;
+  sessionId?: string;
+  inputProvenance?: InputProvenance;
   agentSessionKey?: string;
   runSessionKey?: string;
   sessionAgentId?: string;
   config?: OpenClawConfig;
+  pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
 };
 
 const GetGoalToolSchema = Type.Object({});
@@ -60,7 +67,6 @@ function resolveGoalSessionScope(options: GoalToolOptions) {
   }
   const parsedSessionAgentId = parseAgentSessionKey(sessionKey)?.agentId;
   const parsedAgentSessionAgentId = parseAgentSessionKey(options.agentSessionKey)?.agentId;
-  // Prefer the run session's agent id; fall back to the agent session for legacy tool contexts.
   const agentId = normalizeAgentId(
     parsedSessionAgentId ?? parsedAgentSessionAgentId ?? options.sessionAgentId,
   );
@@ -88,6 +94,7 @@ export function createGetGoalTool(options: GoalToolOptions): AnyAgentTool {
       });
       return jsonResult({
         ...snapshot,
+        ...(snapshot.goal ? { goal: projectSessionGoal(snapshot.goal) } : {}),
         ...(snapshot.goal && snapshot.goal.status !== "active"
           ? {
               nextAction:
@@ -120,8 +127,11 @@ export function createCreateGoalTool(options: GoalToolOptions): AnyAgentTool {
         objective,
         ...(tokenBudget !== undefined ? { tokenBudget } : {}),
       });
-      bindToolGoalContinuation({ ...scope, runId: options.runId, goalId: goal.id, created: true });
-      return jsonResult({ status: "created", goal });
+      recordGoalStarter(
+        { sessionKey: scope.sessionKey, goalId: goal.id },
+        options.pluginExecutionAuthority,
+      );
+      return jsonResult({ status: "created", goal: projectSessionGoal(goal) });
     },
   };
 }
@@ -155,9 +165,23 @@ export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
           const removed = await clearSessionGoal({ ...mutation, expectedGoalId });
           if (removed) {
             priorAgentGoalUpdate = undefined;
-            releaseToolGoalContinuation({ ...scope, runId: options.runId, goalId: expectedGoalId });
           }
           return jsonResult({ status: removed ? "cleared" : "missing" });
+        }
+        if (
+          status === "complete" &&
+          options.inputProvenance?.kind === "internal_system" &&
+          options.inputProvenance.sourceTool === GOAL_CONTINUATION_SOURCE_TOOL &&
+          hasQueuedGoalTurn(
+            "complete",
+            scope.storePath,
+            [scope.sessionKey, options.sessionId],
+            scope.agentId,
+          )
+        ) {
+          throw new SessionGoalTransitionError(
+            "New input is waiting. Leave the goal active for the next turn.",
+          );
         }
         const goal = await updateSessionGoalStatus({
           ...mutation,
@@ -166,14 +190,9 @@ export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
           ...(note ? { note } : {}),
         });
         priorAgentGoalUpdate = { id: goal.id, updatedAt: goal.updatedAt };
-        if (status === "resume") {
-          bindToolGoalContinuation({ ...scope, runId: options.runId, goalId: goal.id });
-        } else if (goal.status === "complete") {
-          releaseToolGoalContinuation({ ...scope, runId: options.runId, goalId: goal.id });
-        }
         return jsonResult({
           status: "updated",
-          goal,
+          goal: projectSessionGoal(goal),
           nextAction:
             "Goal status was updated, but no reply was sent to the user. Continue this turn and provide the requested visible final response.",
         });

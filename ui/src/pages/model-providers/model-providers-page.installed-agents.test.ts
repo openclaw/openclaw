@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { within } from "@solidjs/testing-library";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { WizardNextResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -9,6 +9,7 @@ import type { ConfigPatchAck } from "../../lib/config/config-draft-model.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -22,10 +23,7 @@ import {
 } from "./model-providers-page.test-support.tsx";
 type Page = ModelProvidersPageTestElement;
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 const agent = (id: string, name: string, overrides: Record<string, unknown> = {}) => ({
   id,
@@ -303,7 +301,6 @@ it("lists every reported agent with its installation status only when advertised
   );
   const page = await mountAgents(context);
   await waitForSolid(() => expect(agentRow(page, "pi")).not.toBeNull());
-  // A missing app has no switch to flip; with others detected, it is not named at all.
   expect(agentRow(page, "qwen")).toBeNull();
   expect(page.querySelector(".model-providers__installed-agents")?.textContent).not.toContain(
     "Qwen Code",
@@ -591,7 +588,6 @@ it("disables at the config acknowledgement without erasing remembered consent", 
       }),
     );
 
-    // Installation metadata can still reflect the previous runtime generation.
     releaseReads();
     await waitForSolid(() => expect(refreshButton(page).disabled).toBe(false));
     expect(toggle(page).checked).toBe(false);

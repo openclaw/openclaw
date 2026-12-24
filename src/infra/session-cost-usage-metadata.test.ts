@@ -10,7 +10,7 @@ import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-l
 import { resolvePluginMetadataSnapshotAsync as resolveSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
-import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { loadSessionLogs } from "./session-cost-usage.js";
@@ -58,13 +58,13 @@ it.each(["database admission", "plugin cache"] as const)(
         }),
       ].join("\n"),
     );
-    const started = createDeferredCore();
+    const started = createDeferredCore<string>();
     const reading = createDeferredCore();
     const executeRead = stateReads.executeExistingOpenClawStateRead;
     vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementationOnce(
       async (options, command, readOptions) => {
         const context = readOptions?.context ?? captureOpenClawStateReadWorkerContext(options);
-        started.resolve();
+        started.resolve(context.admission.databasePath);
         await reading.promise;
         return executeRead(options, command, { ...readOptions, context });
       },
@@ -106,7 +106,7 @@ it.each(["database admission", "plugin cache"] as const)(
       expect(first).toBe("reading");
       retirement = owner === "plugin cache" ? retirePluginCache(cache) : undefined;
       if (owner === "database admission") {
-        await closeOpenClawStateDatabaseAsync();
+        await closeOpenClawStateDatabaseByPathAsync(await started.promise);
       }
       reading.resolve();
       if (owner === "database admission") {

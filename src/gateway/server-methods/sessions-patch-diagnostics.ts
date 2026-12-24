@@ -30,7 +30,6 @@ type SessionPatchPhase = (typeof PHASES)[number];
 
 export type SessionPatchDiagnostics = ReturnType<typeof startSessionPatchDiagnostics>;
 
-/** Fixed, request-owned elapsed totals. Parallel and nested phases can overlap. */
 export function startSessionPatchDiagnostics(method: "sessions.patch" | "sessions.patchMany") {
   const startedAt = performance.now();
   const timing = createPhaseTimings<SessionPatchPhase>();
@@ -54,7 +53,6 @@ export function startSessionPatchDiagnostics(method: "sessions.patch" | "session
       if (finished) {
         return;
       }
-      // Exceptions close unfinished scopes; no timer or process-global request state survives.
       timing.flush(performance.now());
       timing.close();
       finished = true;
@@ -63,7 +61,6 @@ export function startSessionPatchDiagnostics(method: "sessions.patch" | "session
         return;
       }
       try {
-        // Message text survives transports that omit structured fields; the logger retains trace context.
         let message = `slow session patch ${Math.round(elapsedMs)}ms method=${method}${requestDetails}`;
         for (const phase of PHASES) {
           const total = timing.totals.get(phase);
@@ -72,9 +69,7 @@ export function startSessionPatchDiagnostics(method: "sessions.patch" | "session
           }
         }
         sessionLog.info(message);
-      } catch {
-        // A diagnostic sink must not replace the mutation's result or original error.
-      }
+      } catch {}
     },
   };
 }

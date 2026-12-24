@@ -32,9 +32,6 @@ export type SetupMemoryImportOutcome = {
   providers: MemoryImportProviderOutcome[];
 };
 
-// No CLI hint here: `openclaw migrate <id>` runs the FULL provider migration
-// (config/credentials/skills), not a memory-only retry. The Control UI Memory
-// import page is the only equivalent memory-scoped surface.
 async function showSkipHint(prompter: WizardPrompter): Promise<void> {
   await prompter.note(t("wizard.memoryImport.skipHint"), t("wizard.memoryImport.title"));
 }
@@ -44,9 +41,7 @@ export async function runSetupMemoryImportStep(params: {
   agentId?: string;
   prompter: WizardPrompter;
   runtime: RuntimeEnv;
-  /** Recheck host authority at the copy boundary; onboarding intentionally omits this hook. */
   beforeApply?: () => Promise<void>;
-  /** Observe completed provider attempts without changing onboarding behavior. */
   onProviderOutcome?: (outcome: MemoryImportProviderOutcome) => void;
 }): Promise<SetupMemoryImportOutcome> {
   const agentId = params.agentId ?? resolveDefaultAgentId(params.config);
@@ -55,7 +50,6 @@ export async function runSetupMemoryImportStep(params: {
     async (offers, discoveryFailed) => {
       if (offers.length === 0) {
         if (discoveryFailed) {
-          // The owner's error is transport detail; the actionable step is the import page.
           await params.prompter.note(
             t("wizard.memoryImport.skipHint"),
             t("wizard.memoryImport.errorTitle"),
@@ -136,8 +130,6 @@ export async function runSetupMemoryImportStep(params: {
             t("wizard.memoryImport.errorTitle"),
           );
         };
-        // Host authority and config-drift guards run before the apply attempt and
-        // must stop the hosted wizard rather than masquerade as copy failures.
         try {
           await params.beforeApply?.();
         } catch (error) {
@@ -157,8 +149,6 @@ export async function runSetupMemoryImportStep(params: {
             failure: reason,
             copiesIndeterminate: true,
           });
-          // Preserve the onboarding notes: only the structured outcome distinguishes
-          // an apply throw whose partial copy count cannot be recovered.
           summaryLines.push(
             t("wizard.memoryImport.summaryLine", {
               label: terminalText`${offer.label}`,
@@ -178,8 +168,6 @@ export async function runSetupMemoryImportStep(params: {
             target: terminalText`${result.target ?? offer.target ?? workspace}`,
           }),
         );
-        // Conflicts count as incomplete: a selected item was skipped because its
-        // target appeared between planning and copying.
         const incomplete = result.summary.errors + result.summary.conflicts;
         const failure =
           incomplete > 0

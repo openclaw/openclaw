@@ -42,11 +42,9 @@ function createViewContext() {
     theme,
     router,
   };
-  // Rendering consumes only Gateway, theme and router capabilities.
   return { context: context as ApplicationContext, router };
 }
 
-/** Update one mounted view so the test exercises retained field identity. */
 export function renderConfigInto(props: ConfigProps, container: HTMLElement) {
   const update = views.get(container);
   if (update) {
@@ -155,6 +153,7 @@ export const baseProps = () => ({
   hiddenSessionCatalogIds: new Set<string>(),
   hiddenSessionCatalogLabels: { read: () => new Map<string, string>(), scope: null },
   setSessionCatalogHidden: vi.fn(),
+  openGitHubLinksExternally: false,
   openLinksExternally: false,
   lobsterPetVisits: true,
   lobsterPetSounds: false,

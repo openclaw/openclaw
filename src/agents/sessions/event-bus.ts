@@ -1,8 +1,3 @@
-/**
- * Tiny event bus abstraction for session UI/runtime notifications.
- *
- * Isolates handler failures so one bad subscriber cannot break later listeners.
- */
 import { EventEmitter } from "node:events";
 
 export interface EventBus {
@@ -10,7 +5,6 @@ export interface EventBus {
   on(channel: string, handler: (data: unknown) => void): () => void;
 }
 
-/** Event bus plus lifecycle control for tests and teardown. */
 export interface EventBusController extends EventBus {
   clear(): void;
 }
@@ -26,7 +20,6 @@ export function createEventBus(): EventBusController {
         try {
           handler(data);
         } catch (err) {
-          // Session event handlers are observers; log and keep the bus alive.
           console.error(`Event handler error (${channel}):`, err);
         }
       };

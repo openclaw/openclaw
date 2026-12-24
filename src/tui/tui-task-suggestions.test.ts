@@ -57,17 +57,15 @@ function createHarness() {
       }),
     render: (width = 80) => stripAnsi(prompt().render(width).join("\n")),
     pageDown: () => prompt().handleInput?.("\u001b[6~"),
-    select: (value: string, index = 0) => {
+    choose: (value: string) => {
       const item = expectDefined(
-        selectors[index]?.items.find((entry) => entry.value === value),
+        selectors[0]?.items.find((entry) => entry.value === value),
         "pending task action",
       );
-      selectors[index]?.onSelect?.(item);
-    },
-    accept: () => {
-      const item = { value: "accept", label: "Start in a new session" };
       selectors[0]?.onSelect?.(item);
-      selectors[0]?.onSelect?.(item);
+      if (value === "accept") {
+        selectors[0]?.onSelect?.(item);
+      }
     },
     resolve: (resolution: "accepted" | "dismissed") =>
       controller.handleEvent("task.suggestion", {
@@ -172,12 +170,9 @@ describe("TUI task suggestions", () => {
 
   it("dismisses a suggestion without starting work", async () => {
     const harness = createHarness();
-    harness.controller.handleEvent("task.suggestion", {
-      action: "created",
-      suggestion: suggestionPayload(),
-    });
+    harness.suggest();
 
-    harness.selectors[0]?.onSelect?.({ value: "dismiss", label: "Dismiss" });
+    harness.choose("dismiss");
 
     await vi.waitFor(() => {
       expect(harness.dismissTaskSuggestion).toHaveBeenCalledWith("task_1");
@@ -217,7 +212,7 @@ describe("TUI task suggestions", () => {
     ui.acceptTaskSuggestion.mockRejectedValueOnce(new Error("gateway unavailable"));
     ui.listTaskSuggestions.mockResolvedValueOnce([suggestionPayload()]);
     ui.suggest();
-    ui.accept();
+    ui.choose("accept");
     await vi.waitFor(() => expect(ui.openOverlay).toHaveBeenCalledTimes(2));
     expect(ui.addSystem).toHaveBeenCalledWith("follow-up task failed: gateway unavailable");
   });
@@ -226,7 +221,7 @@ describe("TUI task suggestions", () => {
     const pendingAccept = pending(acceptedTask);
     ui.acceptTaskSuggestion.mockReturnValueOnce(pendingAccept.promise);
     ui.suggest();
-    ui.accept();
+    ui.choose("accept");
     ui.setSessionKey("agent:main:other");
     ui.controller.sessionChanged();
     pendingAccept.resolve(acceptedTask);
@@ -244,10 +239,7 @@ describe("TUI task suggestions", () => {
       action.mockReturnValueOnce(result.promise);
       ui.listTaskSuggestions.mockResolvedValue([suggestionPayload()]);
       await ui.controller.refresh();
-      ui.select(value);
-      if (value === "accept") {
-        ui.select(value);
-      }
+      ui.choose(value);
       expect(action).toHaveBeenCalledTimes(1);
       ui.setSessionKey("agent:main:other");
       ui.controller.sessionChanged();
@@ -276,10 +268,7 @@ describe("TUI task suggestions", () => {
     const action = value === "accept" ? ui.acceptTaskSuggestion : ui.dismissTaskSuggestion;
     action.mockReturnValueOnce(result.promise);
     ui.suggest();
-    ui.select(value);
-    if (value === "accept") {
-      ui.select(value);
-    }
+    ui.choose(value);
     expect(action).toHaveBeenCalledTimes(1);
     ui.controller.dispose();
     ui.requestRender.mockClear();
@@ -297,7 +286,7 @@ describe("TUI task suggestions", () => {
     ui.dismissTaskSuggestion.mockRejectedValueOnce(new Error("gateway unavailable"));
     ui.listTaskSuggestions.mockReturnValueOnce(result.promise);
     ui.suggest();
-    ui.selectors[0]?.onSelect?.({ value: "dismiss", label: "Dismiss" });
+    ui.choose("dismiss");
     await vi.waitFor(() => expect(ui.listTaskSuggestions).toHaveBeenCalledTimes(1));
     ui.controller.dispose();
     ui.addSystem.mockClear();
@@ -308,10 +297,7 @@ describe("TUI task suggestions", () => {
 
   it("shows only suggestions for the active session", () => {
     const harness = createHarness();
-    harness.controller.handleEvent("task.suggestion", {
-      action: "created",
-      suggestion: suggestionPayload({ sessionKey: "agent:other:main", agentId: "other" }),
-    });
+    harness.suggest({ sessionKey: "agent:other:main", agentId: "other" });
     expect(harness.openOverlay).not.toHaveBeenCalled();
 
     harness.setSessionKey("agent:other:main");

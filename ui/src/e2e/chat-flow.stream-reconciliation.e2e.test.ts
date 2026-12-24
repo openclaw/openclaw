@@ -9,6 +9,7 @@ import {
   requireRecord,
   requireString,
 } from "./chat-flow.test-support.ts";
+import { expectTranscriptFailure } from "./chat-presentation.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 const sessionKey = "agent:main:main";
@@ -168,7 +169,6 @@ suite.define(() => {
         );
     const savedSteps = [first, "tool", second, "tool"];
     await expect.poll(visibleSteps).toEqual(savedSteps);
-    // Identical words in a later delta are a new occurrence, not part of the saved prefix.
     const deltaText = "\n\n" + first;
     await events.chat("delta", chatMessage("assistant", buffer + deltaText), { seq: 5, deltaText });
     await expect.poll(visibleSteps).toEqual([...savedSteps, first]);
@@ -181,7 +181,6 @@ suite.define(() => {
     const { page, gateway, events } = await openRun(runId, { historyMessages: [user] });
     await page.getByText("Finalize the review.", { exact: true }).waitFor();
     const initialReads = (await gateway.getRequests("chat.history")).length;
-    // Persistence succeeded, but this client missed the session.message publication.
     await gateway.setHistoryMessages([user, { ...savedAnswer(runId, answer), stopReason: "stop" }]);
     await events.final(answer);
     await stopButton(page).waitFor({ state: "hidden" });
@@ -272,7 +271,6 @@ suite.define(() => {
     const startupCount = await reconnect(gateway);
     if (order !== "after hydration") {
       await events.persist(message);
-      // A commit during the in-flight read retires it; the Gateway answers one fresh read.
       await gateway.deferNext("chat.startup");
     }
     await gateway.resolveDeferred("chat.startup", snapshot);
@@ -301,6 +299,51 @@ suite.define(() => {
     if (tool) {
       expect(await page.locator(".chat-tool-msg-summary").count()).toBe(1);
     }
+  });
+
+  it("shows live commentary once when older history brings in its saved copy", async () => {
+    const runId = "paged-review";
+    const sessionId = "review-session";
+    const prompt = "Check the latest review and verify the changes.";
+    const texts = [
+      "I’ll check the latest review.",
+      "I’ll verify the changes against the test results.",
+    ];
+    const startedAt = Date.now() - 30_000;
+    const { events, messages } = commentaryFixture(runId, texts, startedAt, 2);
+    const { page, gateway } = await openRun(runId, {
+      deferredMethods: ["chat.history"],
+      methodResponses: {
+        "chat.startup": {
+          sessionId,
+          sessionInfo: { ...activeSession(runId), sessionId },
+          inFlightRun: { ...activeRun(runId, "", startedAt), events },
+          messages: [
+            {
+              role: "toolResult",
+              toolCallId: "review",
+              toolName: "read",
+              content: textContent("Review found."),
+              __openclaw: { id: "result", seq: 3, runId },
+            },
+          ],
+          hasMore: true,
+          olderCursor: "older-review",
+          totalMessages: 3,
+        },
+        "chat.history": {
+          sessionId,
+          messages: [savedUser(runId, prompt), messages[0]],
+          hasMore: false,
+          totalMessages: 3,
+        },
+      },
+    });
+    await expect.poll(() => assistantTexts(page)).toEqual(texts);
+    await gateway.waitForRequest("chat.history");
+    await gateway.resolveDeferred("chat.history");
+    await page.locator(".chat-text").getByText(prompt, { exact: true }).waitFor();
+    await expect.poll(() => assistantTexts(page)).toEqual(texts);
   });
 
   it("reconciles distinct commentary items once across reconnect", async () => {
@@ -375,10 +418,8 @@ suite.define(() => {
       await emitDelta(partial, partial);
       await page.locator(".chat-bubble.streaming", { hasText: partial }).waitFor();
     }
-    // Hold background refreshes so only the live message/delta boundary can repair the view.
     await gateway.deferNext("chat.history");
     if (persistence === "after partial streaming") {
-      // The Gateway retires committed text before publishing its durable row.
       await emitDelta("", "", true);
     }
     await events.persist(savedAnswer(runId, text, "workspace-answer"), {
@@ -404,10 +445,11 @@ suite.define(() => {
     await stopButton(page).waitFor({ state: "hidden" });
     await page.locator(".chat-working-indicator").waitFor({ state: "hidden" });
     if (terminal === "error") {
-      const failure = page.locator(".chat-error").filter({ hasText: errorMessage });
-      await failure.locator(".app-toast__message").waitFor();
-      expect(await failure.locator(".app-toast__message").textContent()).toContain(errorMessage);
-      expect(await failure.locator(".app-toast__description").count()).toBe(0);
+      const failure = await expectTranscriptFailure(page, errorMessage);
+      await failure.getByRole("alert").waitFor();
+      expect(
+        await failure.locator(".chat-run-failure__description, .chat-run-failure__details").count(),
+      ).toBe(0);
       expect(await failure.getByRole("button", { name: "Show details", exact: true }).count()).toBe(
         0,
       );

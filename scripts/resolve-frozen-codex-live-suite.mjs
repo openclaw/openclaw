@@ -37,8 +37,6 @@ function readTargetModelIds(readSource) {
     if (defaults.size !== 1) {
       throw new Error(`cannot read one frozen Codex harness default from ${harnessPath}`);
     }
-    // The harness default proves only the generic lane's model. Specialized
-    // lanes need the explicit cohort declaration from the historical catalog.
     return { modelIds: new Set(defaults), supportsGpt56Cohort: false };
   }
   const source = catalog;
@@ -125,9 +123,7 @@ if (process.argv[1]) {
   try {
     invokedAsMain =
       realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]);
-  } catch {
-    // Inline and stdin importers need not have a filesystem entrypoint.
-  }
+  } catch {}
 }
 
 if (invokedAsMain) {

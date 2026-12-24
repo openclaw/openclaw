@@ -70,8 +70,6 @@ suite.define(() => {
               },
             },
           });
-          // Keep this regression keyboard-only: a pointer click would light-dismiss
-          // the previous pane's PR menu before Escape is exercised.
           await pane.getByRole("button", { name: "Details", exact: true }).press("Enter");
           await polledAttribute(
             pane.locator('[data-details-group="pull-requests"]'),

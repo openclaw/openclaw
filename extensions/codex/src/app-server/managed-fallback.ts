@@ -1,4 +1,3 @@
-/** Managed start candidates: the selected command followed by its fallbacks. */
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
 
 export function isCodexComputerUseCandidateArtifactsUnavailableError(error: unknown): boolean {

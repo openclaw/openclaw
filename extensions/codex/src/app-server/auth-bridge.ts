@@ -5,6 +5,8 @@ import { resolveDefaultAgentDir } from "openclaw/plugin-sdk/agent-harness-regist
 import {
   ensureAuthProfileStoreAsync,
   findPersistedAuthProfileCredentialAsync,
+  isPendingOAuthRefreshFence,
+  isSameOAuthRefreshGeneration,
   refreshOAuthCredentialForRuntime,
   resolveApiKeyForProfile,
   resolvePersistedAuthProfileOwnerAgentDirAsync,
@@ -17,12 +19,18 @@ import {
   resolveOpenAICodexAuthIdentity,
 } from "openclaw/plugin-sdk/provider-auth";
 import {
+  isFailedOAuthRefreshFence,
+  resolveCodexChatgptUserId,
+  resolveCodexChatgptWorkspace,
+} from "openclaw/plugin-sdk/provider-oauth-runtime";
+import {
   CODEX_APP_SERVER_API_KEY_ENV_VARS,
   fingerprintApiKeyAuthProfileCacheKey,
   fingerprintTokenAuthProfileCacheKey,
   readCodexCliAuthFileApiKey,
   readFirstNonEmptyEnv,
 } from "./auth-cache-key.js";
+import { createCodexChatgptAuthHandoff } from "./auth-handoff.js";
 import { assertNoUnimportedAgentCodexAuthFile } from "./auth-legacy-file.js";
 import { unresolvedCodexOAuthError } from "./auth-oauth-unresolved.js";
 import {
@@ -77,10 +85,8 @@ const CODEX_APP_SERVER_PREPARED_AUTH_ENV_VARS = [
 ];
 const CODEX_APP_SERVER_HOME_ENV_VARS = new Set([CODEX_HOME_ENV_VAR, HOME_ENV_VAR]);
 type AuthProfileOrderConfig = Parameters<typeof resolveCodexAppServerAuthProfileId>[0]["config"];
-const scopedOAuthRefreshQueues = new WeakMap<
-  AuthProfileStore,
-  Map<string, Promise<OAuthCredential>>
->();
+type ScopedOAuthRefresh = Promise<{ initial: OAuthCredential; refreshed: OAuthCredential }>;
+const scopedOAuthRefreshQueues = new WeakMap<AuthProfileStore, Map<string, ScopedOAuthRefresh>>();
 
 export async function bridgeCodexAppServerStartOptions(
   params: Omit<CodexAppServerAuthProfileLookup, "authProfileId"> & {
@@ -89,16 +95,16 @@ export async function bridgeCodexAppServerStartOptions(
     authProfileId?: string | null;
     preparedAuth?: CodexAppServerPreparedAuth;
     authRequirement?: CodexAppServerAuthRequirement;
+    privateWorkspace?: boolean;
   },
 ): Promise<CodexAppServerStartOptions> {
   if (params.startOptions.transport !== "stdio") {
     return params.startOptions;
   }
-  const scopeStartOptions = () =>
-    withCodexHomeEnvironment(
-      withManagedCodexThreadUnloading(withEphemeralCodexAuthStore(params)),
-      params.agentDir,
-    );
+  const scopeStartOptions = () => {
+    const start = withManagedCodexThreadUnloading(withEphemeralCodexAuthStore(params));
+    return params.privateWorkspace ? start : withCodexHomeEnvironment(start, params.agentDir);
+  };
 
   if (params.preparedAuth || params.authRequirement === "native-command") {
     const scopedStartOptions = await scopeStartOptions();
@@ -145,7 +151,6 @@ async function resolveCodexAppServerAuthProfile(params: CodexAppServerAuthProfil
   return { agentDir, store, profileId, credential };
 }
 
-/** Resolves prepared profile login material once so cache identity and RPC login cannot drift. */
 export async function resolveCodexAppServerPreparedAuthProfileSnapshot(
   params: CodexAppServerAuthProfileLookup,
 ): Promise<CodexAppServerPreparedAuthProfileSnapshot | undefined> {
@@ -157,8 +162,6 @@ export async function resolveCodexAppServerPreparedAuthProfileSnapshot(
   if (isCodexResponsesOAuthCredential(credential)) {
     return {
       inferenceAuth: "host-oauth",
-      // Native Codex also uses API-key auth for auxiliary services. Only this local
-      // placeholder may enter native auth; the parent relay owns the real bearer.
       loginParams: { type: "apiKey", apiKey: `openclaw-local-${randomUUID()}` },
       secretFreeCacheKey: await resolveCodexResponsesOAuthProfileFingerprint({
         profileId,
@@ -203,25 +206,18 @@ export async function resolveCodexAppServerPreparedAuthProfileSnapshot(
   };
 }
 
-/** Maps one prepared route to one mutually exclusive app-server auth handoff. */
 export async function resolveCodexAppServerPreparedAuthHandoff(params: {
   authRequirement?: CodexAppServerAuthRequirement;
   resolvedApiKey?: string;
   authProfileId?: string;
   authProfileStore: AuthProfileStore;
   agentDir?: string;
-  /** Required: an omitted scope would silently reintroduce prepared logins on native homes. */
   homeScope: CodexAppServerHomeScope;
-  /** Remote execution must never rely on ambient or native-home credentials. */
   requirePreparedAuth?: boolean;
   config?: AuthProfileOrderConfig;
   subscriptionProfileRequiredError: string;
   subscriptionProfileUnusableError: string;
 }) {
-  // A user-home app-server owns the operator's native Codex account. Codex persists
-  // api-key logins into CODEX_HOME/auth.json and swaps the live account for external
-  // token logins, so a prepared OpenClaw handoff here would rewrite the account that
-  // Codex CLI and Desktop share. Native homes are verified, never logged into.
   if (params.authRequirement === "native-command") {
     if (params.authProfileId || params.resolvedApiKey || params.requirePreparedAuth) {
       throw new Error("Native command auth cannot use host credentials or remote-exec placement.");
@@ -442,7 +438,6 @@ export async function applyCodexAppServerAuthProfile(params: {
     });
   }
   if (loginParams) {
-    // Refresh and overload backoff can outlive the caller; check at the physical write.
     try {
       await params.client.request("account/login/start", loginParams, {
         assertCurrent: params.assertCurrent,
@@ -453,10 +448,7 @@ export async function applyCodexAppServerAuthProfile(params: {
     }
     if (loginParams.type === "chatgptAuthTokens") {
       params.assertCurrent?.();
-      return {
-        accessFingerprint: fingerprintTokenAuthProfileCacheKey(loginParams.accessToken),
-        chatgptAccountId: loginParams.chatgptAccountId,
-      };
+      return createCodexChatgptAuthHandoff(loginParams);
     }
   }
   return undefined;
@@ -503,6 +495,7 @@ export async function refreshCodexAppServerAuthTokens(
   ) {
     throw codexWorkspaceChangedError("during");
   }
+  assertCodexRefreshUser(loginParams.accessToken, params.authHandoff?.chatgptUserId);
   return {
     accessToken: loginParams.accessToken,
     chatgptAccountId: loginParams.chatgptAccountId,
@@ -538,7 +531,6 @@ async function resolveCodexAppServerAuthProfileLoginParamsInternal(
   let loginCredential = credential;
   let value: string | undefined;
   let useApiKey = false;
-  // Runtime honors the persisted type; credential-entry owners remediate legacy shapes.
   if (credential.type === "api_key" || credential.type === "token") {
     const resolved = await resolveApiKeyForProfile({
       cfg: params.config,
@@ -610,15 +602,26 @@ async function resolveOAuthCredentialForCodexAppServer(
     config?: AuthProfileOrderConfig;
   },
 ): Promise<OAuthCredential> {
-  const ownerAgentDir = await resolvePersistedAuthProfileOwnerAgentDirAsync({
-    agentDir: params.agentDir,
-    profileId,
-  });
-  const persistedCredential = await findPersistedAuthProfileCredentialAsync({
-    agentDir: ownerAgentDir,
-    profileId,
-  });
   const persistedProfile = params.store.runtimePersistedProfileIds?.includes(profileId);
+  const scoped = params.preferStoreCredential && !persistedProfile;
+  const ownerAgentDir = scoped
+    ? params.agentDir
+    : await resolvePersistedAuthProfileOwnerAgentDirAsync({
+        agentDir: params.agentDir,
+        profileId,
+      });
+  const storedCredential = scoped
+    ? undefined
+    : await findPersistedAuthProfileCredentialAsync({
+        agentDir: ownerAgentDir,
+        profileId,
+      });
+  const persistedCredential =
+    storedCredential?.type === "oauth" &&
+    isPendingOAuthRefreshFence(storedCredential) &&
+    isSameOAuthRefreshGeneration({ profileId, left: storedCredential, right: credential })
+      ? credential
+      : storedCredential;
   const useScopedCredential =
     params.preferStoreCredential &&
     (!persistedProfile ||
@@ -675,13 +678,36 @@ async function resolveOAuthCredentialForCodexAppServer(
     throw codexWorkspaceChangedError("before");
   }
   const expectedAccountId = callbackAccountId ?? selectedAccountId;
+  if (currentCredential && isFailedOAuthRefreshFence(currentCredential)) {
+    throw unresolvedCodexOAuthError(profileId, [currentCredential]);
+  }
+  const currentUserId = currentCredential
+    ? resolveCodexChatgptUserId(currentCredential.access)
+    : undefined;
+  const suppliedUserId = resolveCodexChatgptUserId(credential.access);
+  const expectedUserId = params.authHandoff?.chatgptUserId ?? suppliedUserId ?? currentUserId;
+  if (
+    (suppliedUserId && suppliedUserId !== expectedUserId) ||
+    (currentUserId && currentUserId !== expectedUserId) ||
+    (suppliedUserId && currentCredential?.access !== credential.access && !currentUserId)
+  ) {
+    throw new Error(
+      "ChatGPT user changed. Token refresh stopped. Select the original profile and retry.",
+    );
+  }
+  const validate = (candidate: OAuthCredential) => {
+    assertCodexOAuthRefreshWorkspace(profileId, candidate, expectedAccountId);
+    if (candidate.access !== currentCredential?.access) {
+      assertCodexRefreshUser(candidate.access, expectedUserId);
+    }
+  };
   if (useScopedCredential && overlaidOAuthCredential) {
     return await resolveScopedOAuthCredential({
       store,
       profileId,
       credential: overlaidOAuthCredential,
       forceRefresh: params.forceRefresh && !reuseCompletedRotation,
-      expectedAccountId,
+      validate,
       config: params.config,
     });
   }
@@ -695,7 +721,7 @@ async function resolveOAuthCredentialForCodexAppServer(
         `Codex app-server auth profile "${profileId}" could not refresh. Sign in again with OpenClaw, then retry.`,
       );
     }
-    assertCodexOAuthRefreshWorkspace(profileId, refreshedRuntimeCredential, expectedAccountId);
+    validate(refreshedRuntimeCredential);
     store.profiles[profileId] = refreshedRuntimeCredential;
     return refreshedRuntimeCredential;
   }
@@ -707,12 +733,7 @@ async function resolveOAuthCredentialForCodexAppServer(
     forceRefresh:
       params.forceRefresh && Boolean(persistedOAuthCredential) && !reuseCompletedRotation,
     allowProfileFallback: false,
-    ...(expectedAccountId
-      ? {
-          validateOAuthCredential: (candidate: OAuthCredential) =>
-            assertCodexOAuthRefreshWorkspace(profileId, candidate, expectedAccountId),
-        }
-      : {}),
+    ...(expectedAccountId || expectedUserId ? { validateOAuthCredential: validate } : {}),
   });
   if (
     !resolved ||
@@ -723,9 +744,8 @@ async function resolveOAuthCredentialForCodexAppServer(
     throw unresolvedCodexOAuthError(profileId, [currentCredential, store.profiles[profileId]]);
   }
   const candidate = { ...resolved.credential, access: resolved.apiKey };
+  validate(candidate);
   if (isDeepStrictEqual(params.store.profiles[profileId], credential)) {
-    // Persisted refreshes rotate refresh tokens. Keep an isolated prepared
-    // store aligned without reverting a concurrent caller-owned replacement.
     params.store.profiles[profileId] = candidate;
   }
   return candidate;
@@ -755,8 +775,6 @@ function shouldReuseCompletedCodexOAuthRotation(params: {
 }
 
 function hasMatchingOAuthIdentity(persisted: OAuthCredential, supplied: OAuthCredential): boolean {
-  // Claim-only workspaces must stay distinct even when their emails match,
-  // or a scoped refresh can overwrite a replacement persisted account.
   const persistedAccountId = resolveOpenAICodexAuthIdentity(persisted).accountId?.trim();
   const suppliedAccountId = resolveOpenAICodexAuthIdentity(supplied).accountId?.trim();
   if (persistedAccountId && suppliedAccountId) {
@@ -772,58 +790,52 @@ async function resolveScopedOAuthCredential(params: {
   profileId: string;
   credential: OAuthCredential;
   forceRefresh: boolean;
-  expectedAccountId?: string;
+  validate: (candidate: OAuthCredential) => void;
   config?: AuthProfileOrderConfig;
 }): Promise<OAuthCredential> {
-  const existingRefresh = scopedOAuthRefreshQueues.get(params.store)?.get(params.profileId);
-  if (existingRefresh) {
-    const refreshed = await existingRefresh;
-    assertCodexOAuthRefreshWorkspace(params.profileId, refreshed, params.expectedAccountId);
-    return refreshed;
-  }
-  if (!params.forceRefresh && hasUsableOAuthCredential(params.credential)) {
-    return params.credential;
-  }
-
-  const storeRefreshes = scopedOAuthRefreshQueues.get(params.store) ?? new Map();
-  scopedOAuthRefreshQueues.set(params.store, storeRefreshes);
-  const refresh = (async () => {
-    const current = params.store.profiles[params.profileId];
-    const credential = current?.type === "oauth" ? current : params.credential;
+  const { store, profileId, credential } = params;
+  const storeRefreshes =
+    scopedOAuthRefreshQueues.get(store) ?? new Map<string, ScopedOAuthRefresh>();
+  let refresh = storeRefreshes.get(profileId);
+  if (!refresh) {
     if (!params.forceRefresh && hasUsableOAuthCredential(credential)) {
       return credential;
     }
-    const refreshed = await refreshOAuthCredentialForRuntime({ credential, cfg: params.config });
-    if (!refreshed?.access?.trim()) {
-      throw new Error(
-        `Codex app-server auth profile "${params.profileId}" could not refresh. Sign in again with OpenClaw, then retry.`,
-      );
-    }
-    // Shared refresh ownership follows the credential; each waiter checks its requested workspace below.
-    assertCodexOAuthRefreshWorkspace(
-      params.profileId,
-      refreshed,
-      resolveOpenAICodexAuthIdentity(credential).accountId?.trim(),
-    );
-    if (!isDeepStrictEqual(params.store.profiles[params.profileId], credential)) {
-      throw new Error(
-        `Codex app-server auth profile "${params.profileId}" changed while refreshing. Retry with the newly selected OpenAI profile.`,
-      );
-    }
-    params.store.profiles[params.profileId] = refreshed;
-    return refreshed;
-  })();
-  storeRefreshes.set(params.profileId, refresh);
+    refresh = (async () => {
+      const refreshed = await refreshOAuthCredentialForRuntime({ credential, cfg: params.config });
+      if (!refreshed?.access?.trim()) {
+        throw new Error(
+          `Codex app-server auth profile "${profileId}" could not refresh. Sign in again with OpenClaw, then retry.`,
+        );
+      }
+      return { initial: credential, refreshed };
+    })();
+    storeRefreshes.set(profileId, refresh);
+    scopedOAuthRefreshQueues.set(store, storeRefreshes);
+  }
   try {
-    const refreshed = await refresh;
-    assertCodexOAuthRefreshWorkspace(params.profileId, refreshed, params.expectedAccountId);
+    const { initial, refreshed } = await refresh;
+    params.validate(refreshed);
+    const current = store.profiles[profileId];
+    if (current !== refreshed && !isDeepStrictEqual(current, initial)) {
+      throw new Error(
+        `Codex app-server auth profile "${profileId}" changed while refreshing. Retry with the newly selected OpenAI profile.`,
+      );
+    }
+    store.profiles[profileId] = refreshed;
     return refreshed;
   } finally {
-    // Scoped stores are process-local; serialize their rotating refresh token
-    // and release the queue entry with the refresh that owns it.
-    if (storeRefreshes.get(params.profileId) === refresh) {
-      storeRefreshes.delete(params.profileId);
+    if (storeRefreshes.get(profileId) === refresh) {
+      storeRefreshes.delete(profileId);
     }
+  }
+}
+
+function assertCodexRefreshUser(access: string, expectedUserId: string | undefined) {
+  if (expectedUserId && resolveCodexChatgptUserId(access) !== expectedUserId) {
+    throw new Error(
+      "ChatGPT user changed during token refresh. Select the original profile and retry.",
+    );
   }
 }
 
@@ -847,7 +859,6 @@ function assertCodexOAuthRefreshWorkspace(
   }
 }
 
-// Runtime consumes canonical auth state; doctor owns retired profile-id migration.
 function isCodexAppServerAuthProvider(provider: string): boolean {
   return provider.trim().toLowerCase() === CODEX_APP_SERVER_AUTH_PROVIDER;
 }
@@ -871,14 +882,12 @@ function buildChatgptAuthTokensParams(
   credential: AuthProfileCredential,
   accessToken: string,
 ): Extract<CodexLoginAccountParams, { type: "chatgptAuthTokens" }> {
-  const storedAccountId = resolveExplicitChatgptAccountId(credential);
-  const tokenAccountId = resolveOpenAICodexAuthIdentity({ access: accessToken }).accountId;
-  if (storedAccountId && tokenAccountId && storedAccountId !== tokenAccountId) {
+  const chatgptAccountId = resolveCodexChatgptWorkspace(credential, accessToken);
+  if (chatgptAccountId === null) {
     throw new CodexAppServerAuthProfileUnavailableError(
       `Codex app-server auth profile "${profileId}" has a different ChatGPT account ID than its access token. Sign in again before retrying.`,
     );
   }
-  const chatgptAccountId = storedAccountId ?? tokenAccountId;
   if (!chatgptAccountId) {
     throw new CodexAppServerAuthProfileUnavailableError(
       `Codex app-server auth profile "${profileId}" is missing its ChatGPT account ID. Sign in again before retrying.`,

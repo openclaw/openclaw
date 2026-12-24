@@ -17,7 +17,7 @@ import { findUiSessionRow } from "../lib/sessions/route-navigation.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import {
   runControlUiPluginAction,
-  type BindComposerActionMenu,
+  type BindPluginActions,
   type ControlUiComposerDraft,
 } from "./control-ui-actions.ts";
 import type { ControlUiRegistration } from "./control-ui-capability.ts";
@@ -26,20 +26,18 @@ import { PluginContribution } from "./control-ui-view.solid.tsx";
 import { navigationDestination, navigationItemCurrent } from "./navigation-sections.ts";
 
 type ContributionsProps = {
-  kind: "navigation" | "session-header" | "composer" | "composer-toolbar" | "header";
+  kind: "navigation" | "session-header" | "composer" | "composer-toolbar" | "header" | "message";
+  messageId: string | undefined;
   sessionKey: string;
   agentId: string | undefined;
   navigationKey: string;
   navigationChildren: boolean;
-  /** The item stands for its whole section, so a child's open page marks it too. */
   navigationSection: boolean;
   navigationMenus: SidebarMenus | undefined;
   presented: boolean;
-  /** The pane's draft owner, exposed to composer actions. */
   composer: ControlUiComposerDraft | undefined;
-  /** The pane has a composer toolbar for icon actions; without one they render as text buttons. */
   composerToolbar: boolean;
-  bindActionMenu: BindComposerActionMenu | undefined;
+  bindActionMenu: BindPluginActions | undefined;
 };
 export type ContributionsElement = SolidBridgeElement<ContributionsProps>;
 
@@ -66,6 +64,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
         sessionKey: host.sessionKey,
         agentId: host.agentId ?? session?.agentId,
         session: session ? structuredClone(session) : undefined,
+        ...(host.kind === "message" ? { messageId: host.messageId } : {}),
         draft: host.composer?.draft,
       });
     } catch (error) {
@@ -81,7 +80,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
       }
     }
   };
-  observeSolidBridgeProperties(host, ["sessionKey", "agentId", "presented"], () => {
+  observeSolidBridgeProperties(host, ["sessionKey", "messageId", "agentId", "presented"], () => {
     lifetime.abort();
     actionLifetimes.clear();
     lifetime = new AbortController();
@@ -93,7 +92,6 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
       {
         read: (binding) => binding.context?.plugins,
         subscribe: ({ context: current, kind }, notify) => {
-          // Retire hidden action authority before publishing the latest presentation.
           const changed = () => {
             retireHiddenActions();
             notify();
@@ -101,7 +99,10 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
           const sources = [
             current?.plugins,
             ...(kind === "navigation" ? [current?.router] : []),
-            ...(kind === "header" || kind === "composer" || kind === "composer-toolbar"
+            ...(kind === "message" ||
+            kind === "header" ||
+            kind === "composer" ||
+            kind === "composer-toolbar"
               ? [current?.sessions]
               : []),
           ];
@@ -128,15 +129,11 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
       window.location,
       !props.navigationChildren && props.navigationSection,
     );
-  // Destinations may carry an emoji appearance instead of an icon name (Workboard boards);
-  // show it as the board page does instead of the fallback icon.
   const emojiIcon = (entry: Navigation["entry"]) => {
     const icon = entry.value.icon;
     const appearance = icon && !isIconName(icon) ? normalizeSessionIconValue(icon) : null;
     return appearance?.startsWith(SESSION_ICON_SVG_DATA_URL_PREFIX) ? null : appearance;
   };
-  // Manifest artwork replaces only the generic fallback: a registered built-in icon name or
-  // emoji, including one inherited from the parent, still wins.
   const navigationArtwork = (entry: Navigation["entry"], fallback?: string) =>
     isIconName(entry.value.icon) || isIconName(fallback) ? undefined : entry.navigationIcon;
   function NavigationLink(link: { item: Navigation; child?: boolean; fallbackIcon?: string }) {
@@ -201,11 +198,9 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
       </a>
     );
   }
-  // Composer actions with an icon render compact in the composer toolbar; the rest above it.
   const placement = () => (props.kind === "composer-toolbar" ? "composer" : props.kind);
   const actions = createMemo(() => {
     const runtime = source().read();
-    // Target changes retire the invocation before this presentation is recomputed.
     lifetimeRevision();
     return (
       runtime
@@ -233,8 +228,6 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
             state,
             signal: AbortSignal.any([lifetime.signal, entry.signal, action.abort.signal]),
           };
-          // A new lifetime is a new presentation of this chat: once per lifetime, after this
-          // render settles, the action may show work it started earlier for the chat.
           if (attach && entry.value.placement === "composer" && entry.value.attach) {
             queueMicrotask(() => invokeAction(current, "attach"));
           }
@@ -243,13 +236,11 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
     );
   });
   type Action = ReturnType<typeof actions>[number];
-  // A composer action whose task is working shows pressed; clicking it again cancels the task.
   const runningTask = (action: Action) => {
     const card = host.composer?.tasks()?.card;
     return card?.kind === "working" && card.actionKey === action.entry.key;
   };
   const actionLabel = (action: Action) => action.state?.label ?? action.entry.value.label;
-  // Attach handles its own completion. Only a user-invoked action exposes a task.
   function invokeAction(current: Action, phase: "attach"): undefined;
   function invokeAction(current: Action, phase: "run"): Promise<void> | undefined;
   function invokeAction(current: Action, phase: "run" | "attach") {
@@ -266,6 +257,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
     const work = runControlUiPluginAction({
       runtime,
       phase,
+      messageId: host.messageId,
       id: current.entry.key,
       placement: current.entry.value.placement,
       sessionKey: host.sessionKey,
@@ -296,7 +288,6 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
       host.composer?.tasks()?.cancel();
       return;
     }
-    // Keep this outside a Solid action so owner updates render while it is pending.
     const work = invokeAction(current, "run");
     if (!work) {
       return;
@@ -305,8 +296,6 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
       if (current.signal.aborted) {
         return;
       }
-      // A toolbar action has no row of its own: its failure shows in the pane's task card,
-      // unless another task owns the card; then it falls back to the inline alert.
       if (
         props.kind === "composer-toolbar" &&
         host.composer?.tasks()?.report(actionLabel(current), formatUiError(error))
@@ -315,7 +304,6 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
       }
       throw error;
     });
-    // An earlier concurrent invocation can fail after this one starts.
     void promise.catch(() => setActionRead({ promise }));
     setActionRead({ promise });
   };
@@ -470,6 +458,7 @@ function ActionCompletion(props: { promise: Promise<void> }) {
 defineSolidBridge<ContributionsProps>("openclaw-plugin-contributions", PluginContributionsContent, {
   properties: {
     kind: { default: "navigation", attribute: false },
+    messageId: { default: undefined, attribute: false },
     sessionKey: { default: "", attribute: false },
     agentId: { default: undefined, attribute: false },
     navigationKey: { default: "", attribute: false },

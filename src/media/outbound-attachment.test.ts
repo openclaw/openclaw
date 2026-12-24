@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { aroundEach, expect, it, vi } from "vitest";
+import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import {
@@ -17,7 +18,6 @@ let state: OpenClawTestState;
 aroundEach((runTest) =>
   withOpenClawTestState({ layout: "state-only", label: "outbound-staging" }, async (current) => {
     state = current;
-    await fs.mkdir(state.statePath("media", "outbound"), { recursive: true });
     await runTest();
   }),
 );
@@ -45,6 +45,15 @@ it.each(["url", "buffer"])(
     expect(marker).not.toHaveBeenCalled();
   },
 );
+
+it("keeps default image optimization for callers with extra options", async () => {
+  const source = state.statePath("wide.png");
+  const image = createSolidPngBuffer(4096, 16, { r: 255, g: 255, b: 255 });
+  await fs.writeFile(source, image);
+  const options = { localRoots: [state.stateDir], optimizeImages: false };
+  const saved = await resolveOutboundAttachmentFromUrl(source, 1024 * 1024, options);
+  expect(saved.contentType).toBe("image/jpeg");
+});
 
 it("removes staged HTML and preserves its source when provenance fails", async ({
   onTestFinished,

@@ -235,7 +235,6 @@ describe("legacy operator Webhooks retirement acceptance", () => {
       const migrated = structuredClone(preserved);
       for (const migration of LEGACY_CONFIG_MIGRATIONS_RUNTIME_SKILLS) {
         if (migration.id === "skills.workshop->plugins.entries.skill-workshop.config") {
-          // Check the canonical core era after boolean normalization, before the move.
           save(migrated);
           expect(() => assertLegacyOperatorConfig("survival")).not.toThrow();
         }

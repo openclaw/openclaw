@@ -23,7 +23,6 @@ import { notifyProviderStreamOpened } from "./transport-stream-shared.js";
 
 type RecoveryParams = Parameters<typeof createResponsesStreamWithRecovery>[0];
 
-/** Owns safe WebSocket rejection recovery; transport selection and session leases stay with the caller. */
 export function createRecoverableResponsesWebSocketStream<
   TRequest extends OpenAIResponsesRequestParams,
 >(params: {
@@ -42,6 +41,7 @@ export function createRecoverableResponsesWebSocketStream<
   createSseStream: (
     request?: TRequest,
     kind?: RecoveryParams["initialAttemptKind"],
+    initialTierCeiling?: RecoveryParams["initialTierCeiling"],
   ) => Promise<AsyncIterable<unknown>>;
   closeWebSocketForFallback: (reason: string) => void;
   logWebSocketFallback: (reason: string) => void;
@@ -121,14 +121,9 @@ export function createRecoverableResponsesWebSocketStream<
             if (rejectedTier === "ultrafast" || rejectedTier === "priority") {
               responsesServiceTierObserver.reject(options, rejectedTier);
             }
-            yield* await createSseStream({
-              ...(await buildRequest()),
-              service_tier: nextTier,
-            });
+            yield* await createSseStream(await buildRequest(), "initial", nextTier);
             return;
           }
-          // Explicit server rejection proves no output was accepted. Resume at the next
-          // semantic attempt instead of treating this like an ambiguous disconnect.
           const replayRejected =
             isInvalidEncryptedContentError(error) || isResponsesItemConflict(error);
           if (

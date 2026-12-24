@@ -1,6 +1,9 @@
 {
   "id": "deepseek",
   "categories": ["models"],
+  "homepage": "https://www.deepseek.com/en/",
+  "privacyPolicyUrl": "https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html",
+  "termsOfServiceUrl": "https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html",
   "activation": {
     "onStartup": false
   },
@@ -57,7 +60,8 @@
               "supportsUsageInStreaming": true,
               "supportsReasoningEffort": true,
               "maxTokensField": "max_tokens",
-              "codeMode": "preferred"
+              "codeMode": "preferred",
+              "defaultThinkingLevel": "high"
             }
           },
           {

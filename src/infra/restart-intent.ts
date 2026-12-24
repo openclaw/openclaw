@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { isDeepStrictEqual } from "node:util";
-// Persists short-lived gateway restart intent for supervisor SIGTERM handoff.
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveGatewayStartupTiming } from "../commands/gateway-startup-timing.js";
@@ -89,7 +88,6 @@ export type GatewayRestartIntentService = {
 
 export type GatewayRestartIntentLegacyProcess = { pid: number; startTime: number };
 
-/** Prepare installation/native-process evidence; lock identity is resolved again at write admission. */
 export async function prepareGatewayRestartIntentLegacyProcess(opts: {
   env: NodeJS.ProcessEnv;
   command: GatewayServiceCommandConfig;
@@ -136,8 +134,6 @@ export async function prepareGatewayRestartIntentLegacyProcess(opts: {
     ) {
       return undefined;
     }
-    // Activation can precede publication, leaving no owner or a dead predecessor.
-    // Wait for fresh evidence; an unpublished native PID never authorizes a signal.
     const deadline = Date.now() + resolveGatewayStartupTiming().deadlineMs;
     while (true) {
       const published = await readGatewayOwnerLeaseAsync({
@@ -170,7 +166,6 @@ export async function prepareGatewayRestartIntentLegacyProcess(opts: {
     return { pid, startTime };
   } catch {
     signal?.throwIfAborted();
-    // Missing legacy evidence remains a typed serving-owner refusal at admission.
     return undefined;
   } finally {
     opts.assertCurrent();
@@ -204,8 +199,6 @@ function isLegacyProcessInService(pid: number, mainPid: number): boolean {
   return false;
 }
 
-// v2026.9.4 publishes gateway.state.lock without a SQLite owner lease. Remove this
-// compatibility reader when 2026.9.4 leaves the supported upgrade window.
 function readLegacyGatewayRestartLockSync(env: NodeJS.ProcessEnv) {
   const paths = resolveGatewayLockPaths(env);
   const payload = readLockPayloadSync(paths.stateLockPath, true);
@@ -231,10 +224,7 @@ function readLegacyGatewayRestartLockSync(env: NodeJS.ProcessEnv) {
   return { payload, pid, startTime: payload.startTime, lockPath: paths.stateLockPath };
 }
 
-/** Called only for stopped native service state while physical cleanup exclusion is held. */
 function assertLegacyGatewayStoppedSync(env: NodeJS.ProcessEnv) {
-  // Doctor and embedded agents project this lock too. Killed, they leave it behind, and only a
-  // Gateway can serve; refusing here strands the stopped service an interrupted update must restart.
   const { role, pid: ownerPid } =
     readLockPayloadSync(resolveGatewayLockPaths(env).stateLockPath, true) ?? {};
   const pid = asPositiveSafeInteger(ownerPid);
@@ -259,7 +249,6 @@ function assertLegacyGatewayStoppedSync(env: NodeJS.ProcessEnv) {
   ) {
     throw new GatewayRestartPreparationError("serving-owner");
   }
-  // The successor owns stale-file reclamation; this check only proves absence of that owner.
 }
 
 function readLegacyGatewayRestartTargetSync(opts: {
@@ -292,7 +281,6 @@ function readLegacyGatewayRestartTargetSync(opts: {
   return pid;
 }
 
-/** Native service control keeps its selected service; resolve its serving process at admission. */
 export function writeGatewayServiceRestartIntentSync(opts: {
   env?: NodeJS.ProcessEnv;
   service: GatewayRestartIntentService;
@@ -306,13 +294,10 @@ export function writeGatewayServiceRestartIntentSync(opts: {
 }): boolean {
   if (opts.nativeStopped) {
     try {
-      // A stopped wrapper can still have a serving child or an unpublished startup owner.
       const exclusion = tryAcquireGatewayStateOwner(resolveOpenClawStateSqlitePath(opts.env));
       if (exclusion) {
         try {
           const inactive = exclusion.run(() => {
-            // Exclusive stopped-service custody permits one native current read; never copy
-            // the database merely to decide whether this admitted repair has work to write.
             const owner = artifactPreservingReads.run(false, () =>
               withExistingOpenClawStateDatabaseCurrentReadOnly(
                 ({ db }) => readGatewayOwnerLeaseFromDatabase(db),
@@ -332,7 +317,6 @@ export function writeGatewayServiceRestartIntentSync(opts: {
             return false;
           }
         } finally {
-          // The successor acquires the same process owner during startup.
           exclusion.release();
         }
       }
@@ -407,11 +391,9 @@ function writeGatewayRestartIntentForTargetSync(
       opts.intent.waitMs >= 0
         ? Math.floor(opts.intent.waitMs)
         : null;
-    // The old Gateway still owns the schema until the restart hands off.
     let owned: GatewayRestartIntentWriteReceipt | undefined;
     const written = runExistingOpenClawStateWriteTransaction(
       ({ db }) => {
-        // Coordinator/BEGIN admission can block while the supervised owner changes.
         assertCurrent?.(db);
         const targetPid = asPositiveSafeInteger(resolveTargetPid(db)) ?? null;
         assertCurrent?.(db);
@@ -427,7 +409,6 @@ function writeGatewayRestartIntentForTargetSync(
             .select("updated_at_ms")
             .where("intent_key", "=", GATEWAY_RESTART_INTENT_KEY),
         );
-        // Two writes in the same millisecond must still have distinct cleanup ownership.
         const generation = Math.max(createdAt, (previous?.updated_at_ms ?? 0) + 1);
         const row = {
           kind: "gateway-restart",
@@ -457,7 +438,6 @@ function writeGatewayRestartIntentForTargetSync(
     }
     return written;
   } catch (err) {
-    // Revoked native control authority must not become a best-effort storage warning.
     assertCurrent?.();
     if (err instanceof GatewayRestartPreparationError) {
       throw err;
@@ -479,8 +459,6 @@ export function clearGatewayRestartIntentSync(
           .deleteFrom("gateway_restart_intent")
           .where("intent_key", "=", GATEWAY_RESTART_INTENT_KEY);
         if (owned) {
-          // Published writers do not increment same-millisecond timestamps. Compare
-          // their complete payload too, so their successor request remains theirs.
           removal = removal
             .where("kind", "=", owned.kind)
             .where("pid", "=", owned.pid)
@@ -500,7 +478,6 @@ export function clearGatewayRestartIntentSync(
   }
 }
 
-/** Consume the exact row once, after the shared writer's earlier accepted work. */
 export function prepareGatewayRestartIntentConsumption(
   env: NodeJS.ProcessEnv = process.env,
   now?: number,
@@ -535,7 +512,6 @@ export function prepareGatewayRestartIntentConsumption(
         },
       );
     } catch (error) {
-      // Native COMMIT can precede a lost ordinary reply. Never replay the consume.
       const receipt = admission?.committed?.facts;
       if (!isRecord(receipt) || receipt.kind !== "restart-intent-consumed") {
         throw error;

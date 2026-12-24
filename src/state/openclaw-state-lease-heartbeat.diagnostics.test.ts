@@ -13,6 +13,7 @@ const fixture = vi.hoisted(() => ({
   renew: vi.fn<() => number | undefined>(),
   readExpiry: vi.fn<() => number | undefined>(),
   assertAccess: vi.fn<() => void>(),
+  openDatabase: vi.fn((_path: string, _options?: { synchronous?: string }) => ({ exec() {} })),
   ports: new Set<MessagePort>(),
 }));
 
@@ -31,19 +32,30 @@ vi.mock("../infra/gateway-state-owner.js", () => ({
   assertStateDatabaseAccessAllowed: fixture.assertAccess,
   GatewayStateOwnerContentionError: class extends Error {},
 }));
-vi.mock("../infra/sqlite-busy-timeout.js", () => ({
+vi.mock("../infra/sqlite-busy-timeout.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/sqlite-busy-timeout.js")>()),
   runWithSqliteBusyTimeout: (_db: unknown, _ms: number, run: () => unknown) => run(),
 }));
 // mock-isolation: Request classification injects storage outcomes; native heartbeat tests own SQLite.
 vi.mock("../infra/sqlite-transaction.js", () => ({
-  runSqliteImmediateTransactionSync: (_db: unknown, run: () => unknown) => run(),
+  runSqliteImmediateTransactionSync: (
+    _db: unknown,
+    run: () => unknown,
+    options: { logger: { warn: (message: string, meta: Record<string, unknown>) => void } },
+  ) => {
+    try {
+      return run();
+    } finally {
+      options.logger.warn("slow SQLite transaction hold", { elapsedMs: 1_500 });
+    }
+  },
   runSqliteDeferredTransactionSync: (_db: unknown, run: () => unknown) => run(),
   runSqliteReadSnapshotSync: (_db: unknown, run: () => unknown) => run(),
   retainSqliteWriteAdmissionService: () => () => {},
 }));
 vi.mock("./openclaw-state-db-handle.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./openclaw-state-db-handle.js")>()),
-  openTrackedStateDatabase: () => ({}),
+  openTrackedStateDatabase: fixture.openDatabase,
   readTrackedStateDatabaseIdentity: () => ({ key: "file:12:34", birthtime: "0" }),
   closeTrackedStateDatabase() {},
 }));
@@ -70,6 +82,7 @@ beforeEach(() => {
   fixture.renew.mockReset().mockReturnValue(acquiredAt + 60_000);
   fixture.readExpiry.mockReset().mockReturnValue(acquiredAt + 60_000);
   fixture.assertAccess.mockReset();
+  fixture.openDatabase.mockClear();
 });
 afterEach(async () => {
   await Promise.all(
@@ -116,6 +129,7 @@ it.each([
       state.expiresAt,
       BigInt(acquiredAt + 60_000),
     );
+    const slowHolds: Record<string, unknown>[] = [];
     const ready = createDeferredCore();
     const result = createDeferredCore<Extract<LeaseHeartbeatReply, { id: number }>>();
     const lossReceived = createDeferredCore<unknown>();
@@ -127,6 +141,8 @@ it.each([
           ready.resolve();
         } else if ("port" in message) {
           track(message.port);
+        } else if ("slowHold" in message) {
+          slowHolds.push(message.slowHold);
         } else if ("id" in message) {
           result.resolve(message);
         }
@@ -134,6 +150,11 @@ it.each([
     );
     await import("./openclaw-state-lease-heartbeat.worker.js");
     await ready.promise;
+    // Renew COMMITs must not fsync while holding the state write lock.
+    expect(fixture.openDatabase).toHaveBeenCalledWith(
+      "/synthetic-state/lease.sqlite",
+      expect.objectContaining({ synchronous: "NORMAL" }),
+    );
     if (reason === "admission-failed") {
       fixture.assertAccess.mockImplementation(() => {
         throw new Error("synthetic operation failure");
@@ -149,6 +170,10 @@ it.each([
     host.postMessage({ id: 1, operation }, []);
     const reply = await result.promise;
     assert(!reply.ok, "Expected a classified lease failure");
+    const phases = operation === "renew" ? ["activation", "explicit-renew"] : ["activation"];
+    expect(slowHolds).toEqual(
+      phases.map((leaseHeartbeatPhase) => ({ elapsedMs: 1_500, leaseHeartbeatPhase })),
+    );
     expect(reply.payload?.nodes[reply.payload.root]).toMatchObject({
       code: throws ? "OPENCLAW_STATE_LEASE_STORAGE_FAILED" : "OPENCLAW_STATE_LEASE_LOST",
     });

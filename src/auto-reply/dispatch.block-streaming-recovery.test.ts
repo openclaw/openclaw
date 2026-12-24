@@ -4,13 +4,10 @@ import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { setSessionMcpRuntimeScheduler } from "../agents/agent-bundle-mcp-manager-api.js";
 import { getSessionMcpRuntimeTestManager } from "../agents/agent-bundle-mcp-manager.test-support.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { model as createModelFixture } from "../agents/model-catalog-fixtures.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -29,7 +26,6 @@ import { dispatchInboundMessageWithBufferedDispatcher } from "./dispatch.js";
 
 const finalText = "```ts\n" + "const answer = 42;\n".repeat(20) + "```";
 const testTimeoutMs = 60_000;
-// Keep normal delivery on real timers; only the held block should reach its deadline.
 const blockReplyTimeoutMs = testTimeoutMs + 1;
 const finalMediaUrl = "https://example.test/final.png";
 const mediaCaption = "Here is the generated image.";
@@ -277,7 +273,6 @@ it.for([
         },
         tools: {
           profile: "minimal",
-          // This provider scripts a direct media call to exercise delivery settlement.
           ...(directMedia ? { toolSearch: false, alsoAllow: ["fixture_media"] } : {}),
         },
       } satisfies OpenClawConfig;
@@ -285,7 +280,7 @@ it.for([
       setRuntimeConfigSnapshot(cfg);
       applyGatewayLaneConcurrency(resolveGatewayLaneConcurrency(cfg));
       let blocks = 0;
-      const blockStarted = createDeferred();
+      const blockStarted = createTestCheckpoint();
       const releaseBlock = createDeferred();
       const noSend = new PlatformMessageNotDispatchedError("channel rejected the continuation", {
         cause: new Error("transport unavailable before send"),
@@ -392,10 +387,7 @@ it.for([
           | ReturnType<typeof dispatchInboundMessageWithBufferedDispatcher>
           | undefined;
         try {
-          await withinTest(
-            awaitGateBeforeSettlement(blockStarted.promise, dispatch, "first transport start"),
-            signal,
-          );
+          await blockStarted.waitBefore(dispatch, "first transport start", signal);
           otherDispatch = dispatchInboundMessageWithBufferedDispatcher({
             ...dispatchParams,
             ctx: {

@@ -39,7 +39,7 @@ async function assertManagedHandoffServiceRuntime(
   env: NodeJS.ProcessEnv,
 ): Promise<string | undefined> {
   if (!supervisor) {
-    return undefined; // A foreground Gateway has no native service to restart.
+    return undefined;
   }
   let command: { programArguments: string[] } | null;
   try {
@@ -87,7 +87,6 @@ async function assertManagedHandoffServiceRuntime(
   return serviceNode;
 }
 
-/** The original Gateway executable may disappear while its process stays alive. */
 export async function resolveManagedHandoffNodeExecutable(
   env: NodeJS.ProcessEnv,
   supervisor?: RespawnSupervisor | null,
@@ -112,7 +111,6 @@ export async function resolveManagedHandoffNodeExecutable(
   throw new ManagedHandoffNodeUnavailableError();
 }
 
-/** Keep the update CLI on the selected handoff runtime and preserve startup flags. */
 export function prepareManagedHandoffCliRuntime(
   commandArgv: string[],
   env: NodeJS.ProcessEnv,
@@ -121,7 +119,6 @@ export function prepareManagedHandoffCliRuntime(
   const nodeCommand =
     commandArgv[0] === handoffNodeExecutable ||
     /^(?:node|bun)(?:\.exe)?$/iu.test(path.basename(commandArgv[0] ?? ""));
-  // Respawn policy consumes process.argv, where runtime flags have already been removed.
   const cliArgv = nodeCommand
     ? [commandArgv[0]!, ...commandArgv.slice(1 + resolveRuntimeArgs(commandArgv[0]).length)]
     : commandArgv;

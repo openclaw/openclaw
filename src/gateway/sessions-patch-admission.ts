@@ -13,7 +13,6 @@ import {
 } from "../sessions/model-overrides.js";
 import { invalidSessionRequest as invalid } from "./session-request-error.js";
 
-/** Validate lifecycle and execution choices before projecting any entry mutations. */
 export function validateSessionPatchAdmission(params: {
   cfg: OpenClawConfig;
   storeKey: string;
@@ -42,17 +41,21 @@ export function validateSessionPatchAdmission(params: {
   if (harnessSessionError) {
     return invalid(harnessSessionError);
   }
-  if (typeof patch.archived === "boolean" || "snoozedUntil" in patch || "sidebarRoot" in patch) {
+  if (
+    typeof patch.archived === "boolean" ||
+    "snoozedUntil" in patch ||
+    "sidebarRoot" in patch ||
+    "sidebarParentKey" in patch
+  ) {
     if (!params.existingEntry?.sessionId) {
       return invalid(`session not found: ${storeKey}`);
     }
-    // Only the in-process deferred snooze carries a chat selected by the writer.
-    // Public lifecycle patches still require their caller's view precondition.
     const selectedChat =
       params.deferredSelfSnooze?.sessionKey === storeKey &&
       typeof patch.snoozedUntil === "number" &&
       patch.archived === undefined &&
-      patch.sidebarRoot === undefined;
+      patch.sidebarRoot === undefined &&
+      patch.sidebarParentKey === undefined;
     if (patch.expectedSessionId === undefined && !selectedChat) {
       return invalid(`expectedSessionId required for session lifecycle patch: ${storeKey}`);
     }

@@ -1,4 +1,5 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import { resolveOpenAIRequestReasoning } from "openclaw/plugin-sdk/llm";
 import type {
   ProviderAuthContext,
   ProviderAuthResult,
@@ -19,12 +20,16 @@ import {
   resolveFamilyForwardCompatModel,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
-  createPayloadPatchStreamWrapper,
+  streamWithPayloadPatch,
+  resolveOpenAICompatibleEffortTiers,
   createToolStreamWrapper,
   defaultToolStreamExtraParams,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { fetchZaiUsage } from "openclaw/plugin-sdk/provider-usage";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  isRecord,
+  normalizeLowercaseStringOrEmpty,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { detectZaiEndpoint, type ZaiEndpointId } from "./detect.js";
 import { buildZaiModelDefinition, resolveZaiBaseUrl } from "./model-definitions.js";
 import {
@@ -33,7 +38,11 @@ import {
   resolveZaiModelId,
 } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
-import { resolveThinkingProfile, resolveZaiReasoningEffort } from "./provider-policy-api.js";
+import {
+  zaiReasoningEffortTiers,
+  resolveThinkingProfile,
+  resolveZaiReasoningEffort,
+} from "./provider-policy-api.js";
 import { buildZaiVideoGenerationProvider } from "./video-generation-provider.js";
 
 const PROVIDER_ID = "zai";
@@ -43,7 +52,7 @@ const PROVIDER_ALIASES = Object.entries(manifest.modelCatalog.aliases)
 const GLM5_TEMPLATE_MODEL_ID = "glm-4.7";
 const PROFILE_ID = "zai:default";
 
-function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext) {
+function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
   const streamFn = createToolStreamWrapper(ctx.streamFn, ctx.extraParams?.tool_stream !== false);
   const preserveThinking =
     ctx.extraParams?.preserveThinking === true || ctx.extraParams?.preserve_thinking === true;
@@ -54,26 +63,162 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext) {
     return streamFn;
   }
 
-  return createPayloadPatchStreamWrapper(streamFn, ({ payload, model }) => {
+  return (model, context, options) => {
     if ((ctx.sourceApi ?? model.api) !== "openai-completions" || model.provider !== PROVIDER_ID) {
-      return;
+      return streamFn(model, context, options);
     }
-
-    if (disableThinking) {
-      payload.thinking = { type: "disabled" };
-      return;
-    }
-
-    if (reasoningEffort) {
-      payload.reasoning_effort = reasoningEffort;
-      delete payload.thinking;
-      delete payload.enable_thinking;
-    }
-
-    if (preserveThinking) {
-      payload.thinking = { type: "enabled", clear_thinking: false };
-    }
-  });
+    const tiers = zaiReasoningEffortTiers(ctx.modelId);
+    const {
+      allowed,
+      mapped,
+      disabled,
+      override,
+      clearsEffort,
+      configuredThinking,
+      configuredSwitch,
+      acceptsEdit,
+      applySwitch,
+      switchDisabled,
+    } = resolveOpenAICompatibleEffortTiers(
+      model,
+      ctx.thinkingLevel,
+      tiers,
+      ctx.thinkingLevel,
+      ctx.extraParams,
+    );
+    // A disabled alias follows the same mandatory minimum as an explicit off selection.
+    const offTarget = resolveZaiReasoningEffort(ctx.modelId, "off");
+    const target = disabled ? offTarget : (mapped ?? reasoningEffort);
+    // Only the encoder knows whether this route accepted a scalar off value.
+    // Restore that decision if a hook edits or replaces the request.
+    let offEffort: string | false | undefined;
+    const effort =
+      target &&
+      (allowed.findLast((tier) => tiers.indexOf(tier) <= tiers.indexOf(target)) ?? allowed[0]);
+    // When no native tier is admitted, the generated switch must agree with
+    // an accepted disabled override. Mandatory routes retain their minimum.
+    const turnOff =
+      disableThinking ||
+      (disabled && !target) ||
+      (reasoningEffort !== undefined &&
+        !offTarget &&
+        !effort &&
+        (override === "none" || override === "off"));
+    return streamWithPayloadPatch(
+      streamFn,
+      model,
+      context,
+      options,
+      (payload) => {
+        // The managed payload policy installs the operator's exact object in
+        // place. Rechecking the scalar must not undo that explicit override.
+        const keepThinking =
+          configuredThinking !== undefined && payload.thinking === configuredThinking;
+        const applied = override && payload.reasoning_effort === override ? override : undefined;
+        if (turnOff) {
+          // An off alias can reach the encoder as an enabled request. Keep
+          // a provider-specific scalar only if explicit off would send it.
+          const scalar = payload.reasoning_effort;
+          offEffort ??=
+            typeof scalar === "string" &&
+            (scalar === "none" ||
+              scalar === "off" ||
+              scalar === resolveOpenAIRequestReasoning(model, "off").effort)
+              ? scalar
+              : false;
+          const enabled = configuredSwitch ?? false;
+          if (!keepThinking) {
+            payload.thinking = { type: enabled ? "enabled" : "disabled" };
+          }
+          applySwitch(payload, enabled);
+          if (clearsEffort(scalar)) {
+            return;
+          }
+          const selected = applied ?? (!enabled && offEffort);
+          if (selected) {
+            payload.reasoning_effort = selected;
+          } else {
+            delete payload.reasoning_effort;
+          }
+          return;
+        }
+        if (reasoningEffort) {
+          // Dropping an unsupported scalar must not add an enabled effort
+          // alongside the operator's explicit disabled switch.
+          const keepDisabled =
+            keepThinking && isRecord(configuredThinking) && configuredThinking.type === "disabled";
+          const selected =
+            applied ?? (keepDisabled || configuredSwitch === false ? undefined : effort);
+          if (selected) {
+            // A disabled alias can turn the template off before a mandatory
+            // model replaces it with the minimum allowed effort.
+            if (configuredSwitch !== undefined || (disabled && offTarget && !applied)) {
+              applySwitch(payload, configuredSwitch ?? true);
+            } else {
+              delete payload.enable_thinking;
+            }
+            payload.reasoning_effort = selected;
+            if (!keepThinking) {
+              delete payload.thinking;
+            }
+          } else {
+            delete payload.reasoning_effort;
+            // A proxy that forbids scalar effort may read only its own switch.
+            // Match it to the configured value even after a payload replacement.
+            const enabled = configuredSwitch ?? !keepDisabled;
+            applySwitch(payload, enabled);
+            if (
+              !keepThinking &&
+              (!enabled || !isRecord(payload.thinking) || payload.thinking.type !== "enabled")
+            ) {
+              payload.thinking = { type: enabled ? "enabled" : "disabled" };
+            }
+          }
+        }
+        if (preserveThinking && !keepThinking && configuredSwitch !== false) {
+          payload.thinking = { type: "enabled", clear_thinking: false };
+        }
+      },
+      (payload, restore) => {
+        const scalar = payload.reasoning_effort;
+        const admitted = acceptsEdit(scalar);
+        const scalarOff = scalar === "off" || scalar === "none";
+        // A hook can disable the generated switch directly or through a
+        // scalar. Only optional routes can honor that edit.
+        const switchOnly =
+          reasoningEffort &&
+          !turnOff &&
+          !effort &&
+          configuredSwitch === undefined &&
+          configuredThinking === undefined;
+        const switchOff =
+          switchOnly &&
+          ((admitted && scalarOff) ||
+            ((scalar === undefined || admitted) && switchDisabled(payload)));
+        if (switchOff && !offTarget) {
+          applySwitch(payload, false);
+          payload.thinking = { type: "disabled" };
+          return;
+        }
+        if (
+          switchOff ||
+          disabled ||
+          turnOff ||
+          configuredSwitch === false ||
+          (reasoningEffort !== undefined && (scalar === undefined ? !effort : !admitted))
+        ) {
+          restore();
+          // Repairing the switch must not undo an independent body clear
+          // or a proxy-specific effort admitted by the account.
+          if (clearsEffort(scalar) || (switchOnly && admitted && !scalarOff)) {
+            payload.reasoning_effort = scalar;
+          }
+        } else if (configuredSwitch) {
+          applySwitch(payload, true);
+        }
+      },
+    );
+  };
 }
 
 type SimpleReasoningLevel = NonNullable<NonNullable<Parameters<StreamFn>[2]>["reasoning"]>;
@@ -97,16 +242,22 @@ function readRowDefaultReasoning(compat: unknown): SimpleReasoningLevel | undefi
 }
 
 function wrapZaiSimpleCompletionStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
-  // Direct completion wrappers are prepared once and reused across requests.
   return (model, context, options) => {
     const selectedReasoning =
       options?.reasoning ?? ctx.thinkingLevel ?? readRowDefaultReasoning(model.compat);
     const thinkingLevel =
       selectedReasoning ??
       resolveThinkingProfile({ provider: ctx.provider, modelId: model.id }).defaultLevel;
+    // The direct transport treats missing reasoning as disabled. A binary on default needs
+    // the same option as explicit on. Scalar levels are encoded by the wrapper instead.
+    const forwarded =
+      selectedReasoning ??
+      (thinkingLevel === "low" && !resolveZaiReasoningEffort(model.id, thinkingLevel)
+        ? thinkingLevel
+        : undefined);
     const nextOptions =
-      options?.reasoning === undefined && selectedReasoning && selectedReasoning !== "adaptive"
-        ? { ...options, reasoning: selectedReasoning }
+      options?.reasoning === undefined && forwarded && forwarded !== "adaptive"
+        ? { ...options, reasoning: forwarded }
         : options;
     return wrapZaiStreamFn({ ...ctx, modelId: model.id, thinkingLevel })(
       model,
@@ -269,7 +420,6 @@ export default defineSingleProviderPluginEntry({
               const def = buildZaiModelDefinition({ id: modelId });
               return {
                 name: def.name,
-                // Native models must never fall through to the OpenAI SDK's default host.
                 baseUrl: ctx.providerConfig?.baseUrl ?? template?.baseUrl ?? resolveZaiBaseUrl(),
                 api: "openai-completions",
                 provider: PROVIDER_ID,
@@ -302,6 +452,7 @@ export default defineSingleProviderPluginEntry({
       dropReasoningFromHistory: false,
     }),
     prepareExtraParams: (ctx) => defaultToolStreamExtraParams(ctx.extraParams),
+    resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
     wrapStreamFn: wrapZaiStreamFn,
     wrapSimpleCompletionStreamFn: wrapZaiSimpleCompletionStreamFn,
     resolveThinkingProfile,

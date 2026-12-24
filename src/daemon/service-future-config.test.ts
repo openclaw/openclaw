@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { testApi as configGuardTestApi } from "../cli/program/config-guard.js";
 import { registerPreActionHooks } from "../cli/program/preaction.js";
 import * as startupPreflight from "../commands/startup-config-preflight.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import * as configObservation from "../config/io.observe.js";
 import { isVerbose, setVerbose } from "../globals.js";
 import { makeTempWorkspace } from "../test-helpers/workspace.js";
@@ -58,7 +58,6 @@ it.each([
       process.env.HOME = tempHome;
       process.env.OPENCLAW_STATE_DIR = stateDir;
       process.env.OPENCLAW_CONFIG_PATH = configPath;
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
 
       const service = resolve();
@@ -91,7 +90,6 @@ it.each([
       setVerbose(originalVerbose);
       configGuardTestApi.resetConfigGuardStateForTests();
       envSnapshot.restore();
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
       await fs.rm(tempHome, { recursive: true, force: true });
     }

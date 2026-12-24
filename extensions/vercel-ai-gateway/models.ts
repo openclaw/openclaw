@@ -110,7 +110,6 @@ function getStaticFallbackModel(id: string): ModelDefinitionConfig | undefined {
   return fallback ? buildStaticModelDefinition(fallback) : undefined;
 }
 
-/** Builds runtime metadata for models returned by the live gateway catalog. */
 export function resolveVercelAiGatewayDynamicModel(modelId: string): ModelDefinitionConfig {
   return (
     getStaticFallbackModel(modelId) ?? {

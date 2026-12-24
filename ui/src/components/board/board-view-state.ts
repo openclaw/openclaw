@@ -14,6 +14,7 @@ import {
   resize,
   type BoardGridItem,
 } from "../../lib/board/grid.ts";
+import { isPluginPage } from "../../lib/board/plugin-page.ts";
 import type { BoardOp, BoardSnapshot, BoardWidget } from "../../lib/board/types.ts";
 import type { BoardViewCallbacks, BoardWidgetFrameUrl } from "../../lib/board/view-types.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -81,7 +82,6 @@ export function createBoardViewState(
   host: BoardViewElement,
   cells: () => SolidBridgeElement<BoardWidgetCellProps, BoardWidgetCellMethods>[],
 ) {
-  // Pointer identity and mutation admission must be visible within the same event turn.
   let gesture: BoardPointerGesture | null = null;
   let gestureListeners: (() => void)[] = [];
   let grid: HTMLElement | undefined;
@@ -145,8 +145,6 @@ export function createBoardViewState(
       before?.session.agentId !== props.session.agentId ||
       before?.session.sessionKey !== props.session.sessionKey ||
       before?.snapshot?.sessionKey !== props.snapshot?.sessionKey;
-    // A report placement belongs to both tabs of the held board; geometry
-    // previews still reset on tab switches. A replacement view or snapshot wins.
     if (
       ownerChanged ||
       snapshotChanged ||
@@ -166,7 +164,6 @@ export function createBoardViewState(
       mutationRequestId += 1;
       mutationPending = local.mutationPending = false;
     }
-    // Recovery reads can publish unchanged state after a failed mutation.
     if (ownerChanged || before?.snapshot?.revision !== props.snapshot?.revision) {
       local.mutationFailure = undefined;
     }
@@ -209,7 +206,6 @@ export function createBoardViewState(
     await Promise.all(cells().map((cell) => cell.teardown()));
   }
 
-  // Readiness is sampled after a cell commit; this callback owns no subscription.
   const reconcileInitialPresentation = (): void => {
     if (
       presentation.initialLoading &&
@@ -251,8 +247,6 @@ export function createBoardViewState(
           })
         : undefined;
     mutationPending = true;
-    // Child cells have independent bridge roots. Keep busy publication outside
-    // an action so a held mutation cannot hold their disabled-control updates.
     update((local) => {
       local.mutationFailure = undefined;
       local.mutationPending = true;
@@ -275,8 +269,6 @@ export function createBoardViewState(
           update((local) => {
             local.mutationPending = false;
             local.commandGeometry = undefined;
-            // The reply can beat the matching refresh. Keep accepted placement
-            // through other commands, but never restore it over a replacement view.
             if (!accepted && placements && local.reportPlacements === placements) {
               local.reportPlacements = priorPlacements;
             }
@@ -285,8 +277,6 @@ export function createBoardViewState(
         }
       }
     })();
-    // Observe only the settled rejection; pending reads would hold the shared
-    // grid presentation and its cell lifecycle updates.
     void completion.catch(() => {
       if (requestId === mutationRequestId && sessionKey === props.snapshot?.sessionKey) {
         update((local) => {
@@ -377,11 +367,15 @@ export function createBoardViewState(
           : undefined;
       return moveWidget(widget, position, tabId, preview);
     },
-    resizeTo: (widget, w, h, source) => resizeWidget(widget, w, h, "fixed", source === "preset"),
+    resizeTo: (widget, w, h, source) =>
+      resizeWidget(
+        widget,
+        w,
+        h,
+        source === "preset" && isPluginPage([{ ...widget, sizeW: w }]) ? "auto" : "fixed",
+        source === "preset",
+      ),
     setHeightMode: async (widget, mode) => {
-      // Pin the content-derived height rather than stale stored sizeH, within
-      // the fixed grid bound. A taller touch/document auto card shrinks to that
-      // existing bound when switched to fixed height.
       const sizeH =
         mode === "fixed"
           ? effectiveBoardWidgetRows(
@@ -397,8 +391,6 @@ export function createBoardViewState(
       if (!widget || widget.contentKind !== "html") {
         return;
       }
-      // Any pixel change matters: the cell renders the exact reported height,
-      // not just the quantized row span.
       update((local) => {
         if (local.contentHeights[name]?.height !== height) {
           local.contentHeights[name] = { height, revision: widget.revision };
@@ -498,9 +490,7 @@ export function createBoardViewState(
       if (event.currentTarget instanceof HTMLElement) {
         event.currentTarget.setPointerCapture?.(event.pointerId);
       }
-    } catch {
-      // Synthetic pointers and detached test targets cannot be captured.
-    }
+    } catch {}
     const items = boardWidgetGridItems(
       orderedWidgets(layoutWidgets(), tab.tabId),
       contentHeights,
@@ -576,7 +566,6 @@ export function createBoardViewState(
     if (!bounds) {
       return undefined;
     }
-    // Reorder against the current preview so a moved card cannot undo its drop.
     const targetName = pointer?.closest<HTMLElementTagNameMap["openclaw-board-widget-cell"]>(
       "openclaw-board-widget-cell",
     )?.widget?.name;
@@ -629,8 +618,6 @@ export function createBoardViewState(
         if (!result.hoverTabId && position === originalOrder) {
           return;
         }
-        // The grid already showed this placement during the drag. Keep just its
-        // geometry until settlement; do not move a live document between tabs speculatively.
         if (!result.hoverTabId) {
           local.drop = { items: result.items };
         }

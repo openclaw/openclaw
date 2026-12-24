@@ -1,28 +1,33 @@
 import { Show } from "solid-js";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import type {
-  BindComposerActionMenu,
+  BindPluginActions,
   ControlUiComposerDraft,
 } from "../../../plugins/control-ui-actions.ts";
+import { currentAttachments } from "./chat-attachment-draft.ts";
 import { getChatComposerState } from "./chat-composer-state.ts";
 import type { ChatComposerProps } from "./chat-composer-types.ts";
 
 type ComposerPluginProps = Pick<
   ChatComposerProps,
-  "paneId" | "draft" | "getDraft" | "onDraftChange" | "sessionKey" | "currentAgentId"
+  | "paneId"
+  | "draft"
+  | "getDraft"
+  | "onDraftChange"
+  | "attachments"
+  | "getAttachments"
+  | "pendingAttachmentReads"
+  | "getPendingAttachmentReads"
+  | "sessionKey"
+  | "currentAgentId"
 >;
 
-/**
- * Plugin composer contributions for one pane: text actions and composer accessories above the
- * input, or icon actions in its toolbar.
- */
 export function ChatComposerPluginContributions(props: {
   kind: "composer" | "composer-toolbar";
   composer: ComposerPluginProps;
   presented: boolean;
-  /** Composer kind only: false when no toolbar exists, so icon actions render as text buttons. */
   toolbar?: boolean;
-  bindActionMenu?: BindComposerActionMenu;
+  bindActionMenu?: BindPluginActions;
 }) {
   const application = useOptionalApplication();
   const handle: ControlUiComposerDraft = {
@@ -30,6 +35,10 @@ export function ChatComposerPluginContributions(props: {
       return props.composer.draft;
     },
     getDraft: () => props.composer.getDraft?.() ?? props.composer.draft,
+    hasAttachments: () =>
+      currentAttachments(props.composer).length > 0 ||
+      (props.composer.getPendingAttachmentReads?.() ?? props.composer.pendingAttachmentReads ?? 0) >
+        0,
     onDraftChange: (next) => props.composer.onDraftChange(next),
     tasks: () => getChatComposerState(props.composer.paneId).tasks(),
     loadTasks: () => getChatComposerState(props.composer.paneId).loadTasks(),

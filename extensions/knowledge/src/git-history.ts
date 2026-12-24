@@ -5,7 +5,6 @@ import { inspectEvidence, type OriginalSink } from "./evidence-files.js";
 import type { Evidence } from "./model.js";
 import { PublicationFiles } from "./publication-files.js";
 
-// Backslash or any C0 control character.
 const UNSAFE_PATH_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
 
 export type GitChange = { path: string; raw: string | null; fileHash?: string };
@@ -16,9 +15,7 @@ export type GitBatch = {
   at: string;
 };
 const ORIGINAL_MAX_BYTES = 100 * 1024 * 1024;
-/** Bound original bytes prepared for one atomic bulk publication. */
 export const CLAIM_GROUP_ORIGINAL_BYTES = 16 * 1024 * 1024;
-/** Bound both bytes and row count in the physical vault's pending Git outbox. */
 export const PENDING_ORIGINAL_CHUNKS = 4096;
 type ReadOriginal = (hash: string, sink: OriginalSink) => boolean;
 
@@ -45,15 +42,11 @@ export function isMediaOriginal(file: Evidence): boolean {
   );
 }
 
-/** Automatic observation omits large files. Bulk publication rejects oversized groups. */
 export function checkpointOriginal(file: Evidence, size: number): boolean {
   return size < ORIGINAL_MAX_BYTES && !isMediaOriginal(file);
 }
 export class GitUnavailable extends Error {}
 
-/** Local Git only. Exact blobs, isolated staging, no filters/hooks/signing/remotes.
- * The durable checkpoint ref and branch advance in a single ref transaction.
- * SQLite may retry after any boundary without creating another commit. */
 export class GitHistory {
   private readonly gitDir: string;
   constructor(
@@ -62,7 +55,6 @@ export class GitHistory {
   ) {
     this.gitDir = path.join(root, ".git");
   }
-  // `timeout` scales with batch size for commands that process many paths.
   private command(
     args: string[],
     input?: string,
@@ -133,7 +125,7 @@ export class GitHistory {
     );
   }
   private repository() {
-    void new PublicationFiles(this.root); // Reject redirected vault roots before Git touches them.
+    void new PublicationFiles(this.root);
     let stat: fs.Stats | undefined;
     try {
       stat = fs.lstatSync(this.gitDir);
@@ -170,7 +162,6 @@ export class GitHistory {
         throw new Error("Local Git history is waiting for the active merge/rebase to finish.");
       }
     }
-    // Preserve existing local exclusions; never put recovery payloads in history.
     const info = path.join(this.gitDir, "info");
     if (
       fs.existsSync(info) &&
@@ -202,7 +193,6 @@ export class GitHistory {
     for (const line of this.git(args, undefined, env).split("\0").filter(Boolean)) {
       const tab = line.indexOf("\t"),
         fields = line.slice(0, tab).split(" ");
-      // ls-tree: mode type oid; ls-files: mode oid stage.
       entries.set(
         line.slice(tab + 1),
         `${fields[0]} ${fields[1] === "blob" || fields[1] === "tree" || fields[1] === "commit" ? fields[2] : fields[1]}`,
@@ -210,7 +200,6 @@ export class GitHistory {
     }
     return entries;
   }
-  /** Hash the exact journal bytes and verified originals together in a private staging directory. */
   private apply(changes: GitChange[], index: string, scratch: string, readOriginal?: ReadOriginal) {
     const budget = (n: number) => 10000 + 20 * n;
     const oids = new Map<GitChange, string>();
@@ -285,7 +274,6 @@ export class GitHistory {
     if (staged.size) {
       writeBlobs();
     }
-    // Paths were validated in checkpoint(): no control characters, so tab/newline framing is safe.
     const removals = changes.filter((c) => !c.fileHash && c.raw === null).map((c) => c.path);
     if (removals.length) {
       this.git(
@@ -310,8 +298,6 @@ export class GitHistory {
     }
     return new Map(changes.map((c) => [c.path, oids.has(c) ? `100644 ${oids.get(c)}` : undefined]));
   }
-  /** Synchronize only unstaged paths; retain all pre-existing staged content.
-   * A crash before this cosmetic step can be retried from the checkpoint ref. */
   private synchronizeIndex(
     changes: GitChange[],
     parent: string,
@@ -336,8 +322,6 @@ export class GitHistory {
       const before = parent
         ? this.entries(["ls-tree", "-r", "-z", parent])
         : new Map<string, string>();
-      // The checkpoint already owns the exact blobs, including on replay. Reuse
-      // that tree instead of writing and hashing the batch a second time.
       const entries = changes
         .filter((c) => staged.get(c.path) === before.get(c.path))
         .map((c) => `${committed.get(c.path) ?? `0 ${"0".repeat(commit.length)}`}\t${c.path}`);
@@ -420,7 +404,6 @@ export class GitHistory {
         );
         hook("after-git-ref");
       }
-      // Do not adjust the index against a branch that has since moved.
       if (this.git(["rev-parse", "--verify", "HEAD"]) === commit) {
         this.synchronizeIndex(
           batch.changes,

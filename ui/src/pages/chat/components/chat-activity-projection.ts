@@ -154,8 +154,6 @@ function collectActivityGroup(
       preparedByCard.set(card, item);
     }
   }
-  // Successful waits are transport coordination, not completed narration. Per-ID
-  // errors (not found, not owned) have no completion row, so their wait stays.
   const errorWaits = new Set<ReturnType<typeof readPreparedActivity>[number]>();
   for (const card of cards) {
     if (
@@ -164,7 +162,6 @@ function collectActivityGroup(
     ) {
       continue;
     }
-    // Live results carry the errors; persisted ones may keep only the compact count.
     const recorded = card.subagentCollectionErrors;
     const live = readCollectionErrorCount({
       ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
@@ -324,8 +321,6 @@ export function segmentActivityGroup<State extends ActivityStructure>(
   state: State,
   inlineCommands = Boolean(options.inlineCommands),
 ) {
-  // Keyed entries can still render the previous snapshot while their parent updates.
-  // Operations and their object-keyed maps belong to the same projection.
   const context = { state, groups, options };
   const result: Array<{
     key: string;
@@ -356,7 +351,6 @@ export function segmentActivityGroup<State extends ActivityStructure>(
           ? ("stop" as const)
           : undefined;
     const previous = result.at(-1);
-    // An absorbed notice's name must remain visible even when other stops have no names.
     const coalescible =
       !(stop && operation?.card.recordedStopName) &&
       ((launch
@@ -424,7 +418,6 @@ export function segmentActivityGroup<State extends ActivityStructure>(
           previous.coalescible = false;
         }
       }
-      // A mixed command/edit envelope keeps its native inline presentation.
       const inline =
         inlineCommands && operations.some((operation) => isInlineCommandCard(operation.card));
       const nativeMessage =
@@ -507,14 +500,12 @@ export function segmentActivityGroup<State extends ActivityStructure>(
       }
     }
   }
-  // Appending a lifecycle card must not close the activity the reader already opened.
   if (result[0] && !result[0].standalone) {
     result[0].key = context.state.firstGroup.key;
   }
   return result;
 }
 
-/** Expansion and rendering use the same visible segments, including lifecycle barriers. */
 export function* activityDisclosureCalls(
   items: readonly SystemEventRenderItem[],
   bubbleMode = false,
@@ -546,7 +537,6 @@ export function* activityDisclosureCalls(
         let selectedCall: string | undefined;
         for (const entry of segment.entries) {
           const operation = entry.operation?.group ?? entry.message?.operations[0];
-          // The first disclosure retains its original invocation when a wrapper gains children.
           const card =
             segment.key === state.firstGroup.key
               ? (operation?.executionCards?.[0] ?? operation?.card)

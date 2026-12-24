@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create a distributable .skill file from a skill folder."""
+"""Create a distributable .skill archive from a skill folder."""
 
 import os
 import shutil

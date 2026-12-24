@@ -1,4 +1,3 @@
-// Assistant transcript annotations are produced after Markdown inline parsing and text joining.
 import type { MarkdownIt, StateCore, Token } from "markdown-it";
 import {
   findAssistantTranscriptRoleHeaderSpans,
@@ -15,7 +14,6 @@ export type AssistantTranscriptRoleTokenMeta = {
 
 export type AssistantTranscriptRoleImageMeta = {
   assistantTranscriptRoleImage: {
-    /** Parsed visible label; annotation offsets are relative to this text. */
     text: string;
     spans: AssistantTranscriptRoleHeaderSpan[];
   };
@@ -27,7 +25,6 @@ type VisibleTokenProjection = {
 };
 
 type AssistantTranscriptRoleMarkdownOptions = {
-  /** Trusted renderer tokens that contribute structure but no visible text. */
   isStructuralHtmlInline?: (token: Token) => boolean;
 };
 
@@ -78,7 +75,6 @@ function visibleTokenProjection(
   if (token.type === "text" || token.type === "html_inline") {
     return { text: token.content, excludedRanges: [] };
   }
-  // Raw lexemes own their contents but still contribute length to later text offsets.
   if (token.type === "code_inline" || token.type === RAW_HTML_TOKEN_TYPE) {
     return { text: token.content, excludedRanges: [{ start: 0, end: token.content.length }] };
   }
@@ -238,7 +234,6 @@ function removeLinksContainingAssistantTranscriptRoles(tokens: Token[]): Token[]
   return result;
 }
 
-/** Adds semantic transcript-role tokens to assistant-authored Markdown only. */
 export function markdownItAssistantTranscriptRoles(
   md: MarkdownIt,
   options: AssistantTranscriptRoleMarkdownOptions = {},

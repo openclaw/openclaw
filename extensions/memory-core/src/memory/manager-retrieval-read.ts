@@ -44,12 +44,10 @@ const corpusFacts = new WeakMap<
   { revision: number; memory: boolean; sessions: boolean; hasSemanticChunks: boolean }
 >();
 
-/** One bounded snapshot; retained text and embeddings never cross this boundary. */
 export function readMemoryDatabaseFacts(
   db: EngineConnection,
   hasVectorTable = tableExists(db, MEMORY_INDEX_VECTOR_TABLE),
 ): MemoryDatabaseFacts {
-  // A rolled-back revision can be reused. Only retain committed snapshots.
   const committed = !db.isTransaction;
   const retained = committed ? corpusFacts.get(db) : undefined;
   const query = getNodeSqliteKysely<{

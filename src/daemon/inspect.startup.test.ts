@@ -41,7 +41,6 @@ let root: string;
 
 beforeEach(async () => {
   vi.mocked(spawnSync).mockReset();
-  // A UNC spelling also resolves to a real fixture directory on POSIX hosts.
   root = await fs.mkdtemp(
     nativePlatform === "win32"
       ? path.join(os.tmpdir(), "openclaw-startup-")
@@ -300,7 +299,6 @@ describe("Startup entries", () => {
     for (const [key, value] of Object.entries(environment())) {
       vi.stubEnv(key, value);
     }
-    // Keep the synthetic account eligible; discovery, parsing, and reporting stay real.
     vi.spyOn(configPaths, "isDefaultInstallIdentity").mockReturnValue(true);
     vi.spyOn(doctorServicePolicy, "shouldManageGatewayService").mockResolvedValue(true);
     const notes = vi.spyOn(terminalNote, "note").mockImplementation(() => {});

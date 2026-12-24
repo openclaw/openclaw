@@ -5,7 +5,10 @@ import type { WorkerLifecycle } from "./worker-lifecycle.js";
 import { createWorkerComputeCapacity } from "./worker-task-capacity.js";
 import type { WorkerPoolMemoryBudget, WorkerTaskHost } from "./worker-task-host.js";
 import { WorkerTaskPoolCore } from "./worker-task-pool-core.js";
-import type { WorkerTaskPoolOptions } from "./worker-task-pool.types.js";
+import type {
+  WorkerTaskPoolOptions,
+  WorkerTaskPoolOwnerOptions,
+} from "./worker-task-pool.types.js";
 
 class FixtureWorker extends EventEmitter implements WorkerLifecycle {
   readonly inputs: Array<{ taskId: number; input: unknown }> = [];
@@ -60,6 +63,7 @@ function createPool(
   budget: WorkerPoolMemoryBudget | undefined,
   maxWorkers = 2,
   options: Partial<WorkerTaskPoolOptions<string>> = {},
+  ownerOptions?: WorkerTaskPoolOwnerOptions,
 ) {
   const workers: FixtureWorker[] = [];
   const createMemoryBudget = vi.fn((): WorkerPoolMemoryBudget | undefined => budget);
@@ -94,6 +98,8 @@ function createPool(
       ...options,
     },
     host,
+    undefined,
+    ownerOptions,
   );
   pools.push(pool);
   return { pool, workers, host, createMemoryBudget };
@@ -204,20 +210,51 @@ it("starts admitted growth and releases it after that worker exits", async () =>
   expect(budget.releaseGrowth).toHaveBeenCalledWith(1);
 });
 
+it.each([
+  { admitted: false, runningWorkers: 1 },
+  { admitted: true, runningWorkers: 2 },
+])(
+  "asks the memory budget before adding a worker for a stalled task (admitted: $admitted)",
+  async ({ admitted, runningWorkers }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const budget = createBudget(() => admitted);
+    const { pool, workers } = createPool(
+      budget,
+      1,
+      {},
+      { stalledTasks: { afterMs: 1_000, extraWorkers: 1 } },
+    );
+    const stalled = pool.run("stalled", {});
+    const waiting = pool.run("waiting", {});
+    await settle();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(budget.admitGrowth).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(budget.admitGrowth).toHaveBeenCalledOnce();
+    expect(workers).toHaveLength(runningWorkers);
+    expect(budget.waitStarted).toHaveBeenCalledTimes(admitted ? 0 : 1);
+    expect(budget.reservePointReadFloor).not.toHaveBeenCalled();
+    workers[0]!.reply();
+    await expect(stalled).resolves.toBe("stalled");
+    await settle();
+    workers.find((worker) => worker.inputs.at(-1)?.input === "waiting")!.reply();
+    await expect(waiting).resolves.toBe("waiting");
+  },
+);
+
 it("keeps the point-read lane mandatory and out of bulk use", async () => {
   const budget = createBudget(() => false);
   const { pool, workers } = createPool(budget);
   const bulk = pool.run("bulk", {});
   const pointRead = pool.run("point", { pointRead: true });
   await settle();
-  // The point read gets its own lane without a growth admission.
   expect(workers).toHaveLength(2);
   expect(budget.reservePointReadFloor).toHaveBeenCalledOnce();
   workers[1]!.reply();
   await expect(pointRead).resolves.toBe("point");
   const nextBulk = pool.run("next bulk", {});
   await settle();
-  // The idle point-read worker is not bulk capacity while growth is refused.
   expect(workers[1]!.inputs).toHaveLength(1);
   expect(budget.waitStarted).toHaveBeenCalledOnce();
   workers[0]!.reply();
@@ -234,13 +271,11 @@ it("rebinds to the host's current policy after the previous one was replaced", a
   await settle();
   workers.forEach((worker) => worker.reply());
   await Promise.all(runs);
-  // An in-process restart chose standard: the old lean policy no longer applies.
   lean.isCurrent.mockReturnValue(false);
   expect(createMemoryBudget).toHaveBeenCalledOnce();
   createMemoryBudget.mockReturnValue(undefined);
   const next = [pool.run("a", {}), pool.run("b", {})];
   await settle();
-  // The pool asked for the current policy instead of charging the retired ledger.
   expect(createMemoryBudget.mock.calls.length).toBeGreaterThan(1);
   expect(lean.releaseGrowth).not.toHaveBeenCalled();
   expect(lean.admitGrowth).toHaveBeenCalledOnce();

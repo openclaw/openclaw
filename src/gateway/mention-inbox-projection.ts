@@ -27,7 +27,6 @@ export type ProcessedSource = {
   key: string;
   sequence: number;
   expiresAt: number;
-  /** Null retains consumption after dismissal, eviction, or intentional non-delivery. */
   recipients: Map<string, StoredMention | null>;
 };
 
@@ -132,7 +131,6 @@ export function createMentionMutationProjection(
     draft.items.set(item.id, copy);
     indexMentionItem(draft, copy, false);
   };
-  // One input adds at most this many items; cohort evictions also reduce global demand.
   const oldest = state.items.values();
   for (let index = 0; index < MAX_HUMAN_MENTIONS; index++) {
     const item = oldest.next().value;
@@ -242,7 +240,6 @@ export function indexMentionItem(draft: InboxState, item: StoredMention, trim = 
 
 export function expireMentionItems(draft: InboxState, now: number): void {
   const { processed, dirtySources, nextExpiryAt } = draft;
-  // Retention is bounded, but scanning it on every read and delivery makes a burst quadratic.
   if (now < nextExpiryAt) {
     return;
   }
@@ -286,7 +283,6 @@ export function reconcileMentionProfiles(
         continue;
       }
       const previous = recipients.get(canonical);
-      // An acknowledgement remains acknowledged when two aliases become one person.
       if (item === null && previous) {
         items.delete(previous.id);
         recipients.set(canonical, null);
@@ -298,8 +294,6 @@ export function reconcileMentionProfiles(
   }
   itemsByProfile.clear();
   for (const item of items.values()) {
-    // An unresolved display can mean a transient read failure, not a deleted profile.
-    // Current authorization hides it; original retention still owns durable deletion.
     indexMentionItem(draft, item);
   }
 }

@@ -4,10 +4,15 @@ import type { AgentToolResult } from "./runtime/index.js";
 
 const INTERNAL_EXECUTION_CONTROL = Symbol("openclawInternalExecutionControl");
 
+type Paused = { args: unknown; hookAdjustment?: { input: unknown; output: unknown } };
+
 type InternalExecutionControl = {
   [INTERNAL_EXECUTION_CONTROL]: true;
-  ready: Promise<unknown>;
-  pause: (args: unknown) => Promise<{ launch: boolean; start?: () => void }>;
+  ready: Promise<Paused>;
+  pause: (
+    args: unknown,
+    hookAdjustment?: Paused["hookAdjustment"],
+  ) => Promise<{ launch: boolean; start?: () => void }>;
   launch: (start?: () => void) => void;
   dispose: () => void;
 };
@@ -27,13 +32,13 @@ export function createInternalExecutionPreparer(
   ) => Promise<AgentToolResult<unknown>>,
 ): InternalToolExecutionPreparer {
   return async (params) => {
-    const ready = createDeferredCore<unknown>();
+    const ready = createDeferredCore<Paused>();
     const decision = createDeferredCore<{ launch: boolean; start?: () => void }>();
     const control: InternalExecutionControl = {
       [INTERNAL_EXECUTION_CONTROL]: true,
       ready: ready.promise,
-      pause: (args) => {
-        ready.resolve(args);
+      pause: (args, hookAdjustment) => {
+        ready.resolve(hookAdjustment ? { args, hookAdjustment } : { args });
         return decision.promise;
       },
       launch: (start) => decision.resolve({ launch: true, start }),
@@ -41,7 +46,7 @@ export function createInternalExecutionPreparer(
     };
     const execution = startExecution(params, control);
     const settled = await Promise.race([
-      control.ready.then((args) => ({ kind: "ready" as const, args })),
+      control.ready.then((paused) => ({ kind: "ready" as const, ...paused })),
       execution.then(
         (result) => ({ kind: "result" as const, result }),
         (error: unknown) => ({ kind: "error" as const, error }),
@@ -61,6 +66,7 @@ export function createInternalExecutionPreparer(
     return {
       kind: "ready",
       args: settled.args,
+      ...(settled.hookAdjustment ? { hookAdjustment: settled.hookAdjustment } : {}),
       execute(start) {
         if (!disposed) {
           control.launch(start);
