@@ -46,6 +46,7 @@ type GoogleOauthTokenResponsePayload = {
 
 const GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_VERTEX_OAUTH_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
+const GOOGLE_VERTEX_AUTHLIB_RETRY_BACKOFF_MS = 250;
 const GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS = 30_000;
 // Hold tokens slightly less long than reported expiry (Google's recommendation
 // is a 60s buffer) so we don't ship a request that's already revoked when it
@@ -316,12 +317,18 @@ function shouldGunzipGoogleOauthTokenResponse(
     .includes("gzip");
 }
 
-async function resolveGoogleVertexAccessTokenViaGoogleAuth(
+function isGoogleAuthTimeoutError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "TimeoutError";
+}
+
+async function requestGoogleAuthAccessToken(
   adcConfig: GoogleAdcConfig | undefined,
   identity: string,
-): Promise<string> {
-  // Lazy-import + cache so we don't pay the google-auth-library load cost on
-  // gateway startup; only when we actually need a non-authorized_user token.
+  timeoutMs: number,
+): Promise<string | null | undefined> {
+  if (timeoutMs <= 0) {
+    throw new DOMException("request timed out", "TimeoutError");
+  }
   if (cachedGoogleAuthClient?.identity !== identity) {
     cachedGoogleAuthClient = {
       identity,
@@ -330,7 +337,6 @@ async function resolveGoogleVertexAccessTokenViaGoogleAuth(
           new GoogleAuth({
             scopes: [GOOGLE_VERTEX_OAUTH_SCOPE],
             ...(adcConfig ? { credentials: adcConfig } : {}),
-            // WIF STS and GCE metadata also need the owner-level deadline below.
             clientOptions: {
               transporterOptions: { timeout: GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS },
             },
@@ -339,26 +345,50 @@ async function resolveGoogleVertexAccessTokenViaGoogleAuth(
     };
   }
   const authClient = cachedGoogleAuthClient;
-  const auth = await authClient.promise;
-
-  // Some google-auth-library ADC implementations bypass the configured Gaxios
-  // transporter, so this owner-level deadline also bounds STS and metadata paths.
-  let token: string | null | undefined;
   try {
-    token = await withTimeout(auth.getAccessToken(), GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS, {
+    const auth = await authClient.promise;
+    return await withTimeout(auth.getAccessToken(), timeoutMs, {
       createError: () => new DOMException("request timed out", "TimeoutError"),
     });
   } catch (error) {
-    // The dependency coalesces in-flight refreshes. Drop only this timed-out
-    // client so a recovered identity endpoint gets a fresh attempt next time.
-    if (
-      error instanceof DOMException &&
-      error.name === "TimeoutError" &&
-      cachedGoogleAuthClient === authClient
-    ) {
+    if (cachedGoogleAuthClient === authClient) {
       cachedGoogleAuthClient = undefined;
     }
     throw error;
+  }
+}
+
+async function resolveGoogleVertexAccessTokenViaGoogleAuth(
+  adcConfig: GoogleAdcConfig | undefined,
+  identity: string,
+  assertCurrent: () => void,
+): Promise<string> {
+  const deadlineAt = Date.now() + GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS;
+  let token: string | null | undefined;
+  try {
+    token = await requestGoogleAuthAccessToken(
+      adcConfig,
+      identity,
+      GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS,
+    );
+  } catch (error) {
+    if (isGoogleAuthTimeoutError(error)) {
+      throw error;
+    }
+    const remainingBeforeBackoffMs = deadlineAt - Date.now();
+    if (remainingBeforeBackoffMs <= GOOGLE_VERTEX_AUTHLIB_RETRY_BACKOFF_MS) {
+      throw error;
+    }
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, GOOGLE_VERTEX_AUTHLIB_RETRY_BACKOFF_MS);
+      timer.unref?.();
+    });
+    assertCurrent();
+    const remainingForRetryMs = deadlineAt - Date.now();
+    if (remainingForRetryMs <= 0) {
+      throw error;
+    }
+    token = await requestGoogleAuthAccessToken(adcConfig, identity, remainingForRetryMs);
   }
   const normalized = normalizeOptionalString(token);
   if (!normalized) {
@@ -417,7 +447,7 @@ export async function resolveGoogleVertexAuthorizedUserHeaders(
           identity,
           assertCurrent,
         })
-      : await resolveGoogleVertexAccessTokenViaGoogleAuth(adcConfig, identity);
+      : await resolveGoogleVertexAccessTokenViaGoogleAuth(adcConfig, identity, assertCurrent);
   assertCurrent();
   // Google auth gives the explicit billing project precedence over ADC metadata.
   const quotaProject =
