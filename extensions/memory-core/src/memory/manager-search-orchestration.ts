@@ -367,6 +367,13 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           indexIdentity = refreshSearchIdentity();
         }
       }
+      const formatUpgradePendingKeywordOnly = (state: MemoryIndexIdentityState): boolean =>
+        state.status === "mismatched" &&
+        state.owner === "openclaw" &&
+        state.versionOrder === "older" &&
+        (state.chunkingVersionOnly === true || state.lexicalCompatible === true) &&
+        this.fts.enabled &&
+        this.fts.available;
       const shouldRepairConfiguration =
         searchSyncEnabled && canRepairIndexConfiguration(indexIdentity, indexState.meta);
       const shouldRepairIdentity =
@@ -390,26 +397,39 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         if (shouldRepairIdentity) {
           this.recordAutomaticRebuild();
         }
-        await this.syncAdmitted(
-          { reason: "search" },
-          { allowEmbeddingBootstrapFallback: true },
-        ).catch((err: unknown) => {
-          if (shouldUpgradeProviderKey || shouldPropagateSearchSyncError(err)) {
-            throw err;
-          }
-          log.warn(`memory sync failed (search-identity-repair): ${formatErrorMessage(err)}`);
-        });
+        // One-shot CLI managers close after the search, so only long-lived ones can defer.
+        // Changed weights are not a format upgrade: wait, or semantic matches go missing.
+        if (
+          this.purpose === "default" &&
+          indexIdentity.status === "mismatched" &&
+          indexIdentity.code !== "embedding_weights" &&
+          formatUpgradePendingKeywordOnly(indexIdentity)
+        ) {
+          void this.runInBackgroundContext(() =>
+            this.withManagerOperation(() =>
+              this.syncAdmitted(
+                { reason: "search" },
+                { allowEmbeddingBootstrapFallback: true, background: true },
+              ),
+            ),
+          ).catch((err: unknown) => {
+            log.warn(`memory sync failed (search-identity-repair): ${formatErrorMessage(err)}`);
+          });
+        } else {
+          await this.syncAdmitted(
+            { reason: "search" },
+            { allowEmbeddingBootstrapFallback: true },
+          ).catch((err: unknown) => {
+            if (shouldUpgradeProviderKey || shouldPropagateSearchSyncError(err)) {
+              throw err;
+            }
+            log.warn(`memory sync failed (search-identity-repair): ${formatErrorMessage(err)}`);
+          });
+        }
         indexState = await readIndexState();
       }
       const repairedIndexIdentity =
         shouldRepairIdentity || shouldUpgradeProviderKey ? refreshSearchIdentity() : indexIdentity;
-      const formatUpgradePendingKeywordOnly = (state: MemoryIndexIdentityState): boolean =>
-        state.status === "mismatched" &&
-        state.owner === "openclaw" &&
-        state.versionOrder === "older" &&
-        (state.chunkingVersionOnly === true || state.lexicalCompatible === true) &&
-        this.fts.enabled &&
-        this.fts.available;
       if (repairedIndexIdentity.status !== "valid") {
         if (!formatUpgradePendingKeywordOnly(repairedIndexIdentity)) {
           return [];

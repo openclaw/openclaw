@@ -46,6 +46,11 @@ const stableMultimodal = {
   maxFileBytes: 20 * 1024 * 1024,
 };
 type VersionKey = keyof typeof versions;
+async function waitForBackgroundRebuild(
+  manager: Awaited<ReturnType<typeof fixture.getFreshManager>>,
+) {
+  await (manager as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
+}
 async function closeManager(manager: Awaited<ReturnType<typeof fixture.getFreshManager>>) {
   await manager.close();
   await closeAllMemorySearchManagers();
@@ -285,6 +290,7 @@ it("rebuilds unchanged version 6 content on the first default search", async () 
   const manager = await fixture.getFreshManager(cfg, "default");
   expect(withDatabase(dbPath, readMeta).chunkingVersion).toBe(6);
   expect(await manager.search("alpha", { lexicalOnly: true })).toEqual(alphaResult);
+  await waitForBackgroundRebuild(manager);
   expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
   expect(withDatabase(dbPath, readMeta).chunkingVersion).toBe(MEMORY_CHUNKING_VERSION);
   await closeManager(manager);
@@ -539,7 +545,9 @@ it.each([
     const previousBatches = provider.embedBatchCalls;
     const manager = await fixture.getFreshManager(cfg);
     expect(await manager.search("alpha")).toEqual(alphaResult);
+    await waitForBackgroundRebuild(manager);
     expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+    expect(await manager.search("alpha")).toEqual(alphaResult);
     expect(provider.embedBatchCalls).toBeGreaterThan(previousBatches);
     expect(provider).toMatchObject({
       embeddedBatchTexts: [expect.stringMatching(document)],

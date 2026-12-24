@@ -96,8 +96,12 @@ describe("memory maintenance reindex backoff", () => {
       await reviseMemory("repair");
       const time = clock();
       const embedding = failEmbedding("identity rebuild failed");
-      for (let attempt = 0; attempt < 2; attempt++) {
+      const searchAndSettle = async () => {
         await manager.search("zebra");
+        await (manager as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
+      };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await searchAndSettle();
         expect(embedding).toHaveBeenCalledTimes(1);
       }
       expect(manager.status().lastSyncError).toContain("identity rebuild failed");
@@ -106,7 +110,7 @@ describe("memory maintenance reindex backoff", () => {
       await expect(manager.sync({ reason: "cli" })).rejects.toThrow("identity rebuild failed");
       expect(embedding).toHaveBeenCalledTimes(2);
       time.now += 1_000;
-      await manager.search("zebra");
+      await searchAndSettle();
       expect(embedding).toHaveBeenCalledTimes(2);
 
       fixture.provider.embedBatchPermanentFailure = null;
