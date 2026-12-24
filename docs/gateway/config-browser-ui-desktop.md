@@ -231,6 +231,10 @@ panel. Node sharing is on by default. Native capture requires a separate
 opt-in on the node. Otherwise, start a VNC server on the node's loopback
 address. OpenClaw only starts managed desktops on the Gateway.
 
+Before you enable native sharing on a paired node, upgrade the Gateway to a
+version that supports native desktop sharing. Older Gateways cannot open a
+native stream from an upgraded node. Keep using VNC until you upgrade.
+
 | Node                                                | Where to turn sharing on or off                          |
 | --------------------------------------------------- | -------------------------------------------------------- |
 | macOS app                                           | **Settings → This Mac → Capabilities → Desktop sharing** |

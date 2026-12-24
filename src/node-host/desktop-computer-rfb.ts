@@ -553,7 +553,8 @@ class ComputerRfbStream extends Duplex {
       return { action: "type", text };
     }
     if (!named && !/^[a-z]$/i.test(text!)) {
-      throw protocolError("layout-dependent key chord unsupported");
+      // Consume the matching release without guessing a layout-specific shortcut.
+      return undefined;
     }
     return { action: "key", keys: [...modifiers, named ?? text!].join("+") };
   }

@@ -27,7 +27,7 @@ Agents use the `screen` tool with `action: "desktop_show"` and an `environmentId
 
 For a Gateway or paired node, choose how to share the desktop:
 
-- **Native:** enable [desktop sharing](/gateway/config-browser-ui-desktop#desktop) and set `desktop.host.native: true` on that computer. Use the signed OpenClaw app with Computer Control on macOS, or enable `cua-computer` in the interactive session on Windows or Linux (X11). Pairing does not grant OS permissions. Once authorized, you can view and control the desktop without a separate VNC password or macOS sign-in.
+- **Native:** for a [paired node](/gateway/config-browser-ui-desktop#paired-node-desktops), upgrade the Gateway to a version that supports native sharing first. Enable [desktop sharing](/gateway/config-browser-ui-desktop#desktop) and set `desktop.host.native: true` on that computer. Use the signed OpenClaw app with Computer Control on macOS, or enable `cua-computer` in the interactive session on Windows or Linux (X11). Pairing does not grant OS permissions. Once authorized, you can view and control the desktop without a separate VNC password or macOS sign-in.
 - **VNC:** set up macOS Screen Sharing, Windows TightVNC, or Linux TigerVNC. Check that it shows the **same desktop** the agent controls. An existing server on port `5900` keeps priority and its usual authentication.
 
 Native sharing is off by default. It starts only when the default loopback port refuses the connection and you have not configured an external or managed server. The viewer requests fresh images and supports clicks, completed drags, scrolling, text, and shortcuts with letters or named keys. It cannot resize the desktop, hold arbitrary keys, or use digit or punctuation shortcuts.

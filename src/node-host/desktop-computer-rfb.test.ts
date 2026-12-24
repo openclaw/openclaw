@@ -794,6 +794,30 @@ it("delivers overlapping physical key taps in press order through the viewer", a
   expect(stream.destroyed).toBe(false);
 });
 
+it("ignores unsupported shortcuts without losing the stream or subsequent input", async () => {
+  const { stream, computer } = fixture();
+  await handshake(stream);
+  stream.write(request);
+  await frame(stream);
+  const client = await viewer(stream);
+  client.event("keydown", "Control", "ControlLeft", { ctrlKey: true });
+  for (const [keyValue, code] of [
+    [".", "Period"],
+    ["1", "Digit1"],
+  ] as const) {
+    client.event("keydown", keyValue, code, { ctrlKey: true });
+    client.event("keyup", keyValue, code, { ctrlKey: true });
+  }
+  client.event("keyup", "Control", "ControlLeft");
+  client.text("x");
+  stream.write(request);
+  await frame(stream);
+  expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
+    { action: "type", text: "x", refWidth: 1600, screenIndex: 0 },
+  ]);
+  expect(stream.destroyed).toBe(false);
+});
+
 it("keeps a shortcut intact during passive mouse movement", async () => {
   const { stream, computer } = fixture();
   await handshake(stream);
