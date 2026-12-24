@@ -669,12 +669,17 @@ it.each([
   },
 );
 
-it("matches live wait inputs by turn, call and sampled position, never by sibling text", () => {
+it.each([
+  ["sessions_yield", "sessions_yield", undefined],
+  ["message", "message", "openclaw_direct"],
+  ["message", "openclaw_message", undefined],
+] as const)("matches live wait inputs for %s on the wire as %s", (tool, wireName, namespace) => {
   const row = (type: string, id: string, sequence: number, sampled: number, turn = "t") => ({
     type: "response_item",
     payload: {
       type,
-      name: type === "function_call" ? "sessions_yield" : undefined,
+      name: type === "function_call" ? wireName : undefined,
+      namespace: type === "function_call" ? namespace : undefined,
       call_id: id,
       internal_chat_message_metadata_passthrough: { turn_id: turn },
     },
@@ -687,12 +692,15 @@ it("matches live wait inputs by turn, call and sampled position, never by siblin
   const read = (...rows: object[]) =>
     sampledNativeWaitCalls(
       rows.map((r) => JSON.stringify(r) + "\n").join(""),
-      "t",
-      "yield",
+      { turnId: "t", callId: "yield", tool, namespace },
       new Set(["wait-a", "wait-b"]),
     );
   expect(read(a, answer, later, b)).toEqual(["wait-a"]);
   expect(read(a, b, answer, later)).toEqual(["wait-a"]);
+  expect(read(a, { ...later, payload: { ...later.payload, namespace: "foreign" } })).toEqual([]);
+  expect(read(a, { ...later, payload: { ...later.payload, name: tool + "_other" } })).toEqual([]);
+  expect(read(a, later, later)).toEqual([]);
+  expect(read(a, later, { ...later, payload: { ...later.payload, name: "other" } })).toEqual([]);
   expect(read(b, answer, later)).toEqual([]);
   expect(read(a, a, later)).toEqual([]);
   expect(read(a, { type: "compacted" }, later)).toEqual([]);

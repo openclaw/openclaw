@@ -4,16 +4,17 @@ import {
   root as openSafeFilesystemRoot,
 } from "openclaw/plugin-sdk/file-access-runtime";
 import { resolveCodexAppServerVerifiedLocalHomeDir } from "./auth-start-options.js";
-import { isJsonObject } from "./protocol.js";
+import { isJsonObject, type CodexDynamicToolCallParams } from "./protocol.js";
 import { canResumeCodexRollout } from "./rollout-file-version.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
+
+type WaitInputCall = Pick<CodexDynamicToolCallParams, "turnId" | "callId" | "tool" | "namespace">;
 
 const MAX_LIVE_INPUT_BYTES = 256 * 1024;
 
 export function sampledNativeWaitCalls(
   appended: string,
-  turnId: string,
-  yieldId: string,
+  call: WaitInputCall,
   waits: ReadonlySet<string>,
 ): string[] {
   const outputs = new Map<string, number>();
@@ -37,7 +38,7 @@ export function sampledNativeWaitCalls(
       continue;
     }
     const stamp = item.internal_chat_message_metadata_passthrough;
-    if (!isJsonObject(stamp) || stamp.turn_id !== turnId || !isJsonObject(row.metadata)) {
+    if (!isJsonObject(stamp) || stamp.turn_id !== call.turnId || !isJsonObject(row.metadata)) {
       continue;
     }
     const id = item.call_id;
@@ -50,13 +51,16 @@ export function sampledNativeWaitCalls(
         return [];
       }
       outputs.set(id, seq);
-    } else if (
-      id === yieldId &&
-      item.type === "function_call" &&
-      (item.name === "sessions_yield" || item.name === "openclaw_sessions_yield")
-    ) {
+    } else if (id === call.callId && item.type === "function_call") {
       const seq = row.metadata.sampled_through_sequence;
-      if (sampled !== undefined || typeof seq !== "number" || !Number.isSafeInteger(seq)) {
+      if (
+        (item.namespace ?? null) !== (call.namespace ?? null) ||
+        (item.name !== call.tool &&
+          (call.namespace != null || item.name !== `openclaw_${call.tool}`)) ||
+        sampled !== undefined ||
+        typeof seq !== "number" ||
+        !Number.isSafeInteger(seq)
+      ) {
         return [];
       }
       sampled = seq;
@@ -94,7 +98,7 @@ export async function openNativeWaitInputWindow(resources: StartedCodexAttemptRe
   });
   const start = await safe.open(relative);
   await start.handle.close();
-  return async (turnId: string, yieldId: string, waits: ReadonlySet<string>) => {
+  return async (call: WaitInputCall, waits: ReadonlySet<string>) => {
     const now = await safe.open(relative);
     try {
       const bytes = now.stat.size - start.stat.size;
@@ -109,7 +113,7 @@ export async function openNativeWaitInputWindow(resources: StartedCodexAttemptRe
       if ((await readFileWindowFully(now.handle, buffer, start.stat.size)) !== bytes) {
         return [];
       }
-      return sampledNativeWaitCalls(buffer.toString("utf8"), turnId, yieldId, waits);
+      return sampledNativeWaitCalls(buffer.toString("utf8"), call, waits);
     } finally {
       await now.handle.close();
     }

@@ -20,6 +20,7 @@ import { openNativeWaitInputWindow } from "./native-wait-input.js";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   isJsonObject,
+  type CodexDynamicToolCallParams,
   type CodexServerNotification,
 } from "./protocol.js";
 import { buildCodexLifecycleTerminalMeta } from "./run-attempt-lifecycle-terminal.js";
@@ -149,18 +150,21 @@ export function createCodexAttemptLifecycleController(
     const group = waitCallId ? (wait ? { open: false, waits: [wait] } : undefined) : response.group;
     return group && bindWaitGroup(response, group);
   };
-  const observeYieldInput = async (turnId: string, callId: string, signal: AbortSignal) => {
+  const observeTerminalToolInput = async (
+    call: CodexDynamicToolCallParams,
+    signal: AbortSignal,
+  ) => {
     const pending = resumedWait;
     if (!pending || !liveInput || signal.aborted) {
       return;
     }
     const waits = new Set(pending.waits.keys());
     const read = await liveInput;
-    const observed = await read?.(turnId, callId, waits).catch(() => []);
+    const observed = await read?.(call, waits).catch(() => []);
     if (
       !observed?.length ||
       pending !== resumedWait ||
-      turnId !== turnRuntime.turnIdRef.current ||
+      call.turnId !== turnRuntime.turnIdRef.current ||
       state.completed ||
       acceptedYield ||
       runAbortController.signal.aborted ||
@@ -752,7 +756,7 @@ export function createCodexAttemptLifecycleController(
       pairedWaits.clear();
     },
     recordModelResponseNotification,
-    observeYieldInput,
+    observeTerminalToolInput,
     recordDynamicToolResult,
     scheduleTerminalDynamicToolReleaseCheck,
     emitLifecycleStart,

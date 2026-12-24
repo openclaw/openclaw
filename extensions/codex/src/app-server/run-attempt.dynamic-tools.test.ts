@@ -18,6 +18,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { createDynamicToolCall, textToolResult } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
+import * as waitInput from "./native-wait-input.js";
 import {
   flattenCodexDynamicToolFunctions,
   type CodexDynamicToolCallParams,
@@ -30,6 +31,7 @@ import {
   createCodexRuntimePlanFixture,
   createRuntimeDynamicTool,
   createStartedThreadHarness,
+  createResumeHarness,
   runCodexAppServerAttempt,
   setCodexTestModelSupportsTools,
   setupRunAttemptTestHooks,
@@ -118,6 +120,69 @@ function observeDiagnostics() {
 setupRunAttemptTestHooks();
 
 describe("runCodexAppServerAttempt dynamic tools", () => {
+  it("checks a resumed wait against the call that returned a terminal tool result", async () => {
+    const tool = createRuntimeDynamicTool("report");
+    tool.execute = vi
+      .fn()
+      .mockResolvedValueOnce(textToolResult("progress"))
+      .mockResolvedValueOnce({ ...textToolResult("finished"), terminate: true });
+    const params = createTestParams();
+    params.runtimePlan = createCodexRuntimePlanFixture();
+    setCodexTestToolFactory(params, () => [tool]);
+    setCodexTestModelSupportsTools(params, true);
+    onTestFinished(await bindProductionHarnessHostCapabilitiesForTest(params));
+    const warm = createStartedThreadHarness(undefined, { persistedThreads: [] });
+    const first = runCodexAppServerAttempt(params);
+    await first.waitForTurnAccepted();
+    await completeRun(warm, first);
+    warm.close();
+
+    const read = vi
+      .fn<NonNullable<Awaited<ReturnType<typeof waitInput.openNativeWaitInputWindow>>>>()
+      .mockResolvedValue(["wait-1"]);
+    using open = vi.spyOn(waitInput, "openNativeWaitInputWindow").mockResolvedValue(read);
+    const harness = createResumeHarness("thread-1");
+    const run = runCodexAppServerAttempt(params);
+    try {
+      await run.waitForTurnAccepted();
+      expect(open).toHaveBeenCalledOnce();
+      await harness.notify({
+        method: "item/completed",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          item: {
+            type: "collabAgentToolCall",
+            tool: "wait",
+            id: "wait-1",
+            status: "completed",
+            senderThreadId: "thread-1",
+            receiverThreadIds: ["worker"],
+            agentsStates: { worker: { status: "completed", message: "reading" } },
+          },
+        },
+      });
+      await expect(callTool(harness, "report", "progress")).resolves.toMatchObject({
+        success: true,
+      });
+      expect(read).not.toHaveBeenCalled();
+      await expect(callTool(harness, "report", "final")).resolves.toMatchObject({ success: true });
+      expect(read).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          threadId: "thread-1",
+          turnId: "turn-1",
+          callId: "final",
+          tool: "report",
+        }),
+        new Set(["wait-1"]),
+      );
+    } finally {
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      harness.close();
+      await run;
+    }
+  });
+
   it("enforces Gateway policy on an owner turn's tool declarations and callbacks", async () => {
     const task = createRuntimeDynamicTool("managed_task");
     task.parameters = {
