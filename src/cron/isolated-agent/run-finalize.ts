@@ -94,9 +94,11 @@ export async function finalizeCronRun(params: {
   const visiblePayloads = (finalRunResult.payloads ?? []).filter(
     (payload) => !shouldSuppressReasoningPayload(payload),
   );
-  const notices = visiblePayloads.filter((payload) => payload.isStatusNotice && !payload.isError);
+  const conflictNotice = finalRunResult.meta?.workspaceConflictNotice;
+  const notices = visiblePayloads.filter(
+    (payload) => conflictNotice !== undefined && payload.text === conflictNotice,
+  );
   const payloads = visiblePayloads.filter((payload) => !notices.includes(payload));
-  const conflictNotice = notices[0]?.text;
   const finishRun: typeof prepared.withRunSession = (outcome) =>
     prepared.withRunSession(conflictNotice ? { ...outcome, conflictNotice } : outcome);
   const cleanupRunSession = async (reason: string) => {

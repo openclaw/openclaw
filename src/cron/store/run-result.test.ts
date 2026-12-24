@@ -52,5 +52,12 @@ describe("finished cron run identity", () => {
     const history = cronRunResultHistory("store", job, result);
     expect(history.summary).toBe(recorded);
     expect(history.detail).toMatchObject(result.result ? { result: result.result } : {});
+    const restartResume = { receiptId: "receipt", sessionId: "session", phase: "running" as const };
+    const resumed: CronJob = { ...job, state: { restartResume } };
+    expect(cronRunResultHistory("store", job, { ...result, job: resumed }).summary).toBe(
+      ["Resumed after restart.", summary && `\n${summary}`, "\n\nKept local versions."]
+        .filter(Boolean)
+        .join(""),
+    );
   });
 });

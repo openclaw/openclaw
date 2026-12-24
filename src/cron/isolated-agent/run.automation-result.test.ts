@@ -68,7 +68,7 @@ describe("isolated automation result settlement", () => {
     const conflictNotice = "Cloud result applied with 1 conflict(s).";
     h.runEmbeddedAgentMock.mockResolvedValueOnce({
       payloads: [{ text: conflictNotice, isStatusNotice: true }, ...payloads],
-      meta: { agentMeta: {} },
+      meta: { agentMeta: {}, workspaceConflictNotice: conflictNotice },
     });
     const result = await runCronIsolatedAgentTurn(makeIsolatedAgentParamsFixture());
     expect(result.status).toBe(payloads.some((payload) => "isError" in payload) ? "error" : "ok");
@@ -91,8 +91,11 @@ describe("isolated automation result settlement", () => {
     h.resolveCronPayloadOutcomeMock.mockImplementation(resolveCronPayloadOutcome);
     h.mockRunCronFallbackPassthrough();
     h.resolveCronDeliveryPlanMock.mockReturnValue({ requested: true, mode: "announce" });
-    const notice = { text: "Cloud result applied with 1 conflict(s).", isStatusNotice: true };
-    h.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [notice], meta });
+    const notice = { text: "Cloud result applied with 1 conflict(s)." };
+    h.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [notice],
+      meta: { ...meta, workspaceConflictNotice: notice.text },
+    });
     await runCronIsolatedAgentTurn(
       makeIsolatedAgentParamsFixture({
         job: makeIsolatedAgentJobFixture({ delivery: { mode: "announce" } }),

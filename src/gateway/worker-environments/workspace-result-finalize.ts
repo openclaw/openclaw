@@ -677,6 +677,14 @@ export async function executeRemoteExecTurn(params: {
       },
     }),
   ).catch(() => undefined);
-  const notice = { text: workspaceConflict.summary, isStatusNotice: true };
-  return { ...result, payloads: [notice, ...(result.payloads ?? [])] };
+  const payloads = result.payloads ?? [];
+  const notice = {
+    text: workspaceConflict.summary,
+    ...(payloads.length > 0 ? { isStatusNotice: true } : {}),
+  };
+  return {
+    ...result,
+    payloads: [notice, ...payloads],
+    meta: { ...result.meta, workspaceConflictNotice: workspaceConflict.summary },
+  };
 }

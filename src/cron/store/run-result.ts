@@ -64,8 +64,14 @@ export function cronRunResultHistory(
   const quiet = result.status === "ok" && result.triggerEval?.fired === false;
   const event = cronRunResultEvent(job, result);
   if (result.conflictNotice) {
-    const summary = (event.status === "ok" ? event.result?.summary : undefined) ?? event.summary;
-    event.summary = [summary, result.conflictNotice].filter(Boolean).join("\n\n");
+    const recorded = event.status === "ok" ? event.result?.summary : undefined;
+    event.summary = [
+      event.summary,
+      recorded && !event.summary?.includes(recorded) ? recorded : undefined,
+      result.conflictNotice,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
   }
   const entry = cronRunLogEntryFromEvent(event, result.endedAt, result.errorReason);
   return {
