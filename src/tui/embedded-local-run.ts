@@ -91,7 +91,7 @@ export function timeoutSecondsFromMs(timeoutMs?: number): string | undefined {
   return String(Math.max(0, Math.ceil(timeoutMs / 1000)));
 }
 
-export function formatLocalQueuedItemSummary(item: LocalQueuedPromptItem): string {
+function formatLocalQueuedItemSummary(item: LocalQueuedPromptItem): string {
   const imageCount = item.images?.length ?? 0;
   if (!imageCount) {
     return item.message;

@@ -435,7 +435,11 @@ export class SessionManagerCore extends SessionManagerNavigation {
         candidate.reusableTranscriptVersion = undefined;
       }
     }
-    reuseResidentSessionEntryStrings(candidate.fileEntries, this.byId);
+    reuseResidentSessionEntryStrings(
+      candidate.fileEntries,
+      this.byId,
+      candidate.pendingWritableTranscriptEntries,
+    );
     Object.assign(this, candidate.captureTranscriptView());
     this.persistenceTarget = candidate.persistenceTarget;
     this.reusableTranscriptVersion = candidate.reusableTranscriptVersion;

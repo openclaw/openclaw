@@ -49,6 +49,7 @@ import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
+import { InactiveAdmittedRunError } from "./admitted-run-context.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-settings.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
@@ -61,6 +62,7 @@ import {
   resolveReplayCacheLifetimeMs,
 } from "./embedded-agent-runner/cache-ttl.js";
 import { resolveCompactionTimeoutMs } from "./embedded-agent-runner/compaction-safety-timeout.js";
+import type { EmbeddedAgentExecutionPhaseInfo } from "./embedded-agent-runner/execution-phase.js";
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
 import {
   getHistoryLimitFromSessionKey,
@@ -703,6 +705,34 @@ type SlotOutcome =
       };
     };
 
+function guardWarmRequest(expiresAt: number, kind: "keep-warm" | "idle summary") {
+  let entered = false;
+  let started = false;
+  let expired = false;
+  return {
+    onExecutionPhase: ({ phase, firstModelCallStarted }: EmbeddedAgentExecutionPhaseInfo) => {
+      entered ||= phase === "runner_entered";
+      started ||= phase === "model_call_started" || firstModelCallStarted === true;
+    },
+    assertCallerCurrent: () => {
+      // A summary already generating at expiry can still be used.
+      if (kind === "idle summary" && started) {
+        return;
+      }
+      if (Date.now() > expiresAt - EGRESS_MARGIN_MS) {
+        expired = true;
+        throw new Error(`Prompt cache ${kind} reached the cache expiry before sending.`);
+      }
+    },
+    failure(outcome: Extract<SlotOutcome, { ok: false }>) {
+      // A provider can return the same text. Require the local admission error
+      // and positive evidence that the runner entered before the first call.
+      const retired = entered && !started && outcome.error instanceof InactiveAdmittedRunError;
+      return expired || retired ? { ...outcome, cancelled: true } : outcome;
+    },
+  };
+}
+
 async function summarizeIdleSession(params: {
   cfg: OpenClawConfig;
   source: NonNullable<Plan["source"]>;
@@ -799,7 +829,7 @@ async function summarizeIdleSession(params: {
       preparation.latestUnresolvedUserRequest,
     ),
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
-      let started = false;
+      const guard = guardWarmRequest(expiresAt, "idle summary");
       const outcome = await runSessionFork(
         {
           config: cfg,
@@ -815,19 +845,13 @@ async function summarizeIdleSession(params: {
           cachedReply: true,
           sourceTarget: params.target,
           abortSignal: requestSignal,
-          assertCallerCurrent: () => {
-            if (!started && Date.now() > expiresAt - EGRESS_MARGIN_MS) {
-              throw new Error("Prompt cache idle summary reached the cache expiry before sending.");
-            }
-          },
-          onExecutionPhase: ({ phase }) => {
-            started ||= phase === "model_call_started";
-          },
+          assertCallerCurrent: guard.assertCallerCurrent,
+          onExecutionPhase: guard.onExecutionPhase,
         },
         async (settled) => settled,
       );
       if (!outcome.ok) {
-        failure ??= outcome;
+        failure ??= guard.failure(outcome);
         throw outcome.error;
       }
       endedAt = Date.now();
@@ -1104,9 +1128,9 @@ async function processCandidate(
     return undefined;
   }
   const startedAt = Date.now();
-  let late = false;
-  const ping = (): Promise<SlotOutcome> =>
-    runSessionFork(
+  const ping = (): Promise<SlotOutcome> => {
+    const guard = guardWarmRequest(expiresAt, "keep-warm");
+    return runSessionFork(
       {
         config: cfg,
         source,
@@ -1121,13 +1145,8 @@ async function processCandidate(
         cachePrewarm: true,
         sourceTarget: target,
         abortSignal: signal,
-        // A late wake must not pay to write a cache that already expired.
-        assertCallerCurrent: () => {
-          if (Date.now() > expiresAt - EGRESS_MARGIN_MS) {
-            late = true;
-            throw new Error("Prompt cache keep-warm reached the cache expiry before sending.");
-          }
-        },
+        assertCallerCurrent: guard.assertCallerCurrent,
+        onExecutionPhase: guard.onExecutionPhase,
       },
       async (settled) =>
         settled.ok
@@ -1137,10 +1156,9 @@ async function processCandidate(
                 settled.result.meta.agentMeta?.lastCallUsage ??
                 settled.result.meta.agentMeta?.usage,
             }
-          : late
-            ? { ...settled, cancelled: true }
-            : settled,
+          : guard.failure(settled),
     );
+  };
   let outcome: SlotOutcome = summarize
     ? await summarizeIdleSession({
         cfg,

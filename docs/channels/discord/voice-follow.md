@@ -36,7 +36,6 @@ How to make the bot follow people between Discord voice channels, plus voice con
 - `followUsers` does not grant speaker access or owner authority; configure `commands.ownerAllowFrom` and guild or channel users and roles separately.
 - The bot joins, moves, and leaves with the followed user. If that user leaves, it moves to another followed user in the guild before leaving. If several move at once, the latest event wins.
 - `allowedChannels` still applies: a followed user in a disallowed channel is ignored.
-- Missed voice events are reconciled at intervals, so very large `followUsers` lists may take longer to catch up.
 
 | Join mode     | Use for                                                                     |
 | ------------- | --------------------------------------------------------------------------- |

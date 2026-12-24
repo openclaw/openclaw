@@ -155,8 +155,8 @@ it.each([false, true])(
   async (failed) => {
     const store = createLegacyStore({
       transcriptLines: [
-        '{"type":"session","sessionId":"session-1"}',
-        '{"type":"message","message":{"role":"user","content":"shared legacy message"}}',
+        '{"type":"session","version":3,"id":"session-1","sessionId":"session-1"}',
+        '{"type":"message","id":"message-1","parentId":null,"message":{"role":"user","content":"shared legacy message"}}',
       ],
     });
     const legacyStore = JSON.parse(fs.readFileSync(store.storePath, "utf-8")) as Record<
@@ -211,6 +211,22 @@ it.each([false, true])(
     }
   },
 );
+
+it("keeps version 1 originals because the import assigns new message IDs", async () => {
+  const store = createLegacyStore({
+    transcriptLines: [
+      '{"type":"session","sessionId":"session-1"}',
+      '{"type":"message","message":{"role":"user","content":"legacy message"}}',
+    ],
+  });
+  expect((await importLegacyStore(store)).targets[0]?.issues).toEqual([]);
+  const cleanup = await cleanupRecovery(store);
+  expect(cleanup.totals.removedFiles).toBe(0);
+  containsObjects(cleanup.artifacts, {
+    outcome: "protected",
+    reason: "chats-not-in-database",
+  });
+});
 
 it("leaves legacy transcript symlinks in place instead of archiving them", async () => {
   const store = createLegacyStore();

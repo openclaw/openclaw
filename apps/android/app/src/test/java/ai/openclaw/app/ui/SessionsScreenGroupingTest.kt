@@ -9,6 +9,71 @@ import org.junit.Test
 
 class SessionsScreenGroupingTest {
   @Test
+  fun reservedRecallHelpersStayDiscoverableWithoutCrowdingNavigation() {
+    val nowMs = 1_800_000_000_000L
+    val ordinaryKeys =
+      listOf(
+        "agent:main:dashboard:picnic",
+        "agent:main:dashboard:active-memory:notes",
+        "agent:main:active-memory:0123456789a",
+        "agent:main:active-memory:0123456789abc0",
+        "agent:main:active-memory:0123456789ag",
+        "active-memory:0123456789ab",
+        "agent::active-memory:0123456789ab",
+        "agent:main:active-memory:0123456789ab:child",
+        "agent:main:dashboard:my-active-memory:0123456789ab",
+      )
+    val helperKeys =
+      listOf(
+        "agent:main:active-memory:0123456789ab",
+        "agent:main:dashboard:picnic:active-memory:0123456789ab",
+        " AGENT:OPS:dashboard:picnic:ACTIVE-MEMORY:ABCDEF012345 ",
+        "agent:main:subagent:worker:active-memory:0123456789ab",
+      )
+    val ordinary = ordinaryKeys.map { session(it) }
+    val helpers = helperKeys.map { session(it) }
+    val entries = ordinary + helpers
+    val current = ordinaryKeys.first()
+
+    fun keys(
+      filter: SessionFilter,
+      selected: String = current,
+      rows: List<ChatSessionEntry> = entries,
+      query: String = "",
+    ) = resolveSessionBrowserEntries(rows, selected, filter, recentFirst = true, nowMs = nowMs, searchQuery = query).map { it.key }
+
+    assertEquals(ordinaryKeys, keys(SessionFilter.Recent))
+    assertEquals(helperKeys, keys(SessionFilter.Automations))
+    assertEquals(helperKeys, keys(SessionFilter.Recent, rows = helpers, query = "active-memory"))
+    assertEquals(emptyList<String>(), keys(SessionFilter.Recent, rows = helpers, query = "   "))
+    val searchRows =
+      listOf(
+        ordinary.first(),
+        helpers[0],
+        helpers[1].copy(archived = true),
+        helpers[2].copy(snoozedUntil = nowMs + 1_000),
+        session("agent:main:cron:daily"),
+        session("system").copy(createdActorType = "system"),
+      )
+    assertEquals(listOf(current, helperKeys.first()), keys(SessionFilter.Recent, rows = searchRows, query = "recall"))
+    assertEquals(ordinaryKeys.sorted(), sidebarRecentSessions(entries, current, nowMs).map { it.key })
+    for (helper in helpers) {
+      assertEquals(helper.key, ordinaryKeys + helper.key, keys(SessionFilter.Recent, helper.key))
+      assertEquals(listOf(helper.key), keys(SessionFilter.Current, helper.key))
+      assertEquals(
+        ordinaryKeys,
+        keys(SessionFilter.Recent, helper.key, ordinary + helper.copy(snoozedUntil = nowMs + 1_000)),
+      )
+    }
+    val namedHelper = helpers.first().copy(label = "Recall", displayName = "Recall", createdActorType = "human")
+    assertEquals(ordinaryKeys, keys(SessionFilter.Recent, rows = ordinary + namedHelper))
+    assertEquals(listOf(namedHelper.key), keys(SessionFilter.Automations, rows = ordinary + namedHelper))
+    val archivedHelper = helpers.first().copy(archived = true)
+    assertEquals(ordinaryKeys, keys(SessionFilter.Recent, rows = ordinary + archivedHelper))
+    assertEquals(ordinaryKeys + archivedHelper.key, keys(SessionFilter.Recent, archivedHelper.key, ordinary + archivedHelper))
+  }
+
+  @Test
   fun snoozedFilterSeparatesSleepingRowsUntilTheirDeadline() {
     val nowMs = 1_800_000_000_000L
     val entries =

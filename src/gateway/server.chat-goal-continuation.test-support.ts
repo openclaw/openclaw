@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it, vi, type MockInstance } from "vitest";
+import { expect, it, onTestFinished, vi, type MockInstance } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { resolveAdmittedRunActiveAssertion } from "../agents/admitted-run-context.js";
 import { addSession, deleteSession, markExited } from "../agents/bash-process-registry.js";
@@ -11,6 +11,10 @@ import {
 } from "../agents/bash-tools.exec-notify.js";
 import * as runs from "../agents/embedded-agent-runner/runs.js";
 import type { runEmbeddedAgent as executeEmbeddedAgent } from "../agents/embedded-agent.js";
+import {
+  addSubagentRunForTests,
+  releaseSubagentRun,
+} from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import {
   withGatewayToolCallerIdentity,
   withoutGatewayToolCallerIdentity,
@@ -65,6 +69,34 @@ export function registerGoalAutomaticContinuationCases(
     }));
   const start = async (message: string) =>
     expect((await rpc("chat.send", goalStart(message))).mock.calls[0]?.[0]).toBe(true);
+  it("continues a Goal past a yielded child whose delivery was discarded", async () => {
+    const runId = randomUUID();
+    await addSubagentRunForTests({
+      runId,
+      childSessionKey: `agent:main:subagent:${runId}`,
+      requesterSessionKey: scope().sessionKey,
+      expectsCompletionMessage: true,
+      execution: { status: "terminal", endedAt: Date.now() },
+      pauseReason: "sessions_yield",
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+      delivery: { status: "discarded", discardReason: "expired" },
+    });
+    onTestFinished(async () => {
+      await releaseSubagentRun(runId);
+    });
+    runEmbeddedAgent.mockImplementation(async (params) => {
+      if (params.inputProvenance?.sourceTool === "session_goal_continue") {
+        await setGoalStatus("complete");
+      }
+      return result(params.sessionId);
+    });
+    await start("Finish the checklist");
+    await expectDrained();
+    expect(loadSessionEntry(scope())?.goal).toMatchObject({
+      status: "complete",
+      continuationTurns: 1,
+    });
+  });
   it.each([
     ["/status", 2, "sdk"],
     ["/goal", 3, "dispatch"],

@@ -50,7 +50,7 @@ Minimal config:
 }
 ```
 
-For multiple accounts, use `channels.signal.accounts` ([shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels)). Each named account needs its own `transport`; the top-level transport belongs only to the implicit `default` account. Account keys are normalized (`Work Phone` runs as `work-phone`). If several keys normalize to the same ID, the exact key wins and Doctor reports the collision.
+For multiple accounts, use `channels.signal.accounts` ([shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels)). Each named account needs its own `transport`; the top-level transport belongs only to the implicit `default` account.
 
 <a id="what-it-is" />
 
@@ -93,7 +93,7 @@ signal-cli -a +<BOT_PHONE_NUMBER> verify <VERIFICATION_CODE>
 4. Configure OpenClaw, then run `openclaw doctor` and `openclaw channels status --probe`. Restart the Gateway if you changed the service's `PATH`.
 5. Message the bot number, then run `openclaw pairing approve signal <PAIRING_CODE>`.
 
-Upstream references: `https://github.com/AsamK/signal-cli` (README), `https://github.com/AsamK/signal-cli/wiki/Registration-with-captcha` (captcha), `https://github.com/AsamK/signal-cli/wiki/Linking-other-devices-(Provisioning)` (linking).
+See the [signal-cli README](https://github.com/AsamK/signal-cli) and its wiki pages on [captchas](https://github.com/AsamK/signal-cli/wiki/Registration-with-captcha) and [linking](<https://github.com/AsamK/signal-cli/wiki/Linking-other-devices-(Provisioning)>).
 
 ## Transports
 

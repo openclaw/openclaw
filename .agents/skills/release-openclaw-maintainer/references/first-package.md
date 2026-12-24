@@ -64,3 +64,20 @@ ClawHub package.
   the `clawhub-plugin-bootstrap` gate still applies. Rerun-failed recovery may reuse a prior package
   artifact only when the exact producer job succeeded. Final evidence must also
   preserve the locked ClawHub version, lock SHA-256, and npm integrity.
+
+If attempt 1 submitted every selected package successfully but registry byte
+verification failed, do not retry publication or configuration. The same applies
+when the publication wait timed out with a logged pending status and verification
+was skipped. A rejected submission or missing timeout proof is not eligible. Check the
+original attested parent attempt first. Direct recovery requires `in_progress`
+with no conclusion or `completed` with `success` or `failure`. For a cancelled
+parent or any other state, do not dispatch. Give the release owner the original
+parent and child run IDs, attempts, and retained pack artifact ID and digest.
+
+For an eligible parent, confirm the live tag, publisher and bytes. Use a fresh
+authorized dispatch of
+`plugin-clawhub-new.yml` on `main` with the original approval and target inputs,
+`dry_run=true` and `readback_run_id=<failed-child-id>`. This still requires the
+bootstrap environment gate. Verify the **new** run with the updated verifier;
+its terminal receipt identifies the original producer and package artifact.
+Mixed/configure-only packs and reruns are not supported by this route.

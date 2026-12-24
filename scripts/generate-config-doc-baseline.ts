@@ -3,18 +3,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { writeConfigDocBaselineArtifacts } from "../src/config/doc-baseline.js";
-import {
-  loadRatchetReference,
-  loadRatchetSnapshot,
-  reportRatchetWarnings,
-  reportsMainRatchets,
-} from "./lib/shrink-ratchet.mts";
+import { reportRatchetWarnings, reportsMainRatchets } from "./lib/shrink-ratchet.mts";
 
 const { values } = parseArgs({
   options: {
     check: { type: "boolean" },
     write: { type: "boolean" },
-    staged: { type: "boolean" },
     "accept-growth": { type: "string", multiple: true },
   },
 });
@@ -46,34 +40,17 @@ if (checkOnly) {
     );
     process.exit(0);
   }
-  const matchesHead = (file: string) => {
-    const relative = path.relative(repoRoot, file).split(path.sep).join("/");
-    const text = (source: string) => source;
-    return (
-      loadRatchetReference(repoRoot, "HEAD", relative, text) ===
-      loadRatchetSnapshot(repoRoot, relative, false, text)
-    );
-  };
-  if (!result.hashChanged && result.countViolations.length > 0) {
-    const entries = result.countViolations.map(({ message }) => message);
-    if (reportsMainRatchets({ staged: false, prune: false })) {
-      reportRatchetWarnings(path.relative(repoRoot, result.countsPath), [
-        { title: "Config entry count budget", entries },
-      ]);
-      process.exit(0);
-    }
-    if (
-      values.staged &&
-      process.env.GITHUB_ACTIONS !== "true" &&
-      matchesHead(result.hashPath) &&
-      matchesHead(result.countsPath)
-    ) {
-      console.warn(
-        "Warning: committed config counts differ from the historical budget.",
-        ...entries,
-      );
-      process.exit(0);
-    }
+  if (
+    !result.hashChanged &&
+    result.countViolations.length > 0 &&
+    reportsMainRatchets({ staged: false, prune: false })
+  ) {
+    reportRatchetWarnings(path.relative(repoRoot, result.countsPath), [
+      {
+        title: "Config entry count budget",
+        entries: result.countViolations.map(({ message }) => message),
+      },
+    ]);
   }
   if (result.hashChanged) {
     console.error(

@@ -8,7 +8,7 @@ read_when:
   - You are troubleshooting /codex computer-use status or install
 ---
 
-Computer Use is a Codex-native MCP plugin for local macOS desktop control. The bundled `codex` plugin finds or installs it and checks that its MCP server is available; Codex then owns the tool calls during Codex-mode turns. OpenClaw does not execute desktop actions itself or bypass Codex permissions.
+Computer Use is a Codex-native MCP plugin for local macOS desktop control. The bundled `codex` plugin finds or installs it and checks that its MCP server is available. Codex runs the desktop actions and applies its own permissions.
 
 This page assumes OpenClaw already uses the native [Codex harness](/plugins/codex-harness).
 
@@ -94,7 +94,7 @@ Live checks call `list_apps`, or `await cua.listApps();` on newer servers that e
 
 On macOS, Computer Use prefers `ChatGPT.app`, then `Codex.app`, so that the app holding your macOS permissions owns desktop control. Without a desktop app, OpenClaw uses its managed Codex binary. `appServer.command` or `OPENCLAW_CODEX_APP_SERVER_BIN` overrides this selection.
 
-When a standard desktop app updates, running turns finish on the old version and new turns use the new one. Restart the Gateway after you replace a custom executable or change native Codex plugin config outside the Gateway, then start a new chat. Also restart it if an update is not picked up.
+When a standard desktop app updates, new turns use the new version. Restart the Gateway if an update is not picked up, after you replace a custom executable, or after you change native Codex plugin config outside the Gateway. Then start a new chat.
 
 ### Unified Computer Use
 
@@ -125,7 +125,7 @@ Run these in any chat where `/codex` commands are available. They are not `openc
 | `status` (default) | Read-only. Reports plugin, MCP server, and tool names, and runs a live check on the host desktop. Can report disabled after a one-off install if no config opts in. |
 | `install`          | Enables Codex plugin support, adds a marketplace source if given, installs or re-enables the plugin, reloads MCP servers, and verifies the tools.                   |
 
-The old `--plugin`, `--server`, and `--mcp-server` flags are no longer accepted. Set `computerUse.pluginName` and `computerUse.mcpServerName` instead.
+`install` does not accept `--plugin`, `--server`, or `--mcp-server`. Set `computerUse.pluginName` and `computerUse.mcpServerName` instead.
 
 ## Marketplace choices
 
@@ -155,11 +155,11 @@ For a nonstandard Codex app path, run `/codex computer-use install --source <mar
 
 ### Shared plugin cache
 
-By default (`pluginCacheMode: "independent"`), OpenClaw does not manage the Codex home's plugin cache. `pluginCacheMode: "shared"` copies the bundled plugin into that cache before app-server startup and refreshes it when the desktop bundle changes. Older cached versions are kept for running clients. Setting `marketplaceName` or `marketplacePath` turns this off.
+By default (`pluginCacheMode: "independent"`), OpenClaw does not manage the Codex home's plugin cache. `pluginCacheMode: "shared"` copies the bundled plugin into that cache before app-server startup and refreshes it when the desktop bundle changes. Setting `marketplaceName` or `marketplacePath` turns this off.
 
 ## Remote marketplaces
 
-`/codex computer-use install` can install or re-enable a discovered remote plugin, and `autoInstall` can use a remote marketplace Codex has already discovered. OpenClaw uses the opaque plugin ID that Codex returns; a human-readable name is not a substitute.
+`/codex computer-use install` can install or re-enable a discovered remote plugin, and `autoInstall` can use a remote marketplace Codex has already discovered.
 
 ## Configuration reference
 

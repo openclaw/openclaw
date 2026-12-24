@@ -5,7 +5,7 @@ import type { GoogleAuthOptions } from "google-auth-library";
 import { readSecretFileSync } from "openclaw/plugin-sdk/secret-file-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-const GCP_VERTEX_CREDENTIALS_MARKER = "gcp-vertex-credentials";
+export const GCP_VERTEX_CREDENTIALS_MARKER = "gcp-vertex-credentials";
 
 export function isGoogleVertexCredentialsMarker(
   apiKey: string | undefined,
@@ -79,7 +79,7 @@ function readGoogleAdcCredentialsTypeSync(credentialsPath: string): string | und
   }
 }
 
-function hasGoogleVertexAdcSync(env: NodeJS.ProcessEnv = process.env): boolean {
+export function hasGoogleVertexAdcSync(env: NodeJS.ProcessEnv = process.env): boolean {
   const credentialsPath = resolveGoogleApplicationCredentialsPath(env);
   if (credentialsPath) {
     const type = readGoogleAdcCredentialsTypeSync(credentialsPath);

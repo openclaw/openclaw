@@ -14,7 +14,10 @@ import type {
   TaskSuggestion,
   TaskSuggestionsAcceptResult,
 } from "../../packages/gateway-protocol/src/index.js";
-import type { ChatHistoryParams } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type {
+  ChatHistoryParams,
+  QueueMode,
+} from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionInfoDefaults } from "./tui-session-info.js";
 import type { SessionInfo, TuiSessionRow } from "./tui-types.js";
 
@@ -42,6 +45,7 @@ export type ChatSendOptions = {
   attachments?: readonly TuiChatAttachment[];
   thinking?: string;
   deliver?: boolean;
+  queueMode?: QueueMode;
   timeoutMs?: number;
   runId?: string;
 };

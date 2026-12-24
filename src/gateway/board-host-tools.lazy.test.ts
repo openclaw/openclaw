@@ -21,9 +21,9 @@ vi.mock("./server-methods/health.js", () => {
   return { healthHandlers: {} };
 });
 // mock-isolation: Keep session stores outside this handler-loading fixture.
-vi.mock("./server-methods/sessions-read.js", () => {
+vi.mock("./server-methods/sessions-list.js", () => {
   loaded("sessions");
-  return { sessionReadHandlers: { "sessions.list": sessionsList } };
+  return { sessionsListHandler: sessionsList };
 });
 // mock-isolation: Keep usage and auth stores outside this handler-loading fixture.
 vi.mock("./server-methods/usage.js", () => {

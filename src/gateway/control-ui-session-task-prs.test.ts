@@ -145,17 +145,17 @@ it("retires watcher currency on owner publications", async () => {
   try {
     await f.seed("agent:main:currency-unrelated", f.profile.id);
     await projection.ensureMaterialized();
-    const selections = vi.spyOn(projection, "selectEntries");
+    const memberships = vi.spyOn(projection, "hasMembership");
     try {
       expect(await read()).toBe(target);
-      expect(selections).toHaveBeenCalledTimes(1);
       await f.seed("agent:main:currency-unrelated", f.profile.id, { label: "Updated" });
       await projection.ensureMaterialized();
       captures.mockClear();
       expect(await read()).toBe(target);
+      expect(memberships).not.toHaveBeenCalled();
       expect(captures.mock.calls.map(([query]) => query.key)).toEqual([sessionKey]);
     } finally {
-      selections.mockRestore();
+      memberships.mockRestore();
     }
 
     const admissions = listAgentDatabaseAdmissionRefusals();
@@ -480,8 +480,11 @@ it("reads own and nested receipts without a checkout, refreshes on commit, and n
   const grandchild = "agent:main:grandchild";
   await fixture.seed(child, fixture.profile.id, { parentSessionKey: sessionKey });
   await fixture.seed(grandchild, fixture.profile.id, { parentSessionKey: child });
+  const attached = "agent:main:attached";
+  await fixture.seed(attached);
   receipt(sessionKey, 1);
   receipt(grandchild, 2);
+  receipt(attached, 4);
   const fetcher = stubOffline("No GitHub allowed for passive rows");
   const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
   await passive();
@@ -502,6 +505,8 @@ it("reads own and nested receipts without a checkout, refreshes on commit, and n
   ).toHaveLength(work);
   receipt(child, 3);
   await vi.waitFor(() => expect(latest()?.taskPullRequestCount).toBe(3));
+  await fixture.seed(attached, fixture.profile.id, { parentSessionKey: child });
+  await vi.waitFor(() => expect(taskNumbers()?.toSorted()).toEqual([1, 2, 3, 4]));
   expect(fetcher).not.toHaveBeenCalled();
 });
 
@@ -765,8 +770,8 @@ it("reuses unrestricted task publication lineage selection across connections an
   expect(callsForRootA).toHaveLength(1);
   expect(callsForRootB).toHaveLength(1);
 
-  // Interleaved assertCurrent across both targets after an unrelated session bumps taskPublicationRevision
   await fixture.seed("agent:main:dashboard:unrelated-bump", fixture.profile.id, {
+    parentSessionKey: "agent:main:dashboard",
     sessionId: "unrelated-bump-id",
     updatedAt: 5,
   });

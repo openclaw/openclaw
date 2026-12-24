@@ -79,6 +79,7 @@ type BrowserToolOptions = NonNullable<
 >;
 
 function createLazyBrowserTool(
+  loadRuntime: typeof loadBrowserRegistrationRuntimeModule,
   opts?: BrowserToolOptions,
   config?: OpenClawPluginToolContext["runtimeConfig"],
 ): AnyAgentTool {
@@ -86,7 +87,7 @@ function createLazyBrowserTool(
   return {
     ...metadata,
     execute: async (toolCallId, args, signal, onUpdate) => {
-      const { createBrowserTool } = await loadBrowserRegistrationRuntimeModule();
+      const { createBrowserTool } = await loadRuntime();
       const tool = createBrowserTool({
         ...opts,
         ...(binding ? { runToolBinding: binding } : {}),
@@ -450,10 +451,18 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
     }),
   );
   api.lifecycle.onDispose?.(releaseImportStateStore);
+  const loadOwnedRuntime = createLazyRuntimeSurface(
+    loadBrowserRegistrationRuntimeModule,
+    (loaded) => {
+      api.lifecycle.onDispose?.(loaded.stopBrowserControlService);
+      return loaded;
+    },
+  );
   api.registerTool(
     (ctx: OpenClawPluginToolContext) => {
       const config = ctx.getRuntimeConfig?.() ?? ctx.runtimeConfig ?? ctx.config;
       return createLazyBrowserTool(
+        loadOwnedRuntime,
         { ...createBrowserToolOptions(ctx), decisions: api.runtime.decisions },
         config,
       );
@@ -468,7 +477,7 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
   api.registerGatewayMethod(
     BROWSER_REQUEST_GATEWAY_METHOD,
     async (opts) => {
-      const { handleBrowserGatewayRequest } = await loadBrowserRegistrationRuntimeModule();
+      const { handleBrowserGatewayRequest } = await loadOwnedRuntime();
       return await handleBrowserGatewayRequest(opts);
     },
     {
@@ -478,7 +487,7 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
   api.registerGatewayMethod(
     SESSION_BROWSER_REQUEST_GATEWAY_METHOD,
     async (opts) => {
-      const { handleSessionBrowserGatewayRequest } = await loadBrowserRegistrationRuntimeModule();
+      const { handleSessionBrowserGatewayRequest } = await loadOwnedRuntime();
       return handleSessionBrowserGatewayRequest(opts);
     },
     {
@@ -509,7 +518,7 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
         res.end(`Upgrade Required: connect ${client} over WebSocket.`);
       },
       handleUpgrade: async (req, socket, head) => {
-        await loadBrowserRegistrationRuntimeModule();
+        await loadOwnedRuntime();
         await getPluginRuntimeGatewayRequestScope()?.revalidate?.();
         const upgrade = await loadUpgrade();
         await getPluginRuntimeGatewayRequestScope()?.revalidate?.();

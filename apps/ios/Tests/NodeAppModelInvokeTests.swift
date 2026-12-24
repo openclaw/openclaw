@@ -3428,6 +3428,60 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         appModel.voiceWake.stop()
     }
 
+    @Test @MainActor func `Gateway PTT shows the Talk bar while it records`() async throws {
+        let (talkMode, appModel) = makeTalkModel()
+        talkMode.updateGatewayConnected(true)
+        defer { appModel.voiceWake.stop() }
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-stop", command: .pttStart)).ok)
+        var control = ChatProTab.talkControl(appModel: appModel)
+        #expect(control.isEnabled)
+        #expect(control.phase == .listening)
+        #expect(control.toggleMicrophone == nil)
+        #expect(ChatProTab.voiceAccessibilityStatus(appModel: appModel) == String(localized: "Listening"))
+        #expect(control.endAccessibilityLabel == String(localized: "Cancel recording"))
+        #expect(control.cameraFacing == nil)
+        #expect(control.flipCamera == nil)
+        #expect(await appModel.handleInvoke(talkRequest(id: "stop", command: .pttStop)).ok)
+        let stopped = ChatProTab.talkControl(appModel: appModel)
+        #expect(!stopped.isEnabled)
+        #expect(ChatProTab.voiceAccessibilityStatus(appModel: appModel) == String(localized: "Voice off"))
+        #expect(stopped.endAccessibilityLabel == nil)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            #expect(stopped.flipCamera != nil)
+        }
+
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-cancel", command: .pttStart)).ok)
+        #expect(ChatProTab.talkControl(appModel: appModel).isEnabled)
+        #expect(await appModel.handleInvoke(talkRequest(id: "cancel", command: .pttCancel)).ok)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-end", command: .pttStart)).ok)
+        control = ChatProTab.talkControl(appModel: appModel)
+        control.toggle("main")
+        #expect(!talkMode.isEnabled)
+        #expect(!talkMode.isPushToTalkActive)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+        #expect(await appModel.handleInvoke(talkRequest(id: "stop-after-end", command: .pttStop)).ok)
+
+        talkMode.updateGatewayConnected(false)
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-offline", command: .pttStart)).ok == false)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+        talkMode.updateGatewayConnected(true)
+        await talkMode.setMicrophoneMuted(true)
+        #expect(await appModel.handleInvoke(talkRequest(id: "start-after-mute", command: .pttStart)).ok)
+        control = ChatProTab.talkControl(appModel: appModel)
+        #expect(control.isEnabled)
+        #expect(!control.isMicrophoneMuted)
+        #expect(await appModel.handleInvoke(talkRequest(id: "cancel-after-mute", command: .pttCancel)).ok)
+        await talkMode.setMicrophoneMuted(false)
+        let dictation = try await talkMode.beginPushToTalk(transcriptionOnly: true)
+        #expect(talkMode.isPushToTalkActive)
+        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+        _ = talkMode.cancelPushToTalk(captureId: dictation.captureId)
+    }
+
     @Test @MainActor func `PTT start preserves an active voice note`() async {
         let capture = MockVoiceNoteAudioCapture()
         let recorder = OpenClawVoiceNoteRecorder(capture: capture)

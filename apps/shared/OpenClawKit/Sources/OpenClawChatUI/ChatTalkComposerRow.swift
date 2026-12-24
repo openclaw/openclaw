@@ -135,7 +135,7 @@ struct ChatTalkComposerRow<Trailing: View>: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(accessibility.label))
+        .accessibilityLabel(Text(self.control.endAccessibilityLabel ?? accessibility.label))
         .accessibilityValue(Text(accessibility.value))
         .accessibilityIdentifier("chat-end-talk")
         .chatActionContextMenu {

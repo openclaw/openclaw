@@ -15,8 +15,9 @@ import { showToast } from "../../lib/toast.ts";
 import type { TemplatePluginPresentation } from "./template-plugin-icon.tsx";
 import {
   addTemplateAgent,
-  receiveTemplateAddFailures,
-  type TemplateAddFailure,
+  dismissTemplateAddConsent,
+  receiveTemplateAddConsent,
+  type TemplateAddConsent,
 } from "./templates-add-agent.ts";
 import {
   readTemplateDetail,
@@ -87,10 +88,8 @@ class TemplatesCatalogModel {
     request: Promise<void>;
   } | null = null;
   pluginPresentations: ReadonlyMap<string, TemplatePluginPresentation | null> = new Map();
-  addFailure: TemplatesCatalogViewProps["addFailure"] = null;
   applying = false;
-  consentWarning: string | null = null;
-  private riskAcknowledged = false;
+  private consent: TemplateAddConsent | null = null;
   gateway!: ReturnType<typeof useGatewayPage>;
   disposed = false;
 
@@ -119,8 +118,7 @@ class TemplatesCatalogModel {
       [...this.pluginPresentations].filter(([, presentation]) => presentation !== null),
     );
     this.applying = false;
-    this.consentWarning = null;
-    this.riskAcknowledged = false;
+    this.consent = null;
   }
 
   dispose() {
@@ -236,39 +234,38 @@ class TemplatesCatalogModel {
     this.detail = null;
     this.presentDetailRequest(undefined);
     this.pluginPresentations = new Map();
-    this.addFailure = null;
-    this.consentWarning = null;
-    this.riskAcknowledged = false;
+    this.consent = null;
   }
 
   refresh() {
     this.loadDetail();
   }
 
-  async addEntry(entry: TemplateCatalogEntry, catalogShelf: string) {
+  async addEntry(entry: TemplateCatalogEntry) {
     if (this.applying || !entry.latestVersion || !this.canAdd()) {
       return;
     }
     this.resetSelection(entry);
-    await this.add(catalogShelf);
+    await this.add();
   }
 
-  showAddFailure(failure: TemplateAddFailure): boolean {
-    const viewing = this.props.initialPackageName === failure.entry.packageName;
+  private dismissConsent() {
+    if (this.consent) {
+      dismissTemplateAddConsent(this.context, this.consent);
+      this.consent = null;
+    }
+  }
+
+  showConsent(consent: TemplateAddConsent): boolean {
+    const viewing = this.props.initialPackageName === consent.entry.packageName;
     if (this.disposed || (this.props.initialPackageName && !viewing)) {
       return false;
     }
     if (!viewing) {
-      this.resetSelection(failure.entry);
+      this.resetSelection(consent.entry);
+      this.loadDetail();
     }
-    if (failure.trustWarning) {
-      this.consentWarning = failure.trustWarning;
-      if (!viewing) {
-        this.loadDetail();
-      }
-    } else {
-      this.addFailure = failure;
-    }
+    this.consent = consent;
     return true;
   }
 
@@ -297,7 +294,7 @@ class TemplatesCatalogModel {
     }
   }
 
-  private async add(catalogShelf?: string) {
+  private async add(acknowledgeClawHubRisk = false) {
     const entry = this.selected;
     const scope = this.gateway.capture();
     if (!entry || !scope || !this.canAdd() || this.applying) {
@@ -307,30 +304,26 @@ class TemplatesCatalogModel {
     const isCurrent = () =>
       !this.disposed && this.gateway.isCurrent(scope) && revision === this.detailRevision;
     this.applying = true;
-    this.addFailure = null;
     try {
       const source = this.source();
       if (!source) {
         return;
       }
       const detail = this.detail;
-      void addTemplateAgent(
+      await addTemplateAgent(
         this.context,
         {
           entry,
           source,
-          catalogShelf,
           agentId: detail?.agentId ?? entry.packageName.split("/").at(-1) ?? "template",
           ...(detail?.agentName ? { agentName: detail.agentName } : {}),
           ...(!detail ? { resolveAgent: () => readTemplateDetail(scope.client, source) } : {}),
         },
-        this.riskAcknowledged,
-      ).catch((error: unknown) => {
-        showToast({ severity: "error", message: formatUiError(error) });
-      });
+        acknowledgeClawHubRisk,
+      );
     } catch (error) {
       if (isCurrent()) {
-        this.addFailure = { entry, message: formatUiError(error), catalogShelf };
+        showToast({ severity: "error", message: formatUiError(error) });
       }
     } finally {
       if (isCurrent()) {
@@ -417,27 +410,22 @@ class TemplatesCatalogModel {
         item.kind === "plugin" && item.source === "clawhub"
           ? presentations.get(pluginReleaseKey(item.ref, item.version))
           : undefined,
-      addFailure: this.addFailure,
       applying: this.applying,
       canAdd: this.canAdd(),
-      consentWarning: this.consentWarning,
+      consentWarning: this.consent?.trustWarning ?? null,
       onOpenPreview: (kind, name) => void this.openPreview(kind, name),
       readInstruction: (name) => this.readInstruction(name),
       onBack: () => this.back(),
       onRetryDetail: () => this.loadDetail(),
-      onConfirm: () => {
-        this.riskAcknowledged = false;
-        return this.add();
-      },
+      onConfirm: () => this.add(),
       onConfirmConsent: () => {
-        this.riskAcknowledged = true;
-        this.consentWarning = null;
-        return this.add();
+        if (!this.consent) {
+          return undefined;
+        }
+        this.dismissConsent();
+        return this.add(true);
       },
-      onCancelConsent: () => {
-        this.consentWarning = null;
-        this.riskAcknowledged = false;
-      },
+      onCancelConsent: () => this.dismissConsent(),
     };
   }
 }
@@ -475,11 +463,9 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
     ensureInitialData: () => model.refresh(),
   });
   onSettled(() => {
-    const stopFailures = receiveTemplateAddFailures(context, (failure) =>
-      model.showAddFailure(failure),
-    );
+    const stopConsent = receiveTemplateAddConsent(context, (consent) => model.showConsent(consent));
     return () => {
-      stopFailures();
+      stopConsent();
       model.dispose();
     };
   });
@@ -530,10 +516,9 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
           props.explore && (
             <TemplatesExplore
               onSelect={(entry) => model.openDetails(entry)}
-              onAdd={(entry, shelf) => void model.addEntry(entry, shelf)}
+              onAdd={(entry) => void model.addEntry(entry)}
               addingPackageName={view().applying ? (view().selected?.packageName ?? null) : null}
               addDisabled={!view().canAdd || view().applying}
-              addFailure={view().addFailure}
               selection={props.explore.selection}
               onSelectionChange={props.explore.onSelectionChange}
             />

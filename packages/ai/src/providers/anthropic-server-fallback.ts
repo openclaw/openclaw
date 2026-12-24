@@ -1,3 +1,4 @@
+import type { MessageCreateParams } from "@anthropic-ai/sdk/resources/messages.js";
 import type { AssistantMessageDiagnostic, Model } from "../types.js";
 import {
   resolveClaudeFable5ModelIdentity,
@@ -7,6 +8,7 @@ import {
   resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
 } from "./anthropic-model-contract.js";
+import { applyAnthropicFastModePricing } from "./anthropic-usage.js";
 
 export const ANTHROPIC_SERVER_SIDE_FALLBACK_BETA = "server-side-fallback-2026-07-01";
 
@@ -53,7 +55,7 @@ function resolveFallbackModelIdentity(modelId: string | null): string | null {
   if (resolveClaudeOpus55ModelIdentity(ref)) {
     return "claude-opus-5-5";
   }
-  if (normalized === "opus" || normalized === "opus-5" || resolveClaudeOpus5ModelIdentity(ref)) {
+  if (resolveClaudeOpus5ModelIdentity(ref)) {
     return "claude-opus-5";
   }
   if (resolveClaudeFable5ModelIdentity(ref)) {
@@ -65,19 +67,23 @@ function resolveFallbackModelIdentity(modelId: string | null): string | null {
   return normalized || null;
 }
 
-function resolveClaudeFallbackCost(modelId: string | null): Model["cost"] | undefined {
-  if (modelId === "claude-sonnet-5-5" || modelId === "claude-sonnet-5-6") {
-    return SONNET_55_COST;
-  }
-  if (modelId === "claude-sonnet-5") {
-    return SONNET_5_COST;
-  }
-  if (modelId === "claude-opus-5-5" || modelId === "claude-opus-5-6") {
-    return CLAUDE_OPUS_55_FALLBACK_MODEL_COST;
-  }
-  return modelId === "claude-opus-5" || modelId === "claude-opus-4-8"
-    ? CLAUDE_OPUS_FALLBACK_MODEL_COST
-    : undefined;
+const fallbackRates = new Map<string, Model["cost"]>([
+  ["claude-sonnet-5", SONNET_5_COST],
+  ["claude-sonnet-5-5", SONNET_55_COST],
+  ["claude-sonnet-5-6", SONNET_55_COST],
+  ["claude-opus-4-8", CLAUDE_OPUS_FALLBACK_MODEL_COST],
+  ["claude-opus-5", CLAUDE_OPUS_FALLBACK_MODEL_COST],
+  ["claude-opus-5-5", CLAUDE_OPUS_55_FALLBACK_MODEL_COST],
+  ["claude-opus-5-6", CLAUDE_OPUS_55_FALLBACK_MODEL_COST],
+]);
+
+export function resolveAnthropicBillingModel<T extends Model>(
+  model: T,
+  speed: MessageCreateParams["speed"],
+): T {
+  return model.provider === "anthropic-vertex" && speed === "fast"
+    ? applyAnthropicFastModePricing(model)
+    : model;
 }
 
 export function resolveAnthropicFallbackServingModelCost(params: {
@@ -87,11 +93,11 @@ export function resolveAnthropicFallbackServingModelCost(params: {
 }): Model["cost"] {
   const requestedModelId = resolveFallbackModelIdentity(params.requestedModelId);
   const servingModelId = resolveFallbackModelIdentity(params.servingModelId);
-  const servingCost = resolveClaudeFallbackCost(servingModelId);
+  const servingCost = servingModelId ? fallbackRates.get(servingModelId) : undefined;
   if (!servingCost || servingModelId === requestedModelId) {
     return params.requestedCost;
   }
-  const requestedCost = resolveClaudeFallbackCost(requestedModelId);
+  const requestedCost = requestedModelId ? fallbackRates.get(requestedModelId) : undefined;
   if (requestedCost === servingCost) {
     return params.requestedCost;
   }

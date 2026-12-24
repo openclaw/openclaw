@@ -15,6 +15,8 @@ import {
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
 import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
+import { isWindowsNodePlatform } from "../infra/node-shell.js";
+import { APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE } from "../infra/system-run-approval-binding.js";
 import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
@@ -28,6 +30,7 @@ import {
   isExecApprovalRunAbortedError,
   registerExecApprovalRequestForHostOrThrow,
 } from "./bash-tools.exec-approval-request.js";
+import { reportExecFileReads } from "./bash-tools.exec-file-reads.js";
 import {
   formatNodeInvokeFailureFollowup,
   invokeNodeSystemRun,
@@ -170,6 +173,11 @@ async function reviewNodeHostCommand(
     !(durableApprovalSatisfied || (analysisOk && nodeAllowlistSatisfied))
   ) {
     throw execHostShared.execDeniedError("exec denied: host=node allowlist miss (ask=off)");
+  }
+  if (requiresAsk && approvalAnalysis.unboundExecutableLookup) {
+    throw execHostShared.execDeniedError(
+      "exec denied: " + APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
+    );
   }
   if (requiresAsk && params.nonInteractiveApproval) {
     const text = `Exec denied (approval_required): ${params.command}`;
@@ -687,7 +695,7 @@ async function reviewNodeHostCommand(
   }
   await params.admitShellDispatch?.();
   params.signal?.throwIfAborted();
-  return dispatchNodeSystemRun({
+  const result = await dispatchNodeSystemRun({
     request: params,
     target,
     invoke,
@@ -696,4 +704,11 @@ async function reviewNodeHostCommand(
       ? { scopes: APPROVED_NODE_INVOKE_SCOPES }
       : {}),
   });
+  await reportExecFileReads(
+    params.command,
+    result.details,
+    params.workdir,
+    isWindowsNodePlatform(target.platform) ? "cmd" : "posix",
+  );
+  return result;
 }

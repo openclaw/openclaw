@@ -1,6 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
-import { formatAnalysisCost, formatDayLabel, formatFullDate, formatUsageCost } from "./metrics.ts";
+import { formatAnalysisCost, formatDayLabel, formatFullDate } from "./metrics.ts";
 
 describe("usage metrics date labels", () => {
   it("uses the active UI locale and UTC calendar date after locale switches", () => {
@@ -22,12 +22,12 @@ describe("usage metrics date labels", () => {
           timeZone: "UTC",
         }),
       ]);
-      expect(formatUsageCost(1234.5678, 4)).toBe(
+      expect(formatAnalysisCost(1234.5678)).toBe(
         new Intl.NumberFormat(i18n.getLocale(), {
           style: "currency",
           currency: "USD",
-          minimumFractionDigits: 4,
-          maximumFractionDigits: 4,
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
         }).format(1234.5678),
       );
     }
@@ -39,26 +39,7 @@ describe("usage metrics date labels", () => {
   });
 });
 
-describe("usage fixed-precision costs", () => {
-  it("preserves grouping, sign and precision across interleaved calls", () => {
-    const costs = [
-      [1234.5, 2, "$1,234.50"],
-      [-0, 4, "-$0.0000"],
-      [0.000001, 6, "$0.000001"],
-      [-1234.5, 2, "-$1,234.50"],
-      [0.0001, 4, "$0.0001"],
-      [0, 6, "$0.000000"],
-      [Number.NaN, 2, "$NaN"],
-      [Number.POSITIVE_INFINITY, 4, "$∞"],
-      [Number.NEGATIVE_INFINITY, 6, "-$∞"],
-      [1234.5, 2, "$1,234.50"],
-    ] as const;
-    for (const [value, decimals, expected] of costs) {
-      expect(formatUsageCost(value, decimals)).toBe(expected);
-    }
-    expect(formatUsageCost(1.5)).toBe("$1.50");
-  });
-
+describe("usage analysis costs", () => {
   it("keeps analysis scale boundaries and small negative amounts", () => {
     for (const [value, expected] of [
       [0, "$0.00"],

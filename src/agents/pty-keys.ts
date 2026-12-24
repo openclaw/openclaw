@@ -241,6 +241,9 @@ function applyCharModifiers(char: string, mods: Modifiers): string {
 }
 
 function toCtrlChar(char: string): string | null {
+  if (char === "/") {
+    return "\x1f";
+  }
   if (char === "?") {
     return "\x7f";
   }

@@ -72,7 +72,7 @@ export function createSessionRowProjectionArchive(params: {
     params.release(id);
     const cold = records.dematerialize(row);
     params.put(cold);
-    if (cold.unresolvedDatabaseFacts === "category") {
+    if (!cold.storedEntry || records.hasPendingSessionRowMetadata(cold)) {
       params.dirty.add(id);
     }
     return cold;
@@ -212,7 +212,10 @@ export function createSessionRowProjectionArchive(params: {
       candidates: Iterable<records.Row>,
     ) {
       const catalogOnly = change.scope === "catalog" && !change.factsInvalidated;
-      for (const row of candidates) {
+      function invalidate(row: records.Row) {
+        if (!catalogOnly && row.entryAcquisitionPending === "config") {
+          row.entryAcquisitionPending = true;
+        }
         if (change.factsInvalidated) {
           params.invalidateFacts(row);
         }
@@ -250,9 +253,44 @@ export function createSessionRowProjectionArchive(params: {
           ) {
             params.dirty.add(records.identity(current));
           }
-          continue;
+          return;
         }
         params.dirty.add(records.identity(row));
+      }
+      if (change.scope === "config" && !change.factsInvalidated) {
+        params.rows.forEach((row, id) => {
+          if (
+            !row.configDependency ||
+            row.configDependency === "pinned" ||
+            row.unresolvedDatabaseFacts ||
+            row.pendingDatabaseFacts ||
+            row.sharingEntry !== row.storedEntry ||
+            row.entryAcquisitionPending === true ||
+            (row.entryAcquisitionPending !== "config" && params.dirty.has(id))
+          ) {
+            row.entryAcquisitionPending = true;
+            invalidate(row);
+            return;
+          }
+          const current =
+            row.entry?.archivedAt !== undefined && row.materialized ? demote(row) : row;
+          current.databaseFactsRevision++;
+          if (
+            current.configDependency === "stored-title" &&
+            !current.entryAcquisitionPending &&
+            current.entry === current.storedEntry &&
+            current.parents.size === 0 &&
+            records.hasCurrentUnmaterializedFacts(current)
+          ) {
+            return;
+          }
+          current.entryAcquisitionPending = "config";
+          params.dirty.add(id);
+        });
+      } else {
+        for (const row of candidates) {
+          invalidate(row);
+        }
       }
     },
     setPageSize: (size: number) => {

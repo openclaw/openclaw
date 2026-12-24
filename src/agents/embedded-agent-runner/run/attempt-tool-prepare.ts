@@ -55,7 +55,7 @@ import {
   isSessionEventSteerEligible,
   promptToolsAllowRestrictsTools,
 } from "../../tool-policy-scope.js";
-import { isToolExecutionAllowed } from "../../tool-policy-shared.js";
+import { isToolExecutionAllowed, readToolAllowlistIntersection } from "../../tool-policy-shared.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import { listsFixedToolSet } from "../../tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
@@ -154,6 +154,18 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const toolsAllowWithForcedRuntimeTools = exact?.allow ?? toolRunContext.runtimeToolAllowlist;
   const toolsEnabled = supportsModelTools(attempt.model);
   const isRawModelRun = attempt.modelRun === true || attempt.promptMode === "none";
+  const usesSessionListing =
+    attempt.trigger !== "memory" &&
+    !attempt.disableToolSearch &&
+    listsFixedToolSet(attempt.sessionKey);
+  const emptyFixedGrant =
+    usesSessionListing &&
+    !exact &&
+    toolsAllowWithForcedRuntimeTools?.length === 0 &&
+    !readToolAllowlistIntersection(toolsAllowWithForcedRuntimeTools)?.every(
+      (allow) => allow.length > 0,
+    );
+  const runSessionKey = attempt.sessionKey?.trim() || attempt.sessionId;
   const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore(
     {
       runtimePlan: attempt.runtimePlan,
@@ -162,6 +174,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       memoryFlushDispatcher: attempt.memoryFlushPin?.dispatcher,
       agentId: params.setup.sessionAgentId,
       sessionKey: params.setup.sandboxSessionKey,
+      subagentResultSource: { sessionKey: runSessionKey },
       forceMessageTool: forceDirectMessageTool,
       model: attempt.model,
       modelProvider: attempt.provider,
@@ -179,7 +192,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       modelToolsEnabled: toolsEnabled,
       disableTools: attempt.disableTools,
       isRawModelRun,
-      toolsAllow: exact?.allow ?? attempt.toolsAllow,
+      toolsAllow: emptyFixedGrant ? undefined : (exact?.allow ?? attempt.toolsAllow),
       exactToolGrant: exact,
       runtimeToolAllowlist: toolsAllowWithForcedRuntimeTools,
       sessionId: attempt.sessionId,
@@ -192,14 +205,12 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const {
     codeModeControlsEnabled: codeModeControlsEnabledForRun,
     toolSearchConfig,
+    toolSearchEnabledOverride,
     toolSearchProfileDefaults,
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
-  const fixedListing =
-    attempt.trigger !== "memory" &&
-    !attempt.disableToolSearch &&
-    listsFixedToolSet(attempt.sessionKey);
+  const fixedListing = usesSessionListing && !toolSurfaceRuntime.plan.exactGrantDisabledControls;
   const toolsAllowGated = grant !== undefined && fixedListing;
   const toolConstructionPlan = resolveHostToolConstructionPlan({
     disableTools: attempt.disableTools,
@@ -229,7 +240,10 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const effectiveToolsAllow =
     exact?.allow ??
     mergeForcedEmbeddedAttemptToolsAllow(toolsAllowWithForcedRuntimeTools, {
-      forceToolNames: toolSearchControlsEnabledForRun ? [...TOOL_SEARCH_CONTROL_TOOL_NAMES] : [],
+      forceToolNames:
+        toolSearchControlsEnabledForRun && !emptyFixedGrant
+          ? [...TOOL_SEARCH_CONTROL_TOOL_NAMES]
+          : [],
     });
   const shouldConstructTools =
     toolConstructionPlan.constructTools ||
@@ -270,7 +284,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           resolvedWorkspace: params.setup.resolvedWorkspace,
         });
   const toolConfig = toolSearchRuntimeConfig && captureRuntimeConfig(toolSearchRuntimeConfig);
-  const runSessionKey = attempt.sessionKey?.trim() || attempt.sessionId;
   const buildConversationContext = () => ({
     ...toolRunContext,
     requireExplicitMessageTarget,
@@ -321,6 +334,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       ...buildConversationContext(),
       agentId: params.setup.sessionAgentId,
       webSearchEnabled: attempt.toolOverrides?.webSearch !== false,
+      modelSupportsTools: toolsEnabled,
       sandboxToolPolicy: params.setup.sandbox?.tools,
       authStore: attempt.authProfileStore,
       preparedRequesterPolicy: runtimeCapabilityProfile.policy,
@@ -655,6 +669,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       toolSurfaceRuntime,
       fixedListing,
       toolSearchConfig,
+      ...(toolSearchEnabledOverride !== undefined ? { toolSearchEnabledOverride } : {}),
       toolSearchProfileDefaults,
       toolSearchControlsEnabledForRun,
       toolSearchRuntimeConfig,

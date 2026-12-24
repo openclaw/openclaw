@@ -22,6 +22,13 @@ export function isRemoteProjectQuery(query: string) {
   return query.length >= 2 && !isAbsolutePath(query) && !projectCloneInput(query);
 }
 
+export function remoteFolderPath(
+  place: { deviceFolder?: { path: string }; folder: string; terminalOnNode: boolean },
+  nativeTerminal: boolean,
+): string | undefined {
+  return nativeTerminal && place.terminalOnNode ? place.folder : place.deviceFolder?.path;
+}
+
 export type DraftRemoteProject = Readonly<{
   identity: string;
   cloneUrl: string;

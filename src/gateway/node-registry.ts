@@ -13,6 +13,7 @@ import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import {
   isPrivateNodeInvokeCommand,
   NODE_MCP_TOOLS_CALL_COMMAND,
+  NODE_UPDATE_COMMAND,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
 } from "../infra/node-commands.js";
 import {
@@ -60,6 +61,7 @@ import {
   reconcileNodeRunnerAvailability,
   registerNodeRegistryPrivateRuntime,
   settleNodeRegistryPairingGenerationChange,
+  settleNodeUpdateOnConnect,
 } from "./node-registry-private.js";
 import { NodeHostStatsCheckpoints, type PersistNodeHostStats } from "./node-registry.host-stats.js";
 import {
@@ -385,6 +387,10 @@ export class NodeRegistry {
   }
 
   private isCommandAllowed(nodeId: string, command: string, liveConfig?: OpenClawConfig): boolean {
+    if (command === NODE_UPDATE_COMMAND) {
+      const deny = (liveConfig ?? this.committedConfig)?.gateway?.nodes?.commands?.deny;
+      return !deny?.some((entry) => entry.trim() === command);
+    }
     if (!this.committedConfig || isPrivateNodeInvokeCommand(command)) {
       return true;
     }
@@ -522,6 +528,7 @@ export class NodeRegistry {
     } else {
       this.eventTransportsByConn.delete(client.connId);
     }
+    settleNodeUpdateOnConnect(this, nodeId, session.version);
     this.refreshSessionPolicy(session);
     if (previousSession) {
       this.hostStatsCheckpoints.forget(previousSession);

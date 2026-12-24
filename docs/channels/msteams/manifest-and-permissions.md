@@ -8,11 +8,9 @@ title: "Microsoft Teams manifest and permissions"
 sidebarTitle: "Manifest and permissions"
 ---
 
-The Teams app manifest, the resource-specific consent permissions it declares, and the Microsoft Graph permissions that unlock media and history.
-
 ## Current Teams RSC permissions (manifest)
 
-These are the **existing resourceSpecific permissions** in our Teams app manifest. They only apply inside the team/chat where the app is installed.
+The Teams app needs these resource-specific consent (RSC) permissions. They apply only in the team or chat where the app is installed.
 
 **For channels (team scope):**
 
@@ -142,32 +140,37 @@ Adds:
 
 ### RSC vs Graph API
 
-| Capability              | RSC permissions      | Graph API                           |
-| ----------------------- | -------------------- | ----------------------------------- |
-| **Real-time messages**  | Yes (via webhook)    | No (polling only)                   |
-| **Historical messages** | No                   | Yes (can query history)             |
-| **Setup complexity**    | App manifest only    | Requires admin consent + token flow |
-| **Works offline**       | No (must be running) | Yes (query anytime)                 |
-
-**Bottom line:** RSC is for real-time listening; Graph API is for historical access. To catch up on missed messages while offline, you need Graph API with `ChannelMessage.Read.All` (requires admin consent).
+RSC delivers live messages while the bot runs and needs only the app manifest. Graph reads message history, including messages sent while the bot was offline. It needs `ChannelMessage.Read.All` and admin consent.
 
 ## Graph-enabled media + history
 
-Enable only the Microsoft Graph application permissions needed for the Teams scopes and data you use:
+Add only the permissions you need:
 
 1. Entra ID (Azure AD) **App Registration** → add Graph **Application permissions**:
-   - `ChannelMessage.Read.All` for channel attachments and channel history.
-   - `Chat.Read.All` for group-chat attachments and group-chat history.
-   - `Files.Read.All` when attachment bytes must be downloaded from SharePoint/OneDrive storage; history-only setups do not need it. It lets the app read any file in the tenant, and any sender allowed to message the bot can name a file as an attachment. To limit file reads to chosen sites, use `Sites.Selected` and give the app access only to those sites. This works only if the app has no tenant-wide file or site grant: `Files.Read.All` and the `Sites.ReadWrite.All` used for [sending files](/channels/msteams/messaging) both allow reads anywhere. Teams stores group-chat files in the sender's OneDrive, so the bot can't read them unless that OneDrive is also selected. Automatic team-site discovery for sending files relies on `Sites.ReadWrite.All`; with `Sites.Selected`, set `sharePointSiteId` to a selected site.
+
+   | Permission                | Needed for                                       |
+   | ------------------------- | ------------------------------------------------ |
+   | `ChannelMessage.Read.All` | Channel attachments and history                  |
+   | `Chat.Read.All`           | Group-chat attachments and history               |
+   | `Files.Read.All`          | Downloading attachments from SharePoint/OneDrive |
+
 2. **Grant admin consent** for the tenant.
 3. Bump the Teams app **manifest version**, re-upload, and **reinstall the app in Teams**.
 4. **Fully quit and relaunch Teams** to clear cached app metadata.
 
+<Warning>
+`Files.Read.All` lets the app read any file in the tenant. Any sender allowed to message the bot can name a file as an attachment.
+</Warning>
+
+To limit file reads to chosen sites, use `Sites.Selected` instead and grant the app access to those sites:
+
+- It works only if the app has neither `Files.Read.All` nor `Sites.ReadWrite.All` (used for [sending files](/channels/msteams/messaging#sending-files-in-group-chats)). Both allow reads anywhere.
+- Set `sharePointSiteId` to a selected site if the bot sends files.
+- Group-chat files are stored in the sender's OneDrive. The bot can read them only if that OneDrive is also selected.
+
 ### Channel/group file recovery (`graphMediaFallback`)
 
-Teams can remove file markers from the HTML activity sent to a bot. In that case, the Bot Framework activity is indistinguishable from an ordinary HTML message; the complete attachment reference exists only on the Graph copy of the message.
-
-Enable the fallback after granting the permissions above:
+Teams sometimes delivers a message without any sign that it had a file. If files go missing in channels or group chats, grant the permissions above and set:
 
 ```json5
 {
@@ -179,6 +182,6 @@ Enable the fallback after granting the permissions above:
 }
 ```
 
-This applies to channels and group chats only. It adds one Graph message lookup whenever an HTML activity produced no directly downloadable media, including ordinary or mention-only messages. The default is `false` so existing installations do not gain extra Graph traffic or permission errors automatically.
+This adds a Graph request for most messages without media.
 
-**User mentions:** @mentions work out of the box for users already in the conversation. To dynamically search and mention users **not in the current conversation**, add `User.Read.All` (Application) permission and grant admin consent.
+**User mentions:** To mention users who are **not in the current conversation**, add the `User.Read.All` (Application) permission and grant admin consent.
