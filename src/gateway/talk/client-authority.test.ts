@@ -16,9 +16,12 @@ import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.j
 import { bindReplySourceInput } from "../../auto-reply/reply/reply-source-binding.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
+import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
+import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { updateRpcSourceSessionId } from "../../sessions/session-controller.rpc-sources.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { controlTalkAgentRun } from "../../talk/agent-run-control.js";
 import type { RealtimeVoiceBridgeCreateRequest } from "../../talk/provider-contexts.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -65,6 +68,18 @@ it.each([
   "steers a GA chat-owned Talk run (before publication=$beforePublication, spoken=$spoken, immediate reply=$immediateReply)",
   async ({ beforePublication, spoken, immediateReply }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      using _gatewayOwner = {
+        [Symbol.dispose]: acquireGatewayStateOwner({
+          databasePath: resolveOpenClawStateSqlitePath(),
+          payload: {
+            pid: process.pid,
+            processNamespace: readGatewayLockProcessNamespace(),
+            createdAt: new Date().toISOString(),
+            configPath: state.configPath,
+            role: "gateway",
+          },
+        }).release,
+      };
       const config = withFullRuntimeReplyConfig({
         agents: {
           entries: { main: { workspace: state.workspaceDir } },
