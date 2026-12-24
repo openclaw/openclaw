@@ -49,6 +49,8 @@ function upgradeFailure(error: unknown) {
       return "openclawId.remoteResumeAccount";
     case "upgrade_account_mismatch":
       return "openclawId.remoteUpgradeAccount";
+    case "upgrade_profile_conflict":
+      return "openclawId.remoteUpgradeProfile";
     case "profile_links_changed":
       return "openclawId.remoteProfilesChanged";
     case "upgrade_requires_https":
@@ -386,7 +388,6 @@ export function showRemoteSetupDialog(options: Options) {
           return;
         }
         if (next.protocol?.active === "v2" && next.link.linked) {
-          options.attempt(false);
           if (
             next.status.state !== "on" ||
             (next.status.tunnel &&
@@ -412,6 +413,7 @@ export function showRemoteSetupDialog(options: Options) {
           if (!current()) {
             return;
           }
+          options.attempt(false);
           setPeople(snapshot);
           setStep(snapshot ? "people" : "done");
           return;

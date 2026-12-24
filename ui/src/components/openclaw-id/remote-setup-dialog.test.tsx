@@ -1158,6 +1158,8 @@ it("makes an unmatched OpenClaw ID the owner only after the admin confirms it", 
 it.each([
   ["profile_linked", "Your profile already uses a different OpenClaw ID. Sign in with that one."],
   ["linked_elsewhere", "This OpenClaw ID belongs to someone else on this Gateway."],
+  ["upgrade_account_mismatch", "This OpenClaw ID doesn’t own this claw."],
+  ["upgrade_profile_conflict", "Upgrade on the computer that runs this claw instead."],
 ])("asks for the right account on %s without suggesting an unlink", async (code, message) => {
   const request = await readyToSwitch(upgrade("available"));
   request.mockRejectedValueOnce({ code: "INVALID_REQUEST", details: { code } });
@@ -1363,6 +1365,30 @@ it.each([
     await remoteSetupAction(h.gateway)!.open();
     expect(show).toHaveBeenCalledOnce();
   }
+});
+
+it("still reopens the reconnect list after its first read fails", async () => {
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  sessionStorage.setItem(`openclaw.remoteUpgrade.${hostname}`, "1");
+  const status = { ...active, channel: null, owner: false, remoteAccessSetup: "personal_admin" };
+  const show = vi.fn<typeof showRemoteSetupDialog>().mockResolvedValue(false);
+  vi.spyOn(chunks, "retryControlUiImport").mockResolvedValue({ showRemoteSetupDialog: show });
+  const { h, request } = mountUpgrade("available", status as OpenClawIdStatusResult);
+  const respond = request.getMockImplementation()!;
+  const failed = vi.fn();
+  request.mockImplementation(async (method) => {
+    if (method === "openclawId.formerPeople" && !failed.mock.calls.length) {
+      failed();
+      throw new Error("Disconnected");
+    }
+    return respond(method);
+  });
+  await waitForSolid(() => expect(failed).toHaveBeenCalledOnce());
+  expect(show).not.toHaveBeenCalled();
+  h.update({ phase: "reconnecting" });
+  flush();
+  h.update({ phase: "connected" });
+  await waitForSolid(() => expect(show).toHaveBeenCalledOnce());
 });
 
 it("doesn't claim another admin's upgrade by watching it", async () => {

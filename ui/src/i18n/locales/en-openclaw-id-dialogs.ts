@@ -51,6 +51,8 @@ const enOpenClawIdDialogs = {
     remoteResumeAccount:
       "A different OpenClaw ID started this setup. Sign in with that one to finish.",
     remoteUpgradeAccount: "This OpenClaw ID doesn’t own this claw. Sign in with the one that does.",
+    remoteUpgradeProfile:
+      "This OpenClaw ID doesn’t match your profile here. Upgrade on the computer that runs this claw instead.",
     remoteProfilesChanged:
       "A profile on this Gateway changed during setup, so nothing was saved. Start again and save the new recovery kit.",
     remoteAddress: "Your address",

@@ -530,6 +530,35 @@ it("refuses an upgrade by an admin whose OpenClaw ID doesn't own the claw", asyn
   }
 });
 
+it.for(["someone else's profile", "their profile's other account"] as const)(
+  "sends the claw's owner to its computer when the upgrade conflicts with %s",
+  async (conflict, { state: _state }) => {
+    const { service, profile, call, signIn, address } = await startUpgrade();
+    try {
+      const other = await ensureCanonicalUserProfileForEmail("other@example.test");
+      await linkCanonicalOpenClawIdUserProfile(
+        conflict === "someone else's profile"
+          ? { profileId: other.id, accountId: sub, email: null }
+          : { profileId: profile.id, accountId: "account-other", email: null },
+      );
+      const before = await readStoredClaw();
+      const key = { action: "setup_key", hostname: address };
+      expect(await call({ ...key, idToken: await signIn() })).toMatchObject({
+        ok: false,
+        code: "upgrade_profile_conflict",
+      });
+      sub = "account-other";
+      expect(await call({ ...key, idToken: await signIn() })).toMatchObject({
+        ok: false,
+        code: "upgrade_account_mismatch",
+      });
+      expect(await readStoredClaw()).toEqual(before);
+    } finally {
+      await service.stop();
+    }
+  },
+);
+
 it("hides and refuses an upgrade for members, shared credentials and the tunnel", async ({
   state: _state,
 }) => {

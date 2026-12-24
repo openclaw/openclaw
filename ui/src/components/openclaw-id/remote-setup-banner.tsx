@@ -151,7 +151,6 @@ export function RemoteSetupBanner(props: {
       status.channel === "local_operator" ||
       interrupted(status.upgrade?.hostname ?? status.link.hostname);
     if (mode === "people") {
-      interrupted(status.link.hostname, false);
       const people = await client
         .request<FormerPeople | null>("openclawId.formerPeople", {})
         .catch(() => undefined);
@@ -159,6 +158,9 @@ export function RemoteSetupBanner(props: {
         return;
       }
       if (!people) {
+        if (people === null) {
+          interrupted(status.link.hostname, false);
+        }
         setOffer(null);
         return;
       }

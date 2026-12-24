@@ -211,6 +211,7 @@ async function verifySetupAccount(
   setup: RemoteAccessSetup,
   action: SetupAction,
   params: Record<string, unknown>,
+  upgradeOwner: string | undefined,
 ): Promise<OpenClawIdAccount | OpenClawIdSignInRefusal> {
   const held = verifyHeldOpenClawIdSignIn(opts, params.idToken);
   if ("ok" in held) {
@@ -222,9 +223,12 @@ async function verifySetupAccount(
   if (action === "setup_resume") {
     return held.account;
   }
+  if (upgradeOwner && held.account.sub !== upgradeOwner) {
+    throw new OpenClawIdSetupError("upgrade_account_mismatch");
+  }
   const existing = await existingProfileLink(held.owner, held.account.sub);
   if (existing && existing !== "linked") {
-    throw new OpenClawIdSetupError(existing);
+    throw new OpenClawIdSetupError(upgradeOwner ? "upgrade_profile_conflict" : existing);
   }
   if (
     !existing &&
@@ -275,7 +279,7 @@ async function handleSetup(
         }
       } else {
         const linksUnchanged = captureResidentProfileLinks();
-        const account = await verifySetupAccount(opts, setup, action, params);
+        const account = await verifySetupAccount(opts, setup, action, params, flow.upgradeOwner);
         if ("ok" in account) {
           fail(account.code);
           refuse(opts, account);
