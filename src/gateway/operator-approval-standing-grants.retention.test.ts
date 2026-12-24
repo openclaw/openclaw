@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
+import { cronStoreKey } from "../cron/store/key.js";
 import {
   loadCronRows,
   loadedCronStoreFromRows,
@@ -119,14 +120,15 @@ async function mintAgedGrant(expiresAtMs: number | null) {
     wakeMode: "now",
     payload: { kind: "agentTurn", message: "run the backup" },
   } as CronStoredJob;
-  upsertCronJobRow(database.db, STORE_KEY, job, 0);
-  const loadedJob = loadedCronStoreFromRows(loadCronRows(database.db, STORE_KEY)).store.jobs[0];
+  const storeKey = cronStoreKey(STORE_KEY);
+  upsertCronJobRow(database.db, storeKey, job, 0);
+  const loadedJob = loadedCronStoreFromRows(loadCronRows(database.db, storeKey)).store.jobs[0];
   if (!loadedJob) {
     throw new Error("seeded cron job did not load");
   }
   const revision = resolveCronJobConfigRevision(loadedJob);
   const prepared = prepareCronRunReceiptClaim({
-    storePath: STORE_KEY,
+    storePath: storeKey,
     job: loadedJob,
     agentId: "main",
     startedAtMs: NOW_MS,
