@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { createServer, type AddressInfo } from "node:net";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { gatewayHealthResponse } from "../../gateway/health-response.test-support.js";
 import {
@@ -127,6 +129,28 @@ it.each([
   } else {
     expect(callGateway).not.toHaveBeenCalled();
     expect(snapshot.probeError).toContain("is not confirmed as the restarted Gateway (pid 4300)");
+  }
+});
+
+it.runIf(process.platform === "linux").each([
+  { holder: "the replacement Gateway", pid: process.pid, healthy: true },
+  { holder: "another process", pid: process.ppid, healthy: false },
+])("checks a changed port without lsof when $holder listens", async ({ pid, healthy }) => {
+  const server = createServer().listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const { port } = server.address() as AddressInfo;
+    inspectPortUsage.mockResolvedValue(
+      portUsage([], { port, status: "busy", errors: ["spawn lsof ENOENT"] }),
+    );
+    const previousLockIdentity = mockGatewayLockReplacement({ pid, port });
+
+    const snapshot = await waitForListener({ previousLockIdentity });
+
+    expect(snapshot.healthy).toBe(healthy);
+    expect(callGateway).toHaveBeenCalledTimes(healthy ? 1 : 0);
+  } finally {
+    server.close();
   }
 });
 

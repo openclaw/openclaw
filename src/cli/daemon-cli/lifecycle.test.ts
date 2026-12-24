@@ -40,6 +40,8 @@ const signalVerifiedGatewayPidSync =
   vi.fn<typeof import("../../infra/gateway-processes.js").signalVerifiedGatewayPidSync>();
 const stopVerifiedGatewayPid =
   vi.fn<typeof import("../../infra/gateway-processes.js").stopVerifiedGatewayPid>();
+const processHoldsPortListeners =
+  vi.fn<typeof import("./restart-port-ownership.js").processHoldsPortListeners>();
 const gatewayProcessChecks = createGatewayProcessExpectations(
   findVerifiedGatewayListenerPidsOnPortSync,
   signalVerifiedGatewayPidSync,
@@ -110,6 +112,11 @@ vi.mock("../../infra/gateway-processes.js", () => ({
   formatGatewayPidList: (pids: number[]) => formatGatewayPidList(pids),
 }));
 
+// mock-isolation: The fixture owns process identities; restart-health-external.test.ts covers /proc.
+vi.mock("./restart-port-ownership.js", async (original) => ({
+  ...(await original<typeof import("./restart-port-ownership.js")>()),
+  processHoldsPortListeners,
+}));
 vi.mock("../../infra/gateway-lock.js", async (original) => ({
   ...(await original<typeof import("../../infra/gateway-lock.js")>()),
   readActiveGatewayLockPort: () => readActiveGatewayLockPort(),
@@ -975,6 +982,16 @@ describe("runDaemonRestart health checks", () => {
         pid: 4200,
       });
       expectListenerHealth(720, lockIdentity);
+    });
+
+    it("restarts the lock owner when no listener can be identified", async () => {
+      findVerifiedGatewayListenerPidsOnPortSync.mockReturnValue([]);
+      processHoldsPortListeners.mockResolvedValue(true);
+
+      await expect(runDaemonRestart({ json: true })).resolves.toBe(true);
+
+      expectRestartRpc({ reason: "gateway.restart", target: restartTarget }, 18_789);
+      expectNoCalls(signalVerifiedGatewayPidSync);
     });
 
     it("keeps safe restarts on the exact local lock owner", async () => {
