@@ -3,7 +3,6 @@ import { PLUGIN_DECLARED_SURFACE_GROUPS } from "../../packages/gateway-protocol/
 import type {
   PluginDeclaredSurface,
   PluginHookGrant,
-  PluginInspectSource,
   PluginOperatorGrants,
   PluginInstallTrust,
   PluginsInspectResult,
@@ -15,7 +14,11 @@ import type {
   PluginInstallRecord,
 } from "../config/types.plugins.js";
 import { loadPluginDeclaredMcpServers } from "./bundle-mcp.js";
-import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
+import {
+  computeDeclaredSurfaceHash,
+  resolvePluginInstallRecordIntegrity,
+  resolveVerifiedAcceptedSurface,
+} from "./declared-surface-hash.js";
 import {
   resolveConversationAccessAllowed,
   resolvePromptInjectionAllowed,
@@ -28,6 +31,8 @@ import {
 } from "./manifest-contract-keys.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
+
+export { resolvePluginInstallRecordIntegrity } from "./declared-surface-hash.js";
 
 type PluginCapabilityManifest = Partial<
   Pick<PluginManifestRecord, "id" | "format" | "bundleFormat" | "rootDir">
@@ -101,33 +106,13 @@ export function resolvePluginPackageDeclaredSurface(
   return mergePluginDeclaredSurfaces(surfaces);
 }
 
-export function resolvePluginInstallRecordIntegrity(
-  record: Pick<PluginInstallRecord, "integrity" | "npmIntegrity" | "clawpackSha256" | "gitCommit">,
-):
-  | { integrity: string; integrityKind: NonNullable<PluginInspectSource["integrityKind"]> }
-  | undefined {
-  const npmIntegrity = record.integrity ?? record.npmIntegrity;
-  if (npmIntegrity) {
-    return { integrity: npmIntegrity, integrityKind: "ssri" };
-  }
-  if (record.clawpackSha256) {
-    return { integrity: record.clawpackSha256, integrityKind: "sha256" };
-  }
-  return record.gitCommit
-    ? { integrity: record.gitCommit, integrityKind: "git-commit" }
-    : undefined;
-}
-
 export function resolveAcceptedSurfaceCurrent(
   record: PluginInstallRecord,
   declared: PluginAcceptedDeclaredSurface,
 ): boolean {
   return (
-    record.acceptedSurface !== undefined &&
-    record.acceptedSurfaceHash !== undefined &&
-    record.acceptedSurfaceHash === computeDeclaredSurfaceHash(record.acceptedSurface) &&
-    record.acceptedSurfaceHash === computeDeclaredSurfaceHash(declared) &&
-    record.acceptedSurfaceIntegrity === resolvePluginInstallRecordIntegrity(record)?.integrity
+    resolveVerifiedAcceptedSurface(record) !== undefined &&
+    record.acceptedSurfaceHash === computeDeclaredSurfaceHash(declared)
   );
 }
 

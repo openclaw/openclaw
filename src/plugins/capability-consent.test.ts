@@ -357,6 +357,7 @@ it.each<[string, string, object, Record<string, object>]>([
   ["Claude manifest", ".claude-plugin/plugin.json", bundleMcpServers, {}],
   ["Codex .mcp.json", ".codex-plugin/plugin.json", {}, { ".mcp.json": bundleMcpServers }],
   ["Cursor .mcp.json", ".cursor-plugin/plugin.json", {}, { ".mcp.json": bundleMcpServers }],
+  ["Cursor mcp.json", ".cursor-plugin/plugin.json", {}, { "mcp.json": bundleMcpServers }],
 ])(
   "requires fresh review when a bundle update adds an MCP server in %s",
   async (_label, manifestPath, manifestFields, files) => {
@@ -470,17 +471,37 @@ it("selects the canonical installed artifact integrity in precedence order", () 
         gitCommit: "commit",
       },
       { npmIntegrity: "npm", gitCommit: "commit" },
-      { clawpackSha256: "clawpack" },
-      { gitCommit: "commit" },
+      { integrity: "", npmIntegrity: "npm", gitCommit: "commit" },
+      { integrity: "", clawpackSha256: "clawpack", gitCommit: "commit" },
+      { integrity: "", clawpackSha256: "", gitCommit: "commit" },
       {},
     ].map(resolvePluginInstallRecordIntegrity),
   ).toEqual([
     { integrity: "primary", integrityKind: "ssri" },
     { integrity: "npm", integrityKind: "ssri" },
+    { integrity: "npm", integrityKind: "ssri" },
     { integrity: "clawpack", integrityKind: "sha256" },
     { integrity: "commit", integrityKind: "git-commit" },
     undefined,
   ]);
+});
+
+it.each([
+  { artifact: { clawpackSha256: "clawpack-fixture" }, expected: "clawpack-fixture" },
+  { artifact: { gitCommit: "git-fixture" }, expected: "git-fixture" },
+])("records consent against $expected when integrity is empty", async ({ artifact, expected }) => {
+  const sourceRecord: PluginInstallRecord = { source: "path", integrity: "", ...artifact };
+  const artifactDir = createArtifactFixture(
+    pluginFiles("plugin", { contracts: { tools: ["read"] } }),
+  );
+  const consent = reviewedConsent({ source: sourceRecord.source });
+  await consent.onBeforePluginArtifactCommit({ ...makeArtifact(artifactDir), sourceRecord });
+
+  const record = consent.applyAcceptedSurface("plugin", sourceRecord);
+  expect(record.acceptedSurfaceIntegrity).toBe(expected);
+  expect(
+    resolveAcceptedSurfaceCurrent(record, resolvePluginArtifactDeclaredSurface(artifactDir)),
+  ).toBe(true);
 });
 
 it("carries verified consent for an unchanged replacement when the old plugin no longer runs on this host", async () => {

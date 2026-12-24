@@ -1,9 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, assert, describe, expect, it as baseIt } from "vitest";
+import { loadMergedBundleMcpConfig } from "../agents/bundle-mcp-config.js";
 import type { OpenClawConfig } from "../config/config.js";
+import type { PluginAcceptedDeclaredSurface } from "../config/types.plugins.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { loadEnabledBundleLspConfig } from "./bundle-lsp.js";
-import { inspectBundleMcpRuntimeSupport, loadEnabledBundleMcpConfig } from "./bundle-mcp.js";
+import {
+  inspectBundleMcpRuntimeSupport,
+  loadEnabledBundleMcpConfig,
+  loadPluginDeclaredMcpServers,
+} from "./bundle-mcp.js";
 import {
   createEnabledPluginEntries,
   createBundleMcpTempHarness,
@@ -12,7 +19,15 @@ import {
   writeClaudeBundleManifest,
   resolveBundlePluginRoot,
 } from "./bundle-mcp.test-support.js";
+import type { BundleMcpConfig, EnabledBundleMcpConfigResult } from "./bundle-mcp.types.js";
+import { setGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
+import { clearCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
+import { resolveOperatorMcpOAuthConnection } from "./mcp-auth-status.js";
+import { loadPluginMetadataSnapshotForRegistry } from "./plugin-metadata-snapshot.js";
+import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import { createPluginManifestRecordFixture } from "./plugin-metadata.test-support.js";
+import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 
 async function expectResolvedPathEqual(actual: unknown, expected: string): Promise<void> {
   assert(typeof actual === "string");
@@ -45,7 +60,38 @@ function expectedRemote(
 
 const tempHarness = createBundleMcpTempHarness();
 
-afterEach(() => tempHarness.cleanup());
+afterEach(async () => {
+  await closeOpenClawStateDatabaseAsync();
+  await tempHarness.cleanup();
+});
+
+function acceptedMcpServers(mcpServers: string[]) {
+  const acceptedSurface: PluginAcceptedDeclaredSurface = {
+    channels: [],
+    providers: [],
+    tools: [],
+    contracts: [],
+    hooks: [],
+    mcpServers,
+    cliCommands: [],
+    cliBackends: [],
+    skills: [],
+    dangerousConfigFlags: [],
+  };
+  return {
+    integrity: "sha512-cursor-fixture",
+    acceptedSurface,
+    acceptedSurfaceHash: computeDeclaredSurfaceHash(acceptedSurface),
+    acceptedSurfaceIntegrity: "sha512-cursor-fixture",
+  };
+}
+
+function capabilityConsentDiagnostic(pluginId: string) {
+  return {
+    pluginId,
+    message: `Plugin "${pluginId}" requires capability consent; disable and re-enable it or run \`openclaw plugins enable ${pluginId} --accept-capabilities\`.`,
+  };
+}
 
 function createEnabledBundleConfig(pluginIds: string[]): OpenClawConfig {
   return { plugins: { entries: createEnabledPluginEntries(pluginIds) } };
@@ -228,6 +274,433 @@ describe("loadEnabledBundleMcpConfig", () => {
       ],
       stdioServerNames: ["enabledProbe"],
       diagnostics: [],
+    });
+  });
+
+  it.for([
+    { bundleFormat: "cursor", serverNames: ["notes"] },
+    { bundleFormat: "claude", serverNames: [] },
+    { bundleFormat: "codex", serverNames: [] },
+  ] as const)(
+    "loads the expected root mcp.json servers for $bundleFormat bundles",
+    async ({ bundleFormat, serverNames }, { homeDir, workspaceDir }) => {
+      const pluginId = `${bundleFormat}-mcp`;
+      const rootDir = resolveBundlePluginRoot(homeDir, pluginId);
+      await writeBundleTextFiles(rootDir, {
+        [`.${bundleFormat}-plugin/plugin.json`]: JSON.stringify({ name: pluginId }),
+        "mcp.json": JSON.stringify({ mcpServers: { notes: stdio() } }),
+      });
+
+      const loaded = loadEnabled(workspaceDir, pluginId);
+      expectNoDiagnostics(loaded.diagnostics);
+      expect(Object.keys(loaded.config.mcpServers)).toEqual(serverNames);
+      expect(inspectBundleMcpRuntimeSupport({ pluginId, rootDir, bundleFormat })).toEqual({
+        supportedServerNames: serverNames,
+        stdioServerNames: serverNames,
+        unsupportedServerNames: [],
+        diagnostics: [],
+      });
+    },
+  );
+
+  it.for([
+    { winner: "dot-default", mcpServers: undefined },
+    { winner: "declared", mcpServers: "configs/mcp.json" },
+    { winner: "root-default", mcpServers: "mcp.json" },
+    { winner: "root-default", mcpServers: "./mcp.json" },
+    { winner: "inline", mcpServers: { notes: remote("streamable-http", "inline") } },
+  ])(
+    "uses the $winner definition when Cursor MCP sources declare the same server",
+    async ({ winner, mcpServers }, { homeDir, workspaceDir }) => {
+      const pluginId = "cursor-mcp";
+      const rootDir = resolveBundlePluginRoot(homeDir, pluginId);
+      await writeBundleTextFiles(rootDir, {
+        ".cursor-plugin/plugin.json": JSON.stringify({ name: pluginId, mcpServers }),
+        "mcp.json": JSON.stringify({
+          mcpServers: { notes: remote("streamable-http", "root-default"), search: remote() },
+        }),
+        ".mcp.json": JSON.stringify({
+          mcpServers: { notes: remote("streamable-http", "dot-default") },
+        }),
+        "configs/mcp.json": JSON.stringify({
+          mcpServers: { notes: remote("streamable-http", "declared") },
+        }),
+      });
+
+      const loaded = loadEnabled(workspaceDir, pluginId);
+      expectNoDiagnostics(loaded.diagnostics);
+      expect(loaded.config.mcpServers).toEqual({
+        notes: expectedRemote("streamable-http", winner),
+        search: expectedRemote(),
+      });
+    },
+  );
+
+  it.for([false, true])(
+    "requires consent for implicit Cursor MCP in a workspace only when managed=%s",
+    async (managed, { workspaceDir }) => {
+      const pluginId = "workspace-cursor";
+      const rootDir = resolveBundlePluginRoot(workspaceDir, pluginId);
+      await writeBundleTextFiles(rootDir, {
+        ".cursor-plugin/plugin.json": JSON.stringify({ name: pluginId }),
+        "mcp.json": JSON.stringify({ mcpServers: { notes: remote() } }),
+      });
+      const cfg = createEnabledBundleConfig([pluginId]);
+      if (managed) {
+        await seedInstalledPluginIndex(
+          { "cursor-install-owner": { source: "path", installPath: rootDir } },
+          { config: cfg, workspaceDir },
+        );
+      }
+      const snapshot = loadPluginMetadataSnapshotForRegistry({ workspaceDir, config: cfg });
+      expect(snapshot?.manifestRegistry.plugins.find(({ id }) => id === pluginId)?.origin).toBe(
+        "workspace",
+      );
+      const loaded = loadEnabledBundleMcpConfig({ workspaceDir, cfg });
+      expect(loaded.config.mcpServers).toEqual(managed ? {} : { notes: expectedRemote() });
+      expect(loaded.diagnostics).toEqual(managed ? [capabilityConsentDiagnostic(pluginId)] : []);
+    },
+  );
+
+  it("keeps retained Cursor fallback visible for review and admits only accepted servers", async ({
+    homeDir,
+    workspaceDir,
+  }) => {
+    const pluginId = "retained-cursor";
+    const rootDir = resolveBundlePluginRoot(homeDir, pluginId);
+    await writeBundleTextFiles(rootDir, {
+      ".cursor-plugin/plugin.json": JSON.stringify({ name: pluginId }),
+      ".mcp.json": JSON.stringify({ mcpServers: { shared: remote() } }),
+      "mcp.json": JSON.stringify({
+        mcpServers: { added: stdio(), extra: remote("streamable-http", "mcp", { auth: "oauth" }) },
+      }),
+    });
+    const record = createPluginManifestRecordFixture({
+      id: pluginId,
+      rootDir,
+      format: "bundle",
+      bundleFormat: "cursor",
+      origin: "global",
+    });
+    const cfg = createEnabledBundleConfig([pluginId]);
+    const load = (explicitRegistry = true) =>
+      loadEnabledBundleMcpConfig({
+        workspaceDir,
+        cfg,
+        manifestRegistry: explicitRegistry ? { plugins: [record] } : undefined,
+      });
+    const fullyAccepted = acceptedMcpServers(["shared", "added", "extra"]);
+    const persist = (acceptance: Partial<ReturnType<typeof acceptedMcpServers>>) =>
+      seedInstalledPluginIndex(
+        {
+          "cursor-install-owner": { source: "npm", installPath: rootDir, ...acceptance },
+        },
+        { candidates: [] },
+      );
+
+    const diagnostic = capabilityConsentDiagnostic(pluginId);
+    const expectActive = (
+      fallback: BundleMcpConfig["mcpServers"],
+      diagnostics: EnabledBundleMcpConfigResult["diagnostics"],
+      loaded = load(),
+    ) => {
+      expect(loaded).toEqual({
+        config: { mcpServers: { shared: expectedRemote(), ...fallback } },
+        pluginIdsByServer: Object.fromEntries(
+          ["shared", ...Object.keys(fallback)].map((name) => [name, pluginId]),
+        ),
+        prepareDataDirsByServer: {},
+        diagnostics,
+      });
+    };
+    await persist(acceptedMcpServers(["shared"]));
+    expectActive({}, [diagnostic]);
+    expect(inspectBundleMcpRuntimeSupport({ pluginId, rootDir, bundleFormat: "cursor" })).toEqual({
+      supportedServerNames: ["shared", "added", "extra"],
+      stdioServerNames: ["added"],
+      unsupportedServerNames: [],
+      diagnostics: [],
+    });
+    expect(Object.keys(loadPluginDeclaredMcpServers(record))).toEqual(["shared", "added", "extra"]);
+
+    const accepted = acceptedMcpServers(["shared", "added"]);
+    await persist(accepted);
+    const added = { transport: "stdio", command: "node", cwd: rootDir };
+    expectActive({ added }, [diagnostic]);
+    expectActive({ added }, [diagnostic], load(false));
+    const snapshot = loadPluginMetadataSnapshotForRegistry({ workspaceDir, config: cfg });
+    assert(snapshot);
+    for (const invalidAcceptance of [
+      { acceptedSurfaceHash: undefined },
+      { acceptedSurfaceHash: "0".repeat(64) },
+      { acceptedSurfaceIntegrity: undefined },
+      { acceptedSurfaceIntegrity: "sha512-other-artifact" },
+    ]) {
+      await persist({ ...accepted, ...invalidAcceptance });
+      expectActive({}, [diagnostic]);
+    }
+    await persist(fullyAccepted);
+    const allFallbacks = {
+      added,
+      extra: expectedRemote("streamable-http", "mcp", { auth: "oauth" }),
+    };
+    expectActive(allFallbacks, [], load(false));
+
+    const expectSnapshotView = (
+      metadata: PluginMetadataSnapshot,
+      fallback: BundleMcpConfig["mcpServers"],
+      diagnostics: EnabledBundleMcpConfigResult["diagnostics"],
+    ) => {
+      setGatewayPluginMetadataSnapshot(metadata, { config: cfg, workspaceDir });
+      const registryOnly = { workspaceDir, cfg, manifestRegistry: metadata.manifestRegistry };
+      const paired = { ...registryOnly, installedPluginIndex: metadata.index };
+      const loaded = loadEnabledBundleMcpConfig(paired);
+      expectActive(fallback, diagnostics, loaded);
+      expect(load(false)).toEqual(loaded);
+      expect(loadEnabledBundleMcpConfig(registryOnly)).toEqual(loaded);
+      expect(loadMergedBundleMcpConfig(paired)).toEqual(loaded);
+      expect(loadMergedBundleMcpConfig(registryOnly)).toEqual(loaded);
+      expect(
+        resolveOperatorMcpOAuthConnection({ config: cfg, metadata, serverName: "extra" })?.server,
+      ).toEqual(fallback.extra);
+    };
+    try {
+      expectSnapshotView({ ...snapshot }, { added }, [diagnostic]);
+      expectActive(allFallbacks, []);
+      for (const integrityFields of [
+        { clawpackSha256: "clawpack-fixture", acceptedSurfaceIntegrity: "clawpack-fixture" },
+        { clawpackSha256: "", gitCommit: "git-fixture", acceptedSurfaceIntegrity: "git-fixture" },
+      ]) {
+        const index = {
+          ...snapshot.index,
+          installRecords: {
+            "cursor-install-owner": {
+              source: "npm" as const,
+              installPath: rootDir,
+              ...fullyAccepted,
+              integrity: "",
+              ...integrityFields,
+            },
+          },
+        };
+        expectSnapshotView({ ...snapshot, index }, allFallbacks, []);
+      }
+    } finally {
+      clearCurrentPluginMetadataSnapshot();
+    }
+  });
+
+  it("holds back Cursor fallback servers when retained installs claim the same bundle path", async ({
+    homeDir,
+    workspaceDir,
+  }) => {
+    const pluginId = "ambiguous-cursor";
+    const rootDir = resolveBundlePluginRoot(homeDir, pluginId);
+    await writeBundleTextFiles(rootDir, {
+      ".cursor-plugin/plugin.json": JSON.stringify({ name: pluginId }),
+      ".mcp.json": JSON.stringify({ mcpServers: { primary: remote() } }),
+      "mcp.json": JSON.stringify({ mcpServers: { added: stdio(), extra: remote() } }),
+    });
+    const install = {
+      source: "npm" as const,
+      installPath: rootDir,
+      ...acceptedMcpServers(["added", "extra"]),
+    };
+    await seedInstalledPluginIndex({ "first-owner": install, "second-owner": install });
+    const loaded = loadEnabled(workspaceDir, pluginId);
+    expect(loaded).toEqual({
+      config: { mcpServers: { primary: expectedRemote() } },
+      pluginIdsByServer: { primary: pluginId },
+      prepareDataDirsByServer: {},
+      diagnostics: [
+        { pluginId, message: expect.stringContaining("has ambiguous package ownership") },
+      ],
+    });
+  });
+
+  it.for([false, true])(
+    "keeps primary bundle and native servers ahead of Cursor fallback with consent=%s",
+    async (accepted, { homeDir, workspaceDir }) => {
+      const primaryRoot = await writeClaude(homeDir, "primary", {});
+      const cursorRoot = resolveBundlePluginRoot(homeDir, "cursor-fallback");
+      const primaryServer = expectedRemote("streamable-http", "primary", {
+        headers: { "X-Fixture": "primary" },
+      });
+      await writeBundleTextFiles(primaryRoot, {
+        ".mcp.json": JSON.stringify({ mcpServers: { shared: primaryServer } }),
+      });
+      await writeBundleTextFiles(cursorRoot, {
+        ".cursor-plugin/plugin.json": JSON.stringify({ name: "cursor-fallback" }),
+        "mcp.json": JSON.stringify({
+          mcpServers: { shared: stdio(), nativeShared: stdio(), cursorOnly: remote() },
+        }),
+      });
+      const plugins = [
+        createPluginManifestRecordFixture({
+          id: "primary",
+          rootDir: primaryRoot,
+          format: "bundle",
+          bundleFormat: "claude",
+          origin: "global",
+        }),
+        createPluginManifestRecordFixture({
+          id: "native",
+          rootDir: primaryRoot,
+          format: "openclaw",
+          origin: "global",
+          mcpServers: { nativeShared: expectedRemote("sse", "native") },
+        }),
+        createPluginManifestRecordFixture({
+          id: "cursor-fallback",
+          rootDir: cursorRoot,
+          format: "bundle",
+          bundleFormat: "cursor",
+          origin: "global",
+        }),
+      ];
+      await seedInstalledPluginIndex(
+        {
+          "cursor-fallback": {
+            source: "npm",
+            installPath: cursorRoot,
+            ...acceptedMcpServers(accepted ? ["shared", "nativeShared", "cursorOnly"] : []),
+          },
+        },
+        { candidates: [] },
+      );
+      const cfg = createEnabledBundleConfig(plugins.map(({ id }) => id));
+      for (const orderedPlugins of [plugins, plugins.toReversed()]) {
+        const loaded = loadEnabledBundleMcpConfig({
+          workspaceDir,
+          cfg,
+          manifestRegistry: { plugins: orderedPlugins },
+        });
+        expect(loaded.config.mcpServers).toEqual({
+          shared: primaryServer,
+          nativeShared: expectedRemote("sse", "native"),
+          ...(accepted ? { cursorOnly: expectedRemote() } : {}),
+        });
+        expect(loaded.pluginIdsByServer).toEqual({
+          shared: "primary",
+          nativeShared: "native",
+          ...(accepted ? { cursorOnly: "cursor-fallback" } : {}),
+        });
+        expect(loaded.prepareDataDirsByServer).toEqual({});
+        expect(loaded.diagnostics).toEqual(
+          accepted ? [] : [capabilityConsentDiagnostic("cursor-fallback")],
+        );
+      }
+    },
+  );
+
+  it("merges primary HTTP server fields across bundles", async ({ homeDir, workspaceDir }) => {
+    const headers = { "X-Fixture": "primary" };
+    const firstRoot = await writeClaude(homeDir, "first", {});
+    await writeBundleTextFiles(firstRoot, {
+      ".mcp.json": JSON.stringify({ mcpServers: { app: remote("sse", "first", { headers }) } }),
+    });
+    const secondRoot = resolveBundlePluginRoot(homeDir, "second");
+    await writeBundleTextFiles(secondRoot, {
+      ".cursor-plugin/plugin.json": JSON.stringify({ name: "second", mcpServers: "./mcp.json" }),
+      "mcp.json": JSON.stringify({
+        mcpServers: { app: remote("streamable-http", "second", { timeout: 15 }) },
+      }),
+    });
+    const loaded = loadEnabledBundleMcpConfig({
+      workspaceDir,
+      cfg: createEnabledBundleConfig(["first", "second"]),
+      manifestRegistry: {
+        plugins: [
+          createPluginManifestRecordFixture({
+            id: "first",
+            rootDir: firstRoot,
+            format: "bundle",
+            bundleFormat: "claude",
+            origin: "global",
+          }),
+          createPluginManifestRecordFixture({
+            id: "second",
+            rootDir: secondRoot,
+            format: "bundle",
+            bundleFormat: "cursor",
+            origin: "global",
+          }),
+        ],
+      },
+    });
+    expect(loaded).toEqual({
+      config: {
+        mcpServers: { app: expectedRemote("streamable-http", "second", { headers, timeout: 15 }) },
+      },
+      pluginIdsByServer: { app: "second" },
+      prepareDataDirsByServer: {},
+      diagnostics: [],
+    });
+  });
+
+  it.for([
+    {
+      label: ".mcp.json",
+      mcpServers: undefined,
+      dotMcp: { notes: remote("streamable-http", "dot") },
+    },
+    { label: "declared path", mcpServers: "configs/mcp.json", dotMcp: undefined },
+    {
+      label: "inline manifest",
+      mcpServers: { notes: remote("streamable-http", "inline") },
+      dotMcp: undefined,
+    },
+  ])(
+    "does not leak stdio fields from implicit Cursor root mcp.json into an HTTP server in $label",
+    async ({ label, mcpServers, dotMcp }, { homeDir, workspaceDir }) => {
+      const pluginId = "cursor-stdio-override";
+      const rootDir = resolveBundlePluginRoot(homeDir, pluginId);
+      await writeBundleTextFiles(rootDir, {
+        ".cursor-plugin/plugin.json": JSON.stringify({ name: pluginId, mcpServers }),
+        "mcp.json": JSON.stringify({
+          mcpServers: { notes: stdio({ args: ["./legacy.mjs"] }), extra: remote() },
+        }),
+        ...(dotMcp ? { ".mcp.json": JSON.stringify({ mcpServers: dotMcp }) } : {}),
+        "configs/mcp.json": JSON.stringify({
+          mcpServers: { notes: remote("streamable-http", "declared") },
+        }),
+      });
+
+      const expectedEndpoint =
+        label === ".mcp.json" ? "dot" : label === "declared path" ? "declared" : "inline";
+      const loaded = loadEnabled(workspaceDir, pluginId);
+      expectNoDiagnostics(loaded.diagnostics);
+      expect(loaded.config.mcpServers).toEqual({
+        notes: expectedRemote("streamable-http", expectedEndpoint),
+        extra: expectedRemote(),
+      });
+      expect(inspectBundleMcpRuntimeSupport({ pluginId, rootDir, bundleFormat: "cursor" })).toEqual(
+        {
+          supportedServerNames: ["notes", "extra"],
+          stdioServerNames: [],
+          unsupportedServerNames: [],
+          diagnostics: [],
+        },
+      );
+    },
+  );
+
+  it("reports a malformed Cursor ./mcp.json once without duplicate diagnostics", async ({
+    homeDir,
+    workspaceDir,
+  }) => {
+    const pluginId = "cursor-bad-mcp";
+    const rootDir = resolveBundlePluginRoot(homeDir, pluginId);
+    await writeBundleTextFiles(rootDir, {
+      ".cursor-plugin/plugin.json": JSON.stringify({ name: pluginId, mcpServers: "./mcp.json" }),
+      "mcp.json": "{not-json",
+    });
+
+    const loaded = loadEnabled(workspaceDir, pluginId);
+    expect(loaded.diagnostics).toHaveLength(1);
+    expect(loaded.diagnostics[0]).toMatchObject({
+      pluginId,
+      message: expect.stringContaining("./mcp.json"),
     });
   });
 

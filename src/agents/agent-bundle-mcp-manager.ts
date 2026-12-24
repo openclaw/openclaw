@@ -114,7 +114,11 @@ export function createSessionMcpRuntimeManager(opts: SessionMcpRuntimeManagerOpt
               ownsResource = true;
             },
             ...(reload && reload !== publication
-              ? { cfg: reload.cfg, manifestRegistry: reload.manifestRegistry }
+              ? {
+                  cfg: reload.cfg,
+                  manifestRegistry: reload.manifestRegistry,
+                  installedPluginIndex: reload.installedPluginIndex,
+                }
               : {}),
           });
           store.scheduler.signal.throwIfAborted();

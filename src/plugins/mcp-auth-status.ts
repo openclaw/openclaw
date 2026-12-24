@@ -49,6 +49,7 @@ function resolvePluginMcpAuthDeclarations(
       cfg: config,
       workspaceDir: metadata.workspaceDir ?? "",
       manifestRegistry: metadata.manifestRegistry,
+      installedPluginIndex: metadata.index,
     }),
   );
   const byPluginId = new Map<string, { serverName: string; url: string }[]>();
@@ -69,17 +70,20 @@ function resolvePluginMcpAuthDeclarations(
   return declarations;
 }
 
+function resolveEffectiveMcpServers(config: OpenClawConfig, metadata?: PluginMetadataSnapshot) {
+  return metadata
+    ? mergeConfiguredBundleMcpServers(resolvePluginMcpAuthDeclarations(config, metadata).bundled, {
+        cfg: config,
+      }).config.mcpServers
+    : config.mcp?.servers;
+}
+
 export function resolveOperatorMcpOAuthConnection(params: {
   config: OpenClawConfig;
   metadata?: PluginMetadataSnapshot;
   serverName: string;
 }) {
-  const server = params.metadata
-    ? mergeConfiguredBundleMcpServers(
-        resolvePluginMcpAuthDeclarations(params.config, params.metadata).bundled,
-        { cfg: params.config },
-      ).config.mcpServers[params.serverName]
-    : params.config.mcp?.servers?.[params.serverName];
+  const server = resolveEffectiveMcpServers(params.config, params.metadata)?.[params.serverName];
   const config = resolveOperatorMcpOAuthConfig(params.serverName, server);
   return config && server ? { config, server } : undefined;
 }
@@ -100,8 +104,16 @@ export function listPluginMcpOAuthEndpoints(
 export async function clearRemovedPluginMcpOAuth(params: {
   endpoints: readonly PluginMcpOAuthEndpoint[];
   config: OpenClawConfig;
+  survivingMetadata?: readonly PluginMetadataSnapshot[];
   assertCurrent: () => void;
 }): Promise<string[]> {
+  if (params.endpoints.length === 0) {
+    return [];
+  }
+  const workspaceServers =
+    params.survivingMetadata?.map((metadata) =>
+      resolveEffectiveMcpServers(params.config, metadata),
+    ) ?? [];
   const { clearMcpOAuthServer } = await import("../agents/mcp-oauth.js");
   const warnings: string[] = [];
   for (const { serverName, url } of params.endpoints) {
@@ -111,6 +123,16 @@ export async function clearRemovedPluginMcpOAuth(params: {
       { logWarnings: false },
     );
     if (configured?.kind === "http" && configured.url === url) {
+      continue;
+    }
+    if (
+      workspaceServers.some((servers) => {
+        const server = resolveMcpTransportConfig(serverName, servers?.[serverName], {
+          logWarnings: false,
+        });
+        return server?.kind === "http" && server.url === url;
+      })
+    ) {
       continue;
     }
     try {

@@ -259,6 +259,7 @@ export async function loadCodexBundleMcpThreadConfigCore(
     workspaceDir: params.workspaceDir,
     cfg: params.cfg,
     manifestRegistry: params.manifestRegistry,
+    installedPluginIndex: params.installedPluginIndex,
   });
   const configuredMcp = params.cfg?.mcp?.servers ?? {};
   const serverOverrides = params.toolOverrides?.mcpServers;

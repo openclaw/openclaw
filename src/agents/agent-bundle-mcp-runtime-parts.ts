@@ -192,8 +192,8 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
         recordAgentCleanupFailure();
       }
     },
-    async reload({ cfg, manifestRegistry, reloadPlugins }) {
-      const nextParams = { ...params, cfg, manifestRegistry };
+    async reload({ cfg, manifestRegistry, installedPluginIndex, reloadPlugins }) {
+      const nextParams = { ...params, cfg, manifestRegistry, installedPluginIndex };
       const nextConfig = loadSessionMcpConfig({
         ...nextParams,
         includeServerNames: undefined,

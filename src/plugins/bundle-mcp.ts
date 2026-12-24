@@ -9,6 +9,7 @@ import {
 import { applyMergePatch } from "../config/merge-patch.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { isRecord } from "../utils.js";
 import {
   extractBundleServerMap,
@@ -22,14 +23,30 @@ import type {
   BundleMcpServerConfig,
   EnabledBundleMcpConfigResult,
 } from "./bundle-mcp.types.js";
+import { resolveVerifiedAcceptedSurface } from "./declared-surface-hash.js";
 import { encodePluginInstallDirName } from "./install-paths.js";
 import { resolveActivePluginInstallRoots } from "./install-root-context.js";
+import {
+  isInstalledPluginIndexInstallOwnerAmbiguous,
+  resolveInstalledPluginIndexInstallOwner,
+} from "./installed-plugin-index-install-owner.js";
+import type { InstalledPluginIndex } from "./installed-plugin-index-types.js";
+import { loadInstalledPluginIndex } from "./installed-plugin-index.js";
+import { createInstalledPluginOwnershipResolver } from "./installed-plugin-package-ownership.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "./manifest-registry.js";
 import type { PluginBundleFormat } from "./manifest-types.js";
 import { pluginCacheExistsSync, pluginCacheRealpathSync } from "./plugin-cache-files.js";
+import { loadPluginMetadataSnapshotForRegistry } from "./plugin-metadata-snapshot.js";
+import { loadPluginManifestRegistryForPluginRegistry } from "./plugin-registry-contributions.js";
 
 type BundleMcpRuntimeConfig = BundleMcpConfig & {
   prepareDataDirsByServer: Record<string, BundleMcpDataDirOwnership | null>;
+};
+
+type LoadedBundleMcpConfig = {
+  config: BundleMcpRuntimeConfig;
+  fallbackServers?: BundleMcpConfig["mcpServers"];
+  diagnostics: string[];
 };
 
 type BundleMcpRuntimeSupport = {
@@ -436,7 +453,7 @@ function loadBundleMcpConfig(params: {
   pluginId: string;
   rootDir: string;
   bundleFormat: PluginBundleFormat;
-}): { config: BundleMcpRuntimeConfig; diagnostics: string[] } {
+}): LoadedBundleMcpConfig {
   const manifestRelativePath = BUNDLE_MANIFEST_PATHS[params.bundleFormat];
   const manifestLoaded = readBundleJsonObject({
     rootDir: params.rootDir,
@@ -478,7 +495,37 @@ function loadBundleMcpConfig(params: {
     ) as BundleMcpRuntimeConfig;
   }
 
+  if (params.bundleFormat === "cursor") {
+    const rootMcpPath = path.resolve(params.rootDir, "mcp.json");
+    if (
+      pluginCacheExistsSync(rootMcpPath) &&
+      !filePaths.some((relativePath) => path.resolve(params.rootDir, relativePath) === rootMcpPath)
+    ) {
+      const fallback = loadBundleFileBackedMcpConfig({
+        pluginId: params.pluginId,
+        rootDir: params.rootDir,
+        relativePath: "mcp.json",
+        bundleFormat: params.bundleFormat,
+      });
+      diagnostics.push(...fallback.diagnostics);
+      return {
+        config: merged,
+        fallbackServers: Object.fromEntries(
+          Object.entries(fallback.config.mcpServers).filter(
+            ([name]) => !Object.hasOwn(merged.mcpServers, name),
+          ),
+        ),
+        diagnostics,
+      };
+    }
+  }
+
   return { config: merged, diagnostics };
+}
+
+function loadBundleDeclaredMcpConfig(params: Parameters<typeof loadBundleMcpConfig>[0]) {
+  const { config, fallbackServers, diagnostics } = loadBundleMcpConfig(params);
+  return { config: { mcpServers: { ...config.mcpServers, ...fallbackServers } }, diagnostics };
 }
 
 export function inspectBundleMcpRuntimeSupport(params: {
@@ -486,7 +533,7 @@ export function inspectBundleMcpRuntimeSupport(params: {
   rootDir: string;
   bundleFormat: PluginBundleFormat;
 }): BundleMcpRuntimeSupport {
-  return inspectMcpServerRuntimeSupport(loadBundleMcpConfig(params));
+  return inspectMcpServerRuntimeSupport(loadBundleDeclaredMcpConfig(params));
 }
 
 export function inspectNativePluginMcpRuntimeSupport(params: {
@@ -528,11 +575,25 @@ export function loadEnabledBundleMcpConfig(params: {
   workspaceDir: string;
   cfg?: OpenClawConfig;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
+  installedPluginIndex?: InstalledPluginIndex;
 }): EnabledBundleMcpConfigResult {
+  const registryParams = { workspaceDir: params.workspaceDir, config: params.cfg };
+  const discoverRegistry = !params.manifestRegistry && params.cfg?.plugins?.enabled !== false;
+  const metadata = discoverRegistry
+    ? loadPluginMetadataSnapshotForRegistry(registryParams)
+    : undefined;
+  const registry =
+    params.manifestRegistry ??
+    metadata?.manifestRegistry ??
+    (discoverRegistry
+      ? loadPluginManifestRegistryForPluginRegistry({ ...registryParams, includeDisabled: true })
+      : undefined);
+  const pendingFallbacks: Array<{ pluginId: string; servers: [string, BundleMcpServerConfig][] }> =
+    [];
   const loaded = loadEnabledBundleConfig({
     workspaceDir: params.workspaceDir,
     cfg: params.cfg,
-    manifestRegistry: params.manifestRegistry,
+    manifestRegistry: registry,
     createEmptyConfig: (): BundleMcpRuntimeConfig & {
       pluginIdsByServer: Record<string, string>;
     } => ({
@@ -540,8 +601,18 @@ export function loadEnabledBundleMcpConfig(params: {
       prepareDataDirsByServer: {},
       pluginIdsByServer: {},
     }),
-    loadBundleConfig: (bundle) =>
-      withMcpPluginOwnership(bundle.pluginId, loadBundleMcpConfig(bundle)),
+    loadBundleConfig: (bundle) => {
+      const { config, diagnostics, fallbackServers } = loadBundleMcpConfig(bundle);
+      if (fallbackServers) {
+        const servers = Object.entries(fallbackServers).filter(
+          ([name, server]) => server.enabled !== false && !isBlockedObjectKey(name),
+        );
+        if (servers.length > 0) {
+          pendingFallbacks.push({ pluginId: bundle.pluginId, servers });
+        }
+      }
+      return withMcpPluginOwnership(bundle.pluginId, { config, diagnostics });
+    },
     loadNativePluginConfig: ({ record }) =>
       record.mcpServers
         ? withMcpPluginOwnership(
@@ -554,12 +625,63 @@ export function loadEnabledBundleMcpConfig(params: {
           )
         : undefined,
   });
+
+  let index = params.installedPluginIndex ?? metadata?.index;
+  let ownership: ReturnType<typeof createInstalledPluginOwnershipResolver> | undefined;
+  const fallbackDiagnostics = new Map<string, string>();
+  const { mcpServers, pluginIdsByServer, prepareDataDirsByServer } = loaded.config;
+  for (const { pluginId, servers } of pendingFallbacks) {
+    const record = registry?.plugins.find((candidate) => candidate.id === pluginId);
+    let acceptedNames: string[] | undefined;
+    if (record?.origin !== "bundled" && !record?.trustedOfficialInstall) {
+      if (!index) {
+        const matchedMetadata = params.manifestRegistry
+          ? loadPluginMetadataSnapshotForRegistry(registryParams)
+          : undefined;
+        index =
+          matchedMetadata && matchedMetadata.manifestRegistry === registry
+            ? matchedMetadata.index
+            : loadInstalledPluginIndex(registryParams);
+      }
+      const indexEntry = index.plugins.find((candidate) => candidate.pluginId === pluginId);
+      const isManaged =
+        (indexEntry !== undefined &&
+          (resolveInstalledPluginIndexInstallOwner(indexEntry) !== undefined ||
+            isInstalledPluginIndexInstallOwnerAmbiguous(indexEntry))) ||
+        record?.trust?.reason === "owner-ambiguous" ||
+        Object.hasOwn(index.installRecords, pluginId);
+      if (isManaged) {
+        ownership ??= createInstalledPluginOwnershipResolver(index, process.env);
+        const resolved = ownership.resolvePackage(pluginId);
+        if (!resolved.ok) {
+          fallbackDiagnostics.set(pluginId, resolved.error);
+          continue;
+        }
+        acceptedNames =
+          resolveVerifiedAcceptedSurface(resolved.value.installRecord)?.mcpServers ?? [];
+      }
+    }
+    for (const [name, server] of servers) {
+      if (acceptedNames && !acceptedNames.includes(name)) {
+        fallbackDiagnostics.set(
+          pluginId,
+          `Plugin "${pluginId}" requires capability consent; disable and re-enable it or run \`openclaw plugins enable ${pluginId} --accept-capabilities\`.`,
+        );
+      } else if (!Object.hasOwn(mcpServers, name)) {
+        mcpServers[name] = server;
+        pluginIdsByServer[name] = pluginId;
+      }
+    }
+  }
+  for (const [pluginId, message] of fallbackDiagnostics) {
+    loaded.diagnostics.push({ pluginId, message });
+  }
   return {
-    config: { mcpServers: loaded.config.mcpServers },
+    config: { mcpServers },
     diagnostics: loaded.diagnostics,
-    pluginIdsByServer: loaded.config.pluginIdsByServer,
+    pluginIdsByServer,
     prepareDataDirsByServer: Object.fromEntries(
-      Object.entries(loaded.config.prepareDataDirsByServer).filter(
+      Object.entries(prepareDataDirsByServer).filter(
         (entry): entry is [string, BundleMcpDataDirOwnership] => entry[1] !== null,
       ),
     ),
@@ -571,7 +693,7 @@ export function loadPluginDeclaredMcpServers(
 ): Record<string, BundleMcpServerConfig> {
   if (record.format === "bundle") {
     return record.bundleFormat
-      ? loadBundleMcpConfig({
+      ? loadBundleDeclaredMcpConfig({
           pluginId: record.id,
           rootDir: record.rootDir,
           bundleFormat: record.bundleFormat,
@@ -592,9 +714,8 @@ function withMcpPluginOwnership(
     Object.entries(loaded.config.mcpServers).filter(([, server]) => server.enabled !== false),
   );
   return {
-    ...loaded,
+    diagnostics: loaded.diagnostics,
     config: {
-      ...loaded.config,
       mcpServers,
       prepareDataDirsByServer: Object.fromEntries(
         Object.entries(loaded.config.prepareDataDirsByServer).filter(([name]) =>

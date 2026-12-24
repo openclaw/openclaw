@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type { loadEnabledBundleMcpConfig } from "../plugins/bundle-mcp.js";
+import { loadEnabledBundleMcpConfig } from "../plugins/bundle-mcp.js";
+import { createIndexFixture } from "../plugins/test-helpers/installed-plugin-index-fixture.js";
 import { loadMergedBundleMcpConfig, toCliBundleMcpServerConfig } from "./bundle-mcp-config.js";
 
 const mocks = vi.hoisted(() => ({
@@ -21,7 +22,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../plugins/bundle-mcp.js", () => ({
-  loadEnabledBundleMcpConfig: () => mocks.bundleMcp,
+  loadEnabledBundleMcpConfig: vi.fn(() => mocks.bundleMcp),
 }));
 
 describe("loadMergedBundleMcpConfig", () => {
@@ -46,6 +47,18 @@ describe("loadMergedBundleMcpConfig", () => {
     });
     expect(merged.prepareDataDirsByServer).toStrictEqual({});
     expect(merged.pluginIdsByServer).toStrictEqual({});
+  });
+
+  it("passes the supplied plugin index and manifest registry together", () => {
+    const manifestRegistry = { plugins: [] };
+    const installedPluginIndex = createIndexFixture({});
+    const params = { workspaceDir: "/workspace", manifestRegistry, installedPluginIndex };
+
+    loadMergedBundleMcpConfig(params);
+
+    const call = vi.mocked(loadEnabledBundleMcpConfig).mock.lastCall?.[0];
+    expect(call?.manifestRegistry).toBe(manifestRegistry);
+    expect(call?.installedPluginIndex).toBe(installedPluginIndex);
   });
 
   it("maps OpenClaw transports to downstream CLI types when requested", () => {

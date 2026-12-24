@@ -275,6 +275,7 @@ export function createSessionMcpRuntimeManagerInstall(
         agentDir: params.agentDir,
         cfg: params.cfg,
         manifestRegistry: params.manifestRegistry,
+        installedPluginIndex: params.installedPluginIndex,
         safeServerNamesByServer: params.safeServerNamesByServer,
         includeServerNames: activeNameSet,
         requesterConnect,

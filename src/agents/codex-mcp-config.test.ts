@@ -8,8 +8,10 @@ import {
   createMcpLoopbackServerConfig,
   createMcpAttachGrantServerConfig,
 } from "../gateway/mcp-http.loopback-runtime.js";
+import { loadEnabledBundleMcpConfig } from "../plugins/bundle-mcp.js";
 import type { BundleMcpConfig } from "../plugins/bundle-mcp.types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import { createIndexFixture } from "../plugins/test-helpers/installed-plugin-index-fixture.js";
 import {
   normalizeCodexMcpServerConfig,
   loadCodexBundleMcpApprovalConfig,
@@ -50,7 +52,7 @@ function expectServers(
 
 // mock-isolation: Supply bundle MCP configuration without loading plugin runtimes.
 vi.mock("../plugins/bundle-mcp.js", () => ({
-  loadEnabledBundleMcpConfig: () => mocks.bundleMcp,
+  loadEnabledBundleMcpConfig: vi.fn(() => mocks.bundleMcp),
 }));
 
 beforeEach(() => {
@@ -62,6 +64,18 @@ afterEach(async () => {
 });
 
 describe("loadCodexBundleMcpThreadConfigCore", () => {
+  it("passes the supplied plugin index and manifest registry together", async () => {
+    const manifestRegistry = { plugins: [] };
+    const installedPluginIndex = createIndexFixture({});
+    setServers({ docs: { command: "node" } });
+
+    await load({ manifestRegistry, installedPluginIndex });
+
+    const call = vi.mocked(loadEnabledBundleMcpConfig).mock.lastCall?.[0];
+    expect(call?.manifestRegistry).toBe(manifestRegistry);
+    expect(call?.installedPluginIndex).toBe(installedPluginIndex);
+  });
+
   it("prepares Agent Plugins data dirs before projecting Codex thread config", async () => {
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-codex-agent-mcp-"));
     tempDirs.push(tempDir);

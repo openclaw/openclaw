@@ -1,4 +1,5 @@
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
+import { loadPluginMetadataSnapshotForRegistry } from "../../../plugins/plugin-metadata-snapshot.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../../../plugins/plugin-registry.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { readToolGrant, isExactToolGrant } from "../../../shared/tool-grant.js";
@@ -134,6 +135,8 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     workspaceDir: params.setup.effectiveWorkspace,
     cfg: params.attempt.config,
     manifestRegistry: bundleManifestRegistry,
+    installedPluginIndex:
+      bundleMetadataSnapshot?.pluginIds === undefined ? bundleMetadataSnapshot?.index : undefined,
     toolOverrides: params.attempt.toolOverrides,
     toolDenylist: fixedListing
       ? runtimeCapabilityProfile.policy.sessionToolDenylist
@@ -141,11 +144,14 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   };
   let resolvedMcp: ReturnType<typeof loadSessionMcpConfig> | undefined;
   const resolveMcp = () => {
-    mcpConfig.manifestRegistry ??= loadPluginManifestRegistryForPluginRegistry({
-      workspaceDir: mcpConfig.workspaceDir,
-      config: mcpConfig.cfg,
-      includeDisabled: true,
-    });
+    if (!mcpConfig.manifestRegistry) {
+      const registryParams = { workspaceDir: mcpConfig.workspaceDir, config: mcpConfig.cfg };
+      const metadata = loadPluginMetadataSnapshotForRegistry(registryParams);
+      mcpConfig.manifestRegistry =
+        metadata?.manifestRegistry ??
+        loadPluginManifestRegistryForPluginRegistry({ ...registryParams, includeDisabled: true });
+      mcpConfig.installedPluginIndex = metadata?.index;
+    }
     return (resolvedMcp ??= loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false }));
   };
   const bundleMcpAllowed = shouldCreateBundleMcpRuntimeForGrant({
