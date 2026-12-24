@@ -19,6 +19,7 @@ import {
   withoutTitleHeading,
 } from "./page-dom.js";
 import { fileDetails } from "./record-files.js";
+import { versionMenu } from "./record-history.js";
 import { recordPanels } from "./record-panels.js";
 import { sourcesRail } from "./record-sources.js";
 import { recordTimeline } from "./record-timeline.js";
@@ -67,6 +68,7 @@ export async function showDetail(
     feature,
     live,
     failure,
+    errorText,
     empty,
     agentName,
     askLabel,
@@ -76,14 +78,24 @@ export async function showDetail(
     content,
   } = ui;
   const pending: Promise<unknown>[] = [];
-  const result = await feature.invoke("record_detail", {
-    id,
-    maxChars: 65536,
-    includeEvidence: true,
-    metadataView: "compact",
-    includeReferences: true,
-    referenceLimit: 20,
-  });
+  let historyError: unknown;
+  const [result, history] = await Promise.all([
+    feature.invoke("record_detail", {
+      id,
+      maxChars: 65536,
+      includeEvidence: true,
+      metadataView: "compact",
+      includeReferences: true,
+      referenceLimit: 20,
+    }),
+    feature.invoke("history", { id, limit: 50 }).catch((error: unknown) => {
+      if (s.version) {
+        throw error;
+      }
+      historyError = error;
+      return undefined;
+    }),
+  ]);
   if (!live(n)) {
     return;
   }
@@ -521,8 +533,16 @@ export async function showDetail(
     }
     connections.append(moved);
   }
-  const { files, filePanel, checkpointValue, historyList, technical } = fileDetails(ui, r, id, n);
+  const { files, filePanel, checkpointValue, technical } = fileDetails(ui, r, id, n);
   aside.append(connections, files);
+  if (!history) {
+    const retry = el("div", undefined, "knowledge-file-actions");
+    retry.append(
+      el("p", `${t("knowledge.files.history")}: ${errorText(historyError)}`, "knowledge-error"),
+      button(t("knowledge.common.retry"), () => void load()),
+    );
+    main.prepend(retry);
+  }
   if (r.kind === "page") {
     const sources = sourcesRail(ui, result, r.type, id, n);
     if (sources) {
@@ -539,6 +559,12 @@ export async function showDetail(
   }
   grid.append(main, aside);
   detailTarget.replaceChildren(breadcrumb, head, grid);
+  if (history) {
+    await versionMenu(ui, r, result, history, { head, askButton, grid });
+    if (!live(n)) {
+      return;
+    }
+  }
   if (r.kind === "claim" && meta?.entities?.length) {
     const about = el("section", undefined, "knowledge-about"),
       targets = el("div", undefined, "knowledge-surface knowledge-connections");
@@ -646,6 +672,6 @@ export async function showDetail(
     merged,
     technical,
     checkpointValue,
-    historyList,
+    history,
   });
 }

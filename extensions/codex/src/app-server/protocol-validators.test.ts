@@ -339,6 +339,25 @@ describe("generated response resources", () => {
     ).toThrow("Invalid Codex app-server");
   });
 
+  it("accepts older turn items and validates optional message and tool metadata", () => {
+    const message = turn().items[0];
+    const tool = { type: "functionCallOutput", id: "item-2", name: "lookup", output: "ok" };
+    const validate = (...items: unknown[]) =>
+      assertCodexTurnStartResponse({ turn: { ...turn(), status: "inProgress", items } });
+    const fileEnvironment = { environmentId: "local", workspaceRoots: ["/workspace"] };
+    expect(() => validate(message, tool)).not.toThrow();
+    expect(() =>
+      validate({ ...message, fileEnvironment }, { ...tool, kind: "toolResult", isSteer: false }),
+    ).not.toThrow();
+    for (const item of [
+      { ...message, fileEnvironment: { ...fileEnvironment, workspaceRoots: [42] } },
+      { ...tool, kind: "unknown" },
+      { ...tool, isSteer: "false" },
+    ]) {
+      expect(() => validate(item)).toThrow("Invalid Codex app-server");
+    }
+  });
+
   it("preserves closed question records in native turn responses", () => {
     const question = { title: "Continue?", options: ["Yes", "No"] };
     const item = {

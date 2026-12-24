@@ -188,7 +188,7 @@ export function chatSubmitState(
     : null;
   const controlCommand = isChatControlCommand(state.chatMessage);
   const routePending = state.isRouteSessionPending?.() === true;
-  const workspaceRemoved = session?.worktreeState && session.worktreeState !== "ready";
+  const workspaceUnavailable = session?.worktreeState === "unavailable";
   return {
     initialSubmission:
       nativeChat &&
@@ -199,10 +199,10 @@ export function chatSubmitState(
     goalResumeBusy:
       (session?.goal?.status === "active" && (!nativeChat || unavailable)) ||
       chatGoalResumeBusy(state, session),
-    ...(workspaceRemoved || routePending || (connectionPendingReason && !controlCommand)
+    ...(workspaceUnavailable || routePending || (connectionPendingReason && !controlCommand)
       ? { canSend: false }
       : {}),
-    submitDisabledReason: workspaceRemoved
+    submitDisabledReason: workspaceUnavailable
       ? t("chat.composer.workspaceRemoved")
       : (pendingReason ??
         (routePending || unavailable ? (failure ?? t("chat.thread.loading")) : null)),

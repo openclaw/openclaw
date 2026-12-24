@@ -153,6 +153,7 @@ export type CliSecretInput = SpawnSecretInput & {
 
 type CliPreparedBackend = Awaited<ReturnType<typeof prepareCliBundleMcpConfig>> & {
   resetEnv?: readonly string[];
+  skillEnv?: import("../../skills/runtime/env-overrides.js").SkillEnv;
   backendPreparedEnv?: Record<string, string>;
   closeLiveSession?: (
     reason: import("../../plugins/cli-backend.types.js").CliBackendLiveSessionCloseReason,
@@ -229,6 +230,7 @@ export type PreparedCliRunContext = {
   promptContext?: CliBackendPromptContext;
   beforeModelRequest?: import("./model-request-hook.js").CliModelRequestGate;
   submittedUserTurns?: NonNullable<RunCliAgentParams["userTurnTranscriptRecorder"]>[];
+  turnTaint?: { observed: boolean };
   promptForHooks?: string;
   /** The switch view this run's reseed was served; its reply records it. */
   contextHandoff?: import("../harness/context-handoff.js").ContextHandoffRecord;

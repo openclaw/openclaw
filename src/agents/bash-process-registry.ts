@@ -99,6 +99,7 @@ export interface ProcessSession {
   stallNotice?: SessionEventReceipt | null;
   operatorSource?: QueuedOperatorRecoverySource;
   exitWakeAfterYield?: true;
+  parentAwaitsReply?: () => boolean;
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;
@@ -106,6 +107,7 @@ export interface ProcessSession {
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   exitNotified?: boolean;
+  exitNoticeStored?: boolean;
   terminalPollObserved?: boolean;
   notifyOnExitRemoval?: NotifyOnExitRemoval;
   child?: ChildProcessWithoutNullStreams;
@@ -270,6 +272,16 @@ export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSess
           session.notifyOnExit === true &&
           session.notifyOnExitEmptySuccess === true &&
           session.notifySessionTarget !== undefined)),
+  );
+}
+
+export function listRunningYieldedCommands(
+  chat: ExecChat,
+  matches: (session: ProcessSession) => boolean,
+): ProcessSession[] {
+  return listYieldAwaitableExecs(chat).filter(
+    (session) =>
+      session.resumesYieldedRun === true && !session.independentService && matches(session),
   );
 }
 
@@ -917,6 +929,19 @@ export function hasPendingOrdinaryExecResult(owner: ExecRequestOwner): boolean {
 
 export function listRunningSessions() {
   return Array.from(runningSessions.values()).filter((s) => s.backgrounded);
+}
+
+export function hasRunningCommandFromRun(runId: string): boolean {
+  for (const session of runningSessions.values()) {
+    if (
+      session.backgrounded &&
+      !session.independentService &&
+      matchesExecRequestTurn({ runId: session.startedByRunId }, { runId })
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function listFinishedSessions() {

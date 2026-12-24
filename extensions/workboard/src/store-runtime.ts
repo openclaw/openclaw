@@ -39,6 +39,7 @@ export class WorkboardStoreRuntime {
     ready?: Promise<void>,
     private readonly runWithWriteAuthority?: WorkboardWriteAuthority,
     private readonly readWriteToken?: () => string | undefined,
+    readonly cancelPendingAdmission?: () => void,
   ) {
     this.initialization = ready ?? Promise.resolve();
     void this.initialization.catch(() => {});
@@ -86,6 +87,7 @@ export class WorkboardStoreRuntime {
 
   close(): Promise<void> {
     this.sealed = true;
+    this.cancelPendingAdmission?.();
     this.closePromise ??= Promise.resolve()
       .then(async () => {
         while (this.operations.size > 0) {

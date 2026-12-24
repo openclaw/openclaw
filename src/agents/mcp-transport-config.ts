@@ -6,6 +6,8 @@ import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/r
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { resolveConfiguredMcpTransport } from "../config/mcp-config-normalize.js";
+import { parseMcpTraceparentOrigin } from "../config/mcp-traceparent-origin.js";
+import type { McpConfig } from "../config/types.mcp.js";
 import { createDedupeCache } from "../infra/dedupe.js";
 import { logWarn } from "../logger.js";
 import { resolveHttpMcpServerLaunchConfig, type HttpMcpTransportType } from "./mcp-http.js";
@@ -72,6 +74,25 @@ export function resolveMcpRequestTimeoutMs(
     clampPositiveTimerTimeoutMs(asOptionalObjectRecord(rawServer)?.requestTimeoutMs) ??
     resolvePositiveTimerTimeoutMs(fallbackMs, DEFAULT_REQUEST_TIMEOUT_MS)
   );
+}
+
+export function resolveMcpTraceparentOrigin(
+  mcp: McpConfig | undefined,
+  name: string,
+): string | undefined {
+  const origins = mcp?.traceparentOrigins;
+  const servers = mcp?.servers;
+  if (!origins || !servers || !Object.hasOwn(origins, name) || !Object.hasOwn(servers, name)) {
+    return undefined;
+  }
+  const allowed = parseMcpTraceparentOrigin(origins[name]);
+  if (!allowed) {
+    return undefined;
+  }
+  const declared = resolveMcpTransportConfig(name, servers[name], { logWarnings: false });
+  return declared?.kind === "http" && new URL(declared.url).origin === allowed
+    ? allowed
+    : undefined;
 }
 
 export function resolveMcpTransportConfig(

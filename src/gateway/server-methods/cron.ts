@@ -43,7 +43,11 @@ import {
   getCronManagementAuthority,
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
-import { cronDeviceSignInEnded, retainCronControlSource } from "../cron-operator-source.js";
+import {
+  cronDeviceSignInEnded,
+  cronGatewaySecretChanged,
+  retainCronControlSource,
+} from "../cron-operator-source.js";
 import {
   AutomationEditError,
   CronPermissionRefusal,
@@ -588,6 +592,23 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
+      const renewSignIn =
+        !sourceBound &&
+        !callerScope &&
+        !changingOwner &&
+        !currentJob.requiresOperatorSource &&
+        patch.enabled === true &&
+        sealed !== undefined &&
+        sealed.executionRevision === operatorSourceExecutionRevision &&
+        isDirectGatewayUserClient(client) &&
+        human.profileId === sealed.source.snapshot.profileId &&
+        client?.usesSharedGatewayAuth === true &&
+        !client.internal?.remoteIngressPrincipal &&
+        (await cronGatewaySecretChanged({
+          snapshot: sealed.source.snapshot,
+          context,
+          assertCurrent: sessionMutationCommitGuard,
+        }));
       const ownerSaving =
         !sealed &&
         !changingOwner &&
@@ -599,6 +620,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         human.owns(currentJob);
       const captureSource =
         ownerSaving ||
+        renewSignIn ||
         ownerDeviceAction === "replace" ||
         requiresStreamExec ||
         takingOwnership ||
@@ -664,12 +686,14 @@ export const cronHandlers: GatewayRequestHandlers = {
             job: currentJob,
             patch,
             ownerDeviceAction,
+            renewSignIn,
             capture: operatorCapture,
             context,
           });
         }
         if (
           !ownerDeviceAction &&
+          !renewSignIn &&
           (operatorCapture.operatorSource || creatorScope) &&
           operatorCapture.sourceConversation
         ) {
