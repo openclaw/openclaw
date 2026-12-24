@@ -193,7 +193,8 @@ The app opens the normal Control UI. Existing installations and browser tabs sta
 Saving uploads a copy to the Gateway. **Anyone who can reach the Gateway and has the install or image link can view it without signing in.** Signing out or switching profiles does not revoke links.
 
 - To revoke this browser's links, replace the picture or select **Use OpenClaw default**.
-- If you cleared site data or lost a device, sign in to the same profile in any browser. Select **Revoke all icon links for this profile** and confirm. This revokes links across all devices, not copies already downloaded.
+- Lost a device? In any browser, sign in to the same profile and confirm **Revoke all icon links for this profile**. Downloaded copies remain.
+- Database-only backups omit artwork. After a restore without the images, links expire. Choose the picture again in **Settings → Appearance → Installed app icon**.
 
 ## Tailnet access (recommended)
 

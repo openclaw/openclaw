@@ -41,6 +41,13 @@ export function retirePwaIconSlots(db: EngineConnection, profileIds: readonly st
 
 type Change = { profileId: string; device: string; token: string | null; reset?: "profile" };
 export const pwaIconOperations = {
+  "pwaIcon.retireIncomplete": (tokens: readonly string[], context: WorkerWriteOperationContext) =>
+    context.writeAdmitted(
+      ({ db }) => {
+        executeSqliteQuerySync(db, queries(db).deleteFrom(table).where("token", "in", tokens));
+      },
+      { operationLabel: "pwaIcon.retireIncomplete" },
+    ),
   "pwaIcon.change": (input: Change, context: WorkerWriteOperationContext) => {
     if (input.token !== null) {
       ensure({ ...context.stateOptions(), database: context.open() });

@@ -9,6 +9,7 @@ import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { readUserProfileAliasRevision } from "../state/user-profile-events.js";
 import { PWA_ICON_MAX_BYTES, PWA_ICON_SIZES, type PwaIconSize } from "./pwa-icon-contract.js";
@@ -32,8 +33,12 @@ export function createPwaIconStore(stateDir: string) {
       throw error;
     }));
 
-  // The Gateway is the only artwork writer. Hydrate its bounded public-token index
-  // from committed rows; a crash on either side of commit can leave only orphan PNGs.
+  const writeOptions = (context: OpenClawStateWorkerContext) => ({
+    createAdmission: createSqliteWorkerWriteAdmission(
+      () => context.admission.assertCurrent(),
+      [databasePath],
+    ),
+  });
   const load = async () => {
     const reply = await executeExistingOpenClawStateRead(
       { path: databasePath },
@@ -43,16 +48,33 @@ export function createPwaIconStore(stateDir: string) {
     for (const token of tokens) {
       registerSecretValueForRedaction(token);
     }
-    let files: string[];
+    let files: Set<string>;
     try {
-      files = await readdir(directory);
+      files = new Set(await readdir(directory));
     } catch (error) {
-      if (isNodeError(error) && error.code === "ENOENT") {
-        return tokens;
+      if (!isNodeError(error) || error.code !== "ENOENT") {
+        throw error;
       }
-      throw error;
+      files = new Set();
+    }
+    if (!files.size && !tokens.size) {
+      return tokens;
     }
     const dir = await getDirectory();
+    const incomplete = [...tokens].filter((token) =>
+      PWA_ICON_SIZES.some((size) => !files.has(`${token}.${size}.png`)),
+    );
+    if (incomplete.length) {
+      const context = captureOpenClawStateWorkerContext({ path: databasePath });
+      await runOpenClawStateWorkerOperation(
+        context,
+        (scope) => scope.execute({ type: "pwaIcon.retireIncomplete", input: incomplete }),
+        writeOptions(context),
+      );
+      for (const token of incomplete) {
+        tokens.delete(token);
+      }
+    }
     for (const name of files) {
       const match = /^([0-9a-f]{64})\.(1024|512|192|180)\.png$/u.exec(name);
       if (match && !tokens.has(match[1]!)) {
@@ -145,12 +167,7 @@ export function createPwaIconStore(stateDir: string) {
               type: "pwaIcon.change",
               input: { profileId, device, token, reset },
             }),
-          {
-            createAdmission: createSqliteWorkerWriteAdmission(
-              () => context.admission.assertCurrent(),
-              [databasePath],
-            ),
-          },
+          writeOptions(context),
         );
         if (change.status !== "ok") {
           if (token) {

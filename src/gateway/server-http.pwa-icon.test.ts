@@ -1,4 +1,4 @@
-import { readdir } from "node:fs/promises";
+import { readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeEach, expect, it, vi } from "vitest";
@@ -378,6 +378,44 @@ it("recovers committed slot artwork after an interrupted replacement", async () 
   expect((await reopened.set("fixture-profile", device, null)).status).toBe("ok");
   expect(rows()).toEqual([]);
   expect(await createPwaIconStore(dir).has(first.token)).toBe(false);
+});
+
+it("retires only slots missing artwork on recovery, including a database-only restore", async () => {
+  const dir = tempDirs.make("pwa-slot-restore-");
+  const directory = path.join(dir, "pwa-icons");
+  const store = createPwaIconStore(dir);
+  const png = Buffer.from("opaque fixture");
+  const publish = async (device: string) => {
+    const saved = await store.set("fixture-profile", device.repeat(64), {
+      1024: png,
+      512: png,
+      192: png,
+      180: png,
+    });
+    if (saved.status !== "ok" || !saved.token) {
+      throw new Error("Missing fixture icon");
+    }
+    return saved.token;
+  };
+  const partial = await publish("a");
+  const complete = await publish("b");
+  await unlink(path.join(directory, `${partial}.180.png`));
+  const recovered = createPwaIconStore(dir);
+  expect(await recovered.has(partial)).toBe(false);
+  expect(await recovered.read(partial, 1024)).toBeUndefined();
+  expect(await recovered.read(complete, 1024)).toEqual(png);
+  const { db } = openOpenClawStateDatabase({ env: { ...process.env, OPENCLAW_STATE_DIR: dir } });
+  const rows = () => db.prepare("SELECT token FROM pwa_icon_slots").all();
+  expect(rows()).toEqual([{ token: complete }]);
+
+  await rename(directory, path.join(dir, "saved-icons"));
+  await writeFile(directory, "not a directory");
+  const restored = createPwaIconStore(dir);
+  await expect(restored.has(complete)).rejects.toMatchObject({ code: "ENOTDIR" });
+  expect(rows()).toEqual([{ token: complete }]);
+  await unlink(directory);
+  expect(await restored.has(complete)).toBe(false);
+  expect(rows()).toEqual([]);
 });
 
 it("bounds new slots without preventing replacement or reset at quota", async () => {
