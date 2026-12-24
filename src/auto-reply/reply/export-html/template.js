@@ -80,25 +80,27 @@
   const { roots: tree, nodeMap: treeNodeMap } = buildTree();
 
   const callByResult = new Map();
-  const stack = tree.map((node) => [node, new Map()]);
+  const stack = tree.map((node) => [node, new Map(), null]);
   while (stack.length) {
-    const [node, pending] = stack.pop();
+    const [node, pending, previousUser] = stack.pop();
     const msg = node.entry.type === "message" ? node.entry.message : null;
+    const lastUser = msg?.role === "user" ? msg : previousUser;
     if (msg?.role === "assistant") {
       for (const block of renderableContentBlocks(msg.content)) {
         if (block.type === "toolCall" && block.id) {
-          const queue = pending.get(block.id) ?? [];
-          queue.push(block);
-          pending.set(block.id, queue);
+          let queue = pending.get(block.id);
+          if (!queue || queue.lastUser !== lastUser) {
+            queue = { lastUser, calls: [], next: 0 };
+            pending.set(block.id, queue);
+          }
+          queue.calls.push(block);
         }
       }
-    } else if (msg?.role === "user") {
-      pending.clear();
     } else if (msg?.role === "toolResult") {
       const queue = pending.get(msg.toolCallId);
       if (queue) {
-        callByResult.set(msg, queue.shift());
-        if (!queue.length) {
+        callByResult.set(msg, queue.calls[queue.next++]);
+        if (queue.next === queue.calls.length) {
           pending.delete(msg.toolCallId);
         }
       }
@@ -107,8 +109,10 @@
       const branch =
         child === node.children[0]
           ? pending
-          : new Map(Array.from(pending, ([id, queue]) => [id, queue.slice()]));
-      stack.push([child, branch]);
+          : new Map(
+              Array.from(pending, ([id, queue]) => [id, { ...queue, calls: queue.calls.slice() }]),
+            );
+      stack.push([child, branch, lastUser]);
     }
   }
 

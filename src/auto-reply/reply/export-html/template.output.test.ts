@@ -94,23 +94,28 @@ it("preserves an outer call when a nested call finishes first", async () => {
   expect(textOf(document, ".tree-role-tool")).toBe("[read: inner.txt]\n[read: outer.txt]");
 });
 
-it("uses the selected branch's result for a shared call", async () => {
+it("keeps a running call across user steering until its ID is reused", async () => {
   const { document } = await render(
     [
       read("unfinished.txt"),
-      { role: "user", content: "Start a new turn" },
+      read("contacts.txt", "lookup"),
+      { role: "user", content: "Use the work address" },
+      result("Alice verified.", false, "lookup"),
       read("a.txt"),
       result("first"),
       result("second"),
     ],
-    { 4: "2" },
+    { 6: "4" },
   );
   expect(textOf(document, ".tool-execution.pending .tool-path")).toBe("unfinished.txt");
-  expect(textOf(document, ".tool-output")).toBe("second");
+  expect(textOf(document, ".tool-output")).toBe("Alice verified.\nsecond");
+  expect(textOf(document, ".tree-role-tool")).toBe(
+    "[read: contacts.txt]\n[read: a.txt]\n[read: a.txt]",
+  );
   html
-    .requireElement(document.querySelector<HTMLElement>('.tree-node[data-id="3"]'), "first branch")
+    .requireElement(document.querySelector<HTMLElement>('.tree-node[data-id="5"]'), "first branch")
     .click();
-  expect(textOf(document, ".tool-output")).toBe("first");
+  expect(textOf(document, ".tool-output")).toBe("Alice verified.\nfirst");
   expect(textOf(document, ".tool-execution.pending .tool-path")).toBe("unfinished.txt");
 });
 
