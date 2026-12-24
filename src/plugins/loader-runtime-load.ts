@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { createExternalAuthRuntime } from "../agents/auth-profiles/external-auth.js";
@@ -29,7 +30,6 @@ import { isCachedPluginRegistryLoad, isPluginRegistryLoadInFlight } from "./load
 import { resolvePluginLoadCacheContext } from "./loader-load-context.js";
 import {
   bindBorrowedCachedRegistryView,
-  loadOpenClawPluginsCore,
   loadOpenClawPluginsSteps,
   type InternalPluginLoadOverrides,
   type NativePluginLoadBindings,
@@ -40,6 +40,7 @@ import {
   createPluginCache,
   getPluginCache,
   releasePluginCacheInstance,
+  retainPluginCache,
   retirePluginCache,
   withPluginCache,
 } from "./plugin-cache.js";
@@ -50,6 +51,7 @@ import { createProviderExternalAuthResolver } from "./provider-external-auth-cor
 import { createProviderHookRuntime } from "./provider-hook-runtime-core.js";
 import { createProviderRegistryResolver } from "./providers.runtime-core.js";
 import { PluginRegistryInspectionResources } from "./registry-inspection-resources.js";
+import { getPluginLoaderCacheState } from "./registry-lifecycle.js";
 import type { PluginRegistry } from "./registry-types.js";
 import { PluginRuntimeCloseRetainedError } from "./runtime-close-error.js";
 import type { PluginRuntime } from "./runtime/types.js";
@@ -187,11 +189,43 @@ export const nativePluginBindings = Object.freeze({
 export function resolvePluginCapabilityCatalogContext() {
   return loaderBindings.capabilityCatalogContext;
 }
-export function loadOpenClawPlugins(options: PluginLoadOptions = {}): PluginRegistry {
-  return loadOpenClawPluginsCore(options, loaderBindings);
+
+type LoadSteps = ReturnType<typeof loadOpenClawPluginsSteps>;
+
+function runPluginLoadStepsSync(steps: LoadSteps): PluginRegistry {
+  let step = steps.next();
+  while (!step.done) {
+    step = steps.next();
+  }
+  return step.value;
 }
 
-type PendingCachedLoad = { promise: Promise<PluginRegistry>; strict: boolean };
+export function loadOpenClawPlugins(options: PluginLoadOptions = {}): PluginRegistry {
+  if (options.toolDiscovery && canShareAsyncPluginLoad(options)) {
+    const pending = pendingCachedLoads.get(getPluginLoaderCacheState());
+    if (pending?.size) {
+      const context = resolvePluginLoadCacheContext(options);
+      const finish = pending.get(context.cacheKey)?.toolLoad?.finish;
+      if (finish) {
+        const registry = finish();
+        maybeThrowOnPluginLoadError(registry, options.throwOnLoadError);
+        return bindBorrowedCachedRegistryView(registry, options, context);
+      }
+    }
+  }
+  return runPluginLoadStepsSync(loadOpenClawPluginsSteps(options, loaderBindings));
+}
+
+type SuspendedToolLoad = {
+  finish?: () => PluginRegistry;
+  result?: PromiseSettledResult<PluginRegistry>;
+  release?: () => void;
+};
+type PendingCachedLoad = {
+  promise: Promise<PluginRegistry>;
+  strict: boolean;
+  toolLoad?: SuspendedToolLoad;
+};
 const pendingCachedLoads = new WeakMap<object, Map<string, PendingCachedLoad>>();
 
 function canShareAsyncPluginLoad(options: PluginLoadOptions): boolean {
@@ -244,11 +278,13 @@ export async function loadOpenClawPluginsAsync(
     retainCachedRegistry?.(first.value);
     return first.value;
   }
-  const entry: PendingCachedLoad = { promise: runPluginLoadStepsAsync(steps, first), strict };
+  const toolLoad: SuspendedToolLoad | undefined = options.toolDiscovery && !strict ? {} : undefined;
+  const entry = { promise: runPluginLoadStepsAsync(steps, first, toolLoad), strict, toolLoad };
   pending.set(cacheKey, entry);
   try {
     return await entry.promise;
   } finally {
+    toolLoad?.release?.();
     if (pending.get(cacheKey) === entry) {
       pending.delete(cacheKey);
     }
@@ -256,18 +292,66 @@ export async function loadOpenClawPluginsAsync(
 }
 
 async function runPluginLoadStepsAsync(
-  steps: ReturnType<typeof loadOpenClawPluginsSteps>,
+  steps: LoadSteps,
   first = steps.next(),
+  toolLoad?: SuspendedToolLoad,
 ): Promise<PluginRegistry> {
+  // Only a suspended tool discovery can be completed by a synchronous caller.
+  // Keep the initiating context and remove the handoff during registration so
+  // a recursive load still trips the loader's reentry guard.
+  const finish =
+    toolLoad &&
+    AsyncLocalStorage.bind(() => {
+      toolLoad.finish = undefined;
+      // A synchronous result can outlive the caller that started preparation.
+      // Keep late worker results owned until the async driver has joined them.
+      toolLoad.release = retainPluginCache(getPluginCache());
+      try {
+        const value = runPluginLoadStepsSync(steps);
+        toolLoad.result = { status: "fulfilled", value };
+        return value;
+      } catch (reason) {
+        toolLoad.result = { status: "rejected", reason };
+        throw reason;
+      }
+    });
   let step = first;
   while (!step.done) {
+    if (toolLoad) {
+      toolLoad.finish = finish;
+    }
     await nextTurn();
     try {
-      await step.value?.();
-      step = steps.next();
+      if (!toolLoad?.result) {
+        await step.value?.();
+      }
     } catch (error) {
+      if (toolLoad) {
+        toolLoad.finish = undefined;
+        if (toolLoad.result?.status === "rejected") {
+          throw new AggregateError(
+            [toolLoad.result.reason, error],
+            "Plugin load and preparation failed",
+            { cause: error },
+          );
+        }
+        if (toolLoad.result) {
+          throw error;
+        }
+      }
       step = steps.throw(error);
+      continue;
     }
+    if (toolLoad) {
+      toolLoad.finish = undefined;
+      if (toolLoad.result) {
+        if (toolLoad.result.status === "rejected") {
+          throw toolLoad.result.reason;
+        }
+        return toolLoad.result.value;
+      }
+    }
+    step = steps.next();
   }
   return step.value;
 }
@@ -383,12 +467,7 @@ export function loadOpenClawPluginsWithInternalOverrides(
   options: PluginLoadOptions & { cache: false },
   overrides: ScopedRuntimeOverrides,
 ): PluginRegistry {
-  const steps = loadRegistryWithInternalOverridesSteps(options, overrides);
-  let step = steps.next();
-  while (!step.done) {
-    step = steps.next();
-  }
-  return step.value;
+  return runPluginLoadStepsSync(loadRegistryWithInternalOverridesSteps(options, overrides));
 }
 
 export function acquirePluginRegistryWithInternalOverrides(

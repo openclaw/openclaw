@@ -268,32 +268,41 @@ it.each(
   },
 );
 
-it("defers a cold tool owner without a workspace wait and shares its registration", async () => {
-  await withInspectionState(async (state) => {
-    const events = state.path("cold-tool-events.jsonl");
-    const pluginPath = writeToolPlugin({ root: state.path("cold-plugin"), id: "cold", events });
-    const config: OpenClawConfig = {
-      plugins: pluginConfig([pluginPath], ["cold"]),
-    };
-    const params = {
-      options: { config, workspaceDir: state.workspaceDir, pluginToolAllowlist: ["cold_tool"] },
-      resolvedConfig: config,
-    };
-    const first = resolveOpenClawPluginToolsForOptionsAsync(params);
-    const inline = readEvents(events);
-    const second = resolveOpenClawPluginToolsForOptionsAsync(params);
-    const results = await Promise.all([first, second]);
-    expect(inline).toEqual([]);
-    for (const tools of results) {
-      expect(tools.map((tool) => tool.name)).toEqual(["cold_tool"]);
-    }
-    expect(resolveOpenClawPluginToolsForOptions(params).map((tool) => tool.name)).toEqual([
-      "cold_tool",
-    ]);
-    expect(readEvents(events, "register")).toHaveLength(1);
-    expect(readEvents(events, "factory")).toHaveLength(3);
-  });
-});
+it.each(["pending", "settled"])(
+  "shares one cold tool registration with a sync caller while the load is %s",
+  async (phase) => {
+    await withInspectionState(async (state) => {
+      const events = state.path("cold-tool-events.jsonl");
+      const pluginPath = writeToolPlugin({ root: state.path("cold-plugin"), id: "cold", events });
+      const config: OpenClawConfig = {
+        plugins: pluginConfig([pluginPath], ["cold"]),
+      };
+      const params = {
+        options: { config, workspaceDir: state.workspaceDir, pluginToolAllowlist: ["cold_tool"] },
+        resolvedConfig: config,
+      };
+      const first = resolveOpenClawPluginToolsForOptionsAsync(params);
+      const inline = readEvents(events);
+      const second = resolveOpenClawPluginToolsForOptionsAsync(params);
+      const legacy = async () => {
+        if (phase === "settled") {
+          await first;
+        }
+        return resolveOpenClawPluginToolsForOptions(params);
+      };
+      const results = await Promise.allSettled([first, second, legacy()]);
+      expect(inline).toEqual([]);
+      for (const result of results) {
+        if (result.status === "rejected") {
+          throw result.reason;
+        }
+        expect(result.value.map((tool) => tool.name)).toEqual(["cold_tool"]);
+      }
+      expect(readEvents(events, "register")).toHaveLength(1);
+      expect(readEvents(events, "factory")).toHaveLength(3);
+    });
+  },
+);
 
 it("rejects a supplemental factory if its inspection ends before resolution resumes", async () => {
   await withInspectionState(async (state) => {

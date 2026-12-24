@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import { availableParallelism } from "node:os";
 import path from "node:path";
@@ -17,8 +18,14 @@ import {
   useNoBundledPlugins,
   writePlugin,
 } from "./loader.test-fixtures.js";
-import { createPluginCache, withPluginCache } from "./plugin-cache.js";
+import {
+  createPluginCache,
+  getPluginCache,
+  getPluginCacheRetention,
+  withPluginCache,
+} from "./plugin-cache.js";
 import * as preparation from "./plugin-generation-worker.js";
+import { markPluginSourceAcquisitionError } from "./plugin-instance-error.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import * as runtimeArtifactFingerprint from "./plugin-runtime-artifact-fingerprint.js";
 import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
@@ -392,6 +399,108 @@ it("reports the shared external preparation worker once in ordinary startup logs
       trace.close();
     }
   }));
+
+it.each(["preparing", "registering", "acquisition fails", "disposal fails"])(
+  "finishes one tool load when a sync caller arrives while %s",
+  (phase) =>
+    isolated(async ({ first, second, options }) => {
+      const input = { ...options, toolDiscovery: true };
+      const event = `register-tool:${first.file}`;
+      const scope = new AsyncLocalStorage<string>();
+      const registrations: [string, string | undefined][] = [];
+      const entered = createDeferredCore();
+      const release = createDeferredCore();
+      const disposed = vi.fn();
+      let reentry: unknown;
+      const observe = (id: string) => {
+        registrations.push([id, scope.getStore()]);
+        if (id === first.id) {
+          try {
+            loadOpenClawPlugins(input);
+          } catch (error) {
+            reentry = error;
+          }
+          if (phase === "registering") {
+            entered.resolve();
+          }
+        }
+      };
+      for (const [plugin, name] of [
+        [first, "first_tool"],
+        [second, "second_tool"],
+      ] as const) {
+        writeFixtureJson(plugin.dir, "openclaw.plugin.json", {
+          id: plugin.id,
+          configSchema: { type: "object", additionalProperties: false },
+          contracts: { tools: [name] },
+        });
+        fs.writeFileSync(
+          plugin.file,
+          `module.exports = { id: ${JSON.stringify(plugin.id)}, register(api) {
+            api.registerTool(() => null, { names: [${JSON.stringify(name)}] });
+            require("node:process").emit(${JSON.stringify(event)}, ${JSON.stringify(plugin.id)});
+          } };`,
+        );
+      }
+      const failure = new Error(phase);
+      if (phase !== "registering") {
+        const prepare = preparation.preparePluginGenerationArtifact;
+        vi.spyOn(preparation, "preparePluginGenerationArtifact").mockImplementationOnce(
+          async (params) => {
+            if (phase === "acquisition fails") {
+              entered.resolve();
+              await release.promise;
+              throw markPluginSourceAcquisitionError(failure);
+            }
+            const prepared = await prepare(params);
+            const dispose = prepared.artifact.disposeAsync;
+            prepared.artifact.disposeAsync = async () => {
+              await dispose();
+              disposed();
+              if (phase === "disposal fails") {
+                throw failure;
+              }
+            };
+            entered.resolve();
+            await release.promise;
+            return prepared;
+          },
+        );
+      }
+      process.on(event, observe);
+      const loading = scope.run("first", () => loadOpenClawPluginsAsync(input));
+      try {
+        await Promise.race([
+          entered.promise,
+          loading.then(() => {
+            throw new Error("Tool load finished before the expected suspension");
+          }),
+        ]);
+        const sync = scope.run("second", () => loadOpenClawPlugins(input));
+        expect(sync.tools.flatMap((tool) => tool.names)).toEqual(["first_tool", "second_tool"]);
+        expect(getPluginCacheRetention(getPluginCache())).toBeDefined();
+        release.resolve();
+        if (phase === "disposal fails") {
+          await expect(loading).rejects.toBe(failure);
+        } else {
+          expect(await loading).toBe(sync);
+        }
+        expect(getPluginCacheRetention(getPluginCache())).toBeUndefined();
+        expect(registrations).toEqual([
+          [first.id, "first"],
+          [second.id, "first"],
+        ]);
+        expect(reentry).toBeInstanceOf(Error);
+        expect(String(reentry)).toContain("plugin load reentry");
+        const acquired = phase === "preparing" || phase === "disposal fails";
+        expect(disposed).toHaveBeenCalledTimes(acquired ? 1 : 0);
+      } finally {
+        release.resolve();
+        process.off(event, observe);
+        await Promise.allSettled([loading]);
+      }
+    }),
+);
 
 it("bounds source acquisition and waits before publishing registrations in order", () =>
   isolated(async ({ options }) => {
