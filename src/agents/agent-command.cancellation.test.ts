@@ -71,6 +71,27 @@ it.each(["owned", "detached"] as const)("scopes %s command identity", async (own
   });
 });
 
+it("lets the memory flush before compaction report to the command turn's watchdog", async () => {
+  await withCommandTarget(async (outer) => {
+    state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
+      await params.beforeRecoveryCompaction?.({
+        sessionId: params.sessionId,
+        provider: "openai",
+        model: "gpt-5.5",
+        authProfileIdSource: "auto",
+        contextTokenBudget: 100_000,
+      });
+      return result(params.sessionId);
+    });
+
+    await agentCommand(commandOptions);
+
+    const flush = expectDefined(state.runMemoryFlushIfNeededMock.mock.calls[0]?.[0], "flush");
+    expect(flush.watchdog).toBe(outer.watchdog);
+    expect(flush.replyOperation).toBeUndefined();
+  });
+});
+
 it.each(["revoked while queued", "revoked after starting"] as const)(
   "checks ingress authority at turn admission (%s)",
   async (scenario) => {

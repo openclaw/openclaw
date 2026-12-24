@@ -5,13 +5,21 @@ import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-co
 import { formatCompactionModelRef } from "./compaction-notice.js";
 
 export function startMemoryFlushStallGuard(
-  { cfg, replyOperation }: { cfg: OpenClawConfig; replyOperation?: ReplyOperation },
+  {
+    cfg,
+    replyOperation,
+    watchdog = replyOperation?.watchdog,
+  }: {
+    cfg: OpenClawConfig;
+    replyOperation?: ReplyOperation;
+    watchdog?: ReplyOperation["watchdog"];
+  },
   model: { provider?: string; model?: string },
   abortSignal: AbortSignal | undefined,
 ) {
   const windowMs = resolveCompactionTimeoutMs(cfg);
   const parentWaitDeadline = () => Date.now() + windowMs + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS;
-  const parentWait = replyOperation?.watchdog.beginWait({
+  const parentWait = watchdog?.beginWait({
     kind: "deferred_maintenance",
     deadlineAtMs: parentWaitDeadline(),
     isCurrent: () => true,
@@ -38,7 +46,7 @@ export function startMemoryFlushStallGuard(
       return {
         onMemoryFlushModelProgress() {
           if (!flushSignal.aborted && !stall) {
-            replyOperation?.watchdog.progress("semantic", "memory_flush:model_output");
+            watchdog?.progress("semantic", "memory_flush:model_output");
             timer.refresh();
             parentWait?.updateDeadline(parentWaitDeadline());
           }
@@ -48,7 +56,7 @@ export function startMemoryFlushStallGuard(
     stop() {
       clearTimeout(timer);
       if (!stall) {
-        replyOperation?.watchdog.progress("semantic", "memory_flush:exited");
+        watchdog?.progress("semantic", "memory_flush:exited");
         parentWait?.close();
       }
     },

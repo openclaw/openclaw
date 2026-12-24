@@ -80,6 +80,21 @@ it("bounds a command flush that owns no reply operation", () => {
   guard.stop();
 });
 
+it("reports a command flush to the turn's watchdog", () => {
+  vi.useFakeTimers();
+  const { progress, closeParentWait, beginWait, replyOperation } = makeMockWatchdog();
+  const guard = startMemoryFlushStallGuard(
+    { cfg: {}, watchdog: replyOperation.watchdog },
+    {},
+    undefined,
+  )!;
+  expect(beginWait).toHaveBeenCalledTimes(1);
+  guard.runObservers(new AbortController().signal).onMemoryFlushModelProgress();
+  expect(progress).toHaveBeenCalledWith("semantic", "memory_flush:model_output");
+  guard.stop();
+  expect(closeParentWait).toHaveBeenCalledTimes(1);
+});
+
 it("hands the reply a fresh horizon when a flush completes without stalling", () => {
   vi.useFakeTimers();
   const mocks = makeMockWatchdog();
