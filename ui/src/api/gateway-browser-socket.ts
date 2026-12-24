@@ -65,7 +65,10 @@ export async function probeGatewayReachability(
     const response = await fetch(probe, {
       cache: "no-store",
       credentials: "same-origin",
-      headers: { "X-OpenClaw-Reachability-Probe": "1" },
+      headers: {
+        "X-OpenClaw-Reachability-Probe": "1",
+        "X-OpenClaw-Reachability-Probe-Page": "1",
+      },
       redirect: "error",
       signal,
     });

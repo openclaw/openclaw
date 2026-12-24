@@ -564,7 +564,8 @@ self.addEventListener("fetch", (event) => {
     event.request.cache === "no-store" &&
     event.request.credentials === "same-origin" &&
     event.request.redirect === "error" &&
-    event.request.headers.get("X-OpenClaw-Reachability-Probe") === "1"
+    event.request.headers.get("X-OpenClaw-Reachability-Probe") === "1" &&
+    event.request.headers.get("X-OpenClaw-Reachability-Probe-Page") === "1"
   ) {
     pauseBackgroundDownloads();
     foregroundSettledAt = Date.now();
