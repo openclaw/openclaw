@@ -16,7 +16,7 @@ const skillsLoggerMock = vi.hoisted(() => ({
 const pathCalls = vi.hoisted(() => ({
   sync: [] as string[],
   async: [] as string[],
-  concurrency: { active: 0, peak: 0, delayMs: 0 },
+  concurrency: { active: 0, peak: 0, gate: null as Promise<void> | null },
 }));
 
 vi.mock("../../agents/utils/paths.js", async (importOriginal) => {
@@ -35,8 +35,9 @@ vi.mock("../../agents/utils/paths.js", async (importOriginal) => {
         pathCalls.concurrency.active,
       );
       try {
-        if (pathCalls.concurrency.delayMs > 0) {
-          await new Promise((resolve) => setTimeout(resolve, pathCalls.concurrency.delayMs));
+        const gate = pathCalls.concurrency.gate;
+        if (gate) {
+          await gate;
         }
         return await actual.canonicalizePathAsync(filePath);
       } finally {
@@ -76,13 +77,17 @@ beforeEach(async () => {
   pathCalls.async.length = 0;
   pathCalls.concurrency.active = 0;
   pathCalls.concurrency.peak = 0;
-  pathCalls.concurrency.delayMs = 0;
+  pathCalls.concurrency.gate = null;
   vi.clearAllMocks();
   ({ buildWorkspaceSkillCommandSpecs, prepareWorkspaceSkillCommandSpecs } =
     await import("./command-specs.js"));
 });
 
-afterEach(() => tempDirs.cleanup());
+afterEach(async () => {
+  const { closeSkillsWatchers } = await import("../runtime/refresh.js");
+  await closeSkillsWatchers();
+  tempDirs.cleanup();
+});
 
 describe("buildWorkspaceSkillCommandSpecs", () => {
   it("uses shared user-invocable skill exposure policy", () => {
@@ -230,9 +235,23 @@ describe("prepareWorkspaceSkillCommandSpecs", () => {
         `---\nname: skill-${index}\ndescription: Skill ${index}\n---\nDo skill ${index}.\n`,
       );
     }
-    pathCalls.concurrency.delayMs = 15;
-
-    const specs = await prepareWorkspaceSkillCommandSpecs(workspaceDir, { eligibility: {} });
+    let release: () => void = () => {};
+    pathCalls.concurrency.gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const preparing = prepareWorkspaceSkillCommandSpecs(workspaceDir, { eligibility: {} });
+    try {
+      await vi.waitFor(
+        () => {
+          expect(pathCalls.concurrency.active).toBe(8);
+        },
+        { timeout: 30_000, interval: 50 },
+      );
+      expect(pathCalls.concurrency.peak).toBe(8);
+    } finally {
+      release();
+    }
+    const specs = await preparing;
 
     for (let index = 0; index < 12; index++) {
       expect(specs.map((spec) => spec.skillName)).toContain(`skill-${index}`);
