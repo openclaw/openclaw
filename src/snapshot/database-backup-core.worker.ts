@@ -327,7 +327,7 @@ async function shouldReportDeferredCapture(
   schema: string,
   storeId: string,
   reportIfLocked: boolean,
-  staged: string | undefined,
+  capturePath: string | undefined,
   directory: string,
 ) {
   const table = `"${schema}".openclaw_schema_meta`;
@@ -344,18 +344,18 @@ async function shouldReportDeferredCapture(
   } finally {
     await client.query("ROLLBACK");
   }
-  if (!staged) {
+  if (!capturePath) {
     return reportIfLocked;
   }
   try {
-    const envelope = await readSnapshotExportEnvelope(staged, path.basename(directory));
+    const envelope = await readSnapshotExportEnvelope(capturePath, path.basename(directory));
     return (
       envelope.engine === "postgres" &&
       envelope.manifest.schema === schema &&
       envelope.manifest.source.storeId === storeId &&
       isDeepStrictEqual(
         envelope.manifest.artifacts["anchor.sqlite"],
-        await artifact(path.join(staged, "anchor.sqlite")),
+        await artifact(path.join(capturePath, "anchor.sqlite")),
       )
     );
   } catch {
@@ -545,7 +545,7 @@ export async function pruneOrphanedPostgresCaptures(
             schema,
             params.storeId,
             reportIfLocked,
-            pending?.isDirectory() ? retired : undefined,
+            (existing ?? pending)?.isDirectory() ? cleanupTarget : undefined,
             directory,
           )
         ) {

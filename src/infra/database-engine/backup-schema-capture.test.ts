@@ -1311,6 +1311,7 @@ it
     "verification without signal",
     "verification without a work connection",
     "after verification",
+    "locked after verification",
   ])(
   "defers automatic retirement on one connection and retries on the next capture (%s)",
   async (phase) => {
@@ -1334,6 +1335,8 @@ it
         await dateCapture(expired.directory, "2000-01-01T00:00:00.000Z");
         const run = () => withDoctorRetention({ maxAgeDays: 1 }, capture);
         const noSlot = phase === "verification without a work connection";
+        const afterVerification =
+          phase === "after verification" || phase === "locked after verification";
         const limit = () => admin.query(`ALTER ROLE "${role}" CONNECTION LIMIT ${noSlot ? 1 : 2}`);
         const older = [expired];
         let staged: string | undefined;
@@ -1354,10 +1357,15 @@ it
                 `BEGIN; LOCK TABLE "${interrupted.schema}".openclaw_schema_meta IN ACCESS EXCLUSIVE MODE`,
               );
             }
-          } else if (phase === "after verification") {
+          } else if (afterVerification) {
             check.mockImplementationOnce(async (...args) => {
               await verify(...args);
               await limit();
+              if (phase === "locked after verification") {
+                await admin.query(
+                  `BEGIN; LOCK TABLE "${expired.schema}".openclaw_schema_meta IN ACCESS EXCLUSIVE MODE`,
+                );
+              }
             });
           } else {
             const another = await capture();
@@ -1389,11 +1397,13 @@ it
             }
           }
           const pending =
-            staged ??
-            (phase === "after verification" ? expired.directory : path.dirname(expired.directory));
+            staged ?? (afterVerification ? expired.directory : path.dirname(expired.directory));
           expect(saved.cleanupWarnings).toEqual([expect.stringContaining(pending)]);
           expect(check).toHaveBeenCalledTimes(staged ? 0 : 1);
         } finally {
+          if (phase === "locked after verification") {
+            await admin.query("ROLLBACK");
+          }
           check.mockRestore();
           await scope?.close();
         }
