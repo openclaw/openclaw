@@ -2,7 +2,10 @@ import { basename, isAbsolute, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hasErrnoCode } from "../../../infra/errors.js";
 import { expandHomePrefix, resolveOsHomeDir } from "../../../infra/home-dir.js";
-import { preserveAtPrefixedRelativePath } from "../../path-policy.js";
+import {
+  preserveAtPrefixedRelativePath,
+  preserveLocalAtPrefixedRelativePath,
+} from "../../path-policy.js";
 import { normalizeFileReferencePrefix } from "../../sandbox-paths.js";
 
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
@@ -58,6 +61,11 @@ export function normalizeLocalWindowsDrivePath(filePath: string): string {
 export function resolveLocalPathToCwd(filePath: string, cwd: string): string {
   const localPath = normalizeLocalWindowsDrivePath(filePath);
   return resolveToCwd(preserveAtPrefixedRelativePath(localPath, cwd), cwd);
+}
+
+export async function resolveLocalPathToCwdAsync(filePath: string, cwd: string): Promise<string> {
+  const localPath = normalizeLocalWindowsDrivePath(filePath);
+  return resolveToCwd(await preserveLocalAtPrefixedRelativePath(localPath, cwd), cwd);
 }
 
 function collectReadPathVariants(filePath: string, includeNfd: boolean): string[] {

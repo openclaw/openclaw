@@ -9,6 +9,7 @@ import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classif
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { hasErrnoCode, toErrorObject } from "../../../infra/errors.js";
 import { shortenPathWithHome } from "../../../infra/home-display.js";
+import { runRealPathIo, runVolumeIo } from "../../../infra/volume-io.js";
 import type { ImageContent, TextContent } from "../../../llm/types.js";
 import {
   classifyMediaReferenceSource,
@@ -45,7 +46,7 @@ import { normalizePositiveLimit } from "./limits.js";
 import {
   selectReadPath,
   getReadQueuePaths,
-  resolveLocalPathToCwd,
+  resolveLocalPathToCwdAsync,
   resolveToCwd,
 } from "./path-utils.js";
 import { captureLocalReadFile, readLocalFile } from "./read-file.js";
@@ -314,7 +315,7 @@ async function resolveLocalReadPath(filePath: string, cwd: string): Promise<stri
   if (classifyMediaReferenceSource(normalizedMediaSource).isMediaStoreUrl) {
     return await resolveMediaReferenceLocalPath(normalizedMediaSource);
   }
-  return resolveLocalPathToCwd(filePath, cwd);
+  return await resolveLocalPathToCwdAsync(filePath, cwd);
 }
 
 async function resolveReadToolInputPath(
@@ -348,7 +349,9 @@ async function resolveReadToolPathFromAbsolute(
       note: `[Resolved filename: ${basename(absolutePath)} -> ${basename(selected.absolutePath)}.]`,
     };
   }
-  const suggestion = suggestPaths ? await suggestLocalReadPaths(absolutePath) : "";
+  const suggestion = suggestPaths
+    ? await runVolumeIo(absolutePath, () => suggestLocalReadPaths(absolutePath), signal)
+    : "";
   throw Object.assign(
     new Error(`File not found: ${absolutePath}.${suggestion}`, { cause: selected.error }),
     {
@@ -486,13 +489,21 @@ function createReadToolDefinitionInternal(
             let sha256: string | undefined;
             try {
               const inputPathResolution = resolveReadToolInputPath(ops, path, cwd);
+              const identities = new Map<string, string>();
+              const runFileIo = <T>(filePath: string, task: () => Promise<T>) =>
+                runRealPathIo(identities.get(filePath) ?? filePath, task, signal);
               const queueKeysResolution = inputPathResolution.then(
                 async (absoluteInputPath) =>
                   await Promise.all(
-                    getReadQueuePaths(absoluteInputPath).map(
-                      async (candidate) =>
-                        await resolveFileMutationQueueKey(candidate, ops.resolveQueueKey, signal),
-                    ),
+                    getReadQueuePaths(absoluteInputPath).map(async (candidate) => {
+                      const key = await resolveFileMutationQueueKey(
+                        candidate,
+                        ops.resolveQueueKey,
+                        signal,
+                      );
+                      identities.set(candidate, key);
+                      return key;
+                    }),
                   ),
               );
               const snapshot = await withFileMutationQueueKeysResolution(
@@ -512,8 +523,14 @@ function createReadToolDefinitionInternal(
                     absoluteInputPath,
                     signal,
                     skillRoot
-                      ? async (candidate) => assertSkillReadableFile(selectedPath(candidate))
-                      : ops.access,
+                      ? (candidate) =>
+                          runFileIo(candidate, async () =>
+                            assertSkillReadableFile(selectedPath(candidate)),
+                          )
+                      : ops === defaultReadOperations
+                        ? (candidate) =>
+                            runFileIo(candidate, () => assertLocalReadableFile(candidate))
+                        : ops.access,
                     !skillRoot && ops === defaultReadOperations,
                   );
                   assertFileToolNotAborted(signal);
@@ -535,6 +552,7 @@ function createReadToolDefinitionInternal(
                             verifySource: capture !== undefined,
                           },
                           signal,
+                          identities.get(resolved.absolutePath),
                         )
                       : {
                           buffer: await ops.readFile(resolved.absolutePath, signal),

@@ -2,6 +2,7 @@ import path from "node:path";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { Static, TSchema } from "typebox";
 import { Value } from "typebox/value";
+import { runKnownDirectoryIo } from "../infra/volume-io.js";
 import { sniffMimeFromBase64 } from "../media/sniff-mime-from-base64.js";
 import { clampNumber } from "../utils.js";
 import {
@@ -491,9 +492,14 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
         const sandboxPath = workspaceMapping?.hostPath ?? candidate;
         const additionalRoots = workspaceMapping ? [] : (options?.additionalRoots ?? []);
         let sandboxResult: { resolved: string } | undefined;
-        const ownPath = options?.bridge
-          ? undefined
-          : await options?.ownFile?.(path.resolve(sandboxPath));
+        const ownFile = options?.bridge ? undefined : options?.ownFile;
+        const ownPath = ownFile
+          ? await runKnownDirectoryIo(
+              path.resolve(sandboxPath),
+              () => ownFile(path.resolve(sandboxPath)),
+              signal,
+            )
+          : undefined;
         try {
           if (options?.bridge && !legacyBridge && !workspaceMapping) {
             throw new Error(
@@ -504,12 +510,17 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
             !ownPath &&
             (!options?.bridge || legacyBridge || options.readPathValidation !== "bridge")
           ) {
-            sandboxResult = await assertSandboxPathWithinAnyRoot({
-              cwd: !workspaceMapping ? options?.resolutionCwd : undefined,
-              filePath: sandboxPath,
-              roots: [guardedRoot, ...additionalRoots],
-              allowLinkedWorktrees: !options?.bridge && options?.allowLinkedWorktrees,
-            });
+            sandboxResult = await runKnownDirectoryIo(
+              path.resolve(options?.resolutionCwd ?? guardedRoot, sandboxPath),
+              () =>
+                assertSandboxPathWithinAnyRoot({
+                  cwd: !workspaceMapping ? options?.resolutionCwd : undefined,
+                  filePath: sandboxPath,
+                  roots: [guardedRoot, ...additionalRoots],
+                  allowLinkedWorktrees: !options?.bridge && options?.allowLinkedWorktrees,
+                }),
+              signal,
+            );
           }
         } catch (error) {
           throw withWorkspaceRecoveryHint(

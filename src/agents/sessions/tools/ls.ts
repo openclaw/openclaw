@@ -3,13 +3,14 @@ import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import type { DirectoryEntry } from "../../../infra/directory-entries.js";
 import { toErrorObject } from "../../../infra/errors.js";
 import { resolveIdentityPathViaExistingAncestor } from "../../../infra/path-existence.js";
+import { runVolumeIo } from "../../../infra/volume-io.js";
 import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../../openclaw-id-key-path.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { bindAgentToolReplaySafety } from "../../tool-replay-safety.js";
 import { toolResultFitsBudget, type ToolResultBudget } from "../../tool-result-limits.js";
 import { assertFileToolNotAborted } from "./file-tool-abort.js";
 import { normalizePositiveLimit } from "./limits.js";
-import { resolveLocalPathToCwd, resolveToCwd } from "./path-utils.js";
+import { resolveLocalPathToCwdAsync, resolveToCwd } from "./path-utils.js";
 import type { LsToolDetails } from "./tool-contracts.js";
 import { wrapToolDefinition } from "./tool-definition-wrapper.js";
 import { lsSchema } from "./tool-schemas.js";
@@ -25,11 +26,14 @@ export interface LsOperations {
 }
 
 const defaultLsOperations: LsOperations = {
-  readDirectory: async (absolutePath) =>
-    (await readdir(absolutePath, { withFileTypes: true })).map((entry) => ({
-      name: entry.name,
-      isDirectory: entry.isDirectory(),
-    })),
+  readDirectory: async (absolutePath, signal) => {
+    const entries = await runVolumeIo(
+      absolutePath,
+      () => readdir(absolutePath, { withFileTypes: true }),
+      signal,
+    );
+    return entries.map((entry) => ({ name: entry.name, isDirectory: entry.isDirectory() }));
+  },
 };
 
 function formatLsContinuation(after: string): string {
@@ -44,7 +48,7 @@ export function createLsTool(
   },
 ): AgentTool<typeof lsSchema, LsToolDetails> {
   const ops = options?.operations ?? defaultLsOperations;
-  const resolvePath = options?.operations ? resolveToCwd : resolveLocalPathToCwd;
+  const resolvePath = options?.operations ? resolveToCwd : resolveLocalPathToCwdAsync;
   const tool = wrapToolDefinition<typeof lsSchema, LsToolDetails>({
     name: "ls",
     label: "ls",
@@ -56,11 +60,15 @@ export function createLsTool(
 
       const runListing = async () => {
         try {
-          const dirPath = resolvePath(path || ".", cwd);
+          const dirPath = await resolvePath(path || ".", cwd);
           assertNotOpenClawIdKey(dirPath);
           const directory = options?.operations
             ? dirPath
-            : await resolveIdentityPathViaExistingAncestor(dirPath);
+            : await runVolumeIo(
+                dirPath,
+                () => resolveIdentityPathViaExistingAncestor(dirPath),
+                signal,
+              );
           assertNotOpenClawIdKey(directory);
           const effectiveLimit = normalizePositiveLimit(limit, DEFAULT_LIMIT);
           const directoryEntries = await ops.readDirectory(dirPath, signal);

@@ -141,11 +141,9 @@ export async function assertSandboxPath(params: {
   let filePath = params.filePath;
   const expanded = normalizeSandboxInputPath(filePath);
   if (process.platform !== "win32" && !isWindowsDrivePath(expanded)) {
-    const rootPromise = resolveRawPathViaExistingAncestor(root);
-    const [rootCanonical, canonicalCwd] = await Promise.all([
-      rootPromise,
-      cwd === root ? rootPromise : resolveRawPathViaExistingAncestor(cwd),
-    ]);
+    const rootCanonical = await resolveRawPathViaExistingAncestor(root);
+    const canonicalCwd =
+      cwd === root ? rootCanonical : await resolveRawPathViaExistingAncestor(cwd);
     resolutionCwd = path.resolve(root, path.relative(rootCanonical, canonicalCwd));
     const prefixes: [string, string][] = [
       [cwd, resolutionCwd],

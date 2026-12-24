@@ -5,7 +5,9 @@ import type { ChatType } from "../channels/chat-type.js";
 import type { OptionalBootstrapFileName } from "../config/types.agent-defaults.js";
 import { pathExists } from "../infra/fs-safe.js";
 import { retainMutationAuthority } from "../infra/mutation-authority.js";
+import { canAccess } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { runVolumeIo } from "../infra/volume-io.js";
 import { exactWorkspaceEntryExists } from "../memory/root-memory-files.js";
 import { isCronSessionKey, isSubagentSessionKey } from "../routing/session-key.js";
 import { deriveSessionChatTypeFromKey } from "../sessions/session-chat-type-shared.js";
@@ -125,11 +127,7 @@ export function isExpectedAbsentBootstrapFile(name: string): boolean {
   return OPTIONAL_BOOTSTRAP_FILENAMES.has(name) || name === DEFAULT_MEMORY_FILENAME;
 }
 
-const isAccessible = (filePath: string) =>
-  fs.access(filePath).then(
-    () => true,
-    () => false,
-  );
+const isAccessible = (filePath: string) => runVolumeIo(filePath, () => canAccess(filePath));
 
 async function hasWorkspaceUserContentEvidence(
   dir: string,

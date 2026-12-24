@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { hasErrnoCode } from "../infra/errno.js";
+import { runVolumeIo } from "../infra/volume-io.js";
 import { resolveUserPath } from "../utils.js";
 import {
   createWorkspaceStateAliases,
@@ -67,7 +68,7 @@ export async function captureWorkspaceFilesystemEvidence(
   content = false,
 ): Promise<WorkspaceFilesystemEvidence> {
   const dir = path.resolve(resolveUserPath(workspaceDir));
-  return {
+  return await runVolumeIo(dir, async () => ({
     workspaceDir: dir,
     canonical: await resolveCanonicalWorkspacePathAsync(dir),
     root: [
@@ -77,7 +78,7 @@ export async function captureWorkspaceFilesystemEvidence(
     names: content
       ? ((await fs.promises.readdir(dir).catch(ignoreMissing)) ?? []).toSorted()
       : undefined,
-  };
+  }));
 }
 
 function assertObservation(

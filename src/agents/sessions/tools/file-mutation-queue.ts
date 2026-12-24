@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { getAgentToolExecutionContext } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { resolveIdentityPathViaExistingAncestor } from "../../../infra/path-existence.js";
+import { runVolumeIo } from "../../../infra/volume-io.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { enqueueKeyedTask } from "../../../plugin-sdk/keyed-async-queue.js";
 import { resolveGlobalMap, resolveGlobalSingleton } from "../../../shared/global-singleton.js";
@@ -30,7 +31,11 @@ export async function resolveFileMutationQueueKey(
   if (resolveQueueKey) {
     return await resolveQueueKey(filePath, signal);
   }
-  const identity = await resolveIdentityPathViaExistingAncestor(filePath);
+  const identity = await runVolumeIo(
+    filePath,
+    () => resolveIdentityPathViaExistingAncestor(filePath),
+    signal,
+  );
   assertNotOpenClawIdKey(identity);
   return identity;
 }
