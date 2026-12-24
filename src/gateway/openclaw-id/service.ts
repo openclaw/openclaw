@@ -119,7 +119,6 @@ export function createOpenClawIdService(params: {
   let v2: LiveAuthorityInputs | "production" | undefined = params.v2;
   let selection: Promise<void> | undefined;
   let transportProblem: Promise<string | undefined> | undefined;
-  let verifiedAccount: OpenClawIdAccount | undefined;
   let initialRead: (() => Promise<StoredClaw | undefined>) | undefined;
   const readyForSetup = (record: StoredClaw | undefined) => {
     const config = params.getConfig();
@@ -673,7 +672,6 @@ export function createOpenClawIdService(params: {
       authority = undefined;
       loadingAuthority = undefined;
       localOnly = undefined;
-      verifiedAccount = undefined;
       transportProblem = undefined;
       initialRead = undefined;
       selection = undefined;
@@ -1460,20 +1458,9 @@ export function createOpenClawIdService(params: {
     },
     onPeopleChanged: (listener: () => void) => registerListener(peopleListeners, listener),
     ...connectionAccess,
-    /** The account last signed in on this computer, kept in memory until a v2 claw is linked. */
-    unlinkedLocalAccount() {
-      return enabled() && verifiedAccount
-        ? {
-            kind: "local" as const,
-            accountEmail: verifiedAccount.email,
-            accountName: verifiedAccount.name,
-          }
-        : undefined;
-    },
     async recordVerifiedAccount(account: OpenClawIdAccount): Promise<void> {
       await selectProtocol();
       if (v2 === "production") {
-        verifiedAccount = account;
         return;
       }
       await (await getAuthority()).recordVerifiedAccount(account);

@@ -90,7 +90,7 @@ async function expectUnavailableStatus(
       remoteAccessSetup: null,
       accountSignIn: settings.clientId && !peer ? "popup" : null,
       owner: false,
-      connection: { kind: peer ? "none" : "local" },
+      connection: { kind: "none" },
     });
     expect(payload).not.toHaveProperty("ownerDeviceCount");
   }
@@ -190,6 +190,27 @@ it("shows a verified name without an email on an unlinked v1 claw", async ({ sta
   }
 });
 
+it("never reports who signed in on an unlinked v2 claw", async ({ state }) => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+  for (const settings of [
+    config,
+    { enabled: true, issuerUrl: config.issuerUrl, clientId: config.clientId },
+  ]) {
+    const owner = service(state.stateDir, settings);
+    try {
+      await owner.recordVerifiedAccount({
+        sub: "owner",
+        exp: Date.now() / 1000 + 600,
+        name: "Private Pat",
+        email: "private-pat@example.test",
+      });
+      expect(JSON.stringify(await requestStatus(owner, settings))).not.toMatch(/private.pat/i);
+    } finally {
+      await owner.stop();
+    }
+  }
+});
+
 it("keeps local account sign-in when remote access services are missing", async ({ state }) => {
   const settings = { enabled: true, issuerUrl: config.issuerUrl, clientId: config.clientId };
   const owner = service(state.stateDir, settings);
@@ -202,18 +223,9 @@ it("keeps local account sign-in when remote access services are missing", async 
     await owner.recordVerifiedAccount({
       sub: "owner",
       exp: Date.now() / 1000 + 600,
-      name: "Pat",
+      name: null,
       email: null,
     });
-    expect((await requestStatus(owner, settings)).connection).toMatchObject({
-      kind: "local",
-      accountName: "Pat",
-    });
-    settings.enabled = false;
-    expect(owner.unlinkedLocalAccount()).toBeUndefined();
-    await owner.reconcileRuntimePolicy();
-    settings.enabled = true;
-    expect(owner.unlinkedLocalAccount()).toBeUndefined();
   } finally {
     await owner.stop();
   }

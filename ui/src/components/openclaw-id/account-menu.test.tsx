@@ -639,6 +639,19 @@ describe("approved OpenClaw ID account menu", () => {
     expect(menu(current).text).not.toContain("Invited by");
   });
 
+  it("shows this browser's own account before a v2 claw is linked", async () => {
+    const current = status({
+      protocol: { active: null, offered: "v2" },
+      connection: { kind: "local", accountEmail: null, accountName: null },
+    });
+    expect(openClawIdMenuIdentity(current)?.name).toBe("Local access");
+    await signIn(current);
+    expect(openClawIdMenuIdentity(current)).toEqual({
+      name: account.name,
+      detail: `${account.email} · Local access`,
+    });
+  });
+
   it("does not claim Owner when tunnel identity is unavailable", () => {
     const current = status({ channel: "tunnel", owner: false, connection: { kind: "none" } });
     expect(openClawIdMenuIdentity(current)).toEqual({

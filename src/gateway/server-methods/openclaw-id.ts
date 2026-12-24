@@ -816,14 +816,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
         remoteAccessSetup: null,
         accountSignIn: config?.issuerUrl && config.clientId ? signIn : null,
         owner: false,
-        connection:
-          channel === "local_operator"
-            ? ((protocol.active === null ? service.unlinkedLocalAccount() : undefined) ?? {
-                kind: "local",
-                accountEmail: null,
-                accountName: null,
-              })
-            : { kind: "none" },
+        connection: { kind: "none" },
         services,
       });
       return;
@@ -867,10 +860,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       accountSignIn: resolveOpenClawIdSignInRoute(opts.client),
       owner,
       ...(owner ? { ownerDeviceCount: ownerDeviceCount ?? 0 } : {}),
-      connection:
-        connection.kind === "local" && protocol.active === null
-          ? (service.unlinkedLocalAccount() ?? connection)
-          : connection,
+      connection,
       services,
     });
   },
