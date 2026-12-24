@@ -156,7 +156,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   }
   const preparedThinking =
     runtime.thinking.kind === "resolved"
-      ? prepareEmbeddedThinking(runtime.thinking.level, effectiveModel)
+      ? prepareEmbeddedThinking(
+          runtime.thinking.level,
+          runtime.projectThinkingLevel ?? effectiveModel,
+        )
       : undefined;
   const runtimePlan = buildAgentRuntimePlan({
     provider,
