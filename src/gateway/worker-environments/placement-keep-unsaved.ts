@@ -42,7 +42,7 @@ export async function explainUnfinishedSave(
   if (!(await findUnfinishedSave(deps, placement))) {
     return error;
   }
-  const cause = (error as { rollbackError?: unknown } | undefined)?.rollbackError ?? error;
+  const cause = error instanceof Error && "rollbackError" in error ? error.rollbackError : error;
   return new Error(
     `OpenClaw couldn’t undo an unfinished save on the Gateway, so the chat didn’t stop. The latest files are still on the device. Fix the cause, then stop the chat again. Reason: ${boundedWorkerError(cause)}`,
     { cause: error },
