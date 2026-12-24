@@ -762,12 +762,12 @@ test("keeps a person's browser sign-in when the list of allowed users changes ar
       });
     });
     const auth = asOptionalRecord(asOptionalRecord(response.payload)?.auth);
-    const { retryable, details } = response.error ?? {};
+    const error = asOptionalRecord(response.error);
     return {
       ok: response.ok,
       deviceToken: auth?.deviceToken,
-      retryable,
-      approvedScopes: asOptionalRecord(details)?.approvedScopes,
+      retryable: error?.retryable,
+      approvedScopes: asOptionalRecord(error?.details)?.approvedScopes,
     };
   };
   const stored = async () => {
