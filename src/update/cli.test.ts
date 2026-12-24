@@ -1143,34 +1143,43 @@ it("offers recovery before exiting a failed interactive tagged update", async ()
 });
 
 it.each([
-  { cause: "missing", value: undefined, fix: "variable UPDATE_TEST_GATEWAY_TOKEN is missing" },
+  {
+    cause: "missing",
+    token: undefined,
+    value: undefined,
+    fix: "variable UPDATE_TEST_GATEWAY_TOKEN is missing",
+  },
   {
     cause: "redacted",
+    token: { source: "env", provider: "default", id: "UPDATE_TEST_GATEWAY_TOKEN" },
     value: REDACTED_SENTINEL,
     fix: "resolves to a redaction placeholder. Run openclaw doctor --fix",
   },
-])("prints the $cause credential without offering recovery actions", async ({ value, fix }) => {
-  const config = await configureGatewayToken();
-  vi.stubEnv("UPDATE_TEST_GATEWAY_TOKEN", value);
-  prepareReply.mockImplementationOnce(async (params) => {
-    const refusal: unknown = await params.admitTarget?.(false).catch((error: unknown) => error);
-    const { reason, message } = refusal as UpdatePreMutationError; // SAFETY: the credential refuses this update.
-    const record = createUpdateRunRecordFixture(gatewayRunId, {
-      status: "failed",
-      reason,
-      origin: { nextAction: message },
+])(
+  "prints the $cause credential without offering recovery actions",
+  async ({ token, value, fix }) => {
+    const config = await configureGatewayToken(token);
+    vi.stubEnv("UPDATE_TEST_GATEWAY_TOKEN", value);
+    prepareReply.mockImplementationOnce(async (params) => {
+      const refusal: unknown = await params.admitTarget?.(false).catch((error: unknown) => error);
+      const { reason, message } = refusal as UpdatePreMutationError; // SAFETY: the credential refuses this update.
+      const record = createUpdateRunRecordFixture(gatewayRunId, {
+        status: "failed",
+        reason,
+        origin: { nextAction: message },
+      });
+      return { status: "failed", reason, message, record };
     });
-    return { status: "failed", reason, message, record };
-  });
-  vi.spyOn(terminal, "isTerminalInteractive").mockReturnValue(true);
-  const select = vi.spyOn(prompts, "select").mockResolvedValue("dismiss");
-  const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-  await runReleaseUpdateCli({ json: false, restart: true, runningRoot: root, tag: VERSION });
-  expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(fix));
-  expect(select).not.toHaveBeenCalled();
-  expect(await config.read()).toBe(config.raw);
-  expect(process.exitCode).toBe(1);
-});
+    vi.spyOn(terminal, "isTerminalInteractive").mockReturnValue(true);
+    const select = vi.spyOn(prompts, "select").mockResolvedValue("dismiss");
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    await runReleaseUpdateCli({ json: false, restart: true, runningRoot: root, tag: VERSION });
+    expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(fix));
+    expect(select).not.toHaveBeenCalled();
+    expect(await config.read()).toBe(config.raw);
+    expect(process.exitCode).toBe(1);
+  },
+);
 
 it("keeps the repair advice for a redacted Gateway credential", async () => {
   const config = await configureGatewayToken({
