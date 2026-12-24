@@ -37,7 +37,7 @@ openclaw channels add --channel telegram
     public HTTPS address.
 
     Setup offers this only for a new account that uses pairing and has no
-    approved senders or direct chat rules. If you skip it, DMs keep using
+    approved senders, direct chat rules, or group rules. If you skip it, DMs keep using
     pairing.
 
     To save a token without the guided steps:

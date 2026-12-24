@@ -193,6 +193,7 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       credentialValues.newAccount &&
       !account.allowFrom?.length &&
       !Object.keys(account.direct ?? {}).length &&
+      Object.keys(account.groups ?? {}).every((id) => id === "*") &&
       (account.dmPolicy ?? "pairing") === "pairing" &&
       !(await readChannelAllowFromStore(channel, process.env, accountId)).length &&
       !(await usedByAnotherAccount())

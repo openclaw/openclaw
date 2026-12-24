@@ -33,6 +33,7 @@ async function runSetup(params: {
   failures?: number;
   failure?: { status: number; body: string };
   direct?: Record<string, object>;
+  groups?: Record<string, object>;
   accounts?: Record<string, object>;
 }) {
   let code = "";
@@ -80,6 +81,7 @@ async function runSetup(params: {
         telegram: {
           apiRoot,
           direct: params.direct,
+          ...(params.groups ? { groups: params.groups } : {}),
           accounts: params.accounts,
           ...(params.previousToken ? { botToken: params.previousToken } : {}),
         },
@@ -223,8 +225,14 @@ describe("connecting your own Telegram account during setup", () => {
   it.each([
     { name: "an account that was already set up", previousToken: "old-token" },
     { name: "an account with its own direct chat rules", direct: { "43": {} } },
-  ])("does not offer exclusive access on $name", async ({ previousToken, direct }) => {
-    const { offsets, questions } = await runSetup({ messages: () => [], previousToken, direct });
+    { name: "an account with its own group rules", groups: { "-1001": {} } },
+  ])("does not offer exclusive access on $name", async ({ previousToken, direct, groups }) => {
+    const { offsets, questions } = await runSetup({
+      messages: () => [],
+      previousToken,
+      direct,
+      groups,
+    });
     expect(offsets).toEqual([]);
     expect(questions.some((message) => message.startsWith("Connect your own"))).toBe(false);
   });
