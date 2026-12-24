@@ -328,6 +328,10 @@ export function createTalkRealtimeRelaySession(
       if (!relay) {
         return;
       }
+      if (event.direction === "client" && event.type === "session.reconnect.ready") {
+        outputOwnership.providerReady();
+        return;
+      }
       if (event.direction === "client" && event.type === "session.continuity.reset") {
         if (continuityResetActive) {
           return;

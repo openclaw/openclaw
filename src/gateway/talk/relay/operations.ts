@@ -368,17 +368,14 @@ export function submitTalkRealtimeRelayToolResult(params: {
       : submitCancellation();
     return trackToolResultCompletion(session.pendingFinalToolResults, params.callId, completion);
   }
+  const { result, options } = session.terminalProviderResults.get(params.callId) ?? params;
   if (
-    params.options?.suppressResponse === true &&
+    options?.suppressResponse === true &&
     session.bridge.bridge.supportsToolResultSuppression === false
   ) {
     throw new Error("Realtime provider does not support suppressed tool results");
   }
-  const terminal = session.terminalProviderResults.get(params.callId);
-  if (terminal) {
-    params = { ...params, result: terminal.result, options: terminal.options };
-  }
-  const final = params.options?.willContinue !== true;
+  const final = options?.willContinue !== true;
   const turnId = ensureRelayTurn(session);
   const epoch = session.toolResultEpoch;
   const onAccepted = () => {
@@ -394,7 +391,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
     broadcastToolResultToOwner(session, {
       callId: params.callId,
       turnId,
-      result: params.result,
+      result,
       final,
     });
   };
@@ -402,8 +399,8 @@ export function submitTalkRealtimeRelayToolResult(params: {
     const completion = submitFinalProviderToolResult({
       session,
       callId: params.callId,
-      result: params.result,
-      options: params.options,
+      result,
+      options,
       onAccepted,
     });
     return trackToolResultCompletion(session.pendingFinalToolResults, params.callId, completion);
@@ -411,8 +408,8 @@ export function submitTalkRealtimeRelayToolResult(params: {
   const submit = () =>
     session.bridge.submitToolResult(
       resolveRelayProviderToolCallId(session, params.callId),
-      params.result,
-      params.options,
+      result,
+      options,
     );
   const pendingWorking = session.pendingWorkingToolResults.get(params.callId);
   if (pendingWorking) {
