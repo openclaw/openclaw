@@ -1,3 +1,4 @@
+import { rejectedModelRequestError } from "@openclaw/ai/internal/model-request-body";
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
@@ -88,7 +89,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
   } = runtime;
   const { policy, initial } = runtime.thinking;
   const attemptedThinking = new Set<ThinkLevel>();
-  const rejectedCompactionRequests = new Map<string, string>();
+  const rejectedCompactionRequests = new Map<string, Error>();
   let thinking = initial;
   let compactionSessionManager: unknown = null;
 
@@ -465,7 +466,10 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           // request, so remember each rejected body with its own error.
           fallbackThinking ??= rejection.level;
           if (request.requestKey && !rejectedCompactionRequests.has(request.requestKey)) {
-            rejectedCompactionRequests.set(request.requestKey, request.message);
+            rejectedCompactionRequests.set(
+              request.requestKey,
+              rejectedModelRequestError(request.message, request),
+            );
           }
         }
         if (fallbackThinking) {

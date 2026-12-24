@@ -586,7 +586,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
         { thinkingLevel: "high" },
         {
           thinkingLevel: aborted ? "low" : "medium",
-          rejectedCompactionRequests: new Map([["cold", second]]),
+          rejectedCompactionRequests: new Map([["cold", new Error(second)]]),
         },
       ]);
     },
@@ -657,7 +657,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
               { thinkingLevel: "max" },
               {
                 thinkingLevel: "xhigh",
-                rejectedCompactionRequests: new Map([["effort", message]]),
+                rejectedCompactionRequests: new Map([["effort", new Error(message)]]),
               },
             ]
           : [{ thinkingLevel: "max" }],

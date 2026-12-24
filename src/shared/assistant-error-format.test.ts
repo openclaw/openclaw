@@ -149,10 +149,10 @@ it.each([
   expect(parseError(JSON.stringify(payload))).toMatchObject(expected);
 });
 
-it("pairs a separate diagnostic with its message and retains only the rejected field", () => {
+it("pairs a separate diagnostic with its message, field and code", () => {
   const message = "400 Reasoning is required.; Retry-After: 2 seconds";
   const detail = { message: "Reasoning is required.", param: "reasoning.summary", code: "invalid" };
-  const expected = { message, rejection: { message: detail.message, param: detail.param } };
+  const expected = { message, rejection: detail };
   expect(captureApiRejection(message, JSON.stringify(detail))).toEqual(expected);
   expect(captureApiRejection(message, { error: detail })).toEqual(expected);
   expect(

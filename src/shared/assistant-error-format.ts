@@ -337,7 +337,8 @@ function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
 
 export type ApiRejection = {
   message: string;
-  rejection?: { message: string; param?: string };
+  status?: number;
+  rejection?: { message: string; param?: string; code?: string };
 };
 
 // SDKs can put the field in a separate body or on a thrown error. Only
@@ -348,6 +349,13 @@ export function captureApiRejection(message = "", details?: unknown): ApiRejecti
   if (!body || !message) {
     return { message };
   }
+  // A thrown SDK error may omit its HTTP status from the displayed text.
+  const response = asOptionalRecord(body.response);
+  const status = [body.status, body.statusCode, response?.status, response?.statusCode].find(
+    (value): value is number =>
+      typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599,
+  );
+  const result = status === undefined ? { message } : { message, status };
   const outer = asOptionalRecord(body.error) ?? body;
   const proxy = Array.isArray(outer.attempts);
   const info = apiErrorInfo(proxy ? { error: outer } : body);
@@ -360,13 +368,14 @@ export function captureApiRejection(message = "", details?: unknown): ApiRejecti
     (!info.param && !proxy) ||
     (text(info.message) !== actual && (!wrapped || text(wrapped) !== actual))
   ) {
-    return { message };
+    return typeof details === "string" ? { message } : result;
   }
   return {
-    message,
+    ...result,
     rejection: {
       message: info.message,
       ...(info.param ? { param: info.param } : {}),
+      ...(info.code ? { code: info.code } : {}),
     },
   };
 }

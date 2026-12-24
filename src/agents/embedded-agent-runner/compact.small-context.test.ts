@@ -56,7 +56,7 @@ type RetryCase = {
   first?: CheckpointFailure;
   second: CheckpointFailure;
   sameBody?: boolean;
-  outcome: "blocked" | "recovered" | "no retry";
+  outcome: "blocked" | "recovered" | "no retry" | "next offer";
 };
 const effortFailure = { message: "Unsupported reasoning_effort. Supported values are: low." };
 const summaryFailure = { message: "Reasoning is required.", param: "reasoning.summary" };
@@ -84,6 +84,8 @@ async function compactWithSentTools(
   const { guardSessionManager } = await import("../session-tool-result-guard-wrapper.js");
   const { createAgentSession } = await import("../sessions/sdk.js");
   const { resolveEmbeddedAgentStream } = await import("./stream-resolution.js");
+  const nextOffer = rejection?.outcome === "next offer";
+  const levels = nextOffer ? ["low", "medium", "high"] : ["low", "high"];
   const model = {
     ...testModel,
     provider: "openai",
@@ -95,7 +97,7 @@ async function compactWithSentTools(
       ? {
           reasoning: true,
           compactionThinkingDefault: "high" as const,
-          compat: { thinkingLevels: ["low", "high"], supportedReasoningEfforts: ["low", "high"] },
+          compat: { thinkingLevels: levels, supportedReasoningEfforts: levels },
         }
       : {}),
   };
@@ -162,7 +164,7 @@ async function compactWithSentTools(
   const captureFetch: typeof fetch = async (input, init) => {
     requests.push(new Request(input, init));
     if (rejection && requests.length <= 2) {
-      const { status = 400, ...error } =
+      const { status = 400, ...error }: CheckpointFailure =
         requests.length === 1 ? (rejection.first ?? effortFailure) : rejection.second;
       const type = status === 429 ? "rate_limit_error" : "invalid_request_error";
       return Response.json({ error: { type, ...error } }, { status });
@@ -190,7 +192,10 @@ async function compactWithSentTools(
         alternateBodies ? { ...context, systemPrompt: coldIndex++ % 2 ? "B" : "A" } : context,
         {
           ...options,
-          ...(rejection ? { reasoning: "high" } : {}),
+          // A payload override collapses medium onto high, but may leave low usable.
+          ...(rejection && !(nextOffer && options?.reasoning === "low")
+            ? { reasoning: "high" }
+            : {}),
           apiKey: "synthetic",
         },
       ),
@@ -280,11 +285,17 @@ async function compactWithSentTools(
   });
 
   if (rejection) {
-    const recovered = rejection.outcome === "recovered";
+    const recovered = rejection.outcome === "recovered" || nextOffer;
     expect(
       summaryStream.mock.calls.map((call) => call[2]?.reasoning),
       result.reason,
-    ).toEqual(rejection.outcome === "no retry" ? ["high", "high"] : ["high", "high", "low", "low"]);
+    ).toEqual(
+      nextOffer
+        ? ["high", "high", "medium", "medium", "low"]
+        : rejection.outcome === "no retry"
+          ? ["high", "high"]
+          : ["high", "high", "low", "low"],
+    );
     if (rejection.first === summaryFailure && rejection.second === effortFailure) {
       expect(result.reason).toContain("Unsupported reasoning_effort");
       expect(result.reason).not.toContain("Reasoning is required.");
@@ -305,6 +316,9 @@ async function compactWithSentTools(
       }
     } else {
       expect(second).toEqual(body);
+      if (nextOffer) {
+        expect(third).toMatchObject({ reasoning: { effort: "low" } });
+      }
     }
     expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(
       recovered ? 1 : 0,
@@ -367,7 +381,15 @@ const structuredEffort = {
   message: "Unsupported value. Supported values are: low.",
   param: "reasoning.effort",
 };
+const multipleOffers = {
+  ...structuredEffort,
+  message: "Unsupported value. Supported values are: medium, low.",
+};
 it.each([
+  [
+    "next offer",
+    { first: multipleOffers, second: multipleOffers, sameBody: true, outcome: "next offer" },
+  ],
   ["same body", { sameBody: true, second: effortFailure, outcome: "blocked" }],
   ["distinct bodies", { second: effortFailure, outcome: "blocked" }],
   [

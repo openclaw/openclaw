@@ -3,6 +3,7 @@ import { isProxy } from "node:util/types";
 import {
   markModelPayloadObserver,
   modelRequestBodyState,
+  rejectedModelRequestError,
 } from "@openclaw/ai/internal/model-request-body";
 import {
   PersistentResponsesTurn,
@@ -418,11 +419,7 @@ export function markRejectedThinkingRequest(params: {
   attempt.retry = {
     ...attempt.current,
     level: params.level,
-    error: Object.assign(new Error(params.message), {
-      errorCode: params.errorCode,
-      errorType: params.errorType,
-      errorBody: params.errorBody,
-    }),
+    error: rejectedModelRequestError(params.message, params),
   };
 }
 

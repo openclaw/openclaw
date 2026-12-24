@@ -138,7 +138,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   ) => void;
   private assertContextReplacementActive?: () => void;
   private readonly callableToolNames?: ReadonlySet<string>;
-  private readonly rejectedCompactionRequests?: ReadonlyMap<string, string>;
+  private readonly rejectedCompactionRequests?: AgentSessionConfig["rejectedCompactionRequests"];
 
   constructor(config: AgentSessionConfig) {
     super(config);

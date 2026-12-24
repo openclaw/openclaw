@@ -9,6 +9,7 @@ import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/re
 import { configureAiTransportHost, getAiTransportHost } from "../../../packages/ai/src/host.js";
 import {
   modelRequestBodyState,
+  rejectedModelRequestError,
   prepareModelRequestBody,
   encodedModelRequestBodyStream,
   readSerializedModelRequestProperty,
@@ -358,7 +359,7 @@ it.each([
       Response.json({ error: { message, type: "invalid_request_error" } }, { status: 400 }),
     );
     configureAiTransportHost({ ...originalHost, buildModelFetch: () => send });
-    const rejectedRequests = new Map<string, string>();
+    const rejectedRequests = new Map<string, Error>();
     const transformPayload = vi.fn(async (body: unknown) =>
       Object.assign({}, body, { reasoning: { effort: "low" } }),
     );
@@ -396,9 +397,15 @@ it.each([
     expect(first.errorMessage).toContain(message);
     expect(first.api).toBe("openai-responses");
     expect(first.requestKey).toMatch(/^openai-responses\/[a-f0-9]{64}$/u);
-    rejectedRequests.set(first.requestKey!, message);
+    expect(first.errorBody).toContain(message);
+    rejectedRequests.set(first.requestKey!, rejectedModelRequestError(first.errorMessage!, first));
     const retry = cold("low");
-    expect((await retry("summarize", signal)).errorMessage).toContain(message);
+    expect(await retry("summarize", signal)).toMatchObject({
+      errorMessage: first.errorMessage,
+      errorBody: first.errorBody,
+      errorCode: first.errorCode,
+      errorType: first.errorType,
+    });
     expect(send).toHaveBeenCalledOnce();
     await retry("summarize in detail", signal);
     expect(send).toHaveBeenCalledTimes(2);

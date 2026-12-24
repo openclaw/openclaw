@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { prepareThinkingPolicy } from "../../auto-reply/thinking.js";
+import { captureApiRejection } from "../../shared/assistant-error-format.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { pickFallbackThinkingLevel } from "./thinking.js";
 
@@ -12,6 +13,33 @@ const example = makeProviderModelFixture<"openai-completions">({
 });
 
 describe("pickFallbackThinkingLevel", () => {
+  it.each([
+    [{ status: 429 }, undefined],
+    [{ statusCode: 503 }, undefined],
+    [{ response: { status: 502 } }, undefined],
+    [{ status: 422 }, "low"],
+  ] as const)("respects the SDK error status %j when the message omits it", (fields, expected) => {
+    const message = "Unsupported value. Supported values are: low.";
+    const error = Object.assign(new Error(message), { param: "reasoning.effort", ...fields });
+    expect(
+      pickFallbackThinkingLevel({
+        ...captureApiRejection(message, error),
+        attempted: new Set(["high"]),
+      }),
+    ).toBe(expected);
+  });
+
+  it("does not change effort when the provider rejects the parameter itself", () => {
+    const message = "The requested parameter is not supported for this model";
+    const error = { message, param: "reasoning.effort", code: "unsupported_parameter" };
+    for (const info of [
+      captureApiRejection(message, { error }),
+      { message: JSON.stringify({ error }) },
+    ]) {
+      expect(pickFallbackThinkingLevel({ ...info, attempted: new Set(["high"]) })).toBeUndefined();
+    }
+  });
+
   it.each([
     ["glm-5.1", "low"],
     ["glm-5.2", undefined],

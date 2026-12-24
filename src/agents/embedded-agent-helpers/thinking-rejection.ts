@@ -12,7 +12,7 @@ import {
 
 export function readThinkingRejection(params: Partial<ApiRejection>) {
   const envelope = params.message?.trim() ?? "";
-  const status = extractErrorHttpStatus(envelope)?.code;
+  const status = params.status ?? extractErrorHttpStatus(envelope)?.code;
   // Only validation failures reject the request. A rate limit can name
   // the same parameter and still clear before the next checkpoint.
   if (status !== undefined && status !== 400 && status !== 422) {
@@ -42,6 +42,7 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
     // Responses names the control with a dot. Use the same rejection rule
     // without giving it Completions-specific configuration advice.
     if (
+      error?.code === "unsupported_parameter" ||
       isUnsupportedReasoningEffortParameterError(
         raw.replace(/\breasoning\.effort\b/gi, "reasoning_effort"),
       )

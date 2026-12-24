@@ -128,7 +128,7 @@ export type CheckpointSource = {
 
 export type CheckpointReply = Pick<
   AssistantMessage,
-  "content" | "stopReason" | "errorMessage" | "errorBody"
+  "content" | "stopReason" | "errorMessage" | "errorBody" | "errorCode" | "errorType"
 > & {
   api?: AssistantMessage["api"];
   requestKey?: string;
@@ -710,7 +710,7 @@ export function createColdCheckpointRequest(params: {
   getDeferredToolNames?: () => ReadonlySet<string> | undefined;
   promptTokens: number;
   onResponse?: (response: AssistantMessage) => void;
-  rejectedRequests?: ReadonlyMap<string, string>;
+  rejectedRequests?: ReadonlyMap<string, Error>;
 }): CheckpointRequest {
   const history = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
     (selected) => {
@@ -767,7 +767,7 @@ export function createColdCheckpointRequest(params: {
         const key = requestApi + "/" + digest;
         const rejection = rejectedRequests.get(key);
         if (rejection) {
-          throw new Error(rejection);
+          throw rejection;
         }
         requestKey = key;
       };
@@ -808,11 +808,12 @@ export function createColdCheckpointRequest(params: {
   };
 }
 
-type CheckpointRequestFailure = ApiRejection & {
-  aborted?: boolean;
-  responseApi?: string;
-  requestKey?: string;
-};
+type CheckpointRequestFailure = ApiRejection &
+  Pick<CheckpointReply, "errorBody" | "errorCode" | "errorType"> & {
+    aborted?: boolean;
+    responseApi?: string;
+    requestKey?: string;
+  };
 
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
@@ -857,7 +858,14 @@ async function ask(
               ...captureApiRejection(reply.errorMessage ?? failure, reply.errorBody),
               ...(reply.stopReason === "aborted" ? { aborted: true } : {}),
               responseApi: reply.api,
-              ...(reply.requestKey ? { requestKey: reply.requestKey } : {}),
+              ...(reply.requestKey
+                ? {
+                    requestKey: reply.requestKey,
+                    errorCode: reply.errorCode,
+                    errorType: reply.errorType,
+                    errorBody: reply.errorBody,
+                  }
+                : {}),
             }
           : undefined,
     };
