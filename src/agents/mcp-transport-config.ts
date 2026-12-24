@@ -36,7 +36,6 @@ export type ResolvedHttpMcpTransportConfig = ResolvedBaseMcpTransportConfig & {
   transportType: HttpMcpTransportType;
   url: string;
   headers?: Record<string, string>;
-  propagateTraceparent?: boolean;
   auth?: "oauth";
   oauth?: ResolvedMcpOAuthConfig;
   sslVerify?: boolean;
@@ -159,7 +158,6 @@ export function resolveMcpTransportConfig(
     transportType: launch.config.transportType,
     url: launch.config.url,
     headers: launch.config.headers,
-    ...(record?.propagateTraceparent === true ? { propagateTraceparent: true } : {}),
     ...(record?.auth === "oauth" ? { auth: "oauth" as const } : {}),
     ...(isRecord(oauth) ? { oauth: oauth as ResolvedMcpOAuthConfig } : {}),
     ...(typeof record?.sslVerify === "boolean" ? { sslVerify: record.sslVerify } : {}),

@@ -33,7 +33,6 @@ export const McpServerSchema = z
       .union([z.literal("stdio"), z.literal("sse"), z.literal("streamable-http")])
       .optional(),
     headers: createMcpSensitiveRecordSchema(),
-    propagateTraceparent: z.boolean().optional(),
     connectionTimeoutMs: z.number().finite().positive().optional(),
     requestTimeoutMs: z.number().finite().positive().optional(),
     supportsParallelToolCalls: z.boolean().optional(),

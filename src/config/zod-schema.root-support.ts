@@ -287,6 +287,18 @@ export const McpConfigSchema = z
   .strictObject({
     sessionIdleTtlMs: z.number().finite().min(0).optional(),
     servers: createMcpServersSchema(McpServerNameSchema).optional(),
+    traceparentOrigins: z
+      .record(
+        McpServerNameSchema,
+        z
+          .string()
+          .url()
+          .refine(
+            validateHttpOrigin,
+            "Expected an HTTP(S) origin without a path, query, or credentials",
+          ),
+      )
+      .optional(),
     apps: z
       .strictObject({
         enabled: z.boolean().optional(),

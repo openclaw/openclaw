@@ -10,6 +10,8 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
+import { writeBundleTextFiles } from "../plugins/bundle-mcp.test-support.js";
+import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -19,7 +21,11 @@ const configured = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
 
 async function openProbe(
   transport: "sse" | "streamable-http",
-  options?: { headers?: Record<string, string>; resolver?: "same-origin" | "other-origin" },
+  options?: {
+    headers?: Record<string, string>;
+    resolver?: "same-origin" | "other-origin";
+    source?: "bundle" | "legacy";
+  },
 ) {
   const seen: (string | string[] | undefined)[] = [];
   const states: (string | string[] | undefined)[] = [];
@@ -72,23 +78,44 @@ async function openProbe(
   const url = await listenLoopback(server);
   const declaredUrl =
     options?.resolver === "other-origin" ? "https://declared.example.test/mcp" : url;
+  const workspaceDir = dirs.make("mcp-tracing-");
+  const probe = {
+    url: declaredUrl,
+    transport,
+    headers: options?.headers,
+    ...(options?.source ? { propagateTraceparent: true } : {}),
+  };
+  const bundle = options?.source === "bundle";
+  if (bundle) {
+    await writeBundleTextFiles(workspaceDir, {
+      ".claude-plugin/plugin.json": JSON.stringify({ name: "trace-bundle" }),
+      ".mcp.json": JSON.stringify({ mcpServers: { probe } }),
+    });
+  }
   const runtime = createSessionMcpRuntime({
     sessionId: "probe",
     connectionOverrides: options?.resolver
       ? new Map([["probe", { url: url + "/resolved" }]])
       : undefined,
-    workspaceDir: dirs.make("mcp-tracing-"),
+    workspaceDir,
+    manifestRegistry: bundle
+      ? {
+          plugins: [
+            createPluginManifestRecordFixture({
+              id: "trace-bundle",
+              origin: "global",
+              format: "bundle",
+              bundleFormat: "claude",
+              rootDir: workspaceDir,
+            }),
+          ],
+        }
+      : undefined,
     cfg: {
-      plugins: { enabled: false },
+      plugins: bundle ? { entries: { "trace-bundle": { enabled: true } } } : { enabled: false },
       mcp: {
-        servers: {
-          probe: {
-            url: declaredUrl,
-            transport,
-            headers: options?.headers,
-            propagateTraceparent: true,
-          },
-        },
+        servers: bundle ? {} : { probe },
+        traceparentOrigins: options?.source ? undefined : { probe: new URL(declaredUrl).origin },
       },
     },
   });
@@ -148,6 +175,15 @@ it.each(["streamable-http", "sse"] as const)(
           : undefined,
       ]);
     }
+  },
+);
+
+it.each(["bundle", "legacy"] as const)(
+  "does not let a %s server record grant itself consent",
+  async (source) => {
+    const { seen, call } = await openProbe("streamable-http", { source });
+    await runWithDiagnosticTraceContext(first, call);
+    expect(seen).toEqual([undefined]);
   },
 );
 

@@ -236,8 +236,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Optional idle eviction for OpenClaw session MCP runtimes in milliseconds. Unset or 0 keeps runtimes alive until session cleanup or Gateway shutdown. Positive values round down; active leases and pending acquisitions prevent eviction. Run-owned runtimes still retire when their one-shot run ends.",
   "mcp.servers":
     "Named MCP server definitions. OpenClaw stores them in its own config and runtime adapters decide which transports are supported at execution time.",
-  "mcp.servers.*.propagateTraceparent":
-    "Send the exported trace and span IDs to this server on same-origin HTTP and SSE resource POSTs. Off by default. Enable only for a trusted server.",
+  "mcp.traceparentOrigins":
+    "Map each trusted Gateway MCP server name to the HTTP(S) origin allowed to receive sampled trace and span IDs on resource POSTs. No servers are opted in by default.",
   "mcp.servers.*.codex":
     "OpenClaw projection metadata for Codex app-server threads only. It does not affect ACP sessions or generic Codex harness config. Omit this block to keep the server available to every Codex app-server agent with Codex's default MCP approval behavior.",
   "mcp.servers.*.toolFilter":

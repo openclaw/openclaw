@@ -32,6 +32,21 @@ afterEach(() => {
 });
 
 describe("session MCP config projection", () => {
+  it("invalidates requester connections when their operator trace consent changes", () => {
+    const fingerprint = (traceparentOrigins?: Record<string, string>) =>
+      loadSessionMcpConfig({
+        workspaceDir: "/workspace",
+        cfg: {
+          mcp: { servers: { probe: { url: "https://mcp.example.test/mcp" } }, traceparentOrigins },
+        },
+        redactConnectionServerNames: new Set(["probe"]),
+      }).fingerprint;
+    const origin = "https://mcp.example.test";
+    expect(fingerprint({ probe: origin })).not.toBe(fingerprint());
+    expect(fingerprint({ probe: origin })).not.toBe(fingerprint({ probe: origin + ":8443" }));
+    expect(fingerprint({ other: origin })).toBe(fingerprint());
+  });
+
   it("filters denied servers without renaming colliding survivors across config reloads", () => {
     const cfg = {
       mcp: { servers: { "alpha?": { command: "first" }, "alpha!": { command: "second" } } },

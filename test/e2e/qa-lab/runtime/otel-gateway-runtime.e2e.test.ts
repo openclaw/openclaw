@@ -136,7 +136,8 @@ test("exports linked success, recovery and MCP tool spans from real qa-channel r
         ...cfg,
         session: { ...cfg.session, dmScope: "per-peer" },
         mcp: {
-          servers: { fixture: { url, transport: "streamable-http", propagateTraceparent: true } },
+          servers: { fixture: { url, transport: "streamable-http" } },
+          traceparentOrigins: { fixture: new URL(url).origin },
         },
         tools: {
           ...cfg.tools,

@@ -78,6 +78,9 @@ export function loadSessionMcpConfig(params: {
       Object.hasOwn(mcpServers, serverName),
     ),
   );
+  const origins = params.cfg?.mcp?.traceparentOrigins;
+  const traceparentOrigins =
+    origins && Object.entries(origins).filter(([name]) => Object.hasOwn(mcpServers, name));
   const fingerprintServers = params.redactConnectionServerNames?.size
     ? redactMcpServersForFingerprint(mcpServers, params.redactConnectionServerNames)
     : mcpServers;
@@ -91,6 +94,7 @@ export function loadSessionMcpConfig(params: {
     fingerprint: sha256Hex(
       JSON.stringify({
         servers: fingerprintServers,
+        ...(traceparentOrigins?.length ? { traceparentOrigins } : {}),
         mcpAppsEnabled,
         ...(safeServerNames ? { safeServerNames } : {}),
         mcpToolsDeny,

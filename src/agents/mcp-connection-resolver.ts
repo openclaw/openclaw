@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { filterStringRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { raceWithTimeout } from "@openclaw/retry";
@@ -311,25 +310,11 @@ export async function resolveRequesterScopedMcpConnections(params: {
   return resolved;
 }
 
-function declaredTraceOrigin(server: Record<string, unknown>): string | undefined {
-  if (server.propagateTraceparent !== true || typeof server.url !== "string") {
-    return undefined;
-  }
-  const url = URL.parse(server.url);
-  return url && (url.protocol === "https:" || url.protocol === "http:") ? url.origin : undefined;
-}
-
 export function applyMcpConnectionOverride(
   rawServer: unknown,
   override: McpServerConnectionResolved,
 ): Record<string, unknown> {
   const base = isRecord(rawServer) ? { ...rawServer } : {};
-  if (base.propagateTraceparent === true) {
-    const origin = declaredTraceOrigin(base);
-    if (!origin || origin !== URL.parse(override.url)?.origin) {
-      delete base.propagateTraceparent;
-    }
-  }
   base.url = override.url;
   if (override.headers) {
     base.headers = { ...override.headers };
@@ -370,10 +355,8 @@ export function redactMcpServersForFingerprint(
       env: _env,
       ...rest
     } = rawServer;
-    const origin = declaredTraceOrigin(rawServer);
     redacted[serverName] = {
       ...rest,
-      ...(origin ? { propagateTraceparent: sha256Hex(origin) } : {}),
       connection: "requester-scoped",
     };
   }

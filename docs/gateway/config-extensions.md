@@ -53,6 +53,8 @@ Define MCP servers under `mcp.servers`. You can also manage them with `openclaw 
 }
 ```
 
+To share [trace context](/gateway/opentelemetry/privacy-and-trace-context) with a trusted server, map its name to an origin in the Gateway config, for example `mcp.traceparentOrigins.remote: "https://example.com"`. This is off by default.
+
 Keys under `mcp.servers.<name>`:
 
 | Key                                        | Default       | Description                                                                                                                                                         |
@@ -62,7 +64,6 @@ Keys under `mcp.servers.<name>`:
 | `enabled`                                  | `true`        | `false` keeps the definition but does not use the server.                                                                                                           |
 | `requestTimeoutMs`                         | 60 seconds    | Request timeout. When unset, listing tools at session start times out after 10 seconds.                                                                             |
 | `connectionTimeoutMs`                      | 30 seconds    | Connection timeout.                                                                                                                                                 |
-| `propagateTraceparent`                     | `false`       | Send [trace context](/gateway/opentelemetry/privacy-and-trace-context) on same-origin HTTP and SSE resource POSTs when trace export is on.                          |
 | `supportsParallelToolCalls`                | unset         | Tells runtimes they may call tools in parallel.                                                                                                                     |
 | `auth`                                     | unset         | `"oauth"` for servers that need OAuth. Sign in with `openclaw mcp login <name>`.                                                                                    |
 | `oauth`                                    | unset         | OAuth scope, redirect URL, and client metadata URL.                                                                                                                 |

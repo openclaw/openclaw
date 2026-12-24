@@ -127,13 +127,17 @@ export function resolveMcpTransport(
     ? withoutMcpAuthorizationHeader(resolved.headers)
     : resolved.headers;
   const endpoint = new URL(resolved.url);
+  const origins = options?.cfg?.mcp?.traceparentOrigins;
+  const traceOrigin =
+    origins && Object.hasOwn(origins, serverName) ? origins[serverName] : undefined;
   const errorRedactor = createMcpHttpErrorRedactor(endpoint, headers);
   const httpFetchOptions = {
     sslVerify: resolved.sslVerify,
     clientCert: resolved.clientCert,
     clientKey: resolved.clientKey,
     resourceUrl: resolved.url,
-    propagateTraceparent: resolved.propagateTraceparent,
+    propagateTraceparent:
+      typeof traceOrigin === "string" && URL.parse(traceOrigin)?.origin === endpoint.origin,
     requestTimeoutMs: resolved.requestTimeoutMs,
     beforeRequest: options?.beforeRequest,
     observeAuthorization: dynamicAuthorization ? errorRedactor.observeAuthorization : undefined,
