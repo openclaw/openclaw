@@ -302,8 +302,8 @@ it("imports unread retained windows without relearning the current window's cove
         (JSON.parse(input.messages[0]!.content) as Prompt).fragments.map(({ text }) => text),
       );
       expect(learned.toSorted()).toEqual([
-        "User: The latest rehearsal uses Marigold Pier.",
-        "User: The retained supplier is Indigo Heron.",
+        "User: The latest rehearsal uses Marigold Pier.\n",
+        "User: The retained supplier is Indigo Heron.\n",
       ]);
     } finally {
       for (const service of f.services) {
