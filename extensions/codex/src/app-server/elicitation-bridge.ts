@@ -170,6 +170,9 @@ export async function routeCodexAppServerElicitationRequest(params: {
   if (!approvalPrompt) {
     return handled(createCodexElicitationResponse("decline"));
   }
+  if (dedicatedComputerUse && activePluginId === undefined) {
+    approvalPrompt.allowedDecisions = ["allow-once", "deny"];
+  }
   let persistence:
     | Pick<
         Parameters<typeof requestPluginApproval>[0],

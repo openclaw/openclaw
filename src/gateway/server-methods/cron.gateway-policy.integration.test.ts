@@ -3199,7 +3199,7 @@ it("lets the original requester edit execution while assigning a paused job", as
   });
 });
 
-it.each(["script", "command"] as const)(
+it.each(["script", "command", "stream"] as const)(
   "authorizes a paused %s transfer through the receiving owner's permitted Gateway account",
   async (kind) => {
     await withSharedOwner(async ({ cron, context, stateDir, source, admin, rpc, readJobs }) => {
@@ -3210,10 +3210,19 @@ it.each(["script", "command"] as const)(
       const job = await cron.add(
         {
           ...jobInput,
-          payload:
-            kind === "script" ? { kind, script: "return {}" } : { kind, argv: ["fixture-command"] },
+          ...(kind === "stream"
+            ? { schedule: { kind: "stream" as const, command: ["fixture-command"] } }
+            : {
+                payload:
+                  kind === "script"
+                    ? { kind, script: "return {}" }
+                    : { kind, argv: ["fixture-command"] },
+              }),
         },
-        ownedBy("gateway-owner", source),
+        {
+          ...ownedBy("gateway-owner", source),
+          ...(kind === "stream" ? { streamOperatorSource: source.snapshot } : {}),
+        },
       );
       await rpc(admin, { id: job.id, patch: { ownerProfileId } });
       const pending = expectDefined((await readJobs()).jobs[0], "pending job");
@@ -3244,8 +3253,12 @@ it.each(["script", "command"] as const)(
       await expect(rpc(writer, { id: job.id }, "cron.get")).resolves.toMatchObject({
         pendingOwnerAuthorization: { canAuthorize: kind === "script" },
       });
-      if (kind === "command") {
+      if (kind !== "script") {
         await expect(rpc(writer, authorize)).rejects.toThrow(/admin/i);
+      }
+      if (kind === "stream") {
+        expect(pending.streamOperatorSource).toBeUndefined();
+        expect(pending.operatorSource).toBeUndefined();
       }
       const recipient = kind === "script" ? writer : await makeClient(["operator.admin"]);
       await rpc(recipient, authorize);
@@ -3257,6 +3270,14 @@ it.each(["script", "command"] as const)(
         operatorSource: { source: { snapshot: { profileId: ownerProfileId } } },
       });
       expect(saved.ownerTransferPending).toBeUndefined();
+      if (kind === "stream") {
+        expect(saved.streamOperatorSource).toBeUndefined();
+        await rpc(recipient, { id: job.id, patch: { enabled: true } });
+        expect((await readJobs()).jobs[0]).toMatchObject({
+          enabled: true,
+          streamOperatorSource: { profileId: ownerProfileId },
+        });
+      }
     });
   },
 );

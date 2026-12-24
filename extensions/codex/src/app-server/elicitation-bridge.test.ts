@@ -335,6 +335,19 @@ describe("Codex app-server elicitation bridge", () => {
     },
   );
 
+  it("keeps an unverified Computer Use approval one-time", async () => {
+    mockApprovalDecision("plugin:unverified-desktop", "allow-always");
+    const result = await handleCodexAppServerElicitationRequest({
+      requestParams: buildComputerUseApprovalElicitation(),
+      computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
+      getActiveMcpToolCall: () => undefined,
+      autoApproveMcpTools: true,
+    });
+    expect(approvalRequest().allowedDecisions).toEqual(["allow-once", "deny"]);
+    expect(result).toEqual({ action: "accept", content: null, _meta: null });
+    expectApprovalRoundtrip();
+  });
+
   it("rejects native plugins without a policy and asks once for an unverified origin", async () => {
     const requestParams = buildCurrentCodexApprovalElicitation({ serverName: "native" }, {});
     const common = { requestParams, autoApproveMcpTools: true };

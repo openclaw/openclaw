@@ -740,6 +740,7 @@ export function planCronJobMutation(
       nextJob.schedule.kind === "stream" &&
       !nextJob.streamSandbox &&
       !nextJob.streamOperatorSource &&
+      !(changedOwner && !nextJob.enabled && nextJob.ownerTransferPending) &&
       previousJob?.operatorSource?.source.snapshot.openclawIdPrincipal &&
       !nextJob.operatorSource?.source.snapshot.openclawIdPrincipal
     ) {
