@@ -53,6 +53,22 @@ beforeEach(() => {
 });
 afterEach(() => refresh.close());
 
+it.each(["npm", undefined])("does not substitute a registry for saved source %s", (source) => {
+  const prepared = prepareResolvedToolCall(createPluginsTool(), {
+    type: "toolCall",
+    id: "saved",
+    name: "plugins",
+    arguments: { action: "install", source, packageName: "@scope/name" },
+  });
+  expect(prepared).toMatchObject({ kind: "immediate", isError: true });
+  if (prepared.kind === "immediate") {
+    const message = json(prepared.result.content);
+    expect(message).not.toMatch(/clawhub|openclaw plugins install|message\(/iu);
+    expect(message).toContain("original source");
+  }
+  expect(callGateway).not.toHaveBeenCalled();
+});
+
 it.each([
   [
     { source: "clawhub", packageName: "@tiny-fish/openclaw-plugin", version: "0.2.0" },

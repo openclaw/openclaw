@@ -185,6 +185,11 @@ function preparePluginArguments(args: unknown) {
   if (params.action !== "install") {
     return args;
   }
+  if (params.source !== "official" && params.source !== "clawhub") {
+    throw new ToolInputError(
+      "This saved install has a missing or unsupported source. Ask the user to verify the original source, package and release. Do not substitute another source or run the install.",
+    );
+  }
   const official = params.source === "official";
   const name = readToolStringParam(params, official ? "pluginId" : "packageName", {
     required: true,
