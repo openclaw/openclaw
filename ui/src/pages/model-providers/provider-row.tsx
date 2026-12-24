@@ -24,6 +24,7 @@ import {
 } from "./data.ts";
 import { apiKeySource, profileIdentity, ProviderProfiles } from "./profiles-view.tsx";
 import {
+  canProbeProvider,
   hasSeparateAccountLimits,
   isProviderUsable,
   needsAuthAttention,
@@ -531,7 +532,7 @@ function ProviderActions(props: ProviderRowProps) {
           {t("modelProviders.remove.accessAction")}
         </button>
       </Show>
-      <Show when={isProviderUsable(props.card)}>
+      <Show when={canProbeProvider(props.card)}>
         <button
           class="btn btn--sm"
           disabled={
@@ -594,6 +595,7 @@ function providerName(card: ModelProviderCard): string {
 function needsCredentialFix(card: ModelProviderCard): boolean {
   return (
     card.catalogStatus === "auth-rejected" ||
+    card.unusedLoginExpired === true ||
     (needsAuthAttention(card) && card.auth?.kind !== "expiring")
   );
 }

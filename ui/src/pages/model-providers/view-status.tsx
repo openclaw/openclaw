@@ -154,11 +154,21 @@ export function needsAuthAttention(card: ModelProviderCard): boolean {
   return !hasRoutineOAuthExpiry(card.auth.kind, card.profiles);
 }
 
+export function canProbeProvider(card: ModelProviderCard): boolean {
+  const hasDirectAccess =
+    card.directCatalog ||
+    card.configKeys.length > 0 ||
+    Boolean(card.apiKey) ||
+    card.profiles.length > 0;
+  return isProviderUsable(card) && (hasDirectAccess || !card.nativeOnly);
+}
+
 export function providerStatusCoversAccount(card: ModelProviderCard): boolean {
   return (
     card.profiles.length === 1 &&
     !card.apiKey &&
     card.configApiKeys.length === 0 &&
+    !card.unusedLoginExpired &&
     (card.catalogStatus === "auth-rejected" || needsAuthAttention(card))
   );
 }
@@ -208,7 +218,10 @@ export function renderProviderStatus(card: ModelProviderCard, result?: ModelsPro
   if (!isProviderUsable(card)) {
     return renderAuthStatus(card.auth);
   }
-  const attention = hasSeparateAccountLimits(card) ? undefined : providerUsageAttention(card.usage);
+  const attention =
+    hasSeparateAccountLimits(card) || (card.unusedLoginExpired && !card.usage?.windows.length)
+      ? undefined
+      : providerUsageAttention(card.usage);
   if (attention) {
     return <SettingsStatus kind={attention.kind} label={attention.label} />;
   }
