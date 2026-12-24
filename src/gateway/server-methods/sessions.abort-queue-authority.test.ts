@@ -16,6 +16,7 @@ import {
   beginSessionControllerSourceInjection,
   retireSessionControllerInput,
   releaseSessionControllerClaim,
+  trackSessionControllerSourceWork,
 } from "../../sessions/session-controller.mailbox.js";
 import { getRpcSource, registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import { gatewayRequest } from "../request-frame.test-support.js";
@@ -45,7 +46,10 @@ afterEach(async () => {
   await Promise.allSettled(inputs.map((input) => input.settlement.promise));
 });
 
-async function setup(params: { clearQueued?: true } = { clearQueued: true }) {
+async function setup(
+  params: { clearQueued?: true } = { clearQueued: true },
+  activeState: "running" | "preparing" = "running",
+) {
   const client = roleClient("view", "queued-stop-owner");
   client.connId = "queued-stop-connection";
   client.connect.scopes = ["operator.sessions.write"];
@@ -75,7 +79,10 @@ async function setup(params: { clearQueued?: true } = { clearQueued: true }) {
     registerRpcSource(runId, run);
     return run;
   };
-  const active = source("active");
+  const active = source("active", activeState === "preparing");
+  if (activeState === "preparing") {
+    active.adapter.kind = "agent";
+  }
   active.input.abortSignal.addEventListener(
     "abort",
     () => {
@@ -198,19 +205,36 @@ it("Stop all (clearQueued) clears owned lane entries through their signals and p
   }
 });
 
-it("Stop without clearQueued ends the active turn and keeps queued input", async () => {
-  const fixture = await setup({});
-  const ownFollowup = followup("owned");
-  await fixture.stop();
-  expect(fixture.respond.mock.calls[0]?.slice(0, 2)).toEqual([
-    true,
-    { ok: true, abortedRunId: "active", status: "aborted" },
-  ]);
-  expect([fixture.active, fixture.queued].map(aborted)).toEqual([true, false]);
-  expect(getRpcSource("queued")).toBe(fixture.queued);
-  expect(ownFollowup.settled).not.toHaveBeenCalled();
-  expect(readQueue()?.items).toEqual([ownFollowup.run]);
-});
+it.each(["running", "preparing"] as const)(
+  "Stop without clearQueued ends the %s turn and keeps queued input",
+  async (activeState) => {
+    const fixture = await setup({}, activeState);
+    const ownFollowup = followup("owned");
+    const gate = activeState === "preparing" ? createEnteredGate() : undefined;
+    const preparation = gate?.wait();
+    if (gate && preparation) {
+      trackSessionControllerSourceWork(fixture.active.input, preparation);
+      fixture.active.input.abortSignal.addEventListener("abort", () => gate.release(), {
+        once: true,
+      });
+      await gate.entered;
+    }
+    try {
+      await fixture.stop();
+      expect(fixture.respond.mock.calls[0]?.slice(0, 2)).toEqual([
+        true,
+        { ok: true, abortedRunId: "active", status: "aborted" },
+      ]);
+      expect([fixture.active, fixture.queued].map(aborted)).toEqual([true, false]);
+      expect(getRpcSource("queued")).toBe(fixture.queued);
+      expect(ownFollowup.settled).not.toHaveBeenCalled();
+      expect(readQueue()?.items).toEqual([ownFollowup.run]);
+    } finally {
+      gate?.release();
+      await preparation;
+    }
+  },
+);
 
 it.each([false, true])("Stop during a pending steer honors clearQueued=%s", async (clearQueued) => {
   const fixture = await setup(clearQueued ? { clearQueued } : {});

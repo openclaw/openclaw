@@ -46,6 +46,18 @@ function isStandaloneStopEffect(
   );
 }
 
+export function isPreparingAgentInput(input: SessionControllerInput): boolean {
+  if (input.phase !== "preparing" || input.custody.enqueued || !input.protocolRunId) {
+    return false;
+  }
+  for (const source of rpcSourcesByRunId.get(input.protocolRunId) ?? []) {
+    if (source.input === input && source.adapter.kind === "agent") {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function inputMatchesStopIncarnation(
   input: SessionControllerInput,
   incarnation?: string,
@@ -129,7 +141,8 @@ export function captureSessionControllerStop(params: {
         ) {
           continue;
         }
-        const active = input.claim !== undefined || input.phase === "injecting";
+        const active =
+          input.claim !== undefined || input.phase === "injecting" || isPreparingAgentInput(input);
         if (active ? params.includeActive !== false : params.includeQueued !== false) {
           inputs.add(input);
         }
@@ -143,7 +156,11 @@ export function captureSessionControllerStop(params: {
     const operation = input.claim?.operation;
     if (!operation) {
       if (!input.custody.cancellationRetired && input.phase !== "consumed") {
-        if ((input.claim && !input.claim.released) || input.phase === "injecting") {
+        if (
+          (input.claim && !input.claim.released) ||
+          input.phase === "injecting" ||
+          isPreparingAgentInput(input)
+        ) {
           selectedInputs.push(input);
         } else {
           queuedInputs.push(input);
@@ -170,6 +187,7 @@ export function captureSessionControllerStop(params: {
   let settled: Promise<void> | undefined;
   const isPending = (input: SessionControllerInput) =>
     !input.claim &&
+    !isPreparingAgentInput(input) &&
     input.phase !== "injecting" &&
     input.phase !== "consumed" &&
     !input.custody.cancellationRetired &&
