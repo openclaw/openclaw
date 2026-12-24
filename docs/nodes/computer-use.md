@@ -34,7 +34,7 @@ Agents use the `screen` tool with `action: "desktop_show"` and an `environmentId
 
 - A vision-capable agent model.
 - Tool policy that exposes `computer`. The `coding` profile excludes it; see [Authorization](#authorization).
-- **macOS:** **Allow Computer Control** enabled (the default), with **Accessibility** and **Screen Recording** granted to OpenClaw. Full control also needs [Event Posting](/platforms/mac/permissions#separate-computer-control-grants). Development builds without the CUA driver show **driver not bundled**.
+- **macOS:** **Allow Computer Control** enabled (the default), with **Accessibility** and **Screen Recording** granted to OpenClaw. Full control also needs [mouse and keyboard control](/platforms/mac/permissions#separate-computer-control-grants). Development builds without the CUA driver show **driver not bundled**.
 - **Windows/Linux:** the bundled `cua-computer` plugin enabled on Windows x64/ARM64 or glibc-based Linux x64/ARM64, in the intended desktop session. You do not need a separate `cua-driver`, daemon, or MCP server.
 - **Paired node:** connected, advertising both `computer.act` and `screen.snapshot`, with the pairing update approved on the Gateway.
 
@@ -234,7 +234,7 @@ For a dedicated Mac, enable [**Keep computer awake**](/platforms/mac/permissions
 
 ### macOS permissions
 
-**Dashboard → Settings → This Mac → Permissions** checks Accessibility, Event Posting, and Screen Recording separately. Screen capture can work while input is denied.
+**Dashboard → Settings → This Mac → Permissions** shows **Mouse and keyboard control** when Accessibility is granted but input access is missing or limited. Screen capture can work while input is denied.
 
 If the status says **Accessibility grant may be stale**, open **System Settings → Privacy & Security → Accessibility**, remove OpenClaw with **−**, re-add `/Applications/OpenClaw.app`, then quit and reopen OpenClaw.
 

@@ -74,6 +74,39 @@
         "channel": {
           "type": "string"
         },
+        "clawhub": {
+          "additionalProperties": false,
+          "description": "Offer ClawHub plugins/skills as Control UI links; user installs. Give one of query, plugin or skill.",
+          "properties": {
+            "kind": {
+              "enum": [
+                "app",
+                "plugin",
+                "skill"
+              ],
+              "type": "string"
+            },
+            "plugin": {
+              "description": "Exact plugin package name, e.g. @scope/name, when already known: shows only that plugin; no search. Excludes query/kind.",
+              "maxLength": 214,
+              "minLength": 1,
+              "type": "string"
+            },
+            "query": {
+              "description": "App name for kind:app; otherwise a capability. Omit kind: plugins, then skills.",
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            },
+            "skill": {
+              "description": "Exact skill reference, e.g. @owner/slug, when already known: shows only that skill; no search. Excludes query/kind.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
         "contentType": {
           "type": "string"
         },

@@ -169,7 +169,7 @@ async function steerWithTranscriptLifecycle(
       notifyQueueObserver(unsubscribePersistenceFailure);
       abortSignal?.removeEventListener("abort", onAbort);
       closedSignal?.removeEventListener("abort", onClosed);
-      notifyQueueObserver(onQueueSettled);
+      notifyQueueObserver(() => onQueueSettled?.(err, closedSignal?.reason));
       if (err !== undefined) {
         reject(toErrorObject(err, "Non-Error rejection"));
         return;
