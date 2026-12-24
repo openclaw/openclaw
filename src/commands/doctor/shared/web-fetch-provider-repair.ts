@@ -92,8 +92,8 @@ async function planFetchRepair(
   const fetch = config.tools?.web?.fetch;
   const saved = normalizeLowercaseStringOrEmpty(fetch?.provider);
   const completed = config.meta?.migrations?.webFetchProvider === true;
-  const disabled = fetch?.enabled === false;
-  if (config.plugins?.enabled === false || (completed && !saved) || (disabled && !fresh)) {
+  const disabled = config.plugins?.enabled === false || fetch?.enabled === false;
+  if ((completed && !saved) || (disabled && !fresh)) {
     return undefined;
   }
   const touched = config.meta?.lastTouchedVersion ?? config.wizard?.lastRunVersion;

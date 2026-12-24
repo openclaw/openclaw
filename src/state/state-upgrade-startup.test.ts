@@ -164,6 +164,8 @@ it.each([
   "fresh",
   "fresh-disabled",
   "legacy-disabled",
+  "fresh-plugins-disabled",
+  "legacy-plugins-disabled",
   "fresh-include",
   "fresh-include-readonly",
   ...(process.platform !== "win32" && process.getuid?.() !== 0
@@ -187,6 +189,7 @@ it.each([
       },
     },
     async (state) => {
+      const pluginsDisabled = kind.endsWith("-plugins-disabled");
       const fresh = kind.startsWith("fresh"),
         included = kind === "include" || kind.startsWith("fresh-include");
       if (!fresh) {
@@ -200,6 +203,7 @@ it.each([
       const ref = { source: "file" as const, provider: "fixture", id: "/key" };
       const raw = JSON.stringify({
         ...(kind === "fresh-meta-include" ? { meta: { $include: "meta.json" } } : {}),
+        ...(pluginsDisabled ? { plugins: { enabled: false } } : {}),
         ...(kind.startsWith("retry-") ? { meta: { lastTouchedVersion: "2026.12.16" } } : {}),
         ...(kind === "retry-file"
           ? {
@@ -213,7 +217,7 @@ it.each([
           web: {
             fetch: included
               ? { $include: "fetch.json" }
-              : kind.endsWith("-disabled")
+              : !pluginsDisabled && kind.endsWith("-disabled")
                 ? { enabled: false }
                 : {},
           },
@@ -286,6 +290,10 @@ it.each([
       const firstBoot = await start();
       const config = await read();
       const firstBytes = fs.readFileSync(state.configPath, "utf8");
+      if (pluginsDisabled) {
+        expect(config.plugins?.enabled).toBe(false);
+        expect(webFetchProviders.resolvePluginWebFetchProvidersAsync).not.toHaveBeenCalled();
+      }
       expect(requiresGatewayOnlyWebFetch(config)).toBe(guarded);
       expect(requiresGatewayOnlyWebFetch(cloneConfigWithResolutionFacts(config))).toBe(guarded);
       if (guarded) {
@@ -314,7 +322,11 @@ it.each([
       let expectedRestartBytes = firstBytes;
       if (kind.endsWith("-disabled")) {
         const edited = JSON.parse(firstBytes);
-        edited.tools.web.fetch.enabled = true;
+        if (pluginsDisabled) {
+          edited.plugins.enabled = true;
+        } else {
+          edited.tools.web.fetch.enabled = true;
+        }
         expectedRestartBytes = JSON.stringify(edited);
         fs.writeFileSync(state.configPath, expectedRestartBytes);
       }
@@ -442,7 +454,7 @@ it.each([false, true])(
   async (missingVersion) => {
     await withOpenClawTestState({ label: "boot-primary-restart" }, async (state) => {
       await state.writeConfig(startupPrimaryConfig);
-      const authored = fs.readFileSync(state.configPath, "utf8");
+      const authored = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
       const readSnapshot = async () => ({
         snapshot: await createConfigIO({
           env: state.env,
@@ -459,7 +471,11 @@ it.each([false, true])(
           .run();
       }
       expect(fs.existsSync(state.statePath("state", "openclaw.sqlite"))).toBe(true);
-      expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+      const firstBytes = fs.readFileSync(state.configPath, "utf8");
+      const { agents, meta, ...preserved } = JSON.parse(firstBytes);
+      expect(preserved).toEqual(authored);
+      expect(agents).toEqual({ entries: { main: {} } });
+      expect(meta.migrations.webFetchProvider).toBe(true);
       await closeOpenClawAgentDatabasesAsync();
       await closeOpenClawStateDatabaseAsync();
       await withUpgradeLock(state.env, async (lock) => {
@@ -468,7 +484,7 @@ it.each([false, true])(
         );
         expect(result.status).not.toBe("refused");
       });
-      expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+      expect(fs.readFileSync(state.configPath, "utf8")).toBe(firstBytes);
     });
   },
 );
