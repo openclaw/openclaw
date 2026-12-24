@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import { withUpdateDatabaseEngine } from "../cli/update-cli/update-command-database-engine.js";
+import { withGatewayRecoveryDatabase } from "../cli/update-cli/update-command-database-engine.js";
 import { resolveConfigPath } from "../config/paths.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
+import { resolveRealpathOrAbsolute as canonical } from "../infra/boundary-path.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import {
   activeGitReleaseLauncherPrefix,
@@ -106,16 +107,13 @@ export async function disarmLegacyTrial(root: string, trial: LegacyTrial) {
     await fs.rm(path.join(prefix, "releases", ".trial"), { force: true });
   }
   const local =
-    prefix === resolvePrefix() &&
-    (!trial.config || trial.config === resolveConfigPath(process.env));
+    canonical(prefix) === canonical(resolvePrefix()) &&
+    (!trial.config || canonical(trial.config) === canonical(resolveConfigPath(process.env)));
   const env = local
     ? { ...process.env }
     : { OPENCLAW_STATE_DIR: path.dirname(prefix), OPENCLAW_CONFIG_PATH: trial.config };
   const recover = () => recoverLegacyTrialRun(receipt, env);
-  return {
-    prefix,
-    recover: local ? recover : () => withUpdateDatabaseEngine(env, recover, { profileOnly: true }),
-  };
+  return { prefix, recover: local ? recover : () => withGatewayRecoveryDatabase(env, recover) };
 }
 
 async function recoverLegacyTrialRun(receipt: LegacyTrialReceipt, env: NodeJS.ProcessEnv) {

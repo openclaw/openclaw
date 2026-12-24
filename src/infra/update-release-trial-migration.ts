@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveLauncherConfig } from "../update/launcher-config.js";
 import type { Trial } from "../update/store.js";
+import { resolveRealpathOrAbsolute as canonical } from "./boundary-path.js";
 import { hasErrnoCode } from "./errno.js";
 import type { GitReleaseTrial } from "./git-release-launcher.js";
 import {
@@ -26,14 +27,6 @@ function servingTrialPrefix() {
   }
   const root = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
   return (root && resolveGitReleasePrefixForRoot(root)) ?? resolveGitReleasePrefix();
-}
-
-function canonical(file: string) {
-  try {
-    return fs.realpathSync.native(file);
-  } catch {
-    return path.resolve(file);
-  }
 }
 
 function previousReleaseSelected(prefix: string, previous: string) {

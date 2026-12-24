@@ -32,12 +32,10 @@ async function readUpdateDatabaseEngineConfig(env: NodeJS.ProcessEnv, profileOnl
 export async function withUpdateDatabaseEngine<T>(
   env: NodeJS.ProcessEnv,
   run: (configReadable: boolean, malformedConfig?: ConfigFileSnapshot) => Promise<T>,
-  opts?: { dryRun?: boolean; profileOnly?: boolean },
+  opts?: { dryRun?: boolean },
 ): Promise<T> {
-  const { configEnv, snapshot, readFailed, sourceInvalid } = await readUpdateDatabaseEngineConfig(
-    env,
-    opts?.profileOnly,
-  );
+  const { configEnv, snapshot, readFailed, sourceInvalid } =
+    await readUpdateDatabaseEngineConfig(env);
   if (readFailed || sourceInvalid) {
     if (opts?.dryRun) {
       return await run(false, readFailed ? undefined : snapshot);
@@ -49,7 +47,21 @@ export async function withUpdateDatabaseEngine<T>(
   );
 }
 
-async function withConfiguredUpdateDatabaseEngine<T>(
+export async function withGatewayRecoveryDatabase<T>(
+  env: NodeJS.ProcessEnv,
+  run: () => Promise<T>,
+) {
+  const { configEnv, snapshot, readFailed, sourceInvalid } = await readUpdateDatabaseEngineConfig(
+    env,
+    true,
+  );
+  if (readFailed || sourceInvalid) {
+    throw createUpdateConfigFailure(snapshot);
+  }
+  return await withScopedDatabaseEngine(snapshot.sourceConfig, configEnv, run);
+}
+
+async function withScopedDatabaseEngine<T>(
   config: ConfigFileSnapshot["sourceConfig"],
   env: NodeJS.ProcessEnv,
   run: () => Promise<T>,
@@ -59,7 +71,15 @@ async function withConfiguredUpdateDatabaseEngine<T>(
     import("../../infra/database-engine/context.js"),
   ]);
   const selection = await resolveDatabaseEngineSelection(config, env);
-  return await withDatabaseEngineSelection(selection, async () => {
+  return await withDatabaseEngineSelection(selection, run);
+}
+
+async function withConfiguredUpdateDatabaseEngine<T>(
+  config: ConfigFileSnapshot["sourceConfig"],
+  env: NodeJS.ProcessEnv,
+  run: () => Promise<T>,
+): Promise<T> {
+  return await withScopedDatabaseEngine(config, env, async () => {
     const { preparePostgresPoolForUpdate } = await import("../../infra/postgres-sync/pool.js");
     await preparePostgresPoolForUpdate("openclaw update repair");
     return await run();

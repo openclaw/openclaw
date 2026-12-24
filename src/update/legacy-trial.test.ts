@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
+import { postgresPoolState } from "../infra/postgres-sync/pool-state.js";
 import { deadDriverFixture } from "../infra/update-run-fixture.test-support.js";
 import * as interruptionWorker from "../infra/update-run-interruption-worker.js";
 import { persistInterruptedUpdateObservationAsync } from "../infra/update-run-interruption-worker.js";
@@ -197,6 +198,7 @@ it("does not use a different profile's same-named database setting for legacy re
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(state, "other"));
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(state, "other.json"));
   vi.stubEnv(id, "other_fixture");
+  const policy = postgresPoolState.nextStep;
   const persist = vi
     .spyOn(interruptionWorker, "persistInterruptedUpdateObservationAsync")
     .mockResolvedValue({ accepted: false });
@@ -206,7 +208,49 @@ it("does not use a different profile's same-named database setting for legacy re
     persist.mock.calls[0]?.[0].databaseEngineSelection?.postgres?.connection === "owner_fixture",
   ).toBe(true);
   expect(process.env[id] === "other_fixture").toBe(true);
+  expect(postgresPoolState.nextStep).toBe(policy);
 });
+
+it.skipIf(process.platform === "win32")(
+  "keeps the serving selection for an aliased owner config and state",
+  async () => {
+    const f = await fixture();
+    const prefix = resolvePrefix();
+    const state = path.dirname(prefix);
+    const config = path.join(state, "owner.json");
+    const alias = path.join(state, "config-link.json");
+    const id = "LEGACY_ALIAS_DATABASE";
+    await fs.writeFile(
+      config,
+      JSON.stringify({
+        database: {
+          engine: "postgres",
+          postgres: { connection: { source: "env", provider: "default", id } },
+        },
+      }),
+    );
+    await fs.symlink(config, alias);
+    await fs.symlink(state, path.join(state, "state-link"), "dir");
+    await fs.writeFile(f.file, JSON.stringify({ ...f.trial, config }));
+    vi.stubGlobal(
+      Symbol.for("openclaw.gitReleaseLauncher"),
+      path.join(prefix, "openclaw-launcher.mjs"),
+    );
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(state, "state-link"));
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", alias);
+    vi.stubEnv(id, "service_fixture");
+    const persist = vi
+      .spyOn(interruptionWorker, "persistInterruptedUpdateObservationAsync")
+      .mockResolvedValue({ accepted: false });
+    const selection = {
+      effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+      postgres: { connection: "service_fixture", schemaPrefix: "legacy_owner" },
+    };
+    const recover = await observeLegacyTrialReadiness(f.trial.buildId, f.root);
+    await withDatabaseEngineSelection(selection, recover!);
+    expect(persist.mock.calls[0]?.[0].databaseEngineSelection === selection).toBe(true);
+  },
+);
 
 it("keeps the admitted activation ledger across asynchronous trial discovery", async () => {
   const f = await fixture();
