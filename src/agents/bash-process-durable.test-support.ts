@@ -698,6 +698,8 @@ void it(
       await initializeDurableProcesses();
       const { id } = await launch(state, false);
       const scope = { agentId: "main", scopeKeys: [sessionKey] };
+      await getSession(id)!.durable!.observe();
+      assert.ok(getSession(id)!.pid);
       const refused = t.mock.method(systemdDurableSupervisor, "stop", async () => {
         throw new Error("user manager unreachable");
       });
