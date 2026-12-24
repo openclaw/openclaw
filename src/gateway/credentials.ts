@@ -35,7 +35,7 @@ export class GatewaySecretRefUnavailableError extends Error {
 
   constructor(
     path: string,
-    readonly reason?: "provider-unavailable",
+    readonly reason?: "provider-unavailable" | "policy-denied",
     readonly missingEnvVar?: string,
   ) {
     const messageLines =
@@ -44,11 +44,16 @@ export class GatewaySecretRefUnavailableError extends Error {
             `${path} is configured as a secret reference, but this process could not read it from its secret provider.`,
             "Fix: check that the secret provider is configured, working, and accessible to this command.",
           ]
-        : [
-            `${path} is configured as a secret reference but is unavailable in this command path.`,
-            "Fix: set OPENCLAW_GATEWAY_TOKEN/OPENCLAW_GATEWAY_PASSWORD, pass explicit --token/--password,",
-            "or run a gateway command path that resolves secret references before credential selection.",
-          ];
+        : reason === "policy-denied"
+          ? [
+              `${path} is configured as a secret reference, but its secret provider does not allow that secret.`,
+              "Fix: use a secret the provider allows, or ask whoever manages the provider to allow this one.",
+            ]
+          : [
+              `${path} is configured as a secret reference but is unavailable in this command path.`,
+              "Fix: set OPENCLAW_GATEWAY_TOKEN/OPENCLAW_GATEWAY_PASSWORD, pass explicit --token/--password,",
+              "or run a gateway command path that resolves secret references before credential selection.",
+            ];
     super(messageLines.join("\n"));
     this.name = "GatewaySecretRefUnavailableError";
     this.path = path;

@@ -39,6 +39,7 @@ import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
+import { isSecretResolutionError } from "../secrets/resolve-errors.js";
 import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-cache.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
@@ -385,7 +386,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     restartConnection ??= opts.restart && !current ? await connectBeforeUpdate() : undefined;
     requireUpdateBudget(deadline);
     await saveChannel(opts.channel ?? opts.storedChannel);
-    requireUpdateBudget(deadline);
   };
   let request: Awaited<ReturnType<typeof requestGatewayUpdate>> = null;
   if (opts.restart && !prepareLocally) {
@@ -493,7 +493,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       if (
         !followedActivation &&
         !opts.yes &&
-        record.reason !== "interrupted" &&
+        !["interrupted", "gateway-credentials-unavailable"].includes(record.reason ?? "") &&
         isTerminalInteractive() &&
         process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1"
       ) {
@@ -542,15 +542,16 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
 }
 
 function explainCredentialError(error: unknown): string {
-  if (!isGatewaySecretRefUnavailableError(error)) {
+  const unavailable = isGatewaySecretRefUnavailableError(error);
+  if (!unavailable && !isSecretResolutionError(error)) {
     throw error;
   }
-  const { path: setting, missingEnvVar: name } = error;
-  return name
-    ? `${setting} needs the environment variable ${name}, which is missing or empty in this shell.\nFix: set ${name}.`
-    : error.reason
-      ? error.message
-      : `${setting} is a secret reference that could not be resolved.\nFix: correct the reference.`;
+  if (!unavailable || error.reason) {
+    return error.message;
+  }
+  return error.missingEnvVar
+    ? `${error.path} needs the environment variable ${error.missingEnvVar}, which is missing or empty in this shell.\nFix: set ${error.missingEnvVar}.`
+    : `${error.path} is a secret reference that could not be resolved.\nFix: add the secret to its secret provider or correct the reference.`;
 }
 
 const connectBeforeUpdate = () =>
@@ -648,7 +649,6 @@ async function requestGatewayUpdate(
       },
     });
     if (!response.runId) {
-      await restoreChannel?.();
       throw new Error(response.message ?? "The Gateway refused the update.");
     }
     if (!opts.json) {
@@ -664,6 +664,9 @@ async function requestGatewayUpdate(
       (isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error))
     ) {
       return null;
+    }
+    if (error !== requestDeadline.expired) {
+      await restoreChannel?.();
     }
     throw error;
   }

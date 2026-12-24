@@ -201,11 +201,30 @@ describe("resolveGatewayCredentialsWithSecretInputs provider errors", () => {
   it.each([
     { name: "missing", env: {}, names: true },
     { name: "empty", env: { GATEWAY_TOKEN_VARIABLE: "" }, names: true },
-    { name: "missing and not allowed", env: {}, allowlist: ["OTHER"], names: false },
-    { name: "missing from an unconfigured provider", env: {}, provider: "other", names: false },
+    {
+      name: "missing and not allowed",
+      env: {},
+      allowlist: ["OTHER"],
+      names: false,
+      reason: "policy-denied",
+    },
+    {
+      name: "set but not allowed",
+      env: { GATEWAY_TOKEN_VARIABLE: "gateway-token-canary" },
+      allowlist: ["OTHER"],
+      names: false,
+      reason: "policy-denied",
+    },
+    {
+      name: "missing from an unconfigured provider",
+      env: {},
+      provider: "other",
+      names: false,
+      reason: "provider-unavailable",
+    },
   ])(
     "names the variable only when setting it is enough ($name)",
-    async ({ env, allowlist, provider = "default", names }) => {
+    async ({ env, allowlist, provider = "default", names, reason }) => {
       const id = "GATEWAY_TOKEN_VARIABLE";
       const error = await resolveGatewayCredentialsWithSecretInputs({
         config: {
@@ -222,6 +241,10 @@ describe("resolveGatewayCredentialsWithSecretInputs provider errors", () => {
 
       expect(error).toBeInstanceOf(GatewaySecretRefUnavailableError);
       expect(error).toHaveProperty("missingEnvVar", names ? id : undefined);
+      expect(error).toHaveProperty("reason", reason);
+      const { message } = error as GatewaySecretRefUnavailableError;
+      expect(message.includes("does not allow that secret")).toBe(reason === "policy-denied");
+      expect(message).not.toMatch(/GATEWAY_TOKEN_VARIABLE|OTHER|canary/);
     },
   );
 

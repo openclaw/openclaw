@@ -18,6 +18,7 @@ import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.j
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { traceStarts } from "../infra/git-worker-lifecycle.test-support.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import {
   getUpdateRunAsync,
   getUpdateRunStatusAsync,
@@ -65,6 +66,7 @@ import {
 } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { readTrial, readUpdateLock, resolvePrefix, switchLink, writeTrial } from "./store.js";
+import * as updateStore from "./store.js";
 import * as targets from "./target.js";
 import { resolveTarget } from "./target.js";
 
@@ -1364,11 +1366,13 @@ describe("package release conversion", () => {
     { releaseAware: false, runtime: "node", adopt: true, readOnly: false },
     { releaseAware: true, runtime: "node", build: "rebuilt" },
     { releaseAware: true, runtime: "node", build: "installed" },
+    { releaseAware: true, runtime: "node", build: "rebuilt", refuses: true },
+    { releaseAware: true, runtime: "node", build: "installed", refuses: true },
     { releaseAware: true, runtime: "node", gitChannel: "stable" as const, build: "installed" },
     { releaseAware: true, runtime: "node", gitChannel: "beta" as const, restart: false },
     { releaseAware: false, runtime: "node", gitChannel: "stable" as const },
   ])(
-    "prepares a $runtime package with release support $releaseAware (npm adoption=$adopt, readOnly=$readOnly, build=$build, deferred node-only=$nodeOnly, Git channel=$gitChannel, separate npm=$separateNpm)",
+    "prepares a $runtime package with release support $releaseAware (npm adoption=$adopt, readOnly=$readOnly, build=$build, deferred node-only=$nodeOnly, Git channel=$gitChannel, separate npm=$separateNpm, restart refused=$refuses)",
     async ({
       releaseAware,
       runtime,
@@ -1380,6 +1384,7 @@ describe("package release conversion", () => {
       restart,
       separateNpm,
       schemaVersions,
+      refuses = false,
     }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const runningVersion = adopt ? "2026.11.20" : "2026.11.21";
@@ -1553,7 +1558,15 @@ if (process.argv[2] !== 'install') {
           trigger: "cli",
           before: { version: runningVersion },
         });
-        const admissions: { current: boolean; built: boolean }[] = [];
+        const isBuilt = async () =>
+          (await getUpdateRunAsync(run.runId))?.steps.some(({ step }) => step === "prepare:pack");
+        const admissions: { current: boolean; built?: boolean }[] = [];
+        const cleanups: { built?: boolean }[] = [];
+        const collectReleases = updateStore.collectReleases;
+        vi.spyOn(updateStore, "collectReleases").mockImplementation(async (...args) => {
+          cleanups.push({ built: await isBuilt() });
+          return collectReleases(...args);
+        });
         const restoreChannel = vi.fn(async () => {});
         const outcome = await prepareUpdate({
           runId: run.runId,
@@ -1563,8 +1576,10 @@ if (process.argv[2] !== 'install') {
           requestedChannel: gitChannel,
           restart,
           admitTarget: async (current) => {
-            const steps = (await getUpdateRunAsync(run.runId))?.steps ?? [];
-            admissions.push({ current, built: steps.some(({ step }) => step === "prepare:pack") });
+            admissions.push({ current, built: await isBuilt() });
+            if (refuses && !current) {
+              throw new UpdatePreMutationError("gateway-credentials-unavailable", "No credential.");
+            }
           },
           restoreChannel,
           node: runner,
@@ -1607,8 +1622,24 @@ if (process.argv[2] !== 'install') {
           expect(serviceConversion.stageReleaseService).not.toHaveBeenCalled();
           return;
         }
-        if (build === "installed" && !gitChannel) {
-          expect(admissions).toEqual([{ current: true, built: true }]);
+        const sameBuild = build === "installed" && !gitChannel;
+        expect(admissions).toEqual([
+          { current: false, built: false },
+          { current: sameBuild, built: true },
+        ]);
+        expect(cleanups).toEqual(
+          refuses ? (sameBuild ? [{ built: true }] : []) : [{ built: false }],
+        );
+        if (refuses && !sameBuild) {
+          expect(outcome).toMatchObject({
+            status: "failed",
+            reason: "gateway-credentials-unavailable",
+          });
+          expect(await readTrial(prefix)).toBeNull();
+          expect(await fs.readdir(path.join(prefix, "releases"))).toEqual([]);
+          return;
+        }
+        if (sameBuild) {
           expect(outcome).toMatchObject({ status: "current", version: "2026.11.21" });
           expect(await getUpdateRunAsync(run.runId)).toMatchObject({
             status: "skipped",
@@ -1623,8 +1654,6 @@ if (process.argv[2] !== 'install') {
           return;
         }
         expect(outcome).toMatchObject({ status: "pending" });
-        const sameVersion = !gitChannel && runningVersion === "2026.11.21";
-        expect(admissions[0]).toEqual({ current: false, built: sameVersion });
         expect(preparedRun?.steps).toContainEqual(
           expect.objectContaining({ step: "candidate-release-check", status: "completed" }),
         );

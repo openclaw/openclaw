@@ -77,7 +77,15 @@ async function resolveConfiguredGatewaySecretInput(params: {
             isMissingSecretRefResolutionError({ ref: failedRef, error }))
             ? failedRef.id
             : undefined;
-        throw new GatewaySecretRefUnavailableError(params.path, undefined, missingEnvVar);
+        const denied =
+          !missingEnvVar &&
+          isSecretResolutionError(error) &&
+          error.code === "SECRET_REF_POLICY_DENIED";
+        throw new GatewaySecretRefUnavailableError(
+          params.path,
+          denied ? "policy-denied" : undefined,
+          missingEnvVar,
+        );
       },
     });
   const value =

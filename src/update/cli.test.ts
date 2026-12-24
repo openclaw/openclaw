@@ -8,12 +8,16 @@ import * as terminal from "../cli/terminal-interactivity.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
 import * as prompts from "../commands/configure.shared.js";
 import type * as ConfigMutate from "../config/mutate.js";
+import { REDACTED_SENTINEL } from "../config/redact-snapshot.js";
 import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as gatewayCall from "../gateway/call.js";
+import { GatewaySecretRefUnavailableError } from "../gateway/credentials.js";
+import { createAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
+import type { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
@@ -55,6 +59,7 @@ beforeEach(async () => {
 
 const sent = vi.hoisted(() => [] as unknown[]);
 const missingCredentials = vi.hoisted(() => ({ enabled: false }));
+const updateRunFailure = vi.hoisted(() => ({ cause: undefined as (() => Error) | undefined }));
 const install = vi.hoisted(() => ({ kind: "git", untrackedBranch: "" }));
 const localRun = vi.hoisted((): Pick<UpdateRunRecord, "status" | "phase" | "origin"> => ({
   status: "skipped",
@@ -176,6 +181,9 @@ vi.mock("../gateway/call.js", async (importOriginal) => ({
       await request.prepareDispatchCurrent?.();
       request.assertDispatchCurrent?.();
       sent.push(structuredClone(request.params));
+      if (updateRunFailure.cause) {
+        throw updateRunFailure.cause();
+      }
       return runsGet.length
         ? { runId: gatewayRunId, ok: true }
         : { runId: null, ok: false, message: "refused for the test" };
@@ -200,6 +208,7 @@ afterEach(async () => {
   install.kind = "git";
   install.untrackedBranch = "";
   missingCredentials.enabled = false;
+  updateRunFailure.cause = undefined;
   localRun.status = "skipped";
   localRun.phase = "finished";
   localRun.origin = {};
@@ -720,6 +729,8 @@ it.each(
     (
       [
         "refused",
+        "rejected",
+        "unanswered",
         "failed",
         "local-failed",
         "rolled-back",
@@ -764,6 +775,17 @@ it.each(
         };
       });
       vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(undefined);
+    } else if (outcome === "rejected") {
+      const { GatewayClientRequestError } = await import("../gateway/client.js");
+      const message = "The Gateway rejected the token.";
+      updateRunFailure.cause = () =>
+        new GatewayClientRequestError({ code: "INVALID_REQUEST", message });
+    } else if (outcome === "unanswered") {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+      updateRunFailure.cause = () => {
+        vi.advanceTimersByTime(5_000);
+        return createAbortError("gateway request aborted for update.run");
+      };
     } else if (outcome !== "refused") {
       vi.useFakeTimers({ toFake: ["Date"] });
       const deadline = Date.now() + 5_000;
@@ -789,10 +811,14 @@ it.each(
       timeoutMs: 5_000,
       acceptCapabilities: outcome === "consent-failed",
     });
-    if (outcome === "refused" || outcome === "lost-observation") {
-      await expect(update).rejects.toThrow(
-        outcome === "refused" ? "refused for the test" : "The Gateway outcome is unavailable.",
-      );
+    const failures = {
+      refused: "refused for the test",
+      rejected: "The Gateway rejected the token.",
+      unanswered: "openclaw update status",
+      "lost-observation": "The Gateway outcome is unavailable.",
+    };
+    if (outcome in failures) {
+      await expect(update).rejects.toThrow(failures[outcome as keyof typeof failures]);
     } else {
       await update;
     }
@@ -807,7 +833,9 @@ it.each(
       expect(process.exitCode).toBe(1);
     }
     const saved = JSON.parse(await fs.readFile(configPath, "utf8"));
-    const restore = ["refused", "failed", "local-failed", "rolled-back"].includes(outcome);
+    const restore = ["refused", "rejected", "failed", "local-failed", "rolled-back"].includes(
+      outcome,
+    );
     expect(saved.update).toEqual({
       ...(restore ? storedChannel && { channel: storedChannel } : { channel: "beta" }),
       checkOnStart: false,
@@ -835,6 +863,11 @@ async function configureGatewayToken(
 it.each([
   { cause: "a missing variable", expected: /needs .*UPDATE_TEST_GATEWAY_TOKEN/ },
   {
+    cause: "a missing variable on the first dev switch",
+    options: { channel: "dev", firstDevSwitch: {} } as const,
+    expected: /needs .*UPDATE_TEST_GATEWAY_TOKEN/,
+  },
+  {
     cause: "a missing variable outside the provider allowlist",
     secrets: { providers: { default: { source: "env", allowlist: ["OTHER"] } } },
     expected: /needs .*UPDATE_TEST_GATEWAY_TOKEN/,
@@ -848,18 +881,27 @@ it.each([
     cause: "a reference the provider does not allow",
     token: { source: "env", provider: "default", id: "UPDATE_TEST_GATEWAY_TOKEN" },
     secrets: { providers: { default: { source: "env", allowlist: ["OTHER"] } } },
-    expected: /could not be resolved/,
+    expected: /its secret provider does not allow that secret/,
+  },
+  {
+    cause: "a secret the provider does not have",
+    error: new GatewaySecretRefUnavailableError("gateway.auth.token"),
+    expected: /could not be resolved\.\nFix: add the secret to its secret provider/,
   },
 ])(
   "explains $cause before the Gateway update saves a channel",
-  async ({ cause, token, secrets, expected }) => {
+  async ({ cause, token, secrets, options, error: failure, expected }) => {
     const config = await configureGatewayToken(token, secrets);
+    if (failure) {
+      vi.spyOn(gatewayCall, "prepareLocalGatewayRestartConnection").mockRejectedValue(failure);
+    }
     const error = await runReleaseUpdateCli({
       json: true,
       restart: true,
       runningRoot: root,
       channel: "beta",
       yes: true,
+      ...options,
     }).catch((caught: unknown) => caught);
 
     const message = formatErrorMessage(error);
@@ -1082,6 +1124,36 @@ it("offers recovery before exiting a failed interactive tagged update", async ()
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
   await runReleaseUpdateCli({ json: false, restart: true, runningRoot: root, tag: VERSION });
   expect(log).toHaveBeenCalledWith(expect.stringContaining(`Reason code: ${reason}`));
+  expect(process.exitCode).toBe(1);
+});
+
+it.each([
+  { cause: "a missing variable", value: undefined, fix: "Fix: set UPDATE_TEST_GATEWAY_TOKEN." },
+  {
+    cause: "a redaction placeholder",
+    token: { source: "env", provider: "default", id: "UPDATE_TEST_GATEWAY_TOKEN" },
+    value: REDACTED_SENTINEL,
+    fix: "resolves to a redaction placeholder. Run openclaw doctor --fix",
+  },
+])("prints the fix for $cause without offering recovery actions", async ({ token, value, fix }) => {
+  await configureGatewayToken(token);
+  vi.stubEnv("UPDATE_TEST_GATEWAY_TOKEN", value);
+  prepareReply.mockImplementationOnce(async (params) => {
+    const refusal: unknown = await params.admitTarget?.(false).catch((error: unknown) => error);
+    const { reason, message } = refusal as UpdatePreMutationError; // SAFETY: the credential refuses this update.
+    const record = createUpdateRunRecordFixture(gatewayRunId, {
+      status: "failed",
+      reason,
+      origin: { nextAction: message },
+    });
+    return { status: "failed", reason, message, record };
+  });
+  vi.spyOn(terminal, "isTerminalInteractive").mockReturnValue(true);
+  const select = vi.spyOn(prompts, "select").mockResolvedValue("dismiss");
+  const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+  await runReleaseUpdateCli({ json: false, restart: true, runningRoot: root, tag: VERSION });
+  expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(fix));
+  expect(select).not.toHaveBeenCalled();
   expect(process.exitCode).toBe(1);
 });
 
