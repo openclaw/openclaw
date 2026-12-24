@@ -78,7 +78,7 @@ describe("Control UI presence activity", () => {
       await settle();
       expect(store.activityCalls()).toEqual([["presence.activity", {}]]);
       store.gateway.connect();
-      store.current().request.mockResolvedValue({ ok: true });
+      store.current().request.mockClear();
       store.ready();
       expect(store.activityCalls()).toHaveLength(0);
       store.stop();

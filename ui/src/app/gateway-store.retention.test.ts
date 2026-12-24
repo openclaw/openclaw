@@ -73,6 +73,25 @@ describe("Gateway presentation retention", () => {
     expect(store.gateway.snapshot.hello?.controlUiTabs).toEqual([]);
   });
 
+  it.each(["connected", "reconnecting"])(
+    "keeps the client and its display facts when a %s connection is replaced",
+    (phase) => {
+      const { client, hello: accepted, pluginCapabilities } = store.gateway.snapshot;
+      if (phase === "reconnecting") {
+        store
+          .current()
+          .testOptions.onClose?.({ code: 1006, reason: "network lost", willRetry: true });
+      }
+      store.gateway.connect();
+      expect(store.gateway.snapshot).toMatchObject({ client, hello: accepted, pluginCapabilities });
+      expect(store.clients).toHaveLength(1);
+      expect(store.current().stopped).toBe(0);
+      store.gateway.connect({ token: "another-person" });
+      expect(store.gateway.snapshot.client).not.toBe(client);
+      expect(store.gateway.snapshot.hello).toBeNull();
+    },
+  );
+
   it.each(["normal", "slow", "failed"])("gives an initial connection grace (%s)", (connection) => {
     store.gateway.stop();
     store = createGatewayStoreTestStore();
@@ -149,7 +168,7 @@ describe("Gateway presentation retention", () => {
       name: "Gateway change",
       change: () => store.gateway.connect({ gatewayUrl: "wss://other.example.test" }),
     },
-    { name: "client replacement", change: () => store.gateway.connect() },
+    { name: "chat change", change: () => store.gateway.connect({ sessionKey: "main" }) },
   ])("clears display facts on $name", ({ change }) => {
     change();
     expect(store.gateway.snapshot.hello).toBeNull();

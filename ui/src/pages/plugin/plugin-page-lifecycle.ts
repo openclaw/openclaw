@@ -13,6 +13,7 @@ import {
 import type { GatewayBrowserClient, GatewayControlUiPluginTab } from "../../api/gateway.ts";
 import { pluginTabKey } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { uiDevGatewayResourceUrl } from "../../dev-gateway.ts";
 import { resolveEmbedSandbox } from "../../lib/chat/canvas-embed-policy.ts";
@@ -101,6 +102,7 @@ export class PluginPageOwner {
   private gatewayConnected = false;
   private gatewayHello: ApplicationContext["gateway"]["snapshot"]["hello"] = null;
   private gatewayConnectionRevision = 0;
+  private gatewayPresentationKey: number | undefined;
   private externalAuthTargetKey: string | null = null;
   private externalAuthRefreshAbortController: AbortController | null = null;
   private externalAuthRefreshWatchdog: ReturnType<typeof setTimeout> | null = null;
@@ -116,11 +118,7 @@ export class PluginPageOwner {
       return;
     }
     if (Date.now() - this.externalAuthRefreshedAt >= CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS) {
-      this.externalAuthReadyKey = null;
-      this.externalAuthRefreshedAt = 0;
-      this.pluginFrameGeneration = {};
       this.requestExternalTabAuthRestart(this.externalAuthTargetKey);
-      this.notify();
       return;
     }
     this.refreshExternalTabAuth(this.externalAuthTargetKey);
@@ -419,6 +417,10 @@ export class PluginPageOwner {
           this.notify();
           return;
         }
+        if (this.externalAuthReadyKey === targetKey) {
+          this.scheduleExternalTabAuthRefresh(targetKey, false);
+          return;
+        }
         this.externalAuthReadyKey = null;
         this.externalAuthUnavailableKey = targetKey;
         this.externalAuthRefreshedAt = 0;
@@ -467,12 +469,7 @@ export class PluginPageOwner {
       if (this.externalAuthTargetKey !== targetKey || this.externalAuthReadyKey !== targetKey) {
         return;
       }
-      this.externalAuthReadyKey = null;
-      this.externalAuthRefreshedAt = 0;
-      this.pluginFrameGeneration = {};
-      this.clearExternalTabAuthTimers();
       this.requestExternalTabAuthRestart(targetKey);
-      this.notify();
     }, delay);
   }
 
@@ -540,13 +537,25 @@ export class PluginPageOwner {
       return;
     }
     const externalAuthTargetKey = this.externalAuthTargetKey;
+    const presentationKey = gatewayPresentationScope(gateway).key;
+    const samePerson =
+      this.gatewaySource === gateway &&
+      this.gatewayClient === client &&
+      this.gatewayPresentationKey === presentationKey;
+    this.gatewayPresentationKey = presentationKey;
     this.retireActions();
-    this.bundledViewHost = {};
     this.gatewaySource = gateway;
     this.gatewayClient = client;
     this.gatewayHello = hello;
     this.gatewayConnectionRevision = gateway.connectionRevision;
     this.gatewayConnected = connected;
+    if (samePerson && this.externalAuthReadyKey) {
+      if (connected) {
+        this.requestExternalTabAuthRestart(this.externalAuthReadyKey);
+      }
+      return;
+    }
+    this.bundledViewHost = {};
     if (externalAuthTargetKey) {
       this.resetExternalTabAuthForGatewayChange(externalAuthTargetKey, connected);
     }

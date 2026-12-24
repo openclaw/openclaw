@@ -71,6 +71,7 @@ const INBOUND_SILENCE_CHECK_INTERVAL_MS = 1_000;
 const UNANSWERED_REQUEST_SILENCE_MS = 5_000;
 const INBOUND_SILENCE_PROBE_TIMEOUT_MS = 10_000;
 const STALE_OPENING_MS = 8_000;
+const RECONNECT_INITIAL_MS = 800;
 
 function watchTime() {
   return { wall: Date.now(), monotonic: Math.floor(performance.now()) };
@@ -299,7 +300,7 @@ export class GatewayBrowserClient {
       },
       onCallbackError: (label, error) => console.error(`[gateway] ${label} handler error:`, error),
       handshake: { mode: "require-challenge", timeoutMs: DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS },
-      reconnect: { initialMs: 800, multiplier: 1.7, maxMs: 15_000 },
+      reconnect: { initialMs: RECONNECT_INITIAL_MS, multiplier: 1.7, maxMs: 15_000 },
       nowMs: () => performance.now(),
     });
   }
@@ -864,5 +865,11 @@ export class GatewayBrowserClient {
 
   forceReconnect(reason: string): void {
     this.#client.closeSocket(4000, reason);
+  }
+
+  reconnectNow(reason: string): void {
+    this.#client.closeSocket(4000, reason);
+    this.#client.resetReconnectBackoff(RECONNECT_INITIAL_MS);
+    this.#client.start();
   }
 }

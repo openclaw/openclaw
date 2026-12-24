@@ -122,6 +122,7 @@ export function createApplicationGateway(
     (canvasPluginSurfaceUrl) => setSnapshot({ canvasPluginSurfaceUrl }),
   );
   let everConnected = false;
+  let replacingSocket = false;
   let stopped = true;
   const isCurrentClient = (expected: GatewayBrowserClient | null) =>
     !stopped && client === expected;
@@ -369,6 +370,18 @@ export function createApplicationGateway(
         return;
       }
     }
+    if (
+      client &&
+      everConnected &&
+      !credentialsChanged &&
+      requestedSessionKey === undefined &&
+      (snapshot.phase === "connected" || snapshot.phase === "reconnecting")
+    ) {
+      replacingSocket = true;
+      client.reconnectNow("connection replaced");
+      replacingSocket = false;
+      return;
+    }
     const gatewayUrlChanged =
       connectionOverrides.gatewayUrl !== undefined &&
       connectionOverrides.gatewayUrl !== connection.gatewayUrl;
@@ -587,7 +600,7 @@ export function createApplicationGateway(
         const closeReason = formatUiExternalText(reason);
         setConnectionSnapshot({
           client: nextClient,
-          offlineStable: true,
+          offlineStable: snapshot.offlineStable || !replacingSocket,
           hello: retainPresentation ? snapshot.hello : null,
           pluginCapabilities: retainPresentation ? snapshot.pluginCapabilities : null,
           phase: buildMismatch

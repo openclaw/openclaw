@@ -23,6 +23,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { readOfflineStorageScope } from "../app/boot-record.ts";
 import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { pluginRecoveryAccountPrefix } from "../app/plugin-recovery-storage.ts";
 import { hasSameOriginGatewayTransport } from "../dev-gateway.ts";
 import { i18n } from "../i18n/lib/translate.ts";
@@ -101,6 +102,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private client: GatewayBrowserClient | null = null;
   private connectionId: string | null = null;
   private recoveryScope: string | undefined;
+  private presentationKey: number | undefined;
   private refreshGeneration = 0;
   private disposed = false;
   private readonly settingsLifetimes = new Set<AbortController>();
@@ -248,7 +250,19 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   }
 
   private syncConnection(): void {
-    const snapshot = this.getContext().gateway.snapshot;
+    const { gateway } = this.getContext();
+    const snapshot = gateway.snapshot;
+    const presentationKey = gatewayPresentationScope(gateway).key;
+    const samePerson = this.presentationKey === presentationKey;
+    this.presentationKey = presentationKey;
+    if (
+      samePerson &&
+      this.client &&
+      this.client === snapshot.client &&
+      (snapshot.phase === "connecting" || snapshot.phase === "reconnecting")
+    ) {
+      return;
+    }
     const client = canCallGatewayMethod(snapshot, "plugins.controlUi.list", "operator.read")
       ? snapshot.client
       : null;
@@ -259,11 +273,24 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       connected: snapshot.phase === "connected",
     });
     const previousScope = this.recoveryScope;
-    this.recoveryScope = recoveryScope;
+    if (
+      samePerson &&
+      client &&
+      this.client === client &&
+      this.connectionId !== connectionId &&
+      (!previousScope || !recoveryScope || previousScope === recoveryScope)
+    ) {
+      this.connectionId = connectionId;
+      this.recoveryScope = recoveryScope ?? previousScope;
+      this.reloadAfterReconnect(client);
+      return;
+    }
+    this.recoveryScope = recoveryScope ?? (samePerson && client ? previousScope : undefined);
     const sameConnection = this.client === client && this.connectionId === connectionId;
     const firstScopeDuringLoad =
       previousScope === undefined && this.loadingCatalog === "pending" && !this.hasPlugins;
-    const retire = !sameConnection || (previousScope !== recoveryScope && !firstScopeDuringLoad);
+    const retire =
+      !sameConnection || (previousScope !== this.recoveryScope && !firstScopeDuringLoad);
     if (retire) {
       this.pendingLanding = undefined;
       if (this.client && (!sameConnection || previousScope)) {
@@ -308,18 +335,26 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     if (client) {
       const reuseBootstrap = this.firstConnection;
       this.firstConnection = false;
-      const reply = !reuseBootstrap && pendingReconnectReply(client);
-      if (reply) {
-        const generation = this.refreshGeneration;
-        void reply.then((resume) => {
-          if (resume && this.refreshGeneration === generation && !this.disposed) {
-            void this.refresh();
-          }
-        });
+      if (reuseBootstrap) {
+        void this.loadCatalog(true);
       } else {
-        void this.loadCatalog(reuseBootstrap);
+        this.reloadAfterReconnect(client);
       }
     }
+  }
+
+  private reloadAfterReconnect(client: GatewayBrowserClient): void {
+    const reply = pendingReconnectReply(client);
+    if (!reply) {
+      void this.loadCatalog(false);
+      return;
+    }
+    const generation = this.refreshGeneration;
+    void reply.then((resume) => {
+      if (resume && this.refreshGeneration === generation && !this.disposed) {
+        void this.refresh();
+      }
+    });
   }
 
   refresh(reuseBootstrap = false): Promise<void> {
@@ -341,7 +376,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     this.loadingOwners.clear();
     this.catalogStatus = "pending";
     this.loadingCatalog = "pending";
-    this.inlineLabels.clear();
     this.publish();
     const current = () =>
       !this.disposed && this.client === client && this.refreshGeneration === generation;
@@ -359,6 +393,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       if (!current()) {
         return;
       }
+      this.inlineLabels.clear();
       for (const descriptor of catalog.inlineViews ?? []) {
         this.inlineLabels.set(
           descriptor.pluginId + "/" + descriptor.id + "@" + descriptor.version,

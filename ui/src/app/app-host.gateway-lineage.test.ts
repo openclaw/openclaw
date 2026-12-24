@@ -273,11 +273,11 @@ describe("Control UI Gateway target lineage", () => {
         expect(gateway.snapshot.phase).toBe("reconnecting");
         await drawShell();
         expect(shellContainer.querySelector("openclaw-app-shell")).toBe(originalShell);
-        admit(1, hello);
+        admit(0, hello);
         expect.soft(activeQueuedMessageEdit(state)).toBeNull();
         expect.soft(cancelQueuedMessageEdit(state)).toBe(false);
         expect(beginQueuedMessageEdit(state, captured.id)).toBe("unavailable");
-        recover(nextRecovery, 1);
+        recover(nextRecovery);
         await vi.waitFor(() => expect(state.chatLoading).toBe(false));
         const sameOwner = nextRecovery === "synthetic-recovery-a";
         const active = activeQueuedMessageEdit(state);
@@ -300,7 +300,7 @@ describe("Control UI Gateway target lineage", () => {
             resumeQueuedMessageEditId: captured.id,
             attachmentsOverride: captured.attachments,
           });
-          expect(clients[1]!.request.mock.calls.map(([method]) => method)).not.toContain(
+          expect(clients[0]!.request.mock.calls.map(([method]) => method)).not.toContain(
             "chat.send",
           );
         }
@@ -309,7 +309,7 @@ describe("Control UI Gateway target lineage", () => {
         expect(listStoredChatOutboxes(originalScope)).toEqual(outboxes);
         expect(shellContainer.querySelector("openclaw-app-shell")).toBe(originalShell);
         expect(pane.state).toBe(state);
-        expect(state.client).not.toBe(initialClient);
+        expect(state.client).toBe(initialClient);
         expect.soft(Boolean(active)).toBe(sameOwner);
         const editInput = composer.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input");
         expect.soft(editInput?.value ?? null).toBe(sameOwner ? captured.draftText : null);

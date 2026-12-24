@@ -995,13 +995,45 @@ it("clears a plugin view when a Gateway module replaces its bundled owner", asyn
   expect(selected()?.key).toBe("review/standard");
 });
 
-it("keeps an explicit Built-in workspace through reloads until reconnect", async () => {
-  let revision = "one";
-  const context = connectedContext(
-    clientFor(async (method) =>
-      method === "plugins.controlUi.list" ? catalog([pluginDescriptor(revision)]) : { ok: true },
-    ),
+it("keeps a plugin's page through a reconnect of the same person", async () => {
+  const request = vi.fn(async (method: string) =>
+    method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
   );
+  const context = connectedContext(clientFor(request));
+  let onConnection: Parameters<ApplicationContext["gateway"]["subscribe"]>[0] = () => {};
+  context.gateway.subscribe = (listener) => {
+    onConnection = listener;
+    return () => {};
+  };
+  let abort: AbortController | undefined;
+  initializeWith((host, owner) => {
+    abort = owner.abort;
+    host.ui.registerNavigation(navigation());
+  });
+  const runtime = runtimeFor(context);
+  runtime.start();
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  const [page] = runtime.registrations("navigation");
+  const { snapshot } = context.gateway;
+  Object.assign(snapshot, { phase: "reconnecting" });
+  onConnection(snapshot);
+  expect(runtime.registrations("navigation")).toEqual([page]);
+  request.mockClear();
+  Object.assign(snapshot, { phase: "connected" });
+  Object.assign(snapshot.hello!, { server: { connId: "next" } });
+  onConnection(snapshot);
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenCalledWith("plugins.controlUi.list", expect.anything()),
+  );
+  expect(runtime.registrations("navigation")).toEqual([page]);
+  expect(abort?.signal.aborted).toBe(false);
+});
+
+it("keeps an explicit Built-in workspace until the client is replaced", async () => {
+  let revision = "one";
+  const request = async (method: string) =>
+    method === "plugins.controlUi.list" ? catalog([pluginDescriptor(revision)]) : { ok: true };
+  const context = connectedContext(clientFor(request));
   let onConnection: Parameters<ApplicationContext["gateway"]["subscribe"]>[0] = () => {};
   context.gateway.subscribe = (listener) => {
     onConnection = listener;
@@ -1024,7 +1056,7 @@ it("keeps an explicit Built-in workspace through reloads until reconnect", async
   await runtime.refresh();
   expect(runtime.errors).toEqual([]);
   expect(selected()).toBeUndefined();
-  Object.assign(context.gateway.snapshot.hello!, { server: { connId: "next" } });
+  Object.assign(context.gateway.snapshot, { client: clientFor(request) });
   onConnection(context.gateway.snapshot);
   await vi.waitFor(() => expect(selected()?.key).toBe("review/custom"));
   selected()!.host.ui.selectReplacement("workspace", null);
@@ -1133,7 +1165,7 @@ it.each(["plugins.changed", "plugins.controlUi.changed"] as const)(
       expect(runtime.selectedReplacement("composer")).toBeUndefined();
       runtime.selectReplacement("composer", "review/composer");
       const reinstalled = runtime.selectedReplacement("composer")!;
-      Object.assign(context.gateway.snapshot.hello!, { server: { connId: "new-connection" } });
+      Object.assign(context.gateway.snapshot, { client: { ...context.gateway.snapshot.client } });
       onConnection(context.gateway.snapshot);
       await vi.waitFor(() => {
         expect(runtime.registrations("replacements")).toHaveLength(1);
