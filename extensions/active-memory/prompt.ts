@@ -17,8 +17,6 @@ import {
   type ResolvedActiveRecallPluginConfig,
 } from "./types.js";
 
-const EXPLAINED_DECLINE_MARKER = "[[NONE]]";
-
 type ActiveMemoryRecallOutcome =
   | Extract<ActiveRecallResult["status"], "unavailable">
   | "skipped-no-recall-intent";
@@ -111,7 +109,6 @@ export function buildRecallPrompt(params: {
     `If something is useful, reply with one compact plain-text summary under ${params.config.maxSummaryChars} characters total.`,
     "Write the summary as a memory note about the user, not as a reply to the user.",
     "Do not explain your reasoning.",
-    `If you explained anything before answering NONE, end the reply with ${EXPLAINED_DECLINE_MARKER} alone on the last line instead.`,
     "Do not return bullets, numbering, labels, XML, JSON, or markdown list formatting.",
     "Do not prefix the summary with 'Memory:' or any other label.",
     "",
@@ -264,10 +261,8 @@ const ASSISTANT_CHITCHAT_PATTERNS = [
 
 export function normalizeActiveSummary(rawReply: string): string | null {
   const singleLine = rawReply.replace(/\s+/g, " ").trim();
-  const lastLine = rawReply.trimEnd().split("\n").at(-1)?.trim();
   if (
     NO_RECALL_VALUES.has(singleLine.toLowerCase()) ||
-    lastLine?.replace(/^[*_`]+|[*_`.]+$/g, "") === EXPLAINED_DECLINE_MARKER ||
     TIMEOUT_BOILERPLATE_PATTERNS.some((pattern) => pattern.test(singleLine)) ||
     ASSISTANT_CHITCHAT_PATTERNS.some((pattern) => pattern.test(singleLine))
   ) {

@@ -33,10 +33,6 @@ They go under `plugins.entries.active-memory.config`:
 }
 ```
 
-If your own `promptOverride` lets the model explain a `NONE` answer, ask it to end
-the reply with `[[NONE]]` alone on the last line. Without that line, the
-explanation is added to the conversation as a memory.
-
 ## Transcript persistence
 
 OpenClaw deletes each recall transcript when the run finishes. Recall
