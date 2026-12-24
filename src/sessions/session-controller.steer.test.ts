@@ -96,6 +96,7 @@ function startTurn(
     mailboxClaim?: Parameters<typeof createReplyOperation>[0]["mailboxClaim"];
     direct?: boolean;
     turnKind?: "direct";
+    backendKind?: "embedded" | "cli";
     replyContract?: Pick<
       ReplyBackendHandle,
       "toolAuthorityFingerprint" | "terminalReplyExpectation"
@@ -119,7 +120,7 @@ function startTurn(
     return params.queueMessage?.(options ?? {}, text) ?? Promise.resolve();
   };
   const backend = {
-    kind: "embedded",
+    kind: params.backendKind ?? "embedded",
     runId: "steer-run",
     cancel() {},
     isCompacting: () => params.compacting === true,
@@ -132,6 +133,7 @@ function startTurn(
   if (params.nativeCommitSupport !== undefined) {
     const native = {
       ...backend,
+      kind: "embedded" as const,
       queueMessage,
       isStreaming: () => true,
       abort: () => {},
@@ -419,6 +421,40 @@ describe("submitSessionControllerSteer", () => {
         expectQueued(input);
       }
       expect(operation.result).toBeNull();
+    },
+  );
+
+  it.each([
+    { input: "transcribed voice", backend: "embedded", expected: "accepted" },
+    { input: "raw audio", backend: "embedded", expected: "audio_input_unsupported" },
+    { input: "transcribed voice", backend: "cli", expected: "audio_input_unsupported" },
+  ] as const)(
+    "steers a direct turn with $input on a $backend backend: $expected",
+    async ({ input: kind, backend, expected }) => {
+      const { operation, input, injected } = startTurn({
+        turnKind: "direct",
+        backendKind: backend,
+        queueMessage: acceptQueue,
+      });
+      const result = await steer(input, {
+        inboundAudio: true,
+        ...(kind === "raw audio"
+          ? { media: [{ path: "/tmp/voice.ogg", contentType: "audio/ogg" }] }
+          : {}),
+      });
+
+      if (expected === "accepted") {
+        expect(result).toMatchObject(acceptedSteer);
+        await input.settlement.promise;
+        expect(injected).toEqual(["steer"]);
+        expectNoInput(input);
+        expect(operation.acceptedSteeredInboundAudio).toBe(true);
+      } else {
+        await expectRejected(Promise.resolve(result), expected);
+        expect(injected).toEqual([]);
+        expectQueued(input);
+        expect(operation.acceptedSteeredInboundAudio).toBe(false);
+      }
     },
   );
 
