@@ -247,6 +247,11 @@ internal fun ChatMessage.isForwardedBoundary(): Boolean =
   role.trim().equals("assistant", ignoreCase = true) &&
     provenance?.kind == "inter_session" && provenance.sourceTool == "sessions_send"
 
+internal fun ChatMessage.isHiddenHarnessContext(): Boolean =
+  role == "user" &&
+    provenance?.kind == "internal_system" &&
+    provenance.sourceTool == "cli_harness_context"
+
 /** Build transcript rows in source order so hidden turn boundaries fence tool groups. */
 private fun buildTranscriptTimeline(
   messages: List<ChatMessage>,
@@ -279,7 +284,7 @@ private fun buildTranscriptTimeline(
         flushToolActivity()
         toolScope = toolScopes[index]
       }
-      if (message.turnBoundary || message.isForwardedBoundary()) {
+      if (message.turnBoundary || message.isForwardedBoundary() || message.isHiddenHarnessContext()) {
         flushToolActivity()
         pendingTurnBoundary = true
       }
@@ -550,6 +555,7 @@ private fun classifyTranscriptMessage(
 
   val provenance = message.provenance
   if (message.role == "user" && provenance?.kind == "internal_system") {
+    if (message.isHiddenHarnessContext()) return null
     val rawBody = chatMessagePlainText(message.content).removePrefix("[System] ")
     val (label, body) =
       when (provenance.sourceTool) {

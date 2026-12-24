@@ -35,6 +35,7 @@ type CronJobMutationOptions = Pick<
   reauthorizeOpenClawId?: true;
   operatorSourceCaptured?: true;
   ownerDeviceAction?: "replace";
+  renewSignIn?: true;
   adoptPersonalOwner?: CronStoredJob["owner"];
   declaredAlert?: Pick<CronStoredJob, "failureAlert" | "delivery">;
   captured: boolean;

@@ -66,6 +66,7 @@ export function retainCronOperatorSource(params: {
   executionChanged: boolean;
   fresh?: RestartRecoveryOperatorSource;
   ownerDeviceAction?: "control" | "replace";
+  renewSignIn?: boolean;
 }): {
   operatorSource?: RestartRecoveryOperatorSource;
   retention: "fresh" | "narrowed" | "original";
@@ -127,17 +128,32 @@ export function retainCronOperatorSource(params: {
   if (compatibleRequester && !controlOnly && !replaceRemovedDevice) {
     return { operatorSource: fresh, retention: "fresh" };
   }
+  const renewSignIn = Boolean(
+    params.renewSignIn &&
+    controlOnly &&
+    fresh &&
+    !previous.source.snapshot.openclawIdPrincipal &&
+    !fresh.snapshot.openclawIdPrincipal &&
+    !fresh.snapshot.participationCeiling &&
+    previous.source.snapshot.sharedGeneration !== undefined &&
+    fresh.snapshot.sharedGeneration !== undefined &&
+    previous.source.snapshot.sharedGeneration !== fresh.snapshot.sharedGeneration &&
+    isDeepStrictEqual(previous.source.snapshot.grant, fresh.snapshot.grant),
+  );
   if (
     fresh &&
     compatibleRequester &&
     (sameDevice || replaceRemovedDevice) &&
     (replaceRemovedDevice ||
-      isDeepStrictEqual(
-        controlSourceGrant(previous.source.snapshot),
-        controlSourceGrant(fresh.snapshot),
-      )) &&
+      renewSignIn ||
+      ((previous.source.snapshot.sharedGeneration === undefined ||
+        fresh.snapshot.sharedGeneration !== undefined) &&
+        isDeepStrictEqual(
+          controlSourceGrant(previous.source.snapshot),
+          controlSourceGrant(fresh.snapshot),
+        ))) &&
     previous.source.agentId === fresh.agentId &&
-    (previous.source.kind === "gateway" || sameParent || replaceRemovedDevice)
+    (previous.source.kind === "gateway" || sameParent || replaceRemovedDevice || renewSignIn)
   ) {
     const scopes = intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes);
     const {
@@ -157,6 +173,10 @@ export function retainCronOperatorSource(params: {
         : {
             ...snapshot,
             ...common,
+            sourceIngress:
+              renewSignIn && previous.source.snapshot.sourceIngress !== "principal"
+                ? previous.source.snapshot.sourceIngress
+                : snapshot.sourceIngress,
             localOperator: previous.source.snapshot.localOperator && fresh.snapshot.localOperator,
             ...(freshAutomationAdmin !== undefined ||
             previous.source.snapshot.automationAdmin !== undefined
@@ -176,7 +196,7 @@ export function retainCronOperatorSource(params: {
       retention: "narrowed",
       operatorSource: freezeJsonSnapshot({
         ...(replaceRemovedDevice ? fresh : previous.source),
-        sourceRunId: fresh.sourceRunId,
+        sourceRunId: renewSignIn ? previous.source.sourceRunId : fresh.sourceRunId,
         snapshot: narrowed,
       }),
     };

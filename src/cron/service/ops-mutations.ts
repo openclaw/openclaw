@@ -433,6 +433,7 @@ async function updateLoadedJob(params: {
       reauthorizeOpenClawId: opts?.reauthorizeOpenClawId,
       operatorSourceCaptured: opts?.operatorSourceCaptured,
       ownerDeviceAction: opts?.ownerDeviceAction,
+      renewSignIn: opts?.renewSignIn,
       adoptPersonalOwner: opts?.adoptPersonalOwner,
       captured: false,
     },

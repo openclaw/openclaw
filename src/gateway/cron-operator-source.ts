@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { createHeadlessDeadlineScope } from "../agents/code-mode-headless.js";
+import { noteActiveCronJobOperator } from "../cron/active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { CronCompletionDeliveryFence } from "../cron/delivery-attempt-fence.js";
 import { resolveScheduledRequester } from "../cron/execution-context.js";
@@ -14,7 +15,11 @@ import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-erro
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { assertProfileSignInRemains } from "./operator-admission.js";
-import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
+import {
+  GatewaySecretChangedRefusal,
+  OperatorRefusalError,
+  operatorRefusalText,
+} from "./operator-refusal.js";
 import { decodeGatewayOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import type {
   OperatorRunRecoverySnapshot,
@@ -122,6 +127,7 @@ export async function restoreCronOperatorSource(params: {
     });
     assertCurrent();
     admitted = true;
+    noteActiveCronJobOperator(params.job.id, operator.authority.profileId);
     return operator;
   } catch (error) {
     operator?.release();
@@ -159,11 +165,11 @@ export async function assertCronOwnerSignIn(
   }
 }
 
-export async function cronDeviceSignInEnded(params: {
+async function readCronSourceRefusal(params: {
   snapshot: OperatorRunRecoverySnapshot;
   context: GatewayRequestContext;
   assertCurrent: () => void;
-}): Promise<boolean> {
+}): Promise<OperatorRefusalError | undefined> {
   try {
     const restored = await restoreScheduledAutomationOperator({
       source: { kind: "gateway", snapshot: params.snapshot },
@@ -171,13 +177,29 @@ export async function cronDeviceSignInEnded(params: {
       assertCurrent: params.assertCurrent,
     });
     restored.release();
-    return false;
+    return undefined;
   } catch (error) {
-    if (error instanceof OperatorRefusalError && error.refusal === "sign-in-ended") {
-      return true;
+    if (error instanceof OperatorRefusalError) {
+      return error;
     }
     throw error;
   }
+}
+
+export async function cronDeviceSignInEnded(
+  params: Parameters<typeof readCronSourceRefusal>[0],
+): Promise<boolean> {
+  const refusal = await readCronSourceRefusal(params);
+  if (refusal && refusal.refusal !== "sign-in-ended") {
+    throw refusal;
+  }
+  return refusal !== undefined;
+}
+
+export async function cronGatewaySecretChanged(
+  params: Parameters<typeof readCronSourceRefusal>[0],
+): Promise<boolean> {
+  return (await readCronSourceRefusal(params)) instanceof GatewaySecretChangedRefusal;
 }
 
 export async function restoreCronScriptOperatorSource(
@@ -220,6 +242,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   job: CronStoredJob;
   executionChanged: boolean;
   ownerDeviceAction?: "control" | "replace";
+  renewSignIn?: boolean;
   capture: T;
   context: GatewayRequestContext;
 }): T & Pick<CronSourceCapture, "assertOperatorSourceCurrent" | "usesStandingAuthority"> {
@@ -230,6 +253,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     executionChanged: params.executionChanged,
     fresh: params.capture.operatorSource,
     ownerDeviceAction: params.ownerDeviceAction,
+    renewSignIn: params.renewSignIn,
   });
   if (retained.retention === "fresh") {
     return params.capture;

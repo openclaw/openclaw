@@ -638,6 +638,7 @@ export function planCronJobMutation(
         directGatewayCapture: options.directGatewayCapture,
         requestedExecutionRevision,
         ownerDeviceAction: options.ownerDeviceAction,
+        renewSignIn: options.renewSignIn,
         capturedExecutionRevision:
           mutation.kind === "add"
             ? resolveCronOperatorExecutionRevision(nextJob)

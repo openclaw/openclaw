@@ -317,6 +317,7 @@ export function reconcileCronOperatorSource(params: {
   requestedExecutionRevision?: string;
   directGatewayCapture?: boolean;
   ownerDeviceAction?: "replace";
+  renewSignIn?: true;
   defaultAgentId?: string;
 }): void {
   const { job, previousJob } = params;
@@ -368,6 +369,7 @@ export function reconcileCronOperatorSource(params: {
       executionChanged,
       fresh: captured,
       ownerDeviceAction: params.ownerDeviceAction,
+      renewSignIn: params.capturedFresh && params.renewSignIn,
     });
     acceptedCapture = retained.retention !== "original" && retained.operatorSource !== undefined;
     retainsPreviousSource = retained.retention !== "fresh";

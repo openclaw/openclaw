@@ -55,7 +55,11 @@ import {
   getCronManagementAuthority,
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
-import { cronDeviceSignInEnded, retainCronControlSource } from "../cron-operator-source.js";
+import {
+  cronDeviceSignInEnded,
+  cronGatewaySecretChanged,
+  retainCronControlSource,
+} from "../cron-operator-source.js";
 import {
   AutomationEditError,
   CronPermissionRefusal,
@@ -312,6 +316,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
     let needsOwnerConsent = false;
     let keepExecutionSource = passiveHost;
+    let renewSignIn = false;
     let editorProfileId =
       callerScope?.personalProfileId ??
       client?.internal?.operatorRunAuthority?.recoverySnapshot?.profileId ??
@@ -745,6 +750,32 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
+      renewSignIn =
+        !callerScope &&
+        !changingOwner &&
+        !takingOwnership &&
+        !currentJob.ownerTransferPending &&
+        !currentJob.requiresOperatorSource &&
+        !executionChanged &&
+        patch.enabled === true &&
+        sealed !== undefined &&
+        sealed.executionRevision === operatorSourceExecutionRevision &&
+        !sealed.source.snapshot.openclawIdPrincipal &&
+        !sealed.source.snapshot.participationCeiling &&
+        (!currentJob.streamOperatorSource || sealed.source.kind === "gateway") &&
+        isDirectGatewayUserClient(client) &&
+        human.profileId === sealed.source.snapshot.profileId &&
+        client?.usesSharedGatewayAuth === true &&
+        !client.internal?.agentToolCaller &&
+        !client.internal?.openclawIdPrincipal &&
+        !client.internal?.remoteIngressPrincipal &&
+        sealed.source.snapshot.sharedGeneration !== undefined &&
+        sealed.source.snapshot.sharedGeneration !== client.sharedGatewaySessionGeneration &&
+        (await cronGatewaySecretChanged({
+          snapshot: sealed.source.snapshot,
+          context,
+          assertCurrent: sessionMutationCommitGuard,
+        }));
       const ownerSaving =
         !sealed &&
         !changingOwner &&
@@ -757,6 +788,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       const captureSource =
         acceptingPendingOwner ||
         ownerSaving ||
+        renewSignIn ||
         ownerDeviceAction === "replace" ||
         requiresStreamExec ||
         takingOwnership ||
@@ -829,6 +861,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             job: currentJob,
             executionChanged,
             ownerDeviceAction,
+            renewSignIn,
             capture: operatorCapture,
             context,
           });
@@ -886,6 +919,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       ...(adoptPersonalOwner ? { adoptPersonalOwner } : {}),
       ...(operatorSource ? { operatorSource, operatorSourceExecutionRevision } : {}),
       ...(ownerDeviceAction === "replace" ? { ownerDeviceAction } : {}),
+      ...(renewSignIn && operatorSourceCaptured ? { renewSignIn: true } : {}),
       ...(sourceConversation ? { sourceConversation } : {}),
       ...(operatorSourceCaptured
         ? {

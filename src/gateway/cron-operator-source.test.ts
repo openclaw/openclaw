@@ -195,7 +195,7 @@ it.each([false, true])(
   },
 );
 
-it.each(["gateway", "parent", "different device", "different parent"] as const)(
+it.each(["gateway", "parent", "different device", "different parent", "different grant"] as const)(
   "renews a rotated credential while retaining its source (%s)",
   (mode) => {
     const key = "agent:main:rotated-credential";
@@ -219,6 +219,9 @@ it.each(["gateway", "parent", "different device", "different parent"] as const)(
         },
         device: { deviceId: "device-1", key: "a".repeat(64) },
         automationAdmin: false,
+        ...(mode === "different grant"
+          ? { sharedGeneration: "old-shared", grant: { pluginId: "fixture", grantId: "old" } }
+          : {}),
       }),
     };
     const job: CronStoredJob = {
@@ -253,6 +256,9 @@ it.each(["gateway", "parent", "different device", "different parent"] as const)(
         automationAdmin: true,
         controlUiAdmin: true,
         localOperator: true,
+        ...(mode === "different grant"
+          ? { sharedGeneration: "new-shared", grant: { pluginId: "fixture", grantId: "new" } }
+          : {}),
       }),
     };
     expect(decodeGatewayOperatorRecoverySource(source)).toEqual(source);
@@ -262,6 +268,7 @@ it.each(["gateway", "parent", "different device", "different parent"] as const)(
       executionChanged: false,
       context: createDirectChatContext(),
       capture: { operatorSource: fresh },
+      renewSignIn: mode === "different grant",
     });
     if (mode === "gateway" || mode === "parent") {
       expect(retained.operatorSource).toMatchObject({
