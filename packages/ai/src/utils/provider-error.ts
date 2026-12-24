@@ -112,35 +112,43 @@ function previewErrorBody(body: string): string {
   const error = nested ?? payload;
   const attempts = error?.attempts;
   const last = Array.isArray(attempts) ? asOptionalRecord(attempts.at(-1)) : undefined;
-  const detail = asOptionalRecord(last?.details);
-  if (
-    last &&
-    (detail?.error ||
-      typeof detail?.message === "string" ||
-      typeof last.details === "string" ||
-      typeof last.status === "number")
-  ) {
+  if (last && (last.status !== undefined || last.details !== undefined)) {
     const { status, details } = last;
-    const encode = (attempt: { status?: unknown; details?: unknown }) => {
+    const encode = (selected?: unknown) => {
+      // stableStringify emits a literal undefined. Omit missing keys so
+      // even a status-only response stays valid JSON.
+      const attempt = {
+        ...(status === undefined ? {} : { status }),
+        ...(selected === undefined ? {} : { details: selected }),
+      };
       const preview = { ...error, attempts: [attempt] };
       return stableStringify(nested ? { ...payload, error: preview } : preview);
     };
-    // stableStringify emits a literal undefined for a missing field. Leave
-    // absent fields out so a status-only response remains valid JSON.
-    const compact = encode({
-      ...(status === undefined ? {} : { status }),
-      ...(details === undefined ? {} : { details }),
-    });
+    const compact = encode(details);
     if (compact.length <= limit) {
       return compact;
     }
-    // Even a single upstream detail may exceed the preview. The status
-    // alone can rule out a deterministic rejection of the request.
-    if (typeof status === "number" && details !== undefined) {
-      const statusOnly = encode({ status });
-      if (statusOnly.length <= limit) {
-        return statusOnly;
+    // A status and a provider code are independent. Keep the final labels
+    // when the upstream message alone exceeds the preview budget.
+    const detail = asOptionalRecord(details);
+    const nestedError = asOptionalRecord(detail?.error);
+    const source = nestedError ?? detail;
+    const labels = Object.fromEntries(
+      Object.entries(source ?? {}).filter(
+        ([name, value]) =>
+          (name === "code" || name === "type" || name === "param") &&
+          (typeof value === "string" || typeof value === "number"),
+      ),
+    );
+    if (Object.keys(labels).length) {
+      const labeled = encode(nestedError ? { error: labels } : labels);
+      if (labeled.length <= limit) {
+        return labeled;
       }
+    }
+    const statusOnly = encode();
+    if (statusOnly.length <= limit) {
+      return statusOnly;
     }
   }
   return truncateField(body, limit);

@@ -527,11 +527,31 @@ it.each([
     },
   ],
   [
+    "upstream code inside a verbose final failure without a status",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [{ details: { error: { message: "x".repeat(600), code: 503 } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
     "upstream failure larger than the preview",
     {
       second: {
         ...effortFailure,
         attempts: [{ status: 503, details: { error: { message: "x".repeat(600) } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "status prefix on a final text detail",
+    {
+      second: {
+        message: "All target providers failed.",
+        attempts: [{ details: "503 Invalid reasoning_effort" }],
       },
       outcome: "recovered",
     },

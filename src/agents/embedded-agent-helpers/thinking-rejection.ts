@@ -18,22 +18,25 @@ function isNonValidationStatus(status: number | undefined): boolean {
 
 export function readThinkingRejection(params: Partial<ApiRejection>) {
   const envelope = params.message?.trim() ?? "";
-  const status = params.status ?? extractErrorHttpStatus(envelope)?.code;
   // The proxy and its last attempt can report different statuses. Neither
   // an auth failure nor a rate limit proves these request bytes were invalid.
-  if (isNonValidationStatus(status)) {
+  if (
+    isNonValidationStatus(params.status) ||
+    isNonValidationStatus(extractErrorHttpStatus(envelope)?.code)
+  ) {
     return undefined;
   }
   const error = parseApiErrorInfo(envelope, "rejection") ?? params.rejection;
-  const raw = error ? (error.message ?? "") : envelope;
+  const message = error ? (error.message ?? "") : envelope;
   // A parsed attempt owns its own labels. Falling through to the wrapper
   // can hide its offer. Projected labels still survive a truncated body.
   const code = error ? error.code : params.errorCode;
   const type = error ? error.type : params.errorType;
   if (
     isNonValidationStatus(error?.upstreamStatus) ||
+    (error && isNonValidationStatus(extractErrorHttpStatus(message)?.code)) ||
     (code && /^[45]\d{2}$/.test(code) && isNonValidationStatus(Number(code))) ||
-    [raw, code, type].some(
+    [message, code, type].some(
       (value) =>
         value &&
         (isRateLimitErrorMessage(value) ||
@@ -47,20 +50,17 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
   // Only a parent field or a missing field lets the message name the control.
   const param = error?.param;
   const parent = !param || /^(?:reasoning|think(?:ing)?)$/i.test(param);
+  // A summary requirement cannot establish mandatory effort. Keep independent
+  // effort clauses and their offers even when both share one sentence.
+  const summary = /\b(?:(?:reasoning|thinking)_)?summar(?:y|ies)\b/i;
+  const raw =
+    parent && summary.test(message)
+      ? message
+          .split(/(?<=[.!?,;])\s+/)
+          .filter((part) => !summary.test(part))
+          .join(" ")
+      : message;
   const requiresReasoning = isReasoningConstraintErrorMessage(raw);
-  // A summary constraint is not an effort constraint. A separate sentence
-  // about optional summaries must not erase an explicit reasoning requirement.
-  const summary = /\b(?:reasoning|thinking)[._\s-]+summar(?:y|ies)\b/i;
-  if (
-    parent &&
-    requiresReasoning &&
-    summary.test(raw) &&
-    !raw
-      .split(/[.!?]\s+/)
-      .some((part) => !summary.test(part) && isReasoningConstraintErrorMessage(part))
-  ) {
-    return undefined;
-  }
   const effort =
     /(?<![\w./-])(?:think(?:ing)?(?:[._]|\s+)(?:value|level|budget)|(?:chat_template_kwargs\.)?reasoning(?:[._]|\s+)(?:effort|level|budget))(?![\w/-]|\.[\w/-])/i.test(
       parent ? raw : param,

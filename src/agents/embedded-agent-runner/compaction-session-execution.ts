@@ -1,4 +1,5 @@
 import { rejectedModelRequestError } from "@openclaw/ai/internal/model-request-body";
+import { projectProviderError } from "@openclaw/ai/internal/shared";
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
@@ -462,7 +463,13 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
         const requests: CheckpointSummaryError["requestFailures"] =
           failure.error instanceof CheckpointSummaryError
             ? failure.error.requestFailures
-            : [captureApiRejection(formatErrorMessage(failure.error), failure.error)];
+            : [
+                captureApiRejection(
+                  formatErrorMessage(failure.error),
+                  failure.error,
+                  projectProviderError(failure.error),
+                ),
+              ];
         let fallbackThinking: ThinkLevel | undefined;
         for (const request of requests) {
           if (request.aborted) {

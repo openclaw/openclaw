@@ -203,6 +203,8 @@ describe("pickFallbackThinkingLevel", () => {
   it.each([
     "The 'reasoning.effort' parameter is not supported",
     "Reasoning summaries cannot be disabled for models with reasoning effort enabled",
+    "Reasoning summaries are not supported for this reasoning effort.",
+    "The summary is not supported with this reasoning effort.",
     "429 Rate limit exceeded for reasoning effort. Supported values are: low.",
     "503 Unsupported reasoning_effort. Supported values are: low.",
     "server_error: 503 Unsupported reasoning_effort. Supported values are: low.",
@@ -226,11 +228,14 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBe("low");
   });
 
-  it("keeps an explicit effort offer when reasoning is required and summaries are optional", () => {
+  it.each([
+    "Reasoning is required. Reasoning summaries are optional.",
+    "Reasoning is required, while reasoning summaries are optional.",
+    "Reasoning is required, even when reasoning summaries are disabled. Unsupported reasoning effort 'off'.",
+  ])("keeps an explicit effort offer alongside a summary reference (%s)", (prefix) => {
     const error = {
       param: "reasoning",
-      message:
-        "Reasoning is required. Reasoning summaries are optional. Unsupported reasoning effort 'off'. Supported values are: low.",
+      message: `${prefix} Supported values are: low.`,
     };
     expect(
       pickFallbackThinkingLevel({
@@ -270,13 +275,15 @@ describe("pickFallbackThinkingLevel", () => {
   });
 
   it.each([
-    [400, "low"],
-    [503, undefined],
+    [{ status: 400 }, "", "low"],
+    [{ status: 503 }, "", undefined],
+    [{}, "422 ", "low"],
+    [{}, "503 ", undefined],
   ] as const)(
-    "uses the final plain-text offer only after a validation status (%s)",
-    (status, expected) => {
+    "uses the final plain-text offer only after a validation status (%j %s)",
+    (fields, prefix, expected) => {
       const message = "Unsupported reasoning effort. Supported values are: low.";
-      const error = { message, attempts: [{ status, details: message }] };
+      const error = { message, attempts: [{ ...fields, details: prefix + message }] };
       for (const failure of [
         { message: JSON.stringify({ error }) },
         captureApiRejection(message, JSON.stringify(error)),

@@ -2,7 +2,10 @@ import { projectProviderError } from "@openclaw/ai/internal/shared";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
-import { formatRoleOrderingError } from "../../../shared/assistant-error-format.js";
+import {
+  captureApiRejection,
+  formatRoleOrderingError,
+} from "../../../shared/assistant-error-format.js";
 import {
   buildAgentRunTerminalOutcomeFromAttempt,
   projectAgentRunAttemptTerminal,
@@ -276,12 +279,10 @@ export async function handleEmbeddedPromptFailure(input: {
     await markFailedProfilePromise;
   }
   if (!recordedTerminalStop && runtime.thinking?.kind !== "native") {
-    // Use the same bounded provider projection for retry selection and replay.
+    // Use the same bounded provider projection for field matching and replay.
     const projection = projectProviderError(terminal.promptError);
     const fallbackThinking = pickFallbackThinkingLevel({
-      message: errorText,
-      errorCode: projection.errorCode,
-      errorType: projection.errorType,
+      ...captureApiRejection(errorText, terminal.promptError, projection),
       thinkingExplicit: runInput.runParams.thinkingExplicit,
       attempted: runtime.attemptedThinking,
       model: runtime.effectiveModel,

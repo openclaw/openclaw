@@ -223,6 +223,21 @@ describe("projectProviderError", () => {
       expect(body).toEqual(shape === "sdk" ? preview : { error: preview });
     },
   );
+  it.each([{ code: 503 }, { type: "overloaded_error" }])(
+    "keeps the final proxy label when its message exceeds the preview (%j)",
+    (label) => {
+      const error = {
+        message: "Proxy failed",
+        attempts: [{ details: { error: { ...label, message: "x".repeat(600) } } }],
+      };
+      const projected = projectProviderError(new APIError(400, error, undefined, new Headers()));
+      expect(projected.errorBody?.length).toBeLessThanOrEqual(500);
+      expect(JSON.parse(projected.errorBody ?? "null")).toEqual({
+        message: error.message,
+        attempts: [{ details: { error: label } }],
+      });
+    },
+  );
   it("retains the upstream status when the last detail alone exceeds the preview", () => {
     const error = {
       message: "Proxy failed",

@@ -8,6 +8,7 @@ import {
   isModelInCredentialListing,
   type ProviderCatalogOutcome,
 } from "../../../plugins/provider-catalog-outcome.js";
+import { captureApiRejection } from "../../../shared/assistant-error-format.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { withAgentTerminalSnapshot } from "../../agent-terminal-snapshot.js";
 import type { AuthProfileFailureReason } from "../../auth-profiles.js";
@@ -157,9 +158,7 @@ export async function handleEmbeddedAssistantFailure(input: {
     runtime.thinking?.kind === "native"
       ? undefined
       : pickFallbackThinkingLevel({
-          message: failedAssistant?.errorMessage,
-          errorCode: failedAssistant?.errorCode,
-          errorType: failedAssistant?.errorType,
+          ...captureApiRejection(failedAssistant?.errorMessage, failedAssistant),
           responseApi: failedAssistant?.api,
           thinkingExplicit: runInput.runParams.thinkingExplicit,
           attempted: runtime.attemptedThinking,

@@ -371,51 +371,89 @@ export type ApiRejection = {
   };
 };
 
-// SDKs can put the field in a separate body or on a thrown error. Only
-// associate a diagnostic with its own message, keeping the final attempt's
-// field and text together when a proxy exposes a different outer message.
-export function captureApiRejection(message = "", details?: unknown): ApiRejection {
-  const body = typeof details === "string" ? readDiagnostic(details) : asOptionalRecord(details);
-  if (!body || !message) {
-    return { message };
-  }
-  const outer = asOptionalRecord(body.error) ?? body;
-  const proxy = Array.isArray(outer.attempts);
-  const info = apiErrorInfo(proxy ? { error: outer } : body, undefined, "rejection");
-  const text = (value: string) =>
-    stripRetryTiming(extractLeadingHttpStatus(value)?.rest ?? value.trim());
-  const wrapped = proxy && readStringField(outer, "message");
-  const actual = text(message);
-  const matched =
-    (info.message && text(info.message) === actual) || (wrapped && text(wrapped) === actual);
-  if (typeof details === "string" && !matched) {
-    return { message };
-  }
-  // A thrown SDK error may omit its HTTP status from the displayed text.
-  const response = asOptionalRecord(body.response);
-  const status = [body.status, body.statusCode, response?.status, response?.statusCode].find(
+function rejectionStatus(body?: Record<string, unknown>) {
+  const response = asOptionalRecord(body?.response);
+  return [body?.status, body?.statusCode, response?.status, response?.statusCode].find(
     (value): value is number =>
       typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599,
   );
-  // A detached proxy body can report a different status. The transport's
-  // displayed HTTP status wins over that body, even when the messages match.
-  const result =
-    status === undefined || (typeof details === "string" && extractErrorHttpStatus(message))
-      ? { message }
-      : { message, status };
-  if (!matched || (!info.param && !info.code && !info.type && !info.upstreamStatus && !proxy)) {
+}
+
+// The SDK may expose the field in its bounded response body or directly on
+// the error. Pair it with the displayed message, or with the final attempt
+// when a proxy supplied that message on behalf of several requests.
+export function captureApiRejection(
+  message = "",
+  details?: unknown,
+  projection?: { errorBody?: string; errorCode?: string; errorType?: string },
+): ApiRejection {
+  const sdk = asOptionalRecord(details);
+  const fields = projection ?? sdk;
+  const detached = readDiagnostic(
+    typeof details === "string" ? details : readStringField(fields, "errorBody"),
+  );
+  const result: ApiRejection = { message };
+  for (const key of ["errorCode", "errorType"] as const) {
+    const label = readStringField(fields, key);
+    if (label) {
+      result[key] = label;
+    }
+  }
+  if (!message || (!sdk && !detached)) {
     return result;
   }
-  return {
-    ...result,
-    rejection: {
+  const status = rejectionStatus(sdk);
+  if (status !== undefined) {
+    result.status = status;
+  }
+  const text = (value: string) =>
+    stripRetryTiming(extractErrorHttpStatus(value)?.rest ?? value.trim());
+  const actual = text(message);
+  // A proxy attempt is self-contained. Prefer the complete SDK attempt
+  // when available since a bounded preview may contain only its labels.
+  const attached = asOptionalRecord(sdk?.error) ?? sdk;
+  const sources = Array.isArray(attached?.attempts) ? [sdk, detached] : [detached, sdk];
+  for (const body of sources) {
+    if (!body) {
+      continue;
+    }
+    const outer = asOptionalRecord(body.error) ?? body;
+    const proxy = Array.isArray(outer.attempts);
+    const info = apiErrorInfo(proxy ? { error: outer } : body, undefined, "rejection");
+    const wrapped = proxy && readStringField(outer, "message");
+    const matched =
+      (info.message && text(info.message) === actual) || (wrapped && text(wrapped) === actual);
+    if (!matched) {
+      continue;
+    }
+    // A detached diagnostic cannot override the transport status.
+    if (body === detached && status === undefined && !extractErrorHttpStatus(message)) {
+      const bodyStatus = rejectionStatus(body);
+      if (bodyStatus !== undefined) {
+        result.status = bodyStatus;
+      }
+    }
+    if (!proxy && !info.param && !info.code && !info.type) {
+      continue;
+    }
+    // A matching SDK body and exception can each supply a missing field.
+    // A proxy's final attempt owns all three, even when it omitted one.
+    const prior = proxy ? undefined : result.rejection;
+    const param = prior?.param ?? info.param;
+    const code = prior?.code ?? info.code ?? (proxy ? undefined : result.errorCode);
+    const type = prior?.type ?? info.type ?? (proxy ? undefined : result.errorType);
+    result.rejection = {
       message: info.message ?? "",
       ...(info.upstreamStatus === undefined ? {} : { upstreamStatus: info.upstreamStatus }),
-      ...(info.param ? { param: info.param } : {}),
-      ...(info.code ? { code: info.code } : {}),
-      ...(info.type && info.type !== info.code ? { type: info.type } : {}),
-    },
-  };
+      ...(param ? { param } : {}),
+      ...(code ? { code } : {}),
+      ...(type && type !== code ? { type } : {}),
+    };
+    if (proxy) {
+      break;
+    }
+  }
+  return result;
 }
 
 function isSpecificProviderCode(value: unknown): boolean {

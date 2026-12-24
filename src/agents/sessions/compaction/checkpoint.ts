@@ -7,6 +7,7 @@ import { canReplayCompletionsTools } from "@openclaw/ai/internal/openai-completi
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import {
   matchesContextOverflowMessage,
+  projectProviderError,
   resolveFailedAssistantReplay,
 } from "@openclaw/ai/internal/shared";
 import {
@@ -845,7 +846,10 @@ async function ask(
   } catch (error) {
     signal.throwIfAborted();
     const failure = formatErrorMessage(error);
-    return { failure, requestFailure: captureApiRejection(failure, error) };
+    return {
+      failure,
+      requestFailure: captureApiRejection(failure, error, projectProviderError(error)),
+    };
   }
   signal.throwIfAborted();
   if (reply.stopReason !== "stop") {
@@ -855,11 +859,9 @@ async function ask(
       requestFailure:
         reply.stopReason === "error" || reply.stopReason === "aborted"
           ? {
-              ...captureApiRejection(reply.errorMessage ?? failure, reply.errorBody),
+              ...captureApiRejection(reply.errorMessage ?? failure, reply),
               ...(reply.stopReason === "aborted" ? { aborted: true } : {}),
               responseApi: reply.api,
-              errorCode: reply.errorCode,
-              errorType: reply.errorType,
               ...(reply.requestKey
                 ? { requestKey: reply.requestKey, errorBody: reply.errorBody }
                 : {}),
