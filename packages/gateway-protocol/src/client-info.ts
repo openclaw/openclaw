@@ -107,6 +107,7 @@ export const GATEWAY_CLIENT_CAPS = {
   SESSION_SCOPED_STREAM_DELTAS: "session-scoped-stream-deltas",
   PERSONAL_SESSION_PINS: "personal-session-pins",
   SESSION_SEARCH_MATCH_LINES: "session-search-match-lines",
+  SESSION_RELATED_CHATS: "session-related-chats",
   SESSION_ROW_DELTAS: "session-row-deltas",
   SESSION_EVENT_FIELD_REFS: "session-event-field-refs",
   SHUTDOWN_UPDATE_RUN_ID: "shutdown-update-run-id",

@@ -2,6 +2,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, test, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
 import { notifyPreparedModelRuntimePublication } from "../../agents/prepared-model-runtime.publication-events.js";
 import type { AgentToolGatewayRequestCaller } from "../../agents/tools/in-process-gateway.js";
@@ -695,7 +696,6 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
       batches.push(batch);
       return { hits: batch.length ? [{ index: 0, score: 0.8 }] : [] };
     });
-    const lookup = vi.spyOn(transcriptSearch, "searchSessionTranscripts");
     const request = {
       query: "dripping tap",
       scope: { ...paletteScope, relatedChats: true as const },
@@ -707,7 +707,15 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
       agents: { entries: { main: {} }, defaults: { experimental: { localEmbeddings: true } } },
     });
     setRuntimeConfigSnapshot(enabled.getRuntimeConfig());
-    const result = await search(enabled, identifiedClient(owner), request);
+    const words = { query: request.query, scope: paletteScope };
+    const client = identifiedClient(owner);
+    const legacy = await search(enabled, client, words);
+    client.connect.caps = [GATEWAY_CLIENT_CAPS.SESSION_RELATED_CHATS];
+    const current = await search(enabled, client, words);
+    expect(legacy.payload).not.toHaveProperty("relatedChatsAvailable");
+    expect(current.payload).toEqual({ ...legacy.payload, relatedChatsAvailable: true });
+    const lookup = vi.spyOn(transcriptSearch, "searchSessionTranscripts");
+    const result = await search(enabled, client, request);
     expect(result.ok, result.error?.message).toBe(true);
     expect(batches[0]).toEqual([{ title: "Leaking faucet", text: "How do I fix a slow leak?" }]);
     expect(rank.mock.calls[0]?.[0]).toMatchObject({

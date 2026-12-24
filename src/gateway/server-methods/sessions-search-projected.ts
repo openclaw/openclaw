@@ -298,6 +298,10 @@ export async function searchProjectedSessionTranscripts(params: {
             ...(!relatedChats &&
             !matches.length &&
             refreshed.stores.size > 0 &&
+            hasGatewayClientCap(
+              params.client?.connect.caps,
+              GATEWAY_CLIENT_CAPS.SESSION_RELATED_CHATS,
+            ) &&
             localEmbeddingsEnabled(params.context.getRuntimeConfig())
               ? { relatedChatsAvailable: true as const }
               : {}),

@@ -320,6 +320,7 @@ export async function buildBrowserGatewayConnectPlan({
             ? ["presence-on-demand", "chat-cursor-commands-on-demand", "chat-history-silent-reply"]
             : []),
           "session-search-match-lines",
+          "session-related-chats",
           ...(!nativeAuth
             ? ["session-row-deltas", "session-event-field-refs", "roster-message-bodies-optional"]
             : []),
