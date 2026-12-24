@@ -468,9 +468,10 @@ it.each([false, true])(
         "cron: job execution timed out (last phase: tool-execution-started)",
       );
       if (resolved) {
-        expect(record?.error).not.toContain("while waiting for exec approval");
+        expect(record?.error).not.toContain("while waiting for command approval");
       } else {
-        expect(record?.error).toContain("while waiting for exec approval");
+        expect(record?.error).toContain("while waiting for command approval");
+        expect(record?.error).toContain("have a reviewer available");
       }
       expect(requireJob(state, job.id).state.lastErrorReason).toBe("timeout");
     } finally {
