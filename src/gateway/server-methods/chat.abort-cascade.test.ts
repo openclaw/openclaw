@@ -896,7 +896,7 @@ describe("descendant cascade ownership", () => {
     });
   }
 
-  it.each([
+  it.for([
     "owned",
     "orphan",
     "all foreign",
@@ -909,7 +909,7 @@ describe("descendant cascade ownership", () => {
     "unrepresented worker",
     "represented worker",
     "hidden worker",
-  ])("does not kill or inhibit excluded queued descendants: %s", async (kind) => {
+  ])("does not kill or inhibit excluded queued descendants: %s", async (kind, { signal }) => {
     const worker = kind.includes("worker");
     const late = kind === "late descendant";
     const hidden = ["hidden", "hidden worker", "all foreign hidden"].includes(kind);
@@ -980,7 +980,10 @@ describe("descendant cascade ownership", () => {
     } else {
       await registerChild();
     }
-    const start = vi.fn(async () => {});
+    const dispatched = createDeferred();
+    const start = vi.fn(async () => {
+      dispatched.resolve();
+    });
     queueChild("cascade-ownership", "cascade-queued", "capacity", start);
     const entered = createDeferred();
     const proceed = createDeferred();
@@ -1044,6 +1047,7 @@ describe("descendant cascade ownership", () => {
             "selected queued work does not dispatch during parent partial persistence",
           ).not.toHaveBeenCalled();
         } else {
+          await withinTest(dispatched.promise, signal);
           expect(
             start,
             "foreign/protected/ordinary work must not be held during partial persistence",
