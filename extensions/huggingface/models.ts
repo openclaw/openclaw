@@ -52,6 +52,7 @@ type HFModelEntry = {
     audioInput?: boolean;
   };
   reasoning?: unknown;
+  supported_parameters?: string[];
   providers?: Array<{
     status?: string;
     context_length?: number;
@@ -219,13 +220,24 @@ export async function discoverHuggingfaceModels(
             )
           : entry.reasoning !== undefined && entry.reasoning !== null;
         const bundledModel = catalogById.get(id);
+        // The listing can narrow bundled capabilities, never widen them.
+        const listed =
+          bundledModel &&
+          buildOpenAICompatibleLiveModels([entry], fallback, undefined, undefined, "account")[0];
+        const imageDenied =
+          listed?.input.includes("image") === false ||
+          (Array.isArray(modalities) && !modalities.includes("image"));
+        const reasoningDenied =
+          listed?.reasoning === false ||
+          entry.reasoning === null ||
+          (Array.isArray(entry.supported_parameters) &&
+            !entry.supported_parameters.some((name) =>
+              ["reasoning", "include_reasoning", "reasoning_effort"].includes(name),
+            ));
         const staticModel = bundledModel && {
           ...bundledModel,
-          reasoning: bundledModel.reasoning && entry.reasoning !== null,
-          input:
-            Array.isArray(modalities) && !modalities.includes("image")
-              ? bundledModel.input.filter((input) => input !== "image")
-              : bundledModel.input,
+          reasoning: bundledModel.reasoning && !reasoningDenied,
+          input: bundledModel.input.filter((input) => input !== "image" || !imageDenied),
         };
         const advertisedAudio = evidence.input.includes("audio");
         const model: ModelDefinitionConfig = staticModel

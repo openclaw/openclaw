@@ -317,9 +317,15 @@ it("disables tools whenever an available route explicitly rejects them", async (
 it("honors listed restrictions on bundled models", async () => {
   const bundled = HUGGINGFACE_MODEL_CATALOG.find((model) => model.input.includes("image"));
   assert(bundled?.reasoning);
-  stubModels([{ id: bundled.id, reasoning: null, architecture: { input_modalities: ["text"] } }]);
-  const [model] = await discoverHuggingfaceModels("synthetic-key");
-  expect(model).toMatchObject({ id: bundled.id, reasoning: false, input: ["text"] });
+  for (const denial of [
+    { reasoning: null, architecture: { input_modalities: ["text"] } },
+    { capabilities: { image_input: { supported: false }, thinking: { supported: false } } },
+    { supported_parameters: ["tools"], architecture: { input_modalities: [] } },
+  ]) {
+    stubModels([{ id: bundled.id, ...denial }]);
+    const [model] = await discoverHuggingfaceModels("synthetic-key");
+    expect(model).toMatchObject({ id: bundled.id, reasoning: false, input: ["text"] });
+  }
 
   stubModels([{ id: bundled.id }]);
   const [sparse] = await discoverHuggingfaceModels("synthetic-key");
