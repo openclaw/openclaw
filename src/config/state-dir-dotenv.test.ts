@@ -20,6 +20,11 @@ afterEach(async () => {
 const write = (content: string | Buffer) => fs.writeFile(path.join(dir, ".env"), content);
 const read = () => readStateDirDotEnvFromStateDir(dir).entries;
 
+it("retains the Docker config directory for service installs", async () => {
+  await write("DOCKER_CONFIG=/operator/docker\nDOCKER_HOST=ignored\n");
+  expect(read()).toEqual({ DOCKER_CONFIG: "/operator/docker" });
+});
+
 it("skips values that are unresolved shell variable references", async () => {
   await write(
     [

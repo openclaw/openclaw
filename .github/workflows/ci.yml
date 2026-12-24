@@ -6586,6 +6586,7 @@ jobs:
         id: android-toolchain
         uses: &ci_setup_android ./.ci-harness/.github/actions/setup-android-toolchain
         with:
+          gradle-java-version: "21"
           cache-mode: &android_cache_write ${{ needs.preflight.outputs.cache_write_allowed == 'true' && 'read-write' || needs.preflight.outputs.cache_mode }}
           gradle-cache-key: ${{ matrix.task }}
           install-native-deps: ${{ needs.preflight.outputs.use_compatible_android_ci != 'true' && 'true' || 'false' }}
@@ -6748,6 +6749,7 @@ jobs:
         id: android-toolchain
         uses: *ci_setup_android
         with:
+          gradle-java-version: "21"
           cache-mode: *cache_mode
           install-screenshot-emulators: "true"
           install-native-deps: "true"
@@ -6819,6 +6821,7 @@ jobs:
       - name: Setup Android toolchain
         uses: *ci_setup_android
         with:
+          gradle-java-version: "21"
           cache-mode: *cache_mode
           gradle-cache-mode: *android_cache_write
           gradle-cache-key: access-native
