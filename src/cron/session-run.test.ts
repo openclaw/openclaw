@@ -253,6 +253,47 @@ describe("scheduled session prompts", () => {
     },
   );
 
+  it("does not bind a later send to the preview config when the route is unchanged", async () => {
+    const deliveryPlan = { source: "delivery", mode: "announce", requested: true } as const;
+    const resolvedDelivery = { ok: true, mode: "explicit", ...baseRoute } as const;
+    fixture.delivery.mockResolvedValue({
+      deliveryPlan,
+      resolvedDelivery,
+      deliveryRequested: true,
+      sourceDelivery: resolveCronSourceDeliveryPlan({ deliveryPlan, resolvedDelivery }),
+      deliverySystemPrompt: undefined,
+      messageToolFormatPrompt: undefined,
+    });
+    const { terminal, enqueued } = captureSession();
+    const beforeAttempt = vi.fn(async () => {});
+    const original = fixture.config;
+    const run = runCronSessionTurn({
+      ...input(),
+      deliveryAttemptFence: { beforeAttempt, assertCurrent: () => {} },
+    });
+    try {
+      const options = await awaitGateBeforeSettlement(
+        enqueued.promise,
+        run,
+        "settled before enqueue",
+      );
+      const fence = options.scheduledAutomation?.deliveryAttemptFence;
+      assert(fence?.prepare);
+      await fence.prepare();
+      expect(beforeAttempt).not.toHaveBeenCalled();
+      fixture.config = { ...original };
+      fence.assertCurrent();
+      await fence.beforeAttempt();
+      expect(beforeAttempt).toHaveBeenCalledOnce();
+      fixture.config = { ...original };
+      expect(() => fence.assertCurrent()).toThrow("policy changed before send");
+    } finally {
+      fixture.config = original;
+      terminal.resolve({ status: "completed", executionStarted: true, delivered: false });
+      await run;
+    }
+  });
+
   it("resolves store off-thread before submitting localized job context", async () => {
     await withOpenClawTestState({ label: "cron-session-store-path" }, async (state) => {
       const storePath = state.statePath("cron", "jobs.json");
