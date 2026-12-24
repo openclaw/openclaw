@@ -898,9 +898,9 @@ it.each([
 ])("offers earlier versions of a %s (%s) with %i saved", async (kind, lifecycle, count) => {
   const saved = { id: "fictional_garden", path: "fictional-garden.md", provenance: "agent" };
   const current =
-    "<!-- Dec\n-->\n## State\nTwelve beds.\n## No\n## Yes\n- Ada\n## Allergies\n- None\n## Likes\n- Peanuts\n## Guests\n- Confirmed\n  - Bob\n## Tools\n- [Shed](old.md)\n## Care\nSow.\nWater.\n";
+    "## State\nTwelve beds.\n\n## Notes\n- a\n- b\n- c\n- d\n- e\n- f\n- [Shed](old.md)\n";
   const older =
-    "<!-- Nov\n-->\n## State\nEight beds.\n## No\n- Ada\n## Yes\n## Allergies\n- Peanuts\n## Guests\n- Declined\n  - Bob\n## Tools\n- [Shed](new.md)\n## Care\nSow.\n\nWater.\n";
+    "## State\nEight beds.\n\n## Notes\n- a\n- b\n- c\n- d\n- e\n- f\n- [Shed](new.md)\n";
   const pages = [{ attemptedChars: 30000, budgetChars: 24000 }];
   const saves = [
     () => {
@@ -984,7 +984,7 @@ it.each([
     expect($(".knowledge-entity-header h2")!.textContent).toBe("Old garden");
     expect($(".knowledge-entity-grid")!.hidden).toBe(true);
     expect($(".knowledge-inline-facts")!.hidden).toBe(true);
-    expect($(".knowledge-content pre")!.textContent).toContain("Old name");
+    expect($(".knowledge-technical-details pre")!.textContent).toContain("Old name");
     expect(request).toHaveBeenCalledWith(
       "plugins.sessionAction",
       expect.objectContaining({ payload: expect.objectContaining({ sequence: 1 }) }),
@@ -1003,40 +1003,9 @@ it.each([
       HTMLDialogElement.prototype.showModal = () => {};
       HTMLDialogElement.prototype.close = () => {};
       restore.click();
-      expect(
-        [...document.querySelectorAll("dialog strong, dialog del, dialog ins")].map(
-          (node) => node.textContent,
-        ),
-      ).toEqual([
-        "− Fictional garden",
-        "− <!-- Dec -->",
-        "+ Old garden",
-        "+ <!-- Nov -->",
-        "State",
-        "− Twelve beds.",
-        "+ Eight beds.",
-        "No",
-        "+ Ada",
-        "Yes",
-        "− Ada",
-        "Allergies",
-        "− None",
-        "+ Peanuts",
-        "− Likes",
-        "− Peanuts",
-        "Guests",
-        "− Confirmed",
-        "− Confirmed › Bob",
-        "+ Declined",
-        "+ Declined › Bob",
-        "Tools",
-        "− [Shed](old.md)",
-        "+ [Shed](new.md)",
-        "Care",
-        "− Sow. Water.",
-        "+ Sow.",
-        "+ Water.",
-      ]);
+      expect($("dialog pre")!.textContent).toBe(
+        "− title: Fictional garden\n+ title: Old garden\n  ## State\n− Twelve beds.\n+ Eight beds.\n  \n  ## Notes\n  - a\n…\n  - d\n  - e\n  - f\n− - [Shed](old.md)\n+ - [Shed](new.md)\n  \n",
+      );
       update({ record: "" });
       expect($("dialog")).toBeNull();
       expect(calls).not.toContain("save_page");

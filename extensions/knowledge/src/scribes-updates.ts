@@ -1,6 +1,6 @@
 import type { Page } from "./page-context.js";
 import { button, el } from "./page-dom.js";
-import { changedLine, changedLines, openConfirmDialog } from "./scribe-dialog.js";
+import { changedLines, openConfirmDialog } from "./scribe-dialog.js";
 import { needsUpdate, updateScribe } from "./scribes-actions.js";
 import type { ScribeJob, ScribeSnapshot } from "./scribes-state.js";
 
@@ -74,10 +74,32 @@ export function replacementButton(
   return control;
 }
 
-export function messageDiff(before: string, after: string) {
+export function messageDiff(before: string, after: string, context = 0) {
   const diff = el("pre", undefined, "scribe-prompt-text scribe-update-message");
-  for (const { kind, text } of changedLines(before.split("\n"), after.split("\n"))) {
-    diff.append(changedLine(kind, `${text}\n`));
+  const lines = changedLines(before, after);
+  let last = -1;
+  for (const [at, line] of lines.entries()) {
+    if (
+      lines.slice(Math.max(0, at - context), at + context + 1).every(({ kind }) => kind === "same")
+    ) {
+      continue;
+    }
+    if (context && at > last + 1) {
+      diff.append("…\n");
+    }
+    last = at;
+    if (line.kind === "same") {
+      diff.append(`  ${line.text}\n`);
+      continue;
+    }
+    const removed = line.kind === "removed";
+    diff.append(
+      el(
+        removed ? "del" : "ins",
+        `${removed ? "−" : "+"} ${line.text}\n`,
+        removed ? "scribe-diff-removed" : "scribe-diff-added",
+      ),
+    );
   }
   return diff;
 }

@@ -706,7 +706,9 @@ export function openConfirmDialog(
   return frame.dialog;
 }
 
-export function changedLines(a: string[], b: string[]) {
+export function changedLines(before: string, after: string) {
+  const a = before.split("\n"),
+    b = after.split("\n");
   const common = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
@@ -716,12 +718,12 @@ export function changedLines(a: string[], b: string[]) {
           : Math.max(common[i + 1]![j]!, common[i]![j + 1]!);
     }
   }
-  const lines: { kind: "removed" | "added"; text: string }[] = [];
+  const lines: { kind: "same" | "removed" | "added"; text: string }[] = [];
   let i = 0,
     j = 0;
   while (i < a.length || j < b.length) {
     if (i < a.length && j < b.length && a[i] === b[j]) {
-      i++;
+      lines.push({ kind: "same", text: a[i++]! });
       j++;
     } else if (i < a.length && (j === b.length || common[i + 1]![j]! >= common[i]![j + 1]!)) {
       lines.push({ kind: "removed", text: a[i++]! });
@@ -731,8 +733,3 @@ export function changedLines(a: string[], b: string[]) {
   }
   return lines;
 }
-
-export const changedLine = (kind: "removed" | "added", text: string) =>
-  kind === "removed"
-    ? el("del", `− ${text}`, "scribe-diff-removed")
-    : el("ins", `+ ${text}`, "scribe-diff-added");

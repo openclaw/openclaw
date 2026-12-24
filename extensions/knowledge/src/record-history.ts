@@ -17,57 +17,13 @@ import {
   type History,
   type RecordDetail,
 } from "./page-dom.js";
-import { changedLine, changedLines, dialogFrame, show as openDialog } from "./scribe-dialog.js";
+import { dialogFrame, show as openDialog } from "./scribe-dialog.js";
+import { messageDiff } from "./scribes-updates.js";
 import { foldTimeline } from "./timeline-fold.js";
 import { icon } from "./ui-icons.js";
 
 type Revision = FeatureOutput<FullOutputContract, "revision">;
 type Version = History["entries"][number] & { title: string; raw: string; body: string };
-
-const HEADING = /^(#{1,6})\s/;
-const SOFT_BREAK = /^(?![#`~|])(.*\S)[ \t]*\r?\n(?!\s*(?:[-*+]\s|\d+[.)]\s|[#>|<`~]|$))/gm;
-function outline({ title, body }: Version) {
-  let path: { level: number; line: string }[] = [];
-  const lines = withoutTitleHeading(body, title).replace(SOFT_BREAK, "$1 ").split("\n");
-  return [
-    title,
-    ...lines
-      .map((line) => line.trimEnd())
-      .filter(Boolean)
-      .map((line) => {
-        const level = HEADING.exec(line)?.[1]!.length ?? 10 + line.search(/\S/);
-        path = [...path.filter((parent) => parent.level < level), { level, line }];
-        return path.map((row) => row.line).join("\n");
-      }),
-  ];
-}
-
-const plain = (path: string[]) =>
-  path.map((line) => line.trim().replace(/^(?:#+|[-*+])\s+|\*\*/g, "")).join(" › ");
-function changes(current: Version, saved: Version) {
-  const groups = new Map<string, Record<"heading" | "removed" | "added", HTMLElement[]>>();
-  for (const { kind, text } of changedLines(outline(current), outline(saved))) {
-    const path = text.split("\n"),
-      headings = path.filter((line) => HEADING.test(line)),
-      items = path.slice(headings.length),
-      key = headings.join("\n"),
-      group = groups.get(key) ?? {
-        heading: key ? [el("strong", plain(headings))] : [],
-        removed: [],
-        added: [],
-      };
-    groups.set(key, group);
-    if (!items.length) {
-      group.heading = [];
-    }
-    group[kind].push(changedLine(kind, plain(items.length ? items : headings)));
-  }
-  return [...groups.values()].map(({ heading, removed, added }) => {
-    const group = el("div");
-    group.append(...heading, ...removed, ...added);
-    return group;
-  });
-}
 
 function restoreDialog(
   { s, feature, load, errorText }: Page,
@@ -78,7 +34,11 @@ function restoreDialog(
   const { dialog, body, feedback, footer, close } = dialogFrame(
     t("knowledge.record.restore.title", { date: versionDate(at) }),
   );
-  body.append(...changes(current, saved));
+  const text = ({ title, body: page }: Version) =>
+    current.title === saved.title ? page : `title: ${title}\n${page}`;
+  const diff = messageDiff(text(current), text(saved), 3);
+  diff.style.maxHeight = "none";
+  body.append(diff);
   const request = {
     requestId: crypto.randomUUID(),
     expectedVaultId: s.expectedVault,
@@ -269,7 +229,7 @@ export function versionMenu(
     );
     if (current && body.length <= BODY_INPUT_MAX_CHARS) {
       versions = { current, saved };
-      restore.hidden = outline(saved).join("\n") === outline(current).join("\n");
+      restore.hidden = title === current.title && body === current.body;
     }
   }
   const control = el("span", undefined, "knowledge-version-control");
