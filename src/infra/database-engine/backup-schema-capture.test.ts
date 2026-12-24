@@ -96,16 +96,22 @@ const schemaExists = async (client: Client, schema: string) =>
   (await client.query("SELECT to_regnamespace($1) IS NOT NULL AS present", [schema])).rows[0]
     .present as boolean;
 
-async function withSeededWorkboard(run: (seeded: Seeded) => Promise<void>) {
-  assert(connection);
+async function withSeededWorkboard(
+  run: (seeded: Seeded) => Promise<void>,
+  fixtureConnection = connection,
+) {
+  assert(fixtureConnection);
   await withOpenClawTestState({ scenario: "minimal", prefix: "pg-schema-" }, async (state) => {
-    const client = new Client({ connectionString: connection });
+    const client = new Client({ connectionString: fixtureConnection });
     const namespace = `backup_${randomUUID().replaceAll("-", "")}`;
     const namespaces = new Set([namespace]);
     const storeId = randomUUID();
     const anchorPath = state.statePath("plugins", "workboard", "workboard.sqlite");
     const config: OpenClawConfig = {
-      database: { families: { workboard: { engine: "postgres" } }, postgres: { connection } },
+      database: {
+        families: { workboard: { engine: "postgres" } },
+        postgres: { connection: fixtureConnection },
+      },
       plugins: { entries: { workboard: { enabled: true } } },
     };
     await state.writeConfig(config);
@@ -676,11 +682,12 @@ it.skipIf(!connection)("keeps the new Doctor capture and warns when retention cl
 async function captureDoctorServer(
   seeded: Pick<Seeded, "anchorPath" | "namespaces">,
   maintenance = { assertAdmission() {} },
+  captureConnection = connection,
 ) {
-  assert(connection);
+  assert(captureConnection);
   const result = await backupDoctorPostgresMigration(
     seeded.anchorPath,
-    { connection, schemaPrefix: "openclaw", serverRecoveryCaptures: true },
+    { connection: captureConnection, schemaPrefix: "openclaw", serverRecoveryCaptures: true },
     maintenance,
   );
   const directory = savedDirectory(result.changes);
@@ -1086,6 +1093,85 @@ it.skipIf(!connection)(
       },
       { signal: new AbortController().signal },
     );
+  },
+);
+
+it.skipIf(!connection).each(["initial prune", "after verification"])(
+  "defers automatic retirement on one connection and retries on the next capture (%s)",
+  async (phase) => {
+    assert(connection);
+    const admin = new Client({ connectionString: connection });
+    const role = `oc_prune_${randomUUID().replaceAll("-", "")}`;
+    const url = new URL(connection);
+    url.username = role;
+    url.password = "";
+    await admin.connect();
+    const database = admin.escapeIdentifier(
+      (await admin.query("SELECT current_database() AS name")).rows[0].name,
+    );
+    try {
+      await admin.query(
+        `CREATE ROLE "${role}" LOGIN; GRANT CREATE ON DATABASE ${database} TO "${role}"`,
+      );
+      await withSeededWorkboard(async (seeded) => {
+        const capture = () => captureDoctorServer(seeded, undefined, url.toString());
+        const expired = await capture();
+        await dateCapture(expired.directory, "2000-01-01T00:00:00.000Z");
+        const run = () => withDoctorRetention({ maxAgeDays: 1 }, capture);
+        const limit = () => admin.query(`ALTER ROLE "${role}" CONNECTION LIMIT 2`);
+        const interrupted = phase === "initial prune" ? await capture() : undefined;
+        const staged =
+          interrupted &&
+          databaseBackup.retiringPostgresCapturePath(interrupted.directory, interrupted.schema);
+        const verify = databaseBackup.verifyPostgresCaptureRows;
+        const check = vi.spyOn(databaseBackup, "verifyPostgresCaptureRows");
+        if (interrupted && staged) {
+          await fs.rename(interrupted.directory, staged);
+          await limit();
+        } else {
+          check.mockImplementationOnce(async (...args) => {
+            await verify(...args);
+            await limit();
+          });
+        }
+        const saved = await run().finally(() => check.mockRestore());
+        expect(await present(expired.directory)).toBe(true);
+        if (staged) {
+          expect(await present(path.join(staged, "manifest.json"))).toBe(true);
+          expect(await present(path.join(staged, "anchor.sqlite"))).toBe(true);
+        }
+        expect(saved.cleanupWarnings).toEqual([
+          expect.stringContaining(staged ?? expired.directory),
+        ]);
+        expect(saved.cleanupWarnings[0]).toContain("second connection");
+        expect(saved.cleanupWarnings[0]).toContain("next Doctor capture");
+        expect(saved.changes).toEqual([
+          expect.stringContaining("Saved pre-migration PostgreSQL backup"),
+        ]);
+        const older = interrupted ? [expired, interrupted] : [expired];
+        for (const copy of [...older, saved]) {
+          expect(await schemaExists(admin, copy.schema)).toBe(true);
+        }
+        await admin.query(`ALTER ROLE "${role}" CONNECTION LIMIT 3`);
+        const retried = await run();
+        expect(retried.cleanupWarnings).toEqual([]);
+        expect(await present(expired.directory)).toBe(false);
+        if (staged) {
+          expect(await present(staged)).toBe(false);
+        }
+        for (const copy of older) {
+          expect(await schemaExists(admin, copy.schema)).toBe(false);
+        }
+        for (const copy of [saved, retried]) {
+          expect(await schemaExists(admin, copy.schema)).toBe(true);
+        }
+      }, url.toString());
+    } finally {
+      await admin.query(
+        `REVOKE CREATE ON DATABASE ${database} FROM "${role}"; DROP ROLE "${role}"`,
+      );
+      await admin.end();
+    }
   },
 );
 
@@ -1578,10 +1664,14 @@ it.skipIf(!connection)(
       expect(await schemaExists(admin, schemas.manual)).toBe(true);
       warn.mockClear();
       await expect(reclaim(new AbortController().signal)).resolves.toEqual([schemas.manual]);
-      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining(staged),
+        expect.objectContaining({ message: expect.stringContaining("second connection") }),
+      );
       warn.mockClear();
       await expect(reclaim()).resolves.toEqual([]);
-      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledOnce();
       expect(await fs.readFile(manifest, "utf8")).toBe("retained");
       expect(await schemaExists(admin, schemas.staged)).toBe(true);
       expect(await schemaExists(admin, schemas.marked)).toBe(true);

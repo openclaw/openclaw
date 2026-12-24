@@ -318,6 +318,8 @@ export async function pruneOrphanedPostgresCaptures(
     signal?: AbortSignal;
     assertCurrent: () => void | Promise<void>;
     manualOnly?: boolean;
+    selected?: ReadonlyMap<string, string>;
+    deferred?: Set<string>;
     dropped?: string[];
     retired?: string[];
     retained?: Map<string, string>;
@@ -345,6 +347,7 @@ export async function pruneOrphanedPostgresCaptures(
     "SELECT nspname AS schema, obj_description(oid, 'pg_namespace') AS note FROM pg_namespace WHERE nspname ~ '^restore_[a-f0-9]{32}$' AND pg_has_role(nspowner, 'USAGE') AND obj_description(oid, 'pg_namespace') IS NOT NULL",
   );
   const dropped = params.dropped ?? [];
+  const deferred = params.deferred ?? new Set<string>();
   const prefixHash = createHash("sha256").update(params.directoryPrefix).digest("hex");
   for (const { schema, note } of marked.rows) {
     params.signal?.throwIfAborted();
@@ -370,13 +373,16 @@ export async function pruneOrphanedPostgresCaptures(
       continue;
     }
     const directory = `${params.directoryPrefix}${capture.captureId}.postgres.bak`;
+    if (params.selected && params.selected.get(directory) !== schema) {
+      continue;
+    }
     let cleanupTarget = directory;
     try {
       const existing = await fs.lstat(directory).catch(ignoreMissingPath);
-      if (
-        (existing && !params.retained) ||
-        (!existing && params.protectedSchemas?.includes(schema))
-      ) {
+      if (params.selected ? !existing?.isDirectory() : existing && !params.retained) {
+        continue;
+      }
+      if ((!existing || params.selected) && params.protectedSchemas?.includes(schema)) {
         continue;
       }
       const retired = retiringPostgresCapturePath(directory, schema);
@@ -384,29 +390,33 @@ export async function pruneOrphanedPostgresCaptures(
       if (pending) {
         cleanupTarget = retired;
       }
+      const automatic = Boolean(params.selected || pending) || capture.retiring === true;
+      if (params.manualOnly && (existing || automatic)) {
+        deferred.add(existing && params.retained ? path.dirname(directory) : cleanupTarget);
+        continue;
+      }
       const meta = await client
         .query<{ store_id: string }>(`SELECT store_id FROM "${schema}".openclaw_schema_meta`)
         .catch((error: unknown) => {
           params.signal?.throwIfAborted();
-          if (existing) {
+          if (existing && params.retained) {
             return undefined;
           }
           throw error;
         });
       if (meta?.rows.length === 1 && meta.rows[0]!.store_id === params.storeId) {
-        if (existing) {
-          params.retained?.set(directory, schema);
+        if (existing && params.retained) {
+          params.retained.set(directory, schema);
           continue;
         }
         const parent = path.dirname(directory);
-        const automatic = Boolean(pending) || capture.retiring === true;
-        if (automatic && params.manualOnly) {
-          throw new Error(
-            "Automatic PostgreSQL retirement requires a second connection for cancellation.",
-          );
+        if (params.selected) {
+          await assertCurrent();
+          await fs.rename(directory, retired);
+          cleanupTarget = retired;
         }
-        if (pending) {
-          if (!pending.isDirectory()) {
+        if (params.selected || pending) {
+          if (pending && !pending.isDirectory()) {
             throw new Error(`Unexpected PostgreSQL retirement path: ${retired}`);
           }
           await syncPostgresCaptureParent(parent);
@@ -444,6 +454,15 @@ export async function pruneOrphanedPostgresCaptures(
       }
       params.warn(cleanupTarget, error);
     }
+  }
+  if (deferred.size > 0) {
+    const error = new Error(
+      "Automatic PostgreSQL retirement deferred: a second connection is required for cancellation",
+    );
+    if (!params.warn) {
+      throw error;
+    }
+    params.warn([...deferred].join(", "), error);
   }
   return dropped;
 }

@@ -15,7 +15,6 @@ import {
   capturePostgresBackup,
   fingerprintPostgresBackup,
   prunePostgresSchemaCaptures,
-  retiringPostgresCapturePath,
   syncPostgresCaptureParent,
   verifyMatchedPostgresBackup,
   verifyPostgresCaptureRows,
@@ -28,7 +27,7 @@ import {
 
 const DAY_MS = 86_400_000;
 
-async function retireExpiredServerCaptures(params: {
+async function selectExpiredServerCaptures(params: {
   sourcePath: string;
   newest: string;
   config: Parameters<typeof verifyPostgresCaptureRows>[0];
@@ -36,8 +35,6 @@ async function retireExpiredServerCaptures(params: {
   retained: Map<string, string>;
   retention: DoctorPostgresRetention;
   signal?: AbortSignal;
-  assertCurrent: () => Promise<void>;
-  staged: string[];
   warn: (target: string, error: unknown) => void;
 }) {
   const { sourcePath, newest, storeId, retention, signal, warn } = params;
@@ -111,6 +108,7 @@ async function retireExpiredServerCaptures(params: {
   }
   const now = Date.now();
   captures.sort((a, b) => b.createdAt - a.createdAt || a.directory.localeCompare(b.directory));
+  const selected = new Map<string, string>();
   let slots = (limits.maxEntries ?? Infinity) - protectedNames.size;
   for (const { directory, schema, createdAt } of captures) {
     signal?.throwIfAborted();
@@ -129,14 +127,12 @@ async function retireExpiredServerCaptures(params: {
         slots--;
         continue;
       }
-      await params.assertCurrent();
-      const target = retiringPostgresCapturePath(directory, schema);
-      await fs.rename(directory, target);
-      params.staged.push(target);
+      selected.set(directory, schema);
     } catch (error) {
       warn(directory, error);
     }
   }
+  return selected;
 }
 
 class CaptureCustodyError extends Error {}
@@ -175,7 +171,7 @@ export async function backupDoctorPostgresMigration(
   const config = { database: { engine: "postgres" as const, postgres: input } };
   const cleanupWarnings: string[] = [];
   const pruned: string[] = [];
-  const staged: string[] = [];
+  const deferred = new Set<string>();
   const retired: string[] = [];
   const warn = (target: string, error: unknown) => {
     signal?.throwIfAborted();
@@ -192,7 +188,7 @@ export async function backupDoctorPostgresMigration(
     (retention.limits.maxEntries !== undefined || retention.limits.maxAgeDays !== undefined)
       ? new Map<string, string>()
       : undefined;
-  const prune = async (inventory?: Map<string, string>) => {
+  const prune = async (selected?: ReadonlyMap<string, string>) => {
     const protectedCopies = retention?.protectedCopies.get(anchor.storeId);
     await prunePostgresSchemaCaptures(config, {
       ...anchor,
@@ -201,16 +197,18 @@ export async function backupDoctorPostgresMigration(
       assertCurrent,
       dropped: pruned,
       retired,
-      retained: inventory,
+      retained: selected ? undefined : retained,
+      selected,
+      deferred,
       protectedSchemas: protectedCopies && [protectedCopies.schema, protectedCopies.latestSchema],
       warn,
     }).catch((error: unknown) => {
-      inventory?.clear();
-      warn(staged.length ? staged.join(", ") : sourcePath, error);
+      retained?.clear();
+      warn(sourcePath, error);
     });
     await assertCurrent();
   };
-  await prune(retained);
+  await prune();
   const before = hasUpdateDoctorMigrationCapture()
     ? undefined
     : await fingerprintPostgresBackup(sourcePath, config);
@@ -247,8 +245,8 @@ export async function backupDoctorPostgresMigration(
       latestSchema: verified.schema,
     });
   }
-  if (manifest.carrier === "postgres-schema" && retention && retained) {
-    await retireExpiredServerCaptures({
+  if (manifest.carrier === "postgres-schema" && retention && retained && deferred.size === 0) {
+    const selected = await selectExpiredServerCaptures({
       sourcePath,
       newest: directory,
       config,
@@ -256,13 +254,11 @@ export async function backupDoctorPostgresMigration(
       retained,
       retention,
       signal,
-      assertCurrent,
-      staged,
       warn,
     }).catch((error: unknown) => warn(sourcePath, error));
     await assertCurrent();
-    if (staged.length > 0) {
-      await prune();
+    if (selected && selected.size > 0) {
+      await prune(selected);
     }
   }
   return {
