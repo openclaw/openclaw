@@ -56,6 +56,7 @@ openclaw backup record --status ok --target host-restic --bytes 1048576
 - Existing files are never overwritten. You cannot write the archive inside a directory it backs up.
 - Each database is consistent on its own, but the archive is not one snapshot across all databases and config.
 - If a file changes during the backup, the command can fail. Retry when the workspace is idle.
+- On macOS and Linux, backup creation stops if a backslash in a name would become a directory separator on restore. Rename the reported file or directory (for example, `Planning\Q4.md` to `Planning-Q4.md`), then rerun the backup and verify it. Check scheduled offsite jobs for missed uploads.
 
 ### Verify an archive
 

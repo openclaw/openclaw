@@ -392,6 +392,10 @@ it.each<AdmissionCase>([
 it("retains a verified canonical backup before permitting the normal schema migration", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const f = await legacyAgentFixture(true);
+    const unrelated = path.join(resolveStateDir(), "Planning\\Q4.md");
+    if (path.sep === "/") {
+      fs.writeFileSync(unrelated, "notes");
+    }
     const config = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
     config.agents = {
       ...config.agents,
@@ -450,6 +454,17 @@ it("retains a verified canonical backup before permitting the normal schema migr
     expect(fs.existsSync(backup.archivePath)).toBe(true);
     const restoredRoot = state.path("restored");
     await backupRestoreCommand(runtime(), { archive: backup.archivePath, target: restoredRoot });
+    if (path.sep === "/") {
+      expect(fs.readFileSync(unrelated, "utf8")).toBe("notes");
+      expect(backup.skipped).toContainEqual(
+        expect.objectContaining({ reason: "nonportable", sourcePath: fs.realpathSync(unrelated) }),
+      );
+      expect(
+        fs.existsSync(
+          path.join(restoredRoot, buildBackupArchivePath(backup.archiveRoot, unrelated)),
+        ),
+      ).toBe(false);
+    }
     expect(
       fs.readFileSync(
         path.join(restoredRoot, buildBackupArchivePath(backup.archiveRoot, state.configPath)),

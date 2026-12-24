@@ -95,6 +95,7 @@ export type BackupCreateOptions = {
   preferHomeOutput?: boolean;
   dryRun?: boolean;
   includeWorkspace?: boolean;
+  agentSchemaRecovery?: true;
   excludeWorktreeTemplates?: boolean;
   excludeMigrationBackups?: boolean;
   onlyConfig?: boolean;
@@ -524,7 +525,7 @@ async function createBackupArchiveAttempt(
 
     const tar = await loadTarRuntime();
     const gatewayLockDir = resolveGatewayLockDir(plan.stateDir);
-    const skippedEntries = new Map<string, "volatile" | "vanished">();
+    const skippedEntries = new Map<string, "volatile" | "vanished" | "nonportable">();
     const opaqueSqliteSourcePaths = new Map<string, "archived" | "skipped">();
     const deferredContentChecks = stateSqliteBackup.deferredContentChecks;
     const archivedContentChecks = new Map(
@@ -595,6 +596,22 @@ async function createBackupArchiveAttempt(
       if (sqliteSourceKind === "sqlite" && (entryStat.isFile() || entryStat.isSymbolicLink())) {
         throw new BackupSqliteSourceAppearedError(stripSqliteSidecarSuffix(resolvedEntryPath));
       }
+      if (
+        path.sep === "/" &&
+        inventoryPath.includes("\\") &&
+        result.assets.some(
+          ({ sourcePath: root }) =>
+            isPathInside(root, inventoryPath) && path.relative(root, inventoryPath).includes("\\"),
+        )
+      ) {
+        if (opts.agentSchemaRecovery && !requiredSourcePaths.has(resolvedEntryPath)) {
+          skippedEntries.set(resolvedEntryPath, "nonportable");
+          return false;
+        }
+        throw new Error(
+          `Backup cannot preserve a literal backslash in a name: ${inventoryPath}. Rename it and retry.`,
+        );
+      }
       if (sqliteSourceKind === "opaque" && entryStat.isFile()) {
         opaqueSqliteSourcePaths.set(resolvedEntryPath, "archived");
       }
@@ -606,7 +623,7 @@ async function createBackupArchiveAttempt(
       runTar: async (attemptTempArchivePath) => {
         const visitedClientDirectories = new Set<string>();
         for (const [sourcePath, reason] of skippedEntries) {
-          if (reason === "volatile") {
+          if (reason !== "vanished") {
             skippedEntries.delete(sourcePath);
           }
         }
@@ -657,19 +674,6 @@ async function createBackupArchiveAttempt(
                 onEntry: (sourcePath, header) => {
                   skippedEntries.delete(sourcePath);
                   const archiveSource = sourcePathRemaps.get(sourcePath) ?? sourcePath;
-                  if (
-                    path.sep === "/" &&
-                    archiveSource.includes("\\") &&
-                    result.assets.some(
-                      ({ sourcePath: root }) =>
-                        isPathInside(root, archiveSource) &&
-                        path.relative(root, archiveSource).includes("\\"),
-                    )
-                  ) {
-                    throw new Error(
-                      `Backup cannot preserve a literal backslash in a name: ${archiveSource}. Rename it and retry.`,
-                    );
-                  }
                   const archiveEntryPath = buildBackupArchivePath(archiveRoot, archiveSource);
                   if (header.type === "SymbolicLink") {
                     const { external, ...link } = recordArchiveSymbolicLink({
