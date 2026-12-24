@@ -102,7 +102,7 @@ describe("agents skills panel (browser)", () => {
 
   it("keeps missing inherited skills when Reset completes during Refresh", async () => {
     const pending = deferred<SkillStatusReport>();
-    const done = deferred<void>();
+    const done = deferred();
     const defaults = { skills: ["weather-lite"] };
     const view = mountSkills([createSkill({ name: "calendar" })], {
       configForm: { agents: { defaults, entries: { main: { skills: ["weather-lite"] } } } },

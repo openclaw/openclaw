@@ -196,11 +196,6 @@ function AgentSkillsContent(
       {!params.report && !params.pending ? (
         <InlineAlert tone="info">{t("agents.skillsPanel.loadAgent")}</InlineAlert>
       ) : undefined}
-      <Show when={missing().length > 0}>
-        <InlineAlert tone="warning">
-          {t("agents.skillsPanel.missing", { items: missing().join(", ") })}
-        </InlineAlert>
-      </Show>
       {params.readError ? (
         <InlineAlert tone="danger">{params.readError}</InlineAlert>
       ) : (
@@ -352,6 +347,11 @@ function AgentSkillsContent(
           </div>
         )}
       </SettingsSection>
+      <Show when={missing().length > 0}>
+        <InlineAlert tone="warning">
+          {t("agents.skillsPanel.missing", { items: missing().join(", ") })}
+        </InlineAlert>
+      </Show>
     </>
   );
 }
