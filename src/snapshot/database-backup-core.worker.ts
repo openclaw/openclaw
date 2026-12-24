@@ -324,6 +324,22 @@ export async function pruneOrphanedPostgresCaptures(
     warn?: (directory: string, error: unknown) => void;
   },
 ) {
+  const assertCurrent = async () => {
+    await params.assertCurrent();
+    params.signal?.throwIfAborted();
+  };
+  const commit = async (change: () => Promise<unknown>) => {
+    await client.query("BEGIN; SET LOCAL synchronous_commit = on");
+    try {
+      await assertCurrent();
+      await change();
+      await assertCurrent();
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    }
+  };
   const marked = await client.query<{ schema: string; note: string }>(
     "SELECT nspname AS schema, obj_description(oid, 'pg_namespace') AS note FROM pg_namespace WHERE nspname ~ '^restore_[a-f0-9]{32}$' AND pg_has_role(nspowner, 'USAGE') AND obj_description(oid, 'pg_namespace') IS NOT NULL",
   );
@@ -393,38 +409,30 @@ export async function pruneOrphanedPostgresCaptures(
               ...marker,
               openclawCapture: { ...capture, retiring: true },
             });
-            await params.assertCurrent();
-            await client.query(
-              `COMMENT ON SCHEMA "${schema}" IS ${client.escapeLiteral(retirementNote)}`,
+            await commit(() =>
+              client.query(
+                `COMMENT ON SCHEMA "${schema}" IS ${client.escapeLiteral(retirementNote)}`,
+              ),
             );
           }
           for (const file of ["manifest.json", "anchor.sqlite"]) {
-            await params.assertCurrent();
+            await assertCurrent();
             await fs.unlink(path.join(retired, file)).catch(ignoreMissingPath);
           }
-          await params.assertCurrent();
+          await assertCurrent();
           await fs.rmdir(retired);
         }
         if (automatic) {
           await syncPostgresCaptureParent(parent);
         }
-        await client.query("BEGIN");
-        try {
-          await params.assertCurrent();
-          await discardPostgresNamespace(client, schema);
-          await params.assertCurrent();
-          params.signal?.throwIfAborted();
-          await client.query("COMMIT");
-        } catch (error) {
-          await client.query("ROLLBACK").catch(() => {});
-          throw error;
-        }
+        await commit(() => discardPostgresNamespace(client, schema));
         dropped.push(schema);
         if (automatic) {
           params.retired?.push(directory);
         }
       }
     } catch (error) {
+      params.signal?.throwIfAborted();
       if (!params.warn) {
         throw error;
       }

@@ -355,7 +355,7 @@ export async function prunePostgresSchemaCaptures(
     config,
     (client) => pruneOrphanedPostgresCaptures(client, params),
     undefined,
-    { signal: params.signal },
+    { signal: params.signal, allowSingleConnection: true },
   );
 }
 

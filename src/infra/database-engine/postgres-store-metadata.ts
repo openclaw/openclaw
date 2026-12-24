@@ -1,4 +1,5 @@
 import type { Client } from "pg";
+import { hasErrnoCode } from "../errno.js";
 import { quoteSqliteIdentifier as quote } from "../sqlite-schema-sql.js";
 import { POSTGRES_LOCK_TIMEOUT_MS, POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "./policy.js";
 import { listDatabaseEngineStores } from "./registry.js";
@@ -10,10 +11,15 @@ export class DatabasePortDataError extends Error {}
 export async function withPostgresConnection<T>(
   input: NonNullable<DatabaseEngineInput>,
   run: (client: Client) => Promise<T>,
-  options?: { connectionTimeoutMillis?: number; query_timeout?: number; signal?: AbortSignal },
+  options?: {
+    connectionTimeoutMillis?: number;
+    query_timeout?: number;
+    signal?: AbortSignal;
+    allowSingleConnection?: boolean;
+  },
 ): Promise<T> {
   const { Client } = await import("pg");
-  const { signal, ...connectionOptions } = options ?? {};
+  const { signal, allowSingleConnection, ...connectionOptions } = options ?? {};
   signal?.throwIfAborted();
   const client = new Client({
     connectionString: input.connection,
@@ -64,15 +70,31 @@ export async function withPostgresConnection<T>(
     await client.connect();
     signal?.throwIfAborted();
     if (control && signal) {
-      await control.connect();
-      signal.throwIfAborted();
-      const result = await client.query<Backend>(
-        "SELECT pid, backend_start::text AS started FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+      const connected = await control.connect().then(
+        () => true,
+        (error: unknown) => {
+          if (!allowSingleConnection || !hasErrnoCode(error, "53300")) {
+            throw error;
+          }
+          return false;
+        },
       );
-      backend = result.rows[0];
       signal.throwIfAborted();
-      if (!backend) {
-        throw new DatabasePortDataError("Cannot identify the PostgreSQL backend for cancellation.");
+      if (connected) {
+        const result = await client.query<Backend>(
+          "SELECT pid, backend_start::text AS started FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+        );
+        backend = result.rows[0];
+        signal.throwIfAborted();
+        if (!backend) {
+          throw new DatabasePortDataError(
+            "Cannot identify the PostgreSQL backend for cancellation.",
+          );
+        }
+      } else {
+        await client.query("SET statement_timeout = '1s'");
+        signal.removeEventListener("abort", abort);
+        signal.throwIfAborted();
       }
     }
     const result = await run(client);

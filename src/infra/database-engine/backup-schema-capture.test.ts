@@ -1058,6 +1058,36 @@ it.skipIf(!connection)("reclaims a manually removed capture without directory sy
   }),
 );
 
+it.skipIf(!connection)("commits the retirement marker synchronously before unlinking files", () =>
+  withSeededWorkboard(async (seeded) => {
+    const old = await captureDoctorServer(seeded);
+    const staged = databaseBackup.retiringPostgresCapturePath(old.directory, old.schema);
+    await fs.rename(old.directory, staged);
+    await seeded.client.query("SET synchronous_commit = off");
+    let markerCommit: string | undefined;
+    await pruneOrphanedPostgresCaptures(seeded.client, {
+      namespace: seeded.namespace,
+      storeId: seeded.storeId,
+      directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+      async assertCurrent() {
+        if (markerCommit || !(await present(path.join(staged, "manifest.json")))) {
+          return;
+        }
+        const { rows } = await seeded.client.query<{ mode: string }>(
+          "SELECT current_setting('synchronous_commit') AS mode WHERE obj_description(to_regnamespace($1), 'pg_namespace')::json #>> '{openclawCapture,retiring}' = 'true'",
+          [old.schema],
+        );
+        markerCommit = rows[0]?.mode;
+      },
+    });
+    expect(markerCommit).toBe("on");
+    expect((await seeded.client.query("SHOW synchronous_commit")).rows[0].synchronous_commit).toBe(
+      "off",
+    );
+    expect(await schemaExists(seeded.client, old.schema)).toBe(false);
+  }),
+);
+
 it.skipIf(!connection)("requires sync on retry even after removing the staged directory", () =>
   withSeededWorkboard(async (seeded) => {
     const old = await captureDoctorServer(seeded);
@@ -1415,15 +1445,32 @@ it.skipIf(!connection)(
         directoryPrefix: prefix,
         assertCurrent() {},
       };
-      await expect(
+      const reclaim = (signal: AbortSignal) =>
         prunePostgresSchemaCaptures(
           { database: { engine: "postgres", postgres: { connection: url.toString() } } },
-          { ...prune, signal: new AbortController().signal },
-        ),
-      ).rejects.toMatchObject({ code: "53300" });
-      expect(await schemaExists(admin, schemas[runtime]!)).toBe(true);
+          { ...prune, signal },
+        );
       await client.connect();
-      expect(await pruneOrphanedPostgresCaptures(client, prune)).toEqual([schemas[runtime]]);
+      await expect(reclaim(new AbortController().signal)).rejects.toMatchObject({ code: "53300" });
+      expect(await schemaExists(admin, schemas[runtime]!)).toBe(true);
+      await client.end();
+      const table = `"${schemas[runtime]}".openclaw_schema_meta`;
+      await admin.query(`BEGIN; LOCK TABLE ${table} IN ACCESS SHARE MODE`);
+      const controller = new AbortController();
+      const interrupted = new Error("Doctor interrupted");
+      const pending = reclaim(controller.signal).catch((error: unknown) => error);
+      try {
+        await expect.poll(() => captureLockWaiters(admin, table), { timeout: 15000 }).toBe(1);
+        controller.abort(interrupted);
+        expect(await pending).toBe(interrupted);
+        expect(await captureLockWaiters(admin, table)).toBe(0);
+      } finally {
+        await admin.query("ROLLBACK");
+        await pending;
+      }
+      expect(await schemaExists(admin, schemas[runtime]!)).toBe(true);
+      await expect(reclaim(new AbortController().signal)).resolves.toEqual([schemas[runtime]]);
+      expect(await schemaExists(admin, schemas[runtime]!)).toBe(false);
       expect(await schemaExists(admin, schemas[foreign]!)).toBe(true);
     } finally {
       await client.end().catch(() => {});
