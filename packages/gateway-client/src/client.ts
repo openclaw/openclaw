@@ -104,7 +104,8 @@ type AssembledConnect = {
   authApprovalRuntimeToken: string | undefined;
   authAgentRuntimeIdentityToken: string | undefined;
   resolvedDeviceToken: string | undefined;
-  savedAuth: DeviceAuthTokenRecord | null;
+  savedScopes: string[] | undefined;
+  savedToken: string | null;
   storedToken: string | undefined;
   usingStoredDeviceToken: boolean | undefined;
   persistenceFailed?: boolean;
@@ -400,7 +401,8 @@ export class GatewayClient {
             authApprovalRuntimeToken,
             authAgentRuntimeIdentityToken,
             resolvedDeviceToken,
-            savedAuth: storedAuth,
+            savedScopes: storedAuth?.scopes,
+            savedToken: storedAuth?.token?.trim() || null,
             storedToken,
             usingStoredDeviceToken,
           };
@@ -451,10 +453,9 @@ export class GatewayClient {
         if (authInfo?.deviceToken && this.opts.deviceIdentity) {
           const tokenRole = authInfo.role ?? role;
           const connectionScopes = authInfo.scopes ?? [];
-          const savedToken = assembled.savedAuth?.token?.trim() || null;
           const storedScopes =
-            tokenRole === role && authInfo.deviceToken === savedToken
-              ? assembled.savedAuth?.scopes
+            tokenRole === role && authInfo.deviceToken === assembled.savedToken
+              ? assembled.savedScopes
               : undefined;
           const usedSharedAuth = authInfo.method === "token" || authInfo.method === "password";
           const scopes =
@@ -471,7 +472,7 @@ export class GatewayClient {
               token: authInfo.deviceToken,
               scopes,
               env: this.opts.env,
-              ...(tokenRole === role ? { expectedToken: savedToken } : {}),
+              ...(tokenRole === role ? { expectedToken: assembled.savedToken } : {}),
             },
             persisted,
             (error) => {
