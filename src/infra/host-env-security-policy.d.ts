@@ -1,5 +1,6 @@
 type HostEnvSecurityPolicy = Readonly<{
   blockedEverywhereKeys: readonly string[];
+  blockedRequestOnlyKeys: readonly string[];
   blockedOverrideOnlyKeys: readonly string[];
   allowedInheritedOverrideOnlyKeys: readonly string[];
   blockedInheritedKeys: readonly string[];
