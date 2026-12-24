@@ -485,6 +485,7 @@ it.each([
   ["the report topic back in its last-channel chat", "last", "telegram:", c, "telegram", 77],
   ["the report topic back in its inferred-channel chat", undefined, "tg:", c, "telegram", 77],
   ["its topic in the same chat on the last channel", "telegram", "", b, "last", 41],
+  ["its topic in the same topic address", "telegram", "", `${b}:topic:41`, "last", 41],
 ] as const)(
   "a re-declared alert uses %s",
   async (_name, channel, prefix, firstChat, alertChannel, threadId) => {

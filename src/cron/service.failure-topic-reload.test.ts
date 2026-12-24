@@ -476,6 +476,19 @@ it.each([
     88,
   ],
   [
+    "an alert returning to the report chat with its own topic",
+    {
+      delivery: { ...moved, failureDestination: { mode: "announce", channel: "telegram", to: a } },
+      failureAlert: topic,
+    },
+    {
+      ...moved,
+      failureDestination: { mode: "announce", channel: "telegram", to: b, threadId: 88 },
+    },
+    {},
+    88,
+  ],
+  [
     "the same recipient with an unresolved previous channel",
     { delivery: { ...moved, channel: "last" }, failureAlert: topic },
     moved,

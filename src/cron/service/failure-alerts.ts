@@ -405,17 +405,24 @@ export function prepareDeclaredFailureAlert(
     const announcement = asAnnouncement(next);
     const after = resolveFailureAlert(state, announcement);
     if (after?.mode === "announce" && after.to) {
-      const unresolved = before.channel === "last" || after.channel === "last";
-      const channel = unresolved ? after.channel : before.channel;
-      const sameChat = sameFailureAlertRecipient({ channel, to: before.to }, after);
+      // "last" does not name a channel, so compare the chats on the channel that is known.
+      const from = before.channel === "last" ? after.channel : before.channel;
+      const channel = after.channel === "last" ? from : after.channel;
+      const sameChat = sameFailureAlertRecipient(
+        { channel: from, to: before.to },
+        { channel, to: after.to },
+      );
       if (sameChat && before.channel === "last") {
         return undefined;
       }
-      // A separate destination uses its own topic, not the old chat's or the report's.
+      // Another chat uses its own topic, or the report's when it is the report's chat.
+      const destination = delivery?.failureDestination;
       if (
         !sameChat &&
-        delivery?.failureDestination?.to &&
-        !sameFailureAlertRecipient(resolveReportRoute(state, announcement), after)
+        destination &&
+        ("threadId" in destination ||
+          (destination.to &&
+            !sameFailureAlertRecipient(resolveReportRoute(state, announcement), after)))
       ) {
         delete candidate.failureAlert.threadId;
       }
