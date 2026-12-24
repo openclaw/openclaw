@@ -703,7 +703,7 @@ void it(
       });
       await assert.rejects(
         stopSessionExecProcesses([sessionKey], () => {}),
-        /still draining/,
+        /still draining$/,
       );
       refused.mock.restore();
       const stoppable = { status: "running", canStop: true };

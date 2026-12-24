@@ -179,7 +179,9 @@ async function drainExecSessions(
     );
   }
   if (failures.length > 0) {
-    const pids = accepted.flatMap(({ exited, pid }) => (exited || !pid ? [] : [pid]));
+    const pids = accepted.flatMap(({ adopted, exited, pid }) =>
+      adopted && !exited && pid ? [pid] : [],
+    );
     throw new AggregateError(
       failures,
       `${label} command cleanup is still draining${pids.length > 0 ? ` (pid ${pids.join(", ")})` : ""}`,
