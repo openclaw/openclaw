@@ -177,6 +177,8 @@ export async function commandSegmentFromStep(
   } = resolveExecWrapperTrustPlan(step.argv);
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const sourceAt = (index: number) => step.argvSource?.[index];
+  const expands = (word: string) =>
+    hasUnquotedShellExpansionSource(word, step.zshEquals, step.zshExpansion);
   const offset = step.argv.length - argv.length;
   const mawkSegment =
     shell === "mawk" &&
@@ -186,8 +188,7 @@ export async function commandSegmentFromStep(
   const selection = resolveProgramFile(argv, shell, {
     resolvedExecutable: path.basename(mawkSegment?.resolution?.execution.resolvedRealPath ?? ""),
     changedAwkPath: step.changedAwkPath,
-    expands: (index) =>
-      hasUnquotedShellExpansionSource(sourceAt(offset + index) ?? "", step.zshEquals),
+    expands: (index) => expands(sourceAt(offset + index) ?? ""),
     sourceArgv: step.argv,
     prelude: wrapperPrefixForStep(step),
     env: context.env,
@@ -249,10 +250,7 @@ export async function commandSegmentFromStep(
   if (step.zshEquals && (assignment || step.zshExpansion)) {
     const uncertain = step.argv.findIndex((_, position) => {
       const word = sourceAt(position);
-      return (
-        word === undefined ||
-        hasUnquotedShellExpansionSource(resolvedHome(position) ? word.slice(1) : word, true)
-      );
+      return word === undefined || expands(resolvedHome(position) ? word.slice(1) : word);
     });
     if (uncertain >= 0 && (expansion < 0 || uncertain < expansion)) {
       expansion = uncertain;
@@ -262,9 +260,7 @@ export async function commandSegmentFromStep(
     (Boolean(assignment || homeExecutable || homeScript) &&
       expansion >= 0 &&
       expansion <= Math.max(offset, index)) ||
-    (programIndex !== null &&
-      !homeScript &&
-      (!source || hasUnquotedShellExpansionSource(source, step.zshEquals)));
+    (programIndex !== null && !homeScript && (!source || expands(source)));
   for (const [token] of chain ?? [step.argv, argv]) {
     if (
       !assignment &&

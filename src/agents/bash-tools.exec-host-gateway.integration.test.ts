@@ -90,7 +90,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
   }
 
-  it.each(["bash.exe", "sh.exe", "report.exe"])(
+  it.each(["bash.exe", "sh.exe", "report.exe", "timeout.exe"])(
     "keeps first Windows consent bound to the selected %s transport",
     async (name) => {
       const cwd = fs.realpathSync(root);
@@ -98,7 +98,14 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       const script = path.join(cwd, "job.sh");
       fs.writeFileSync(program, "", { mode: 0o755 });
       fs.writeFileSync(script, "# inert");
-      const command = `${program} ${script} ok ""`;
+      const shell = path.join(cwd, "bin", "bash.exe");
+      if (name === "timeout.exe") {
+        fs.writeFileSync(shell, "", { mode: 0o755 });
+      }
+      const command =
+        name === "timeout.exe"
+          ? `${program} 5 ${shell} ${script} ok " " ""`
+          : `${program} ${script} ok ""`;
       const tool = createExecTool({
         agentId: "main",
         host: "gateway",
@@ -120,7 +127,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       expect(input && "argv" in input ? input.argv.at(-1) : undefined).toBe(
         name === "report.exe"
           ? command
-          : `$PSNativeCommandArgumentPassing='Legacy'; & ${program} --% "${script}" "ok" ""`,
+          : name === "timeout.exe"
+            ? `$PSNativeCommandArgumentPassing='Legacy'; & ${program} --% "5" "${shell}" "${script}" "ok" " " ""`
+            : `$PSNativeCommandArgumentPassing='Legacy'; & ${program} --% "${script}" "ok" ""`,
       );
     },
   );

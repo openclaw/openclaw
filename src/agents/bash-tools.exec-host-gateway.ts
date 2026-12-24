@@ -236,14 +236,11 @@ export async function processGatewayAllowlist(
     allowlistEval.authorizationPlan.dialect === "argv"
       ? directShellArgv
       : undefined;
-  const windowsEnforcedCommand =
+  const windowsPlan =
     shouldPrepareAllowlistExecution && analysisOk && process.platform === "win32"
-      ? buildEnforcedShellCommand({
-          command: params.command,
-          segments: allowlistEval.segments,
-          platform: process.platform,
-        })
+      ? { command: params.command, segments: allowlistEval.segments, platform: process.platform }
       : undefined;
+  const windowsEnforcedCommand = windowsPlan ? buildEnforcedShellCommand(windowsPlan) : undefined;
   const gatewayEnforcedCommand =
     shouldPrepareAllowlistExecution && analysisOk
       ? process.platform === "win32"
@@ -525,11 +522,6 @@ export async function processGatewayAllowlist(
         })
       : undefined;
   const boundApprovedCommand = reviewedCommand?.ok ? reviewedCommand.command : undefined;
-  const humanApprovedCommand =
-    boundApprovedCommand ??
-    (windowsEnforcedCommand?.ok && windowsEnforcedCommand.nativeShell
-      ? plannedCommand
-      : enforcedCommand);
   const approvedEnforcedCommand = boundApprovedCommand ?? autoReviewEnforcedCommand;
   const unpinnedEligibility =
     autoReviewEnforcedCommand !== undefined
@@ -725,6 +717,16 @@ export async function processGatewayAllowlist(
       return denyHeadlessApproval();
     }
 
+    let humanApprovedCommand = boundApprovedCommand ?? enforcedCommand;
+    if (windowsPlan && windowsEnforcedCommand?.ok && windowsEnforcedCommand.nativeShell) {
+      const approved = windowsPlan.segments[0]?.resolution?.wrapperChain?.length
+        ? buildEnforcedShellCommand({ ...windowsPlan, preserveLauncher: true })
+        : windowsEnforcedCommand;
+      if (!approved.ok) {
+        return deny(approved.reason ?? "Windows execution plan unavailable");
+      }
+      humanApprovedCommand = approved.command;
+    }
     bindApprovalExecution(humanApprovedCommand);
     const registerGatewayApproval = async (approvalId: string) =>
       await registerExecApprovalRequestForHostOrThrow({

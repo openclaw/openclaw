@@ -98,6 +98,7 @@ export function buildEnforcedShellCommand(params: {
   command: string;
   segments: ExecCommandSegment[];
   platform?: string | null;
+  preserveLauncher?: boolean;
 }): { ok: boolean; command?: string; reason?: string; nativeShell?: boolean } {
   if (params.platform !== "win32") {
     return { ok: false, reason: "unsupported platform" };
@@ -119,6 +120,14 @@ export function buildEnforcedShellCommand(params: {
         segment.resolution?.execution.resolvedRealPath &&
         /^(?:bash|sh)\.exe$/i.test(path.win32.basename(argv[0] ?? "")),
       );
+      if (nativeShell && params.preserveLauncher && segment.resolution?.wrapperChain?.length) {
+        const offset = segment.argv.length - argv.length;
+        const inner = segment.resolution.effectiveArgv;
+        if (offset <= 0 || !inner?.every((word, i) => word === segment.argv[offset + i])) {
+          return { ok: false, reason: "cannot preserve the approved Windows launcher" };
+        }
+        return renderWindowsQuotedArgv([...segment.argv.slice(0, offset), ...argv], true);
+      }
       return renderWindowsQuotedArgv(argv, nativeShell);
     },
   });

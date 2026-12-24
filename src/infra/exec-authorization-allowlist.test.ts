@@ -643,6 +643,18 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       [["-o", "EXTENDED_GLOB", "-c"], "\\^main", true, "^main"],
       [["-o", "EXTENDED_GLOB", "+o", "EXTENDED_GLOB", "-c"], "^main", true],
       [["-c"], "^main", true],
+      [["-o", "MAGIC_EQUAL_SUBST", "-c"], "^main", true],
+      [["-o", "MAGIC_EQUAL_SUBST", "-c"], "blue#", true],
+      [["-o", "EXTENDED_GLOB", "-c"], "dest=~/out", true],
+      [["-o", "EXTENDED_GLOB", "-c"], "blue~red", true],
+      [["-o", "EXTENDED_GLOB", "-c"], "blue~red*", false],
+      [["-o", "EXTENDED_GLOB", "-c"], "'blue~red*'", true, "blue~red*"],
+      [["-o", "MAGIC_EQUAL_SUBST", "-o", "EXTENDED_GLOB", "-c"], "^main", false],
+      [
+        ["-o", "MAGIC_EQUAL_SUBST", "-o", "EXTENDED_GLOB", "+o", "EXTENDED_GLOB", "-c"],
+        "^main",
+        true,
+      ],
       [["-coMAGIC_EQUAL_SUBST"], "dest=~/out", false],
       [["-o", "magic_equal_subst", "-c"], "dest=~/out", false],
       [["--magic-equal-subst", "-c"], "dest=~/out", false],
@@ -660,7 +672,9 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
         cwd,
         env: makePathEnv(cwd),
         shellArgv: ["zsh", "-f", ...flags, command],
-        allowlist: [{ pattern, argPattern: "^" + literal.replace("^", "\\^") + "$" }],
+        allowlist: [
+          { pattern, argPattern: "^" + literal.replace("^", "\\^").replace("*", "\\*") + "$" },
+        ],
       });
       expect(result.allowlistSatisfied, [...flags, command].join(" ")).toBe(allowed);
     }

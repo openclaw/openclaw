@@ -143,7 +143,7 @@ type FunctionAction =
 
 type WalkState = {
   allowLiteralControlArguments: boolean;
-  zshExpansion?: boolean;
+  zshExpansion?: RecordedCommandStep["zshExpansion"];
   parse: BashCommandParser;
   shell?: string;
   wrapperPayloadDepth: number;
@@ -1304,7 +1304,7 @@ function visitNode(
       if (/[=#^]/u.test(step.text)) {
         step.zshEquals = !state.shellArgv[0] || state.shell === "zsh";
         if (state.zshExpansion) {
-          step.zshExpansion = true;
+          step.zshExpansion = state.zshExpansion;
         }
       }
       if (state.parentCommandId) {
@@ -1774,7 +1774,9 @@ function walk(
   }
   output.remainingNodes -= root.descendantCount;
   rootState.zshExpansion =
-    rootState.shell === "zsh" && resolvePosixInlineCommand(rootState.shellArgv).zshExpansion;
+    rootState.shell === "zsh"
+      ? resolvePosixInlineCommand(rootState.shellArgv).zshExpansion
+      : undefined;
 
   const initialRiskCount = output.risks.length;
   const pending: (WalkFrame | { deferred: FunctionAction[]; target: FunctionAction[] })[] = [

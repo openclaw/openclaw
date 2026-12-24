@@ -179,7 +179,7 @@ export function createShellOptionScanner(argv: readonly string[], posix = true) 
       terminator,
       enabledOption,
       changesQuoting,
-      zshExpansion: magicEqualSubst || extendedGlob,
+      zshExpansion: magicEqualSubst || extendedGlob ? { magicEqualSubst, extendedGlob } : undefined,
     };
   };
 }
@@ -305,7 +305,7 @@ function scanInlineCommand(
   positionalIndex?: number;
   unsafeStartup?: boolean;
   changesQuoting?: boolean;
-  zshExpansion?: boolean;
+  zshExpansion?: { magicEqualSubst: boolean; extendedGlob: boolean };
   postCommandOptions?: boolean;
   keywordMode?: boolean;
 } {

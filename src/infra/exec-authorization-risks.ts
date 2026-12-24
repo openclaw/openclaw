@@ -61,7 +61,11 @@ export function stepReasons(
   return uniqueStrings(reasons);
 }
 
-export function hasUnquotedShellExpansionSource(value: string, zsh = false): boolean {
+export function hasUnquotedShellExpansionSource(
+  value: string,
+  zsh = false,
+  options?: CommandStep["zshExpansion"],
+): boolean {
   let quote: "single" | "double" | "ansi" | null = null;
   let escaped = false;
   let atWordStart = true;
@@ -114,11 +118,11 @@ export function hasUnquotedShellExpansionSource(value: string, zsh = false): boo
       char === "*" ||
       char === "?" ||
       char === "[" ||
-      (zsh && (char === "#" || char === "^"))
+      (zsh && options?.extendedGlob !== false && (char === "#" || char === "^"))
     ) {
       return true;
     }
-    assignmentLike ||= zsh && char === "=";
+    assignmentLike ||= zsh && options?.magicEqualSubst !== false && char === "=";
     atWordStart = assignmentLike && (char === "=" || char === ":");
   }
   return false;

@@ -831,7 +831,7 @@ async function evaluateShellWrapperInlineCommand(params: {
     : undefined;
   if (
     argv === null ||
-    argv?.slice(1).some(mayConvertGitShellArgument) ||
+    argv?.some(mayConvertGitShellArgument) ||
     (argv?.[0] && expandHomePrefix(argv[0], { env: params.context.env }) !== argv[0])
   ) {
     return null;
@@ -1475,8 +1475,8 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
   if (!carriedExecutable || carriedExecutable.trim() !== carriedExecutable) {
     return undefined;
   }
-  const carriedTailArgv = argv.slice(argvIndex + 1);
-  if (isWindowsPlatform(params.platform) && carriedTailArgv.some(mayConvertGitShellArgument)) {
+  const carriedArgv = argv.slice(argvIndex);
+  if (isWindowsPlatform(params.platform) && carriedArgv.some(mayConvertGitShellArgument)) {
     return undefined;
   }
   const carriedName = normalizeExecutableToken(carriedExecutable);
@@ -1493,7 +1493,7 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
       trustPath:
         (await resolveExecutableRealPath(carriedExecutable)) ??
         path.posix.normalize(carriedExecutable),
-      argv: [carriedExecutable, ...carriedTailArgv],
+      argv: carriedArgv,
       durable,
     };
   }
@@ -1524,7 +1524,7 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
   return {
     path: candidatePath,
     trustPath,
-    argv: [trustPath, ...carriedTailArgv],
+    argv: carriedArgv.with(0, trustPath),
     durable,
     forwardedExecutable: bare ? { argvIndex, path: candidatePath } : undefined,
   };

@@ -45,7 +45,7 @@ export type CommandStep = {
   functionInvoked?: boolean;
   pipeInput?: boolean;
   zshEquals?: boolean;
-  zshExpansion?: boolean;
+  zshExpansion?: { magicEqualSubst: boolean; extendedGlob: boolean };
   changedAwkPath?: boolean;
   dynamicShellPayload?: boolean;
   unresolvedHandler?: boolean;

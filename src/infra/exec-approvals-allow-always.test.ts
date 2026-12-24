@@ -56,10 +56,12 @@ it("uses POSIX literal words when installed Git Bash delegates an inline grant",
     });
     fs.mkdirSync(path.join(root, "~"));
     fs.writeFileSync(path.join(root, "~", "tool.exe"), "", { mode: 0o755 });
-    const absolute = `"${tool.replaceAll("\\", "/")}"`;
-    for (const [word, expected, literal, selector = absolute] of [
-      ["blue", false, "blue", `./en\\v.exe ${absolute}`],
-      ["blue", false, "blue", `./env.exe ./env.exe ${absolute}`],
+    const rooted = tool.replaceAll("\\", "/").replace(/^[a-z]:/iu, "");
+    for (const [word, expected, literal, selector = "./tool.exe"] of [
+      ["blue", false, "blue", `"${rooted}"`],
+      ["blue", false, "blue", rooted.replace("tool.exe", "to\\ol.exe")],
+      ["blue", false, "blue", "./en\\v.exe ./tool.exe"],
+      ["blue", false, "blue", "./env.exe ./env.exe ./tool.exe"],
       ["blue", true, "blue"],
       ["--output=/c/sample", false, "--output=/c/sample"],
       ["'/tmp/report'", false, "/tmp/report"],
@@ -131,7 +133,9 @@ it("uses POSIX literal words when installed Git Bash delegates an inline grant",
           const argv = [
             shell,
             "-c",
-            nested.map((arg) => `'${arg.replaceAll("\\", "/")}'`).join(" "),
+            [`./${path.relative(root, receiver)}`, operand, word]
+              .map((arg) => `'${arg.replaceAll("\\", "/")}'`)
+              .join(" "),
           ];
           const analysis = {
             ok: true,
@@ -247,7 +251,7 @@ it("preserves script grants for physical installed Git for Windows shells", asyn
         allowlist: [rule],
       });
       expect(result.allowlistSatisfied, shell).toBe(allowed);
-      const inline = [shells[0]!, "./job.sh", "", "report", " ", ""]
+      const inline = ["./Git/usr/bin/bash.exe", "./job.sh", "", "report", " ", ""]
         .map((token) => `"${token}"`)
         .join(" ");
       const outerArgv = [shell, "-c", inline];
