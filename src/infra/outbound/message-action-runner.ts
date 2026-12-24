@@ -336,6 +336,9 @@ async function handleInternalSourceReplySendAction(
       >
     | undefined;
   if (params.clawhub !== undefined) {
+    if (!dryRun) {
+      await beforeMessageDeliveryAttempt(input);
+    }
     recommendations = await resolveClawHubReply(
       input,
       params.clawhub,
@@ -437,7 +440,7 @@ async function handleInternalSourceReplySendAction(
   const sourceReplyMessage = sourceReplyPayload.text ?? sourceReply.message;
   const idempotencyKey = normalizeOptionalString(params.idempotencyKey);
   let persistedTranscriptOwner = false;
-  if (!dryRun) {
+  if (!dryRun && !recommendations) {
     await beforeMessageDeliveryAttempt(input);
   }
   if (!dryRun && input.sessionId) {
@@ -567,16 +570,8 @@ export async function runMessageAction(
   ) {
     return handleInternalSourceReplySendAction({ ...input, agentId: resolvedAgentId }, params);
   }
-  let appendedReplyText: string | undefined;
-  if (params.clawhub !== undefined) {
-    const found = await resolveClawHubReply(
-      { ...input, agentId: resolvedAgentId },
-      params.clawhub,
-      "links",
-    );
-    appendedReplyText = found.notice ?? found.text;
-    delete params.clawhub;
-  }
+  const offer = params.clawhub;
+  delete params.clawhub;
 
   const source = input.messageActionAuthorization?.channelReadSource;
   const requestedChannel = normalizeOptionalLowercaseString(params.channel);
@@ -749,7 +744,15 @@ export async function runMessageAction(
         }
       }
       if (action === "send") {
-        return executeMessageSend(context, appendedReplyText);
+        const recommendations =
+          offer === undefined
+            ? undefined
+            : await resolveClawHubReply(
+                { ...context.input, agentId: resolvedAgentId },
+                offer,
+                "links",
+              );
+        return executeMessageSend(context, recommendations?.notice ?? recommendations?.text);
       }
       if (action === "poll") {
         return executeMessagePoll(context);

@@ -138,6 +138,50 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
+  it.each(["route", "delivery", "source reply"] as const)(
+    "checks %s admission before a channel ClawHub lookup",
+    async (gate) => {
+      registerGatewaySender();
+      clawhub.detail.mockResolvedValue({
+        packageName: "@maker/calendar",
+        displayName: "Calendar",
+        family: "code-plugin",
+        isOfficial: true,
+        categories: [],
+      });
+      const toolContext = {
+        currentChannelProvider: gate === "delivery" ? "gatewaychat" : "otherchat",
+        currentChannelId: "channel:123",
+      };
+      const beforeAttempt = vi.fn(async () => {
+        throw new Error("delivery refused");
+      });
+      const send = runMessageAction({
+        cfg: {
+          ...createEnabledMessageActionConfig("gatewaychat"),
+          tools: { message: { crossContext: { allowAcrossProviders: false } } },
+        },
+        action: "send",
+        sessionKey: "agent:main:otherchat:direct:123",
+        sourceReplyDeliveryMode: "message_tool_only",
+        params: {
+          ...(gate === "source reply" ? {} : { channel: "gatewaychat", target: "channel:123" }),
+          clawhub: { plugin: "@maker/calendar" },
+        },
+        toolContext,
+        messageActionAuthorization: {
+          requesterAccountId: "default",
+          toolContext,
+          deliveryAttempt: { beforeAttempt, assertCurrent: () => {} },
+        },
+      });
+      await expect(send).rejects.toThrow(
+        gate === "route" ? "Cross-context messaging denied" : "delivery refused",
+      );
+      expect(beforeAttempt).toHaveBeenCalledTimes(gate === "route" ? 0 : 1);
+      expectUncalled(clawhub.detail, clawhub.skill, clawhub.local, clawhub.workspace);
+    },
+  );
   it.each([
     [
       { plugin: "@tiny-fish/openclaw-plugin" },
