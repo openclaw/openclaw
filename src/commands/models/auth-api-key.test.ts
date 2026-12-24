@@ -9,6 +9,7 @@ import {
   clearRuntimeAuthProfileStoreSnapshots,
   ensureAuthProfileStoreWithoutExternalProfiles,
   isProfileInCooldown,
+  markAuthProfileSuccess,
   resolveApiKeyForProfile,
   resolveAuthProfileOrder,
   replaceRuntimeAuthProfileStoreSnapshots,
@@ -453,6 +454,18 @@ it("says when another account can be used instead of one agent's new key", async
   expect(loadPersistedAuthProfileStore(target.agentDir)?.order).toEqual({
     sample: ["sample:plan"],
   });
+});
+
+it("replaces one agent's own key when a shared key is next in line", async () => {
+  severalAgents({ auth: { profiles: { "sample:a": profileConfig, "sample:b": profileConfig } } });
+  await seedKey("sample:a", "shared-a");
+  await seedKey("sample:b", "shared-b");
+  const own = agentDir("writer");
+  const { profileId } = await save("writer-key", undefined, { keepSharedKey: true });
+  const store = ensureAuthProfileStoreWithoutExternalProfiles(own);
+  await markAuthProfileSuccess({ store, provider: "sample", profileId, agentDir: own });
+  await save("writer-key-2", undefined, { keepSharedKey: true });
+  expect(profiles()).toEqual({ [profileId]: keyCredential("writer-key-2") });
 });
 
 it("saves nothing for one agent when config binds the provider to a shared key", async () => {

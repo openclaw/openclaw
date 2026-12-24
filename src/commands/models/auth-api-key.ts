@@ -158,12 +158,24 @@ export async function saveModelProviderApiKey(params: {
   const connectionBinding =
     connectionId === undefined ? undefined : configuredBinding(config, connectionId);
   const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
-  const replacementId = !connectionId
-    ? resolveAuthProfileOrder({ cfg: config, store, provider }).find((id) => {
+  const replaceableIds = connectionId
+    ? []
+    : resolveAuthProfileOrder({ cfg: config, store, provider }).filter((id) => {
         const credential = store.profiles[id];
         return credential?.type === "api_key" && !credential.keyRef;
+      });
+  let replacementId = replaceableIds[0];
+  for (const id of agentOnly ? replaceableIds : []) {
+    if (
+      await resolvePersistedAuthProfileOwnerAgentDirAsync({
+        agentDir: params.agentDir,
+        profileId: id,
       })
-    : undefined;
+    ) {
+      replacementId = id;
+      break;
+    }
+  }
   const configuredReference = connectionId
     ? resolveProviderEntryApiKeyProfileReference({ cfg: config, provider: connectionId, store })
     : undefined;
