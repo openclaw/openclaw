@@ -406,6 +406,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
             }
             return;
           }
+          const signal = getAsyncWorkSignal();
           const results = await updateSkillsFromClawHub({
             workspaceDir: target.workspaceDir,
             slug,
@@ -417,15 +418,28 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
             }),
             logger: skillInstallLogger,
             config: target.config,
-            signal: getAsyncWorkSignal(),
+            signal,
           });
           if (results.some((result) => result.ok)) {
             await refreshLocalGatewaySkills(target);
           }
           if (json) {
-            const ok = results.every((result) => result.ok);
-            defaultRuntime.writeJson({ ok, results });
-            if (!ok) {
+            const interrupted = signal?.aborted === true;
+            const jsonResults = results.map((result) =>
+              !result.ok && result.code === "force_required"
+                ? {
+                    ...result,
+                    hint: "Re-run with --force to update anyway; forcing replaces the installed skill directory and discards local changes.",
+                  }
+                : result,
+            );
+            const ok = !interrupted && jsonResults.every((result) => result.ok);
+            defaultRuntime.writeJson({
+              ok,
+              ...(interrupted ? { interrupted: true } : {}),
+              results: jsonResults,
+            });
+            if (!ok && !interrupted) {
               exitCliAfterOutput(defaultRuntime, 1);
             }
             return;

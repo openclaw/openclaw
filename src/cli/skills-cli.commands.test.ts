@@ -393,32 +393,44 @@ describe("skills cli commands", () => {
     mocks.install.mockResolvedValue({ ok: false, code: "clawhub_download_blocked", error });
     await expectFailure("install calendar", error);
   });
-  it("returns an empty JSON update report when no skills are tracked", async () => {
+  it("handles JSON update reports, force hints, interrupts, and acknowledgements", async () => {
+    const expectJson = (value: unknown) => {
+      expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(value);
+      runtime.writeJson.mockClear();
+    };
     await run("--json update --all");
-    expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({ ok: true, results: [] });
+    expectJson({ ok: true, results: [] });
     expectUnused(mocks.update, runtime.log);
-  });
-  it("reports both successful and failed skill updates in JSON and exits nonzero", async () => {
     setTty(true);
-    const results = [installedCalendar(), { ok: false, error: "Update failed" }];
+    const forced = { ok: false, code: "force_required", error: "Local skill files changed." };
     mocks.tracked.mockResolvedValue(["calendar", "notes"]);
-    mocks.update.mockResolvedValue(results);
+    mocks.update.mockResolvedValue([installedCalendar(), forced]);
     runtime.exit.mockImplementationOnce(() => {
       throw new ExitError(1);
     });
     await expect(run("update --all --json")).rejects.toMatchObject({ code: 1 });
     expect(mocks.update.mock.calls[0]?.[0]).not.toHaveProperty("onInstallPolicyWarning");
-    expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({ ok: false, results });
-  });
-  it("forwards explicit acknowledgement and reports thrown update errors once", async () => {
+    expectJson({
+      ok: false,
+      results: [
+        installedCalendar(),
+        { ...forced, hint: expect.stringMatching(/--force.*discards local changes/) },
+      ],
+    });
+    runtime.exit.mockClear();
+    const scope = new AsyncWorkScope();
+    mocks.update.mockImplementationOnce(async () => {
+      scope.beginClose(new DOMException("interrupted", "AbortError"));
+      return [installedCalendar()];
+    });
+    await scope.run(() => run("update --all --json"));
+    expectJson({ ok: false, interrupted: true, results: [installedCalendar()] });
+    expect(runtime.exit).not.toHaveBeenCalled();
     setTty(false);
     mocks.update.mockRejectedValue(new Error("Update failed"));
     await expectFailure("--json update calendar --acknowledge-install-policy-warning");
     expectOptions(mocks.update, { onInstallPolicyWarning: expect.any(Function) });
-    expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({
-      ok: false,
-      error: { type: "cli_error", message: "Update failed" },
-    });
+    expectJson({ ok: false, error: { type: "cli_error", message: "Update failed" } });
   });
   it("updates tracked skills with the requested force options", async () => {
     mocks.tracked.mockResolvedValue(["calendar"]);
