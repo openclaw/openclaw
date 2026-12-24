@@ -56,15 +56,27 @@ struct ChatActivityTests {
         let replies = Replies()
         let model = OpenClawChatViewModel(sessionKey: "parent", transport: TestChatTransport(
             historyResponses: [], listChildSessionsHook: { try await replies.next(parent: $0) }))
+        // The parent row can keep reporting a helper after it finished.
+        model.sessions = [OpenClawChatSessionEntry(key: "parent", status: "done", hasActiveSubagentRun: true)]
+        func progress() -> String? {
+            ChatActivityRules.progress(model.progressPlan(ProgressCard(
+                sessionkey: "parent", revision: 1, updatedat: 0, markdown: nil,
+                steps: [.init(step: "Compare the hours", status: .inProgress)]))).badge?.label
+        }
         let request = model.activityChildrenRequest
         await model.loadActivityChildren(request)
         #expect(model.activityInput(approvalPending: false, showsProgress: false).children.map(\.state) == [.waiting])
+        #expect(progress() == "Running")
         await model.loadActivityChildren(request)
         #expect(model.activityChildren.load == .failed)
         #expect(model.activityChildren.roster.map(\.state) == [.waiting])
         await model.loadActivityChildren(request)
         #expect(model.activityChildren.load == .complete)
         #expect(model.activityChildren.roster.isEmpty)
+        #expect(progress() == "Paused")
+        model.activeSwarmGroups = [OpenClawChatSwarmGroup(
+            id: "swarm", label: "swarm", running: 1, queued: 0, done: 0, failed: 0, narrator: nil, phases: [])]
+        #expect(progress() == "Running")
     }
 
     private func child(_ key: String, _ state: ChatActivityChild.State) -> ChatActivityChild {
