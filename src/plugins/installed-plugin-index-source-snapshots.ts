@@ -16,7 +16,7 @@ import {
   type PluginSourceSnapshotDescriptor,
 } from "./plugin-source-snapshot.types.js";
 
-export function matchesInstalledPluginSourceDigests(
+function matchesInstalledPluginSourceDigests(
   install: PluginInstallRecord | undefined,
   id: string,
   observed: Pick<PluginSourceSnapshotDescriptor, "contentDigest" | "dependencyClosureDigest">,

@@ -33,7 +33,6 @@ export async function inspectHistoricalFetchRegistrations<T>(
   entries: PluginWebFetchProviderEntry[],
   env: NodeJS.ProcessEnv,
   writer: string | null,
-  release: string | null,
   credential: (entry: PluginWebFetchProviderEntry) => T | undefined,
 ) {
   const contenders: {
@@ -45,11 +44,8 @@ export async function inspectHistoricalFetchRegistrations<T>(
     orderVerified: boolean;
   }[] = [];
   const unverified: string[] = [];
-  if (!entries.length && !writer) {
-    return { ordered: contenders, unverified };
-  }
   const { readHistoricalWebFetchRegistrations } = await import("./installed-web-fetch-history.js");
-  const history = await readHistoricalWebFetchRegistrations(entries, env, writer, release);
+  const history = await readHistoricalWebFetchRegistrations(entries, env, writer);
   if (!history) {
     return null;
   }

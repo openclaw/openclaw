@@ -3,9 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolveRuntimeServiceBuildProvenance } from "../version.js";
-import { retainedNativeEsmOwners } from "./plugin-instance-module-resolver.js";
 import {
-  getPluginInstance,
   getPluginInstanceIncarnation,
   getPluginInstanceSourceDigest,
 } from "./plugin-instance-scope.js";
@@ -19,28 +17,6 @@ function realpathOrUndefined(target: string): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-export async function readRetainedPluginSourceSnapshotDigests(record: PluginRecord) {
-  const instance = getPluginInstance(record);
-  const retained = instance && retainedNativeEsmOwners.get(instance);
-  const artifact = retained?.artifact;
-  if (!instance || !artifact?.sourceSnapshotFacts || !retained?.owners.has(instance)) {
-    return undefined;
-  }
-  const { pluginSourceSnapshotClosureDigest } =
-    await import("./plugin-source-snapshot-artifact.js");
-  if (
-    retained.artifact !== artifact ||
-    !retained.owners.has(instance) ||
-    getPluginInstanceSourceDigest(record) !== artifact.sourceDigest
-  ) {
-    return undefined;
-  }
-  return {
-    contentDigest: artifact.sourceDigest,
-    dependencyClosureDigest: pluginSourceSnapshotClosureDigest(artifact),
-  };
 }
 
 export function getPluginInstanceCodeIdentity(record: PluginRecord): string | undefined {

@@ -149,11 +149,10 @@ async function planFetchRepair(
     entries,
     env,
     oldWriter ? state : null,
-    oldWriter ? state : (touched ?? null),
     (entry) => credential(entry, config, env),
   );
   if (!inspected) {
-    return advise("OpenClaw could not read the previous fetch provider inventory");
+    return advise("OpenClaw could not verify the previous fetch provider inventory");
   }
   const { ordered, unverified } = inspected;
   if (unverified.length) {
