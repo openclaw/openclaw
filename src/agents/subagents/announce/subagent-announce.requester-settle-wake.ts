@@ -69,6 +69,7 @@ import {
   createRequesterSettleBatchCompletion,
   needsRequesterSettleFindings,
   captureRequesterRunOwner,
+  hasRequesterWork,
   isRequesterSettleDeliveryClosed,
   isStaleRequesterWake,
   resolveRequesterSettlePolicy,
@@ -346,7 +347,11 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     if (!hasUsableSessionEntry(requesterEntry)) {
       return false;
     }
-    if (params.isRecovering && settledBatch.some(params.isRecovering)) {
+    if (
+      params.isRecovering &&
+      settledBatch.some(params.isRecovering) &&
+      !hasRequesterWork(requester)
+    ) {
       const stale = settledBatch.filter((member) => isStaleRequesterWake(member, requesterEntry));
       if (stale.length > 0) {
         if (params.isSourceCurrent() && isBatchCurrent()) {

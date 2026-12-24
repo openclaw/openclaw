@@ -4,6 +4,8 @@ import {
   restartResumeMarkerMatchesRun,
 } from "../../../config/sessions/session-restart-resume-scope.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
+import { hasSessionControllerQueuedWork } from "../../../sessions/session-controller.context.js";
+import { isSessionControllerWorkActive } from "../../../sessions/session-controller.lifecycle-observation.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.shared.js";
 import { isSubagentDeliveryClosed } from "../registry/subagent-delivery-state.js";
 import type {
@@ -13,10 +15,27 @@ import type {
 import { isSubagentObligationRetired } from "../registry/subagent-requester-settle-identity.js";
 import { isSameSubagentRun, isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
 import { finalizeRequesterFinalAttachment } from "../requester-final-attachment.js";
+import type { loadRequesterSessionEntry } from "./subagent-announce-delivery.js";
 import type { SubagentAnnounceDeliveryResult } from "./subagent-announce-dispatch.js";
 
 export function needsRequesterSettleFindings(entry: SubagentRunRecord): boolean {
   return entry.delivery?.status !== "delivered";
+}
+
+export function hasRequesterWork({
+  agentId,
+  canonicalKey,
+  entry,
+  storePath,
+}: Awaited<ReturnType<typeof loadRequesterSessionEntry>>): boolean {
+  if (!storePath) {
+    return false;
+  }
+  const identities = [canonicalKey, entry?.sessionId];
+  return (
+    isSessionControllerWorkActive(storePath, identities, agentId) ||
+    hasSessionControllerQueuedWork(storePath, identities, agentId)
+  );
 }
 
 export function isStaleRequesterWake(

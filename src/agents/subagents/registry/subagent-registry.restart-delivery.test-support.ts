@@ -27,7 +27,12 @@ import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
-import { sessionControllerMailboxes } from "../../../sessions/session-controller.mailbox.js";
+import {
+  reserveSessionControllerSource,
+  retireSessionControllerInput,
+  sessionControllerMailboxes,
+} from "../../../sessions/session-controller.mailbox.js";
+import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import { createSubagentRunParams } from "../../subagent-test-fixtures.test-helpers.js";
 import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -70,6 +75,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
     { reason: "restart-interrupted", deferred: false },
     { reason: "stopped", deferred: true },
     { reason: "restart-interrupted", deferred: true },
+    { reason: "resuming", deferred: false },
   ])(
     "recovers a saved child wake once only for a resumable parent ($reason, deferred=$deferred)",
     async ({ reason, deferred }) => {
@@ -111,6 +117,18 @@ export function registerRequesterRestartDeliveryTests<Response>({
           rearmGeneration: 1,
         },
       });
+      const resumedTurn =
+        reason === "resuming"
+          ? reserveSessionControllerSource(requesterSessionKey, {
+              policy: { mode: "followup" },
+              target: captureSessionTarget({
+                storeScope: sessionStorePath,
+                sessionKey: requesterSessionKey,
+                agentId: "main",
+                incarnation: parent.sessionId,
+              }),
+            })
+          : undefined;
       const context = createGatewayContext();
       bindGatewayContextResolver(subagentRuns.get(child.runId)!, context.resolveGatewayContext);
       await registry.initSubagentRegistry();
@@ -123,6 +141,14 @@ export function registerRequesterRestartDeliveryTests<Response>({
       }
       await registry.activateSubagentRegistry(() => context);
       await vi.advanceTimersByTimeAsync(0);
+      if (resumedTurn) {
+        try {
+          await vi.waitFor(() => expect(resumedTurn.mailbox.entries).toHaveLength(2));
+          expect(getRequesterWakeCalls()).toHaveLength(0);
+        } finally {
+          retireSessionControllerInput(resumedTurn);
+        }
+      }
       await flushOwnedWork();
       if (capacity) {
         expect(getRequesterWakeCalls()).toHaveLength(0);
