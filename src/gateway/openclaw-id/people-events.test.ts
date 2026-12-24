@@ -116,6 +116,17 @@ describe("OpenClaw ID People invalidations", () => {
     const readerAdded = h.next();
     h.clients.add(client("local-read", undefined, ["operator.read"]));
     await readerAdded;
+    const admin = client("tailnet-admin");
+    admin.internal = { authenticatedOperator: true };
+    admin.authenticatedUserProfile = {
+      profileId: "pat",
+    } as GatewayWsClient["authenticatedUserProfile"];
+    const adminAdded = h.next();
+    h.clients.add(admin);
+    expect((await adminAdded).ids).toEqual(["local", "owner", "tailnet-admin"]);
+    const adminLeft = h.next();
+    h.clients.delete(admin);
+    await adminLeft;
     const run = h.next();
     notifyGatewayWorkMetricsChanged();
     expect(await run).toMatchObject({ payload: { activityOnly: true }, ids: ["local", "owner"] });

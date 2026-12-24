@@ -2,6 +2,7 @@ import { onGatewayWorkMetricsChanged } from "../../infra/gateway-work-metrics-ev
 import { GATEWAY_EVENT_ID_PEOPLE_CHANGED } from "../events.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import type { GatewayBroadcastToConnIdsFn } from "../server-broadcast-types.js";
+import { resolveRemoteAccessSetupRoute } from "../server-methods/openclaw-id-remote-access.js";
 import type { GatewayClientRegistry } from "../server/client-registry.js";
 import { resolveOpenClawIdClientChannel, resolveOpenClawIdClientPeerKey } from "./channel.js";
 import type { OpenClawIdService } from "./service.js";
@@ -37,7 +38,7 @@ export function startOpenClawIdPeopleEvents(params: {
             (client.connect.role ?? "operator") === "operator" &&
             authorizeOperatorScopesForMethod("openclawId.people", client.connect.scopes ?? [])
               .allowed &&
-            currentOwner(),
+            (currentOwner() || resolveRemoteAccessSetupRoute(client) === "personal_admin"),
         )
         .map(({ client }) => client.connId),
     );

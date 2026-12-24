@@ -37,7 +37,7 @@ function remoteSetupMode(status: OpenClawIdStatusResult) {
   if (status.upgrade) {
     return "upgrade";
   }
-  if (status.protocol?.active === "v2" && status.link.linked && status.owner) {
+  if (status.protocol?.active === "v2" && status.link.linked) {
     return "people";
   }
   return !status.link.linked &&

@@ -160,9 +160,11 @@ Every state is durable and restart-safe. Local access works throughout.
 - `openclawId.status` adds `protocol: { active, offered }` and
   `upgrade: null | { state, hostname, impact }`. `impact` counts owner devices, members,
   nodes, pending invites and automations that will pause.
-- Local setup actions (`setup_key`, `setup_prepare`, `setup_commit`, `setup_resume`) accept the
+- Setup actions (`setup_key`, `setup_prepare`, `setup_commit`, `setup_resume`) accept the
   upgrade: when a v1 link exists, `setup_key` reuses its hostname, and `setup_commit` produces
-  the handover. These stay local-operator only on the same authenticated connection.
+  the handover. They accept the local operator, or a verified personal sign-in whose current role
+  is admin, on one authenticated connection. The role is checked again right before the switch is
+  saved. Only the account that owns the v1 claw can approve the binding.
 - `openclawId.formerPeople` returns the snapshot for the reconnect screen; it is cleared when
   the owner dismisses it.
 - CLI: `openclaw id status` shows the offered upgrade and its progress. The flow itself runs
@@ -185,7 +187,10 @@ One dialog serves first-time setup and upgrade, opened from the account menu and
 5. **Confirm** the binding with the comparison code, then **Switch**. Progress shows the
    switch and retirement; a reconnect or Gateway restart resumes on the same step.
 6. **Reconnect people**: owner devices (open the address on that device and approve it here),
-   members (invite again), nodes (pair again), and paused automations (turn back on).
+   members (invite again), nodes (pair again), and paused automations (turn back on). A personal
+   sign-in shows the list and opens the claw's address, where the owner connects with the kit and
+   approves from an enrolled device. An account alone never approves a device. Paused automations are
+   turned back on locally or from an enrolled device.
 
 ## Remote clients
 

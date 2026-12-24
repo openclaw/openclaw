@@ -1301,6 +1301,61 @@ it.each([
     }),
   );
 });
+it("sends a remote admin to the claw's address instead of offering approvals", async () => {
+  const remote = {
+    ...active,
+    channel: null,
+    owner: false,
+    accountSignIn: "device",
+    remoteAccessSetup: "personal_admin",
+  } as const;
+  const { request } = open(remote, remote, {
+    ownerDevices: [{ label: "Phone", state: "waiting" }],
+    members: [{ label: "Sam", role: "reader", accountId: "sam", state: "not_invited" }],
+    nodes: [{ name: "Studio", state: "waiting" }],
+    pendingInvites: 0,
+  });
+  await shows("Connect this browser with your recovery kit to approve people.");
+  const link = [...document.querySelectorAll("a")].find(
+    (item) => item.textContent === "Open your address",
+  );
+  expect(link?.href).toBe(`https://${hostname}/`);
+  await shows("Not invited");
+  for (const text of ["Invite again", "Pair again", "Morning digest"]) {
+    expect(document.body.textContent).not.toContain(text);
+  }
+  const methods = request.mock.calls.map(([method]) => method);
+  expect(methods).not.toContain("openclawId.membership");
+  expect(methods).not.toContain("openclawId.enrollment.pending");
+});
+
+it("cancels an interrupted remote upgrade with the new sign-in", async () => {
+  const remote = {
+    ...upgrade("preparing"),
+    channel: null,
+    owner: false,
+    accountSignIn: "device",
+    remoteAccessSetup: "personal_admin",
+  } as const;
+  vi.spyOn(deviceSignIn, "showDeviceSignInDialog").mockResolvedValue({
+    signedIn: {
+      sub: "owner",
+      idToken: "held",
+      email: null,
+      name: null,
+      exp: Date.now() / 1000 + 360,
+    },
+  });
+  const { request } = open(remote, remote);
+  await click("Sign in to cancel");
+  await waitForSolid(() =>
+    expect(request).toHaveBeenCalledWith("openclawId.authority", {
+      action: "setup_cancel",
+      idToken: "held",
+    }),
+  );
+});
+
 it("refreshes the reconnect list live and leaves the snapshot intact for later", async () => {
   const copy = vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(true);
   const { request, result, updatePeople } = open(active, active, {
