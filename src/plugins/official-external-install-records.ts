@@ -25,7 +25,6 @@ function resolveExactNpmPackageName(value: string): string | undefined {
   return packageName && value.trim() === packageName ? packageName : undefined;
 }
 
-// A populated identity must parse successfully; absent fields do not supply evidence.
 function resolveRecordedPackageNames(
   fields: ReadonlyArray<readonly [string | undefined, (value: string) => string | undefined]>,
 ): string[] | undefined {
@@ -54,8 +53,6 @@ function hasTrustedOfficialNpmProvenance(record: PluginInstallRecord): boolean {
 }
 
 function resolveRecordedClawHubPackageNames(record: PluginInstallRecord): string[] | undefined {
-  // Source switches can leave legacy resolution fields in durable records. Treat every
-  // populated identity as corroborating evidence so one conflicting field fails closed.
   return resolveRecordedPackageNames([
     [record.clawhubPackage, resolveExactNpmPackageName],
     [record.spec, resolveClawHubSpecPackageName],
@@ -67,11 +64,19 @@ function resolveRecordedClawHubPackageNames(record: PluginInstallRecord): string
   ]);
 }
 
+function isCanonicalClawHubChannelRecord(
+  record: PluginInstallRecord,
+  channel: "official" | "community",
+): boolean {
+  return (
+    record.source === "clawhub" &&
+    record.clawhubChannel === channel &&
+    (record.clawhubUrl ?? "").trim().replace(/\/+$/, "") === "https://clawhub.ai"
+  );
+}
+
 function isOfficialClawHubInstallRecord(record: PluginInstallRecord): boolean {
-  if (record.source !== "clawhub" || record.clawhubChannel !== "official") {
-    return false;
-  }
-  return (record.clawhubUrl ?? "").trim().replace(/\/+$/, "") === "https://clawhub.ai";
+  return isCanonicalClawHubChannelRecord(record, "official");
 }
 
 /** Resolves one package identity from a current trusted official ClawHub install record. */
@@ -85,7 +90,27 @@ export function resolveTrustedOfficialClawHubPackageName(
   return packageNames && new Set(packageNames).size === 1 ? packageNames[0] : undefined;
 }
 
-/** Valid registry provenance does not grant official plugin authority. */
+/**
+ * A consistent community ClawHub listing never claims official authority. Official
+ * catalog ids or packages recorded as community, and any identity conflict, stay invalid.
+ */
+export function isCommunityClawHubInstallRecord(
+  pluginId: string,
+  packageName: string | undefined,
+  record: PluginInstallRecord,
+): boolean {
+  const packageNames = resolveRecordedClawHubPackageNames(record);
+  return Boolean(
+    packageName &&
+    !getOfficialExternalPluginCatalogEntry(pluginId) &&
+    !getOfficialExternalPluginCatalogEntryForPackage(packageName) &&
+    isCanonicalClawHubChannelRecord(record, "community") &&
+    packageNames &&
+    packageNames.length > 0 &&
+    packageNames.every((name) => name === packageName),
+  );
+}
+
 export function isThirdPartyNpmInstallRecord(
   pluginId: string,
   packageName: string | undefined,
@@ -102,7 +127,6 @@ export function isThirdPartyNpmInstallRecord(
   );
 }
 
-/** Binds official trust to the actual package and consistent recorded source identity. */
 export function isTrustedOfficialPluginInstallRecord(params: {
   pluginId: string;
   packageName?: string;
@@ -122,8 +146,6 @@ export function isTrustedOfficialPluginInstallRecord(params: {
   const install = resolveOfficialExternalPluginInstall(entry);
   const record = params.record;
   if (record.source === "npm") {
-    // Local npm-pack archives also persist source="npm". Catalog identity alone
-    // cannot turn a local artifact or conflicting source record into official trust.
     return (
       hasTrustedOfficialNpmProvenance(record) &&
       resolveNpmSpecPackageName(install?.npmSpec) === packageName &&
@@ -147,9 +169,6 @@ function hasTrustedClawHubSourceAuthority(
   if (record.clawhubUrl !== undefined || record.clawhubChannel !== undefined) {
     return isOfficialClawHubInstallRecord(record);
   }
-  // Older official installs persisted only their catalog-backed ClawHub spec.
-  // For a pinned catalog artifact, require the recorded digest before restoring
-  // authority; a matching package name alone cannot prove which code was installed.
   if (officialExpectedIntegrity) {
     const expectedIntegrity = normalizeClawHubSha256Integrity(officialExpectedIntegrity);
     const recordedIntegrity = record.integrity
@@ -159,8 +178,6 @@ function hasTrustedClawHubSourceAuthority(
       return false;
     }
   }
-  // Preserve the old spec-only shape for unpinned entries, but do not let
-  // package-only records claim official provenance.
   return Boolean(
     officialClawHubSpec &&
     record.spec &&
@@ -174,7 +191,6 @@ type TrustedSourceLinkedOfficialNpmInstall = {
   npmSpec: string;
   pluginId: string;
   replacementPluginId?: string;
-  // Package-name cutovers must rewrite the install spec even without --all.
   replaceNpmPackage?: true;
 };
 
@@ -195,7 +211,6 @@ function resolveOfficialNpmInstallIdentity(params: {
   };
 }
 
-/** True when the expected id is a catalog lookup alias for the replacement plugin. */
 export function isOfficialCatalogLookupPluginIdReplacement(params: {
   expectedPluginId: string;
   expectedReplacementPluginId: string;
@@ -209,7 +224,6 @@ export function isOfficialCatalogLookupPluginIdReplacement(params: {
   );
 }
 
-/** True when a lookup alias can be dropped because the canonical record is trusted official. */
 export function isTrustedOfficialCatalogLookupDuplicate(params: {
   pluginId: string;
   replacementPluginId: string;
@@ -238,7 +252,6 @@ export function isTrustedOfficialCatalogLookupDuplicate(params: {
   );
 }
 
-/** Resolves exact package-bound official npm identity and any declared id migration. */
 export function resolveTrustedSourceLinkedOfficialNpmInstall(params: {
   pluginId: string;
   record: PluginInstallRecord;
@@ -282,8 +295,6 @@ export function resolveTrustedSourceLinkedOfficialNpmInstall(params: {
     }
   }
 
-  // Replacing a legacy id is more sensitive than refreshing a canonical record:
-  // every populated package identity must be valid and agree on the catalog package.
   const packageName = resolveUnanimousRecordedNpmPackageName(params.record);
   const entry = packageName
     ? getOfficialExternalPluginCatalogEntryForPackage(packageName)
@@ -313,7 +324,6 @@ export function resolveTrustedSourceLinkedOfficialNpmInstall(params: {
   });
 }
 
-/** Resolves official ClawHub/npm specs linked to a trusted-source install record. */
 export function resolveTrustedSourceLinkedOfficialClawHubInstall(params: {
   pluginId: string;
   record: PluginInstallRecord;
@@ -339,8 +349,6 @@ export function resolveTrustedSourceLinkedOfficialClawHubInstall(params: {
   if (officialNames.length === 0) {
     return undefined;
   }
-  // resolvedSpec can survive a source switch, so it may corroborate but cannot establish
-  // ClawHub provenance without either the requested spec or resolved package identity.
   if (params.record.clawhubPackage === undefined && params.record.spec === undefined) {
     return undefined;
   }

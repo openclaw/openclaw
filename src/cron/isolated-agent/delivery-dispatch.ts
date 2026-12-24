@@ -1,13 +1,16 @@
-/** Finalize one run result and delegate confirmed external conversation writes to outbound. */
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { NormalizeReplySkipReason } from "../../auto-reply/reply/normalize-reply-skip-reason.js";
-import { resolveControlUiSessionUrl } from "../../config/control-ui-link-base.js";
+import {
+  resolveControlUiAutomationRunUrl,
+  resolveControlUiSessionUrl,
+} from "../../config/control-ui-link-base.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { toAgentStoreSessionKey } from "../../routing/session-key.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { createCronRunDiagnosticsFromError, mergeCronRunDiagnostics } from "../run-diagnostics.js";
+import { createCronExecutionId } from "../run-id.js";
 import { normalizeCronRunErrorText } from "../service/execution-errors.js";
 import type { CronResolvedDeliveryState } from "../types.js";
 import {
@@ -22,7 +25,10 @@ import type {
   DispatchCronDeliveryParams,
   DispatchCronDeliveryState,
 } from "./delivery-dispatch-types.js";
-import { normalizeDirectCronDeliveryPayloads } from "./delivery-payload-normalization.js";
+import {
+  labelCronDeliveryPayloads,
+  normalizeDirectCronDeliveryPayloads,
+} from "./delivery-payload-normalization.js";
 import { requiresExternalCronDelivery } from "./delivery-target.js";
 import { pickSummaryFromOutput } from "./helpers.js";
 import { cleanupCronRunSessionAfterRun } from "./session-cleanup.js";
@@ -109,8 +115,6 @@ export async function dispatchCronDelivery(
       diagnostics,
     };
   };
-  // Commits the settled result into a persistent execution conversation; returns an error.
-  // The execution's own reply already holds the result in that conversation's model context.
   const commitExecutionResult = async (
     payloads: ReplyPayload[],
     sessionKey = params.agentSessionKey,
@@ -148,7 +152,6 @@ export async function dispatchCronDelivery(
     if (!sentByTool) {
       record("not-delivered", error);
     }
-    // An unfinished child still owns execution; a completed reader owns only delivery here.
     return finish(params.spawnOnlyHandoff ? { kind: "error", error } : undefined);
   };
 
@@ -177,10 +180,9 @@ export async function dispatchCronDelivery(
         adoptChild(child.reply);
       }
     }
-    // Persistent executions keep their raw transcript audit-only. A disabled
-    // notification does not discard the settled reply in that same conversation.
     if (
       params.job.sessionTarget.startsWith("session:") &&
+      (!params.executionReplyAlreadyVisible || params.spawnOnlyHandoff) &&
       params.undeliveredRunStatus === "ok" &&
       !params.skipDelivery &&
       !sentByTool &&
@@ -193,7 +195,9 @@ export async function dispatchCronDelivery(
         synthesizedText,
       });
       if (normalized.kind === "deliver") {
-        const error = await commitExecutionResult(normalized.payload);
+        const error = await commitExecutionResult(
+          labelCronDeliveryPayloads(normalized.payload, params.job, params.cfgWithAgentDefaults),
+        );
         if (error) {
           return finish({ kind: "error", error });
         }
@@ -340,12 +344,14 @@ export async function dispatchCronDelivery(
         cfg: params.cfgWithAgentDefaults,
         agentId: params.agentId,
         jobId: params.job.id,
+        jobName: params.job.name,
         target: {
           ...params.resolvedDelivery,
           sessionKey: params.runSessionKey,
         },
         payload: deliveryPayloads,
         admittedReasoning: true,
+        dropReplyMedia: params.dropReplyMedia,
         sessionGeneration,
         transcriptRoute: params.resolvedDelivery.sessionRoute,
         onTranscriptDiagnostic: (message) => {
@@ -355,11 +361,17 @@ export async function dispatchCronDelivery(
           );
         },
         tts: { auto: params.ttsAuto },
-        inspectionUrl: resolveControlUiSessionUrl(params.cfgWithAgentDefaults, {
-          sessionKey: params.runSessionKey,
-          fallbackAgentId: params.agentId,
-          exactKey: true,
-        }),
+        inspectionUrl:
+          params.job.state?.runningAtMs === undefined
+            ? resolveControlUiSessionUrl(params.cfgWithAgentDefaults, {
+                sessionKey: params.runSessionKey,
+                fallbackAgentId: params.agentId,
+                exactKey: true,
+              })
+            : resolveControlUiAutomationRunUrl(params.cfgWithAgentDefaults, {
+                jobId: params.job.id,
+                runId: createCronExecutionId(params.job.id, params.job.state.runningAtMs),
+              }),
         abortSignal: params.abortSignal ?? new AbortController().signal,
         bestEffort: params.deliveryBestEffort,
         completion: {
@@ -368,12 +380,13 @@ export async function dispatchCronDelivery(
           deliveryAttemptFence: params.deliveryAttemptFence,
         },
         onDeliveryReceipt: (receipt) => deliveryReceipts.push(receipt),
-        onDeliveryAttempt: (reachedRecipient) => {
-          mayHaveReachedRecipient ||= reachedRecipient;
+        onDeliveryState: (status) => {
+          mayHaveReachedRecipient = status !== "not-delivered";
         },
       });
       if (sent.status === "sent") {
         deliveryPayloads = sent.payloads;
+        diagnostics = mergeCronRunDiagnostics(diagnostics, sent.diagnostics);
       }
       record(
         sent.status === "sent"
@@ -412,8 +425,6 @@ export async function dispatchCronDelivery(
     }
   }
   if (params.resolvedDelivery.ok || sentByTool) {
-    // Outbound skips the execution's own conversation; a persistent session still keeps
-    // the settled result there once its notification was confirmed.
     const executionRouteKey = sentByTool
       ? undefined
       : deliveredToPersistentExecution(params, state.status);
@@ -446,8 +457,6 @@ export async function dispatchCronDelivery(
         requestKey: params.agentSessionKey,
         mainKey: params.cfgWithAgentDefaults.session?.mainKey,
       });
-  // Errors and explicit message sends are already visible. Other execution
-  // transcript entries stay audit-only until this settled result is published.
   if (conversation && !executionOwnsResult && deliveryPayloads.length > 0) {
     deliveryAttempted = true;
     try {
@@ -459,7 +468,11 @@ export async function dispatchCronDelivery(
         jobId: params.job.id,
         runStartedAt: params.runStartedAt,
         conversation,
-        payloads: deliveryPayloads,
+        payloads: labelCronDeliveryPayloads(
+          deliveryPayloads,
+          params.job,
+          params.cfgWithAgentDefaults,
+        ),
         signal: params.abortSignal,
         deliveryAttemptFence: params.deliveryAttemptFence,
       });
@@ -467,6 +480,10 @@ export async function dispatchCronDelivery(
         conversationError = committed.reason;
       } else {
         diagnostics = mergeCronRunDiagnostics(diagnostics, committed.diagnostics);
+        if (committed.skipped) {
+          conversationError =
+            "cron delivery payload has no visible conversation content; include text or configure an external delivery target";
+        }
       }
     } catch (error) {
       conversationError = formatErrorMessage(error);

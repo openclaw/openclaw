@@ -101,7 +101,6 @@ it.skipIf(process.platform === "win32").each([false, true])(
         packageModes(path.join(root, "stage/lib/node_modules/openclaw"), false);
       });
       const journal = openPackageActivationJournal(prepared.anchor);
-      // The interruption leaves the installation displaced, which only the two moves do.
       publishWithoutPathExchange();
       const originalRename = fsp.rename;
       const interrupted = vi.spyOn(fsp, "rename").mockImplementation(async (from, to) => {
@@ -174,8 +173,6 @@ it.skipIf(process.platform === "win32")(
   () =>
     fixture.lifetime.run(async () => {
       const { root, childGuardEnv } = fixture.setup();
-      // This fixture helper records command delivery; publication/recovery behavior
-      // is exercised by the existing activation lifetime and runtime tests.
       fs.writeFileSync(
         path.join(root, "sealed.mjs"),
         "console.log(JSON.stringify({node:process.execPath,args:process.argv.slice(2)}));\n",
@@ -276,8 +273,6 @@ it.skipIf(process.platform === "win32").each(["settle", "archive-sync-fails"] as
       const f = await prepareRemountedPublication(fixture, root);
       const preload = path.join(root, "archive-sync-failure.mjs");
       if (scenario === "archive-sync-fails") {
-        // Inject at the filesystem boundary after custody really moved. The
-        // standalone command must expose the owner's unconfirmed-archive warning.
         fs.writeFileSync(
           preload,
           `import fs from "node:fs";

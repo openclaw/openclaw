@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
 import { resolveManagedCodexNativeCommand } from "./managed-binary.js";
 
-/** Successful physical process identity, excluding environment and credentials. */
 export type CodexAppServerClientProcessIdentity = {
   clientId: string;
   command: string;
@@ -19,7 +18,6 @@ export type CodexAppServerSpawnIdentity = Omit<
   "clientId" | "serverVersion" | "userAgent"
 >;
 
-/** Resolves non-secret spawn identity before startup; argv is represented only by its hash. */
 export function resolveCodexAppServerSpawnIdentity(
   startOptions: CodexAppServerStartOptions,
   resolvedNativeCommand?: string,

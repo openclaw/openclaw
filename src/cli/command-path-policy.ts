@@ -18,7 +18,6 @@ const DEFAULT_CLI_COMMAND_PATH_POLICY: CliCommandPathPolicy = {
 };
 
 export function resolveCliCommandPathPolicy(commandPath: string[]): CliCommandPathPolicy {
-  // Later catalog entries can refine broader root policies with exact subcommand overrides.
   const resolvedPolicy: CliCommandPathPolicy = { ...DEFAULT_CLI_COMMAND_PATH_POLICY };
   for (const entry of cliCommandCatalog) {
     if (!entry.policy) {
@@ -33,7 +32,6 @@ export function resolveCliCommandPathPolicy(commandPath: string[]): CliCommandPa
 }
 
 export function resolveCliNetworkProxyPolicy(argv: string[]): CliNetworkProxyPolicy {
-  // Gateway `run openclaw ...` argv needs catalog routing against the embedded command path.
   const tokens =
     resolveGatewayCommandPath(argv) ??
     resolveCliParentCommandPath(argv) ??

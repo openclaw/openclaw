@@ -9,14 +9,13 @@ title: "Inbound webhooks"
 sidebarTitle: "Inbound webhooks"
 ---
 
-Gateway HTTP hooks: how an external service calls OpenClaw to wake an agent or submit an agent turn. Part of the [Automations](/automation/cron-jobs) guide.
+An external service can call the Gateway over HTTP to wake an agent or start an agent turn. Part of the [Automations](/automation/cron-jobs) guide.
 
 ## Webhooks
 
-Gateway HTTP hooks let an external service wake an agent or submit an agent turn.
-They are disabled by default. These endpoints are separate from [internal event
-hooks](/automation/hooks) (`HOOK.md` handlers). They also differ from
-outbound automation webhook delivery: here, the external service calls OpenClaw.
+Gateway HTTP hooks are disabled by default. They are separate from [internal event
+hooks](/automation/hooks) (`HOOK.md` handlers) and from outbound
+[automation webhook delivery](/automation/cron-jobs/delivery#webhook-results).
 
 ### Enable and test an agent hook
 
@@ -36,27 +35,17 @@ with the intended configured agent:
 }
 ```
 
-Use a token dedicated to hooks, not the Gateway auth token or password. Run these
-commands on the Gateway host with its profile/config. Validate the configuration,
-restart the installed service to load it, and watch the logs:
+Use a token dedicated to hooks, not the Gateway auth token or password. On the
+Gateway host, validate the config, restart the Gateway (or restart a foreground
+process), and watch the logs:
 
 ```bash
 openclaw config validate
-```
-
-```bash
 openclaw gateway restart
-```
-
-```bash
 openclaw logs --follow
 ```
 
-If you run the Gateway in the foreground rather than as an installed service,
-stop and start that process instead.
-
-In another terminal, send a harmless test to the local Gateway. Replace the token,
-agent id, and port to match your configuration:
+In another terminal, send a harmless test. Replace the token, agent id, and port:
 
 ```bash
 curl --include http://127.0.0.1:18789/hooks/agent \
@@ -66,21 +55,18 @@ curl --include http://127.0.0.1:18789/hooks/agent \
   --data '{"message":"Summarize this test event: the sample import completed.","name":"Webhook smoke test","agentId":"main","deliver":false}'
 ```
 
-The expected admission response is HTTP `200`:
+The expected response is HTTP `200`:
 
 ```json
 { "ok": true, "runId": "<hook-request-run-id>" }
 ```
 
-This means the run acquired session/global placement admission. It does **not**
-mean the model finished, a tool succeeded, or a message was delivered. A single
-agent request can wait up to 15 seconds for admission; the model runtime may still
-be preparing when the response arrives.
+This means the run was accepted. It does **not** mean the model finished, a tool
+succeeded, or a message was delivered. The response can take up to 15 seconds.
 
-For callers that need the terminal execution and delivery facts in the same
-request, add `"waitForCompletion": true` to the direct `/hooks/agent` payload.
-The response stays open after admission and returns HTTP `200` when the admitted
-run settles:
+To get the execution and delivery result in the same request, add
+`"waitForCompletion": true` to the `/hooks/agent` payload. The response returns
+HTTP `200` when the run settles:
 
 ```json
 {
@@ -96,38 +82,21 @@ run settles:
 }
 ```
 
-`replyDisposition` records whether the model's terminal reply was `visible`,
-`silent`, or `empty`, without exposing its text. Post-admission execution or
-delivery failures are terminal data in `completion`, not retryable HTTP
-failures. `deliveryError`, when present, is the fixed categorical value
-`"delivery-failed"`; provider, runtime, model, target, session, and diagnostic
-details remain private. The response never includes model output or summaries.
-Use an `Idempotency-Key` header so a lost response can replay the same admitted run and
-completion result without dispatching again.
+`replyDisposition` is `visible`, `silent`, or `empty`, without the reply text.
+Execution and delivery failures appear in `completion`, not as HTTP errors.
+`deliveryError`, when present, is always `"delivery-failed"`. Send an
+`Idempotency-Key` header so you can safely retry a lost response without running
+the agent again.
 
-In `openclaw logs --follow`, search for `hook agent run completed` and the exact HTTP
-`runId`. Runs with `status=ok` and no explicit delivery error log at info level;
-all non-ok statuses (including skipped runs), thrown errors, and explicit delivery
-errors log at warn level. For this `deliver: false` test, expect `status=ok` with
-no successful announcement. A warning with
-`status=ok` and `deliveryError` means execution succeeded but delivery failed.
-It does not trigger another announcement attempt.
+In `openclaw logs --follow`, search for `hook agent run completed` and the HTTP
+`runId`. For this `deliver: false` test, expect `status=ok` with no announcement.
+`status=ok` with `deliveryError` means delivery failed after a successful run; it
+is not retried. Successful output is not logged; read it in the agent's run
+session, named by `sessionId` and `sessionKey` in the log record. The HTTP `runId`
+is not an automation job ID for `openclaw automations runs`.
 
-Structured terminal records include the accepted `agentId`, `jobId`, hook name
-and source path, and `logicalSessionKey`. When the runner returns them,
-`sessionId` correlates the run transcript and `sessionKey` identifies the runtime
-session key. Exact-run continuation aliases can be retired after completion;
-the key does not guarantee a separate durable session row. Missing session facts
-remain unknown. Diagnostics are redacted, single-line, and bounded to
-500 characters per string. Successful output is not logged: inspect the agent's
-run session for it. The HTTP `runId` correlates hook logs; it is not an automation
-job ID to pass to `openclaw automations runs`.
-
-`sessionMode` defaults to `isolated`, so this test gets a fresh run session and
-a generated logical `hook:<uuid>` key. The stored session can use a
-`cron:...:run:...` key; the logical hook key is not a promise about the transcript's
-storage key. A fixed `defaultSessionKey` serializes requests sharing that key,
-even in isolated mode; use it only when that ordering is intended.
+`sessionMode` defaults to `isolated`, so each request gets a fresh run session.
+Requests that share a fixed `defaultSessionKey` run one at a time.
 
 ### Authentication
 
@@ -143,7 +112,7 @@ limits, routing policy, and error responses.
 
 <AccordionGroup>
   <Accordion title="POST /hooks/wake">
-    Enqueue a trusted notification for the selected agent's main session. Immediate wakes use ordinary session execution:
+    Send a trusted notification to the selected agent's main session:
 
     ```bash
     curl --include http://127.0.0.1:18789/hooks/wake \
@@ -152,64 +121,59 @@ limits, routing policy, and error responses.
       --data '{"text":"The sample import completed","mode":"now","agentId":"main"}'
     ```
 
-    HTTP `200` includes `eventOutcome: "queued"` when the queue accepts the wake or `eventOutcome: "coalesced"` when the same wake is already the queue's most recent pending event. With `mode: "now"`, the response confirms admission to ordinary session execution, not completed execution or delivery. The event waits behind existing work in that session and does not depend on heartbeat cadence or active hours. The legacy `mode: "next-heartbeat"` value assigns the event to an eligible scheduled automation for that session. If no eligible job exists, the request reports an actionable error; use explicit automation scheduling for delayed work.
+    HTTP `200` includes `eventOutcome: "queued"`, or `"coalesced"` when the same wake is already pending. With `mode: "now"`, the event waits behind existing work in that session. The legacy `mode: "next-heartbeat"` waits for a scheduled turn in that session; if none exists, the request fails.
 
-    A full session queue returns HTTP `503` with an actionable error instead of evicting an accepted event. Let the session process its pending events before retrying. This applies to mapped wake actions too; duplicate wakes can still coalesce when the queue is full.
+    HTTP `503` means the session queue is full, or the only eligible reminder is still running. Nothing is saved; retry later. This also applies to mapped wake actions.
 
-    A supplied `agentId` must name a configured agent. Supply it explicitly when the fleet has no implicit or retained legacy owner. A caller-selected `sessionKey` requires `mode: "now"`, `hooks.allowRequestSessionKey: true`, and the configured prefix policy; deferred wakes use the main session.
+    A supplied `agentId` must name a configured agent. A caller-selected `sessionKey` requires `mode: "now"`, `hooks.allowRequestSessionKey: true`, and an allowed prefix.
 
-    Wake text is a system event, not an isolated, safety-wrapped email reader turn. Send only a short notification you control. Route raw email, documents, or other untrusted content through an `agent` action with a restricted reader.
+    Wake text is a system event, without the safety wrapping that agent hooks get. Send only a short notification you control. Route raw email, documents, or other untrusted content through an `agent` action with a restricted reader.
 
   </Accordion>
   <Accordion title="POST /hooks/agent">
-    Submit an agent turn with a required `message`. Optional routing, model, thinking, timeout, and duplicate-request protection fields are documented in the [payload reference](/gateway/config-hooks#hook-agent-payload).
+    Submit an agent turn with a required `message`. The [payload reference](/gateway/config-hooks#hook-agent-payload) lists the optional fields.
 
-    Keep `sessionMode: "isolated"` for fresh context. Set `"persistent"` only when repeated events should reuse prior context: direct requests then require an explicit `sessionKey`, `hooks.allowRequestSessionKey: true`, and nonempty `hooks.allowedSessionKeyPrefixes`.
+    Keep `sessionMode: "isolated"` for fresh context. Set `"persistent"` only when repeated events should reuse prior context. Direct requests then require an explicit, nonempty `sessionKey`, `hooks.allowRequestSessionKey: true`, and nonempty `hooks.allowedSessionKeyPrefixes`.
 
-    When supplied, `sessionKey` must be a nonempty string. Malformed or blank keys return `400` instead of silently selecting a default or generated session key.
+    For direct channel delivery, supply both a concrete `channel` and `to`; add `accountId` to select an enabled channel account. A partial destination, `channel: "last"`, or an invalid account returns `400`.
 
-    For direct channel delivery, supply both a concrete `channel` and `to`; add `accountId` to select an enabled channel account. Supplying only part of a destination, using `channel: "last"`, or selecting an invalid account returns `400` before dispatch. Direct hooks do not inherit the main session's last recipient.
-
-    With no destination, the default `deliver: true` allows a completion system event on the target agent's main session. Set `deliver: false` to suppress successful announcements and ignore destination fields; completion is logged instead. Non-ok outcomes still produce a failure event. Disabling announcement is not a tool restriction: restrict the agent's tools separately if it must not send messages.
+    With no destination, the default `deliver: true` posts a completion event to the target agent's main session. Set `deliver: false` to log successful completion instead; failures still produce an event. This is not a tool restriction: restrict the agent's tools separately if it must not send messages.
 
   </Accordion>
   <Accordion title="Mapped hooks (POST /hooks/<name>)">
     Custom paths resolve through `hooks.mappings`. The first matching mapping wins, ahead of presets. Templates or trusted local JS/TS transforms turn the payload into `wake` or `agent` actions; a transform returning `null` produces HTTP `204` without a run. See [Mapping details](/gateway/config-hooks#mapping-details).
 
-    A transform can override the configured wake timing in either direction: return `mode: "now"` or `mode: "next-heartbeat"` for a wake action, or the corresponding `wakeMode` for an agent action.
+    A transform can change the wake timing: return `mode` (`"now"` or `"next-heartbeat"`) for a wake action, or `wakeMode` for an agent action.
 
-    Persistent mapped hooks require a stable mapping `sessionKey` or `hooks.defaultSessionKey`. Template-derived keys require the same caller-key opt-in and prefix policy as request keys.
+    Persistent mapped hooks require a stable mapping `sessionKey` or `hooks.defaultSessionKey`. Template-derived keys require the same opt-in and prefix policy as request keys.
 
-    `forEach: "<key>"` fans out over a top-level payload array. Each item sees a one-element array, so the Gmail preset's `messages[0]` means the current email. Agent fan-out admission answers after at most about 8 seconds of dispatch waiting; pending items continue in the background and a partial batch returns non-2xx. Retrying the same batch reuses pending or admitted agent items while the bounded in-memory replay cache retains them. It is not durable exactly-once delivery; mapped wake actions have no replay identity, and the queue may coalesce repeated wakes. The reference covers batch caps and response shapes.
+    `forEach: "<key>"` runs once per item in a top-level payload array. Each item sees a one-element array, so `messages[0]` means the current email. After about 8 seconds the request answers, and remaining items continue in the background; a partial batch returns non-2xx. Retrying the same batch reuses recent agent items, but duplicates remain possible and mapped wakes are not deduplicated. The reference covers batch caps and response shapes.
 
   </Accordion>
 </AccordionGroup>
 
 ### Verify and troubleshoot hook requests
 
-| Observation                | Check or next action                                                                                                                                                                    |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `401`                      | Check the hook token, not Gateway auth; check that the proxy forwards the auth header.                                                                                                  |
-| `404`                      | Check `hooks.enabled`, `hooks.path`, and whether the custom path matches a mapping.                                                                                                     |
-| `400`                      | Read the response error: JSON, agent selection, session policy, or delivery coordinates may be invalid. Correct the request before retrying.                                            |
-| `405`, `408`, or `413`     | Use `POST`; send the body promptly; stay within the documented body limit.                                                                                                              |
-| `429`                      | Repeated authentication failures were throttled. Correct the token and honor `Retry-After`.                                                                                             |
-| `409`                      | Resolve the target session conflict before retrying.                                                                                                                                    |
-| `502` or `503`             | Check Gateway logs for preparation, capacity, or restart/suspension failures. Single-run admission timeout cancels queued work; fan-out pending work can still start.                   |
-| `200`, but no chat message | Check completion logs first. `deliver: false` intentionally suppresses successful announcements; direct delivery needs both `channel` and `to`. HTTP admission does not prove delivery. |
-| `204`                      | The mapping intentionally produced no actions, such as a `null` transform or an empty fan-out array.                                                                                    |
+| Observation                | Check or next action                                                                                                                         |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `401`                      | Check the hook token, not Gateway auth; check that the proxy forwards the auth header.                                                       |
+| `404`                      | Check `hooks.enabled`, `hooks.path`, and whether the custom path matches a mapping.                                                          |
+| `400`                      | Read the response error, then correct the JSON, agent selection, session policy, or delivery fields.                                         |
+| `405`, `408`, or `413`     | Use `POST`; send the body promptly; stay within the documented body limit.                                                                   |
+| `429`                      | Repeated authentication failures were throttled. Correct the token and honor `Retry-After`.                                                  |
+| `409`                      | Resolve the target session conflict before retrying.                                                                                         |
+| `502` or `503`             | Check Gateway logs for capacity, restart, or setup failures. A single run that timed out is canceled; remaining batch items can still start. |
+| `200`, but no chat message | Check completion logs first. `deliver: false` suppresses successful announcements; direct delivery needs both `channel` and `to`.            |
+| `204`                      | The mapping intentionally produced no actions, such as a `null` transform or an empty fan-out array.                                         |
 
-For delivery-enabled requests, also verify receipt at the intended channel,
-account, and recipient. Check terminal warnings for `deliveryError`, including
-when `status=ok`. `delivered: false` alone does not prove failure, and
-`deliveryAttempted: true` does not prove receipt. Explicit suppression and
-message-tool delivery can already satisfy the runner's delivery handling;
-missing delivery flags remain unknown.
+For delivery-enabled requests, confirm receipt at the intended channel and
+recipient, and check warnings for `deliveryError`. `delivered: false` does not
+prove failure (the agent may have sent with the `message` tool), and
+`deliveryAttempted: true` does not prove receipt.
 
-For retried agent requests, reuse an `Idempotency-Key` and the same payload. The
-[reference](/gateway/config-hooks#hook-retries-and-fan-out) explains its
-scope and lifetime. Use a new key for a new test; a replayed `200` does not run the
-agent again.
+To retry an agent request, reuse its `Idempotency-Key` and payload; a replayed
+`200` does not run the agent again. Use a new key for a new test. See
+[hook retries](/gateway/config-hooks#hook-retries-and-fan-out).
 
 <Warning>
 Keep endpoints behind loopback, a tailnet, or a trusted reverse proxy. Use HTTPS

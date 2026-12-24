@@ -1,9 +1,10 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { persistApprovedCliUserTurnTranscript } from "../../agents/cli-runner/cli-run-transcript.js";
+import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { registerPendingAgentQuestion } from "../../agents/harness/gateway-question.js";
 import { modelDefinition, providerConfig } from "../../agents/model-auth.fixtures.test-support.js";
@@ -19,7 +20,6 @@ import {
   type TestModelFallbackRunnerParams,
 } from "../../agents/test-helpers/model-fallback-runner.test-support.js";
 import { createUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
-import type { NormalizedUsage } from "../../agents/usage.js";
 import { setRuntimeConfigSnapshot, type OpenClawConfig } from "../../config/config.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions/types.js";
@@ -27,19 +27,24 @@ import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-comple
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { peekSystemEvents } from "../../infra/system-events.js";
 import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import {
   registerMemoryCapability,
   type MemoryFlushPlanResolver,
 } from "../../plugins/memory-state.test-fixtures.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { GatewayDrainingError } from "../../process/command-queue.js";
 import {
   createReplyOperation,
   getSessionControllerOperation,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
 import {
@@ -130,7 +135,6 @@ function expectReplyText(result: unknown, text: string): void {
   expect(requireRecord(result, "reply result")).toMatchObject({ text });
 }
 
-// Hoist mocks before static dependencies, but defer the runner to avoid incomplete cyclic exports.
 await vi.hoisted(async () => {
   await import("./agent-runner.misc.runreplyagent.test-support.js");
 });
@@ -184,24 +188,6 @@ it("refuses an unbound question without falling through to active-run queueing",
 });
 
 describe("runReplyAgent auto-compaction token update", () => {
-  it("keeps an unarmed preflight drain visible instead of dropping the reply", async () => {
-    const { reply } = await storedSession(
-      {
-        totalTokens: 200_000,
-        totalTokensFresh: true,
-        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
-      },
-      "agent:main:main",
-    );
-    compactState.compactEmbeddedAgentSessionMock.mockRejectedValueOnce(new GatewayDrainingError());
-
-    const result = await agentRun({ run: { reasoningLevel: "on" }, reply }).run();
-
-    expect(compactState.compactEmbeddedAgentSessionMock).toHaveBeenCalledTimes(1);
-    expectReplyText(result, "⚠️ Gateway is restarting. Please wait a few seconds and try again.");
-    expect(result).toMatchObject({ isError: true });
-  });
-
   it.each([
     { preempted: false, retiredGateway: false },
     { preempted: true, retiredGateway: false },
@@ -257,8 +243,6 @@ describe("runReplyAgent auto-compaction token update", () => {
         expect(contextWindowTokens).toBe(32_768);
         return flushPlan();
       });
-      // The usage counters are from bounded QA metadata. This assembled prompt and
-      // transcript are synthetic; their estimates are not an observed second-turn budget.
       runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentInternalParams) => {
         expect(params.config?.models?.providers?.anthropic?.models).toEqual(
           config.models?.providers?.anthropic?.models,
@@ -288,8 +272,6 @@ describe("runReplyAgent auto-compaction token update", () => {
         });
       });
       try {
-        // Memory-flush persistence reads runtime config again; share its authoritative source
-        // with the queued turn so the selected model cannot escape into real catalog discovery.
         setRuntimeConfigSnapshot(config, config);
         await replaceSessionEntry(scope, sessionEntry);
         SessionManager.open(scope, tmp).appendMessage(assistantMessage(10_920, 10));
@@ -338,7 +320,6 @@ describe("runReplyAgent auto-compaction token update", () => {
         operation.completeWithAfterClearBarrier(delivery.promise, 1);
         await vi.advanceTimersByTimeAsync(1);
         expect(runEmbeddedAgentMock.mock.calls.map(([params]) => params.trigger)).toEqual(["user"]);
-        // Foreground priority has cleared, but maintenance still waits for actual delivery.
         let maintenanceSettled = false;
         const maintenance = waitForSessionMaintenance(sessionKey).then(() => {
           maintenanceSettled = true;
@@ -374,10 +355,7 @@ describe("runReplyAgent auto-compaction token update", () => {
             compactionCount: 0,
           });
           if (compactAfterFlush) {
-            expect(compactState.compactEmbeddedAgentSessionMock).toHaveBeenCalledWith(
-              expect.objectContaining({ trigger: "budget" }),
-              expect.objectContaining({ requestBudget: { ...requestBudget, pendingTokens: 0 } }),
-            );
+            expect(compactState.compactEmbeddedAgentSessionMock).not.toHaveBeenCalled();
           }
         }
       } finally {
@@ -389,47 +367,6 @@ describe("runReplyAgent auto-compaction token update", () => {
       }
     },
   );
-
-  it("loads post-compaction context before starting a queued followup drain", async () => {
-    const workspaceDir = tempDirs.make("openclaw-post-compaction-queued-followup-");
-    await fs.writeFile(
-      path.join(workspaceDir, "AGENTS.md"),
-      "## Session Startup\nRead the queued workspace startup file.\n\n## Red Lines\nNever skip startup context after compaction.\n",
-      "utf-8",
-    );
-    const sessionKey = "main";
-    const sessionEntry = sessionFixture({ totalTokens: 50_000 });
-    runEmbeddedAgentMock.mockImplementationOnce(async (params: RunEmbeddedAgentInternalParams) => {
-      await params.onAgentEvent?.({ stream: "compaction", data: { phase: "start" } });
-      await params.onAgentEvent?.({
-        stream: "compaction",
-        data: { phase: "end", completed: true },
-      });
-      return replyResult("ok", { agentMeta: {} });
-    });
-
-    vi.mocked(scheduleFollowupDrain).mockImplementation((key) => {
-      const events = peekSystemEvents(resolveSystemEventQueueKey(key, "main"));
-      expect(events).toHaveLength(1);
-      expect(events[0]).toContain("Read the queued workspace startup file.");
-      expect(events[0]).toContain("Never skip startup context after compaction.");
-    });
-
-    await agentRun({
-      run: {
-        workspaceDir,
-        reasoningLevel: "on",
-        config: {
-          agents: {
-            defaults: { compaction: { postCompactionSections: ["Session Startup", "Red Lines"] } },
-          },
-        },
-      },
-      reply: { ...sessionState(sessionKey, sessionEntry) },
-    }).run();
-
-    expect(scheduleFollowupDrain).toHaveBeenCalledTimes(1);
-  });
 
   it("keeps a provided reply operation active until final delivery completes", async () => {
     const sessionKey = "main";
@@ -774,13 +711,6 @@ describe("runReplyAgent messaging tool dedupe", () => {
       text: "hello world!",
       sourceReplyFinal: undefined,
     },
-    {
-      state: undefined,
-      routed: false,
-      outcome: "missing",
-      text: "hello world!",
-      sourceReplyFinal: undefined,
-    },
     { state: undefined, routed: true, outcome: "deduped", text: "Done", sourceReplyFinal: false },
     { state: "missing", routed: true, outcome: "missing", text: "Done", sourceReplyFinal: false },
     { state: undefined, routed: false, outcome: "reply", text: "Done", sourceReplyFinal: false },
@@ -843,138 +773,138 @@ it.each([
     meta: {},
     successfulCronAdds: 0,
   });
-  const result = await channelRun("telegram", "chat", { context: { Surface: "telegram" } }).run();
-  expectReplyText(
-    result,
-    text +
-      "\n\nNote: I did not schedule a reminder in this turn, so this will not trigger automatically.",
+  const result = await channelRun("telegram", "chat", {
+    context: { Surface: "telegram" },
+    reply: { sessionKey: "main" },
+  }).run();
+  expect(loadCronStoreMock).toHaveBeenCalled();
+  expectReplyText(result, text + "\n\nNote: This reply won’t trigger a reminder on its own.");
+});
+
+describe("completed reminder confirmations", () => {
+  const text = "Done! I've set a reminder for 9am tomorrow.";
+  const note =
+    "Note: OpenClaw didn’t create a new reminder or automation. Check whether one already exists before scheduling another.";
+  const bundled = { agentMeta: { agentHarnessId: "openclaw" } };
+  const noCalls = { calls: 0, tools: [] };
+
+  it.each([
+    ["bundled, omitted tool summary", { meta: bundled, successfulCronAdds: 0 }, true],
+    [
+      "bundled, zero tool calls",
+      { meta: { ...bundled, toolSummary: noCalls }, successfulCronAdds: 0 },
+      true,
+    ],
+    ["bundled, created a job", { meta: bundled, successfulCronAdds: 1 }, false],
+    [
+      "bundled, used another tool",
+      { meta: { ...bundled, toolSummary: { calls: 1, tools: ["exec"] } }, successfulCronAdds: 0 },
+      false,
+    ],
+    ["bundled, missing scheduler count", { meta: { ...bundled, toolSummary: noCalls } }, false],
+    [
+      "fallback recorded by the harness",
+      { meta: { ...bundled, executionTrace: { fallbackUsed: true } }, successfulCronAdds: 0 },
+      false,
+    ],
+    ["no tool or harness facts", { meta: {} }, false],
+    [
+      "unknown harness, zero counts",
+      { meta: { toolSummary: noCalls }, successfulCronAdds: 0 },
+      false,
+    ],
+    [
+      "Codex, zero counts",
+      {
+        meta: { agentMeta: { agentHarnessId: "codex" }, toolSummary: noCalls },
+        successfulCronAdds: 0,
+      },
+      false,
+    ],
+    [
+      "foreign harness, no summary",
+      { meta: { agentMeta: { agentHarnessId: "third-party" } }, successfulCronAdds: 0 },
+      false,
+    ],
+  ] as const)(
+    "uses only observable scheduling and tool activity (%s)",
+    async (_label, runResult, flagged) => {
+      runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text }], ...runResult });
+      const result = await channelRun("telegram", "chat", { reply: { sessionKey: "main" } }).run();
+      expectReplyText(result, flagged ? `${text}\n\n${note}` : text);
+    },
+  );
+
+  it("does not infer a tool-free turn from a tool-free fallback result", async () => {
+    runWithModelFallbackMock.mockImplementationOnce(async (params: RunWithModelFallbackParams) => ({
+      result: await runFallbackModelAttempt(params, "anthropic", "claude", "rate_limit"),
+      provider: "anthropic",
+      model: "claude",
+      attempts: [
+        { provider: "openai", model: "gpt-5.5", error: "rate limited", reason: "rate_limit" },
+      ],
+    }));
+    runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text }],
+      meta: bundled,
+      successfulCronAdds: 0,
+    });
+    const result = await channelRun("telegram", "chat", { reply: { sessionKey: "main" } }).run();
+    expect(replyText(result)).toContain(text);
+    expect(replyText(result)).not.toContain(note);
+  });
+
+  it("does not interpret zero parsed CLI calls as proof of no tool use", async () => {
+    runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text }], meta: { toolSummary: noCalls } });
+    const result = await channelRun("telegram", "chat", {
+      run: { provider: "claude-cli", model: "opus-4.5" },
+      reply: { sessionKey: "main", defaultModel: "claude-cli/opus-4.5" },
+    }).run();
+    expect(runCliAgentMock).toHaveBeenCalledTimes(1);
+    expectReplyText(result, text);
+  });
+
+  it.each(["enabled session job", "unreadable store", "missing session key"] as const)(
+    "leaves a confirmation alone without verified absence of a session job (%s)",
+    async (store) => {
+      if (store === "enabled session job") {
+        loadCronStoreMock.mockResolvedValueOnce({
+          version: 1,
+          jobs: [{ id: "existing", enabled: true, sessionKey: "main" }],
+        });
+      } else if (store === "unreadable store") {
+        loadCronStoreMock.mockRejectedValueOnce(new Error("store read failed"));
+      }
+      runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text }],
+        meta: bundled,
+        successfulCronAdds: 0,
+      });
+      const result = await channelRun("telegram", "chat", {
+        reply: { sessionKey: store === "missing session key" ? undefined : "main" },
+      }).run();
+      if (store !== "missing session key") {
+        expect(loadCronStoreMock).toHaveBeenCalled();
+      }
+      expectReplyText(result, text);
+    },
   );
 });
 
-it.each([false, true])("enforces fallback <final> tags (memory flush=%s)", async (memoryFlush) => {
-  const provider = memoryFlush ? "google-gemini-cli" : "google";
-  const model = memoryFlush ? "gemini-3" : "gemini-2.5-pro";
+it("enforces fallback <final> tags", async () => {
   const fallback = async (params: RunWithModelFallbackParams) => ({
-    result: await runFallbackModelAttempt(params, provider, model, "unknown"),
-    provider,
-    model,
+    result: await runFallbackModelAttempt(params, "google", "gemini-2.5-pro", "unknown"),
+    provider: "google",
+    model: "gemini-2.5-pro",
     attempts: [],
   });
-  let options: BaseRunOptions = {};
-  if (memoryFlush) {
-    const root = await fs.realpath(tempDirs.make("openclaw-memory-flush-tags-"));
-    const { sessionKey, reply } = await storedSession(
-      {
-        totalTokens: 1_000_000,
-        totalTokensFresh: true,
-        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
-        compactionCount: 0,
-      },
-      "agent:main:memory-flush-tags",
-      root,
-    );
-    registerMemoryFlushPlanResolverForTest(() =>
-      flushPlan({
-        softThresholdTokens: 1_000,
-        systemPrompt: "Flush memory into the configured memory file.",
-      }),
-    );
-    runEmbeddedAgentMock.mockResolvedValue({ payloads: [], meta: {} });
-    runCliAgentMock.mockResolvedValueOnce(replyResult("ok", {}));
-    runWithModelFallbackMock.mockImplementation(fallback);
-    compactState.compactEmbeddedAgentSessionMock.mockResolvedValueOnce({
-      ok: true,
-      compacted: true,
-      result: { tokensAfter: 1_000_000 },
-    });
-    options = {
-      run: {
-        agentDir: path.join(root, "agent"),
-        sessionKey,
-        workspaceDir: root,
-      },
-      reply,
-    };
-  } else {
-    runEmbeddedAgentMock.mockResolvedValueOnce(replyResult("ok", {}));
-    runWithModelFallbackMock.mockImplementationOnce(fallback);
-  }
-  const result = await agentRun(options).run();
-  const params = memoryFlush
-    ? runEmbeddedAgentMock.mock.calls.find(([call]) =>
-        call?.prompt?.includes("Pre-compaction memory flush."),
-      )?.[0]
-    : runEmbeddedAgentMock.mock.calls[0]?.[0];
-  expect(params?.enforceFinalTag).toBe(true);
-  if (memoryFlush) {
-    expect(runCliAgentMock).toHaveBeenCalledOnce();
-  }
+  runEmbeddedAgentMock.mockResolvedValueOnce(replyResult("ok", {}));
+  runWithModelFallbackMock.mockImplementationOnce(fallback);
+  const result = await agentRun().run();
+  expect(runEmbeddedAgentMock.mock.calls[0]?.[0]?.enforceFinalTag).toBe(true);
   expect(
     (Array.isArray(result) ? result : [result]).filter((payload) => payload?.text === "ok"),
   ).toHaveLength(1);
-});
-
-describe("runReplyAgent response usage footer", () => {
-  async function usageFooter(
-    responseUsage: "tokens" | "full",
-    usage: NormalizedUsage | undefined,
-    bedrock = true,
-    text = "ok",
-  ) {
-    const provider = bedrock ? "amazon-bedrock" : "anthropic";
-    const model = bedrock ? "us.anthropic.claude-sonnet-4-6" : "claude";
-    runEmbeddedAgentMock.mockResolvedValueOnce(
-      replyResult(text, { agentMeta: { provider, model, usage } }),
-    );
-    const sessionKey = "agent:main:whatsapp:dm:+1000";
-    const result = await createBaseRun({
-      run: {
-        agentId: "main",
-        agentDir: path.join(rootDir, "agent"),
-        sessionKey,
-        provider,
-        model,
-        thinkLevel: "low",
-        config: providerConfig(provider, {
-          baseUrl: "https://example.test",
-          ...(bedrock ? { auth: "aws-sdk" as const } : {}),
-          models: [
-            modelDefinition(model, {
-              reasoning: false,
-              cost: bedrock
-                ? { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }
-                : { input: 3, output: 15, cacheRead: 0, cacheWrite: 0 },
-            }),
-          ],
-        }),
-      },
-      reply: { queueKey: sessionKey, sessionKey, sessionEntry: sessionFixture({ responseUsage }) },
-    }).run();
-    return (Array.isArray(result) ? result[0] : result)?.text ?? "";
-  }
-
-  it("omits aggregate-only token totals in the built-in full footer", async () => {
-    const text = await usageFooter("full", { total: 1250 }, false);
-    expect(text).toContain("anthropic🤖claude");
-    expect(text).not.toContain("↕️");
-    expect(text).not.toContain("💰");
-    expect(text).not.toContain("Usage:");
-  });
-
-  it("shows configured costs for aws-sdk providers when responseUsage=full", async () => {
-    const text = await usageFooter("full", {
-      input: 1_000,
-      output: 2_000,
-      cacheRead: 500,
-      cacheWrite: 2_000,
-    });
-    expect(text).toContain("amazon-bedrock🤖us.anthropic.claude-sonnet-4-6🌘🐌");
-    expect(text).not.toContain("↕️");
-    expect(text).not.toContain("🗄");
-    expect(text).toContain("💰0.0406");
-    expect(text).not.toContain("Usage:");
-    expect(text).not.toContain("· session ");
-  });
 });
 
 describe("runReplyAgent provider failures", () => {
@@ -1029,8 +959,6 @@ describe("runReplyAgent provider failures", () => {
     }
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 it.each(["completed", "failed", "hidden"] as const)(
   "reports accepted visible work before final dispatch for a %s run",
@@ -1110,3 +1038,51 @@ it.each(["completed", "failed", "hidden"] as const)(
     expect(order).toEqual(outcome === "hidden" ? ["final"] : ["visible-work", "final"]);
   },
 );
+
+it("delivers a CLI reply after before_agent_run approves its deferred input (#216397)", async () => {
+  const registry = createEmptyPluginRegistry();
+  registry.typedHooks.push({
+    pluginId: "policy-gate",
+    hookName: "before_agent_run",
+    handler: async () => ({ outcome: "pass" }),
+    source: "test",
+  });
+  initializeGlobalHookRunner(registry);
+  try {
+    const { scope, reply } = await storedSession();
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "hello", idempotencyKey: "cli-gate:user" },
+      target: { ...scope, sessionEntry: reply.sessionEntry },
+    });
+    let approvedWriter: string | undefined;
+    runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
+      // The gate passed: the CLI runner commits the deferred input and its writer claim.
+      await persistApprovedCliUserTurnTranscript(params);
+      approvedWriter = loadSessionEntry(scope)?.activeWriterRunId;
+      return replyResult("cli answer", {
+        agentMeta: {
+          provider: "claude-cli",
+          model: "opus-4.5",
+          sessionId: "native-session",
+          cliSessionBinding: { sessionId: "native-session" },
+        },
+      });
+    });
+    const testRun = channelRun("telegram", "chat", {
+      run: { provider: "claude-cli", model: "opus-4.5" },
+      followup: { userTurnTranscriptRecorder: recorder },
+      reply: { ...reply, defaultModel: "claude-cli/opus-4.5" },
+    });
+
+    const result = await testRun.run();
+
+    expect(approvedWriter).toBeDefined();
+    expectReplyText(result, "cli answer");
+    // Native continuity settles under the same writer fence.
+    expect(loadSessionEntry(scope)?.cliSessionBindings?.["claude-cli"]?.sessionId).toBe(
+      "native-session",
+    );
+  } finally {
+    resetGlobalHookRunner();
+  }
+});

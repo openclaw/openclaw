@@ -1,4 +1,3 @@
-/** Retains custody of already-produced final output until transport settlement. */
 import { randomUUID } from "node:crypto";
 import type { CommandOwnerAssertion } from "../auto-reply/command-owner-authority.js";
 import {
@@ -20,6 +19,7 @@ export type PendingFinalDeliverySource = Readonly<
 
 type PersistPendingFinalDeliveryMarkerParams = {
   admittedSource?: PendingFinalDeliverySource;
+  sourceRunId?: string;
   agentId: string;
   deliver: boolean;
   sessionStore?: Record<string, SessionEntry>;
@@ -60,7 +60,6 @@ export async function persistPendingFinalDeliveryMarker(
     params.sessionReboundDuringRun ||
     isSubagentSessionKey(params.sessionKey) ||
     !hasSendableFinalPayload ||
-    // Transport custody needs an exact delivery route.
     !params.deliveryContext
   ) {
     return {
@@ -96,6 +95,7 @@ export async function persistPendingFinalDeliveryMarker(
         ...current,
         pendingFinalDelivery: {
           kind: "transport-only",
+          ...(params.sourceRunId ? { sourceRunId: params.sourceRunId } : {}),
           intentId,
           deliveries: [{ id: deliveryId, state: "prepared" as const }],
           createdAt: now,
@@ -137,7 +137,6 @@ export async function persistPendingFinalDeliveryMarker(
   };
 }
 
-/** Keep only this captured intent's completion locator in step with a host commit. */
 export function advancePendingFinalDeliveryCompletion(params: {
   payloads: ReplyPayload[];
   intentId?: string;

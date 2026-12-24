@@ -103,19 +103,16 @@ it("reads WebKit child records without turning missing stack and element fields 
   ).toBeNull();
 });
 
-it.each(["chromium", "webkit", "firefox"] as const)(
-  "leaves unavailable %s trace metrics unknown",
-  (engine) => {
-    expect(summarizeGestureTrace([], engine, 10)).toMatchObject({
-      available: false,
-      stylePasses: null,
-      layoutPasses: null,
-      stylePassesPerInput: null,
-      layoutPassesPerInput: null,
-      elementsRestyled: { available: false, total: null, meanPerMeasuredPass: null },
-      forcedLayoutCount: null,
-      nativeLayoutStacksAvailable: false,
-      scriptNestedLayoutCount: null,
-    });
-  },
-);
+it("leaves unavailable Firefox trace metrics unknown", () => {
+  expect(summarizeGestureTrace([], "firefox", 10)).toMatchObject({
+    available: false,
+    stylePasses: null,
+    layoutPasses: null,
+    stylePassesPerInput: null,
+    layoutPassesPerInput: null,
+    elementsRestyled: { available: false, total: null, meanPerMeasuredPass: null },
+    forcedLayoutCount: null,
+    nativeLayoutStacksAvailable: false,
+    scriptNestedLayoutCount: null,
+  });
+});

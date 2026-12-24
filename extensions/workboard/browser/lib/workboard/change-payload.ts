@@ -11,19 +11,20 @@ export function normalizeWorkboardChange(payload: unknown): WorkboardChange | nu
   if (!isRecord(payload)) {
     return null;
   }
-  const { epoch, revision, cardsRevision, sessionsRevision } = payload;
+  const { epoch, revision, cardsRevision, sessionsRevision, references } = payload;
   const keys = Object.keys(payload);
   return keys.every((key) =>
-    ["epoch", "revision", "cardsRevision", "sessionsRevision"].includes(key),
+    ["epoch", "revision", "cardsRevision", "sessionsRevision", "references"].includes(key),
   ) &&
     isOptionalRevision(cardsRevision) &&
     isOptionalRevision(sessionsRevision) &&
+    (references === undefined || (typeof references === "string" && references.length <= 128)) &&
     typeof epoch === "string" &&
     epoch.length > 0 &&
     epoch.length <= 128 &&
     typeof revision === "number" &&
     Number.isSafeInteger(revision) &&
     revision > 0
-    ? { epoch, revision, cardsRevision, sessionsRevision }
+    ? { epoch, revision, cardsRevision, sessionsRevision, ...(references ? { references } : {}) }
     : null;
 }

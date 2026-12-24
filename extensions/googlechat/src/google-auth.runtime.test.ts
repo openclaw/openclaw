@@ -1,4 +1,3 @@
-// Googlechat tests cover google auth plugin behavior.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -61,8 +60,6 @@ function stubIsolatedProcessEnv(patch: NodeJS.ProcessEnv): void {
     configurable: true,
     value: { ...process.env, ...patch },
   });
-  // Test files share the host process environment. Replace only this file's
-  // global view so proxy-policy coverage cannot redirect sibling transports.
   vi.stubGlobal("process", isolatedProcess);
 }
 

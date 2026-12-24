@@ -13,9 +13,8 @@ import { prepareSkillResourceDelivery } from "../../src/skills/runtime/resources
 import type { SkillSnapshot } from "../../src/skills/types.js";
 import { startGatewayBenchDiagnostics } from "../lib/gateway-bench-diagnostics.ts";
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
-// Metadata-shaped synthetic trees, never copies of operator instructions or scripts.
 const supportSizes = [
   476, 6889, 7091, 5755, 1478, 9660, 1397, 355748, 1124, 154968, 586, 1660, 11034, 424670, 36472,
   4611, 55257, 28019, 27557, 6781, 22066, 14026, 34157, 11008, 14144, 1204, 1140, 2092, 714,
@@ -296,12 +295,7 @@ if (values["start-file"]) {
 }
 const inspector = new Session();
 if (values.allocations) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 16384,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 16384);
 }
 const stopDiagnostics = startGatewayBenchDiagnostics();
 if (values["gc-log"]) {

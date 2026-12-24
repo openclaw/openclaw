@@ -5,7 +5,6 @@ import type {
 } from "./session-accessor.sqlite-lifecycle-types.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 
-/** Worker-local reset notifications become eligible only with the owning commit receipt. */
 export function publishSessionLifecycleWorkerEffects(
   plan: SqliteSessionReclamationPlan,
   result: SqliteSessionReclamationResult,
@@ -21,5 +20,8 @@ export function publishSessionLifecycleWorkerEffects(
   }
   for (const sessionKey of result.value.progressCardResetKeys ?? []) {
     emitSessionLifecycleEvent({ agentId: plan.agentId, sessionKey, reason: "progress-card-reset" });
+  }
+  for (const sessionKey of result.value.publicShareRevokedKeys ?? []) {
+    emitSessionLifecycleEvent({ agentId: plan.agentId, sessionKey, reason: "sharing" });
   }
 }

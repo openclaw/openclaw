@@ -2,7 +2,6 @@ import type { GatewayHelloOk } from "../api/gateway.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 
-/** Shares plugin body interest without changing the application event stream. */
 export function createGatewayMessageBodyInterest(
   getSnapshot: () => ApplicationGatewaySnapshot,
   onError: (error: string) => void,
@@ -61,7 +60,6 @@ export function createGatewayMessageBodyInterest(
 
   return {
     get connectPreference() {
-      // Capture the value actually sent by this handshake, including reconnects.
       connectPreference = listeners > 0;
       return connectPreference || undefined;
     },

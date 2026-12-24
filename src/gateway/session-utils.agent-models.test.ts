@@ -49,7 +49,6 @@ type ModelCase = {
   name: string;
   cfg: OpenClawConfig;
   expected: { id: string; primary?: string; utility?: string; fallbacks?: string[] }[];
-  ready?: string;
 };
 
 describe("listAgentsForGateway model identity", () => {
@@ -73,7 +72,7 @@ describe("listAgentsForGateway model identity", () => {
               utilityModel: "helper@local-utility:ops",
               models: { "local-utility/ops": { alias: "helper" } },
             },
-            disabled: { utilityModel: "" },
+            disabled: { utilityModel: "", model: "openai/gpt-6-astra" },
           },
         },
       },
@@ -85,9 +84,8 @@ describe("listAgentsForGateway model identity", () => {
           fallbacks: ["openai/gpt-5.4"],
           utility: "local-utility/ops",
         },
-        { id: "disabled" },
+        { id: "disabled", primary: "openai/gpt-6-astra" },
       ],
-      ready: "disabled",
     },
     {
       name: "model-owned suffix",
@@ -99,27 +97,22 @@ describe("listAgentsForGateway model identity", () => {
       },
       expected: [{ id: "main", primary: "lmstudio/gemma-4-31b-it@q8_0" }],
     },
-  ])("projects $name without mutating config", async ({ cfg, expected, ready }) => {
+  ])("projects $name without mutating config", async ({ cfg, expected }) => {
     const original = structuredClone(cfg);
     const { agents } = await listAgentsForGateway(cfg);
     for (const { id, primary, utility, fallbacks } of expected) {
       const agent = agents.find((row) => row.id === id);
       expect(agent?.utilityModel).toBe(utility);
-      if (id === ready) {
-        expect(agent?.model?.primary).toBeTruthy();
-      } else {
-        expect(agent?.model).toEqual({
-          ...(primary ? { primary } : {}),
-          ...(fallbacks ? { fallbacks } : {}),
-        });
-      }
+      expect(agent?.model).toEqual({
+        ...(primary ? { primary } : {}),
+        ...(fallbacks ? { fallbacks } : {}),
+      });
     }
     expect(cfg).toEqual(original);
   });
 });
 
 describe("thinking level an agent override falls back to", () => {
-  // Global Low, a shared per-model param of High, and coder's own Medium.
   const cfg: OpenClawConfig = {
     agents: {
       defaults: {
@@ -134,7 +127,6 @@ describe("thinking level an agent override falls back to", () => {
   test("is reported only for agents with their own thinkingDefault", async () => {
     const { agents } = await listAgentsForGateway(cfg);
     const row = (id: string) => agents.find((agent) => agent.id === id);
-    // Clearing coder's override resolves the per-model param before the global default.
     expect(row("coder")).toMatchObject({
       thinkingDefault: "medium",
       thinkingInheritedDefault: "high",
@@ -146,14 +138,12 @@ describe("thinking level an agent override falls back to", () => {
   test("is dropped by a model-restricted roster, which reports the override as thinkingDefault", async () => {
     const { agents } = await listAgentsForGateway(cfg);
     const coder = agents.find((agent) => agent.id === "coder")!;
-    // The policy permits the configured model; the projection still resolves its own defaults.
     const presentation = prepareOperatorModelPolicyPresentation({
       cfg,
       policy: { models: [], allows: () => true },
     })!;
     const projected = presentation.forAgent("coder").agent(coder);
     expect(projected).not.toHaveProperty("thinkingInheritedDefault");
-    // The UI receives the override here, so it must not read it as the inherited level.
     expect(projected.thinkingDefault).toBe("medium");
   });
 });

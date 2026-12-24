@@ -12,7 +12,7 @@ import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodRegistry,
 } from "./methods/registry.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { listSystemChanges } from "./server-methods/system-changes.js";
 import { usersHandlers } from "./server-methods/users.js";
 import {
@@ -51,11 +51,10 @@ it("looks up, assigns and clears a profile role under the original operator", as
         params: Record<string, unknown>,
       ) => {
         const source = expectDefined(
-          await captureGatewayOperatorRunAuthority({ client, context }),
+          await prepareGatewayOperatorRunAuthority({ client, context }),
           "operator admission",
         );
         try {
-          // A model tool gets the admitted authority, not the original operator's socket.
           return await withGatewayToolCallerIdentity(
             {
               agentId: "main",
@@ -95,7 +94,6 @@ it("looks up, assigns and clears a profile role under the original operator", as
       });
       expect(await run(adminClient, { ...setRole, role: null })).toEqual({ profileId, role: null });
       expect(await run(adminClient, lookup)).toEqual(inherited);
-      // The audit must name the original administrator, not the synthetic Gateway client.
       expect((await listSystemChanges({})).entries.map(({ summary }) => summary)).toEqual([
         `Role for profile ${profileId} cleared (was "administrator") by profile ${admin.id}`,
         `Role for profile ${profileId} changed from no role to "administrator" by profile ${admin.id}`,

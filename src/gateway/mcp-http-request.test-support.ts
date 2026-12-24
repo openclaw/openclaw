@@ -53,7 +53,6 @@ export function captureGrant(
   registerCleanup?: (token: string) => void,
 ) {
   const grant = mintMcpLoopbackClientGrant(params);
-  // Failed capture setup must still revoke the freshly minted grant.
   registerCleanup?.(grant.token);
   expect(
     activateMcpLoopbackClientGrantCapture({

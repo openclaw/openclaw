@@ -12,8 +12,6 @@ import { compareReleaseVersions } from "./lib/release-version.mjs";
 import { verifyDockerAttestations } from "./verify-docker-attestations.mjs";
 
 const IMAGETOOLS_TIMEOUT_MS = 20 * 60_000;
-// Conservative decimal client caps, not independently verified server byte thresholds.
-// https://vercel.com/docs/container-registry/limits-and-pricing (September 23, 2026).
 const VCR_BYTE_CAPS = Object.freeze({
   layer: 2_000_000_000,
   total: 15_000_000_000,
@@ -48,7 +46,6 @@ function requireImageName(value, label) {
   return normalized;
 }
 
-/** Build the immutable tag-copy plan for one Docker release. */
 export function createVercelContainerRegistryPublishPlan({
   includeBrowser,
   version,
@@ -207,7 +204,6 @@ function verifyPlatformSizeAdmission(imageRef, selection, execFileSyncImpl) {
   for (const [index, layer] of manifest.layers.entries()) {
     const size = descriptorSize(layer, `layer[${index}]`);
     checkCap(size, VCR_BYTE_CAPS.layer, `layer[${index}] ${layer.digest}`);
-    // Each admitted prefix is <= the total cap, so the next addition stays exact.
     total += size;
     checkCap(
       total,
@@ -286,7 +282,6 @@ function verifyCleanIndex(imageRef, expectedDigests, execFileSyncImpl) {
   }
 }
 
-/** Publish every immutable release tag with byte-identical platform manifests. */
 export function publishVercelContainerRegistryImages(params, options = {}) {
   const execFileSyncImpl = options.execFileSyncImpl ?? execFileSync;
   const log = options.log ?? console.log;
@@ -299,12 +294,6 @@ export function publishVercelContainerRegistryImages(params, options = {}) {
   });
   const selectedVariants = resolveVariants(params.includeBrowser);
 
-  // Docker release indexes also contain provenance attestation manifests with
-  // unknown/unknown platforms. VCR stores those indexes but does not prepare
-  // them for Sandbox, so publish a clean amd64+arm64 index from the exact image
-  // manifest digests and keep the architecture tags as carbon-copy manifests.
-  // Verify every immutable source here because recovery callers supply digests
-  // directly; producer-side verification alone does not protect that boundary.
   verifyDockerAttestations({
     execFileSyncImpl,
     imageRefs: selectedVariants.map(({ aliasKey }) => immutableSources.byAlias.get(aliasKey)),
@@ -387,7 +376,6 @@ export function publishVercelContainerRegistryImages(params, options = {}) {
   return plan;
 }
 
-/** Promote moving aliases only after Sandbox proves the immutable image is ready. */
 export function promoteVercelContainerRegistryAliases(params, options = {}) {
   const execFileSyncImpl = options.execFileSyncImpl ?? execFileSync;
   const log = options.log ?? console.log;
@@ -411,15 +399,11 @@ export function promoteVercelContainerRegistryAliases(params, options = {}) {
     return { aliasKey, manifestDigest: manifestDescriptor.digest, manifestTag };
   });
 
-  // VCR owns a separate release-wide concurrency group, so these read-then-write
-  // alias updates cannot race a newer release without holding the Docker lock.
   const promotions = publishedVariants.flatMap(({ aliasKey, manifestDigest, manifestTag }) => {
     const targetRefs = policy.movingAliases[aliasKey].map((alias) => `${targetImage}:${alias}`);
     return targetRefs.length === 0 ? [] : [{ manifestDigest, manifestTag, targetRefs }];
   });
 
-  // Preflight every clean source and existing alias before the first moving-tag
-  // write so an out-of-order retry cannot partially roll a channel backward.
   for (const { manifestDigest, targetRefs } of promotions) {
     const sourceDigestRef = `${targetImage}@${manifestDigest}`;
     const sourceVersion = inspectDockerImageVersion(sourceDigestRef, execFileSyncImpl, {

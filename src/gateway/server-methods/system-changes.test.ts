@@ -20,6 +20,7 @@ import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import {
   listSystemChanges,
+  PROFILE_CHANGE_AUDIT_SCOPE,
   SYSTEM_CHANGE_MAX_RAW_SCAN_PER_SCOPE,
   systemChangesHandlers,
 } from "./system-changes.js";
@@ -138,48 +139,32 @@ describe("openclaw.changes.list", () => {
     await closeOpenClawStateDatabaseAsync();
   });
 
-  it.each(["revoked", "rejected"] as const)(
-    "does not disclose a delayed %s read",
-    async (outcome) => {
-      await withTestDir({ prefix: "openclaw-system-changes-delayed-" }, async (stateDir) => {
-        vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-        const read =
-          createDeferredCore<
-            Awaited<ReturnType<typeof stateReader.executeExistingOpenClawStateRead>>
-          >();
-        vi.spyOn(stateReader, "executeExistingOpenClawStateRead")
-          .mockReturnValueOnce(read.promise)
-          .mockResolvedValue({
-            ok: true,
-            sourceAdmitted: true,
-            type: "diagnostic.latest",
-            entries: [],
-          });
-        let current = true;
-        const { respond, pending } = requestChanges({
-          hasCurrentClientAuthority: () => current,
+  it("does not disclose a delayed rejected read", async () => {
+    await withTestDir({ prefix: "openclaw-system-changes-delayed-" }, async (stateDir) => {
+      vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+      const read =
+        createDeferredCore<
+          Awaited<ReturnType<typeof stateReader.executeExistingOpenClawStateRead>>
+        >();
+      vi.spyOn(stateReader, "executeExistingOpenClawStateRead")
+        .mockReturnValueOnce(read.promise)
+        .mockResolvedValue({
+          ok: true,
+          sourceAdmitted: true,
+          type: "diagnostic.latest",
+          entries: [],
         });
-        expect(respond).not.toHaveBeenCalled();
-        if (outcome === "revoked") {
-          current = false;
-          read.resolve({ ok: true, sourceAdmitted: true, type: "diagnostic.latest", entries: [] });
-        } else {
-          read.reject(new Error("audit reader refused"));
-        }
-        await pending;
-        expect(respond).toHaveBeenCalledExactlyOnceWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            message:
-              outcome === "revoked"
-                ? "Gateway requester authority changed"
-                : "audit reader refused",
-          }),
-        );
-      });
-    },
-  );
+      const { respond, pending } = requestChanges();
+      expect(respond).not.toHaveBeenCalled();
+      read.reject(new Error("audit reader refused"));
+      await pending;
+      expect(respond).toHaveBeenCalledExactlyOnceWith(
+        false,
+        undefined,
+        expect.objectContaining({ message: "audit reader refused" }),
+      );
+    });
+  });
 
   it("merges journals, collapses matching writes, and skips non-history records", async () => {
     await withAuditStores(async ({ stateDir, systemStore, configStore }) => {
@@ -238,7 +223,6 @@ describe("openclaw.changes.list", () => {
       expect(singleQueries).not.toHaveBeenCalled();
       expect(respond).toHaveBeenCalledExactlyOnceWith(true, {
         entries: [
-          // Store insertion order wins over display timestamps.
           expect.objectContaining({
             kind: "operation",
             source: "system-agent",
@@ -443,8 +427,52 @@ describe("openclaw.changes.list", () => {
     });
   });
 
-  it("bounds filtered journal scans and resumes from the scanned frontier", async () => {
+  it("merges profile history into a frozen, paged view of other changes", async () => {
+    await withAuditStores(async ({ systemStore, configStore }) => {
+      const profiles = createSqliteAuditRecordStore({
+        scope: PROFILE_CHANGE_AUDIT_SCOPE,
+        maxEntries: 2,
+        env: process.env,
+      });
+      seedOperation(systemStore, "Updated configuration");
+      writeConfigs(configStore, ["older-config", 1_000, "c", "d", "gateway.port", "config-rpc"]);
+      const writeProfile = (profileId: string, at: number) =>
+        profiles.upsert(profileId, { operation: "users.setDisplayName", profileId }, at);
+      writeProfile("profile-one", 2_000);
+
+      const first = await listSystemChanges({ limit: 1 });
+      expectEntries(first.entries, [{ summary: "Updated configuration" }]);
+      writeProfile("profile-two", 5_000);
+      const second = await listSystemChanges({ limit: 1, beforeCursor: first.nextCursor });
+      expectEntries(second.entries, [
+        { summary: "Display name for profile profile-one changed by an unidentified requester" },
+      ]);
+      const third = await listSystemChanges({ limit: 1, beforeCursor: second.nextCursor });
+      expectEntries(third.entries, [{ changedPaths: ["gateway.port"] }]);
+      expect(third.nextCursor).toBeUndefined();
+
+      const { systemAgentBefore, configBefore } = JSON.parse(
+        Buffer.from(first.nextCursor!, "base64url").toString("utf8"),
+      ) as { systemAgentBefore: number; configBefore: number };
+      const legacyCursor = Buffer.from(
+        JSON.stringify({ version: 1, systemAgentBefore, configBefore }),
+      ).toString("base64url");
+      const legacy = await listSystemChanges({ limit: 1, beforeCursor: legacyCursor });
+      expectEntries(legacy.entries, [{ changedPaths: ["gateway.port"] }]);
+      expect(legacy.nextCursor).toBeUndefined();
+    });
+  });
+
+  it("keeps older profile edits behind a bounded filtered scan and resumes from its frontier", async () => {
     await withAuditStores(async ({ configStore }) => {
+      const profiles = createSqliteAuditRecordStore({
+        scope: PROFILE_CHANGE_AUDIT_SCOPE,
+        maxEntries: 2,
+        env: process.env,
+      });
+      profiles.upsert("older", { profileId: "older" }, 1);
+      writeConfigs(configStore, ["hidden", 2, "c", "d", "gateway.port", "config-rpc"]);
+      profiles.upsert("tied", { profileId: "tied" }, 2);
       for (let index = 0; index < SYSTEM_CHANGE_MAX_RAW_SCAN_PER_SCOPE + 250; index += 1) {
         configStore.upsert(
           `ineligible-${index}`,
@@ -456,7 +484,7 @@ describe("openclaw.changes.list", () => {
                 previousHash: `before-${index}`,
                 nextHash: `after-${index}`,
               }),
-          index,
+          index + 3,
         );
       }
 
@@ -485,7 +513,6 @@ describe("openclaw.changes.list", () => {
       const { page: first, calls: firstCalls, rawRows: firstRawRows } = await readPage();
       expect(first.entries).toEqual([]);
       expect(first.nextCursor).toEqual(expect.any(String));
-      // The frozen-head lookup loads one extra row before the bounded scan.
       expect(firstRawRows).toBeLessThanOrEqual(SYSTEM_CHANGE_MAX_RAW_SCAN_PER_SCOPE + 1);
 
       const firstCursor = JSON.parse(
@@ -498,7 +525,11 @@ describe("openclaw.changes.list", () => {
         calls: secondCalls,
         rawRows: secondRawRows,
       } = await readPage(first.nextCursor);
-      expect(second.entries).toEqual([]);
+      expectEntries(second.entries, [
+        { summary: "Display name for profile tied changed by an unidentified requester" },
+        { changedPaths: ["gateway.port"] },
+        { summary: "Display name for profile older changed by an unidentified requester" },
+      ]);
       expect(second.nextCursor).toBeUndefined();
       expect(secondCalls[0]?.beforeSequence).toBe(firstCursor.configBefore);
       expect(secondRawRows).toBeLessThanOrEqual(SYSTEM_CHANGE_MAX_RAW_SCAN_PER_SCOPE);

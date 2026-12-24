@@ -20,6 +20,7 @@ import {
   prepareSqliteReadOnlyLocationSyncInProcess,
   SqliteSourceChangedError,
 } from "./sqlite-readonly-location.js";
+import type { PreparedSqliteReadOnlyLocation } from "./sqlite-readonly-location.types.js";
 import { withSqliteReadOnlyWorkerScope } from "./sqlite-readonly-worker.js";
 import { MAX_SNAPSHOT_ATTEMPTS } from "./sqlite-snapshot-policy.js";
 import {
@@ -336,7 +337,7 @@ it("identifies filesystem failures whose path belongs to the staging destination
   expect(fs.readdirSync(stagingRoot)).toEqual([]);
 });
 
-it("preserves source corruption without reporting a snapshot staging quota failure", async () => {
+it("preserves source corruption across acquisition and validation without staging quota errors", async () => {
   const cacheRoot = tempDirs.make("openclaw-sqlite-snapshot-corrupt-source-");
   const databasePath = createTempDatabasePath(
     "CREATE TABLE probe (value TEXT); INSERT INTO probe VALUES ('corrupt');",
@@ -348,6 +349,11 @@ it("preserves source corruption without reporting a snapshot staging quota failu
   } finally {
     fs.closeSync(descriptor);
   }
+  const sourceBefore = fs.readFileSync(databasePath);
+  const stagingRoot = resolvePrivateSqliteSnapshotStagingRoot({
+    ...process.env,
+    XDG_CACHE_HOME: cacheRoot,
+  });
 
   withDatabase(
     databasePath,
@@ -360,23 +366,35 @@ it("preserves source corruption without reporting a snapshot staging quota failu
   );
 
   await withEnvAsync({ XDG_CACHE_HOME: cacheRoot }, async () => {
-    const inProcessError = await prepareSqliteReadOnlyLocationInProcess(databasePath).catch(
-      (error: unknown) => error,
-    );
-    const workerError = await prepareSqliteReadOnlyLocation(databasePath).catch(
-      (error: unknown) => error,
-    );
-
-    expect(inProcessError).toMatchObject({
-      code: "ERR_SQLITE_ERROR",
-      errcode: 11,
-      message: "database disk image is malformed",
-    });
-    expect(workerError).toBeInstanceOf(Error);
-    expect((workerError as Error).message).toContain(
-      "database disk image is malformed (code=ERR_SQLITE_ERROR, errcode=11)",
-    );
-    expect((workerError as Error).message).not.toMatch(/staging|quota|XDG_CACHE_HOME/u);
+    for (const prepare of [prepareSqliteReadOnlyLocationInProcess, prepareSqliteReadOnlyLocation]) {
+      let prepared: PreparedSqliteReadOnlyLocation | undefined;
+      let failure: unknown;
+      try {
+        prepared = await prepare(databasePath);
+        withDatabase(
+          prepared.location,
+          (snapshot) => snapshot.prepare("PRAGMA quick_check;").get(),
+          true,
+        );
+      } catch (error) {
+        failure = error;
+      } finally {
+        if (prepared) {
+          expect(await prepared.cleanupAsync()).toBe(true);
+        }
+      }
+      expect(failure).toBeInstanceOf(Error);
+      const message = (failure as Error).message;
+      expect(message).toContain("database disk image is malformed");
+      expect(message).not.toMatch(/staging|quota|XDG_CACHE_HOME/u);
+      if (prepared || prepare === prepareSqliteReadOnlyLocationInProcess) {
+        expect(failure).toMatchObject({ code: "ERR_SQLITE_ERROR", errcode: 11 });
+      } else {
+        expect(message).toContain("(code=ERR_SQLITE_ERROR, errcode=11)");
+      }
+      expect(fs.readFileSync(databasePath)).toEqual(sourceBefore);
+      expect(fs.readdirSync(stagingRoot)).toEqual([]);
+    }
   });
 });
 
@@ -579,8 +597,6 @@ it("rolls back contended MEMORY writes before committing another batch", async (
   const writer = startSqliteConcurrentWriter(databasePath, "MEMORY", 0);
   writers.push(writer);
   try {
-    // Hold a native reader until COMMIT reports BUSY. Only the producer
-    // wait is disabled; real locking and rollback still own the outcome.
     expect(await writer.waitFor("busy")).toEqual({
       event: "busy",
       commits: 0,
@@ -621,8 +637,6 @@ it("backs up live MEMORY-journal transactions atomically", async () => {
     const ready = await writer.waitFor("ready");
     expect(ready.commits).toBeGreaterThan(0);
     expect(writer.pid).not.toBe(process.pid);
-    // Hold a real half-written transaction so read admission does not race
-    // an unbounded stream of commits; the snapshot must exclude that write.
     const held = await writer.holdTransaction();
     expect(held.commits).toBeGreaterThanOrEqual(ready.commits);
     expect(held.transaction).toBe(true);
@@ -771,7 +785,6 @@ it("takes one read transaction when a live WAL writer outlasts every raw copy", 
     const copy = copies.copySqliteFile;
     const raw = vi.spyOn(copies, "copySqliteFile").mockImplementation(async (...args) => {
       const result = await copy(...args);
-      // Each copy overlaps a real checkpoint in the independent writer process.
       await writer.commit();
       return result;
     });
@@ -786,7 +799,6 @@ it("takes one read transaction when a live WAL writer outlasts every raw copy", 
     } finally {
       expect(fallback.cleanup()).toBe(true);
     }
-    // A verified live owner skips the raw attempts and takes that transaction directly.
     const prepared = await prepareSnapshot(source, snapshotOptions(source));
     try {
       using db = new (requireNodeSqlite().DatabaseSync)(prepared.location, { readOnly: true });

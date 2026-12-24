@@ -1,12 +1,51 @@
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { normalizeModelCompat } from "../plugins/provider-model-compat.js";
+import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import {
-  readLiveModelChatCapability,
+  applyAudioInputModality,
+  collectEligibleLiveModelCapabilities,
   projectUpstreamProviderCatalogModel,
   readLiveModelCatalogId,
   type ProjectedUpstreamProviderCatalogModel,
   type UpstreamProviderCatalog,
 } from "./provider-catalog-live-normalize.internal.js";
+
+export function normalizeProjectedCatalogModelCompat(
+  model: ProjectedUpstreamProviderCatalogModel,
+): ProjectedUpstreamProviderCatalogModel {
+  const normalized = normalizeModelCompat({
+    ...model,
+    input: model.input.filter(
+      (kind): kind is "text" | "image" => kind === "text" || kind === "image",
+    ),
+  });
+  return {
+    ...model,
+    baseUrl: normalized.baseUrl,
+    ...(normalized.compat !== undefined ? { compat: normalized.compat } : {}),
+  };
+}
+
+export function toProjectedCatalogRuntimeModel(
+  model: ProjectedUpstreamProviderCatalogModel | undefined,
+): ProviderRuntimeModel | undefined {
+  if (!model) {
+    return undefined;
+  }
+  const { inference: existingInference, ...base } = model;
+  let inference = existingInference;
+  if (existingInference?.audioInput !== undefined) {
+    const { audioInput: _audioInput, ...rest } = existingInference;
+    inference = Object.keys(rest).length > 0 ? rest : undefined;
+  }
+  return {
+    ...base,
+    ...(inference ? { inference } : {}),
+    input: model.input.filter(
+      (entry): entry is "text" | "image" => entry === "text" || entry === "image",
+    ),
+  };
+}
 
 export type ProviderCatalogSnapshot = ReadonlyMap<
   string,
@@ -17,7 +56,6 @@ export type ProviderCatalogSnapshot = ReadonlyMap<
   }
 >;
 
-/** Rebuilds public metadata from trusted seeds without retaining withdrawn upstream rows. */
 export function projectUpstreamProviderCatalogSnapshot(params: {
   providerId: string;
   provider: UpstreamProviderCatalog;
@@ -41,9 +79,7 @@ export function projectUpstreamProviderCatalogSnapshot(params: {
       continue;
     }
     const decorated = params.decorateModel ? params.decorateModel(projected) : projected;
-    // SAFETY: Normalization preserves the projector's validated transport and model shape.
-    const model = normalizeModelCompat(decorated) as ProjectedUpstreamProviderCatalogModel;
-    // Replace lifecycle with the same accepted row; rejected metadata leaves its seed untouched.
+    const model = normalizeProjectedCatalogModelCompat(decorated);
     snapshot.set(model.id.toLowerCase(), {
       model,
       ...(upstreamModel.status === "deprecated" ? { status: "deprecated" } : {}),
@@ -52,11 +88,13 @@ export function projectUpstreamProviderCatalogSnapshot(params: {
   return snapshot;
 }
 
-/** Intersects advertised ids with active trusted metadata, retaining endpoint order. */
 export function projectProviderCatalogSnapshotRows(
   rows: readonly unknown[],
   snapshot: ProviderCatalogSnapshot,
 ): ProjectedUpstreamProviderCatalogModel[] {
+  const eligibleCapabilities = collectEligibleLiveModelCapabilities(rows, (row) =>
+    readLiveModelCatalogId(row)?.toLowerCase(),
+  );
   const seen = new Set<string>();
   const models: ProjectedUpstreamProviderCatalogModel[] = [];
   for (const row of rows) {
@@ -64,15 +102,65 @@ export function projectProviderCatalogSnapshotRows(
     if (!id || seen.has(id)) {
       continue;
     }
+    const eligible = eligibleCapabilities.get(id);
+    if (!eligible) {
+      continue;
+    }
     seen.add(id);
     const entry = snapshot.get(id);
     if (entry && !entry.status) {
-      const chat = readLiveModelChatCapability(row);
-      // The account row's declaration replaces a metadata guess about chat.
-      const { chatEvidence: _guess, ...inference } = entry.model.inference ?? {};
-      models.push(
-        chat === undefined ? entry.model : { ...entry.model, inference: { ...inference, chat } },
-      );
+      const chat = eligible.chat;
+      const effectiveChat = chat ?? entry.model.inference?.chat ?? true;
+      const audioDecision = eligible.audioDecision;
+      const routeAllowsAudio = entry.model.api !== "anthropic-messages";
+      const nextInput =
+        !effectiveChat || !routeAllowsAudio
+          ? applyAudioInputModality(entry.model.input, false, true)
+          : audioDecision === true
+            ? applyAudioInputModality(entry.model.input, true)
+            : audioDecision === false
+              ? applyAudioInputModality(entry.model.input, false, true)
+              : entry.model.input;
+      const audioDenied = effectiveChat && audioDecision === false;
+      const clearStaleAudioDenial =
+        effectiveChat &&
+        routeAllowsAudio &&
+        audioDecision === true &&
+        entry.model.inference?.audioInput === false;
+      const inferenceChanged =
+        chat !== undefined ||
+        (audioDenied && entry.model.inference?.audioInput !== false) ||
+        clearStaleAudioDenial;
+      let nextInference = entry.model.inference;
+      if (inferenceChanged) {
+        const base = { ...entry.model.inference };
+        if (chat !== undefined) {
+          delete base.chatEvidence;
+        }
+        if (audioDenied) {
+          base.audioInput = false;
+        } else if (clearStaleAudioDenial) {
+          delete base.audioInput;
+        }
+        nextInference =
+          effectiveChat &&
+          chat === undefined &&
+          base.chatEvidence === undefined &&
+          base.decision === undefined &&
+          base.audioInput === undefined
+            ? undefined
+            : { ...base, chat: effectiveChat };
+      }
+      if (!inferenceChanged && nextInput === entry.model.input) {
+        models.push(entry.model);
+      } else {
+        const { inference: _existingInference, ...modelWithoutInference } = entry.model;
+        models.push({
+          ...modelWithoutInference,
+          ...(nextInput !== entry.model.input ? { input: nextInput } : {}),
+          ...(nextInference ? { inference: nextInference } : {}),
+        });
+      }
     }
   }
   return models;

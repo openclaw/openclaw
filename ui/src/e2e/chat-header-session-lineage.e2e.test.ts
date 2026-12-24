@@ -18,6 +18,8 @@ const sessionKey = "agent:main:dashboard:header-lineage";
 suite.define(() => {
   it.each([
     ["ordinary worktree", {}, true],
+    ["archived child", { archived: true, parentSessionId: "home-generation" }, false],
+    ["archived moved child", { archived: true, sidebarParentKey: homeKey }, false],
     ["explicit child", { parentSessionId: "home-generation" }, false],
     ["spawned child", { spawnedBy: homeKey, spawnDepth: 1 }, false],
     ["fork", { forkSource: { sessionKey: homeKey, sessionId: "home-generation" } }, false],
@@ -66,12 +68,15 @@ suite.define(() => {
           await page.getByText("Retained conversation.", { exact: true }).waitFor();
         };
         const expectPatch = async (field: "sidebarRoot" | "category", value: boolean | string) => {
-          expect(
-            (await waitForPatch(gateway, (params) => params[field] === value)).params,
-          ).toMatchObject({
+          const { params } = await waitForPatch(gateway, (patch) => patch[field] === value);
+          if (field === "category") {
+            expect(params).not.toHaveProperty("sidebarRoot");
+          }
+          expect(params).toMatchObject({
             key: sessionKey,
             expectedSessionId: session.sessionId,
             [field]: value,
+            ...(session.archived ? { expectedArchived: true } : {}),
           });
         };
         await parent.waitFor();

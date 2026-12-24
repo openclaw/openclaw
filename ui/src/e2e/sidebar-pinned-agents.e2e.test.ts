@@ -104,7 +104,6 @@ async function checkAccessiblePins(page: Page, width: number) {
     if (state === "hover") {
       await link.hover();
     } else {
-      // Tooltips open for keyboard focus, so reach the link by tabbing.
       await link.focus();
       await page.keyboard.press("Shift+Tab");
       await page.keyboard.press("Tab");

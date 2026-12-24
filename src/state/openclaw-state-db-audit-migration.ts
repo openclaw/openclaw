@@ -1,15 +1,20 @@
 import type { DatabaseSync } from "node:sqlite";
+import { expectDefined } from "@openclaw/normalization-core/expect";
+import type { SqliteSchemaCatalog } from "../infra/sqlite-schema-catalog-types.js";
+import { collectSqliteSchemaIssues } from "../infra/sqlite-schema-contract.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { extractSqliteTableSchema, normalizeSchemaSql } from "../infra/sqlite-schema-sql.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+import { readGeneratedSqliteCatalog } from "./postgres-schema.generated/sqlite-catalogs.js";
 
 const AUDIT_EVENT_STATE_SCHEMA_VERSION = 2;
 const CANONICAL_AUDIT_TABLES = ["audit_events", "audit_identity_keys"].map((name) => ({
   name,
   sql: normalizeSchemaSql(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, name)),
 }));
+let auditSchemaCatalog: SqliteSchemaCatalog | undefined;
 
 const AUDIT_EVENT_LEGACY_COLUMNS = [
   "sequence",
@@ -131,7 +136,6 @@ function hasCanonicalAuditIdentityKeyTable(db: DatabaseSync): boolean {
 
 export function hasCanonicalAuditEventsSchema(db: DatabaseSync): boolean {
   const schema = getAdmittedSqliteSchemaFacts(db);
-  // Exact CREATE definitions include the required primary keys and UNIQUE constraints.
   if (
     schema &&
     CANONICAL_AUDIT_TABLES.every(
@@ -145,6 +149,24 @@ export function hasCanonicalAuditEventsSchema(db: DatabaseSync): boolean {
       readSqliteUserVersion(db) < AUDIT_EVENT_STATE_SCHEMA_VERSION &&
       !tableExists(db, "audit_identity_keys")
     );
+  }
+  auditSchemaCatalog ??= {
+    tables: expectDefined(
+      readGeneratedSqliteCatalog(OPENCLAW_STATE_SCHEMA_SQL),
+      "canonical shared-state catalog",
+    )
+      .tables.filter((table) => CANONICAL_AUDIT_TABLES.some(({ name }) => name === table.name))
+      .map((table) =>
+        Object.assign({}, table, { indexes: table.indexes.filter((index) => index.unique === 1) }),
+      ),
+    views: [],
+  };
+  if (
+    collectSqliteSchemaIssues(db, auditSchemaCatalog, {
+      allowCompatibleAdditiveColumns: true,
+    }).length === 0
+  ) {
+    return true;
   }
   return (
     hasCanonicalAuditEventTable(db, AUDIT_EVENT_V2_COLUMNS, [
@@ -163,9 +185,6 @@ export function hasCanonicalAuditEventsSchema(db: DatabaseSync): boolean {
 }
 
 export function canRepairLegacyAuditEventsSchema(db: DatabaseSync): boolean {
-  // Our own transactional repair cannot leave audit_events_migration_new
-  // behind, so an existing one is foreign data; fail closed rather than let
-  // repair silently drop it.
   if (
     !tableExists(db, "audit_events") ||
     tableExists(db, "audit_events_migration_new") ||
@@ -226,10 +245,6 @@ export function repairAuditEventsSchema(db: DatabaseSync): boolean {
     return false;
   }
   const sequenceHighWater = readAuditEventSequenceHighWater(db);
-  // This is the only shipped legacy shape. The surrounding doctor transaction
-  // rolls back the table swap and sequence restore together on any bad row.
-  // canRepairLegacyAuditEventsSchema refuses foreign audit_events_migration_new
-  // tables, so this CREATE never clobbers existing data.
   db.exec(`
     CREATE TABLE audit_events_migration_new (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -292,8 +307,6 @@ export function repairAuditEventsSchema(db: DatabaseSync): boolean {
       created_at INTEGER NOT NULL
     );
   `);
-  // AUTOINCREMENT is part of the stable cursor contract. Rebuilding an empty
-  // or sparsely retained table must not reuse a sequence already handed out.
   restoreAuditEventSequenceHighWater(db, sequenceHighWater);
   return true;
 }

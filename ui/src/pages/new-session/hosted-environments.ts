@@ -13,7 +13,6 @@ import {
 
 registerNewSessionSetupEnglish();
 
-/** Presentation only: readiness, auth, and manual policy are projected by models.list. */
 export function resolveHostedEnvironments(
   catalog: ModelCatalogEntry[],
   currentModel: string,
@@ -42,7 +41,14 @@ export function resolveHostedEnvironments(
       choices.set(runtime.id, {
         id: runtime.id,
         label: runtime.workspaceEnvironment.label,
-        ...(selectable ? { model: value } : { disabledReason: t("newSession.hostedUnavailable") }),
+        ...(selectable
+          ? { model: value }
+          : {
+              disabledReason:
+                runtime.id === "agentsapi"
+                  ? `${t("newSession.hostedUnavailable")} ${t("newSession.hostedSetupHint")}`
+                  : t("newSession.hostedUnavailable"),
+            }),
       });
     }
   }

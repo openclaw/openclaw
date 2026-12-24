@@ -16,7 +16,7 @@ scenario:
     - Active consult shutdown aborts the active run without reviving listening state.
   docsRefs:
     - docs/web/control-ui.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - ui/src/e2e/browser-talk-start-stop.e2e.test.ts
     - ui/src/test-helpers/control-ui-e2e.ts

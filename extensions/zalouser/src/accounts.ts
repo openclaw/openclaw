@@ -44,7 +44,6 @@ export function resolveZalouserAccountSync(params: {
   const accountConfig = resolveMergedZalouserAccountConfig(params.cfg, accountId);
   const merged = {
     ...accountConfig,
-    // Groups stay allowlisted unless explicitly opened.
     groupPolicy: accountConfig.groupPolicy ?? "allowlist",
   };
 

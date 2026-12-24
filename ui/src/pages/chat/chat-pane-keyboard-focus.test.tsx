@@ -15,9 +15,7 @@ import {
 function createFocusedPane(platform = "Win32") {
   const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
   onTestFinished(() => platformSpy.mockRestore());
-  const { pane, state } = createTestChatPane({
-    client: createGatewayBrowserClientFixture(),
-  });
+  const { pane, state } = createTestChatPane();
   Object.assign(pane, { active: true, presented: true });
   const composer = document.createElement("div");
   composer.className = "agent-chat__composer-combobox";
@@ -94,14 +92,12 @@ it.each([
       <div onKeyDown={(event) => pane.handleTranscriptHistoryIntent(event)}>{content()}</div>
     ));
     const thread = container.querySelector("div")!;
-    pane.historySentinel = thread.appendChild(document.createElement("div"));
-    pane.historySentinel.className = "chat-history-sentinel";
     vi.spyOn(pane.transcript, "scrollElement", "get").mockReturnValue(thread);
     onTestFinished(configureNativeKeyTarget(thread.firstElementChild!, fixture));
     thread.firstElementChild!.dispatchEvent(
       new KeyboardEvent("keydown", { ...fixture, key, bubbles: true, cancelable: true }),
     );
-    await Promise.resolve();
+    await vi.dynamicImportSettled();
     expect(request).toHaveBeenCalledTimes(loadsHistory ? 1 : 0);
     expect(pane.historyAutoLoadBlocked).toBe(!loadsHistory);
   },

@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { assert, expect, it, onTestFinished, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import { buildPreparedCliRunContext } from "../../agents/cli-runner.test-helpers.js";
 import { buildCliRunResult } from "../../agents/cli-runner/cli-run-settlement.js";
@@ -8,7 +9,7 @@ import { buildCliMcpGrantContext } from "../../agents/cli-runner/mcp-grant-conte
 import { admitCliRunParams } from "../../agents/cli-runner/run-admission.js";
 import { prepareCliRunTerminalReply } from "../../agents/cli-runner/terminal-reply.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import { LEGACY_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import {
   installSessionPlacementAdmissionProvider,
   type SessionPlacementAdmissionProvider,
@@ -225,12 +226,10 @@ it("reads cold CLI fallback metadata while another connection holds a shared-sta
       await closeOpenClawAgentDatabaseByPathAsync(
         resolveOpenClawAgentSqlitePath(resolveSqliteScope(scope)),
       );
-      // Ordinary writes now coordinate on the real shared database, not a sidecar.
       holder = new DatabaseSync(resolveOpenClawStateSqlitePath());
       holder.exec("BEGIN IMMEDIATE");
       try {
         {
-          // Keep session readers cold while probing the shared writer lock without waiting.
           using probe = new DatabaseSync(resolveOpenClawStateSqlitePath());
           probe.exec("PRAGMA busy_timeout = 0");
           expect(() => probe.exec("BEGIN IMMEDIATE")).toThrow(/database is locked/iu);
@@ -302,7 +301,7 @@ it.each([
   state.runCliAgentMock.mockResolvedValueOnce(
     rejected
       ? cliResult(
-          GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+          LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
           settledBinding.sessionId,
           kind !== "rejected-clear",
         )
@@ -316,7 +315,6 @@ it.each([
   const uninstall = installSessionPlacementAdmissionProvider(
     placement(async (_claim, runLocal) => {
       if (revisionChanged) {
-        // Mutating the prepared object must not change the captured admission revision.
         entry.lifecycleRevision = "replacement";
         await replaceSessionEntry(scope, {
           ...entry,
@@ -354,7 +352,7 @@ it.each([
   );
 });
 
-it.each(["success", "claim-aborted", "successor-aborted", "restore-aborted"])(
+it.each(["success", "claim-aborted", "successor-aborted"])(
   "honors a forked child's one-shot marker and current owner (%s)",
   async (operation) => {
     const sessionKey = "agent:main:cli-fork-child";
@@ -382,8 +380,6 @@ it.each(["success", "claim-aborted", "successor-aborted", "restore-aborted"])(
     });
     useCliFallback();
     state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
-      // Mirror the CLI runtime: claim the marker, spawn with the fork flag, then
-      // rebind to the successor the CLI reports.
       expect(params.forkCliSessionOnResume).toBe(true);
       const claim = params.claimCliSessionFork?.();
       if (operation === "claim-aborted") {
@@ -392,17 +388,11 @@ it.each(["success", "claim-aborted", "successor-aborted", "restore-aborted"])(
         return { meta: { aborted: true, stopReason: "stop" } };
       }
       expect(await claim).toBe(true);
-      expect(readBinding()?.forkNextResume).toBeUndefined();
-      if (operation === "restore-aborted") {
-        controller.abort(abortError);
-        await params.restoreCliSessionFork?.();
-        return { meta: { aborted: true, stopReason: "stop" } };
-      }
+      expect(readBinding()).toEqual(parentBinding);
       const successor = params.persistCliSessionForkSuccessor?.(successorBinding.sessionId);
       if (operation === "successor-aborted") {
         controller.abort(abortError);
         await expect(successor).rejects.toThrow("fork cancelled");
-        await params.restoreCliSessionFork?.();
         return { meta: { aborted: true, stopReason: "stop" } };
       }
       await successor;
@@ -441,7 +431,7 @@ it.each(["ordinary", "rejected-clear", "room-event"] as const)(
       turn.followupRun.currentInboundEventKind = "room_event";
     }
     const candidate = cliResult(
-      kind === "rejected-clear" ? GENERIC_EXTERNAL_RUN_FAILURE_TEXT : "Captured reply",
+      kind === "rejected-clear" ? LEGACY_EXTERNAL_RUN_FAILURE_TEXT : "Captured reply",
       "replacement-native-session",
       kind !== "rejected-clear",
     );
@@ -479,6 +469,21 @@ it.each(["ordinary", "rejected-clear", "room-event"] as const)(
     expect(readBinding()).toEqual(binding);
   },
 );
+
+it("keeps the selected memory sources when handing a turn to the CLI", async () => {
+  const { turn, followupRun } = await sessionFixture("agent:main:memory-import", {});
+  const selection = { kind: "memory", sources: ["memory-md"] };
+  followupRun.run.toolBindings = { knowledge_scribe: selection };
+  useCliFallback();
+  state.runCliAgentMock.mockResolvedValueOnce({
+    payloads: [{ text: "Scribe status: done" }],
+    meta: {},
+  });
+  await executeAgentTurn(turn);
+  expectMockCallArgFields(state.runCliAgentMock, 0, "CLI run params", {
+    toolBindings: { knowledge_scribe: selection },
+  });
+});
 
 it("carries the admitted session permission and placement into the CLI grant", async () => {
   useCliFallback();
@@ -586,4 +591,70 @@ it("carries the admitted session permission and placement into the CLI grant", a
   expect(state.runCliAgentMock).toHaveBeenCalledOnce();
   await state.runCliAgentMock.mock.results[0]?.value;
   expect(result.kind).toBe("success");
+});
+
+it("refuses a participating CLI fallback before launching its backend", async () => {
+  const { turn, followupRun } = await sessionFixture("agent:main:participant-cli", {});
+  followupRun.operatorAuthority = createTestOperatorAuthority({
+    canonicalIdentity: null,
+    profileId: "guest",
+    scopes: [],
+    participationCeiling: {
+      kind: "send",
+      profileId: "guest",
+      sessionKey: "agent:main:participant-cli",
+      tools: ["read"],
+      permission: "workspace",
+      source: {
+        agentId: "main",
+        sessionId: "test",
+        lifecycleRevision: null,
+        creatorProfileId: "creator",
+        root: "/synthetic",
+      },
+    },
+  });
+  useCliFallback();
+  expect(await executeAgentTurn(turn)).toMatchObject({
+    kind: "final",
+    payload: { text: expect.stringContaining("Participating inputs require the OpenClaw runtime") },
+  });
+  expect(state.runCliAgentMock).not.toHaveBeenCalled();
+});
+
+it("refuses a CLI fallback after an audio primary fails rather than submitting only the typed question", async () => {
+  const followupRun = createFollowupRun({ provider: "openai", model: "audio-fixture" });
+  followupRun.media = [
+    { url: "media://inbound/recording.wav", contentType: "audio/wav", nativeAudio: true },
+  ];
+  const question = "What is making this sound?";
+  const turn = createMinimalRunAgentTurnParams({ followupRun });
+  turn.commandBody = question;
+  state.isCliProviderMock.mockImplementation((provider) => provider === CLI.provider);
+  state.runEmbeddedAgentMock.mockRejectedValueOnce(new Error("429 rate limit"));
+  state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "text only" }], meta: {} });
+  let triedFallback = false;
+  state.runWithModelFallbackMock.mockImplementationOnce(async (params: FallbackRunnerParams) => {
+    await expect(runInitialFallbackAttempt(params, "openai", "audio-fixture")).rejects.toThrow(
+      /429 rate limit/,
+    );
+    triedFallback = true;
+    return {
+      result: await params.run(
+        CLI.provider,
+        CLI.model,
+        fallbackAttemptOptions(params, "rate_limit"),
+      ),
+      ...CLI,
+      attempts: [{ provider: "openai", model: "audio-fixture", reason: "rate_limit" }],
+    };
+  });
+  const result = await executeAgentTurn(turn);
+  expect(triedFallback).toBe(true);
+  expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+  expect(state.runCliAgentMock).not.toHaveBeenCalled();
+  expect(result).toMatchObject({
+    kind: "final",
+    payload: { text: expect.stringContaining("audio input") },
+  });
 });

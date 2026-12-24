@@ -4,7 +4,6 @@ import { buildStatusMessageParts as renderStatusMessageParts } from "./status-me
 type StatusArgs = Parameters<typeof renderStatusMessageParts>[0];
 type StatusTestArgs = Omit<StatusArgs, "config"> & { config?: StatusArgs["config"] };
 
-/** Renderer fixtures supply prepared model facts; default config and TTS facts stay local. */
 export function buildStatusMessageParts(args: StatusTestArgs) {
   return renderStatusMessageParts({
     ...args,
@@ -17,7 +16,6 @@ export function buildStatusMessage(args: StatusTestArgs): string {
   return buildStatusMessageParts(args).text;
 }
 
-/** Literal prepared facts for rendering tests; deliberately performs no parsing or resolution. */
 export function statusModelRefs(selected: ProviderModelRef, active: ProviderModelRef = selected) {
   const display = (value: ProviderModelRef) => ({
     ...value,

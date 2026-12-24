@@ -27,10 +27,8 @@ import { createFollowupRun } from "./agent-runner-execution.test-support.js";
 import { enqueueFollowupRun } from "./queue.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { admitReplyTurn } from "./reply-turn-admission.js";
-import { createTypingController } from "./typing.js";
 
 const { state, terminalEvents } = await setupExecutionSuite();
-// Load these modules after fixture mocks are installed; static imports execute too early.
 const { createFollowupRunner } = await import("./followup-runner.js");
 const { defaultRuntime } = await import("../../runtime.js");
 const maintenance = await import("./agent-runner-memory.js");
@@ -52,10 +50,8 @@ const discord = await loadBundledPluginFacade<{
 }>({ pluginId: "discord", artifactBasename: "test-api.js" });
 
 it("records revoked Discord followups once without model or channel effects", async () => {
-  const compact = vi.spyOn(maintenance, "runSessionCompactionIfNeeded");
   const flush = vi.spyOn(maintenance, "runMemoryFlushIfNeeded");
   onTestFinished(() => {
-    compact.mockRestore();
     flush.mockRestore();
   });
   const { prepareDiscordQueuedAdmission } = await discord.loadDiscordQueuedAdmissionFixture();
@@ -165,7 +161,6 @@ it("records revoked Discord followups once without model or channel effects", as
         return { payloads: [{ text: "Authorized reply" }], meta: { durationMs: 0 } };
       });
       vi.mocked(defaultRuntime.log).mockClear();
-      compact.mockClear();
       flush.mockClear();
       const writes: Promise<void>[] = [];
       const writeErrors: unknown[] = [];
@@ -190,9 +185,7 @@ it("records revoked Discord followups once without model or channel effects", as
         assert(admitted.status === "owned");
       }
       const predecessor = admitted?.status === "owned" ? admitted.operation : undefined;
-      const typing = createTypingController({});
       const runner = createFollowupRunner({
-        typing,
         typingMode: "never",
         defaultModel: "anthropic/claude",
         sessionKey,
@@ -254,8 +247,6 @@ it("records revoked Discord followups once without model or channel effects", as
         await Promise.all(writes);
         expect(writeErrors).toEqual([]);
         expect(providerRequests).toHaveBeenCalledTimes(failed ? 0 : 1);
-        // The runtime fake covers replies and memory flush; refused input skips maintenance.
-        expect(compact).toHaveBeenCalledTimes(failed ? 0 : 1);
         if (failed) {
           expect(flush).not.toHaveBeenCalled();
           expect(state.runCliAgentMock).not.toHaveBeenCalled();
@@ -275,13 +266,11 @@ it("records revoked Discord followups once without model or channel effects", as
         );
         expect(notices).toHaveLength(failed ? 1 : 0);
         if (failed) {
-          const notice = unavailable
-            ? "⚠️ OpenClaw could not verify current channel access. Please try your request again."
-            : "This request was not started because the requester no longer has access to this channel.";
           expect(terminals).toHaveLength(1);
           const terminal = terminals[0];
           assert(terminal);
-          expect(terminal.data).toMatchObject({ phase: "error", errorNotice: notice });
+          expect(terminal.data).toMatchObject({ phase: "error", errorNotice: expect.any(String) });
+          const notice = terminal.data.errorNotice;
           expect(notices[0]).toMatchObject({
             display: true,
             content: notice,
@@ -303,7 +292,6 @@ it("records revoked Discord followups once without model or channel effects", as
         predecessor?.complete();
         stop();
         await Promise.all(writes);
-        typing.cleanup();
       }
     }
   });

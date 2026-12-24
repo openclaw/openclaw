@@ -1,7 +1,7 @@
 import { anthropicOAuthProvider } from "./anthropic.js";
 import { openaiCodexOAuthProvider } from "./openai-chatgpt.js";
 import type { OAuthCredentials, OAuthProviderId, OAuthProviderInterface } from "./types.js";
-export * from "./types.js";
+export type { OAuthCredentials, OAuthProviderId, OAuthProviderInterface } from "./types.js";
 
 const BUILT_IN_OAUTH_PROVIDERS: OAuthProviderInterface[] = [
   anthropicOAuthProvider,
@@ -30,7 +30,6 @@ async function resolveOAuthApiKey(
   return { newCredentials: creds, apiKey: provider.getApiKey(creds) };
 }
 
-/** Mutable OAuth provider registrations owned by one auth/session runtime. */
 export class OAuthProviderRegistry {
   private providers = new Map<string, OAuthProviderInterface>();
 
@@ -73,13 +72,6 @@ export function getOAuthProviders(): OAuthProviderInterface[] {
   return [...BUILT_IN_OAUTH_PROVIDERS];
 }
 
-/**
- * Get API key for a provider from OAuth credentials.
- * Automatically refreshes expired tokens.
- *
- * @returns API key string and updated credentials, or null if no credentials
- * @throws Error if refresh fails
- */
 export async function getOAuthApiKey(
   providerId: OAuthProviderId,
   credentials: Record<string, OAuthCredentials>,

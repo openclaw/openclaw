@@ -7,17 +7,17 @@ read_when:
   - You want to make Runway the default video provider
 ---
 
-OpenClaw ships a bundled `runway` provider for hosted video generation, enabled by default, registered against the `videoGenerationProviders` contract.
+OpenClaw includes the `runway` provider for hosted video generation, enabled by default.
 
-| Property        | Value                                                             |
-| --------------- | ----------------------------------------------------------------- |
-| Provider id     | `runway`                                                          |
-| Plugin          | bundled, `enabledByDefault: true`                                 |
-| Auth env vars   | `RUNWAYML_API_SECRET` (preferred) or `RUNWAY_API_KEY`             |
-| Onboarding flag | `--auth-choice runway-api-key`                                    |
-| Direct CLI flag | `--runway-api-key <key>`                                          |
-| API             | Runway task-based video generation (`GET /v1/tasks/{id}` polling) |
-| Default model   | `runway/gen4.5`                                                   |
+| Property        | Value                                                 |
+| --------------- | ----------------------------------------------------- |
+| Provider id     | `runway`                                              |
+| Auth env vars   | `RUNWAYML_API_SECRET` (preferred) or `RUNWAY_API_KEY` |
+| Onboarding flag | `--auth-choice runway-api-key`                        |
+| Direct CLI flag | `--runway-api-key <key>`                              |
+| Default model   | `runway/gen4.5`                                       |
+
+<a id="configuration" />
 
 ## Getting started
 
@@ -39,65 +39,44 @@ OpenClaw ships a bundled `runway` provider for hosted video generation, enabled 
 
 ## Supported modes and models
 
-The provider exposes seven Runway models split across three modes. The same model id can serve more than one mode (for example `gen4.5` works for both text-to-video and image-to-video).
+The same model id can serve more than one mode.
 
-| Mode           | Models                                                                 | Reference input         |
-| -------------- | ---------------------------------------------------------------------- | ----------------------- |
-| Text-to-video  | `gen4.5` (default), `veo3.1`, `veo3.1_fast`, `veo3`                    | None                    |
-| Image-to-video | `gen4.5`, `gen4_turbo`, `gen3a_turbo`, `veo3.1`, `veo3.1_fast`, `veo3` | 1 local or remote image |
-| Video-to-video | `gen4_aleph`                                                           | 1 local or remote video |
+| Mode           | Models                                                  | Reference input         |
+| -------------- | ------------------------------------------------------- | ----------------------- |
+| Text-to-video  | `gen4.5` (default), `veo3.1`, `veo3.1_fast`, `veo3`     | None                    |
+| Image-to-video | `gen4.5`, `gen4_turbo`, `veo3.1`, `veo3.1_fast`, `veo3` | 1 local or remote image |
+| Video-to-video | `aleph2`                                                | 1 local or remote video |
 
-Local image and video references are supported via data URIs.
+Remote images and videos keep their original URLs. Large local files are sent
+through [Runway's temporary uploads](https://docs.dev.runwayml.com/assets/uploads/),
+which require purchased credits.
 
-| Aspect ratios         | Allowed values                              |
-| --------------------- | ------------------------------------------- |
-| Text-to-video         | `16:9`, `9:16`                              |
-| Image and video edits | `1:1`, `16:9`, `9:16`, `3:4`, `4:3`, `21:9` |
+`veo3.1` and `veo3.1_fast` default to 4 seconds and accept 4, 6, or 8 seconds.
+Fractional durations are rounded first. Both generate audio by default, which
+affects pricing. Set `audio: false` in `video_generate` for silent video.
 
-<Warning>
-  Video-to-video currently requires `runway/gen4_aleph`. Other Runway model ids reject video reference inputs.
-</Warning>
+The older `veo3` model accepts only 8 seconds. For new requests, use a model in
+[Runway's current catalog](https://docs.dev.runwayml.com/guides/models/).
 
-<Note>
-  Picking a Runway model id from the wrong column produces an explicit error before the API request leaves OpenClaw. The provider validates `model` against the mode's allowlist (`TEXT_ONLY_MODELS`, `IMAGE_MODELS`, `VIDEO_MODELS`) in `extensions/runway/index.ts`.
-</Note>
+| Aspect ratios                        | Allowed values                                            |
+| ------------------------------------ | --------------------------------------------------------- |
+| Text-to-video and Veo image-to-video | `16:9`, `9:16`                                            |
+| Other image-to-video                 | `1:1`, `16:9`, `9:16`, `3:4`, `4:3`, `21:9`               |
+| Aleph video edits                    | `1:1`, `16:9`, `9:16`, `3:4`, `4:3`, `21:9`, `3:2`, `2:3` |
 
-## Configuration
+For a square image-to-video output, use `runway/gen4.5` or `runway/gen4_turbo`.
+With Veo, `video_generate` changes a square hint to a supported ratio.
 
-```json5
-{
-  agents: {
-    defaults: {
-      mediaModels: {
-        video: {
-          primary: "runway/gen4.5",
-        },
-      },
-    },
-  },
-}
-```
+Runway [retired `gen4_aleph` and `gen3a_turbo`](https://docs.dev.runwayml.com/changelog/#gen-3-alpha-turbo-and-gen-4-aleph-sunset).
+Use `runway/aleph2` for video edits, or `runway/gen4.5` or `runway/gen4_turbo`
+for image animation. For Aleph edits, omit the aspect ratio to keep the input
+framing.
 
 ## Advanced configuration
 
-Task submission and polling honor `models.providers.runway.request`, including
-custom headers, proxy settings, and private-network policy. Polling enforces
-private-network restrictions even without a proxy override. Generated video
-downloads do not inherit task credentials or private-network trust. Their URLs
-and redirects are checked for private-network targets before connecting.
-
-<AccordionGroup>
-  <Accordion title="Environment variable aliases">
-    OpenClaw recognizes both `RUNWAYML_API_SECRET` (preferred) and `RUNWAY_API_KEY`.
-    Either variable authenticates the Runway provider.
-  </Accordion>
-
-  <Accordion title="Task polling">
-    Runway uses a task-based API. After submitting a generation request, OpenClaw
-    polls `GET /v1/tasks/{id}` until the video is ready. No additional
-    configuration is needed for the polling behavior.
-  </Accordion>
-</AccordionGroup>
+Set custom headers, proxy settings, and private-network policy for Runway API
+requests in `models.providers.runway.request`. Generated video downloads do not
+use those credentials or private-network exceptions.
 
 ## Related
 

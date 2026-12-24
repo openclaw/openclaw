@@ -1,4 +1,3 @@
-/** Native login facts belong to Codex, never to an OpenClaw bearer profile. */
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
 

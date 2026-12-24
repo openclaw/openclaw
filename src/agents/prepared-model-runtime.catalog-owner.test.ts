@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   getPreparedModelRuntimeMocks,
@@ -9,6 +8,10 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveRemoteCatalogUrl } from "../model-catalog/remote-config.js";
+import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
+import type { PluginManifestRecord } from "../plugins/manifest-registry.types.js";
+import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import {
@@ -51,7 +54,7 @@ const fixture = usePreparedModelRuntimeHarness(undefined, () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
-const { mocks } = fixture;
+const { mocks, holdCatalogWrite } = fixture;
 
 function makeCatalog(
   entries: ModelCatalogEntry[],
@@ -71,29 +74,6 @@ function setCatalogApiKey(
     authModes: { [provider]: "api_key" },
     credentials: { [provider]: { type: "api_key", key } },
   });
-}
-
-function holdCatalogWrite() {
-  const started = createDeferred();
-  const result = createDeferred<Record<string, never>>();
-  const pending: Promise<unknown>[] = [];
-  const release = () => result.resolve({});
-  mocks.ensureOpenClawModelsJson.mockImplementationOnce(async () => {
-    started.resolve();
-    return await result.promise;
-  });
-  return {
-    started: started.promise,
-    release,
-    track<T>(promise: Promise<T>) {
-      pending.push(promise);
-      return promise;
-    },
-    async [Symbol.asyncDispose]() {
-      release();
-      await Promise.allSettled(pending);
-    },
-  };
 }
 
 function publishStandaloneCatalog() {
@@ -172,7 +152,6 @@ describe("prepared catalog owner lifecycle", () => {
       await source.started;
       const dispatch = source.track(loadPublishedGatewayReplyDispatchRuntime({ agentId: "alpha" }));
       void dispatch.then(dispatched, () => undefined);
-      // Any later inference is now wrong, including an auth build with no completed snapshot.
       mocks.configuredAgentDirs.set("alpha", "/tmp/later-agent");
       mocks.configuredWorkspaces.set("alpha", "/tmp/later-workspace");
       mocks.mutationListener!({ agentDir, affectsInheritedStores: false });
@@ -217,7 +196,6 @@ describe("prepared catalog owner lifecycle", () => {
     void fresh.catch(() => undefined);
     await source.started;
     expect(resolvePublishedModelCatalogOwner(alpha)).toMatchObject({ agentId: "alpha" });
-    // The beta fact must already exist; neither the old snapshot nor ambient inference can supply it.
     mocks.configuredAgentIds = ["gamma"];
     mocks.configuredAgentDirs.set("gamma", agentDir);
     mocks.mutationListener!({ agentDir, affectsInheritedStores: false });
@@ -328,14 +306,12 @@ describe("prepared build candidate lifetime", () => {
           const lease = await retry;
           expect(await prepareModelRuntimeSnapshot(input)).toBe(lease.snapshot);
           expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(2);
-          // Late ambient work must stop before discovery or publication.
           expect(mocks.discoverModels).toHaveBeenCalledOnce();
         } else {
           await expect(prepareModelRuntimeSnapshot(input)).rejects.toThrow(message);
           await expect(publishPreparedModelRuntimeSnapshot(input)).rejects.toThrow(message);
           expect(mocks.ensureOpenClawModelsJson).toHaveBeenCalledOnce();
           finish.resolve();
-          // Admission settles before capture: join the build, not discovery.
           await builds.mock.results[0]!.value.completion;
           expect(mocks.discoverModels).toHaveBeenCalledOnce();
           await expect(publishPreparedModelRuntimeSnapshot(input)).resolves.toMatchObject({
@@ -640,7 +616,6 @@ describe("legacy provider catalog retention", () => {
       await vi.waitFor(() =>
         expect(owner.readFullModelCatalog!()?.entries.map(({ id }) => id)).toEqual(["learned"]),
       );
-      // A recovered provider returns to its ordinary renewal contract.
       await vi.advanceTimersByTimeAsync(30 * 60_000);
       expect(worker).toHaveBeenCalledTimes(calls + 2);
     });
@@ -681,26 +656,65 @@ describe("legacy provider catalog retention", () => {
     });
     mocks.configuredAgentIds = ["pro"];
     const config: OpenClawConfig = { agents: { entries: { pro: {} } } };
-    const owner = await publishPreparedModelRuntimeSnapshot(fixture.agentInput("pro", config), {
-      catalogMode: "static",
-    });
-    const catalog = await owner.loadFullModelCatalog!({
-      refresh: true,
-      providerIds: ["anthropic"],
-    });
-    expect(catalog.entries).toContainEqual(
-      expect.objectContaining({ ...native, provider: "anthropic" }),
+    const anthropic = { baseUrl: "https://api.anthropic.com", api: "anthropic-messages" } as const;
+    const plugins: PluginManifestRecord[] = mocks.pluginMetadataSnapshot.plugins;
+    plugins.push(
+      createPluginManifestRecordFixture({
+        id: "anthropic",
+        providers: ["anthropic"],
+        modelCatalog: {
+          providers: { anthropic: { ...anthropic, models: [] } },
+          discovery: { anthropic: "refreshable" },
+        },
+      }),
     );
-    expect(catalog.providerOutcomes).toContainEqual({
-      provider: "claude-cli",
-      status: "ready",
-      listedModelIds: [native.id],
-    });
+    try {
+      const owner = await publishPreparedModelRuntimeSnapshot(fixture.agentInput("pro", config), {
+        catalogMode: "static",
+      });
+      const load = () => owner.loadFullModelCatalog!({ refresh: true, providerIds: ["anthropic"] });
+      const beforeHosted = await load();
+      expect(beforeHosted.entries).toContainEqual(
+        expect.objectContaining({ ...native, provider: "anthropic" }),
+      );
+      expect(
+        beforeHosted.entries.find(({ id }) => id === native.id)?.contextWindow,
+      ).toBeUndefined();
+      const catalog = await withRemoteModelCatalogSnapshot(
+        {
+          sourceUrl: resolveRemoteCatalogUrl({}),
+          generatedAt: 1,
+          revision: "fixture",
+          recommendations: {},
+          providers: {
+            anthropic: {
+              ...anthropic,
+              models: [
+                { id: native.id, contextWindow: 1_000_000, maxTokens: 128_000 },
+                { id: "claude-unlisted", contextWindow: 200_000, maxTokens: 64_000 },
+              ],
+            },
+          },
+          pricing: {},
+          upstreamPricing: {},
+        },
+        load,
+      );
+      expect(catalog.entries).toContainEqual(
+        expect.objectContaining({ ...native, provider: "anthropic", contextWindow: 1_000_000 }),
+      );
+      expect(catalog.entries.map(({ id }) => id)).not.toContain("claude-unlisted");
+      expect(catalog.providerOutcomes).toContainEqual({
+        provider: "claude-cli",
+        status: "ready",
+        listedModelIds: [native.id],
+      });
+    } finally {
+      plugins.pop();
+    }
   });
 
   it("reacquires discovered providers that a config rebuild cannot retain", async () => {
-    // Claude CLI shape: only discovery observes the native sign-in, so a rebuild's agent facts
-    // cannot prove the same account and the retained inventory drops the provider.
     const plain = { provider: "plain", id: "plain-model", name: "Plain" };
     const nativeCli = { provider: "native-cli", id: "cli-model", name: "CLI" };
     const worker = mocks.runPreparedModelCatalogWorker;
@@ -879,7 +893,6 @@ it("does not publish a static catalog generation superseded while its hook is ru
   });
 
   const stale = refreshStatic(staleConfig);
-  // Surface refresh failures before hook entry instead of waiting for the test timeout.
   await Promise.race([
     started.promise,
     stale.then(() => {

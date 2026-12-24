@@ -68,7 +68,6 @@ export async function proveAcceptedDirectoryRetention(
   }
   await fs.rmdir(path.join(projection, "explicit-delete"));
   await synchronize(owner);
-  // Exercise canonical-to-projection classification too, without enrolling host cache bytes.
   await writeText(canonical, "accepted-host/.DS_Store", "host metadata");
   await prepare(owner);
   for (const directory of retained) {
@@ -154,7 +153,6 @@ export async function prepareLegacyArchiveRetention(params: {
       });
     });
   };
-  // Neither side of this authentic receipt owns an unrelated accepted baseline.
   await replaceBaseline(
     serializeWorkerWorkspaceManifest({
       ...archived.current,
@@ -171,7 +169,6 @@ export async function prepareLegacyArchiveRetention(params: {
     }),
   ).rejects.toThrow("Archive retention receipt changed");
   expect(retireSnapshot).not.toHaveBeenCalled();
-  // Earlier writers reserved archive receipts against their reduced Git base.
   await replaceBaseline(archived.baseManifestRaw);
 }
 
@@ -202,7 +199,6 @@ export async function proveArchivedInputRetention(
       removed.snapshotRef!,
     ]),
   ).toContain(input);
-  // Before this policy, host-index admission did not update source_paths_json.
   await withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, async (store) => {
     await store.update(store.get()!, { source_paths_json: originalAdmission });
   });
@@ -226,4 +222,71 @@ export async function proveArchivedInputRetention(
   inventory.mockRestore();
   await expectText(canonical, input, "restored authored edit\n");
   await expectMissing(canonical, generated);
+}
+
+export async function proveCorruptRetiredBaselineRejected(
+  owner: LocalWorkspaceOwner,
+  receipt: string,
+  originalInput: string,
+) {
+  const { loadStagedWorkspaceManifest } = await import("./workspace-manifest-worker.js");
+  const { expireLocalWorkspaceProjection } = await import("./local-workspace-projection.js");
+  const original = (await readLocalWorkspaceProjection(owner.worktree.id))!;
+  const { requireGit } = await import("../../agents/worktrees/git.js");
+  const expectedReceipt = await requireGit(owner.worktree.repoRoot, [
+    "rev-parse",
+    "--verify",
+    receipt,
+  ]);
+  const snapshotRef = getRegistryWorktree(process.env, owner.worktree.id)!.snapshotRef;
+  const archived = await loadStagedWorkspaceManifest(owner.worktree.repoRoot, receipt, undefined, [
+    originalInput,
+  ]);
+  const patch = (values: {
+    baseline_json: string | null;
+    baseline_ref: string | null;
+    tree_root_digest: typeof original.tree_root_digest;
+  }) =>
+    withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, (store) =>
+      store.update(store.get()!, values),
+    );
+  await patch({
+    baseline_json: archived.baseManifestRaw + " ",
+    baseline_ref: archived.baseManifestRef,
+    tree_root_digest: null,
+  });
+  const gitWorker = await import("../../infra/git-worker.js");
+  const { nativeWorktreeFilesystem } = await import("../../agents/worktrees/filesystem-native.js");
+  const operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
+  const remove = vi.spyOn(nativeWorktreeFilesystem, "remove");
+  const retireSnapshot = vi.fn();
+  try {
+    await expect(
+      expireLocalWorkspaceProjection({
+        worktree: getRegistryWorktree(process.env, owner.worktree.id)!,
+        env: process.env,
+        assertCurrent: () => {},
+        retireSnapshot,
+      }),
+    ).rejects.toThrow("Worker workspace manifest digest does not match its reference");
+    expect(
+      operations.mock.calls.filter(([command]) => command.type === "workspace.manifest.paths"),
+    ).toHaveLength(0);
+    expect(retireSnapshot).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(await readLocalWorkspaceProjection(owner.worktree.id)).toBeDefined();
+    await expect(fs.stat(original.projection_path)).resolves.toBeDefined();
+    expect(getRegistryWorktree(process.env, owner.worktree.id)?.snapshotRef).toBe(snapshotRef);
+    expect(await requireGit(owner.worktree.repoRoot, ["rev-parse", "--verify", receipt])).toBe(
+      expectedReceipt,
+    );
+  } finally {
+    operations.mockRestore();
+    remove.mockRestore();
+    await patch({
+      baseline_json: original.baseline_json,
+      baseline_ref: original.baseline_ref,
+      tree_root_digest: original.tree_root_digest,
+    });
+  }
 }

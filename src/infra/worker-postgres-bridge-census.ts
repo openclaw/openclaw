@@ -11,7 +11,6 @@ export function readPostgresBridgeCounters(value: unknown): PostgresBridgeCounte
   if (!Array.isArray(value)) {
     return [];
   }
-  // A child can never own its parent's direct counter, even through a loopback transport.
   return value.filter(
     (entry): entry is PostgresBridgeCounter =>
       isRecord(entry) &&
@@ -28,7 +27,6 @@ export function readPostgresBridgeCounters(value: unknown): PostgresBridgeCounte
   );
 }
 
-/** Physical identity survives shared-buffer cloning and retained-handle forwarding. */
 export function collectPostgresBridgeCounters(
   count: Int32Array<SharedArrayBuffer>,
   sources: Iterable<{ postgresBridgeCounters?: readonly PostgresBridgeCounter[] }>,

@@ -34,7 +34,6 @@ export function CoreBoardWidget(
     contribution: NonNullable<ReturnType<typeof getPluginWidgetKindContribution>>;
   },
 ) {
-  // A hidden board stays cold initially, then retains its mounted widget on return.
   const [activated] = createSignal((previous = false) => previous || props.active);
   const Widget = dynamic(() => CORE_BOARD_WIDGET_COMPONENTS[props.contribution.kind]);
   return (

@@ -17,7 +17,6 @@ import {
   onOperatorRolePolicyChanged,
   resolveOperatorRolePolicy,
 } from "../../operator-role-policy.js";
-import { PUBLICATION_READ_SCOPE } from "../../operator-scopes.js";
 import { invalidateGatewayPolicyClient } from "../ws-policy-close.js";
 import type { GatewayWsClient } from "../ws-types.js";
 import type {
@@ -74,7 +73,6 @@ export async function rejectGatewayConnectOperatorAccess(
   context.handler.close(1008, denial.message);
 }
 
-/** Attach only this connection to the grant; disconnect never closes the retained authority. */
 export function bindGatewayConnectOperatorAccess(
   context: GatewayConnectPhaseContext,
   client: GatewayWsClient,
@@ -110,8 +108,6 @@ export function bindGatewayConnectOperatorAccess(
       close: () => context.handler.close(4001, denial.message),
     });
   };
-  // Socket retirement releases only its listener. Accepted work keeps the same
-  // grant signal through its existing request/run owner.
   const release = () => authority.signal.removeEventListener("abort", revoke);
   client.socket.once("close", release);
   authority.signal.addEventListener("abort", revoke, { once: true });
@@ -122,41 +118,38 @@ export function bindGatewayConnectOperatorAccess(
   return true;
 }
 
-/** Capture the accepted credential before any run can retain this connection's authority. */
 export async function prepareGatewayConnectOperatorDeviceSource(
   context: GatewayConnectPhaseContext,
   state: DeviceAuthorizedGatewayConnect,
   scopes: readonly string[],
 ) {
   const { device, devicePublicKey, deviceToken, authMethod } = state;
-  const token =
-    authMethod === "device-token"
-      ? normalizeOptionalString(
-          context.connectParams.auth?.deviceToken ?? context.connectParams.auth?.token,
-        )
-      : deviceToken?.token;
+  const usesAuthenticatedToken = authMethod === "device-token";
+  const token = usesAuthenticatedToken
+    ? normalizeOptionalString(
+        state.authenticatedDeviceToken ??
+          context.connectParams.auth?.deviceToken ??
+          context.connectParams.auth?.token,
+      )
+    : deviceToken?.token;
   const paired =
     device && devicePublicKey && token
       ? await loadPairedDevicePairingStoreRecordReadOnly(device.id)
       : null;
-  // Recheck the whole stored grant at the final handshake boundary. An earlier
-  // classification cannot accept a grant broadened while admission was awaiting.
   const tokenScopes = paired?.tokens?.operator?.scopes;
-  const exactReader =
-    !state.publicationReader ||
-    (tokenScopes?.length === 1 && tokenScopes[0] === PUBLICATION_READ_SCOPE);
+  const exactTransport =
+    !state.publicationTransport ||
+    (tokenScopes?.length === 1 && tokenScopes[0] === state.publicationTransport.scope);
   const identity =
-    device && devicePublicKey && token && exactReader
+    device && devicePublicKey && token && exactTransport
       ? resolveAuthenticatedDeviceTokenIdentity(paired, {
           role: "operator",
           publicKey: devicePublicKey,
           token,
-          scopes,
+          scopes: usesAuthenticatedToken ? scopes : (deviceToken?.scopes ?? scopes),
         })
       : null;
-  // Shared/proxy identity can be tokenless. A token-bearing handshake cannot
-  // bind to a replacement credential discovered while preparation yielded.
-  if (token && !identity) {
+  if ((token || usesAuthenticatedToken) && !identity) {
     context.markHandshakeFailure("operator-pairing-generation-changed");
     context.sendHandshakeErrorResponse(
       ErrorCodes.NOT_PAIRED,

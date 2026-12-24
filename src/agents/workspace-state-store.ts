@@ -23,7 +23,10 @@ import {
 } from "./workspace-state-guard.js";
 import {
   createWorkspaceStateAliases,
+  createWorkspaceStateIdentity,
+  normalizeWorkspaceIdentityPath,
   resolveCanonicalWorkspacePathAsync,
+  type WorkspaceStateIdentity,
 } from "./workspace-state-identity.js";
 import {
   withWorkspaceStatePublication,
@@ -199,8 +202,6 @@ export async function readWorkspaceStateSnapshot(
       options,
       filesystem,
     );
-  // Recovery predicates require the worker's current journal check. Ordinary
-  // preparation reuses state until its owning writer publishes a change.
   const snapshot =
     options.recoveryHoldPredicate || options.beforeLegacyApply
       ? await read()
@@ -208,6 +209,16 @@ export async function readWorkspaceStateSnapshot(
   await validateFilesystem();
   assertCurrent();
   return snapshot;
+}
+
+export async function listWorkspaceStateAliases(
+  options: OpenClawStateDatabaseOptions = {},
+): Promise<WorkspaceStateIdentity[]> {
+  const reply = await executeExistingOpenClawStateRead(options, {
+    type: "workspace.aliases",
+    input: undefined,
+  });
+  return reply?.aliases ?? [];
 }
 
 export async function mergeWorkspaceSetupState(
@@ -260,7 +271,6 @@ export async function replaceWorkspaceAttestation(
   );
 }
 
-/** Clear expired state only when no concurrent writer refreshed the vanished workspace. */
 export async function clearExpiredWorkspaceStateForVanishedWorkspace(
   workspaceDir: string,
   nowMs = Date.now(),
@@ -279,13 +289,22 @@ export async function clearExpiredWorkspaceStateForVanishedWorkspace(
   return result !== false;
 }
 
-/** Capture workspace identity before the filesystem entry is removed. */
 export async function prepareWorkspaceStateDeletion(
   workspaceDir: string,
+  scope: "workspace" | "alias" = "workspace",
 ): Promise<WorkspaceStateDeletionPlan> {
+  if (scope === "alias") {
+    return {
+      scope,
+      lexicalAlias: createWorkspaceStateIdentity(
+        normalizeWorkspaceIdentityPath(path.resolve(resolveUserPath(workspaceDir))),
+      ),
+    };
+  }
   const canonicalRoot = await resolveCanonicalWorkspacePathAsync(workspaceDir);
   const aliases = createWorkspaceStateAliases(workspaceDir, canonicalRoot);
   return {
+    scope,
     lexicalAlias: aliases[0]!,
     currentCanonicalIdentity: aliases.at(-1)!,
     pathEntryExisted: await fs.lstat(path.resolve(resolveUserPath(workspaceDir))).then(
@@ -298,7 +317,6 @@ export async function prepareWorkspaceStateDeletion(
 export async function deleteWorkspaceState(
   plan: WorkspaceStateDeletionPlan,
   options: Pick<OpenClawStateDatabaseOptions, "database" | "path" | "env"> & {
-    /** Host-only authority; the deletion owner supplies durable transaction predicates. */
     assertCurrent?: () => void;
     deletion?: AgentDeletionWorkerAuthority;
   } = {},

@@ -1,11 +1,14 @@
 import {
   executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { renewAgentDatabaseMaintenanceAuthorityIfPresent } from "../../state/openclaw-agent-db-lease.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE } from "../../state/openclaw-agent-session-transcript-archive-schema.js";
 import type { SessionColdRecord } from "./session-cold-storage-codec.js";
 import { createSessionTranscriptFtsInserter } from "./session-transcript-fts.js";
 import {
@@ -20,7 +23,6 @@ export type SessionColdWriteRecord = SessionColdRecord & {
   preparedPayload?: PreparedTranscriptPayload;
 };
 
-/** Replay payloads without deleting the navigation that still serves cold readers. */
 function createColdEventInserter(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
@@ -88,7 +90,51 @@ function createColdEventInserter(
   };
 }
 
-/** Restore canonical archive records or publish their derived navigation under the same owner. */
+function invalidateSessionColdCleanupMarkInTransaction(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  session_id: string,
+): void {
+  if (isPostgresSqlConnection(database.db)) {
+    return;
+  }
+  const db = getNodeSqliteKysely<DB & { sqlite_schema: { name: string | null; type: string } }>(
+    database.db,
+  );
+  if (
+    executeSqliteQueryTakeFirstSync(
+      database.db,
+      db
+        .selectFrom("sqlite_schema")
+        .select("name")
+        .where("type", "=", "table")
+        .where("name", "=", SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE),
+    )
+  ) {
+    executeSqliteQuerySync(
+      database.db,
+      db
+        .insertInto("session_transcript_cold_cleanup_marks")
+        .columns(["session_id", "archive_sha256", "archived_at", "epoch"])
+        .expression(
+          db
+            .selectFrom("session_transcript_cold_archives")
+            .select((eb) => ["session_id", "archive_sha256", "archived_at", eb.val(1).as("epoch")])
+            .where("session_id", "=", session_id),
+        )
+        .onConflict((conflict) =>
+          conflict.column("session_id").doUpdateSet((eb) => ({
+            epoch: eb("session_transcript_cold_cleanup_marks.epoch", "+", 1),
+            verified_rule: null,
+            verified_at: null,
+            verified_max_seq: null,
+            archive_sha256: eb.ref("excluded.archive_sha256"),
+            archived_at: eb.ref("excluded.archived_at"),
+          })),
+        ),
+    );
+  }
+}
+
 export function writeSessionColdRecordsInTransaction(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   session_id: string,
@@ -96,6 +142,7 @@ export function writeSessionColdRecordsInTransaction(
   mode: "restore" | "navigation",
 ): void {
   const db = getNodeSqliteKysely<DB>(database.db);
+  invalidateSessionColdCleanupMarkInTransaction(database, session_id);
   const insertEvents = createColdEventInserter(database, session_id, mode);
   const eventRows: Parameters<typeof insertEvents>[0][number][] = [];
   const identityRows: DB["transcript_event_identities"][] = [];
@@ -139,7 +186,6 @@ export function writeSessionColdRecordsInTransaction(
       renewAgentDatabaseMaintenanceAuthorityIfPresent();
       renewedAt = performance.now();
     }
-    // Keep archive order and immediate foreign keys, including across chunk boundaries.
     if (record.kind !== previousKind) {
       flushRows();
       previousKind = record.kind;
@@ -155,8 +201,6 @@ export function writeSessionColdRecordsInTransaction(
           preparedPayload: record.preparedPayload,
         });
         eventCharacters += record.row.event_json.length;
-        // Bound retained decoded text to about 1 MiB, plus one oversized event.
-        // Smaller payload batches also fit the native statement cache's binding budget.
         if (eventRows.length === 64 || eventCharacters >= 524_288) {
           flushRows();
         }

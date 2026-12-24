@@ -1,4 +1,16 @@
-import { Loading, Show, lazy, createMemo, createSignal, onSettled, useContext } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import {
+  merge,
+  For,
+  Loading,
+  Show,
+  lazy,
+  createMemo,
+  createSignal,
+  onSettled,
+  useContext,
+} from "solid-js";
+import { routeIdFromPath } from "../../../app-route-paths.ts";
 import { handleMarkdownCodeBlockClick } from "../../../components/markdown-code-blocks.ts";
 import {
   linkReaderPrefetchRef as createLinkReaderPrefetchRef,
@@ -16,6 +28,7 @@ import { handleMarkdownTableInteraction } from "../../../components/markdown-tab
 import { LoadingState } from "../../../components/solid/loading-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import type { TemplateReference } from "../../../components/template-reference-surface.tsx";
+import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import {
@@ -34,6 +47,7 @@ import {
   loadAutomationProjection,
   type AutomationProjection,
 } from "../chat-automation-projection-loader.ts";
+import { nativeHistoryMessagePosition } from "../chat-history-pagination.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
 import {
   getExpandedToolCards,
@@ -45,12 +59,19 @@ import { retainLinkFaviconCache } from "../link-favicon-cache.ts";
 import { splitChatConstruction, yieldChatTask } from "../yield-chat-task.ts";
 import { ChatConversationLoading } from "./chat-conversation-loading.tsx";
 import { ChatConversationMobile } from "./chat-conversation-presentation.ts";
-import { CHAT_HISTORY_BOUNDARY_HEIGHT_PX, ChatHistoryBoundary } from "./chat-history-boundary.tsx";
+import {
+  CHAT_CONTEXT_BOUNDARY_HEIGHT_PX,
+  CHAT_HISTORY_BOUNDARY_HEIGHT_PX,
+  ChatHistoryBoundary,
+} from "./chat-history-boundary.tsx";
+import { handoffRetiringChatHistoryAction } from "./chat-history-focus.ts";
+import { ChatErrorBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
 import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import {
   getTranscriptState,
   handleTranscriptContextMenu,
+  handleTranscriptCopy,
   handleTranscriptSelectionMouseDown,
   handleTranscriptPointerUp,
   registerTranscriptElement,
@@ -61,8 +82,10 @@ import { resolveTranscriptAvatarPlacement } from "./chat-transcript-identity.ts"
 import { projectChatTranscript } from "./chat-transcript-projection.ts";
 import type { TranscriptHeader } from "./chat-transcript-session.ts";
 import { resolveAssistantDisplayAvatar } from "./chat-welcome.ts";
+import { WIDGET_COMMENT_INTENT, type WidgetCommentIntent } from "./widget-comment-intent.ts";
 import "../../../styles/chat/selection-annotations.css";
 
+registerEnglishCatalog(registerChatComposerEnglish);
 registerEnglishCatalog(registerChatSessionEnglish);
 
 const TemplateReferenceView = lazy(
@@ -70,7 +93,6 @@ const TemplateReferenceView = lazy(
   { export: "TemplateReferenceView" },
 );
 
-// Both transcript overlays are optional; ordinary chat boot needs neither renderer.
 const ChatCommentPins = lazy(() => import("./chat-comment-pins.tsx"), {
   export: "ChatCommentPins",
 });
@@ -87,9 +109,30 @@ function navigateCronRunLink(event: Event, props: ChatThreadProps): boolean {
   return true;
 }
 
+function navigatePluginLink(event: MouseEvent, props: ChatThreadProps): void {
+  const anchor = anchorFromNavigationEvent(event);
+  if (
+    !props.onNavigate ||
+    !anchor ||
+    anchor.hasAttribute("download") ||
+    (anchor.target && anchor.target !== "_self")
+  ) {
+    return;
+  }
+  const url = URL.parse(anchor.href, window.location.href);
+  if (
+    !url ||
+    url.origin !== window.location.origin ||
+    routeIdFromPath(url.pathname, props.basePath) !== "plugin"
+  ) {
+    return;
+  }
+  event.preventDefault();
+  props.onNavigate("plugin", { pathname: url.pathname, search: url.search, hash: url.hash });
+}
+
 function openManagedArtifactLink(event: Event, props: ChatThreadProps): boolean {
   const anchor = anchorFromNavigationEvent(event);
-  // Attachment-card Download keeps its already-authorized native link action.
   if (!anchor || anchor.hasAttribute("download") || !props.onOpenManagedArtifact?.(anchor.href)) {
     return false;
   }
@@ -102,11 +145,10 @@ type ChatThreadInput = {
   transcript: ChatTranscript;
   bindViewport?: (element: HTMLDivElement) => () => void;
   historySupplement?: TranscriptHeader;
+  children?: JSX.Element;
 };
 
 export function ChatThread(input: ChatThreadInput) {
-  // Use the existing warm-frame hold to split pane and transcript construction.
-  // Cached route handoffs still render immediately.
   const initialRestoring = Boolean(input.props.restoring);
   const heldWarmBoot =
     initialRestoring &&
@@ -119,7 +161,6 @@ export function ChatThread(input: ChatThreadInput) {
       input.props.messages.some(hasAutomationActivity) ||
       input.props.toolMessages.some(hasAutomationActivity),
   );
-  // History owns the transcript. Optional card enrichment must not suspend its first mount.
   const projectAutomations = createMemo(
     () => (needsAutomation() ? loadAutomationProjection().catch(() => undefined) : undefined),
     { loadingValue: undefined },
@@ -143,7 +184,6 @@ export function ChatThread(input: ChatThreadInput) {
                 }
               });
             } else {
-              // Let this frame paint the composer before preparing the transcript in a task.
               scheduleLayout(reveal, () => () => reveal.schedule());
             }
             return () => {
@@ -155,18 +195,19 @@ export function ChatThread(input: ChatThreadInput) {
           return (
             <>
               {ready() ? (
-                <ChatThreadContent
-                  {...input}
-                  presented={isPresented()}
-                  projectAutomations={projectAutomations()}
-                />
+                <ChatErrorBoundary>
+                  <ChatThreadContent
+                    {...input}
+                    presented={isPresented()}
+                    projectAutomations={projectAutomations()}
+                  />
+                </ChatErrorBoundary>
               ) : (
                 <div
                   class={[
                     "chat-thread",
                     {
                       "chat-thread--annotations": input.props.commentAttachments !== undefined,
-                      // Before row preparation, use session identity; forwarded-row chrome resolves later.
                       "chat-thread--direct": resolveTranscriptAvatarPlacement(input.props, [])
                         .isDirectThread,
                     },
@@ -194,7 +235,6 @@ function ChatThreadContent(
   input: ChatThreadInput & { presented: boolean; projectAutomations?: AutomationProjection },
 ) {
   const mobile = useContext(ChatConversationMobile);
-  // Admission stays with the transcript; all overlay lifetime work loads on intent.
   const [templateIntent, setTemplateIntent] = createSignal<TemplateReference | null>(null);
   function handleTemplateReference(event: Event) {
     const anchor = anchorFromNavigationEvent(event);
@@ -219,19 +259,24 @@ function ChatThreadContent(
   onSettled(() => {
     const element = root();
     const unregister = element && registerTranscriptElement(paneId(), element);
-    const searchState = getTranscriptState(paneId()).search;
-    let query = searchState.snapshot.query.trim();
-    const stopSearch = searchState.subscribe(() => {
-      const nextQuery = searchState.snapshot.query.trim();
-      if (nextQuery && nextQuery !== query) {
-        // A live reply remains below the matches; end-follow must not hide them.
-        input.transcript.scrollToOffset(0);
-      }
-      query = nextQuery;
-    });
+    const stopWidgetComments =
+      element &&
+      listen(element, WIDGET_COMMENT_INTENT, (event) => {
+        if (!(event instanceof CustomEvent) || !input.presented || !input.props.onAddToChat) {
+          return;
+        }
+        const widget: WidgetCommentIntent = event.detail;
+        event.stopPropagation();
+        event.preventDefault();
+        input.props.onAddToChat(
+          { text: widget.text, start: 0, end: widget.text.length },
+          widget.anchor,
+          widget,
+        );
+      });
     return () => {
-      stopSearch();
       unregister?.();
+      stopWidgetComments?.();
     };
   });
   const search = createMemo(() =>
@@ -250,7 +295,6 @@ function ChatThreadContent(
         ],
       })),
     {
-      // Session caches can replace maps while the retained pane stays mounted.
       equals: (previous, next) =>
         previous.session === next.session &&
         previous.maps.every((value, index) => value === next.maps[index]),
@@ -275,17 +319,37 @@ function ChatThreadContent(
   const splitColdRows =
     !input.props.restoring && !input.props.initialSubmission && splitChatConstruction;
   const started = splitColdRows ? performance.now() : 0;
+  const [expandedContext, setExpandedContext] = createSignal<string | undefined>(undefined);
+  const localMessages = createMemo(() => {
+    if (input.props.selectedSession?.createdSurface !== "side-chat") {
+      return undefined;
+    }
+    const messages = input.props.messages;
+    const local = messages.filter((message) => !nativeHistoryMessagePosition(message)?.inherited);
+    return local.length === messages.length ? undefined : local;
+  });
+  const contextExpanded = () =>
+    expandedContext() === input.props.sessionKey || search().read().open;
+  const collapsed = () => localMessages() !== undefined && !contextExpanded();
+  const contextThread = createMemo(() => {
+    const messages = localMessages();
+    if (!messages) {
+      return input.props;
+    }
+    const thread = merge(input.props, { messages });
+    return thread;
+  });
   const current = createMemo(() => {
     const searchState = search().read();
     const { session } = presentation();
+    const thread = collapsed() ? contextThread() : input.props;
     const projection = projectChatTranscript(
-      input.props,
+      thread,
       session,
       searchState,
       input.projectAutomations,
     );
     expansionVersions();
-    // Empty shells establish the baseline for first-submission animation.
     if (projection.isEmpty || projection.isLoading) {
       session.entryAnimations.sync(
         EMPTY_ENTRY_KEYS,
@@ -294,10 +358,6 @@ function ChatThreadContent(
     }
     return { session, projection };
   });
-  // Sample once before choosing the first row frame; cheap preparations need no placeholder.
-  if (splitColdRows) {
-    current();
-  }
   const [renderReady, setRenderReady] = createSignal(
     !splitColdRows || performance.now() - started <= 15,
   );
@@ -309,7 +369,7 @@ function ChatThreadContent(
   const showLoadingSkeleton = createMemo(() => current().projection.showLoadingSkeleton);
   const isLoading = createMemo(() => current().projection.isLoading);
   const isEmpty = createMemo(() => current().projection.isEmpty);
-  const searchOpen = createMemo(() => current().projection.searchOpen);
+  const noSearchMatches = createMemo(() => current().projection.noSearchMatches());
   const routeLoading = createMemo(() => input.props.routeLoadingSkeleton && showLoadingSkeleton());
   const commentPins = () =>
     input.props.commentAttachments?.some((attachment) => attachment.selectionAnnotation);
@@ -318,24 +378,56 @@ function ChatThreadContent(
     current().projection.showLoadingSkeleton ? false : (input.props.transcriptVisible ?? true),
     Boolean(input.props.gatewayClient?.connected),
   ]);
-  const markdownRef = createMarkdownBlocksRef(() => input.props.transcriptVisible ?? true);
-  // The supplement takes the header only once the transcript has no earlier page,
-  // so its controls never stack under the history boundary.
+  const markdownRef = createMarkdownBlocksRef(
+    () => input.props.transcriptVisible ?? true,
+    (links) => input.props.onWorkspaceFileLinks?.(links),
+    () => input.props.workspaceFileLinkScope,
+  );
   const headerContent = (
-    <Show when={input.props.historyPagination} fallback={input.historySupplement?.content}>
-      {(pagination) => <ChatHistoryBoundary {...pagination()} />}
-    </Show>
+    <>
+      <Show when={!collapsed()}>
+        <Show when={input.props.historyPagination} fallback={input.historySupplement?.content}>
+          {(pagination) => (
+            <ChatHistoryBoundary
+              {...pagination()}
+              bindAction={(button) => handoffRetiringChatHistoryAction(button, root)}
+            />
+          )}
+        </Show>
+      </Show>
+      <Show when={localMessages() && !search().read().open}>
+        <div class="chat-history-boundary chat-history-boundary--context">
+          <span class="chat-history-boundary__line" aria-hidden="true" />
+          <button
+            type="button"
+            class="chat-history-boundary__action"
+            aria-expanded={contextExpanded() ? "true" : "false"}
+            onClick={() =>
+              setExpandedContext(contextExpanded() ? undefined : input.props.sessionKey)
+            }
+          >
+            {contextExpanded() ? t("chat.thread.hideContext") : t("chat.thread.showContext")}
+          </button>
+          <span
+            class="chat-history-boundary__line chat-history-boundary__line--trailing"
+            aria-hidden="true"
+          />
+        </div>
+      </Show>
+    </>
   );
   const historyHeader = (): TranscriptHeader | null => {
-    const height = input.props.historyPagination
-      ? CHAT_HISTORY_BOUNDARY_HEIGHT_PX
-      : input.historySupplement?.height;
-    return height === undefined ? null : { content: headerContent, height };
+    const height = collapsed()
+      ? 0
+      : input.props.historyPagination
+        ? CHAT_HISTORY_BOUNDARY_HEIGHT_PX
+        : (input.historySupplement?.height ?? 0);
+    const contextHeight =
+      localMessages() && !search().read().open ? CHAT_CONTEXT_BOUNDARY_HEIGHT_PX : 0;
+    return height + contextHeight === 0
+      ? null
+      : { content: headerContent, height: height + contextHeight };
   };
-  const historySentinel = (
-    <div class="chat-history-sentinel" ref={[elementRef(input.props.onHistorySentinelRef)]} />
-  );
-  const sentinel = () => (input.props.historyPagination ? historySentinel : undefined);
   const contents = createMemo(() => {
     if (!renderReady()) {
       return (
@@ -344,7 +436,6 @@ function ChatThreadContent(
         </div>
       );
     }
-    // Native range changes redraw this island without preparing the whole pane.
     geometry().read();
     if (routeLoading() && mobile()) {
       return (
@@ -356,7 +447,6 @@ function ChatThreadContent(
     if (isLoading() || isEmpty()) {
       return (
         <div class="chat-thread-inner">
-          {sentinel()}
           {isEmpty() && !showLoadingSkeleton() ? historyHeader()?.content : undefined}
           {showLoadingSkeleton() ? (
             mobile() ? (
@@ -367,21 +457,17 @@ function ChatThreadContent(
               <PanelLoadingSkeleton variant="chat" label={t("chat.thread.loading")} />
             )
           ) : undefined}
-          {isEmpty() && !showLoadingSkeleton() && !searchOpen() ? (
+          {isEmpty() && !collapsed() && !showLoadingSkeleton() && !noSearchMatches() ? (
             <div class="agent-chat__empty">{t("chat.thread.noMessages")}</div>
-          ) : undefined}
-          {isEmpty() && searchOpen() ? (
-            <div class="agent-chat__empty">{t("chat.thread.noMatches")}</div>
           ) : undefined}
         </div>
       );
     }
-    return current().projection.renderRows(sentinel(), historyHeader());
+    return current().projection.renderRows(historyHeader());
   });
   const announcement = createMemo(() => {
-    // The row owner records the accepted announcement while rendering its rows.
     contents();
-    return current().session.liveAnnouncementText;
+    return current().session.liveAnnouncement;
   });
   return (
     <>
@@ -410,7 +496,6 @@ function ChatThreadContent(
         ref={[
           elementRef((element: HTMLDivElement) => {
             setRoot(element);
-            // Retained roots can settle before refs; bind viewport and input together here.
             const releaseViewport = input.bindViewport?.(element);
             const stopHistory = ["wheel", "touchstart", "touchmove"].map((type) =>
               listen(element, type, historyIntent, { passive: true }),
@@ -504,6 +589,8 @@ function ChatThreadContent(
           if (sessionTarget && navigation) {
             event.preventDefault();
             input.props.onOpenSessionLink?.(sessionTarget);
+          } else if (navigation) {
+            navigatePluginLink(event, input.props);
           }
         }}
         onMouseDown={(event) => {
@@ -511,11 +598,11 @@ function ChatThreadContent(
           stopSelectionGesture = handleTranscriptSelectionMouseDown(event);
         }}
         onPointerDown={(event) => {
-          // Keep late floating controls from stealing the pressed content's context menu.
           if (event.button === 2 && event.target instanceof Element) {
             event.target.setPointerCapture(event.pointerId);
           }
         }}
+        onCopy={handleTranscriptCopy}
         onContextMenu={(event) =>
           handleTranscriptContextMenu(
             event,
@@ -538,7 +625,20 @@ function ChatThreadContent(
           aria-live={input.props.announceTranscript !== false ? "polite" : "off"}
           aria-atomic="true"
         >
-          {announcement()}
+          <Show when={announcement()} keyed>
+            {(entry) => <span>{entry.text}</span>}
+          </Show>
+        </span>
+        <span
+          class="chat-delivery-announcement sr-only"
+          role="status"
+          aria-live={input.props.announceTranscript !== false ? "polite" : "off"}
+          aria-atomic="false"
+          aria-relevant="additions"
+        >
+          <For each={current().projection.pendingDeliveryKeys}>
+            {() => <span>{t("chat.queue.states.waitingToSend")}</span>}
+          </For>
         </span>
         <ChatPositionRail
           positions={current().projection.positionIndex}
@@ -549,7 +649,13 @@ function ChatThreadContent(
           }}
         />
         <div class="chat-thread-content">
+          <Show when={noSearchMatches()}>
+            <div class="chat-thread-inner agent-chat__empty" role="status">
+              {t("chat.thread.noMatches")}
+            </div>
+          </Show>
           {contents()}
+          {input.children}
           <Show when={input.props.applicationContext}>
             {(context) => (
               <TemplateCreatorReview context={context()} sessionKey={input.props.sessionKey} />

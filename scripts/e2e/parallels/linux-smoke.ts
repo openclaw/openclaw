@@ -53,8 +53,6 @@ import {
   type SmokeCliOptions,
 } from "./smoke-common.ts";
 
-// Restored Ubuntu snapshots may immediately run package maintenance for hours.
-// Reuse an existing downloader before touching apt, then bound the fallback.
 const APT_LOCK_RETRY_SECONDS = 900;
 const BOOTSTRAP_TIMEOUT_SECONDS = 1200;
 
@@ -267,7 +265,6 @@ printf 'preflight.npmRoot=%s\n' "$(npm root -g 2>/dev/null || true)"`);
   }
 
   private restoreSnapshot(): void {
-    // A restored baseline must resolve public packages, not the previous candidate registry.
     this.guestEnv = {};
     if (shouldSkipSnapshotRestore()) {
       say(`Skip snapshot restore; using current running VM ${this.options.vmName}`);

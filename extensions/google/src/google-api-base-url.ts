@@ -1,4 +1,3 @@
-// Lightweight Google API URL normalization shared by provider contract surfaces.
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export const DEFAULT_GOOGLE_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
@@ -13,7 +12,6 @@ function isGoogleGenerativeAiUrl(url: URL): boolean {
   );
 }
 
-/** Exact official AI Studio request root eligible for native provider behavior. */
 export function isOfficialGoogleAiStudioBaseUrl(baseUrl?: string | null): boolean {
   const raw = normalizeOptionalString(baseUrl) ?? DEFAULT_GOOGLE_API_BASE_URL;
   const url = URL.parse(raw);
@@ -39,9 +37,8 @@ export function isGoogleVertexHostname(hostname: string): boolean {
   );
 }
 
-export function resolveGoogleVertexBaseUrlLocation(baseUrl?: string | null): string | undefined {
+function resolveGoogleVertexBaseUrlLocation(baseUrl?: string | null): string | undefined {
   const raw = normalizeOptionalString(baseUrl);
-  // Template endpoints retain the explicit option or environment location.
   if (!raw || raw.includes("{location}")) {
     return undefined;
   }
@@ -64,6 +61,57 @@ export function isGoogleVertexBaseUrl(baseUrl?: string | null): boolean {
   }
   const url = URL.parse(raw);
   return url !== null && isGoogleVertexHostname(url.hostname);
+}
+
+export function resolveGoogleVertexProjectId(params?: {
+  project?: unknown;
+  env?: NodeJS.ProcessEnv;
+}): string | undefined {
+  const env = params?.env ?? process.env;
+  return (
+    normalizeOptionalString(params?.project) ||
+    normalizeOptionalString(env.GOOGLE_CLOUD_PROJECT) ||
+    normalizeOptionalString(env.GCLOUD_PROJECT)
+  );
+}
+
+export function resolveGoogleVertexLocationId(params?: {
+  location?: unknown;
+  baseUrl?: string | null;
+  env?: NodeJS.ProcessEnv;
+}): string | undefined {
+  const env = params?.env ?? process.env;
+  return (
+    normalizeOptionalString(params?.location) ||
+    resolveGoogleVertexBaseUrlLocation(params?.baseUrl) ||
+    normalizeOptionalString(env.GOOGLE_CLOUD_LOCATION)
+  );
+}
+
+export function hasGoogleVertexEndpointConfig(params?: {
+  baseUrl?: string | null;
+  env?: NodeJS.ProcessEnv;
+}): boolean {
+  return Boolean(resolveGoogleVertexProjectId(params) && resolveGoogleVertexLocationId(params));
+}
+
+export function normalizeGoogleVertexEndpointBaseUrl(
+  baseUrl: string,
+  options?: { preserveProxyPath?: boolean },
+): string {
+  const trimmed = trimTrailingSlashes(baseUrl);
+  const url = URL.parse(trimmed);
+  if (!url) {
+    return trimmed;
+  }
+  if (!options?.preserveProxyPath || isGoogleVertexHostname(url.hostname)) {
+    return url.origin;
+  }
+  if (/\/v1(?:beta1)?$/iu.test(url.pathname)) {
+    url.pathname = url.pathname.replace(/\/v1(?:beta1)?$/iu, "");
+    return trimTrailingSlashes(url.toString());
+  }
+  return trimmed;
 }
 
 export function normalizeGoogleApiBaseUrl(baseUrl?: string): string {
@@ -105,7 +153,6 @@ export function normalizeGoogleGenerativeAiBaseUrl(baseUrl?: string): string | u
   return normalized;
 }
 
-/** Keep configured API version paths intact instead of appending the SDK default. */
 export function resolveGoogleGenerativeAiSdkHttpOptions(baseUrl?: string): {
   baseUrl?: string;
   apiVersion: string;

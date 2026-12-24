@@ -59,8 +59,6 @@ const hitTest = (page: Page, selector: string, point: { x: number; y: number }) 
       point,
     );
 
-// Playwright types generic trace records as string dictionaries, while Chromium
-// sends structured arguments. Validate the records this regression relies on.
 const layoutTraceEventSchema = z.discriminatedUnion("name", [
   z.object({
     name: z.literal("Layout"),
@@ -113,8 +111,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
 
   it("does not rebuild the footer layout tree while autosizing the editor", async () => {
     await withBrowserPage(openBrowserPage(1200, 800), async (page) => {
-      // Keep the grid/flex chain: a directly sized conversation cannot reproduce
-      // the intermediate height-query changes during flex measurement.
       await page.setContent(`<style>${readUiCss()}</style>
         <section class="chat">${nest(
           "chat-workbench > chat-workbench__main > chat-split-container > chat-main > chat-main__conversation-column",
@@ -168,8 +164,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         await page.locator("textarea").evaluate((editor: HTMLTextAreaElement) => {
           for (const letter of "typing中文") {
             editor.value += letter;
-            // Match the synchronous auto/scrollHeight sizing boundary without
-            // app startup or a machine-dependent elapsed-time assertion.
             editor.style.height = "auto";
             editor.style.height = `${editor.scrollHeight}px`;
             editor.getBoundingClientRect();
@@ -188,7 +182,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
       expect(layouts).toBeGreaterThan(0);
       expect(footerReattachments).toEqual([]);
 
-      // The fix must retain height queries, not just avoid their invalidations.
       const fadeContent = () => style(page, ".chat-footer", "content", "::before");
       const editorCap = () => style(page, "textarea", "max-height").then(Number.parseFloat);
       expect(await fadeContent()).toBe("none");
@@ -211,10 +204,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
   it.each([390, 1200])(
     "keeps the editor inset when a %spx-wide pane crosses the short-pane height",
     async (width) => {
-      // A phone keyboard leaves a conversation pane of roughly 300-340px; the
-      // draft must not jump against the composer frame as that pane crosses 320px.
-      // The keyboard shrinks the app shell, not the layout viewport, so device
-      // media queries stay those of the full screen.
       await withBrowserPage(openBrowserPage(width, 844), async (page) => {
         await page.setContent(`<style>${readUiCss()}</style>
           <section class="chat" style="height:340px">${nest(
@@ -257,7 +246,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         expect(short.textInset).toBe(tall.textInset);
         expect(short.paddingBottom).toBe(tall.paddingBottom);
         expect(short.lineRoom).toBeGreaterThanOrEqual(short.line);
-        // The short pane still caps the editor at one complete line.
         expect(short.cap).toBeLessThan(tall.cap);
         expect(short.cap).toBe(short.line + 2 * short.paddingBottom);
       });
@@ -266,7 +254,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
 
   it("aligns and separates mobile cards above the composer after Chat styles load", async () => {
     await withBrowserPage(openBrowserPage(390, 844), async (page) => {
-      // New Session can load composer styles before Chat's lazy layout stylesheet.
       await page.setContent(`<style>${readUiCss()}${readStyleSheet("ui/src/styles/chat/layout.css")}</style>
         <section class="chat">${conversation(
           composerFooter(
@@ -344,8 +331,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
       const bounds = await page.evaluate(() => {
         const row = document.querySelector<HTMLElement>("[data-focused-row]")!;
         const control = document.querySelector<HTMLElement>(".msg-meta__summary")!;
-        // Keep the clipping boundary at the control, independent of turn spacing.
-        // Otherwise extra room below the footer makes the below-row pixel oracle vacuous.
         row.style.height = `${control.getBoundingClientRect().bottom - row.getBoundingClientRect().top}px`;
         const rowRect = row.getBoundingClientRect();
         const controlRect = control.getBoundingClientRect();
@@ -400,8 +385,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         },
       );
 
-      // A clipped ring leaves only a vertical edge (the outline's device-pixel
-      // width). A wider run proves the rounded bottom edge was painted too.
       expect(widestAccentRunBelowRow).toBeGreaterThan(bounds.deviceScaleFactor * 2);
     });
   });
@@ -428,7 +411,7 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
           "chat-main > chat-main__conversation-column",
           `<div class="chat-topbar-notices"></div>${conversation(`
             <div class="chat-thread" role="log">${nest("chat-thread-inner", "Transcript")}</div>
-            ${nest("chat-gutter-stack > task-suggestions", "Task suggestion")}
+            ${nest("chat-gutter-stack > chat-gutter-header", "Details")}
             ${composerFooter("Composer", footerContext)}`)}`,
         );
         await page.setContent(`<!doctype html><html><head><style>${readUiCss()}</style></head>
@@ -504,11 +487,11 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         await setHtml(
           page,
           ".agent-chat__composer-notices",
-          '<span class="chat-composer-lit-content" style="display:contents"><div class="app-toast chat-error">Model unavailable</div></span>',
+          '<span class="chat-composer-lit-content" style="display:contents"><div class="chat-composer-neighbor-card chat-provider-policy-notice">Reviewing this response</div></span>',
         );
         await waitForLayoutSettled(page, ".chat-main__conversation, .agent-chat__composer-shell");
         expect(await page.getByText("Disk space low").isVisible()).toBe(true);
-        expect(await page.getByText("Model unavailable").isVisible()).toBe(true);
+        expect(await page.getByText("Reviewing this response").isVisible()).toBe(true);
         const after = await geometry();
 
         for (const key of ["composer", "conversation", "thread", "footer", "input"] as const) {
@@ -574,17 +557,16 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
             option.dataset.selected = "true";
           });
         });
-        await waitForLayoutSettled(page, ".slash-menu, .chat-error");
+        await waitForLayoutSettled(page, ".slash-menu, .chat-provider-policy-notice");
         expect(await geometry()).toEqual(after);
         const option = page.getByRole("option");
         const optionBounds = await getBoundingBox(page, ".slash-menu-item");
-        const noticeBounds = await getBoundingBox(page, ".chat-error");
+        const noticeBounds = await getBoundingBox(page, ".chat-provider-policy-notice");
         expect(await position(".slash-menu")).toBe(
           menuPlacement === "inline" ? "sticky" : "absolute",
         );
         let optionPoint = center(optionBounds);
         if (menuPlacement === "inline") {
-          // Short landscape keeps the menu inside the input; notices remain above it.
           const inputBounds = await getBoundingBox(page, ".agent-chat__input");
           expect(rectsOverlap(optionBounds, noticeBounds)).toBe(false);
           expect(noticeBounds.y + noticeBounds.height).toBeLessThanOrEqual(optionBounds.y);
@@ -600,7 +582,7 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         expect(await option.getAttribute("data-selected")).toBe("true");
         await page.locator(".slash-menu").evaluate((node) => node.remove());
         const noticePoint = center(noticeBounds);
-        expect(await hitTest(page, ".chat-error", noticePoint)).toBe(true);
+        expect(await hitTest(page, ".chat-provider-policy-notice", noticePoint)).toBe(true);
         const artifactDir = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim();
         if (artifactDir) {
           await mkdir(artifactDir, { recursive: true });
