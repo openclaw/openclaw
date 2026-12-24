@@ -833,13 +833,13 @@ describe("managed worktree pending slots", () => {
 
   it.each(["worker"] as const)(
     "reclaims a crashed owner's slot while retaining an uncertain %s checkout for recovery",
-    async (kind) => {
+    async () => {
       config.worktreeMaxCount = 1;
       const execute = gitExec.executeGitCommand;
-      const failure =
-        kind === "worker"
-          ? new SqliteWorkerError("synthetic unknown materialization outcome", "outcome-unknown")
-          : new CommandProcessCleanupError();
+      const failure = new SqliteWorkerError(
+        "synthetic unknown materialization outcome",
+        "outcome-unknown",
+      );
       const materialization = vi
         .spyOn(gitExec, "executeGitCommand")
         .mockImplementation(async (cwd, args, options) => {

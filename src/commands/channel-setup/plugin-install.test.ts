@@ -144,7 +144,6 @@ function mockBundledChatSource() {
       ],
     ]),
   );
-  return localPath;
 }
 
 function makeSkipInstallPrompter(acceptCapabilities = false) {

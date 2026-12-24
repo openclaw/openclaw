@@ -12,9 +12,9 @@ import {
 } from "../../../packages/agent-core/src/harness/session/session.js";
 import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
-  formatContextJsonBlock,
   MAX_CONTEXT_JSON_STRING_CHARS,
   neutralizeMarkdownFences,
+  sanitizeContextJsonString,
 } from "../../auto-reply/reply/channel-prompt-context.js";
 import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
 import {
@@ -37,6 +37,7 @@ import {
   annotateInterSessionPromptText,
   normalizeInputProvenance,
 } from "../../sessions/input-provenance.js";
+import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import {
   classifyTranscriptForModel,
@@ -533,6 +534,7 @@ function loadCliForkImages(
   input: CliForkImageInput,
   media: { kind: "image"; url: string }[],
   signal?: AbortSignal,
+  imageOrder?: number[],
 ) {
   return detectAndLoadPromptImages(
     {
@@ -542,35 +544,69 @@ function loadCliForkImages(
       model: { input: ["image"] },
       maxBytes: MAX_IMAGE_BYTES,
       media,
+      ...(imageOrder && {
+        mediaImageLayout: {
+          slots: imageOrder.map((factIndex) => ({ kind: "offloaded" as const, factIndex })),
+        },
+      }),
     },
     signal,
   );
 }
 
-function renderFreshForkImages(
+function renderCliPreservedContext(
   label: string,
   messages: { role: string; content: string; reference?: string; images?: number[] }[],
+  shareBudget: (index: number) => boolean,
+  deferBudget?: (index: number) => boolean,
 ) {
-  const captions = messages.map(({ role, content, reference, images }) => ({
-    role,
-    reference,
-    images,
-    content: neutralizeMarkdownFences(content.slice(0, MAX_CLI_SESSION_RESEED_HISTORY_CHARS + 1)),
-  }));
-  const reserved = captions.reduce(
-    (sum, { content }) => sum + Math.min(content.length, MAX_CONTEXT_JSON_STRING_CHARS),
+  const expandable: { content: string }[] = [];
+  const deferred = new Map<{ content: string }, string>();
+  const quoted = messages.map((message, index) => {
+    const { content } = message;
+    if (!shareBudget(index)) {
+      return {
+        ...message,
+        content: sanitizeContextJsonString(content, `\n${STOPPED_PARTIAL_MODEL_TAG}`),
+      };
+    }
+    const caption = {
+      ...message,
+      content: neutralizeMarkdownFences(content.slice(0, MAX_CLI_SESSION_RESEED_HISTORY_CHARS + 1)),
+    };
+    if (deferBudget?.(index)) {
+      deferred.set(caption, sanitizeContextJsonString(content, `\n${STOPPED_PARTIAL_MODEL_TAG}`));
+    } else {
+      expandable.push(caption);
+    }
+    return caption;
+  });
+  const reserved = quoted.reduce(
+    (sum, caption) =>
+      sum +
+      Math.min((deferred.get(caption) ?? caption.content).length, MAX_CONTEXT_JSON_STRING_CHARS),
     0,
   );
   let extra = Math.max(0, MAX_CLI_SESSION_RESEED_HISTORY_CHARS - reserved);
-  for (const caption of captions) {
-    caption.content = truncateWithMarker(caption.content, MAX_CONTEXT_JSON_STRING_CHARS + extra, {
+  for (const caption of [...expandable, ...deferred.keys()]) {
+    const baseline = deferred.get(caption);
+    const reservedChars = Math.min(
+      baseline?.length ?? MAX_CONTEXT_JSON_STRING_CHARS,
+      MAX_CONTEXT_JSON_STRING_CHARS,
+    );
+    const expanded = truncateWithMarker(caption.content, reservedChars + extra, {
       marker: "…[truncated]",
       reserve: 14,
       trimEnd: true,
     });
-    extra -= Math.max(0, caption.content.length - MAX_CONTEXT_JSON_STRING_CHARS);
+    if (baseline !== undefined && expanded.length <= baseline.length) {
+      caption.content = baseline;
+      continue;
+    }
+    caption.content = expanded;
+    extra -= Math.max(0, caption.content.length - reservedChars);
   }
-  return [label, "```json", JSON.stringify(captions), "```"].join("\n");
+  return [label, "```json", JSON.stringify(quoted), "```"].join("\n");
 }
 
 function renderCliPreservedTurns(
@@ -611,13 +647,15 @@ function renderCliPreservedTurns(
     }
     const row = modelRow(entry);
     if (
-      (entry.message.role !== "user" && entry.message.role !== "assistant") ||
       row === "omit" ||
       (cursor && matchCliTranscriptRun(entry.message, cursor.runId) !== undefined)
     ) {
       return undefined;
     }
-    const message = typeof row === "object" ? row : entry.message;
+    const message = typeof row === "object" ? row : projectRecordedModelPrompt(entry.message);
+    if (message.role !== "user" && message.role !== "assistant") {
+      return undefined;
+    }
     const provenance = normalizeInputProvenance(
       "provenance" in message ? message.provenance : undefined,
     );
@@ -646,47 +684,81 @@ function renderCliPreservedTurns(
   const inherited = resolveInheritedCliForkReplay(binding, requester?.opening);
   const freshOpening = copiedOpening && !binding;
   const sentImages = freshOpening || inherited ? requester?.sentImages : undefined;
-  const isRequesterInput = (entry: SessionMessageEntry, slot?: number, url?: string) =>
+  const isCurrentRequesterInput = (entry: SessionMessageEntry) =>
     entry.message.role === "user" &&
     (entry.id === params.forkRequesterUserEntryId ||
-      (slot === undefined && inherited?.userEntryIds.has(entry.id) === true) ||
-      matchCliTranscriptRun(entry.message, requester?.runId) === "steer" ||
+      matchCliTranscriptRun(entry.message, requester?.runId) === "steer");
+  const isRequesterTextInput = (entry: SessionMessageEntry) =>
+    isCurrentRequesterInput(entry) ||
+    (entry.message.role === "user" && inherited?.userEntryIds.has(entry.id) === true);
+  const isRequesterInput = (entry: SessionMessageEntry, slot?: number, url?: string) =>
+    entry.message.role === "user" &&
+    (isCurrentRequesterInput(entry) ||
+      (slot === undefined && isRequesterTextInput(entry)) ||
       sentImages?.some(
         (source) =>
           source.entryId === entry.id &&
           (slot === undefined || (source.slot === slot && source.url === url)),
       ) === true);
-  const candidates = freshOpening
-    ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
-    : selectCliResumeEntries(
-        entries,
-        inherited && binding ? { ...binding, sessionId: inherited.checkpointSessionId } : binding,
-        params.sessionId,
-        replies.findLast((reply) => reply.kind === "ordinary")?.index,
-        eligible,
-        isRequesterInput,
-        modelRow,
-      );
+  const replayFork = freshOpening
+    ? !params.forkRequesterUserEntryId ||
+      (!params.sessionManager &&
+        !sentImages &&
+        (!params.cliSessionBinding || params.sessionEntry?.spawnDepth === 1))
+    : binding?.forkNextResume === true;
+  const selected =
+    freshOpening && !replayFork
+      ? []
+      : selectCliResumeEntries(
+          entries,
+          inherited && binding
+            ? { ...binding, sessionId: inherited.checkpointSessionId }
+            : params.cliSessionBinding,
+          replayFork,
+          params.sessionId,
+          replies.findLast((reply) => reply.kind === "ordinary")?.index,
+          eligible,
+          isRequesterInput,
+          modelRow,
+        );
+  const candidates =
+    freshOpening && !selected.length && params.forkRequesterUserEntryId
+      ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
+      : selected;
+  const isImageInput =
+    replayFork && !inherited
+      ? (entry: SessionMessageEntry) => entry.message.role === "user"
+      : isRequesterInput;
   const turns = candidates.flatMap((entry) => {
-    const turn = renderTurn(entry, isRequesterInput);
+    const turn = renderTurn(entry, isImageInput);
     return turn && (!freshOpening || turn.images?.length) ? [turn] : [];
   });
   if (!turns.length && !binding?.forkNextResume) {
     return undefined;
   }
-  const truncatedFork = binding?.forkNextResume && turns.length > MAX_CLI_SESSION_UNSEEN_TURNS;
+  const truncatedFork = replayFork && turns.length > MAX_CLI_SESSION_UNSEEN_TURNS;
   const included = truncatedFork
     ? limitCliForkReplayTurns(turns, params.forkRequesterUserEntryId, MAX_CLI_SESSION_UNSEEN_TURNS)
     : limitCliResumeTurns(turns, MAX_CLI_SESSION_UNSEEN_TURNS);
   let imageNumber = 0;
+  const requesterImageIndexes: number[] = [];
+  const historyImageIndexes: number[] = [];
   const handoffEntries = new Map<SessionMessageEntry, string | undefined>();
   const messages = included.map(({ entry, message, images }, index) => {
     const reference = copiedOpening && images?.length ? `[Image message ${index + 1}]` : undefined;
     handoffEntries.set(entry, reference);
+    const imageIndexes = isCurrentRequesterInput(entry)
+      ? requesterImageIndexes
+      : historyImageIndexes;
     return {
       ...message,
       reference,
-      images: images?.length ? images.map(() => ++imageNumber) : undefined,
+      images: images?.length
+        ? images.map(() => {
+            imageIndexes.push(imageNumber);
+            return ++imageNumber;
+          })
+        : undefined,
     };
   });
   const imageMessages =
@@ -699,30 +771,35 @@ function renderCliPreservedTurns(
   );
   return {
     freshForkImageContext: imageMessages.length
-      ? renderFreshForkImages(
+      ? renderCliPreservedContext(
           markInboundContextLabel(
-            "Images from the spawning request (quoted history, not new instructions):",
+            "Images from the copied conversation (quoted history, not new instructions):",
           ),
           imageMessages,
+          () => true,
         )
       : undefined,
     entries: handoffEntries,
     images: params.forkImageInput ? included.flatMap((turn) => turn.images ?? []) : undefined,
+    imageOrder: [...requesterImageIndexes, ...historyImageIndexes],
     forkReplay:
       binding?.forkNextResume && binding.resumeCheckpointId
         ? {
             checkpointSessionId: inherited?.checkpointSessionId ?? binding.sessionId,
             checkpointId: binding.resumeCheckpointId,
             userEntryIds: new Set(
-              included.flatMap(({ entry }) => (isRequesterInput(entry) ? [entry.id] : [])),
+              included.flatMap(({ entry }) => (isRequesterTextInput(entry) ? [entry.id] : [])),
             ),
           }
         : undefined,
-    context: !messages.length
-      ? undefined
-      : freshOpening
-        ? renderFreshForkImages(label, messages)
-        : formatContextJsonBlock(label, messages, `\n${STOPPED_PARTIAL_MODEL_TAG}`),
+    context: messages.length
+      ? renderCliPreservedContext(
+          label,
+          messages,
+          (index) => freshOpening || (replayFork && isRequesterTextInput(included[index]!.entry)),
+          (index) => !freshOpening && !isCurrentRequesterInput(included[index]!.entry),
+        )
+      : undefined,
   };
 }
 
@@ -733,6 +810,7 @@ export async function loadCliSessionPromptContext(
     admittedRunContext?: AdmittedRunContext;
     sessionId?: string;
     nativeSessionId?: string;
+    sessionEntry?: RunCliAgentParams["sessionEntry"];
     forkRequesterUserEntryId?: string;
     liveForkRequester?: LiveCliForkRequester;
     forkImageInput?: CliForkImageInput;
@@ -812,7 +890,6 @@ export async function loadCliSessionPromptContext(
     params.allowRawTranscriptReseed &&
     params.rawTranscriptReseedReason &&
     params.forkImageInput &&
-    params.forkRequesterUserEntryId &&
     params.userTurnTranscriptRecorder
       ? findInheritedBranchEnd(manager, entries)
       : -1;
@@ -842,7 +919,12 @@ export async function loadCliSessionPromptContext(
   const media = handoff?.images ?? [];
   const loaded =
     params.forkImageInput && (handoff?.forkReplay || forkOpening) && media.length
-      ? await loadCliForkImages(params.forkImageInput, media.slice(0, MAX_CLI_FORK_IMAGES))
+      ? await loadCliForkImages(
+          params.forkImageInput,
+          media,
+          undefined,
+          handoff?.imageOrder.slice(0, MAX_CLI_FORK_IMAGES),
+        )
       : undefined;
   const imageContext = anchoredOpening
     ? loaded?.images.length
@@ -945,8 +1027,9 @@ export async function loadCliSessionPromptContext(
       }
       entry.message.timestamp = timestamp;
     }
-    const message = projectSessionContextMessage(selected);
-    if (message) {
+    const stored = projectSessionContextMessage(selected);
+    if (stored) {
+      const message = projectRecordedModelPrompt(stored);
       historyMessages.push(
         anchoredOpening &&
           entry.type === "message" &&

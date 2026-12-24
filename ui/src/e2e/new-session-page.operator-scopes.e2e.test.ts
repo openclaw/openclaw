@@ -220,12 +220,13 @@ suite.define(() => {
       const summary = page.locator(".context-usage__popover").filter({ visible: true });
       await summary.getByRole("meter").waitFor();
       expect(await summary.getByRole("meter").getAttribute("aria-valuenow")).toBe("50000");
-      await summary.getByRole("button", { name: "View context", exact: true }).click();
-      const panel = page.locator("openclaw-chat-context-panel");
-      await panel
+      await summary
         .getByText(/This connection doesn’t have read access to the context breakdown\./)
         .waitFor();
-      expect(await panel.getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
+      expect(await summary.getByRole("button", { name: "View context", exact: true }).count()).toBe(
+        0,
+      );
+      expect(await summary.getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
       for (const method of [...forbidden, "sessions.create"]) {
         expect.soft(await gateway.getRequests(method), method).toHaveLength(0);
       }

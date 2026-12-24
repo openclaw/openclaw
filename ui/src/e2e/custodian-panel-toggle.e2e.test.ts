@@ -8,11 +8,15 @@ import {
   CUSTODIAN_PANEL_TOGGLE_EVENT,
   HOME_PANEL_TOGGLE_EVENT,
 } from "../components/panel-toggle-contract.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiSessionUrl,
   installMockGateway,
+  waitForControlUiRoute,
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
+import { QUICK_ACTIONS_QUESTION } from "../test-helpers/custodian-quick-actions.ts";
+import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
 import { openDetailsPullRequests } from "./chat-details.test-support.ts";
 import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
 import {
@@ -53,6 +57,7 @@ const custodianScenario: ControlUiMockGatewayScenario = {
     "openclaw.chat": {
       sessionId: MOCK_SESSION_ID,
       reply: "Machine is healthy. Ask me anything.",
+      question: QUICK_ACTIONS_QUESTION,
       action: "none",
     },
     "openclaw.chat.history": {
@@ -190,6 +195,7 @@ suite.define(() => {
         const fade = getComputedStyle(element, "::before");
         return {
           background: getComputedStyle(element).backgroundColor,
+          tint: fade.backgroundColor,
           blur: fade.backdropFilter,
           mask: fade.maskImage,
           pointerEvents: fade.pointerEvents,
@@ -201,6 +207,10 @@ suite.define(() => {
         mask: expect.stringContaining("linear-gradient("),
         pointerEvents: "none",
       });
+
+      const { tint } = await page.evaluate(resolveRenderedColors, { tint: backdrop.tint });
+      expect(tint!.alpha).toBeGreaterThan(0.5);
+      expect(tint!.alpha).toBeLessThan(1);
 
       const media = await page.context().newCDPSession(page);
       await media.send("Emulation.setEmulatedMedia", {
@@ -249,6 +259,13 @@ suite.define(() => {
       await expect.poll(width).toBe(400);
       await divider.press("End");
       await expect.poll(width).toBe(360);
+      const choice = sheet.getByRole("radio", { name: /Talk to my agent.*Recommended/i });
+      const lines = await choice.getByText("Talk to my agent").evaluate((label) => {
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        return range.getClientRects().length;
+      });
+      expect(lines).toBeLessThanOrEqual(2);
       await page.reload();
       await panel.getByText("Channel repaired.").waitFor();
       await expect.poll(width).toBe(360);
@@ -264,13 +281,61 @@ suite.define(() => {
         await expect.poll(width).toBe(expected);
         expect(await sheet.getAttribute("class")).toContain("assistant-panel--right");
       }
+      await page.setViewportSize({ width: 820, height: 1090 });
+      await sheet.getByRole("button", { name: "Home", exact: true }).click();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
+      expect(await sheet.isVisible()).toBe(false);
+      await page.reload();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
+      const home = page.locator("openclaw-chat-page .chat-pane-cache__pane--active");
+      await home.getByRole("textbox", { name: "Chat composer" }).waitFor();
+      await expect.poll(async () => (await home.boundingBox())?.width).toBe(820);
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/work" });
+      await page.setViewportSize({ width: 1280, height: 850 });
+      await expect.poll(width).toBe(360);
+      await panel.getByText("Channel repaired.").waitFor();
+
+      await page.setViewportSize({ width: 820, height: 1090 });
+      await evaluateControlUiContext(page, (context) =>
+        context.assistantDock.openSession(
+          { sessionKey: "agent:main:card", agentId: "main", label: "Card chat" },
+          {},
+        ),
+      );
+      const card = sheet.getByRole("button", { name: "Card chat" });
+      await card.waitFor();
+      await sheet.getByRole("button", { name: "Home", exact: true }).click();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
+      expect(await sheet.isVisible()).toBe(false);
+      await page.goBack();
+      await card.waitFor();
     });
   });
 
-  it("fills the phone with either built-in sheet without resizing the desktop sidebar", async () => {
+  it("keeps tablet chats full width and restores the desktop sidebar and phone sheets", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const { panel } = await openHome(page, custodianScenario);
       const sheet = panel.locator(".assistant-panel");
+      await sheet.waitFor();
+      await page.setViewportSize({ width: 820, height: 1090 });
+      const chat = page.locator("openclaw-chat-page .chat-pane-cache__pane--active");
+      await expect.poll(async () => (await chat.boundingBox())?.width).toBe(820);
+      await page.reload();
+      await chat.getByRole("textbox", { name: "Chat composer" }).waitFor();
+      expect(await sheet.isVisible()).toBe(false);
+      const expand = chat.getByRole("button", { name: "Expand sidebar" });
+      await expand.click();
+      await page.getByRole("button", { name: "Talk to your Home agent" }).click();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
+      await expand.click();
+      await page
+        .locator(`.sidebar-recent-session[data-session-key="${WORK_SESSION_KEY}"] a`)
+        .click();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/work" });
+      await expect.poll(async () => (await chat.boundingBox())?.width).toBe(820);
+      await page.setViewportSize({ width: 1280, height: 850 });
+      await expect.poll(async () => (await sheet.boundingBox())?.width).toBe(400);
       await page.setViewportSize({ width: 560, height: 844 });
       await expect.poll(async () => (await sheet.boundingBox())?.width).toBe(560);
       await expect

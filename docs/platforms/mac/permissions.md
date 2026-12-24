@@ -11,102 +11,31 @@ read_when:
 title: "macOS permissions"
 ---
 
-macOS permission grants are fragile. TCC associates a permission grant with the app's code signature, bundle identifier, and on-disk path. If any of those change, macOS treats the app as new and may drop or hide prompts.
+macOS ties each permission to the app's code signature, bundle identifier, and path. If any of these change, macOS treats the app as new and may drop permissions or hide prompts.
 
-Open **Dashboard → Settings → This Mac → Permissions** in the macOS app to
-check each permission, request access, or open its macOS System Settings pane.
-The page also controls location access and precision. Permission status refreshes
-when you return to the app after changing a grant in System Settings, focus the
-Dashboard, or complete a permission request. Open Dashboard windows do not start
-background permission polling.
+Open **Dashboard → Settings → This Mac → Permissions** in the macOS app to check each permission, request access, or open the right System Settings pane. The page also controls location access and precision.
 
 ## When a tool needs permission
 
-Native tools check permissions when they need them. A missing permission stops
-the command with `PERMISSION_MISSING`, identifies the affected Mac and capabilities,
-and shows an inline **Grant** card in the Control UI conversation. Computer Control
-reports its missing Accessibility, Event Posting, Screen Recording, and OpenClaw
-capability grants together. The agent waits for your confirmation before retrying.
+If a tool needs a missing permission, the command stops with `PERMISSION_MISSING`. The Control UI conversation shows a card that names the Mac and what is missing. Follow the card's button:
 
-The iOS app can't grant access on a Mac. Its conversation shows a notice that
-names the missing permissions and the Mac, and says what clears the refusal in the
-OpenClaw Mac app: **Settings → This Mac → Permissions** to request or grant access,
-**Settings → This Mac → Capabilities** for a capability that is off in OpenClaw, or
-quitting and reopening OpenClaw when macOS needs a relaunch. If the action itself
-finished, its result stays visible above the notice. Fix it on the Mac, then ask the
-agent to try again.
+| Button                   | What it does                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------- |
+| **Grant _permission_**   | Requests access from macOS                                                            |
+| **Open System Settings** | For access you denied earlier, or a stale grant. macOS does not show the prompt again |
+| **Relaunch OpenClaw**    | macOS needs the app to restart                                                        |
+| **Enable _capability_**  | Turns on a capability that is off in OpenClaw                                         |
+| **Try again**            | Tells the agent to continue. Granting access does not repeat the command by itself    |
 
-In the Mac app, the card's primary action follows the current permission state:
-**Grant _permission_** requests access, **Open System Settings** handles denied or
-stale grants, **Relaunch OpenClaw** handles a required restart, and
-**Enable _capability_** turns on a capability that is off in OpenClaw using the
-same native confirmation as **Settings → This Mac**. A stale Accessibility grant
-needs to be removed and re-added. Once the app observes the required grants,
-**Try again** sends a short confirmation to the agent. Granting permission does
-not automatically repeat the command.
+In a browser, on iOS, or for another Mac, open OpenClaw on the Mac that needs access. Use **Settings → This Mac → Permissions** for macOS permissions or **Settings → This Mac → Capabilities** for OpenClaw capabilities. Then ask the agent to try again.
 
-For a request that needs both an OpenClaw capability and macOS permissions, the
-**Enable** button names only the disabled capability. The card lists the remaining
-permissions below the explanation, then updates its action after the capability
-is enabled. Each click dispatches only the current step's capabilities; later
-permission grants and relaunches require their own card actions.
+The error's `state` is `not-determined`, `denied`, `restart-required`, `stale-grant`, or `disabled-in-openclaw`. These are separate from the agent's tool approvals.
 
-Location uses the same capability for its OpenClaw mode and macOS grant. If
-Location is off and macOS has already denied or restricted access, or system-wide
-Location Services is off, the card offers **Open System Settings** for Location
-Services first, without asking to enable Location. This also applies when the app
-still has a grant but Location Services is off. After access is restored,
-**Enable Location** turns on While Using access
-with the native confirmation.
-If macOS has not asked yet, enabling Location requests access once; the mode
-stays off if you deny it.
+- **Camera:** listing cameras needs only OpenClaw's camera switch. Taking photos or video, or moving the camera, also needs the macOS Camera permission.
+- **Location:** if Location Services is off for the Mac, turn it on first, then choose **Enable Location**.
+- **Screen Recording and Accessibility:** these show **Not granted** until confirmed. Click **Grant** before looking for OpenClaw in System Settings.
 
-The card refreshes permission status after every native grant attempt, including
-cancelled or failed requests. Denying a Screen Recording prompt changes the next
-action to **Open System Settings**; macOS does not show the prompt again. Returning
-to the app refreshes the card after you change access in System Settings.
-
-Accessibility is explicitly requested before a possibly stale grant is reported.
-If an Event Posting request remains denied, enable access in System Settings,
-then use **Relaunch OpenClaw**: macOS can cache that denial until the app restarts.
-
-In a browser, or when the command targets another Mac, open the OpenClaw app on
-that Mac and go to **Settings → This Mac → Permissions**, grant the requested
-access, then confirm in the conversation.
-
-The structured error carries `capabilities` and one remediation `state`:
-`not-determined`, `denied`, `restart-required`, `stale-grant`, or
-`disabled-in-openclaw`. These describe native authorization or an OpenClaw
-capability switch, independently of the agent's tool approvals.
-
-Camera discovery (`camera.list`) requires the OpenClaw camera switch
-(`cameraEnabled`), but does not request macOS camera access. Taking a photo,
-recording video, or controlling camera movement also requires the separate
-macOS Camera grant (`camera`).
-
-Screen Recording and Accessibility show **Not granted** until access is confirmed;
-macOS's binary checks do not distinguish a first request from a denial. Click
-**Grant** to request access before looking for OpenClaw in System Settings.
-If access was denied or the prompt no longer appears, use the adjacent
-**Open System Settings** action. Permissions with a confirmed denial offer
-that action instead of **Grant**.
-
-Enabling camera access, Computer Control, Desktop sharing, Keep computer awake, the Peekaboo bridge, browser cookie
-sync, or continuous Voice Wake listening requires a native confirmation with
-**Cancel** selected by default. Increasing location access (from Off to While
-Using or Always, or from While Using to Always) and enabling precise location
-also require confirmation. Adding cookie domains requires confirmation even
-before sync is enabled; changing the destination requires it while sync is
-enabled. Disabling these capabilities or decreasing location access takes
-effect without native confirmation. Cancelling a cookie-domain or destination
-change restores the displayed native value; a newer edit stays pending until
-its own confirmation finishes.
-
-Voice Wake and location changes that need macOS authorization remain pending
-until permission is granted. Closing or replacing their Dashboard document
-discards the pending change. A newer setting from another Dashboard window
-also supersedes an older permission request, so its later completion cannot
-undo the newer choice.
+Turning on camera access, Computer Control, Desktop sharing, Keep computer awake, the Peekaboo bridge, cookie sync, continuous Voice Wake, precise location, or more location access needs confirmation in a native dialog. So does adding cookie domains, or changing the sync destination while sync is on. Turning these off does not.
 
 ## Requirements for stable permissions
 
@@ -115,7 +44,7 @@ undo the newer choice.
 - Signed app: unsigned or ad-hoc signed builds do not persist permissions.
 - Consistent signature: use a real Apple Development or Developer ID certificate so the signature stays stable across rebuilds.
 
-Ad-hoc signatures generate a new identity every build. macOS forgets previous grants, and prompts can disappear entirely until the stale entries are cleared.
+Ad-hoc signatures change on every build, so macOS forgets earlier grants.
 
 ## Screen Recording still appears missing after granting access
 
@@ -123,86 +52,48 @@ If Quick Chat still shows **Needs additional permissions: Screen Recording**:
 
 1. Click **Grant** in OpenClaw.
 2. If macOS opens System Settings, enable the running OpenClaw app under **Privacy & Security -> Screen & System Audio Recording** (called **Screen Recording** on older macOS versions).
-3. Return to OpenClaw and retry the screenshot. **Dashboard → Settings → This Mac → Permissions** shows the refreshed access status.
+3. Return to OpenClaw and retry the screenshot.
+4. If access still appears missing, quit and reopen OpenClaw from the same path.
 
-After an explicit **Grant** request, OpenClaw checks ScreenCaptureKit as well as the macOS permission preflight. This lets it recognize access when the preflight still reports an old denial. Passive status checks do not initiate this check before you request access.
-
-If access still appears missing, quit and reopen OpenClaw from the same app path. Some macOS permission changes require an app restart before capture works. If both release and development builds are installed, grant access to the build you are actually running: approving `/Applications/OpenClaw.app` does not grant access to a development build with a different bundle identifier.
+If you have both a release and a development build, grant access to the one you are running. They have separate permissions.
 
 ## Apple Events Automation
 
-If an agent cannot control Mail, check which app macOS names in the permission
-prompt. If no prompt appears, open **System Settings → Privacy & Security → Automation**
-and expand the requesting app. Enabling **Mail** under **OpenClaw** covers requests
-from OpenClaw. A separate node service may appear under a different name.
+If an agent cannot control Mail, check which app macOS names in the permission prompt. If no prompt appears, open **System Settings → Privacy & Security → Automation**, expand the requesting app, and enable **Mail**.
 
-A [headless node](/nodes/node-host#headless-node-host-cross-platform) runs
-commands itself by default. If macOS names a shared `node` executable, granting
-it access can also let other scripts using that executable control Mail. Prefer
-[execution through the signed app](/platforms/mac/xpc).
+A [headless node](/nodes/node-host#headless-node-host-cross-platform) runs commands itself by default and can appear under a different name, such as `node`. Granting access to a shared `node` lets other scripts that use it control Mail too. Prefer [running commands through the signed app](/platforms/mac/xpc).
 
-Ask the agent to run this command on the same Mac node that had the problem.
-It requests Mail's version without reading messages.
+To test, ask the agent to run this on the same Mac node. It reads no messages, and a version number means access works. Running it in Terminal tests Terminal instead.
 
 ```sh
 /usr/bin/osascript -e 'tell application id "com.apple.mail" to get version'
 ```
 
-A version number confirms that Mail answered that request. Running the command
-in Terminal tests a different requester. This check needs no Full Disk Access.
-Reading the Mail folder directly is a separate operation.
-
 ## Accessibility grants for Node and CLI runtimes
 
-Prefer granting Accessibility to OpenClaw.app, Peekaboo.app, or another signed helper with its own bundle identifier instead of a generic `node` binary.
+Grant Accessibility to OpenClaw.app, Peekaboo.app, or another signed helper, not to a generic `node`. A grant for `node` lets every script and package that runs with it control your Mac.
 
-macOS TCC grants Accessibility to the code identity of the process it sees. If a Homebrew, nvm, pnpm, or npm workflow causes a shared `node` executable to receive Accessibility, any JavaScript package launched through that same executable may inherit GUI automation privileges.
+If you already granted it to `node`, remove that entry in **System Settings → Privacy & Security → Accessibility**. Then grant the signed app.
 
-Treat a `node` entry in System Settings as broad permission for that Node runtime, not as permission for one npm package. Avoid granting Accessibility to `node` unless you trust every script and package launched through that exact Node install.
-
-Basic presence comes from interaction with OpenClaw and needs no Accessibility grant. **Dashboard → Settings → This Mac → Permissions → System-wide presence detection** is a separate, off-by-default control that includes physical activity in other apps. Accessibility approval alone does not enable it. Turning it off clears the system-wide sample and falls back to app-local activity, without revoking Accessibility or disconnecting the node.
-
-If you accidentally granted Accessibility to `node`, remove that entry from System Settings -> Privacy & Security -> Accessibility. Then grant the signed app or helper that should own UI automation.
+**System-wide presence detection** is a separate setting that also needs Accessibility. See [Active computer presence](/nodes/presence).
 
 ## Separate Computer Control grants
 
-macOS keeps Accessibility, Event Posting, input listening, and Screen Recording in separate TCC buckets. One successful grant does not prove the others are usable. OpenClaw's Computer Control status checks Accessibility, Event Posting, and Screen Recording separately; this is why screenshots can succeed while clicks and typing fail.
+Full Computer Control needs Accessibility, Event Posting, and Screen Recording. macOS grants each one separately.
 
-An Accessibility row can also remain visibly enabled while its code requirement is pinned to an older build. When OpenClaw reports **Accessibility grant may be stale**, select OpenClaw under **System Settings -> Privacy & Security -> Accessibility**, remove it with **-**, then re-add `/Applications/OpenClaw.app`. Quit and reopen OpenClaw afterward because Accessibility trust can remain cached in the running process.
+On macOS 27 or later, **Limited** under **Event Posting** means Peekaboo can use Accessibility for background clicks. Check which apps you approved in **System Settings → Privacy & Security → System & App Protection Override**. Choose **Ask First** to approve access when prompted. Keyboard input, double-clicks, and screen-coordinate clicks still require full Event Posting access.
+
+If OpenClaw reports **Accessibility grant may be stale**, select OpenClaw under **System Settings -> Privacy & Security -> Accessibility**, remove it with **-**, and re-add `/Applications/OpenClaw.app`. Then quit and reopen OpenClaw.
 
 ## Desktop availability and keeping awake
 
-**Dashboard → Settings → This Mac** shows **Desktop availability** as **Locked**,
-**Unlocked**, or **Unknown**, based on the native macOS session. This operational
-state is separate from permission grants and the optional **Active computer
-presence** setting. A connected node or a successful Screen Sharing connection
-does not prove that the desktop is unlocked.
+**Dashboard → Settings → This Mac** shows **Desktop availability** as **Locked**, **Unlocked**, or **Unknown**. A connected node or a working Screen Sharing connection does not mean the desktop is unlocked.
 
-During a Computer execution, OpenClaw uses temporary keep-awake assertions for
-up to one hour from that execution's first action. This includes background
-window and browser actions. Completion, cancellation, disconnect, provider
-replacement, or local Stop releases the execution's keep-awake request. The web
-Desktop viewer does not create an OpenClaw keep-awake execution.
+While an agent uses the computer, OpenClaw keeps the Mac awake for up to one hour. To keep a dedicated Mac awake between jobs, enable **Keep computer awake** on the same page. It is off by default, works only while this Mac is connected and hosting, and does not change macOS power or lock settings.
 
-To keep a dedicated Mac awake between jobs, enable **Keep computer awake**
-on the same settings page and accept the native confirmation. It is off by
-default and takes effect only while this Mac is connected and actually hosting.
-It does not change macOS power or lock settings.
+Locking the Mac or logging out stops active computer use. OpenClaw does not unlock the Mac or resume the task. Sign in locally or through Screen Sharing, then start again. Screen Sharing can lock the Mac when its last viewer disconnects, even with **Keep computer awake** on.
 
-Screen Sharing may request an immediate lock when its last viewer disconnects.
-OpenClaw honors that lock even when **Keep computer awake** is enabled.
-
-Manual lock, logout, or an unknown desktop state releases keep-awake assertions
-and retires active Computer executions. OpenClaw does not unlock the Mac or
-resume those executions after sign-in. Use the normal macOS login screen through
-Screen Sharing or locally, then start a new Computer execution. The keep-awake
-option can become active again after a verified unlock while its hosting and
-connection requirements still hold.
-
-The web Desktop viewer remains available as a sign-in route and displays locked
-or unknown state. macOS can restrict capture of its secure login screen; an
-empty or wallpaper-only viewer does not establish that the Mac is unlocked.
-See [Computer use troubleshooting](/nodes/computer-use#macos-desktop-availability).
+You can also sign in through the web Desktop viewer, but macOS can hide its login screen there. See [Computer use troubleshooting](/nodes/computer-use#macos-desktop-availability).
 
 ## Recovery checklist when prompts disappear
 
@@ -221,41 +112,22 @@ sudo tccutil reset ScreenCapture ai.openclaw.mac
 
 ## Files and folders permissions (Desktop/Documents/Downloads)
 
-macOS may also gate Desktop, Documents, and Downloads for terminal/background processes. If file reads or directory listings hang, grant access to the same process context that performs file operations (for example Terminal/iTerm, LaunchAgent-launched app, or SSH process).
-
-Workaround: move files into the OpenClaw workspace (`~/.openclaw/workspace`) if you want to avoid per-folder grants.
-
-If you are testing permissions, always sign with a real certificate. Ad-hoc builds are only acceptable for quick local runs where permissions do not matter.
+macOS may also restrict Desktop, Documents, and Downloads for terminal and background processes. If file reads or directory listings hang, grant access to the process that does the work, for example Terminal, the app, or the SSH process. Or move the files into the OpenClaw workspace (`~/.openclaw/workspace`).
 
 ## Local Network access for the Gateway
 
-On macOS 15 and later, a per-user LaunchAgent Gateway may need **Local Network**
-permission to reach LAN devices. A command can work in Terminal and fail from
-Gateway-hosted exec, plugins, or automations because the process contexts differ.
-macOS may deny a socket connection with `EHOSTUNREACH` ("No route to host") without
-showing a permission prompt.
+On macOS 15 and later, a Gateway that runs as a LaunchAgent may need **Local Network** permission to reach LAN devices. A command can work in Terminal and fail from the Gateway with `EHOSTUNREACH` ("No route to host"), with no permission prompt.
 
-1. Run `openclaw gateway status --deep` to identify the service's Node executable.
-2. Open **System Settings → Privacy & Security → Local Network** and allow the
-   matching runtime entry, often **node**. Approve only the runtime you intend to
-   give LAN access.
-3. Retry the same LAN operation through the Gateway. A successful Terminal test
-   alone does not verify the service's access.
+1. Run `openclaw gateway status --deep` to find the service's Node executable.
+2. Open **System Settings → Privacy & Security → Local Network** and allow the matching entry, often **node**.
+3. Retry through the Gateway, not in Terminal.
 
-If the entry is missing, retry the intended LAN operation and check System
-Settings again; macOS may not display an alert. Recheck permission after replacing
-or upgrading the Node executable because macOS tracks program identity through
-code signing. Doctor currently does not detect this service-specific permission;
-a healthy Doctor report does not establish LAN access.
+If the entry is missing, retry the LAN operation and check again. Check again too after replacing or upgrading Node. Doctor does not detect this permission.
 
-`EHOSTUNREACH` also has routing, firewall, and device causes. If granting access
-does not help, check those before changing more permissions. A connected node
-that already reaches the device can run the command with `exec`'s `host=node`
-and `node` parameters; see [Exec](/tools/exec).
+If access does not help, check routing, the firewall, and the device. A connected node that already reaches the device can run the command with `exec`'s `host=node` and `node` parameters; see [Exec](/tools/exec).
 
-See Apple's [Local Network settings](https://support.apple.com/guide/mac-help/mchla4f49138/mac),
-[local network privacy technote](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy),
-and [LaunchAgent socket investigation](https://developer.apple.com/forums/thread/778457).
+See Apple's [Local Network settings](https://support.apple.com/guide/mac-help/mchla4f49138/mac) and
+[local network privacy technote](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
 
 ## Related
 

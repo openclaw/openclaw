@@ -60,6 +60,7 @@ export function sameChatItemsStructuralInput(
     (ignoreWorkingPhase ||
       (previous.runWorking === next.runWorking && previous.runFinalizing === next.runFinalizing)) &&
     previous.runActive === next.runActive &&
+    previous.runFinishing === next.runFinishing &&
     previous.subagentWait?.startedAt === next.subagentWait?.startedAt &&
     previous.subagentWait?.runId === next.subagentWait?.runId &&
     (previous.subagentWait === undefined) === (next.subagentWait === undefined) &&

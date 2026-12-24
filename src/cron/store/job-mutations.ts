@@ -277,6 +277,8 @@ export function planCronJobMutation(
           enabledExplicit: options.enabledExplicit === true,
           nowMs: now,
         });
+        prepareDelivery?.(previousJob, nextJob);
+        Object.assign(nextJob, options.declaredAlert);
         applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
         applyCronStreamOperatorSource({
           job: nextJob,

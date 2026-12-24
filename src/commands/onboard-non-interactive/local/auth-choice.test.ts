@@ -12,6 +12,7 @@ import { resolveAgentModelPrimaryValue } from "../../../config/model-input.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../../config/types.models.js";
 import * as fetchGuard from "../../../infra/net/fetch-guard.js";
 import { ExitError } from "../../../runtime.js";
+import * as setupCredentials from "../../../system-agent/setup-inference-credentials.js";
 import { unstubEnvsAndRestoreMocks } from "../../../test-utils/mock-cleanup.js";
 import { withTempDir } from "../../../test-utils/temp-dir.js";
 import { commitNonInteractiveOnboardConfig } from "../config-write.js";
@@ -256,6 +257,36 @@ describe("applyNonInteractiveAuthChoice", () => {
   );
 
   const discoveryKey = "fixture-configured-key";
+  it("reuses the configured custom API key when setup is retried with the same flag", async () => {
+    resolveKey("flag", discoveryKey);
+    const result = await applyCustom(
+      { customProviderId: "local", customModelId: "chat-prod", customApiKey: discoveryKey },
+      localConfig({ apiKey: discoveryKey }),
+    );
+    expect(provider(result, "local")?.apiKey).toBe(discoveryKey);
+    expectCleanRuntime();
+  });
+
+  it("says to stop the Gateway before activating a replacement custom API key", async () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    resolveKey("flag", "fixture-replacement-key");
+    vi.spyOn(setupCredentials, "saveSetupCredential").mockImplementation(
+      async ({ profile, config }) => ({
+        profile: { ...profile, profileId: "local:setup-fixture" },
+        config,
+      }),
+    );
+    const result = await applyCustom(
+      { customProviderId: "local", customModelId: "chat-prod" },
+      localConfig({ apiKey: discoveryKey }),
+    );
+    expect(result).toBeNull();
+    expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+      "Replacement credential saved but inactive. Your connection is unchanged. If the Gateway is running, stop it first and start it again afterward, even if activation fails. Test and activate the credential with:\nopenclaw --profile work models auth activate local:setup-fixture --agent main",
+    );
+  });
+
   const savedProvider = {
     baseUrl: "https://models.custom.local/v2",
     apiKey: discoveryKey,

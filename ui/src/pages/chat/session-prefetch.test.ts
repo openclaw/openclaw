@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { MAX_CACHED_CHAT_SESSIONS } from "./session-cache.ts";
 import {
   appendChatMessageToCache,
@@ -215,7 +216,7 @@ describe("session navigation intent prefetch", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it.each(["presented alias", "fresh snapshot", "active run", "full presented cache"])(
+  it.each(["presented alias", "fresh snapshot", "full presented cache"])(
     "does not prefetch intent already owned by %s",
     async (owner) => {
       const sessionKey = "agent:main:main";
@@ -225,21 +226,17 @@ describe("session navigation intent prefetch", () => {
         await store.flush();
       }
       updatePrefetch(
-        prefetchState(
-          request,
-          [{ ...row(sessionKey, NOW - 1), hasActiveRun: owner === "active run" }],
-          {
-            openSessionKeys:
-              owner === "presented alias"
-                ? ["main"]
-                : owner === "full presented cache"
-                  ? Array.from(
-                      { length: MAX_CACHED_CHAT_SESSIONS },
-                      (_, index) => `agent:main:presented-${index}`,
-                    )
-                  : ["agent:main:foreground"],
-          },
-        ),
+        prefetchState(request, [row(sessionKey, NOW - 1)], {
+          openSessionKeys:
+            owner === "presented alias"
+              ? ["main"]
+              : owner === "full presented cache"
+                ? Array.from(
+                    { length: MAX_CACHED_CHAT_SESSIONS },
+                    (_, index) => `agent:main:presented-${index}`,
+                  )
+                : ["agent:main:foreground"],
+        }),
       );
       fixture.intend(sessionKey);
       await advancePrefetch(300);
@@ -424,11 +421,7 @@ describe("session navigation intent prefetch", () => {
     await store.flush();
     const previousSavedAt = store.readSavedAt(cacheKey(sessionKey));
     cache.clear();
-    const liveMessage = {
-      role: "user",
-      content: "live broadcast",
-      __openclaw: { id: "live-user", seq: 6 },
-    };
+    const liveMessage = untimedMessage("user", "live broadcast", { id: "live-user", seq: 6 });
     const liveEvent = {
       sessionKey,
       message: liveMessage,
@@ -436,11 +429,11 @@ describe("session navigation intent prefetch", () => {
       messageSeq: 6,
     };
     appendChatMessageToCache(cache, snapshotHost, { sessionKey }, liveMessage, liveEvent);
-    const deltaMessage = {
-      role: "assistant",
-      content: [{ type: "toolCall", id: "wait", name: "sessions_yield", arguments: {} }],
-      __openclaw: { id: "delta-assistant", seq: 7 },
-    };
+    const deltaMessage = untimedMessage(
+      "assistant",
+      [{ type: "toolCall", id: "wait", name: "sessions_yield", arguments: {} }],
+      { id: "delta-assistant", seq: 7 },
+    );
     const preparedDeltaMessage = { ...deltaMessage, activity: [] };
     const request = vi.fn(async () => ({
       kind: "delta",

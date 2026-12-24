@@ -350,26 +350,37 @@ function recordedRequests(
 }
 
 /**
- * Whether the next request on `route` replays `messages` whole, the decision `selectSwitchView`
- * makes: a history this route read from its start, one it returned to warm, or one that fits.
+ * The view the next request on `route` reads, the decision `selectSwitchView` makes: undefined
+ * when it replays `messages` whole (a history this route read from its start, one it returned to
+ * warm, or one that fits); "idle" inside this route's own idle return view, with the send time
+ * of the run's first row, or "switch" inside a view of another model's history.
  */
-export function replaysWholeHistory(params: {
+export function nextRequestView(params: {
   messages: readonly AgentMessage[];
   route: string;
   maxBytes: number;
   recorded?: readonly AgentMessage[];
   now: number;
   cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
-}): boolean {
-  return (
-    !mayUseSwitchView(params.messages, params.route, params.recorded) ||
-    selectSwitchView({
-      ...params,
-      pendingStart: params.messages.length,
-      pointer: () => ({ sessionKey: "", historyTool: false }),
-      entryId: () => undefined,
-    }) === undefined
-  );
+}): { kind: "idle"; since?: number } | { kind: "switch" } | undefined {
+  if (!mayUseSwitchView(params.messages, params.route, params.recorded)) {
+    return undefined;
+  }
+  const view = selectSwitchView({
+    ...params,
+    pendingStart: params.messages.length,
+    pointer: () => ({ sessionKey: "", historyTool: false }),
+    entryId: () => undefined,
+  });
+  if (!view) {
+    return undefined;
+  }
+  return view.idleRun
+    ? {
+        kind: "idle",
+        ...(view.idleRun.startedAt !== undefined ? { since: view.idleRun.startedAt } : {}),
+      }
+    : { kind: "switch" };
 }
 
 /** The model that wrote the newest answer, as `provider/model`. */
@@ -695,6 +706,12 @@ export function selectSwitchView(params: {
       switched: boolean;
       /** The view opened a cold return of the same route rather than a switch. */
       idle?: true;
+      /**
+       * The view opens or continues this route's own idle run, not another model's history.
+       * `startedAt` is the send time of the run's first row: from it on, the view holds every turn
+       * whole.
+       */
+      idleRun?: { startedAt?: number };
       /** On a switch, what the request's replies record so the run's later turns keep the view. */
       record?: ContextHandoffRecord;
     }
@@ -1140,11 +1157,24 @@ export function selectSwitchView(params: {
       return replay;
     }
   }
+  // The first row of this route's own idle run, which the view holds whole from there on.
+  const idleRunStart = idle
+    ? pendingStart
+    : !opened && servedIdleView(current)
+      ? turns[runs[current]!.start]!.start
+      : undefined;
   return {
     messages: viewMessages,
     omitted: selection.omitted,
     switched,
     ...(idle ? { idle: true as const } : {}),
+    ...(idleRunStart !== undefined
+      ? {
+          idleRun: {
+            startedAt: messages[idleRunStart] ? timestampIn(messages, idleRunStart) : undefined,
+          },
+        }
+      : {}),
     ...(opened
       ? {
           record: {

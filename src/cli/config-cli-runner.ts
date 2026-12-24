@@ -222,7 +222,11 @@ export async function runConfigOperations(params: {
         }),
       )
       .catch(() => undefined));
-  const roster = new ConfigMutationAgentRoster(next, snapshot.sourceConfigBeforeMigrations);
+  const roster = new ConfigMutationAgentRoster(
+    next,
+    snapshot.sourceConfigBeforeMigrations,
+    params.successMode === "patch" ? operations : [],
+  );
   let unsetPaths: PathSegment[][] = [];
   const allowedAgentRosterRemovals: string[] = [];
   let explicitSetPaths: PathSegment[][] = [];
@@ -511,7 +515,9 @@ export async function runConfigOperations(params: {
       env: resolutionEnv,
     });
     const replaceObjectPaths = appliedOperations
-      .filter(({ mutation, value }) => mutation === "replace" && isRecord(value))
+      .filter(
+        ({ mutation, value }) => (options.replace || mutation === "replace") && isRecord(value),
+      )
       .map(({ setPath }) => setPath);
     const committed = await params.commit(change, replaceObjectPaths);
     committedHint = committed.hint;

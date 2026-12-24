@@ -325,6 +325,7 @@ describe("minimax provider hooks", () => {
   it.each([
     ["minimax", "MiniMax-M3", "adaptive"],
     ["minimax-portal", "MiniMax-M3", "adaptive"],
+    ["minimax", "MiniMax-M4", "max"],
     ["minimax", "MiniMax-M3.1-Flash-BOGUS", "adaptive"],
   ])("defaults %s/%s thinking to %s", (providerId, modelId, defaultLevel) => {
     const provider = providerId === "minimax" ? apiProvider : portalProvider;

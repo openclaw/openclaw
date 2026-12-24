@@ -1,5 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, Errored, For, onSettled, Show } from "solid-js";
+import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import { registerBoardDocumentEnglish } from "../../i18n/locales/en-board-document.ts";
 import { BOARD_GRID_COLUMNS } from "../../lib/board/grid-constants.ts";
 import {
@@ -8,6 +9,7 @@ import {
   FINE_POINTER_QUERY,
   layout,
 } from "../../lib/board/grid.ts";
+import { isPluginPage } from "../../lib/board/plugin-page.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
@@ -88,9 +90,14 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
     const activeNames = new Set(activeWidgets.map((widget) => widget.name));
     const activeRects = rects.filter((rect) => activeNames.has(rect.name));
     const fullWidth = activeWidgets.length === 1 && activeWidgets[0]?.sizeW === BOARD_GRID_COLUMNS;
+    const pluginPage =
+      isPluginPage(activeWidgets) &&
+      (Boolean(props.pageWidgetName) ||
+        (isNativeMobileHost() && activeWidgets[0]?.heightMode !== "fixed"));
     const page =
       fullWidth &&
-      (activeWidgets[0]?.name === props.pageWidgetName ||
+      (pluginPage ||
+        activeWidgets[0]?.name === props.pageWidgetName ||
         activeWidgets[0]?.pluginKind === "session:website" ||
         activeWidgets[0]?.pluginKind === "browser:dashboard");
     const loading = !snapshot || state.initialLoading;
@@ -127,6 +134,7 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
             state.drop?.resized === rect.name ? undefined : owner.contentHeights.get(rect.name),
           fitAutoContent,
           pageChrome: rect.name === props.pageWidgetName,
+          fillsPage: pluginPage && visible,
           tabs,
           session: props.session,
           sessionKey: snapshot?.sessionKey ?? "",
@@ -181,6 +189,7 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
       empty: activeRects.length === 0,
       fullWidth,
       page,
+      pluginPage,
       loading,
       cells: [...entries.values()],
       state,
@@ -220,6 +229,7 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
           {
             "board-view--single-full-width": view().fullWidth,
             "board-view--page": view().page,
+            "board-view--plugin-page": view().pluginPage,
             "board-view--loading": view().loading,
           },
         ]}

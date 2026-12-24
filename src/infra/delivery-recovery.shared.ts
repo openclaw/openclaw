@@ -55,6 +55,7 @@ type DeliveryRecoveryEntry = {
   retryCount: number;
   lastAttemptAt?: number;
   availableAt?: number;
+  connectionRetryAt?: number;
 };
 
 type DeliveryRecoveryScanOptions<T extends DeliveryRecoveryEntry> = {
@@ -84,8 +85,9 @@ export function isDeliveryRecoveryRetryEligible(
   entry: DeliveryRecoveryEntry,
   now: number,
 ): { eligible: true } | { eligible: false; remainingBackoffMs: number } {
-  if (entry.availableAt && now < entry.availableAt) {
-    return { eligible: false, remainingBackoffMs: entry.availableAt - now };
+  const availableAt = Math.max(entry.availableAt ?? 0, entry.connectionRetryAt ?? 0);
+  if (now < availableAt) {
+    return { eligible: false, remainingBackoffMs: availableAt - now };
   }
   const backoff = computeBackoffMs(entry.retryCount);
   if (backoff <= 0 || (entry.retryCount === 0 && entry.lastAttemptAt === undefined)) {
@@ -132,7 +134,10 @@ function nestedErrorCandidates(current: Record<string, unknown>): unknown[] {
   return [...retryBranches, ...aggregateBranches, ...nestedObjects];
 }
 
-function hasDeliveryNotSentProof(candidates: readonly unknown[]): boolean {
+function hasDeliveryNotSentProof(
+  candidates: readonly unknown[],
+  requireConnectionWait = false,
+): boolean {
   let foundNotSentProof = false;
   for (const candidate of candidates) {
     if (isOutboundDeliveryError(candidate) && candidate.sentBeforeError) {
@@ -140,6 +145,12 @@ function hasDeliveryNotSentProof(candidates: readonly unknown[]): boolean {
     }
     const code = extractErrorCode(candidate)?.trim().toUpperCase();
     if (isPlatformMessageNotDispatchedError(candidate) || isProvenPreConnectCandidate(candidate)) {
+      if (
+        requireConnectionWait &&
+        !(isPlatformMessageNotDispatchedError(candidate) && candidate.retryWhenConnected)
+      ) {
+        return false;
+      }
       foundNotSentProof = true;
       continue;
     }
@@ -167,6 +178,11 @@ function hasDeliveryNotSentProof(candidates: readonly unknown[]): boolean {
 
 export function isProvenDeliveryNotSentError(err: unknown): boolean {
   return hasDeliveryNotSentProof(collectErrorGraphCandidates(err, nestedErrorCandidates));
+}
+
+export function isDeliveryWaitingForConnection(err: unknown): boolean {
+  const candidates = collectErrorGraphCandidates(err, nestedErrorCandidates);
+  return hasDeliveryNotSentProof(candidates, true) && !hasDeliverySendEvidence(candidates);
 }
 
 export function isAmbiguousDeliveryTransportError(error: unknown): boolean {
@@ -290,6 +306,7 @@ function createRecoveryClaim(limit = Number.POSITIVE_INFINITY) {
 
 export function createDeliveryRecoveryCoordinator<T extends DeliveryRecoveryEntry>(scheduling?: {
   maxConcurrentLanes: number;
+  shouldInspect?: (entry: T, now: number) => boolean;
 }) {
   const withClaim = createRecoveryClaim();
   const withDrainClaim = createRecoveryClaim();
@@ -303,6 +320,7 @@ export function createDeliveryRecoveryCoordinator<T extends DeliveryRecoveryEntr
     },
 
     async scan(options: DeliveryRecoveryScanOptions<T>): Promise<void> {
+      const scanStartedAt = Date.now();
       let stopped = false;
       const scanEntries = async (entries: readonly T[]) => {
         for (const entry of entries) {
@@ -315,6 +333,10 @@ export function createDeliveryRecoveryCoordinator<T extends DeliveryRecoveryEntr
             break;
           }
 
+          if (scheduling?.shouldInspect?.(entry, scanStartedAt) === false) {
+            options.onClaimConflict?.(entry);
+            continue;
+          }
           const claim = await withClaim(entry.id, async () => {
             const current = await options.loadEntry(entry.id);
             if (!current) {

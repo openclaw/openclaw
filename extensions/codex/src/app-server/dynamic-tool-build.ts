@@ -85,7 +85,7 @@ type CodexDynamicToolBuildEvent = Parameters<NonNullable<CodexRunAttemptParams["
 const CODEX_MEMORY_FLUSH_DYNAMIC_TOOL_ALLOW = new Set(["read", "write"]);
 
 type DynamicToolBuildParams = {
-  getConsumedUserMessages?: () => readonly AgentMessage[] | undefined;
+  getConsumedUserMessages?: () => readonly AgentMessage[];
   getToolResultMaxBytes?: OpenClawCodingToolsOptions["getToolResultMaxBytes"];
   params: CodexRunAttemptParams;
   resolvedWorkspace: string;
@@ -204,14 +204,10 @@ export async function buildDynamicTools(
       ...toolRunContext,
       runtimeToolAllowlist: params.exactToolGrant?.allow ?? toolRunContext.runtimeToolAllowlist,
       getCurrentUserMessages: () => {
-        const consumed = input.getConsumedUserMessages?.();
-        if (consumed) {
-          return consumed;
-        }
         const opener =
           !params.skipPreparedUserTurnMessage &&
           params.userTurnTranscriptRecorder?.getPersistedMessage?.();
-        return opener ? [opener] : [];
+        return [...(opener ? [opener] : []), ...(input.getConsumedUserMessages?.() ?? [])];
       },
       exec: {
         ...params.execOverrides,
@@ -621,7 +617,10 @@ export function resolveCodexAppServerExecutionCwd(params: {
 }
 export function resolveCodexExternalSandboxPolicyForOpenClawSandbox(
   sandbox: OpenClawSandboxContext | undefined,
-): CodexSandboxPolicy {
+): CodexSandboxPolicy | undefined {
+  if (sandbox?.backendId === "node" && isCodexPairedNodeRemoteExecPlacementSandbox(sandbox)) {
+    return undefined;
+  }
   const backendId = sandbox?.backendId.trim().toLowerCase();
   const dockerNetwork = backendId === "docker" || backendId === "podman";
   const network = dockerNetwork ? sandbox?.docker?.network?.trim().toLowerCase() : undefined;

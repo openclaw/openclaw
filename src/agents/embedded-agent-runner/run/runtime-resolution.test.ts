@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { resolveAgentReasoningOption } from "../../../../packages/agent-core/src/reasoning.js";
 import {
@@ -7,19 +10,38 @@ import {
   textBlock,
   userMessage,
 } from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
-import { resolveSupportedThinkingLevel } from "../../../auto-reply/thinking.js";
+import { buildGoogleInteractionsParams } from "../../../../packages/ai/src/providers/google-interactions-request.js";
+import { buildGoogleInteractionsSimpleThinking } from "../../../../packages/ai/src/providers/google-shared.js";
+import {
+  normalizeThinkLevel,
+  prepareThinkingPolicy,
+  resolveSupportedThinkingLevel,
+} from "../../../auto-reply/thinking.js";
+import { createConfigIO } from "../../../config/io.factory.js";
+import {
+  loadSessionEntry,
+  replaceSessionEntry,
+} from "../../../config/sessions/session-accessor.js";
+import { clearSessionStoreCacheForTest } from "../../../config/sessions/store-writer-state.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { sanitizeGoogleThinkingPayload } from "../../../llm/providers/stream-wrappers/google-thinking-payload.js";
+import { loadPluginManifest } from "../../../plugins/manifest.js";
 import { prepareProviderManifestModelDefaults } from "../../../plugins/provider-manifest-defaults.js";
 import * as providerThinking from "../../../plugins/provider-thinking.js";
 import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
 import {
+  prepareThinkingAttemptFixture,
   prepareProfileOwnedThinkingRow,
   prepareThinkingProfileFixture,
 } from "../../model-profile-thinking.test-support.js";
-import { resolveThinkingSelection } from "../../model-thinking-default.js";
+import {
+  resolveConfiguredThinkingDefault,
+  resolveThinkingDefault,
+  resolveThinkingSelection,
+} from "../../model-thinking-default.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "../utils.js";
 import {
-  resolveInitialThinkLevel,
+  resolveAttemptThinkLevel,
   resolveRequestStreamTransportOverrides,
 } from "./runtime-resolution.js";
 
@@ -29,7 +51,7 @@ describe("resolveRequestStreamTransportOverrides", () => {
   });
 });
 
-describe("resolveInitialThinkLevel", () => {
+describe("resolveAttemptThinkLevel", () => {
   describe("Cloudflare AI Gateway Sonnet 4.6", () => {
     registerParityHostLifecycle();
 
@@ -79,7 +101,9 @@ describe("resolveInitialThinkLevel", () => {
           level: catalogLevel,
           supported: true,
         });
-        const initial = resolveInitialThinkLevel({ ...route, modelId, model, config, requested });
+        const initial = resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({ ...route, modelId, model, config, requested }),
+        );
         expect(initial).toBe(standaloneLevel);
         const admitted = resolveSupportedThinkingLevel({
           ...route,
@@ -162,16 +186,39 @@ describe("resolveInitialThinkLevel", () => {
       };
       const selected = resolveThinkingSelection({ ...selection, cfg: {}, catalog: [model] });
       expect(selected).toMatchObject({ level: "high", requestedProfileDefault: true });
-      expect(resolveInitialThinkLevel({ ...input, requested: selected.level })).toBe("high");
+      expect(
+        resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({ ...input, admittedLevel: selected.level }),
+        ),
+      ).toBe("high");
       expect(policy).not.toHaveBeenCalled();
-      expect(resolveInitialThinkLevel(input)).toBe(standalone);
+      expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(input))).toBe(standalone);
 
       const capped = { ...model, thinkingLevelMap: { ...model.thinkingLevelMap, medium: null } };
-      const level = resolveInitialThinkLevel({ ...input, model: capped });
-      expect(level).toBe(standalone);
+      for (const [active, expected] of [
+        [model, standalone],
+        [capped, restricted],
+      ] as const) {
+        for (const rotated of [false, true]) {
+          expect(
+            resolveAttemptThinkLevel({
+              ...input,
+              model: active,
+              rotated,
+              modelSelectionChangedByHook: false,
+              policy: prepareThinkingPolicy({ ...selection, catalogResolver: () => active }),
+            }),
+          ).toBe(expected);
+        }
+      }
       expect(
-        resolveSupportedThinkingLevel({ ...selection, catalogResolver: () => capped, level }),
-      ).toBe(restricted);
+        resolveThinkingDefault({
+          cfg: {},
+          provider,
+          model: modelId,
+          catalog: [{ provider, id: modelId, reasoning: capped.reasoning }],
+        }),
+      ).toBe("medium");
 
       for (const [defaultProfile, agentProfile, source, expected] of [
         [profileId, undefined, "defaults-explicit", "high"],
@@ -188,11 +235,15 @@ describe("resolveInitialThinkLevel", () => {
           profileId,
           selection: { source },
         });
-        expect(resolveInitialThinkLevel(named)).toBe(expected);
+        expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(named))).toBe(expected);
       }
       const configured = prepare({ agents: { defaults: { thinkingDefault: "low" } } });
-      expect(resolveInitialThinkLevel(configured)).toBe("low");
-      expect(resolveInitialThinkLevel({ ...configured, requested: "off" })).toBe("off");
+      expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(configured))).toBe("low");
+      expect(
+        resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({ ...configured, requested: "off" }),
+        ),
+      ).toBe("off");
     },
   );
 
@@ -214,13 +265,30 @@ describe("resolveInitialThinkLevel", () => {
         agentRuntime: "openclaw",
         preparedModelProfile,
       };
-      expect(resolveInitialThinkLevel(input)).toBe(level === "high" ? "medium" : "low");
-      expect(resolveInitialThinkLevel({ ...input, requested: "high" })).toBe("high");
+      expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(input))).toBe(
+        level === "high" ? "medium" : "low",
+      );
       expect(
-        resolveInitialThinkLevel({
-          ...input,
-          config: { agents: { defaults: { thinkingDefault: "low" } } },
+        resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...input, requested: "high" })),
+      ).toBe("medium");
+      expect(
+        resolveThinkingSelection({
+          cfg: {},
+          provider: model.provider,
+          model: model.id,
+          catalog: [model],
+          agentRuntime: input.agentRuntime,
+          preparedModelProfile,
+          level: "high",
         }),
+      ).toMatchObject({ requestedLevel: "high", level: "medium" });
+      expect(
+        resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({
+            ...input,
+            config: { agents: { defaults: { thinkingDefault: "low" } } },
+          }),
+        ),
       ).toBe("low");
       expect(owner).not.toHaveBeenCalled();
     },
@@ -254,15 +322,17 @@ describe("resolveInitialThinkLevel", () => {
         context: { runtime: "embedded", modelSizeClass: "medium" },
       });
       expect(
-        resolveInitialThinkLevel({
-          config,
-          provider,
-          modelId,
-          model: { ...model, parameterCount },
-          agentRuntime: "openclaw",
-          preparedModelProfile,
-          requested,
-        }),
+        resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({
+            config,
+            provider,
+            modelId,
+            model: { ...model, parameterCount },
+            agentRuntime: "openclaw",
+            preparedModelProfile,
+            requested,
+          }),
+        ),
       ).toBe(expected);
     },
   );
@@ -291,27 +361,42 @@ describe("resolveInitialThinkLevel", () => {
       }));
     const input = { provider, modelId, model, agentRuntime: "openclaw", preparedModelProfile };
 
-    expect(resolveInitialThinkLevel(input)).toBe("high");
+    expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(input))).toBe("high");
     expect(owner).toHaveBeenCalledTimes(1);
     expect(owner.mock.calls[0]?.[0].context.params).toEqual(model.params);
     const restrictedModel = { ...model, thinkingLevelMap: { high: null } };
-    expect(resolveInitialThinkLevel({ ...input, model: restrictedModel })).toBe("medium");
+    expect(
+      resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...input, model: restrictedModel })),
+    ).toBe("medium");
     expect(owner).toHaveBeenCalledTimes(2);
     expect(
-      resolveInitialThinkLevel({
-        ...input,
-        model: restrictedModel,
-        config: { agents: { defaults: { thinkingDefault: "high" } } },
+      resolveConfiguredThinkingDefault({
+        cfg: { agents: { defaults: { thinkingDefault: "high" } } },
+        provider,
+        model: modelId,
       }),
     ).toBe("high");
     expect(
-      resolveInitialThinkLevel({
-        ...input,
-        config: { agents: { defaults: { thinkingDefault: "low" } } },
-      }),
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({
+          ...input,
+          model: restrictedModel,
+          config: { agents: { defaults: { thinkingDefault: "high" } } },
+        }),
+      ),
+    ).toBe("medium");
+    expect(
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({
+          ...input,
+          config: { agents: { defaults: { thinkingDefault: "low" } } },
+        }),
+      ),
     ).toBe("low");
-    expect(resolveInitialThinkLevel({ ...input, requested: "ultra" })).toBe("ultra");
-    expect(owner).toHaveBeenCalledTimes(2);
+    expect(
+      resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...input, requested: "ultra" })),
+    ).toBe("ultra");
+    expect(owner).toHaveBeenCalledTimes(5);
   });
 
   it.each([
@@ -354,15 +439,25 @@ describe("resolveInitialThinkLevel", () => {
       }));
 
     expect(
-      resolveInitialThinkLevel({
+      resolveThinkingDefault({
+        cfg: {},
         provider,
-        modelId,
-        model,
-        agentRuntime: "openclaw",
-        preparedModelProfile,
+        model: modelId,
+        catalog: [{ provider, id: modelId, reasoning: model.reasoning }],
       }),
     ).toBe(fixture.expected);
-    expect(owner).toHaveBeenCalledTimes(fixture.ownerCalls);
+    expect(
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({
+          provider,
+          modelId,
+          model,
+          agentRuntime: "openclaw",
+          preparedModelProfile,
+        }),
+      ),
+    ).toBe("thinkingLevelMap" in fixture.row ? "low" : fixture.expected);
+    expect(owner).toHaveBeenCalledTimes(fixture.ownerCalls + 1);
     expect(owner.mock.lastCall?.[0].context).toMatchObject({
       provider,
       modelId,
@@ -374,15 +469,236 @@ describe("resolveInitialThinkLevel", () => {
     expect(owner.mock.lastCall?.[0].context).not.toHaveProperty("params");
   });
 
-  it("preserves logical Ultra until the provider runtime boundary", () => {
+  it("preserves an admitted logical Ultra outside the embedded runtime", () => {
     expect(
-      resolveInitialThinkLevel({
-        requested: "ultra",
-        config: {},
-        provider: "openai",
-        modelId: "gpt-5.5",
-        model: { reasoning: true },
-      }),
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({
+          requested: "ultra",
+          admittedLevel: "ultra",
+          config: {},
+          provider: "openai",
+          modelId: "gpt-5.5",
+          model: { reasoning: true },
+        }),
+      ),
     ).toBe("ultra");
+  });
+
+  it.each([
+    { provider: "google", modelId: "gemini-4-hydrogen", expected: "high" },
+    { provider: "google-vertex", modelId: "gemini-4-hydrogen", expected: "high" },
+    { provider: "google-gemini-cli", modelId: "gemini-4-hydrogen", expected: "high" },
+    { provider: "google", modelId: "gemini-helium", expected: "high" },
+    { provider: "google-vertex", modelId: "gemini-helium", expected: "high" },
+    { provider: "google-gemini-cli", modelId: "gemini-helium", expected: "high" },
+    { provider: "google", modelId: "gemini-4-neon", expected: "medium" },
+    { provider: "google-vertex", modelId: "gemini-4-neon", expected: "medium" },
+    { provider: "google-gemini-cli", modelId: "gemini-4-neon", expected: "medium" },
+  ] as const)(
+    "defaults standalone $provider/$modelId runs to $expected thinking",
+    ({ provider, modelId, expected }) => {
+      const model = {
+        provider,
+        id: modelId,
+        name: modelId,
+        api:
+          provider === "google-vertex"
+            ? ("google-vertex" as const)
+            : ("google-interactions" as const),
+        reasoning: true,
+      };
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider,
+        modelId,
+        wireModelId: modelId,
+        runtime: "openclaw",
+      });
+      expect(
+        resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({
+            provider,
+            modelId,
+            model,
+            agentRuntime: "openclaw",
+          }),
+        ),
+      ).toBe(expected);
+      expect(
+        resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({
+            provider,
+            modelId,
+            model,
+            agentRuntime: "openclaw",
+            preparedModelProfile,
+          }),
+        ),
+      ).toBe(expected);
+    },
+  );
+
+  it("loads persisted adaptive config and session records cleanly across Google families", async () => {
+    const manifest = loadPluginManifest(path.resolve("extensions/google"));
+    if (!manifest.ok) {
+      throw new Error(`failed to load google manifest: ${manifest.error}`);
+    }
+    const manifestModels = new Map(
+      (manifest.manifest.modelCatalog?.providers?.google?.models ?? []).map((entry) => [
+        entry.id,
+        entry,
+      ]),
+    );
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-google-adaptive-compat-"));
+    try {
+      const configPath = path.join(tempDir, "openclaw.json");
+      const storePath = path.join(tempDir, "sessions.json");
+      await fs.writeFile(
+        configPath,
+        JSON.stringify(
+          {
+            agents: {
+              defaults: {
+                thinkingDefault: "adaptive",
+                model: { primary: "google/gemini-4-carbon" },
+              },
+            },
+            session: { store: storePath },
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+
+      const loadedConfig = createConfigIO({ configPath }).loadConfig();
+      expect(loadedConfig.agents?.defaults?.thinkingDefault).toBe("adaptive");
+
+      const cases = [
+        {
+          modelId: "gemini-4-carbon",
+          expectedAdmitted: "medium",
+          expectedInteractions: { thinking_summaries: "auto", thinking_level: "medium" },
+          expectedGenerateContent: { includeThoughts: true, thinkingLevel: "MEDIUM" },
+        },
+        {
+          modelId: "gemini-4-neon",
+          expectedAdmitted: "medium",
+          expectedInteractions: { thinking_summaries: "auto", thinking_level: "medium" },
+          expectedGenerateContent: { includeThoughts: true, thinkingLevel: "MEDIUM" },
+        },
+        {
+          modelId: "gemini-4-hydrogen",
+          expectedAdmitted: "high",
+          expectedInteractions: { thinking_summaries: "auto", thinking_level: "high" },
+          expectedGenerateContent: { includeThoughts: true, thinkingLevel: "HIGH" },
+        },
+        {
+          modelId: "gemini-helium",
+          expectedAdmitted: "high",
+          expectedInteractions: { thinking_summaries: "auto", thinking_level: "high" },
+          expectedGenerateContent: { includeThoughts: true, thinkingLevel: "HIGH" },
+        },
+        {
+          modelId: "gemini-2.5-flash",
+          expectedAdmitted: "adaptive",
+          expectedInteractions: { thinking_summaries: "auto", thinking_level: "high" },
+          expectedGenerateContent: { includeThoughts: true, thinkingBudget: -1 },
+        },
+      ] as const;
+
+      for (const testCase of cases) {
+        const sessionKey = `agent:main:saved-${testCase.modelId}`;
+        await replaceSessionEntry(
+          { sessionKey, storePath },
+          {
+            sessionId: `saved-${testCase.modelId}`,
+            updatedAt: 1_700_000_000_000,
+            providerOverride: "google",
+            modelOverride: testCase.modelId,
+            thinkingLevel: "adaptive",
+          },
+        );
+      }
+
+      clearSessionStoreCacheForTest();
+
+      for (const testCase of cases) {
+        const row = manifestModels.get(testCase.modelId);
+        expect(row).toBeDefined();
+        const catalogModel = {
+          provider: "google",
+          id: testCase.modelId,
+          name: row?.name ?? testCase.modelId,
+          api: "google-interactions" as const,
+          baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+          reasoning: row?.reasoning ?? true,
+          input: ["text" as const],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: row?.contextWindow ?? 128_000,
+          maxTokens: row?.maxTokens ?? 8_192,
+          thinkingLevelMap: row?.thinkingLevelMap,
+        };
+
+        const configInitial = resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({
+            config: loadedConfig,
+            provider: "google",
+            modelId: testCase.modelId,
+            model: catalogModel,
+            agentRuntime: "openclaw",
+          }),
+        );
+        expect(configInitial).toBe(testCase.expectedAdmitted);
+
+        const sessionKey = `agent:main:saved-${testCase.modelId}`;
+        const loadedSession = loadSessionEntry({ sessionKey, storePath });
+        expect(loadedSession?.thinkingLevel).toBe("adaptive");
+        const admitted = resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({
+            requested: normalizeThinkLevel(loadedSession?.thinkingLevel),
+            config: loadedConfig,
+            provider: "google",
+            modelId: testCase.modelId,
+            model: catalogModel,
+            agentRuntime: "openclaw",
+          }),
+        );
+        expect(admitted).toBe(testCase.expectedAdmitted);
+
+        const providerLevel = mapThinkingLevelForProvider(admitted, catalogModel);
+        const coreLevel = mapThinkingLevel(providerLevel);
+        const interactionsThinking = buildGoogleInteractionsSimpleThinking(catalogModel, {
+          reasoning: coreLevel,
+        });
+        const interactionsPayload = buildGoogleInteractionsParams(
+          catalogModel,
+          { messages: [userMessage("pong")] },
+          { thinking: interactionsThinking },
+        );
+        expect(interactionsPayload.generation_config).toEqual(testCase.expectedInteractions);
+
+        const generateContentPayload = {
+          generationConfig: {
+            thinkingConfig: {
+              includeThoughts: true,
+              thinkingLevel: "HIGH",
+              thinkingBudget: 8192,
+            },
+          },
+        };
+        sanitizeGoogleThinkingPayload({
+          payload: generateContentPayload,
+          modelId: testCase.modelId,
+          thinkingLevel: providerLevel,
+          thinkingLevelMap: row?.thinkingLevelMap,
+        });
+        expect(generateContentPayload.generationConfig.thinkingConfig).toEqual(
+          testCase.expectedGenerateContent,
+        );
+      }
+    } finally {
+      clearSessionStoreCacheForTest();
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
   });
 });

@@ -8,6 +8,7 @@ import { acceptsCronScriptPayload } from "./service/jobs.js";
 import type { CronListPageOptions } from "./service/list-page-types.js";
 import {
   countOpenClawIdJobs,
+  matchesOpenClawIdJob,
   type OpenClawIdScheduleLineage,
 } from "./service/openclaw-id-impact.js";
 import * as eventOps from "./service/ops-event.js";
@@ -28,7 +29,7 @@ import {
   createCronServiceState,
   prepareCronServiceStore,
 } from "./service/state.js";
-import { hasCurrentCronStore } from "./service/store.js";
+import { captureCronServiceMutationSource, hasCurrentCronStore } from "./service/store.js";
 import type { CronReauthorization } from "./store/job-mutations.types.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
 import type { DeferredHookWake } from "./wake-contract.js";
@@ -233,6 +234,22 @@ export class CronService implements CronServiceContract {
     return await mutationOps.suspendOpenClawIdJobs(this.state, lineage, assertCurrent);
   }
 
+  async stopOpenClawIdRuns(lineage: OpenClawIdScheduleLineage) {
+    const { stopWorkStartedBy } = await import("../gateway/chat-abort-stop-work.js");
+    const { store, stopped } = this.state;
+    if (!store || stopped || !hasCurrentCronStore(this.state)) {
+      return undefined;
+    }
+    const source = captureCronServiceMutationSource(this.state);
+    source.assertCurrent();
+    return stopWorkStartedBy({
+      stateIdentityKey: source.context.admission.identity.key,
+      storeKey: source.storeKey,
+      scheduledJobs: store.jobs.filter((job) => matchesOpenClawIdJob(job, lineage) === true),
+      reason: "OpenClaw ID access removed.",
+    });
+  }
+
   openClawIdResetImpact(lineage: OpenClawIdScheduleLineage) {
     const { store, stopped } = this.state;
     return store && !stopped && hasCurrentCronStore(this.state)
@@ -311,6 +328,10 @@ export class CronService implements CronServiceContract {
     counters: Pick<CronJob["state"], "streamDroppedBatches" | "streamCoalescedBatches">,
   ): Promise<void> {
     await streamOps.updateExternalCounters(this.state, id, counters);
+  }
+
+  resolveLastDeliveryChannel(job: CronStoredJob, patch: CronJobPatch) {
+    return mutationOps.resolveLastCronChannel(this.state, job, patch);
   }
 
   getDefaultAgentId(): string | undefined {

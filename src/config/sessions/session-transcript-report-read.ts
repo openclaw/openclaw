@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonExtractText, jsonValid } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
+  executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
   prepareSqliteQueryIterator,
   prepareSqliteQueryTakeFirstSync,
@@ -13,6 +14,7 @@ import {
   assertCurrentSessionTranscriptHeader,
   findSessionTranscriptHeader,
 } from "./session-entry-codec.js";
+import { selectSessionTranscriptIndexStatus } from "./session-transcript-index.js";
 import { iterateTranscriptPayloadRows } from "./session-transcript-read-bytes.js";
 import {
   decodeSessionTranscriptReportFacts,
@@ -24,6 +26,88 @@ import { transcriptEventJsonSql } from "./transcript-payload.js";
 
 type CustomTranscriptSelection = { type: string; candidates: Set<number> };
 
+function readReportCandidates(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  tail?: { seq: number; linear: boolean },
+) {
+  // Compressed facts need validation even when the requested report is absent.
+  // Skip only valid, plain messages with a stored final type.
+  const db = getSessionKysely(database.db);
+  const rows = iterateSqliteQuerySync(
+    database.db,
+    db
+      .selectFrom("transcript_events")
+      .select(["seq", "event_json"])
+      .select((eb) =>
+        jsonExtractText(database.db, eb.ref("navigation_json"), "report").as("report_json"),
+      )
+      .where("session_id", "=", sessionId)
+      .where((eb) => {
+        if (tail?.linear) {
+          return eb("seq", "in", [0, tail.seq]);
+        }
+        const required = eb.or([
+          eb("event_json", "is", null),
+          eb("navigation_last_type", "is", null),
+          eb("navigation_last_type", "!=", "message"),
+          eb(jsonValid(database.db, eb.ref("event_json")), "=", 0),
+        ]);
+        return tail ? required.or("seq", "=", tail.seq) : required;
+      })
+      .orderBy("seq", "asc"),
+  );
+  return readReportFacts(rows);
+}
+
+export function readUnconditionalReportParent(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+): string | undefined {
+  if (isPostgresSqlConnection(database.db)) {
+    return undefined;
+  }
+  const controls = getSessionKysely(database.db)
+    .selectFrom("transcript_event_identities")
+    .select("seq")
+    .where("session_id", "=", sessionId)
+    .where("event_type", "in", ["leaf", "branch_summary", "compaction", "reset"]);
+  const tail = executeSqliteQueryTakeFirstSync(
+    database.db,
+    selectSessionTranscriptIndexStatus(database.db, sessionId)
+      .innerJoin("transcript_events as tail", (join) =>
+        join.on("tail.session_id", "=", sessionId).onRef("tail.seq", "=", "latest.seq"),
+      )
+      .where("tail.navigation_last_type", "=", "message")
+      .select(["state.active_event_count", "state.leaf_event_id"])
+      .select((eb) => eb.exists(controls).as("has_controls")),
+  );
+  if (!tail) {
+    return undefined;
+  }
+  const linear =
+    !tail.needs_reconcile && !tail.has_controls && tail.active_event_count === tail.latestSeq;
+  let parent: string | undefined;
+  for (const { seq, facts, event } of readReportCandidates(database, sessionId, {
+    seq: tail.latestSeq,
+    linear,
+  })) {
+    if (seq !== tail.latestSeq) {
+      if (linear && !findSessionTranscriptHeader([event])) {
+        return undefined;
+      }
+    } else if (facts.kind === "canonical" && facts.entry.type === "message") {
+      if (linear && facts.entry.appendMode === "side") {
+        return undefined;
+      }
+      parent = facts.entry.id;
+    } else if (facts.kind === "link") {
+      parent = facts.id;
+    }
+  }
+  return !linear || parent === tail.leaf_event_id ? parent : undefined;
+}
+
 export function canRuleOutTranscriptReport(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -32,29 +116,8 @@ export function canRuleOutTranscriptReport(
   if (isPostgresSqlConnection(database.db)) {
     return false;
   }
-  // Compressed facts need validation even when the requested report is absent.
-  // Skip only valid, plain messages with a stored final type.
-  const rows = iterateSqliteQuerySync(
-    database.db,
-    getSessionKysely(database.db)
-      .selectFrom("transcript_events")
-      .select(["seq", "event_json"])
-      .select((eb) =>
-        jsonExtractText(database.db, eb.ref("navigation_json"), "report").as("report_json"),
-      )
-      .where("session_id", "=", sessionId)
-      .where((eb) =>
-        eb.or([
-          eb("event_json", "is", null),
-          eb("navigation_last_type", "is", null),
-          eb("navigation_last_type", "!=", "message"),
-          eb(jsonValid(database.db, eb.ref("event_json")), "=", 0),
-        ]),
-      )
-      .orderBy("seq", "asc"),
-  );
   let scanned = false;
-  for (const { facts } of readReportFacts(rows)) {
+  for (const { facts } of readReportCandidates(database, sessionId)) {
     scanned = true;
     if (
       facts.kind === "canonical" &&

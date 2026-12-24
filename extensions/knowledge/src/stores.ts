@@ -446,7 +446,7 @@ export class Stores {
           },
           ...input,
         ),
-      caller.signal,
+      { signal: caller.signal, finishInFlight: op === "memoryIndex" },
     );
   }
   private provision(binding: string): Promise<RegistrySnapshot> {
@@ -498,7 +498,6 @@ export class Stores {
     }
   }
   start() {
-    ++this.epoch;
     this.current = true;
   }
   stop(settled: Promise<unknown> = Promise.resolve()): Promise<void> {

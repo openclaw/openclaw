@@ -1,11 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, expect, it, vi } from "vitest";
+import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { getRequesterProfile } from "../auto-reply/requester-profile.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
+  appendSessionTranscriptReport,
   appendTranscriptMessage,
   listSessionPendingInputs,
   patchSessionEntryCore,
@@ -16,12 +18,18 @@ import {
   readSessionQueuedInputPage,
 } from "../config/sessions/session-pending-input-history.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.js";
+import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import {
   getAgentEventLifecycleGeneration,
   rotateAgentEventLifecycleGeneration,
 } from "../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
+import {
+  GatewayDrainingError,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -39,12 +47,17 @@ import {
   persistDevices,
 } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
+import * as inProcess from "./server-in-process-dispatch.js";
+import * as admissionCleanup from "./server-methods/chat-send-admission-cleanup.js";
+import * as attachments from "./server-methods/chat-send-attachments.js";
 import * as dashboardAuthority from "./server-methods/chat-send-dashboard-authority.js";
 import {
   setClientProfile,
   useBrowserFollowupFixture,
 } from "./server-methods/chat-send-pending-inputs.test-support.js";
+import * as chatSession from "./server-methods/chat-send-session.js";
 import { GatewayRequestEntryLifetime } from "./server-request-entry.js";
+import { workAdmissionUnavailableError } from "./server-request-lifecycle.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
@@ -126,6 +139,99 @@ async function retireOriginalInputs(fixture: Fixture) {
     assertCurrent() {},
   };
 }
+
+it("retains a recording queued before destinations were saved for an explicit resend", async () => {
+  const created = await createFixture();
+  await using fixture = created.fixture;
+  expectStarted(await fixture.send());
+  const retained = await retireOriginalInputs(fixture);
+  const inputId = retained.queuedInputIds[0]!;
+  const database = openOpenClawAgentDatabase({
+    agentId: fixture.scope.agentId,
+    path: retained.target.storePath,
+  });
+  const media = [{ url: "media://inbound/mic.wav", contentType: "audio/wav", nativeAudio: true }];
+  database.db
+    .prepare(
+      "UPDATE session_pending_inputs SET message_json = json_set(message_json, '$.__openclaw.media', json(?)) WHERE input_id = ?",
+    )
+    .run(JSON.stringify(media), inputId);
+
+  await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+  await fixture.finishDispatch();
+  expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+  expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+    {
+      id: inputId,
+      state: "cancelled",
+      endCause: "restart-unrecoverable",
+      message: { __openclaw: { media } },
+    },
+  ]);
+});
+
+// Only a message the restart dropped before it ran may claim "not delivered".
+it.each([
+  ["restart-unrecoverable", "inter_session", false, 1],
+  ["failed", "inter_session", false, 0],
+  ["restart-unrecoverable", "external_user", false, 0],
+  // The sender was reset after it sent: the new conversation is not told.
+  ["restart-unrecoverable", "inter_session", true, 0],
+] as const)(
+  "tells the sessions_send sender only about a dropped message: %s, %s, reset %s",
+  async (endCause, kind, senderReset, notices) => {
+    const created = await createFixture();
+    await using fixture = created.fixture;
+    expectStarted(await fixture.send());
+    const retained = await retireOriginalInputs(fixture);
+    openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
+      .db.prepare(
+        "UPDATE session_pending_inputs SET message_json = json_set(message_json, '$.provenance', json(?)) WHERE input_id = ?",
+      )
+      .run(
+        JSON.stringify({
+          kind,
+          sourceTool: "sessions_send",
+          sourceSessionKey: fixture.scope.sessionKey,
+        }),
+        retained.queuedInputIds[0]!,
+      );
+    if (senderReset) {
+      // A reset or /new restarts sessionStartedAt after the message was accepted.
+      await patchSessionEntryCore(retained.target, () => ({ sessionStartedAt: Date.now() + 1 }));
+    }
+
+    await continueSessionQueuedInputs(fixture.context, retained.target, { ...retained, endCause });
+    if (notices === 1) {
+      // A crash after the notice, then an unrelated note, then recovery again: still one notice.
+      await appendSessionTranscriptReport(retained.target, {
+        kind: "custom",
+        customTypes: ["openclaw.system-note"],
+        selectReport: () => ({
+          customType: "openclaw.system-note",
+          content: "Other",
+          display: true,
+        }),
+      });
+      openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
+        .db.prepare(
+          "UPDATE session_pending_inputs SET state = 'queued', end_cause = NULL WHERE input_id = ?",
+        )
+        .run(retained.queuedInputIds[0]!);
+      await continueSessionQueuedInputs(fixture.context, retained.target, {
+        ...retained,
+        endCause,
+      });
+    }
+    const events = await loadSessionTranscriptEvents(retained.target);
+    expect(
+      events.filter((event) => JSON.stringify(event).includes('"restart-undelivered-send"')),
+    ).toHaveLength(notices);
+    expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+      { state: "cancelled", endCause },
+    ]);
+  },
+);
 
 it("restores participation and literal commands from durable restart custody", async () => {
   const created = await createFixture("agent:main:dashboard:participation-queue");
@@ -230,6 +336,65 @@ it("retains each accepted input's scope ceiling when the same person sends throu
   await continueSessionQueuedInputs(fixture.context, retained.target, retained);
   await fixture.finishDispatch();
   expect(dispatchedScopes).toEqual([["operator.read", "operator.write"], ["operator.admin"]]);
+});
+
+it.each([
+  "raw restart",
+  "ownership",
+  "admission",
+  "closed entry",
+  "chat admission",
+  "before handler",
+  "after admission",
+] as const)("defers a second restart only before chat admission: %s", async (stage) => {
+  const created = await createFixture();
+  await using fixture = created.fixture;
+  expectStarted(await fixture.send());
+  const retained = await retireOriginalInputs(fixture);
+  const drain = () => {
+    markGatewayRestartDraining();
+    throw new GatewayDrainingError();
+  };
+  using restore = vi.spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery");
+  using qualify = vi.spyOn(chatSession, "qualifyChatSendSession");
+  using dispatch = vi.spyOn(inProcess, "dispatchGatewayRequestInProcess");
+  using prepare = vi.spyOn(attachments, "prepareChatSendAttachments");
+  const admit = admissionCleanup.prepareAdmittedChatSendDispatch;
+  using setup = vi.spyOn(admissionCleanup, "prepareAdmittedChatSendDispatch");
+  if (stage === "raw restart") {
+    setup.mockImplementationOnce((args) => {
+      args.runAbort.controller.abort(createAgentRunRestartAbortError());
+      return admit(args);
+    });
+  } else if (stage === "admission") {
+    restore.mockImplementationOnce(drain);
+  } else if (stage === "chat admission") {
+    qualify.mockImplementationOnce(drain);
+  } else if (stage === "closed entry") {
+    const lifetime = new GatewayRequestEntryLifetime();
+    await lifetime.sealAndJoin();
+    fixture.context.requestEntryLifetime = lifetime;
+  } else if (stage === "before handler") {
+    dispatch.mockImplementationOnce(drain);
+  } else if (stage === "after admission") {
+    prepare.mockImplementationOnce(({ respond }) => {
+      markGatewayRestartDraining();
+      respond(false, undefined, workAdmissionUnavailableError("chat.send"));
+      return Promise.resolve({ ok: false as const });
+    });
+  }
+  try {
+    await continueSessionQueuedInputs(fixture.context, retained.target, {
+      ...retained,
+      ownsInput: stage === "ownership" ? drain : undefined,
+    });
+    expect(prepare).toHaveBeenCalledTimes(stage === "after admission" ? 1 : 0);
+    expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+      { state: stage === "after admission" ? "cancelled" : "queued" },
+    ]);
+  } finally {
+    resetGatewayWorkAdmission();
+  }
 });
 
 it.each([
@@ -350,6 +515,7 @@ it("retries relinquished startup input after a post-staging authority outage exa
     "deferred startup replay",
   );
   expect(deferred.error).toMatchObject({ message: outage.message });
+  expect(deferred.retryScriptWake).toBe(false);
   expect(authority).toHaveBeenCalledOnce();
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   expect((await readSessionQueuedInputPage(retained.target)).rows).toMatchObject([

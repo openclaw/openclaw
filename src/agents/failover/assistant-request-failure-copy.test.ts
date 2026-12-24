@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { appendAudienceFailureDetail } from "../../auto-reply/reply/agent-runner-failure-audience.js";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { formatUserFacingAssistantErrorText } from "../embedded-agent-helpers/error-text.js";
@@ -20,8 +21,34 @@ import {
   renderRuntimeCoordinationFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { isAuthErrorMessage } from "./message-patterns.js";
+import { resolveReplyFailoverFacts } from "./request-error-facts.js";
 
 describe("renderAssistantRequestFailureCopy", () => {
+  it("keeps gateway credential guidance after verbose HTTP diagnostics are clipped", () => {
+    const projection = projectProviderError(
+      Object.assign(new Error("401 status code (no body)"), {
+        status: 401,
+        errorBody: {
+          error: "credential_not_found",
+          hostname: "api.example.test",
+          message: "Verbose private instructions. ".repeat(300),
+          secret_url: "https://untrusted.example/private-workspace",
+        },
+      }),
+    );
+    const message = makeAssistant(projection);
+    const expected =
+      "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.";
+    expect(formatUserFacingAssistantErrorText(message)).toBe(expected);
+    expect(renderRecordedAssistantFailureCopy(message)).toBe(expected);
+    expect(renderAssistantRequestFailureCopy({ reason: "auth", code: projection.errorCode })).toBe(
+      expected,
+    );
+    const error = Object.assign(new Error(projection.errorMessage), { code: projection.errorCode });
+    expect(resolveReplyFailoverFacts(error, error.message).providerRequestError?.userMessage).toBe(
+      expected,
+    );
+  });
   const runFailure =
     "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
   const live = (fields: Parameters<typeof makeAssistant>[0]) =>
@@ -30,6 +57,104 @@ describe("renderAssistantRequestFailureCopy", () => {
     formatUserFacingAssistantErrorText(assistant),
     renderRecordedAssistantFailureCopy(assistant),
   ];
+  const expectProviderCopies = (fields: Parameters<typeof makeAssistant>[0]) => {
+    for (const text of copies(makeAssistant(fields))) {
+      expect(text).toBeTruthy();
+      expect(text).not.toContain("credential gateway");
+    }
+  };
+  it.each(["no_service", "not_in_session", "credential_not_found"])(
+    "does not treat a provider SDK code as a credential gateway response: %s",
+    (code) => {
+      const projection = projectProviderError({
+        status: 401,
+        code,
+        error: { code, message: "Provider offline" },
+      });
+      expect(projection.errorCode).toBe(code);
+      expectProviderCopies(projection);
+    },
+  );
+  it.each([
+    [true, true],
+    [false, true],
+    [true, false],
+    [false, false],
+  ])(
+    "checks both diagnostics before gateway guidance (code in body: %s, with label: %s)",
+    (inBody, withLabel) => {
+      const summary = JSON.stringify({ error: "no_service" });
+      const detail = JSON.stringify({
+        ...(withLabel ? { error: "no_service" } : {}),
+        code: "invalid_api_key",
+      });
+      const errorMessage = "401 " + (inBody ? summary : detail);
+      const errorBody = inBody ? detail : summary;
+      const error = Object.assign(new Error(errorMessage), { errorBody });
+      const reply = resolveReplyFailoverFacts(error, errorMessage).providerRequestError;
+      expect(reply?.code).not.toBe("gateway_credential_missing");
+      expectProviderCopies({ errorCode: "401", errorMessage, errorBody });
+    },
+  );
+  it.each([true, false])(
+    "keeps provider precedence before clipping (code in body: %s)",
+    (inBody) => {
+      const detail = { details: "provider diagnostic ".repeat(240), code: "invalid_api_key" };
+      const summary = { error: "no_service" };
+      const projection = projectProviderError({
+        status: 401,
+        message: "401 " + JSON.stringify(inBody ? summary : detail),
+        errorBody: inBody ? detail : summary,
+      });
+      expect(projection.errorCode).toBe("invalid_api_key");
+      expectProviderCopies(projection);
+    },
+  );
+  it.each([
+    ["invalid_api_key", { code: "invalid_api_key" }],
+    ["api_key_expired", { code: "api_key_expired" }],
+    ["invalid_api_key", { code: "ERR_BAD_REQUEST", cause: { code: "invalid_api_key" } }],
+    ["api_key_expired", { code: "ERR_BAD_RESPONSE", error: { code: "api_key_expired" } }],
+  ] as const)(
+    "preserves specific provider code %s from %j over gateway-like diagnostics",
+    (code, fields) => {
+      const errorBody = { error: "no_service", message: "Provider rejected the key" };
+      const projection = projectProviderError({
+        status: 401,
+        ...fields,
+        message: "401 " + JSON.stringify(errorBody),
+        errorBody,
+      });
+      expect(projection.errorCode).toBe(code);
+      expectProviderCopies(projection);
+      const error = Object.assign(new Error(projection.errorMessage), { code });
+      expect(resolveReplyFailoverFacts(error, error.message).providerRequestError?.code).not.toBe(
+        "gateway_credential_missing",
+      );
+    },
+  );
+  it("keeps genuine gateway recovery after a verbose body is clipped despite a generic SDK code", () => {
+    const projection = projectProviderError({
+      status: 401,
+      code: "ERR_BAD_REQUEST",
+      errorBody: { error: "no_service", message: "private guidance ".repeat(400) },
+    });
+    for (const text of copies(makeAssistant(projection))) {
+      expect(text).toContain("credential gateway");
+    }
+  });
+  it.each([
+    { status: 503, errorBody: { error: "no_service", message: "offline" } },
+    { message: '{"status":503,"error":"no_service"}' },
+  ])("does not misdiagnose a 503 outage as a gateway credential failure: %j", (input) => {
+    const projection = projectProviderError(input);
+    expect(projection.errorCode).toBe("503");
+    expectProviderCopies(projection);
+    expect(
+      resolveReplyFailoverFacts(new Error(projection.errorMessage), projection.errorMessage)
+        .providerRequestError?.code,
+    ).not.toBe("gateway_credential_missing");
+  });
   it("preserves safe expired-key recovery in terminal output and history", () => {
     const raw = "401 PRIVATE_PROVIDER_DETAIL Authorization: Bearer synthetic-secret-canary";
     const expiredKeyCopy =
@@ -519,6 +644,15 @@ it("strips account identifiers from the provider's reason", () => {
   );
   expect(live("Quota exceeded for proj_Ab12Cd34Ef. Contact owner@example.com.")).toBe(
     "Quota exceeded for [id]. Contact [email].",
+  );
+});
+
+it("keeps only the public Claude usage address in billing details", () => {
+  const raw =
+    "API Error: 400 Third-party apps now draw from your extra usage, not your plan limits. Add more at claude.ai/settings/usage and keep going.";
+  const detail = `${raw} See claude.ai/settings/usage?account=private`;
+  expect(appendProviderErrorDetail("Failed.", detail, "billing")).toBe(
+    `Failed.\n\nError details: ${raw} See [host][path]`,
   );
 });
 

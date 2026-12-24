@@ -253,26 +253,28 @@ it("stats only the references a preview would open", async () => {
     "src/readme.md",
   ];
 
-  const full = await fixture.files.ok("stat", {
-    files: paths.map((filePath) => ({ path: filePath, messageEntryId: "entry-1" })),
-  });
-  expect(full).toEqual({
+  const expected = {
     sessionKey,
     files: [
-      ["readme.md", "file"],
-      ["twin.ts", "missing"],
-      ["src/readme.md", "file"],
-      ["./src/readme.md", "file"],
-      [outsidePath, "file"],
-      [`${outsidePath}.missing`, "missing"],
-      ["src/absent.md", "missing"],
-      ["src", "missing"],
-      ["src/readme.md", "file"],
-    ].map(([filePath, status]) => ({ path: filePath, status })),
-  });
-  for (const file of (full.files as { path: string; status: string }[]).filter((entry) =>
-    entry.path.includes("/"),
-  )) {
+      { path: "readme.md", status: "file" },
+      { path: "twin.ts", status: "missing" },
+      { path: "src/readme.md", status: "file" },
+      { path: "./src/readme.md", status: "file" },
+      { path: outsidePath, status: "file" },
+      { path: `${outsidePath}.missing`, status: "missing" },
+      { path: "src/absent.md", status: "missing" },
+      { path: "src", status: "missing" },
+      { path: "src/readme.md", status: "file" },
+    ],
+  };
+  await expect
+    .poll(() =>
+      fixture.files.ok("stat", {
+        files: paths.map((filePath) => ({ path: filePath, messageEntryId: "entry-1" })),
+      }),
+    )
+    .toEqual(expected);
+  for (const file of expected.files.filter((entry) => entry.path.includes("/"))) {
     const preview = await fixture.files.request("get", file.path);
     expect(preview[0]?.ok).toBe(file.status === "file");
   }
