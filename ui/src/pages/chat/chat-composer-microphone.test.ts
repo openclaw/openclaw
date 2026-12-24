@@ -291,6 +291,7 @@ it("offers a reload while the microphone picker module is unreachable", async ()
   const v = await mountPicker({ realtimeTalkActive: true, realtimeTalkStatus: "listening" });
   const offline = createDeferred();
   const retry = vi.spyOn(chunkLoader, "retryControlUiImport").mockReturnValue(offline.promise);
+  // mock-isolation: The download must fail before any device discovery exports are available.
   vi.doMock(import("./talk/device-discovery.ts"), () => {
     throw new TypeError("Failed to fetch dynamically imported module");
   });
