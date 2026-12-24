@@ -8,8 +8,10 @@ import * as terminal from "../cli/terminal-interactivity.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
 import * as prompts from "../commands/configure.shared.js";
 import type * as ConfigMutate from "../config/mutate.js";
+import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
@@ -190,6 +192,7 @@ afterEach(async () => {
     vi.useRealTimers();
   }
   vi.restoreAllMocks();
+  clearRuntimeConfigSnapshot();
   serviceInstalled.value = true;
   await home.restore();
   capabilities.length = 0;
@@ -800,6 +803,48 @@ it.each(
       ...(restore ? storedChannel && { channel: storedChannel } : { channel: "beta" }),
       checkOnStart: false,
     });
+  },
+);
+
+it.each([
+  { tag: "2026.11.10", restart: true, starts: false },
+  { channel: "beta", restart: true, starts: false },
+  { tag: "2026.11.10", restart: false, starts: true },
+] as const)(
+  "checks the Gateway credential before an update that restarts it: %j",
+  async ({ starts, ...options }) => {
+    install.kind = "package";
+    await fs.rm(path.join(root, ".git"), { recursive: true });
+    localRun.status = "running";
+    localRun.phase = "activating";
+    const configPath = path.join(home.home, "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    vi.stubEnv("UPDATE_TEST_GATEWAY_TOKEN", undefined);
+    const initialRaw = JSON.stringify({
+      gateway: { auth: { mode: "token", token: "${UPDATE_TEST_GATEWAY_TOKEN}" } },
+    });
+    await fs.writeFile(configPath, initialRaw);
+    const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
+    mutateConfig.mockImplementation(actual.mutateConfigFileWithRetry);
+    vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+
+    const error = await runReleaseUpdateCli({
+      json: true,
+      runningRoot: root,
+      yes: true,
+      ...options,
+    }).catch((caught: unknown) => caught);
+
+    expect(prepared).toHaveLength(starts ? 1 : 0);
+    expect(sent).toEqual([]);
+    expect(await fs.readFile(configPath, "utf8")).toBe(initialRaw);
+    if (starts) {
+      expect(error).toBeUndefined();
+    } else {
+      const message = formatErrorMessage(error);
+      expect(message).toMatch(/did not start.*gateway\.auth\.token.*UPDATE_TEST_GATEWAY_TOKEN/);
+      expect(message).not.toContain("OPENCLAW_GATEWAY_TOKEN");
+    }
   },
 );
 

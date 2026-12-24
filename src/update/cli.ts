@@ -13,6 +13,8 @@ import {
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
 import { findSystemServicePackageUnit } from "../cli/update-cli/update-command-admit-service-account.js";
+import { readGatewayDispatchConfig } from "../config/gateway-dispatch-config.js";
+import { parseSecretRef } from "../config/types.secrets.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import {
@@ -22,6 +24,7 @@ import {
   prepareLocalGatewayRestartConnection,
 } from "../gateway/call.js";
 import { GatewayClientRequestError } from "../gateway/client.js";
+import { isGatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
@@ -369,6 +372,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.sha && upstreamRef
       ? { kind: "git" as const, upstreamRef, upstreamSha: opts.sha }
       : undefined;
+  opts.firstDevSwitch?.assertOptions?.();
+  const restartConnection = opts.restart ? await resolveRestartConnection() : null;
   requireUpdateBudget(deadline);
   const channelChanged = Boolean(opts.channel && opts.channel !== opts.storedChannel);
   let channelWritten = false;
@@ -378,12 +383,19 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       channelWritten = true;
     }
   };
-  if (!opts.firstDevSwitch && !pin) {
+  if (opts.firstDevSwitch || !pin) {
     await saveChannel();
   }
   let request =
     opts.restart && !prepareLocally
-      ? await requestGatewayUpdate(target, opts, deadline, undefined, channelWritten)
+      ? await requestGatewayUpdate(
+          target,
+          opts,
+          deadline,
+          undefined,
+          channelWritten,
+          restartConnection,
+        )
       : null;
   let record: UpdateRunRecord | undefined;
   let followedActivation = request !== null;
@@ -404,15 +416,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     }
   };
   try {
-    let restartConnection: RestartConnection | null | undefined;
     record = request
       ? await followRun(request.runId, request.connection, logProgress, deadline)
-      : await updateWithoutGateway(opts, deadline, installStatus, logProgress, async () => {
-          if (opts.restart) {
-            restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
-          }
-          await saveChannel();
-        });
+      : await updateWithoutGateway(opts, deadline, installStatus, logProgress, restartConnection);
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       channelWritten ||= Boolean(pin && channelChanged);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
@@ -540,13 +546,32 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       : 1;
 }
 
+async function resolveRestartConnection(): Promise<RestartConnection | null> {
+  try {
+    return (await prepareLocalGatewayRestartConnection()) ?? null;
+  } catch (error) {
+    if (!isGatewaySecretRefUnavailableError(error)) {
+      throw error;
+    }
+    const { gateway, secrets } = readGatewayDispatchConfig();
+    const ref = parseSecretRef(
+      error.path === "gateway.auth.password" ? gateway?.auth?.password : gateway?.auth?.token,
+      secrets?.defaults,
+    );
+    const detail =
+      ref?.source === "env" && !process.env[ref.id]?.trim()
+        ? `${error.path} needs the environment variable ${ref.id}, which is missing or empty in this shell.\nFix: set ${ref.id} and run the update again, or add --no-restart to apply the update the next time the Gateway starts.`
+        : error.message;
+    error.message = `The update did not start. ${detail}`;
+    throw error;
+  }
+}
+
 async function requestLocalGatewayRestart(
   deadline: ReleaseUpdateDeadline,
-  prepared?: RestartConnection | null,
+  connection: RestartConnection | null,
 ): Promise<RestartConnection | null> {
   requireUpdateBudget(deadline);
-  const connection =
-    prepared === undefined ? await prepareLocalGatewayRestartConnection() : prepared;
   if (!connection) {
     return null;
   }
@@ -576,6 +601,7 @@ async function requestGatewayUpdate(
   deadline: ReleaseUpdateDeadline,
   consentRetry?: UpdateRunRecord,
   restoreChannel = false,
+  prepared?: RestartConnection | null,
 ): Promise<{ runId: string; supportsConsent: boolean; connection: RestartConnection } | null> {
   const requestDeadline = consentRetry
     ? {
@@ -586,7 +612,8 @@ async function requestGatewayUpdate(
       }
     : deadline;
   requireUpdateBudget(requestDeadline);
-  const connection = await prepareLocalGatewayRestartConnection();
+  const connection =
+    prepared === undefined ? await prepareLocalGatewayRestartConnection() : prepared;
   if (!connection) {
     if (consentRetry) {
       throw new Error(
@@ -730,13 +757,9 @@ async function updateWithoutGateway(
   deadline: ReleaseUpdateDeadline,
   installStatus: () => ReturnType<typeof resolveStartupInstallStatus>,
   onProgress: (record: UpdateRunRecord) => void,
-  beforeFirstSwitch: () => Promise<void>,
+  restartConnection: RestartConnection | null,
 ) {
   requireUpdateBudget(deadline);
-  if (opts.firstDevSwitch) {
-    opts.firstDevSwitch.assertOptions?.();
-    await beforeFirstSwitch();
-  }
   const pin = opts.gitTag ?? localGitCommit(opts);
   const { runId } = await createUpdateRunAsync({
     trigger: "cli",
@@ -776,7 +799,7 @@ async function updateWithoutGateway(
     return outcome.record;
   }
   if ((opts.tag || pin) && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
-    await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
+    await requestLocalGatewayRestart(deadline, restartConnection).catch((error: unknown) => {
       if (error === deadline.expired) {
         throw new Error(
           "Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run `openclaw update status` before retrying the restart.",
