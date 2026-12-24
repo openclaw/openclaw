@@ -397,6 +397,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
               };
         if (terminalOutcome.resultContentSource) {
           context.params.onToolResultTaint?.();
+          if (context.turnTaint) {
+            context.turnTaint.observed = true;
+          }
         }
         const correlated = call.correlationId
           ? cliLoopbackCalls.find((candidate) => candidate.boundToolCallId === call.correlationId)
