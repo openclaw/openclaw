@@ -244,14 +244,6 @@ export async function settleOAuthRefreshClaim(params: {
       await loadStoredOAuthRefreshStore(params.agentDir, params.profileId, params.personalStore)
     ).profiles[params.profileId];
     if (
-      attempt > 0 &&
-      current?.type === "oauth" &&
-      isExactOAuthCredential(current, params.refreshed) &&
-      !isExactOAuthCredential(current, params.fence)
-    ) {
-      return { credential: current, persisted: true };
-    }
-    if (
       current?.type === "oauth" &&
       !isExactOAuthCredential(current, params.fence) &&
       isSafeOAuthPostClaimSettlement(params.generation, current)
