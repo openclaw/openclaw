@@ -83,7 +83,7 @@ suite.define(() => {
           expect(await root.locator("#sidebar-people-sort").textContent()).toContain("Name");
           await page.keyboard.press("Escape");
           await page.locator('[data-navigation-view="sessions"]').click();
-          await page.locator(".sidebar-panel-header .sidebar-session-sort").click();
+          await page.locator(".sidebar-session-toolbar .sidebar-session-sort").click();
           const sessions = page.locator(".sidebar-session-sort-menu");
           const panel = sessions.locator(".sidebar-session-filter-panel");
           await settleSidebarMenuMotion(panel);
