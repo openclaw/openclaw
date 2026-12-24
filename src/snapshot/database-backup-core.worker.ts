@@ -389,20 +389,15 @@ export async function pruneOrphanedPostgresCaptures(
         if (pending || (await fs.lstat(parent).catch(ignoreMissingPath))) {
           await syncPostgresCaptureParent(parent);
         }
-        if (params.signal) {
-          await client.query("BEGIN");
-        }
+        await client.query("BEGIN");
         try {
           await params.assertCurrent();
           await discardPostgresNamespace(client, schema);
-          if (params.signal) {
-            params.signal.throwIfAborted();
-            await client.query("COMMIT");
-          }
+          await params.assertCurrent();
+          params.signal?.throwIfAborted();
+          await client.query("COMMIT");
         } catch (error) {
-          if (params.signal) {
-            await client.query("ROLLBACK").catch(() => {});
-          }
+          await client.query("ROLLBACK").catch(() => {});
           throw error;
         }
         dropped.push(schema);

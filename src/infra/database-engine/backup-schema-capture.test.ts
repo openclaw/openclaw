@@ -80,6 +80,14 @@ type Seeded = {
   descriptor: Awaited<ReturnType<typeof workboardPortFixture>>["descriptor"];
 };
 
+async function captureLockWaiters(client: Client, table: string) {
+  return (
+    await client.query("SELECT 1 FROM pg_locks WHERE relation = $1::regclass AND NOT granted", [
+      table,
+    ])
+  ).rowCount;
+}
+
 const schemaExists = async (client: Client, schema: string) =>
   (await client.query("SELECT to_regnamespace($1) IS NOT NULL AS present", [schema])).rows[0]
     .present as boolean;
@@ -961,13 +969,7 @@ it
         .catch((error: unknown) => {
           failure = error;
         });
-      const waiters = async () =>
-        (
-          await seeded.client.query(
-            "SELECT 1 FROM pg_locks WHERE relation = $1::regclass AND NOT granted",
-            [table],
-          )
-        ).rowCount;
+      const waiters = () => captureLockWaiters(seeded.client, table);
       try {
         await expect.poll(waiters, { timeout: 15000 }).toBe(1);
         if (connections) {
@@ -1207,6 +1209,34 @@ it.skipIf(!connection)("does not retire another directory or schema after custod
       lose.mockRestore();
       await registerDoctorSchemas(seeded);
     }
+  }),
+);
+
+it.skipIf(!connection)("rolls back a blocked schema drop when maintenance custody changes", () =>
+  withSeededWorkboard(async (seeded) => {
+    const old = await captureDoctorServer(seeded);
+    await fs.rm(old.directory, { recursive: true });
+    const table = `"${old.schema}".workboard_cards`;
+    await seeded.client.query(`BEGIN; LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
+    let owned = true;
+    const pending = prunePostgresSchemaCaptures(seeded.config, {
+      storeId: seeded.storeId,
+      namespace: seeded.namespace,
+      directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+      assertCurrent() {
+        if (!owned) {
+          throw new Error("maintenance ownership lost");
+        }
+      },
+    });
+    try {
+      await expect.poll(() => captureLockWaiters(seeded.client, table), { timeout: 15000 }).toBe(1);
+      owned = false;
+    } finally {
+      await seeded.client.query("ROLLBACK");
+    }
+    await expect(pending).rejects.toThrow("maintenance ownership lost");
+    expect(await schemaExists(seeded.client, old.schema)).toBe(true);
   }),
 );
 
