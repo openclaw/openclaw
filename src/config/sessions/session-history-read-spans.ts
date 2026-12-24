@@ -16,7 +16,7 @@ export function readSharedClockMs(): number {
 
 /** Observes one history read for the active request trace; undefined when nothing traces it. */
 export function observeSessionHistoryRead(
-  read: SessionHistoryWorkerRequest["kind"] | "pending-input",
+  read: SessionHistoryWorkerRequest["kind"] | "pending-input" | "pending-input-receipts",
 ) {
   const trace = getActiveDiagnosticTraceContext();
   if (!trace) {

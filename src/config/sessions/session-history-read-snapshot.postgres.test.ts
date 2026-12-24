@@ -6,6 +6,7 @@ import {
   readChatHistoryPage,
   readChatHistoryMessageById,
 } from "../../gateway/server-methods/chat-history-pages.js";
+import { readChatHistoryPendingInputs } from "../../gateway/server-methods/chat-history-pending-inputs.js";
 import { historyParams, messageEvent } from "../../gateway/session-history-events.test-support.js";
 import { readSessionHistoryRequest } from "../../gateway/session-history-worker-reader.js";
 import {
@@ -54,7 +55,6 @@ import {
   ensureTranscriptSessionRoot,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
-import { listSessionPendingInputs } from "./session-pending-input-history.js";
 import { createUserPendingInput } from "./session-pending-input.test-support.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { createSessionTranscriptHistoryPool } from "./session-transcript-read-pools.js";
@@ -359,11 +359,22 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
         ),
       );
       try {
-        const pending = () => listSessionPendingInputs(scope);
+        const pending = () =>
+          readChatHistoryPendingInputs(scope, {
+            method: "chat.history",
+            isCurrentSession: true,
+            inputRunIds: ["pending-history"],
+            client: null,
+            limit: 10,
+            maxChars: 8000,
+          });
         const inputs = await runWithDiagnosticTraceContext(trace, pending);
-        expect(inputs).toMatchObject({ total: 1, items: [{ id: receipt?.inputId }] });
+        expect(inputs.pendingInputs).toMatchObject({ total: 1, items: [{ id: receipt?.inputId }] });
+        expect(inputs.inputReceipts).toEqual([{ runId: "pending-history", state: "pending" }]);
         expect(JSON.stringify(inputs)).not.toContain(exported.traceId);
-        expect(await pending()).toEqual(inputs);
+        const untraced = await pending();
+        expect(untraced.pendingInputs).toEqual(inputs.pendingInputs);
+        expect(untraced.inputReceipts).toEqual(inputs.inputReceipts);
       } finally {
         receipt?.finish("interrupted", "failed");
         await receipt?.settled?.();
@@ -379,7 +390,13 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
       }
       await read();
       await waitForDiagnosticEventsDrained();
-      expect(reads).toEqual(["rpc", "pending-input", "message-by-id", "rpc-message"]);
+      expect(reads).toEqual([
+        "rpc",
+        "pending-input",
+        "pending-input-receipts",
+        "message-by-id",
+        "rpc-message",
+      ]);
       for (const batch of batches) {
         expect(batch.traceparent).toBe(formatDiagnosticTraceparent(exported));
         expect(batch.statements).toContainEqual(

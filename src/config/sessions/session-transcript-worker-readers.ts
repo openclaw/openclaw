@@ -123,6 +123,48 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
     );
   };
 }
+
+async function readPendingInput<
+  Request extends Extract<
+    SessionHistoryWorkerPreparedInput,
+    { kind: "session-pending-input-history" | "session-pending-input-receipts" }
+  >,
+  T,
+>(
+  context: ReaderContext,
+  request: Request,
+  project: (value: SessionTranscriptWorkerValues[Request["kind"]]) => T,
+): Promise<T> {
+  const observation = observeSessionHistoryRead(
+    request.kind === "session-pending-input-history" ? "pending-input" : "pending-input-receipts",
+  );
+  let timing: SessionHistoryReadTiming | undefined;
+  let outcome: "ok" | "error" = "error";
+  try {
+    const result = await context.runRequest<Request, T>(
+      () => ({
+        ...request,
+        env: { ...request.env },
+        ...(observation && { timed: true as const, postgresTrace: observation.postgresTrace }),
+      }),
+      JSON.stringify(request).length * 2,
+      project,
+      undefined,
+      undefined,
+      {
+        diagnosticOperation: request.kind,
+        onReadTiming: (value) => {
+          timing = value;
+        },
+      },
+    );
+    outcome = "ok";
+    return result;
+  } finally {
+    observation?.finish(outcome, timing, true);
+  }
+}
+
 const readers: Readers & ThisType<ReaderContext> = {
   discoverTranscriptFacts: reader(
     "transcript-facts-discover",
@@ -546,47 +588,25 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-progress-card", ...input }),
     (value) => value.card,
   ),
-  async readPendingInputHistory(input) {
-    const kind = "session-pending-input-history";
-    const observation = observeSessionHistoryRead("pending-input");
-    let timing: SessionHistoryReadTiming | undefined;
-    let outcome: "ok" | "error" = "error";
-    try {
-      const snapshot = await this.runRequest(
-        () => ({
-          kind,
-          query: input.query,
-          source: input.source,
-          env: { ...input.env },
-          ...(observation && { timed: true as const, postgresTrace: observation.postgresTrace }),
-        }),
-        JSON.stringify(input).length * 2,
-        (value) => value.snapshot,
-        undefined,
-        undefined,
-        {
-          diagnosticOperation: kind,
-          onReadTiming: (value) => {
-            timing = value;
-          },
-        },
-      );
-      outcome = "ok";
-      return snapshot;
-    } finally {
-      observation?.finish(outcome, timing, true);
-    }
+  readPendingInputHistory(input) {
+    return readPendingInput(
+      this,
+      { ...input, kind: "session-pending-input-history" },
+      (value) => value.snapshot,
+    );
   },
   readPendingInputOrphans: reader(
     "session-pending-input-orphans",
     (input) => ({ kind: "session-pending-input-orphans", ...input }),
     (value) => value.targets,
   ),
-  readPendingInputReceipts: reader(
-    "session-pending-input-receipts",
-    (input) => ({ kind: "session-pending-input-receipts", ...input }),
-    (value) => value.receipts,
-  ),
+  readPendingInputReceipts(input) {
+    return readPendingInput(
+      this,
+      { ...input, kind: "session-pending-input-receipts" },
+      (value) => value.receipts,
+    );
+  },
   readPendingInputSource: reader(
     "session-pending-input-source",
     (input) => ({ kind: "session-pending-input-source", ...input }),

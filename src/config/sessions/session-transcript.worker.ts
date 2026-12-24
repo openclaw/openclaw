@@ -57,7 +57,9 @@ export const startHostedWorker = serveOwnedWorkerTasks(
     // SAFETY: The paired runtime constructs this request; the SQLite snapshot validates admission.
     const request = input as SessionTranscriptWorkerRequest | UsageCostWorkerInput;
     const history =
-      request.kind === "history-page" || request.kind === "session-pending-input-history"
+      request.kind === "history-page" ||
+      request.kind === "session-pending-input-history" ||
+      request.kind === "session-pending-input-receipts"
         ? request
         : undefined;
     const readStartedAt = history?.timed ? readSharedClockMs() : undefined;
