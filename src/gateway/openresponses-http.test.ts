@@ -1497,6 +1497,8 @@ describe("OpenResponses HTTP API (e2e)", () => {
   }) => {
     const idleRootCount = getActiveGatewayRootWorkCount();
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
     const entered = createDeferred();
     const release = createDeferred();
     agentCommandMock.mockClear();
@@ -1529,7 +1531,10 @@ describe("OpenResponses HTTP API (e2e)", () => {
       clientReq.end(JSON.stringify({ stream: true, model: "openclaw", input: "hi" }));
       await Promise.race([entered.promise, ended.promise]);
       expect(received.join("")).not.toContain(": keepalive");
-      expect(vi.getTimerCount()).toBe(1);
+      const keepaliveIndex = setIntervalSpy.mock.calls.findIndex(([, delay]) => delay === 15_000);
+      expect(keepaliveIndex).toBeGreaterThanOrEqual(0);
+      const keepaliveTimer = setIntervalSpy.mock.results[keepaliveIndex]?.value;
+      expect(keepaliveTimer).toBeDefined();
 
       vi.advanceTimersByTime(15_000);
       await vi.waitFor(() => expect(received.join("")).toContain(": keepalive\n\n"));
@@ -1538,10 +1543,12 @@ describe("OpenResponses HTTP API (e2e)", () => {
       await ended.promise;
       const text = received.join("");
       expect(parseSseEvents(text).some((event) => event.event === "response.completed")).toBe(true);
-      expect(vi.getTimerCount()).toBe(0);
+      expect(clearIntervalSpy).toHaveBeenCalledWith(keepaliveTimer);
     } finally {
       release.resolve();
       clientReq.destroy();
+      setIntervalSpy.mockRestore();
+      clearIntervalSpy.mockRestore();
       vi.useRealTimers();
       await closed.promise;
       await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(idleRootCount), {
