@@ -777,6 +777,24 @@ it.each([
   },
 );
 
+it("includes trigger effects and pending retry guidance in a reload failure webhook", () => {
+  const { apply, deferredNotifications } = outcomeFixture(startedAt, {
+    failureAlert: { after: 1, mode: "webhook", to: "https://example.invalid/alerts" },
+  });
+  apply({
+    status: "error",
+    error: "cron: Gateway runtime replacement failed",
+    failureNotificationDetail: { kind: "runtime-replacement", timedOut: false },
+    triggerEval: { fired: true, stateChanged: false },
+    executionStarted: false,
+    hadPotentialSideEffects: true,
+  });
+  const alert = deferredNotifications.find((notice) => notice.kind === "failure-alert");
+  expect(alert?.payload.text).toContain("The trigger ran, but the agent could not start");
+  expect(alert?.payload.text).toContain("what the trigger changed before using Run now");
+  expect(alert?.payload.text).toContain("If an automatic retry is pending, wait for it");
+});
+
 it.each([
   { resetMs: undefined, retryMs: 30_010, alert: false },
   { resetMs: -1, retryMs: 30_010, alert: false },

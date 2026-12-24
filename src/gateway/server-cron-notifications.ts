@@ -707,8 +707,8 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       const reason = params.evt.error ?? params.evt.summary ?? "The run was skipped.";
       const detail =
         params.failureNotificationDetail?.kind === "runtime-replacement"
-          ? cronFailureDetailLines(undefined, params.failureNotificationDetail).join(" ")
-          : `${reason} Check automation history, resolve the cause, then run it again.`;
+          ? `Automation "${job.name}": ${cronFailureDetailLines(undefined, params.failureNotificationDetail, { triggerFired: params.evt.triggerFired }).join(" ")}`
+          : `Automation "${job.name}" did not start: ${reason} Check automation history, resolve the cause, then run it again.`;
       const result = await commitCronConversationResult({
         config: cfg,
         agentId,
@@ -717,7 +717,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         conversation: { sessionKey },
         payloads: [
           {
-            text: redactSensitiveText(`Automation "${job.name}" did not start: ${detail}`),
+            text: redactSensitiveText(detail),
           },
         ],
         deliveryAttemptFence: null,

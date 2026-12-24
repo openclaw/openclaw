@@ -114,48 +114,53 @@ it.each([
   },
 );
 
-it.each([true, false])(
-  "keeps trigger effect evidence on command rejection (wrote: %s)",
-  async (wrote) => {
-    const store = await makeStorePath();
-    const start = Date.parse("2026-08-20T12:00:00Z");
-    const clock = createGatewaySchedulerClock(start);
-    const runCommandJob = vi.fn(async () => {
-      throw new GatewayOperatorAccessUnavailableError();
-    });
-    const { cron, state } = createCronServiceWithStateForTest(
-      cronTestDeps({
-        storePath: store.storePath,
-        nowMs: () => start,
-        scheduler: createTestGatewayScheduler(clock.clock),
-        cronConfig: { triggers: { enabled: true } },
-        evaluateCronTrigger: async ({ onPotentialSideEffects }) => {
-          if (wrote) {
-            onPotentialSideEffects?.();
-          }
-          return { kind: "evaluated", fire: true };
-        },
-        runCommandJob,
+it.each([
+  ["command", true],
+  ["command", false],
+  ["evaluation", true],
+  ["evaluation", false],
+] as const)("keeps trigger effect evidence on %s rejection (wrote: %s)", async (stage, wrote) => {
+  const store = await makeStorePath();
+  const start = Date.parse("2026-08-20T12:00:00Z");
+  const clock = createGatewaySchedulerClock(start);
+  const runCommandJob = vi.fn(async () => {
+    throw new GatewayOperatorAccessUnavailableError();
+  });
+  const { cron, state } = createCronServiceWithStateForTest(
+    cronTestDeps({
+      storePath: store.storePath,
+      nowMs: () => start,
+      scheduler: createTestGatewayScheduler(clock.clock),
+      cronConfig: { triggers: { enabled: true } },
+      evaluateCronTrigger: async ({ onPotentialSideEffects }) => {
+        if (wrote) {
+          onPotentialSideEffects?.();
+        }
+        if (stage === "evaluation") {
+          throw new GatewayOperatorAccessUnavailableError();
+        }
+        return { kind: "evaluated", fire: true };
+      },
+      runCommandJob,
+    }),
+  );
+  try {
+    await cron.start();
+    const job = await cron.add(
+      cronTestInput({
+        schedule: { kind: "every", everyMs: 3_600_000, anchorMs: start },
+        trigger: { script: "return {fire:true}" },
+        payload: { kind: "command", argv: ["true"] },
+        failureAlert: false,
       }),
     );
-    try {
-      await cron.start();
-      const job = await cron.add(
-        cronTestInput({
-          schedule: { kind: "every", everyMs: 3_600_000, anchorMs: start },
-          trigger: { script: "return {fire:true}" },
-          payload: { kind: "command", argv: ["true"] },
-          failureAlert: false,
-        }),
-      );
-      await onTimer(state);
-      expect(runCommandJob).toHaveBeenCalledOnce();
-      expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(start + (wrote ? 3_600_000 : 30_000));
-      expect(cron.getJob(job.id)?.state.triggerEvalCount).toBe(1);
-    } finally {
-      cron.stop();
-      await cron.waitForIdle();
-      await store.cleanup();
-    }
-  },
-);
+    await onTimer(state);
+    expect(runCommandJob).toHaveBeenCalledTimes(stage === "command" ? 1 : 0);
+    expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(start + (wrote ? 3_600_000 : 30_000));
+    expect(cron.getJob(job.id)?.state.triggerEvalCount ?? 0).toBe(stage === "command" ? 1 : 0);
+  } finally {
+    cron.stop();
+    await cron.waitForIdle();
+    await store.cleanup();
+  }
+});

@@ -577,7 +577,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
     try {
       const first = await Promise.race([runPromise, timeout.promise, interrupted.promise]).catch(
         (error: unknown) => {
-          if (!firedTrigger) {
+          if (!firedTrigger && !hadPotentialSideEffects) {
             throw error;
           }
           return cronRunFailureOutcome(error);

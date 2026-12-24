@@ -587,6 +587,58 @@ it.each([
   }
 });
 
+it("wakes a parked job after the first post-publication drain is busy", async () => {
+  const store = await seedJobs([dueJob("busy", Date.now())]);
+  const publication = createDeferred();
+  const execute = vi.fn();
+  const session = new AbortController();
+  const state = cron.createCronRegressionState({
+    storePath: store.storePath,
+    runIsolatedAgentJob: async ({ waitForReplacement }) => {
+      await waitForReplacement?.(publication.promise, session.signal);
+      execute();
+      return { status: "ok" };
+    },
+  });
+  try {
+    await start(state);
+    await vi.waitFor(async () =>
+      expect(
+        (await loadCronStore(store.storePath)).jobs[0]?.state.runSlotWaitReceiptId,
+      ).toBeTruthy(),
+    );
+    let failed = false;
+    const runWorker = stateWorker.runOpenClawStateWorkerOperation;
+    using _ = vi
+      .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+      .mockImplementation((context, run, options) =>
+        runWorker(
+          context,
+          (scope) =>
+            run({
+              ...scope,
+              execute: async (command, executeOptions) => {
+                if (!failed && command.type === "cron.drainQueue") {
+                  failed = true;
+                  throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+                }
+                return scope.execute(command, executeOptions);
+              },
+            }),
+          options,
+        ),
+      );
+    publication.resolve();
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+    expect(failed).toBe(true);
+  } finally {
+    session.abort();
+    publication.resolve();
+    await waitForCronRunQueue(state);
+    stop(state);
+  }
+});
+
 it("resumes a job that parks after the successor scheduler starts", async () => {
   const store = await seedJobs([dueJob("late", Date.now())]);
   const entered = createDeferred();

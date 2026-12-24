@@ -243,6 +243,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         status,
         completionStatus: "failed" as const,
         runAtMs,
+        ...("failureNotificationDetail" in admission ? { triggerFired: true } : {}),
         error: "error" in admission ? admission.error : "The payload did not run.",
       };
       dispatchCompletion(job, {
@@ -264,9 +265,12 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
             conversation: { sessionKey: "agent:main:owner", lifecycleRevision: undefined },
             payloads: [
               {
-                text: expect.stringContaining(
-                  "failureNotificationDetail" in admission ? "automatic retry" : "did not start",
-                ),
+                text:
+                  "failureNotificationDetail" in admission
+                    ? expect.stringMatching(
+                        /^Automation "[^"]+": The trigger ran, but the agent could not start.*check Automation history and what the trigger changed before using Run now.*automatic retry/i,
+                      )
+                    : expect.stringContaining("did not start"),
               },
             ],
           }),
