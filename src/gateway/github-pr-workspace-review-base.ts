@@ -8,47 +8,68 @@ import { createGitHubPublicationGitError } from "./github-publication-git-error.
 const PREPARATION_FAILURE =
   "Source integration is saved, but sandbox review-base preparation failed. Resolve the reported Git error, then retry before tests and Auto Review.";
 
+type ReviewSandbox = {
+  containerWorkdir: string;
+  backend?: Pick<SandboxBackendHandle, "runShellCommand">;
+};
+
+async function runReviewCommand(
+  sandbox: ReviewSandbox,
+  script: string,
+  args: string[],
+  signal?: AbortSignal,
+  stdin?: Buffer,
+) {
+  const result = await sandbox.backend!.runShellCommand({
+    script,
+    allowFailure: true,
+    args: [sandbox.containerWorkdir, ...args],
+    stdin,
+    signal,
+  });
+  if (result.code !== 0) {
+    throw createGitHubPublicationGitError(
+      PREPARATION_FAILURE,
+      "review-base preparation",
+      { ...result, signal: null, killed: false, termination: "exit" },
+      0,
+    );
+  }
+  return result;
+}
+
+export async function readSandboxReviewBase(sandbox: ReviewSandbox, signal?: AbortSignal) {
+  const result = await runReviewCommand(sandbox, READ_REVIEW_BASE, [], signal);
+  return result.stdout.toString("utf8").trim();
+}
+
+export async function beginSandboxReviewBase(sandbox: ReviewSandbox, signal?: AbortSignal) {
+  return (await runReviewCommand(sandbox, BEGIN_REVIEW_BASE, [], signal)).stdout;
+}
+
 export async function importSandboxReviewBase(params: {
   host: { root: string; git: Pick<WorktreeGitPolicy, "worker"> };
-  sandbox: {
-    containerWorkdir: string;
-    backend?: Pick<SandboxBackendHandle, "runShellCommand">;
-  };
+  sandbox: ReviewSandbox;
   reviewCommit: string;
-  sourcePaths?: ReadonlySet<string>;
+  source?: { paths: ReadonlySet<string>; inventory: Buffer };
   pack: Buffer;
   signal?: AbortSignal;
 }) {
-  const { host, sandbox, reviewCommit, sourcePaths, pack, signal } = params;
-  const stage = sourcePaths !== undefined;
-  const run = async (script: string, stdin?: Buffer) => {
-    const result = await sandbox.backend!.runShellCommand({
-      script,
-      allowFailure: true,
-      args: [sandbox.containerWorkdir, reviewCommit, stage ? "stage" : "preserve"],
-      stdin,
-      signal,
-    });
-    if (result.code !== 0) {
-      throw createGitHubPublicationGitError(
-        PREPARATION_FAILURE,
-        "review-base preparation",
-        { ...result, signal: null, killed: false, termination: "exit" },
-        0,
-      );
-    }
-    return result;
-  };
+  const { host, sandbox, reviewCommit, source, pack, signal } = params;
+  const stage = source !== undefined;
+  const run = (script: string, stdin?: Buffer) =>
+    runReviewCommand(sandbox, script, [reviewCommit, stage ? "stage" : "preserve"], signal, stdin);
   const selected = new Map<string, boolean>();
   let sparseRules: Buffer | undefined;
   let ignoreCase = "false";
-  if (sourcePaths) {
-    const inventory = await run(READ_REVIEW_PATHS);
-    const sparseEnd = inventory.stdout.indexOf(0);
-    const caseEnd = inventory.stdout.indexOf(0, sparseEnd + 1);
-    const rulesEnd = inventory.stdout.indexOf(0, caseEnd + 1);
-    const sparse = inventory.stdout.toString("utf8", 0, sparseEnd) || "false";
-    ignoreCase = inventory.stdout.toString("utf8", sparseEnd + 1, caseEnd) || "false";
+  if (source) {
+    const inventory = source.inventory;
+    const sourcePaths = source.paths;
+    const sparseEnd = inventory.indexOf(0);
+    const caseEnd = inventory.indexOf(0, sparseEnd + 1);
+    const rulesEnd = inventory.indexOf(0, caseEnd + 1);
+    const sparse = inventory.toString("utf8", 0, sparseEnd) || "false";
+    ignoreCase = inventory.toString("utf8", sparseEnd + 1, caseEnd) || "false";
     if (
       sparseEnd < 0 ||
       caseEnd < 0 ||
@@ -61,9 +82,9 @@ export async function importSandboxReviewBase(params: {
       );
     }
     if (sparse === "true") {
-      sparseRules = inventory.stdout.subarray(caseEnd + 1, rulesEnd);
+      sparseRules = inventory.subarray(caseEnd + 1, rulesEnd);
     }
-    for (const entry of inventory.stdout
+    for (const entry of inventory
       .subarray(rulesEnd + 1)
       .toString("utf8")
       .split("\0")) {
@@ -166,17 +187,20 @@ fi
 
 export const SANDBOX_GIT = SANDBOX_GIT_WORKSPACE + REQUIRE_NO_SANDBOX_MERGE;
 
-const READ_REVIEW_PATHS =
-  SANDBOX_GIT_WORKSPACE +
+const READ_REVIEW_BASE =
+  SANDBOX_GIT +
+  String.raw`
+git rev-parse --verify --quiet refs/openclaw/review-base || test "$?" = 1
+`;
+
+const BEGIN_REVIEW_BASE =
+  SANDBOX_GIT +
   String.raw`
 # A retry treats an installed ref as finished staging, so drop it until staging succeeds;
 # without it the retry restages.
 git update-ref -d refs/openclaw/review-base
-` +
-  REQUIRE_NO_SANDBOX_MERGE +
-  String.raw`
 sparse=$(git config --bool core.sparseCheckout || test "$?" = 1)
-if test "$sparse" = true && ! test -e "$(git rev-parse --git-path info/sparse-checkout)"; then
+if test "$sparse" = true && ! test -r "$(git rev-parse --git-path info/sparse-checkout)"; then
   sparse=false
 fi
 ignore_case=$(git config --bool core.ignoreCase || test "$?" = 1)

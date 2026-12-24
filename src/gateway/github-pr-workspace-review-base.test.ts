@@ -7,7 +7,10 @@ import { withWorktreeGitConfig } from "../agents/worktrees/checkout-git-config.j
 import { runGitBuffered, runGitBytes } from "../agents/worktrees/git.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { runCommandBuffered } from "../process/exec.js";
-import { importSandboxReviewBase } from "./github-pr-workspace-review-base.js";
+import {
+  beginSandboxReviewBase,
+  importSandboxReviewBase,
+} from "./github-pr-workspace-review-base.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 const env: NodeJS.ProcessEnv = {
@@ -88,16 +91,24 @@ async function fixture() {
       },
     },
   };
-  const install = (sourcePaths?: ReadonlySet<string>) =>
-    withWorktreeGitConfig(root, true, {}, (policy) =>
+  const install = async (sourcePaths?: ReadonlySet<string>) => {
+    const staging =
+      sourcePaths === undefined
+        ? undefined
+        : {
+            inventory: await beginSandboxReviewBase(sandbox),
+            paths: sourcePaths,
+          };
+    return await withWorktreeGitConfig(root, true, {}, (policy) =>
       importSandboxReviewBase({
         sandbox,
         reviewCommit,
-        sourcePaths,
+        source: staging,
         pack: packed.stdout,
         host: { root, git: policy },
       }),
     );
+  };
   return { root, git, command, write, source, removed, omitted, reviewCommit, install, sandbox };
 }
 
@@ -287,6 +298,29 @@ it.each(["missing", "empty"])(
   },
 );
 
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "preserves native unrestricted fallback for unreadable sparse rules",
+  async () => {
+    const f = await fixture();
+    await f.git("config", "core.sparseCheckout", "true");
+    await f.git("config", "core.sparseCheckoutCone", "false");
+    const rulesFile = path.join(f.root, ".git/info/sparse-checkout");
+    await fs.writeFile(rulesFile, "/excluded/\n");
+    await fs.chmod(rulesFile, 0o000);
+    try {
+      expect(
+        (await f.command(["sh", "-c", 'test -r "$1"', "permissions-fixture", rulesFile])).code,
+      ).toBe(1);
+      await f.write("source.txt", "unreadable rules fallback\n");
+      await f.install(new Set(["source.txt"]));
+      expect(await f.git("show", ":source.txt")).toBe("unreadable rules fallback");
+      expect(await f.git("config", "--bool", "core.sparseCheckout")).toBe("true");
+    } finally {
+      await fs.chmod(rulesFile, 0o600);
+    }
+  },
+);
+
 it("removes cached deletions without admitting new unselected source content", async () => {
   const f = await fixture();
   await fs.unlink(path.join(f.root, "source.txt"));
@@ -351,7 +385,6 @@ it("retains bounded and redacted Git diagnostics", async () => {
       },
     },
     reviewCommit: "a".repeat(40),
-    sourcePaths: new Set(),
     pack: Buffer.alloc(0),
   }).catch((error: unknown) => error);
   if (!(failure instanceof Error)) {

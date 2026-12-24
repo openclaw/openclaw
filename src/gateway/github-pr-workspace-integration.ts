@@ -19,7 +19,12 @@ import { resolveGitMetadataPath, runGit } from "../agents/worktrees/git.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { SessionGitHubPullRequestBinding } from "../config/sessions/types.js";
 import { gitNullConfigPath } from "../infra/git-exec.js";
-import { importSandboxReviewBase, SANDBOX_GIT } from "./github-pr-workspace-review-base.js";
+import {
+  beginSandboxReviewBase,
+  importSandboxReviewBase,
+  readSandboxReviewBase,
+  SANDBOX_GIT,
+} from "./github-pr-workspace-review-base.js";
 import {
   currentGitHubPublicationConfig,
   prepareGitHubPublicationRepositoryIdentity,
@@ -642,18 +647,18 @@ async function installReviewBase(
   const { owner, sandbox, signal } = workspace;
   let stage = restage;
   if (!stage) {
-    const read = await sandbox.backend!.runShellCommand({
-      script: READ_REVIEW_BASE,
-      allowFailure: true,
-      args: [sandbox.containerWorkdir],
-      signal,
-    });
-    const installed = read.code === 0 ? read.stdout.toString().trim() : "";
+    const installed = await readSandboxReviewBase(sandbox, signal);
     if (installed === reviewCommit) {
       return { mode: "local" as const, base: reviewCommit };
     }
     stage = !installed;
   }
+  const source = stage
+    ? {
+        inventory: await beginSandboxReviewBase(sandbox, signal),
+        paths: await withLocalWorkspaceProjection(owner, (state) => state.canonicalPaths()),
+      }
+    : undefined;
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-review-base-"));
   try {
     await withWorktreeGitConfig(owner.worktree.path, true, { signal }, async (git) => {
@@ -671,14 +676,11 @@ async function installReviewBase(
           "The selected review base exceeds the sandbox transfer limit; saved integration is retained.",
         );
       }
-      const sourcePaths = stage
-        ? await withLocalWorkspaceProjection(owner, (state) => state.canonicalPaths())
-        : undefined;
       await importSandboxReviewBase({
         host: { root: owner.worktree.path, git },
         sandbox,
         reviewCommit,
-        sourcePaths,
+        source,
         pack: await fs.readFile(pack),
         signal,
       });
@@ -694,10 +696,4 @@ const READ_WORKSPACE_HEAD =
   String.raw`
 git rev-parse --verify HEAD
 git status --porcelain=v2 -z --untracked-files=all
-`;
-
-const READ_REVIEW_BASE =
-  SANDBOX_GIT +
-  String.raw`
-git rev-parse --verify --quiet refs/openclaw/review-base || :
 `;

@@ -11,6 +11,7 @@ import {
   overrideCommands,
 } from "./github-publication.test-support.js";
 import { parseLocalWorkspaceSourcePaths } from "./worker-environments/local-workspace-inventory.js";
+import * as workspaceProjection from "./worker-environments/local-workspace-projection.js";
 import { withLocalWorkspaceStore } from "./worker-environments/local-workspace-store.js";
 
 describe("imported PR source refresh", () => {
@@ -314,7 +315,34 @@ describe("imported PR source refresh", () => {
       }
     },
   );
-  it.each(["index lock", "inventory response"])(
+  it("preserves a completed checkpoint and staged-only edits after a pending merge refusal", async () => {
+    const f = await fixture();
+    await f.invoke();
+    const completed = await f.guestGit("rev-parse", "refs/openclaw/review-base");
+    await fs.writeFile(path.join(f.projection, "artifact.txt"), "staged-only merge work\n");
+    await f.guestGit("add", "artifact.txt");
+    await fs.writeFile(path.join(f.projection, "artifact.txt"), "unstaged merge work\n");
+    const index = await f.guestGit("write-tree");
+    const merge = path.join(await f.guestGit("rev-parse", "--absolute-git-dir"), "MERGE_HEAD");
+    await fs.writeFile(merge, `${f.headCommit}\n`);
+    try {
+      await expect(f.invoke()).rejects.toThrow("Finish the pending sandbox Git merge");
+      const observed = await f.sandbox.backend!.runShellCommand({
+        script: "git rev-parse --verify --quiet refs/openclaw/review-base || :",
+      });
+      expect.soft(observed.stdout.toString().trim()).toBe(completed);
+    } finally {
+      await fs.rm(merge);
+    }
+    await f.invoke();
+    expect(await f.guestGit("write-tree")).toBe(index);
+    expect(await f.guestGit("show", ":artifact.txt")).toBe("staged-only merge work");
+    expect(await fs.readFile(path.join(f.projection, "artifact.txt"), "utf8")).toBe(
+      "unstaged merge work\n",
+    );
+  });
+
+  it.each(["index lock", "inventory response", "host inventory"])(
     "restages a refresh after losing its %s",
     async (fault) => {
       const f = await fixture();
@@ -331,6 +359,27 @@ describe("imported PR source refresh", () => {
       const backend = f.sandbox.backend!;
       const run = backend.runShellCommand.bind(backend);
       let lost = false;
+      const project = workspaceProjection.withLocalWorkspaceProjection;
+      const metadataFailure = vi
+        .spyOn(workspaceProjection, "withLocalWorkspaceProjection")
+        .mockImplementation((workspace, operation) =>
+          project(workspace, (state) =>
+            operation({
+              ...state,
+              canonicalPaths: async () => {
+                if (
+                  fault === "host inventory" &&
+                  !lost &&
+                  state.current().base_commit === liveBase
+                ) {
+                  lost = true;
+                  throw new Error("host canonical inventory unavailable");
+                }
+                return await state.canonicalPaths();
+              },
+            }),
+          ),
+        );
       const interruption = vi
         .spyOn(backend, "runShellCommand")
         .mockImplementation(async (command) => {
@@ -351,10 +400,15 @@ describe("imported PR source refresh", () => {
       }
       try {
         await expect(refresh()).rejects.toThrow(
-          fault === "index lock" ? "index.lock" : "lost inventory response",
+          fault === "index lock"
+            ? "index.lock"
+            : fault === "host inventory"
+              ? "host canonical inventory unavailable"
+              : "lost inventory response",
         );
       } finally {
         interruption.mockRestore();
+        metadataFailure.mockRestore();
         if (fault === "index lock") {
           await fs.rm(lock);
         }
