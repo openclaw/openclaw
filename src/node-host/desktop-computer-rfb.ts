@@ -520,6 +520,15 @@ class ComputerRfbStream extends Duplex {
     const layout = this.keys.has(0xff7e) || this.keys.has(0xfe03);
     const named = KEYS.get(symbol);
     const legacy = legacyCharacter(symbol);
+    // Unmapped X11 function and XF86 media keys still have a matching release.
+    if (
+      !named &&
+      !legacy &&
+      ((symbol >= 0xfe00 && symbol <= 0xffff) || (symbol >= 0x1008fe00 && symbol <= 0x1008ffff))
+    ) {
+      this.clipboardText = undefined;
+      return undefined;
+    }
     if (!named && !legacy && symbol > 255 && symbol < 0x01000000) {
       throw protocolError("unsupported legacy keysym");
     }

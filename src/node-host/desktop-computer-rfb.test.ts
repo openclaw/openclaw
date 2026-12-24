@@ -734,6 +734,8 @@ it.each([
   ["oversized clipboard", Buffer.from([6, 0, 0, 0, 0, 1, 0, 0]), "clipboard text exceeds"],
   ["oversized encoding list", Buffer.from([2, 0, 1, 1]), "too many encodings"],
   ["out-of-frame request", Buffer.from([3, 0, 0, 1, 0, 0, 0, 2, 0, 2]), "request bounds"],
+  ["unmatched key release", key(false, 0xff67), "key release without matching tap"],
+  ["invalid Unicode scalar", key(true, 0x0100d800), "unsupported keysym"],
   ["unsupported extension", Buffer.from([251]), "unsupported client message"],
 ])("closes visibly for %s without dispatching native input", async (_label, bytes, error) => {
   const { stream, computer } = fixture();
@@ -794,12 +796,19 @@ it("delivers overlapping physical key taps in press order through the viewer", a
   expect(stream.destroyed).toBe(false);
 });
 
-it("ignores unsupported shortcuts without losing the stream or subsequent input", async () => {
+it("ignores unsupported named keys and shortcuts without losing subsequent text or images", async () => {
   const { stream, computer } = fixture();
   await handshake(stream);
   stream.write(request);
   await frame(stream);
   const client = await viewer(stream);
+  for (const name of ["ContextMenu", "AudioVolumeMute"]) {
+    client.event("keydown", name, name);
+    client.event("keyup", name, name);
+  }
+  expect(client.wire.map((event) => event.readUInt32BE(4))).toEqual([
+    0xff67, 0xff67, 0x1008ff12, 0x1008ff12,
+  ]);
   client.event("keydown", "Control", "ControlLeft", { ctrlKey: true });
   for (const [keyValue, code] of [
     [".", "Period"],
