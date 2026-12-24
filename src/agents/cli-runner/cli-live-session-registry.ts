@@ -90,6 +90,7 @@ function isForegroundStart(context: PreparedCliRunContext): boolean {
     run.currentInboundEventKind === "user_request" ||
     (run.trigger === "user" && run.inputProvenance?.kind === "external_user");
   return (
+    run.currentInboundEventKind !== "room_event" &&
     run.lane !== AGENT_LANE_SUBAGENT &&
     (userRequest || !run.sessionEntry?.swarmCollector) &&
     run.inputProvenance?.sourceTool !== "sessions_send" &&

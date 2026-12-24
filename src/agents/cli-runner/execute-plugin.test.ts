@@ -703,6 +703,34 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(order).toEqual(["started", "submitted"]);
   });
 
+  it("keeps the reserved slot for an addressed request ahead of passive room activity", async () => {
+    vi.useFakeTimers();
+    setCapacity(64, 16);
+    const { context: owner } = await createExecution();
+    const [first] = await fillLiveSessions(owner, 31);
+    assert(first);
+    const starts: string[] = [];
+    const send = async (kind: "room_event" | "user_request") => {
+      const { context } = await createExecution({ runId: kind });
+      context.params.sessionId = kind;
+      context.params.trigger = "user";
+      context.params.currentInboundEventKind = kind;
+      context.params.inputProvenance = { kind: "external_user", sourceChannel: "discord" };
+      return runTurn(context, () => starts.push(kind), { liveSession: true });
+    };
+    const passive = send("room_event");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const addressed = send("user_request");
+    await vi.advanceTimersByTimeAsync(1_000);
+    try {
+      expect(starts).toEqual(["user_request"]);
+    } finally {
+      first.handle.close("abort");
+      await Promise.all([passive, addressed]);
+    }
+    expect(starts).toEqual(["user_request", "room_event"]);
+  });
+
   it.each([
     { gib: 8, cpus: 4, total: 16 },
     { gib: 16, cpus: 16, total: 16 },
