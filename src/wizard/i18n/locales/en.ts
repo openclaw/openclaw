@@ -725,6 +725,8 @@ export const en = {
         "OpenClaw hasn't received your Start message. Open the link and tap Start again, or skip and use a pairing code later.",
       linkOffer: "Connect your own Telegram account to @{bot} now?",
       linkOpen: "Scan the code with your phone, or open this link, then tap Start:\n{url}",
+      linkPairedUnknown:
+        "OpenClaw couldn't check who is already paired: {reason}\nSetup will continue without connecting your account. Run `openclaw doctor` afterwards, then DM your bot for a pairing code.",
       linkPrompt: "Open @{bot} in Telegram and tap Start. Then continue here.",
       linkQueueFull:
         "Too many messages are already waiting for this bot, so yours can't be seen yet.",
