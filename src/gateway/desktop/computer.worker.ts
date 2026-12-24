@@ -23,7 +23,7 @@ import {
 
 async function runComputerHost(): Promise<void> {
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  const requests = new Map<string, AbortController>();
+  const requests = new Map<string, { controller: AbortController; viewer: boolean }>();
   const operations = new Set<Promise<void>>();
   const completion = createDeferredCore();
   const desktops = createComputerHostDesktopSessions(openRegisteredNodeHostComputerDesktop);
@@ -39,29 +39,28 @@ async function runComputerHost(): Promise<void> {
       return stopping;
     }
     stopping = completion.promise;
-    if (!execution) {
-      for (const request of requests.values()) {
-        request.abort(new Error("Computer host is stopping"));
+    for (const { controller, viewer } of requests.values()) {
+      if (!execution || viewer) {
+        controller.abort(new Error("Computer host is stopping"));
       }
     }
     void (async () => {
       await startup?.catch(() => {});
       await Promise.allSettled(operations);
       try {
-        const results = await Promise.allSettled([
-          (async () => {
-            await desktops.close();
-            if (execution) {
-              await invokeRegisteredNodeHostCommand(
-                "computer.act",
-                JSON.stringify({ action: "__close_execution", ...execution }),
-              );
-            }
-            await notifyRegisteredNodeHostCommandDisconnect();
-          })(),
+        const owners = await Promise.allSettled([
+          desktops.close(),
+          execution &&
+            invokeRegisteredNodeHostCommand(
+              "computer.act",
+              JSON.stringify({ action: "__close_execution", ...execution }),
+            ),
+        ]);
+        const providers = await Promise.allSettled([
+          notifyRegisteredNodeHostCommandDisconnect(),
           Promise.resolve().then(() => stopWatching?.()),
         ]);
-        throwIfSettledRejected(results, "Computer host cleanup failed");
+        throwIfSettledRejected([...owners, ...providers], "Computer host cleanup failed");
       } finally {
         input.close();
         requestExitAfterOneShotOutput();
@@ -90,7 +89,7 @@ async function runComputerHost(): Promise<void> {
       return;
     }
     if (message.type === "cancel") {
-      requests.get(message.id)?.abort(new Error("Computer invocation cancelled"));
+      requests.get(message.id)?.controller.abort(new Error("Computer invocation cancelled"));
       return;
     }
     if (message.type === "start") {
@@ -137,7 +136,8 @@ async function runComputerHost(): Promise<void> {
       return;
     }
     const controller = new AbortController();
-    requests.set(request.id, controller);
+    const viewer = request.command.startsWith("desktop.");
+    requests.set(request.id, { controller, viewer });
     const operation = (async () => {
       try {
         await startup;
@@ -145,7 +145,7 @@ async function runComputerHost(): Promise<void> {
         if (stopping) {
           throw new Error("Computer host is stopping");
         }
-        const payload = request.command.startsWith("desktop.")
+        const payload = viewer
           ? await desktops.invoke(request.command, request.paramsJSON, controller.signal)
           : await invokeRegisteredNodeHostCommand(request.command, request.paramsJSON, undefined, {
               signal: controller.signal,

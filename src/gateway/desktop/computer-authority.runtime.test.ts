@@ -369,6 +369,7 @@ it.each(["sync", "async", "reject"] as const)(
       label: "Synthetic computer",
       generation: "fixture-generation",
     };
+    const withViewer = cleanupMode === "async";
     const lifecycleFile = state.path("provider-lifecycle.txt");
     fs.writeFileSync(
       fixture.runtimeSource,
@@ -383,6 +384,7 @@ module.exports = {
   register: (api) => registerComputerUseProvider(api, {
       id: ${JSON.stringify(pluginId)},
       label: "Synthetic computer",
+      supportsRevocableDesktop: true,
       isAvailable: () => true,
       watchAvailability: () => () => {
         record("watch-stop:start");
@@ -399,10 +401,27 @@ module.exports = {
       capabilities: () => (${JSON.stringify(computerCapabilities(provider))}),
       async openExecution({ executionId, sessionKey }) {
         record("open:" + executionId);
+        const queued = Promise.withResolvers();
+        const afterStop = Promise.withResolvers();
         return {
           async snapshot() { return JSON.stringify({ format: "png", base64: "c3ludGhldGljLXBpeGVscw==" }); },
-          async act(paramsJSON) {
+          async act(paramsJSON, signal, assertAuthority) {
             const params = JSON.parse(paramsJSON);
+            if (assertAuthority) {
+              record("viewer:queued");
+              queued.resolve();
+              await afterStop.promise;
+              try {
+                assertAuthority();
+                record("viewer:effect");
+              } catch (error) {
+                record("viewer:cancelled");
+                throw error;
+              }
+            } else if (${JSON.stringify(withViewer)}) {
+              await queued.promise;
+              process.stdin.once("data", afterStop.resolve);
+            }
             return JSON.stringify({ ok: true, action: params.action, details: { executionId, sessionKey } });
           },
           async close(reason) { record("close:" + reason); },
@@ -427,6 +446,7 @@ module.exports = {
     });
     const executionId = "123e4567-e89b-42d3-a456-426614174000";
     const invocation = { sessionKey: "fixture-session", assertCurrent: () => {} };
+    let pending: Promise<PromiseSettledResult<unknown>[]> | undefined;
     try {
       expect((await child.ready).provider).toEqual(provider);
       await expect(
@@ -436,6 +456,17 @@ module.exports = {
           params: { executionId },
         }),
       ).resolves.toEqual({ format: "png", base64: "c3ludGhldGljLXBpeGVscw==" });
+      if (withViewer) {
+        const desktopId = "123e4567-e89b-42d3-a456-426614174001";
+        await child.invoke({ ...invocation, command: "desktop.open", params: { desktopId } });
+        pending = Promise.allSettled([
+          child.invoke({
+            ...invocation,
+            command: "desktop.act",
+            params: { desktopId, params: { action: "left_click", x: 3, y: 4 } },
+          }),
+        ]);
+      }
       await expect(
         child.invoke({
           ...invocation,
@@ -455,10 +486,14 @@ module.exports = {
         await closing;
       }
     }
+    if (pending) {
+      expect(await pending).toMatchObject([{ status: "rejected" }]);
+    }
     expect(child.isCurrent()).toBe(false);
     expect(fs.readFileSync(lifecycleFile, "utf8").trim().split("\n")).toEqual([
       `runtime:${process.execPath}`,
       `open:${executionId}`,
+      ...(withViewer ? ["viewer:queued", "viewer:cancelled"] : []),
       "close:completion",
       "watch-stop:start",
       "watch-stop:done",
