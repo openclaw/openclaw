@@ -151,6 +151,7 @@ export function retireDeferredPluginSessionImport(
 export async function prepareRetainedSessionImport(
   params: Parameters<typeof archiveConflictingRetainedSessionSources>[0] & {
     mode: DoctorSessionSqliteMode;
+    retainForRollback?: boolean;
     integrityCheck?: "quick" | "full";
   },
   report: DoctorSessionSqliteTargetReport,
@@ -303,7 +304,7 @@ export async function prepareRetainedSessionImport(
   ) {
     appendRetainedIndexComparison(params, issues);
   }
-  if (emptySources.size) {
+  if (emptySources.size && !params.retainForRollback) {
     await archiveConflictingRetainedSessionSources(
       { ...params, verifiedEmpty: true },
       emptySources,

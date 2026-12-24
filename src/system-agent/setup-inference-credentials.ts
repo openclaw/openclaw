@@ -30,7 +30,7 @@ import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import { resolveProviderInstallCatalogEntry } from "../plugins/provider-install-catalog.js";
 import type { ProviderAuthResult, ProviderPlugin } from "../plugins/types.js";
-import { WizardCancelledError } from "../wizard/prompts.js";
+import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
 import { createQuickstartNotePrompter } from "./setup-apply.js";
 import {
   findSetupCredentialChoice,
@@ -92,6 +92,7 @@ export function selectSetupCredential(
 }
 
 export async function isSetupCredentialReplacement(params: {
+  agentId?: string;
   provider: string;
   baseConfig: OpenClawConfig;
   agentDir: string;
@@ -114,7 +115,7 @@ export async function isSetupCredentialReplacement(params: {
     parseInferenceRef(
       resolveAgentEffectiveModelPrimary(
         params.baseConfig,
-        resolveAmbientOwnerAgentId(params.baseConfig),
+        params.agentId ?? resolveAmbientOwnerAgentId(params.baseConfig),
       ) ?? "",
     ).provider === provider
   );
@@ -123,8 +124,10 @@ export async function isSetupCredentialReplacement(params: {
 export async function saveSetupCredential(
   params: SaveSetupCredentialParams,
 ): Promise<{ profile: ProviderAuthResult["profiles"][number]; config: OpenClawConfig }> {
+  const agentId = params.agentId ?? resolveAmbientOwnerAgentId(params.baseConfig);
   const replacement = await isSetupCredentialReplacement({
     ...params,
+    agentId,
     provider: params.profile.credential.provider,
   });
   const candidate = {
@@ -142,7 +145,7 @@ export async function saveSetupCredential(
       ? projectSetupConfigChanges(params.sourceConfig, params.baseConfig, prepared)
       : prepared,
     modelRef: params.modelRef,
-    agentId: resolveAmbientOwnerAgentId(params.baseConfig),
+    agentId,
     profileId: candidate.profileId,
     credential: candidate.credential,
     pluginId: params.pluginId,
@@ -271,6 +274,7 @@ async function stagePreparedCandidate(
   }
   if (profile && params.credentialState === "new") {
     const saved = await saveSetupCredential({
+      agentId: ctx.routeAgentId,
       profile,
       config: preparedConfig,
       baseConfig: ctx.snapshot.runtimeConfig ?? ctx.snapshot.config,
@@ -299,6 +303,7 @@ async function stagePreparedCandidate(
     modelRef,
     sourceModelRef: resolvedModel,
     agentId: ctx.routeAgentId,
+    agentDir: ctx.agentDir,
     profileId: profile?.profileId,
     credential: profile?.credential,
     pluginId,
@@ -846,7 +851,7 @@ export async function stageProviderAuthCandidate(
           pendingPluginInstalls: config.plugins?.installs,
         });
       } catch (error) {
-        if (error instanceof WizardCancelledError) {
+        if (error instanceof WizardCancelledError || error instanceof WizardNavigationError) {
           throw error;
         }
         if (error instanceof SetupInferenceCancelledError || params.signal?.aborted) {

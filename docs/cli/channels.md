@@ -40,7 +40,7 @@ openclaw channels dead-letters list --channel telegram --account default
 
 `--json` includes `label`, `origin`, accounts, and install state for each channel, and `docsPath` for official channels.
 
-If you set `channels.<id>.enabled` to `false`, the channel stays in the list, but its plugin is not started and the agent does not see its tools.
+For installed plugins, setting `channels.<id>.enabled` to `false` keeps saved named accounts listed. Other saved settings get a disabled channel row, not an assumed default account. JSON lists saved names with `enabled: false`. Environment variables and old logins add no accounts; the plugin and its tools stay off. Disabled settings for missing plugins remain omitted.
 
 ## Status and logs
 
@@ -63,10 +63,12 @@ A dead letter is an incoming message that OpenClaw could not process after sever
 
 ```bash
 openclaw channels dead-letters list --channel telegram --account default
-openclaw channels dead-letters list --channel telegram --account default --json
+openclaw channels dead-letters list --channel telegram --account default --limit 250 --json
 ```
 
 The list shows event IDs, failure reasons, attempts, and ages. `--json` also prints the message content. Without `--account`, the `default` account is used.
+
+`list` returns at most 100 events by default. If `openclaw health` reports more failures for that account, an event you are looking for may be missing; raise `--limit` to include it. The limit applies to text and JSON output.
 
 Fix the cause, then queue the event again:
 

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { fstatSync, lstatSync, realpathSync, type BigIntStats } from "node:fs";
+import { fstatSync, lstatSync, opendirSync, realpathSync, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -664,16 +664,31 @@ export async function scanActualWorkspaceManifest(
       }
       batch.length = 0;
     };
-    for await (const directoryEntry of await fs.opendir(absoluteDirectory)) {
-      const name = directoryEntry.name;
-      const relative = relativeDirectory ? `${relativeDirectory}/${name}` : name;
-      checkTraversal(relative);
-      if (!relativeDirectory && name === ".git") {
-        continue;
+    const directory = isMainThread
+      ? await fs.opendir(absoluteDirectory)
+      : opendirSync(absoluteDirectory);
+    try {
+      for (;;) {
+        const entry = isMainThread ? await directory.read() : directory.readSync();
+        if (!entry) {
+          break;
+        }
+        const name = entry.name;
+        const relative = relativeDirectory ? `${relativeDirectory}/${name}` : name;
+        checkTraversal(relative);
+        if (!relativeDirectory && name === ".git") {
+          continue;
+        }
+        batch.push(relative);
+        if (batch.length === discoveryBatchSize) {
+          await scanBatch();
+        }
       }
-      batch.push(relative);
-      if (batch.length === discoveryBatchSize) {
-        await scanBatch();
+    } finally {
+      if (isMainThread) {
+        await directory.close();
+      } else {
+        directory.closeSync();
       }
     }
     if (batch.length) {

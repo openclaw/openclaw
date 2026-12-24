@@ -14,6 +14,7 @@ import {
 import { requestSessionCommunicationApproval } from "../../gateway/session-communication-approval.js";
 import { withSessionSendDelivery } from "../../gateway/session-send-delivery.js";
 import { resolveSessionChildController } from "../../gateway/session-utils-core.js";
+import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
@@ -70,7 +71,6 @@ export async function prepareSessionsSendCommunication(params: {
   dispatchMessage?: string;
   senderPermissionLabel?: string;
   allowWorkerMessage?: boolean;
-  revisionOf?: string;
   inputProvenance?: InputProvenance;
   access?: {
     sandboxed?: boolean;
@@ -435,30 +435,17 @@ export async function prepareSessionsSendCommunication(params: {
       !worker.incognito &&
       !worker.sandbox
         ? captureOrchestratorGrant(
-            {
-              requesterAgentIdOverride: params.source.agentId,
-              agentSessionKey: params.source.sessionKey,
-              requesterTurnRunId: run.runId,
-              expectedParentSessionId: params.source.entry?.sessionId,
-            },
+            { agentId: params.source.agentId, sessionKey: params.source.sessionKey },
             context,
-            {
-              source: params.source,
-              target: currentTarget,
-              caller,
-              revisionOf: params.revisionOf,
-            },
           )
         : undefined;
     const ownerRequest =
-      run &&
-      grant?.matchesCaller(caller) &&
-      grant.isEligibleInput() &&
+      grant &&
       worker &&
       sessionIsolationProfileId(worker.createdActor) === grant.profileId &&
       (!worker.owner ||
         (worker.owner.actor.type === "human" && worker.owner.actor.id === grant.profileId))
-        ? grant.commitGuard(run.runId, params.signal)
+        ? grant.commitGuard(params.signal)
         : undefined;
     if (requireOwner && !ownerRequest) {
       throw new SessionCommunicationDeniedError(asUserRefusal);
@@ -494,6 +481,12 @@ export async function prepareSessionsSendCommunication(params: {
         assertCurrent: () => {
           assertSource();
           assertTask();
+          if (
+            caller?.approvalAuthority &&
+            !validateAgentRunDelegatedAuthority(caller.approvalAuthority)
+          ) {
+            throw new Error("Session communication requires valid delegated approval authority.");
+          }
           if (dirty || changedBindings.size > 0) {
             throw new Error("Session communication state changed before approval.");
           }
@@ -552,9 +545,6 @@ export async function prepareSessionsSendCommunication(params: {
       await approve(approval);
     }
     ownerRequest?.();
-    if (grant?.consumeReview && !grant.consumeReview()) {
-      throw new SessionCommunicationDeniedError(asUserRefusal);
-    }
     const inputProvenance: InputProvenance | undefined = ownerRequest
       ? { kind: "external_user", sourceTool: "sessions_send" }
       : params.inputProvenance;

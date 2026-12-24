@@ -37,6 +37,7 @@ export function fingerprintPreparedModelCatalogPluginContext(
   return fingerprintPreparedRuntimeFacts({
     config: fingerprintPreparedModelCatalogConfig(value.input.config),
     sourceConfigForSecrets: fingerprintPreparedModelCatalogConfig(value.sourceConfigForSecrets),
+    defaultedModelInputs: value.defaultedModelInputs,
     configResolutionFacts: value.configResolutionFacts,
     sourceConfigResolutionFacts: value.sourceConfigResolutionFacts,
     env: value.input.env,
