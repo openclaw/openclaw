@@ -96,6 +96,8 @@ export async function repairReservedIncognitoSessionKeys(params: {
   );
   const journalRenames = sharedState?.renames ?? [];
   const occupiedKeys = sharedState?.occupiedKeys ?? new Set<string>();
+  const currentKeys = new Set<string>();
+  const formerDirectoryKeys = new Set<string>();
   let hasPostgresAgent = agentEngineInput() !== undefined;
   let inspectionFailed = false;
   for (const { target, databaseOptions } of targets) {
@@ -114,12 +116,19 @@ export async function repairReservedIncognitoSessionKeys(params: {
     if (!operation.ok) {
       inspectionFailed = true;
     } else if (operation.value.found) {
+      const storeKeys = target.formerDirectory ? formerDirectoryKeys : currentKeys;
       for (const key of operation.value.value) {
         occupiedKeys.add(key);
+        storeKeys.add(key);
       }
     }
   }
-  const reservedKeys = new Set([...occupiedKeys].filter(isIncognitoSessionKey));
+  const reservedKeys = new Set(
+    [...occupiedKeys].filter(
+      (key) =>
+        isIncognitoSessionKey(key) && (currentKeys.has(key) || !formerDirectoryKeys.has(key)),
+    ),
+  );
   const pendingKeys = new Set(reservedKeys);
   for (const rename of journalRenames) {
     pendingKeys.add(rename.from);
@@ -160,6 +169,9 @@ export async function repairReservedIncognitoSessionKeys(params: {
     { operationLabel: "doctor.rename-reserved-incognito-shared-state-keys" },
   );
   for (const { target, databaseOptions } of targets) {
+    if (target.formerDirectory) {
+      continue;
+    }
     const wasOpen = isOpenClawAgentDatabaseOpen(target.sqlitePath);
     try {
       runOpenClawAgentWriteTransaction(

@@ -1,4 +1,4 @@
-import { createOpenClawAgentDatabasePathMatcher } from "../../state/openclaw-agent-db.paths.js";
+import { createAgentDatabaseOwnerIndex } from "../../state/agent-database-path-discovery.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import {
@@ -15,8 +15,7 @@ export function createFormerDirectoryOwnerResolver(
   registry: SessionStoreRegistryRead | undefined,
 ) {
   const configured = new Set(listConfiguredSessionStoreAgentIds(cfg));
-  const isSameDatabasePath = createOpenClawAgentDatabasePathMatcher();
-  let rows: ReturnType<typeof readSessionStoreRegistryRows> | undefined;
+  let ownerForPath: ReturnType<typeof createAgentDatabaseOwnerIndex> | undefined;
   return (target: SessionStoreTarget, sqlitePath: string): string | undefined => {
     if (
       configured.has(target.agentId) ||
@@ -24,15 +23,15 @@ export function createFormerDirectoryOwnerResolver(
     ) {
       return undefined;
     }
-    rows ??= readSessionStoreRegistryRows(registry, env);
-    const agentId = rows.find((row) => isSameDatabasePath(row.path, sqlitePath))?.agentId;
+    ownerForPath ??= createAgentDatabaseOwnerIndex(readSessionStoreRegistryRows(registry, env));
+    const agentId = ownerForPath(sqlitePath);
     if (!agentId || agentId === target.agentId) {
       return undefined;
     }
     const verified = resolveSqliteTargetFromSessionStorePath(sqlitePath, {
       agentId,
       env,
-      registeredDatabases: rows,
+      registeredDatabases: [{ agentId, path: sqlitePath }],
     });
     return verified.agentId === agentId ? agentId : undefined;
   };

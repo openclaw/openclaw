@@ -71,8 +71,7 @@ export async function runWriteConfigHealth(
   const { logConfigUpdated } = await import("../config/logging.js");
   const { shortenHomePath } = await import("../utils.js");
   const providerRenames = ctx.configResult.providerRenames ?? [];
-  const { providerRenamePending, configResultWritePending, shouldWriteConfig } =
-    planConfigWrite(ctx);
+  let { providerRenamePending, configResultWritePending, shouldWriteConfig } = planConfigWrite(ctx);
   if (resolveIsConfigReadOnly(ctx.env ?? process.env)) {
     if (shouldWriteConfig) {
       const { reportDoctorExternalConfigRepairs } = await import("./doctor-external-config.js");
@@ -86,6 +85,24 @@ export async function runWriteConfigHealth(
   if (shouldWriteConfig && shouldSkipLegacyUpdateDoctorConfigWrite(ctx.env ?? process.env)) {
     ctx.runtime.log("Skipping doctor config write during legacy update handoff.");
     return false;
+  }
+  if (providerRenamePending) {
+    const { listDeferredProviderRenameStores } =
+      await import("../commands/doctor/shared/codex-route-session-repair.js");
+    const deferredStores = await listDeferredProviderRenameStores({
+      cfg: ctx.cfg,
+      providerRenames,
+      env: ctx.env,
+    });
+    if (deferredStores.length > 0) {
+      const names = providerRenames.map(({ from, to }) => `${from} to ${to}`).join(", ");
+      const warning = `Kept the old model provider name (${names} not applied): ${deferredStores.join(", ")} still uses it, and Doctor cannot update that database because it is under a former agent directory and has outdated session keys. Other repairs continue. To finish the rename, back up that agent directory, move it out of the state directory, and rerun openclaw doctor --fix.`;
+      note(warning, "Doctor warnings");
+      recordDoctorHealthWarnings(ctx, [], [warning]);
+      delete ctx.configResult.providerRenames;
+      ({ providerRenamePending, configResultWritePending, shouldWriteConfig } =
+        planConfigWrite(ctx));
+    }
   }
   if (providerRenamePending) {
     const { maybeRepairCodexSessionRoutes } =

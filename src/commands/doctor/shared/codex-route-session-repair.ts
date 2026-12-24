@@ -20,6 +20,7 @@ import {
   scanDoctorSessionEntriesStrict,
   scanDoctorSessionEntriesTolerant,
 } from "../../../config/sessions/session-accessor.js";
+import type { DoctorSessionScanScope } from "../../../config/sessions/session-accessor.sqlite-canonical-inventory.js";
 import { SessionCanonicalKeyMigrationRequiredError } from "../../../config/sessions/session-canonical-key-error.js";
 import { prepareSqliteTargetFromSessionStorePath } from "../../../config/sessions/session-sqlite-target.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
@@ -512,6 +513,48 @@ function resolveVerifiedSessionAuthProfileIdMap(params: {
   );
 }
 
+function hasProviderRenameSessionRoutes(
+  scope: DoctorSessionScanScope,
+  providerRenames: readonly ProviderRename[],
+): boolean {
+  let found = false;
+  scanDoctorSessionEntriesTolerant(scope, ({ entry, sessionKey }) => {
+    found ||=
+      repairCodexSessionStoreRoutes({
+        store: { [sessionKey]: structuredClone(entry) },
+        providerRenameOnly: true,
+        providerRenames,
+      }).length > 0;
+  });
+  return found;
+}
+
+export async function listDeferredProviderRenameStores(params: {
+  cfg: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
+  providerRenames: readonly ProviderRename[];
+}): Promise<string[]> {
+  const env = params.env ?? process.env;
+  await getActiveOpenClawStateDatabaseReadSnapshotAsync({ env });
+  return resolveDoctorModelSessionTargets(params.cfg, env).flatMap((target) => {
+    const scope = { ...target, env };
+    if (!target.formerDirectory) {
+      return [];
+    }
+    try {
+      scanDoctorSessionEntriesStrict(scope, () => {});
+      return [];
+    } catch (error) {
+      if (!(error instanceof SessionCanonicalKeyMigrationRequiredError)) {
+        throw error;
+      }
+      return hasProviderRenameSessionRoutes(scope, params.providerRenames)
+        ? [target.storePath]
+        : [];
+    }
+  });
+}
+
 export async function maybeRepairCodexSessionRoutes(params: {
   cfg: OpenClawConfig;
   preMigrationCfg?: OpenClawConfig;
@@ -671,9 +714,14 @@ export async function maybeRepairCodexSessionRoutes(params: {
       ) {
         throw error;
       }
-      warnings.push(
-        `- Left model routes unchanged in ${target.storePath}, a database under a former agent directory with outdated session keys.`,
-      );
+      if (
+        !params.providerRenameOnly ||
+        hasProviderRenameSessionRoutes(sessionScope, providerRenames ?? [])
+      ) {
+        warnings.push(
+          `- Left model routes unchanged in ${target.storePath}, a database under a former agent directory with outdated session keys.`,
+        );
+      }
       return [];
     }
     const hasLegacyStore =

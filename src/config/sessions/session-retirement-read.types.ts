@@ -6,6 +6,7 @@ import type {
 
 export type SessionRetirementReadOperation =
   | { operation: "keys"; ordered?: true }
+  | { operation: "agent-key"; agentId: string }
   | {
       operation: "comparison-claims";
       store: PhysicalStore;
@@ -22,4 +23,5 @@ export type SessionRetirementReadWorkerInput = {
 
 export type SessionRetirementReadResult =
   | { operation: "keys"; keys: string[] }
+  | { operation: "agent-key"; key?: string }
   | { operation: "comparison-claims"; claims: SessionComparisonClaim[] };

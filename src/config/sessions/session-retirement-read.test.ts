@@ -109,6 +109,22 @@ it("lists workspace keys off-thread and rejects a captured absence after a forei
   await expect(readAlias.read({ operation: "keys" })).rejects.toThrow("identity changed");
 });
 
+it.each([
+  ["agent:main:chat", "agent:main:chat"],
+  ["agent:main!:chat", "agent:main!:chat"],
+  ["agent:-main:chat", "agent:-main:chat"],
+  ["agent:mainframe:chat", undefined],
+  ["agent:Main:chat", undefined],
+  ["main", undefined],
+])("finds the agent key among %j without listing keys", async (key, expected) => {
+  const fixture = setup();
+  for (const other of ["agent:main-2:a", "agent:ops:a", "agent:ops:b", "agent:zeta:a", key]) {
+    fixture.seed(other);
+  }
+  const result = await fixture.reader().read({ operation: "agent-key", agentId: "main" });
+  expect(result.key).toBe(expected);
+});
+
 it("retains missing stores while another legacy store is read", async () => {
   const fixture = setup();
   fixture.seed("agent:main:chat", "main");

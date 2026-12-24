@@ -2,6 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  databasePath,
+  readClaim,
+  seedClaim,
+} from "../config/sessions/legacy-main-session-migration.test-support.js";
 import { listSessionEntriesCore as listEntries } from "../config/sessions/session-accessor.js";
 import { loadExactSessionEntryReadOnly as loadEntry } from "../config/sessions/session-accessor.sqlite-exact-read.js";
 import { deriveSessionPredicateColumns } from "../config/sessions/session-predicate-columns.js";
@@ -31,6 +36,7 @@ function readEntry(sql: ReturnType<typeof sessionSqlFixture>, key: string): unkn
   return JSON.parse(row.entry_json);
 }
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await closeAgentDatabases();
   closeAgentHandles();
   await closeStateDatabaseForTest();
@@ -38,6 +44,49 @@ afterEach(async () => {
 });
 
 describe("doctor reserved incognito session key repair", () => {
+  it.each([false, true])(
+    "keeps reserved keys in a former agent directory (also current: %s)",
+    async (alsoCurrent) => {
+      const { stateDir, env } = createState("openclaw-doctor-incognito-former-");
+      vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+      const key = "agent:scribe:dashboard:incognito-closed";
+      const renamed = "agent:scribe:dashboard:legacy-incognito-closed";
+      const claimAt = (directory: string) => ({
+        databaseAgentId: "scribe",
+        databasePath: databasePath(stateDir, directory),
+        key,
+      });
+      const former = claimAt("former");
+      const current = claimAt("scribe");
+      seedClaim({ ...former, entry: { sessionId: "historical", updatedAt: 1 } });
+      seedClaim({
+        ...current,
+        key: alsoCurrent ? key : "agent:scribe:main",
+        entry: { sessionId: "current", updatedAt: 1 },
+      });
+      writeConfigMachineState("tui.lastSession.scribe", key, { env });
+      const before = readClaim(former);
+      const params = { cfg: { agents: { entries: { scribe: {} } } }, env };
+      const count = alsoCurrent ? 1 : 0;
+
+      expect(await repairKeys({ ...params, apply: false })).toEqual({ found: count, repaired: 0 });
+      expect(await repairKeys({ ...params, apply: true })).toEqual({
+        found: count,
+        repaired: count,
+      });
+
+      expect(readClaim(former)).toEqual(before);
+      expect(readClaim({ ...former, key: renamed })).toBeFalsy();
+      expect(readClaim({ ...current, key: renamed })?.entry.sessionId).toBe(
+        alsoCurrent ? "current" : undefined,
+      );
+      expect(readConfigMachineState<string>("tui.lastSession.scribe", { env })).toBe(
+        alsoCurrent ? renamed : key,
+      );
+      expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 0, repaired: 0 });
+    },
+  );
+
   it("renames durable collisions and every key-bearing linkage idempotently", async () => {
     const { stateDir, env } = createState("openclaw-doctor-incognito-key-");
     const database = openAgentDatabase({ agentId: "main", env });

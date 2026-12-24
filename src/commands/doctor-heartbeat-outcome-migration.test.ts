@@ -1,6 +1,10 @@
 import path from "node:path";
 import type { Compilable } from "kysely";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  readClaim,
+  seedClaim,
+} from "../config/sessions/legacy-main-session-migration.test-support.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import {
@@ -25,7 +29,10 @@ import { migrateHeartbeatOutcomes } from "./doctor-heartbeat-outcome-migration.j
 import { insertLegacySession } from "./doctor-session-canonical-keys.test-support.js";
 
 const roots = useSessionStoreTempDirs(afterEach, "doctor-outcomes-");
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 async function fixture(store: "canonical" | "shared" | "partitioned" = "canonical") {
   const root = roots.make();
@@ -87,6 +94,43 @@ async function fixture(store: "canonical" | "shared" | "partitioned" = "canonica
 }
 
 describe("Doctor pending heartbeat context", () => {
+  it("leaves an outcome in a former agent directory and imports the current one", async () => {
+    const f = await fixture();
+    vi.stubEnv("OPENCLAW_STATE_DIR", f.env.OPENCLAW_STATE_DIR);
+    const former = {
+      databaseAgentId: "main",
+      databasePath: path.join(
+        f.env.OPENCLAW_STATE_DIR,
+        "agents",
+        "former",
+        "agent",
+        "openclaw-agent.sqlite",
+      ),
+      key: "agent:main:retained",
+    };
+    seedClaim({ ...former, entry: { sessionId: "retained", updatedAt: f.now } });
+    const historical = openOpenClawAgentDatabase({
+      agentId: "main",
+      env: f.env,
+      path: former.databasePath,
+    }).db;
+    executeSqliteQuerySync(
+      historical,
+      getNodeSqliteKysely<Pick<DB, "heartbeat_outcomes">>(historical)
+        .insertInto("heartbeat_outcomes")
+        .values({ ...f.row, session_key: former.key, run_session_key: former.key }),
+    );
+    const before = readClaim(former);
+
+    await migrateHeartbeatOutcomes(f.cfg, f.env);
+
+    expect(f.pending()).toEqual([]);
+    expect(readClaim(former)).toEqual(before);
+    expect(historical.prepare("SELECT session_key FROM heartbeat_outcomes").all()).toEqual([
+      { session_key: former.key },
+    ]);
+  });
+
   it("imports each logical agent's outcome from one shared physical store", async () => {
     const f = await fixture("shared");
     const ops = { ...f.scope, agentId: "ops", sessionKey: "agent:ops:main" };

@@ -64,7 +64,9 @@ export function captureSessionRetirementReader(
     if (!identity.key.startsWith("file:")) {
       return request.operation === "keys"
         ? { operation: "keys", keys: [] }
-        : { operation: "comparison-claims", claims: [] };
+        : request.operation === "agent-key"
+          ? { operation: "agent-key" }
+          : { operation: "comparison-claims", claims: [] };
     }
     return withSessionHistoryWorkerDatabase(
       database,

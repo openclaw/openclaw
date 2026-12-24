@@ -113,11 +113,39 @@ describe("legacy main session migration", () => {
       }
 
       expect(claims.map(readClaim)).toEqual(before);
+      const reads = recordRetirementReads();
       await expect(migrate(fixture, "detect")).resolves.toMatchObject({
         ledgerComplete: complete,
       });
+      expect(reads.filter((read) => read.operation !== "agent-key")).toEqual([]);
     },
   );
+
+  it("inspects registered former directories linearly", async () => {
+    const inspectionCounts: number[] = [];
+    for (const size of [8, 16]) {
+      const fixture = createFixture({ agents: { entries: { scribe: {} } } });
+      const paths = new Set(
+        Array.from({ length: size }, (_, index) =>
+          databasePath(fixture.stateDir, `former-${index}`),
+        ),
+      );
+      for (const pathname of paths) {
+        seedClaim({ ...claim("scribe", pathname), events: [] });
+      }
+      await closeOpenClawAgentDatabasesAsync();
+      const realpath = vi.spyOn(fs.realpathSync, "native");
+      try {
+        await expect(migrate(fixture)).resolves.toMatchObject({ complete: true });
+        inspectionCounts.push(
+          realpath.mock.calls.filter(([pathname]) => paths.has(String(pathname))).length,
+        );
+      } finally {
+        realpath.mockRestore();
+      }
+    }
+    expect(inspectionCounts[1]).toBeLessThanOrEqual(inspectionCounts[0]! * 2);
+  });
 
   it("migrates an in-place alias atomically to the owner key", async () => {
     const storePath = path.join(tempDirs.make("in-place-migration-"), "sessions.sqlite");

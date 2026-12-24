@@ -97,6 +97,15 @@ async function importHeartbeatOutcomes(cfg: OpenClawConfig, env: NodeJS.ProcessE
     if (!read.found) {
       continue;
     }
+    if (target.formerDirectory) {
+      if (read.value.length > 0) {
+        note(
+          `Left ${read.value.length} pending heartbeat outcome(s) in ${target.sqlitePath}, a database under a former agent directory.`,
+          "Doctor warnings",
+        );
+      }
+      continue;
+    }
     const source = resolveSqliteTargetFromSessionStorePath(target.storePath, {
       agentId: target.agentId,
       env,
