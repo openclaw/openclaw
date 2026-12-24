@@ -76,7 +76,14 @@ export function createRuntimeUpdateRecoverySteps(params: {
 export const UPDATE_ACTIVATION_TIMEOUT_REASON = "update-activation-timeout";
 export const UPDATE_FOREIGN_DESTINATION_REASON = "global-install-foreign-destination";
 export const UPDATE_GLOBAL_PERMISSION_REASON = "global-install-permission-denied";
+export const LAUNCHER_NODE_UNAVAILABLE = {
+  reason: "launcher-node-unavailable",
+  message:
+    "The Gateway launcher can no longer run its Node.js executable. Restart the Gateway with the current Node.js, then retry the update.",
+} as const;
+
 export const UPDATE_ENVIRONMENT_FAILURE_REASONS: ReadonlySet<string> = new Set([
+  LAUNCHER_NODE_UNAVAILABLE.reason,
   "node-runtime-preflight",
   "preflight-node-runtime-incompatible",
   "source-artifact-ownership",
@@ -102,6 +109,7 @@ export function formatUpdateActivationTimeoutGuidance(
 }
 
 export const UPDATE_INSTALL_SKIP_GUIDANCE: Readonly<Record<string, string>> = {
+  [LAUNCHER_NODE_UNAVAILABLE.reason]: LAUNCHER_NODE_UNAVAILABLE.message,
   "external-supervisor-update-required":
     "This Gateway is managed by an external supervisor. Use your server or deployment's update workflow to update OpenClaw and restart the Gateway. The OpenClaw app and `openclaw update` cannot update this installation. No package changes or Gateway restart were attempted.",
   "container-image-install":

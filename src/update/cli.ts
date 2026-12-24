@@ -34,6 +34,7 @@ import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
+import { settleRefusedUpdateRestart } from "../infra/update-run-trial.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
@@ -416,7 +417,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       channelWritten ||= Boolean(pin && channelChanged);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
-      const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
+      const restart = await requestLocalGatewayRestart(deadline, restartConnection, record).catch(
         (error: unknown) => {
           if (error === deadline.expired) {
             return null;
@@ -424,10 +425,12 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           throw error;
         },
       );
-      if (connection) {
+      if (restart && "runId" in restart) {
+        record = restart;
+      } else if (restart) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
-        record = await followRun(record.runId, connection, logProgress, deadline, record);
+        record = await followRun(record.runId, restart, logProgress, deadline, record);
         if (record && releaseAdmission) {
           record = { ...record, origin: { ...record.origin, releaseAdmission } };
         }
@@ -543,7 +546,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
 async function requestLocalGatewayRestart(
   deadline: ReleaseUpdateDeadline,
   prepared?: RestartConnection | null,
-): Promise<RestartConnection | null> {
+  pending?: UpdateRunRecord,
+): Promise<RestartConnection | UpdateRunRecord | null> {
   requireUpdateBudget(deadline);
   const connection =
     prepared === undefined ? await prepareLocalGatewayRestartConnection() : prepared;
@@ -551,7 +555,7 @@ async function requestLocalGatewayRestart(
     return null;
   }
   try {
-    const response = await callGatewayBeforeDeadline<{ ok: boolean }>(deadline, {
+    const response = await callGatewayBeforeDeadline<{ ok: boolean; code?: string }>(deadline, {
       ...connection,
       method: "gateway.restart.request",
       params: { reason: "update.run" },
@@ -559,7 +563,7 @@ async function requestLocalGatewayRestart(
       prepareDispatchCurrent: releaseOpenClawStateDatabaseCustody,
     });
     if (!response.ok) {
-      throw new Error("The Gateway refused to restart into the prepared release.");
+      return await settleRefusedUpdateRestart(response.code, pending);
     }
     return connection;
   } catch (error) {

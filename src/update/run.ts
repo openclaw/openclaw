@@ -13,6 +13,7 @@ import {
 } from "../cli/update-cli/shared.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
+import { resolveGatewayLauncherExecutable } from "../infra/gateway-supervision.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { resolveNodeNpm } from "../infra/node-npm.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
@@ -126,7 +127,8 @@ export async function prepareUpdate(params: {
   const remainingMs = () => Math.max(1, deadline - Date.now());
   const probeOptions = () => ({ timeoutMs: Math.min(10_000, remainingMs()) });
   const { channel, sha } = params;
-  const { env = process.env, node = process.execPath, tag, requestedChannel } = params;
+  const { env = process.env, tag, requestedChannel } = params;
+  const node = params.node ?? resolveGatewayLauncherExecutable() ?? process.execPath;
   const prefix = resolvePrefix(env);
   const recordStep = (step: UpdateRunStep) =>
     recordUpdateRunStepAsync(params.runId, step, { env }).then((r) => r && params.onProgress?.(r));

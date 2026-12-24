@@ -11,6 +11,7 @@ import {
   readWindowsTaskSupervisorRestartExitCode,
 } from "../daemon/windows-task-supervisor-contract.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { LAUNCHER_NODE_UNAVAILABLE } from "../shared/update-outcome.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import {
   probeChildRuntimeExecutable,
@@ -19,6 +20,7 @@ import {
 import { isContainerEnvironment } from "./container-environment.js";
 import { isTruthyEnvValue } from "./env.js";
 import { formatErrorMessage } from "./errors.js";
+import { isExecutableFile } from "./executable-path.js";
 import { readGatewayLastShutdownAsync } from "./gateway-boot-lifecycle.js";
 import {
   registerGatewayNativeWorkerRecovery,
@@ -31,6 +33,7 @@ import { assertPersistedStateDatabaseAccessAllowed } from "./gateway-state-owner
 import {
   EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
   isGatewayExternallySupervised,
+  resolveGatewayLauncherExecutable,
 } from "./gateway-supervision.js";
 import { rewritePnpmVersionedOpenClawEntryPath } from "./openclaw-root.js";
 import type { GatewayRestartIntent } from "./restart-lifecycle.types.js";
@@ -73,7 +76,7 @@ export type GatewayRestartDecision =
     };
 
 export function resolveGatewayRestartDecision(): GatewayRestartDecision {
-  if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
+  if (resolveGatewayLauncherExecutable() !== undefined) {
     return { mode: "supervised", supervisor: "launcher" };
   }
   if (isTruthyEnvValue(process.env.OPENCLAW_NO_RESPAWN)) {
@@ -92,6 +95,11 @@ export function resolveGatewayRestartDecision(): GatewayRestartDecision {
   return { mode: "disabled", reason: "unmanaged", detail };
 }
 
+export function resolveLauncherUpdateRefusal() {
+  const node = resolveGatewayLauncherExecutable();
+  return node !== undefined && !isExecutableFile(node) ? LAUNCHER_NODE_UNAVAILABLE : undefined;
+}
+
 export function resolveGatewayUpdateRefusal(): { reason: string; message: string } | undefined {
   if (isGatewayExternallySupervised()) {
     return {
@@ -108,7 +116,7 @@ export function resolveGatewayUpdateRefusal(): { reason: string; message: string
         "This Gateway cannot restart because OPENCLAW_NO_RESPAWN is enabled. Stop the Gateway, run openclaw update, then start it again. To allow updates from the Gateway, relaunch it without OPENCLAW_NO_RESPAWN.",
     };
   }
-  return undefined;
+  return resolveLauncherUpdateRefusal();
 }
 
 const CHILD_RUNTIME_RESTART_REASON = "gateway.runtime-unavailable";

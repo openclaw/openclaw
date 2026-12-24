@@ -112,6 +112,9 @@ not "finished". The agent's shell can end when the Gateway stops. Run the printe
   are enabled. An externally supervised Gateway only shows update hints.
 - `restart-unavailable` means `OPENCLAW_NO_RESPAWN` is set. Remove it, or update from a
   terminal.
+- `launcher-node-unavailable` means the launcher can no longer run Node.js. The Gateway
+  stays up. For a foreground Gateway, press Ctrl+C, run `openclaw gateway run` with the
+  current Node.js, then retry `openclaw update` from another terminal.
 - On `extended-stable`, automatic checks run at startup and every 24 hours when
   `update.checkOnStart` is on. They only print hints and never install.
 

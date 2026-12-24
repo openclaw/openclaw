@@ -14,6 +14,11 @@ export const EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON = "external-supervisor-u
 export const NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON =
   "service management skipped: non-default state dir or config path";
 
+export function resolveGatewayLauncherExecutable(): string | undefined {
+  // Node's fork preserves the launcher's invocation in argv0. execPath may be a retired symlink target.
+  return process.env.OPENCLAW_LAUNCHER_IPC === "1" ? process.argv0 : undefined;
+}
+
 export function isGatewayExternallySupervised(env: NodeJS.ProcessEnv = process.env): boolean {
   return env[GATEWAY_SUPERVISOR_MODE_ENV]?.trim().toLowerCase() === "external";
 }

@@ -327,6 +327,16 @@ describe("update status localization", () => {
     });
   });
 
+  it("shows how to recover when the Gateway launcher lost its Node executable", () => {
+    const banner = resolveUpdateStatusBanner({
+      status: "skipped",
+      reason: "launcher-node-unavailable",
+    });
+    expect(banner.text).toContain(
+      "Restart the Gateway with the current Node.js, then retry the update.",
+    );
+  });
+
   it("describes the retained post-build Git check without claiming the cause", () => {
     expect(
       projectUpdateSentinel({

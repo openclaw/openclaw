@@ -12,8 +12,9 @@ import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js"
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
-import type { UpdateRunRecord } from "../infra/update-run-record.js";
+import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
+import * as updateWrites from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import * as stateDatabaseCache from "../state/openclaw-state-db-cache.js";
@@ -1039,6 +1040,75 @@ it.each([
   expect(prepared).toEqual([]);
   expect(createRun).not.toHaveBeenCalled();
 });
+
+it.each(["matching", "replaced", "history unavailable"])(
+  "handles a refused tagged restart with the pending trial %s",
+  async (scenario) => {
+    install.kind = "package";
+    const before = { version: "2026.12.18" };
+    const run = createUpdateRunRecordFixture(gatewayRunId, {
+      phase: "activating",
+      status: "running",
+      before,
+      after: { version: "2026.12.19", buildId: "new" },
+    });
+    const finish = vi
+      .spyOn(updateWrites, "finishUpdateRunAsync")
+      .mockImplementation(async (id, result) => {
+        expect(id).toBe(run.runId);
+        if (scenario === "history unavailable") {
+          throw new Error("history unavailable");
+        }
+        finishUpdateRunRecord(run, result);
+        return run;
+      });
+    const trialRunId = scenario === "replaced" ? "another-run" : run.runId;
+    await createTrialPending({
+      runId: trialRunId,
+      target: "releases/new/openclaw",
+      previous: "releases/old/openclaw",
+      version: "2026.12.19",
+    });
+    vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(run);
+    restartReply.mockImplementationOnce(async () => ({
+      ok: false,
+      code: "launcher-node-unavailable",
+    }));
+    const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    const update = runReleaseUpdateCli({
+      json: true,
+      restart: true,
+      runningRoot: root,
+      tag: "2026.12.19",
+    });
+    if (scenario !== "matching") {
+      const replaced = scenario === "replaced";
+      await expect(update).rejects.toThrow(
+        replaced
+          ? "The pending update changed."
+          : /Gateway stayed online.*prepared update.*activate.*openclaw update status.*history unavailable/,
+      );
+      expect(finish).toHaveBeenCalledTimes(replaced ? 0 : 1);
+      expect(await releaseStore.readTrial()).toMatchObject({ runId: trialRunId, phase: "pending" });
+      return;
+    }
+    await update;
+    expect(process.exitCode).toBe(1);
+    expect(await releaseStore.readTrial()).toBeNull();
+    expect(json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: run.runId,
+        status: "failed",
+        phase: "finished",
+        reason: "launcher-node-unavailable",
+        after: expect.objectContaining({ ...before, buildId: null }),
+        origin: expect.objectContaining({
+          nextAction: expect.stringMatching(/Node.*restart.*retry/i),
+        }),
+      }),
+    );
+  },
+);
 
 it("restarts the local Gateway after preparing an explicit package tag and follows its outcome", async () => {
   install.kind = "package";

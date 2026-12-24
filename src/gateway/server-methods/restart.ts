@@ -9,6 +9,7 @@ import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-fac
 import { isRestartEnabled } from "../../config/commands.flags.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
+import { resolveLauncherUpdateRefusal } from "../../infra/process-respawn.js";
 import {
   createSafeGatewayRestartPreflight,
   scheduleSafeGatewayRestart,
@@ -156,6 +157,10 @@ export const restartHandlers: GatewayRequestHandlers = {
     };
     assertOwnerCurrent();
     readGatewayRequestMutationAuthority(options).assertCurrent();
+    const refusal = reason === "update.run" && resolveLauncherUpdateRefusal();
+    if (refusal) {
+      return respond(true, { ok: false, code: refusal.reason, message: refusal.message });
+    }
     const result = scheduleSafeGatewayRestart({
       reason,
       skipDeferral: params.skipDeferral === true,

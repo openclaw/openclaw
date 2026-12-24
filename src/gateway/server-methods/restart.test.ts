@@ -1,3 +1,4 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -114,6 +115,26 @@ describe("gateway restart handlers", () => {
       }),
     ).rejects.toThrow("requester revoked");
     expectNoRestart();
+  });
+
+  it("refuses update restarts without relying on workers when launcher Node is gone", async () => {
+    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
+    vi.stubGlobal(
+      "process",
+      Object.create(process, { argv0: { value: path.join(process.execPath, "missing") } }),
+    );
+    try {
+      const respond = await invokeRestartRequest({ reason: "update.run" });
+      expectNoRestart();
+      expect(respond).toHaveBeenCalledWith(true, {
+        ok: false,
+        code: "launcher-node-unavailable",
+        message: expect.stringMatching(/Node.*restart.*retry/i),
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("keeps the deprecated read-only preflight response shape", async () => {

@@ -103,6 +103,7 @@ afterEach(async () => {
   await home.restore();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   prepareUpdate.mockClear();
 });
 
@@ -269,6 +270,27 @@ it("refuses immutable activation before manager delegation, history, or preparat
       ),
     }),
   );
+});
+
+it("checks the launcher invocation before preparation, even if its original symlink target is gone", async () => {
+  vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
+  const missing = path.join(home.home, "removed-node");
+  const executable = process.execPath;
+  vi.stubGlobal("process", Object.create(process, { argv0: { value: missing } }));
+  const { payload } = await invoke({});
+  expect(payload).toMatchObject({
+    ok: false,
+    code: "launcher-node-unavailable",
+    message: expect.stringMatching(/Node.*restart.*retry/i),
+  });
+  expect(prepareUpdate).not.toHaveBeenCalled();
+
+  vi.stubGlobal(
+    "process",
+    Object.create(process, { argv0: { value: executable }, execPath: { value: missing } }),
+  );
+  expect((await invoke({})).payload.ok).toBe(true);
+  expect(prepareUpdate).toHaveBeenCalledOnce();
 });
 
 it("refuses before preparing a release when the Gateway may not replace its process", async () => {

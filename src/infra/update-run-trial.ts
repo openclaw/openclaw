@@ -1,5 +1,7 @@
 import { redactSensitiveText } from "../logging/redact.js";
-import { readTrial, type Trial } from "../update/store.js";
+import { LAUNCHER_NODE_UNAVAILABLE } from "../shared/update-outcome.js";
+import { acquireUpdateLock, readTrial, removeTrial, type Trial } from "../update/store.js";
+import { formatErrorMessage } from "./errors.js";
 import { getUpdateRunAsync } from "./update-run-reader.js";
 import { UPDATE_RESTART_WAIT_STEP, type UpdateRunRecord } from "./update-run-record.js";
 import {
@@ -8,6 +10,47 @@ import {
   recordUpdateRunStepAsync,
   recordUpdateRunVerificationAsync,
 } from "./update-run-write.async.js";
+
+export async function settleRefusedUpdateRestart(code: string | undefined, run?: UpdateRunRecord) {
+  if (code !== LAUNCHER_NODE_UNAVAILABLE.reason) {
+    throw new Error("The Gateway refused to restart into the prepared release.");
+  }
+  const { reason, message } = LAUNCHER_NODE_UNAVAILABLE;
+  if (!run) {
+    throw new Error(message);
+  }
+  // The Gateway may also have lost its state workers. The preparing CLI still has a working Node.
+  const { runId } = run;
+  let release: (() => Promise<void>) | undefined;
+  try {
+    const lock = await acquireUpdateLock({ runId, deadlineMs: 10_000 });
+    if (!lock.acquired) {
+      throw new Error("Another update holds the lock.");
+    }
+    release = lock.release;
+    const trial = await readTrial();
+    if (trial?.phase !== "pending" || trial.runId !== runId) {
+      throw new Error("The pending update changed.");
+    }
+    // A failed history write must leave the pending trial available for recovery.
+    const failed = await finishUpdateRunAsync(runId, {
+      status: "failed",
+      reason,
+      nextAction: message,
+      // Finishing merges identities. Clear candidate fields missing from the serving release.
+      after: { version: null, sha: null, buildId: null, ...run.before },
+    });
+    await removeTrial();
+    return failed;
+  } catch (error) {
+    throw new Error(
+      `The Gateway stayed online. A prepared update may still activate on restart. Check \`openclaw update status\` before restarting with the current Node.js. ${formatErrorMessage(error)}`,
+      { cause: error },
+    );
+  } finally {
+    await release?.();
+  }
+}
 
 export async function recordUpdateRestartFence(
   explicitRunId: string | undefined,
