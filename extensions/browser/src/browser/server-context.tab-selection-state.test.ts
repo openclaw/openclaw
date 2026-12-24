@@ -326,7 +326,7 @@ describe("browser tab selection and ownership", () => {
     const aliases = structuredClone(runtime.tabAliases);
     const opening = openclaw.openTab("https://example.com/start", { label: "undiscovered" });
     const rejection = expect(opening).rejects.toThrow(
-      /Failed to assign label "undiscovered" to the new tab/,
+      /Failed to assign label "undiscovered" to the new tab.*Check the tab list before retrying; if the created tab is still open, label or close it first\./s,
     );
     await vi.advanceTimersByTimeAsync(2_100);
     await rejection;
@@ -359,7 +359,7 @@ describe("browser tab selection and ownership", () => {
       };
       const aliases = structuredClone(runtime.tabAliases);
       await expect(openclaw.openTab("https://example.com", { label: "unsettled" })).rejects.toThrow(
-        /Failed to assign label "unsettled" to the new tab/,
+        /Failed to assign label "unsettled" to the new tab.*Check the tab list before retrying; if the created tab is still open, label or close it first\./s,
       );
       expect(runtime.lastTargetId).toBe("GOOD");
       expect(runtime.tabAliases).toEqual(aliases);

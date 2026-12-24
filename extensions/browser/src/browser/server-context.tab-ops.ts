@@ -499,13 +499,9 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
           }
           opts?.signal?.throwIfAborted();
         }
-        // A requested label can only be registered by adoption, so fail the
-        // open instead of silently dropping the label; the failure cleanup
-        // below attempts to close the created target on a best-effort basis,
-        // and prior sticky/alias state stays untouched.
         if (normalizedLabel !== undefined) {
           throw new Error(
-            `Failed to assign label "${normalizedLabel}" to the new tab: the tab was not discovered with a committed navigation, so the open was aborted; the created tab is left to best-effort cleanup and may still be open if that cleanup fails`,
+            `Failed to assign label "${normalizedLabel}" to the new tab: the tab was not discovered with a committed navigation, so the open was aborted; the created tab is left to best-effort cleanup and may still be open if that cleanup fails. Check the tab list before retrying; if the created tab is still open, label or close it first.`,
           );
         }
         return await withTabOwnership(
@@ -590,13 +586,8 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         opts,
       );
       if (!committedUrl && normalizedLabel !== undefined) {
-        // Without a committed navigation the tab cannot be adopted, so its
-        // label cannot be registered either. Fail the open instead of
-        // silently dropping the label; the failure cleanup below attempts
-        // to close the created target on a best-effort basis, and prior
-        // sticky/alias state stays untouched.
         throw new Error(
-          `Failed to assign label "${normalizedLabel}" to the new tab: the tab was not adopted because its committed navigation could not be confirmed, so the open was aborted; the created tab is left to best-effort cleanup and may still be open if that cleanup fails`,
+          `Failed to assign label "${normalizedLabel}" to the new tab: the tab was not adopted because its committed navigation could not be confirmed, so the open was aborted; the created tab is left to best-effort cleanup and may still be open if that cleanup fails. Check the tab list before retrying; if the created tab is still open, label or close it first.`,
         );
       }
       return committedUrl ? adoptValidatedTab(opened, { ...opts, label: normalizedLabel }) : opened;
