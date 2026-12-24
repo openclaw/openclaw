@@ -381,16 +381,10 @@ export default definePluginEntry({
           }
         }
         const requestId = randomUUID();
-        const { admitMemoryHistoryImport } = await import("openclaw/plugin-sdk/memory-host-search");
-        await admitMemoryHistoryImport({
-          requestId,
-          agentIds: historyAgents,
-          initialAgentIds: agentIds,
-        });
         await api.runtime.config.mutateConfigFile({
           baseHash: snapshot.hash,
           afterWrite: { mode: "auto" },
-          mutate(draft) {
+          async mutate(draft) {
             draft.plugins ??= {};
             const plugins = draft.plugins;
             plugins.entries ??= {};
@@ -407,6 +401,13 @@ export default definePluginEntry({
             ) {
               throw new Error("Knowledge isn’t available.");
             }
+            const { admitMemoryHistoryImport } =
+              await import("openclaw/plugin-sdk/memory-host-search");
+            await admitMemoryHistoryImport({
+              requestId,
+              agentIds: historyAgents,
+              initialAgentIds: agentIds,
+            });
             plugins.slots ??= {};
             plugins.slots.memory = "knowledge";
             settings.memoryImportId = requestId;

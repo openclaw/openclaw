@@ -386,7 +386,7 @@ describe("memory-core plugin runtime registration", () => {
   });
 
   it.each([false, true])(
-    "starts the saved import selection before switching (history: %s)",
+    "preserves the accepted selection when a switch is rejected (history: %s)",
     async (history) => {
       const registerGatewayMethod = vi.fn();
       const workspace = tempDirs.make("memory-import-");
@@ -406,7 +406,17 @@ describe("memory-core plugin runtime registration", () => {
           },
         },
       };
-      readForWrite.mockResolvedValueOnce({
+      const mutation = vi.mocked(runtime.config.mutateConfigFile);
+      const defaultMutation = mutation.getMockImplementation()!;
+      let committed: OpenClawConfig | undefined;
+      mutation.mockImplementation(async (params) => {
+        const result = await defaultMutation(params);
+        const draft = structuredClone(saved);
+        await params.mutate(draft, { snapshot: result.snapshot, previousHash: "saved" });
+        committed = draft;
+        return { ...result, nextConfig: draft };
+      });
+      readForWrite.mockResolvedValue({
         snapshot: {
           valid: true,
           hash: "saved",
@@ -414,14 +424,16 @@ describe("memory-core plugin runtime registration", () => {
         },
       });
       const respond = vi.fn();
-      await start({
-        context: {
-          getRuntimeConfig: () => ({ gateway: { reload: { mode: "off" } } }),
-          configRevisionProjector: { projectRawHash: (hash: string) => hash },
-        },
-        params: { baseHash: "saved" },
-        respond,
-      });
+      const request = () =>
+        start({
+          context: {
+            getRuntimeConfig: () => ({ gateway: { reload: { mode: "off" } } }),
+            configRevisionProjector: { projectRawHash: (hash: string) => hash },
+          },
+          params: { baseHash: "saved" },
+          respond,
+        });
+      await request();
       expect(runtime.agent.resolveAgentWorkspaceDir).toHaveBeenCalledWith(saved, "main");
       expect(admitHistory).toHaveBeenCalledWith({
         requestId: expect.any(String),
@@ -434,18 +446,16 @@ describe("memory-core plugin runtime registration", () => {
         mutate: expect.any(Function),
       });
       expect(respond).toHaveBeenCalledWith(true, { blocked: null });
+      expect(committed?.plugins?.slots?.memory).toBe("knowledge");
+      const accepted = committed;
+      mutation.mockRejectedValueOnce(new Error("Config changed"));
+      await expect(request()).rejects.toThrow("Config changed");
+      expect(admitHistory).toHaveBeenCalledTimes(1);
+      expect(committed).toBe(accepted);
       admitHistory.mockRejectedValueOnce(new Error("History source unavailable"));
-      readForWrite.mockResolvedValueOnce({
-        snapshot: { valid: true, hash: "saved", runtimeConfig: saved },
-      });
-      await expect(
-        start({
-          context: { configRevisionProjector: { projectRawHash: (hash: string) => hash } },
-          params: { baseHash: "saved" },
-          respond,
-        }),
-      ).rejects.toThrow("History source unavailable");
-      expect(runtime.config.mutateConfigFile).toHaveBeenCalledTimes(1);
+      await expect(request()).rejects.toThrow("History source unavailable");
+      expect(committed).toBe(accepted);
+      expect(respond).toHaveBeenCalledTimes(1);
     },
   );
 
