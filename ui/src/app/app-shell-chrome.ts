@@ -588,12 +588,17 @@ export class ShellChromeOwner {
 
   private readonly handleAssistantToggleBeforeMount = (event: Event): void => {
     const host = this.host;
-    if (host.elements.assistantPanel?.isConnected) {
-      return;
-    }
     const home = event.type === HOME_PANEL_TOGGLE_EVENT;
     if (!(home ? isHomePanelAvailable : isCustodianPanelAvailable)(host.context?.gateway)) {
-      event.preventDefault();
+      if (!host.elements.assistantPanel?.isConnected) {
+        event.preventDefault();
+      }
+      return;
+    }
+    if (host.navDrawerOpen && isMobileNavLayout()) {
+      host.closeNavDrawer({ restoreFocus: true });
+    }
+    if (host.elements.assistantPanel?.isConnected) {
       return;
     }
     const descriptor = lazyShellEvent(
