@@ -57,12 +57,13 @@ function clientAuthority(client: ReturnType<typeof sharingPolicyClient>) {
 }
 
 it.each([
-  { beforePublication: true, spoken: false },
-  { beforePublication: false, spoken: false },
-  { beforePublication: false, spoken: true },
+  { beforePublication: true, spoken: false, immediateReply: true },
+  { beforePublication: false, spoken: false, immediateReply: true },
+  { beforePublication: false, spoken: true, immediateReply: true },
+  { beforePublication: false, spoken: true, immediateReply: false },
 ])(
-  "steers a GA chat-owned Talk run (before publication=$beforePublication, spoken=$spoken)",
-  async ({ beforePublication, spoken }) => {
+  "steers a GA chat-owned Talk run (before publication=$beforePublication, spoken=$spoken, immediate reply=$immediateReply)",
+  async ({ beforePublication, spoken, immediateReply }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const config = withFullRuntimeReplyConfig({
         agents: {
@@ -139,10 +140,7 @@ it.each([
         kind: "chat-send",
       });
       assert(registration.registered, "Missing Gateway run registration");
-      const queueMessage = vi.fn(async () => {
-        if (!spoken) {
-          return;
-        }
+      const publishReply = () => {
         emitAgentEvent({
           runId,
           stream: "assistant",
@@ -157,6 +155,11 @@ it.each([
           stream: "item",
           data: { kind: "tool", phase: "start", itemId: "next-tool" },
         });
+      };
+      const queueMessage = vi.fn(async () => {
+        if (spoken && immediateReply) {
+          publishReply();
+        }
       });
       const reply = { text: "Original GA task completed." };
       vi.mocked(runEmbeddedAgent).mockImplementationOnce(async (params) => {
@@ -251,14 +254,23 @@ it.each([
                 });
                 expect(queueMessage).toHaveBeenCalledOnce();
                 await nextEventLoopTurn();
-                expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-                  expect.stringContaining("Control-path answer: forty-two"),
-                );
+                if (immediateReply) {
+                  expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+                    expect.stringContaining("Control-path answer: forty-two"),
+                  );
+                } else {
+                  expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+                    expect.stringContaining("Internal OpenClaw voice control result."),
+                  );
+                  request?.onResponseDone?.({ status: "completed" });
+                  publishReply();
+                  await nextEventLoopTurn();
+                }
                 request?.onResponseDone?.({ status: "completed" });
                 await nextEventLoopTurn();
-                expect(sendUserMessage).toHaveBeenCalledTimes(2);
+                expect(sendUserMessage).toHaveBeenCalledTimes(immediateReply ? 1 : 2);
                 expect(sendUserMessage).toHaveBeenLastCalledWith(
-                  expect.stringContaining("Internal OpenClaw voice control result."),
+                  expect.stringContaining("Control-path answer: forty-two"),
                 );
                 return { payloads: [reply], meta: { durationMs: 1 } };
               }
