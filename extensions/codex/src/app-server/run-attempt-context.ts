@@ -205,13 +205,13 @@ export async function prepareCodexAttemptContext(
       workspaceBootstrapContext.memoryInstructions,
       workspaceBootstrapContext.sessionProjectGuidance,
     ) || undefined;
+  const codeModeDiscovery = runtime.nativeToolSurfaceEnabled || attemptTools.hostCodeModeDiscovery;
   const baseDeveloperInstructions = joinPresentSections(
     buildDeveloperInstructions(runtimeParams, {
       omitConversationTurnContext: true,
       dynamicTools: toolBridge.specs,
-      nativeCodeModeEnabled: runtime.nativeToolSurfaceEnabled && !attemptTools.directToolEndpoint,
-      nativeCodeModeOnlyEnabled:
-        runtime.nativeToolSurfaceEnabled && connection.appServer.codeModeOnly,
+      nativeCodeModeEnabled: codeModeDiscovery && !attemptTools.directToolEndpoint,
+      nativeCodeModeOnlyEnabled: codeModeDiscovery && connection.appServer.codeModeOnly,
     }),
     agentWorkspaceDeveloperInstructions,
   );

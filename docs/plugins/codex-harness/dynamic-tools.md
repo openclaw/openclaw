@@ -21,7 +21,11 @@ By default (`codexDynamicToolsLoading: "searchable"`), Codex finds most OpenClaw
 | Tools marked `catalogMode: "direct-only"`, such as `computer` and `openclaw`                                                                                           | Always direct, under `openclaw_direct`, so image results and approvals stay with the model call |
 | `read`, `write`, `edit`, `apply_patch`, `exec`, `process`, `update_plan`, `tool_call`, `dispatch_action`, `tool_describe`, `tool_search`                               | Not offered; Codex has its own                                                                  |
 
-OpenClaw loads every tool directly when the native tools are disabled, on a remote app-server, and for `gpt-5.4-nano`. Set `codexDynamicToolsLoading: "direct"` yourself only for a custom app-server that can't search deferred tools, or to debug the full tool list.
+OpenClaw loads every tool directly on a remote app-server, for `gpt-5.4-nano`, and normally when native tools are disabled. Set `codexDynamicToolsLoading: "direct"` for a custom app-server that can't search deferred tools, or to debug the full tool list.
+
+If OpenClaw must run commands itself (for example, to manage GitHub identity) but the tool policy otherwise allows native tools, you can keep discovery on a local ChatGPT subscription turn. Set both `appServer.codeModeOnly: true` and `codexDynamicToolsLoading: "searchable"` explicitly under `plugins.entries.codex.config`. Use this only with a model that supplies Code Mode on its own. Codex can then find tools through `ALL_TOOLS` without enabling native shell execution.
+
+This requires a local stdio app-server with an agent-scoped home and a fresh Codex model cache that reports Code Mode only and search support for the exact model. If the cache is missing, stale, or incompatible, OpenClaw loads tools directly. Switching between direct and deferred loading can start a new Codex thread. Tool policy still applies.
 
 When a finite allowlist disables native Code Mode, OpenClaw offers its own `exec` and `process` instead, within that allowlist. See [Restricted turns](/plugins/codex-harness/restricted-turns).
 

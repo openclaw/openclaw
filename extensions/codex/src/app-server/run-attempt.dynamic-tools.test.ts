@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { onAgentEvent, type AgentEventPayload } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
@@ -15,10 +17,19 @@ import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
-import { createDynamicToolCall, textToolResult } from "./dynamic-tools.test-support.js";
-import { setCodexTestToolFactory } from "./host-capability.test-support.js";
+import { resolveCodexAppServerHomeDir } from "./auth-start-options.js";
+import {
+  createDynamicToolCall,
+  flattenSpecsWithNamespace,
+  textToolResult,
+} from "./dynamic-tools.test-support.js";
+import {
+  createCodexTestHostCapabilities,
+  setCodexTestToolFactory,
+} from "./host-capability.test-support.js";
 import * as waitInput from "./native-wait-input.js";
 import {
   flattenCodexDynamicToolFunctions,
@@ -40,6 +51,7 @@ import {
   tempDir,
   threadStartResult,
 } from "./run-attempt-test-harness.js";
+import { createCodexTestOAuthProfile } from "./test-support.js";
 
 function callTool(
   harness: ReturnType<typeof createStartedThreadHarness>,
@@ -123,6 +135,117 @@ function observeDiagnostics() {
 setupRunAttemptTestHooks();
 
 describe("runCodexAppServerAttempt dynamic tools", () => {
+  const hostManaged = {
+    codeModeOnly: true,
+    restricted: false,
+    loading: "searchable",
+    mode: "code_mode_only",
+    stale: false,
+    duplicate: false,
+    search: true,
+    deferred: false,
+  } as const;
+  it.each([
+    { ...hostManaged, name: "verified Code Mode", deferred: true },
+    { ...hostManaged, name: "no Code Mode opt-in", codeModeOnly: false },
+    { ...hostManaged, name: "no loading opt-in", loading: undefined },
+    { ...hostManaged, name: "restricted policy", restricted: true },
+    { ...hostManaged, name: "direct loading", loading: "direct" },
+    { ...hostManaged, name: "incompatible tool mode", mode: "direct" },
+    { ...hostManaged, name: "unlisted model", mode: "unlisted" },
+    { ...hostManaged, name: "expired cache", stale: true },
+    { ...hostManaged, name: "ambiguous model", duplicate: true },
+    { ...hostManaged, name: "no search support", search: false },
+  ] as const)(
+    "keeps execution on the host with $name",
+    async ({ codeModeOnly, restricted, loading, deferred, mode, stale, duplicate, search }) => {
+      const params = createTestParams();
+      params.agentDir = path.join(tempDir, "agent");
+      const home = resolveCodexAppServerHomeDir(params.agentDir);
+      await fs.mkdir(home, { recursive: true });
+      const model = { slug: params.modelId, tool_mode: mode, supports_search_tool: search };
+      await fs.writeFile(
+        path.join(home, "models_cache.json"),
+        JSON.stringify({
+          fetched_at: new Date(stale ? 0 : Date.now()).toISOString(),
+          models: mode === "unlisted" ? [] : duplicate ? [model, model] : [model],
+        }),
+      );
+      params.hostCapabilities = createCodexTestHostCapabilities({
+        preparedEnvironment: () => ({
+          credentialScrubEnv: {},
+          localIdentityEnv: {},
+          localProcessEnv: {},
+          managedLocalIdentity: true,
+          hostExecutionRequired: true,
+        }),
+      });
+      params.disableTools = false;
+      params.pluginHarnessToolPolicyRestricted = restricted;
+      params.provider = "openai";
+      const api = "openai-chatgpt-responses";
+      params.model = { ...params.model, id: params.modelId, provider: "openai", api };
+      const profileId = "openai:fixture";
+      params.authProfileStore.profiles[profileId] = {
+        type: "token",
+        provider: "openai",
+        token: createCodexTestOAuthProfile("fixture-account").access,
+      };
+      params.runtimePlan = createCodexRuntimePlanFixture();
+      params.runtimePlan.auth = {
+        providerForAuth: "openai",
+        authProfileProviderForAuth: "openai",
+        forwardedAuthProfileId: profileId,
+        modelRoute: {
+          provider: "openai",
+          modelId: params.modelId,
+          api,
+          baseUrl: "https://chatgpt.com/backend-api/codex",
+          authRequirement: "subscription",
+          requestTransportOverrides: "none",
+        },
+      };
+      setCodexTestModelSupportsTools(params, true);
+      setCodexTestToolFactory(params, () => [
+        { ...createRuntimeDynamicTool("dummy_direct"), catalogMode: "direct-only" },
+        createRuntimeDynamicTool("color_card"),
+      ]);
+      const harness = createStartedThreadHarness();
+      const run = runCodexAppServerAttempt(params, {
+        pluginConfig: { codexDynamicToolsLoading: loading, appServer: { codeModeOnly } },
+      });
+      await awaitGateBeforeSettlement(
+        harness.waitForMethod("turn/start"),
+        run,
+        "Expected host turn",
+      );
+      const start = harness.requests.find(({ method }) => method === "thread/start")
+        ?.params as CodexThreadStartParams;
+      const specs = flattenSpecsWithNamespace(start.dynamicTools ?? []);
+      const card = specs.find(({ name }) => name === "color_card");
+      const result = await harness.handleServerRequest({
+        id: "host-call",
+        method: "item/tool/call",
+        params: { ...createDynamicToolCall("color_card"), namespace: card?.namespace ?? null },
+      });
+      await completeRun(harness, run);
+      expectToolResult(result, "color_card done");
+      expect(start.environments).toEqual([]);
+      expect(start.config).toMatchObject({
+        "features.shell_tool": false,
+        "features.unified_exec": false,
+        "features.code_mode": false,
+        "features.code_mode_only": false,
+      });
+      const direct = specs.find(({ name }) => name === "dummy_direct");
+      expect(direct).toBeDefined();
+      expect(direct?.deferLoading).not.toBe(true);
+      expect(card).toBeDefined();
+      expect(card?.deferLoading === true).toBe(deferred);
+      expect(start.developerInstructions?.includes("ALL_TOOLS")).toBe(deferred);
+    },
+  );
+
   it("keeps a pending tool result when Codex completes silently before the tool", async () => {
     const pending = pendingTool("lookup", "found");
     const { harness, run } = await startTool(pending.tool);
