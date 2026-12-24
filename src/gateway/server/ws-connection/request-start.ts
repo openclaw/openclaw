@@ -111,6 +111,7 @@ async function grantStarts(): Promise<void> {
         (work.preparation && preparations >= MAX_CONCURRENT_PREPARATIONS) ||
         (!work.independentRead &&
           blockedBy &&
+          !work.browserStart?.scopedWrite &&
           !(work.interrupt && (work.browserStart || blockedBy === "preparation")))
       ) {
         if (!work.independentRead && blockedBy !== "mutation") {
@@ -238,6 +239,7 @@ function classifyRequestStart(
 
 type BrowserRequestStart = {
   policy: ReturnType<typeof classifyRequestStart>;
+  scopedWrite?: boolean;
   waiting?: () => boolean;
   dependsOnExact?: boolean;
   release?: () => void;
@@ -456,6 +458,7 @@ export function createBrowserStopOrder() {
     };
     return {
       policy,
+      scopedWrite: !stop && receipt.keys !== undefined,
       dependsOnExact,
       waiting: dependencies.length
         ? () => {

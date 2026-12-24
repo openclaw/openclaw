@@ -838,7 +838,19 @@ it.each(["applied", "failed", "cancelled"] as const)(
   },
 );
 
-it("lets a bounded Stop pass a parked roster and only disjoint earlier mutations", async () => {
+async function saturatePreparations(requests: Promise<void>[]) {
+  const owner = createDispatchTestHarness({ connId: "preparing" });
+  const client = createOperatorWsClient({ connId: "preparing" });
+  for (let i = 0; i < 4; i++) {
+    const id = `hold-${i}`;
+    requests.push(
+      owner.dispatcher.dispatch(requestFrame(id, "sessions.subscribe", { limit: 1 }), client),
+    );
+    await owner.awaitResponseFrame(id);
+  }
+}
+
+it("starts scoped writes and Stop past a parked roster but not an overlapping mutation", async () => {
   bookRun("run", key);
   const dispatch = browser("viewer", {
     buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
@@ -846,9 +858,13 @@ it("lets a bounded Stop pass a parked roster and only disjoint earlier mutations
   const held = createEnteredGate();
   const apply = createEnteredGate();
   const withdrawn = createEnteredGate();
+  const accept = createEnteredGate();
   const starts: string[] = [];
   handle.mockImplementation(async ({ req, respond, onSessionQueueClearApplied }) => {
     starts.push(req.id);
+    if (req.id === "alpha-send") {
+      await accept.hold();
+    }
     respond(true);
     if (req.id.startsWith("hold-")) {
       await held.wait();
@@ -862,33 +878,41 @@ it("lets a bounded Stop pass a parked roster and only disjoint earlier mutations
       onSessionQueueClearApplied?.();
     }
   });
-  const owner = createDispatchTestHarness({ connId: "preparing" });
-  const client = createOperatorWsClient({ connId: "preparing" });
+  const alpha = "agent:main:alpha";
   const requests: Promise<void>[] = [];
   try {
-    for (let i = 0; i < 4; i++) {
-      const id = `hold-${i}`;
-      requests.push(
-        owner.dispatcher.dispatch(requestFrame(id, "sessions.subscribe", { limit: 1 }), client),
-      );
-      await owner.awaitResponseFrame(id);
-    }
+    await saturatePreparations(requests);
     starts.length = 0;
     requests.push(
       dispatch("roster", "sessions.subscribe", { limit: 1 }),
+      dispatch("alpha-send", "chat.send", { ...send, sessionKey: alpha }),
+      dispatch("same-chat", "sessions.abort", { key: alpha }),
+    );
+    await dispatch("send-marker", "health");
+    expect([...starts]).toEqual(["alpha-send", "same-chat", "send-marker"]);
+    starts.length = 0;
+    requests.push(
       dispatch("watch", "controlUi.sessionPullRequests.subscribe", { sessionKeys: [key] }),
       dispatch("progress", "progressCard.get", { sessionKey: key }),
       dispatch("catalog", "sessions.catalog.list", { progressId: "panel" }),
+      dispatch("event-only", "sessions.subscribe", { includeMessageBodies: true }),
+      dispatch("activity", "presence.activity"),
+      dispatch("settings", "sessions.patch", { key: alpha, label: "renamed" }),
+      dispatch("visibility", "sessions.setInvolvement", {
+        key: alpha,
+        expectedSessionId: "alpha-id",
+        hidden: false,
+      }),
     );
     await dispatch("watch-marker", "health");
-    expect.soft(starts).toEqual(["watch", "progress", "catalog", "watch-marker"]);
+    expect
+      .soft(starts)
+      .toEqual(["watch", "progress", "catalog", "settings", "visibility", "watch-marker"]);
     starts.length = 0;
     requests.push(
-      dispatch("event-only", "sessions.subscribe", { includeMessageBodies: true }),
-      dispatch("alpha-send", "chat.send", { ...send, sessionKey: "agent:main:alpha" }),
-      dispatch("activity", "presence.activity"),
-      dispatch("cross-agent", "sessions.abort", { key: "agent:research:beta" }),
       dispatch("clear", "sessions.abort", clear),
+      dispatch("same-send", "chat.send", send),
+      dispatch("cross-agent", "sessions.abort", { key: beta }),
       dispatch("exact", "chat.abort", { sessionKey: key, runId: "run" }),
       dispatch("withdraw", "chat.abort", {
         sessionKey: key,
@@ -896,33 +920,69 @@ it("lets a bounded Stop pass a parked roster and only disjoint earlier mutations
         discardPendingInput: true,
       }),
       dispatch("next-stop", "sessions.abort", { key }),
-      dispatch("same-chat", "sessions.abort", { key: "agent:main:alpha" }),
       dispatch("unknown-stop", "sessions.abort", { runId: "unknown" }),
     );
     await dispatch("held-marker", "health");
-    expect.soft(starts).toEqual(["cross-agent", "clear", "held-marker"]);
+    expect.soft(starts).toEqual(["clear", "cross-agent", "held-marker"]);
     apply.release();
     await dispatch("released-marker", "health");
     expect
       .soft(starts)
-      .toEqual(["cross-agent", "clear", "held-marker", "exact", "withdraw", "released-marker"]);
+      .toEqual([
+        "clear",
+        "cross-agent",
+        "held-marker",
+        "same-send",
+        "exact",
+        "withdraw",
+        "released-marker",
+      ]);
     withdrawn.release();
     await dispatch("applied-marker", "health");
     expect.soft(starts.slice(-2)).toEqual(["next-stop", "applied-marker"]);
   } finally {
     withdrawn.release();
+    accept.release();
     held.release();
     apply.release();
     await Promise.all(requests);
   }
   const afterRelease = starts.slice(starts.indexOf("applied-marker") + 1);
-  expect(afterRelease.slice(0, 3)).toEqual(["roster", "event-only", "alpha-send"]);
-  expect(afterRelease.indexOf("activity")).toBeGreaterThan(afterRelease.indexOf("alpha-send"));
-  expect(starts.indexOf("same-chat")).toBeGreaterThan(starts.indexOf("alpha-send"));
-  expect(starts.filter((id) => ["withdraw", "next-stop", "unknown-stop"].includes(id))).toEqual([
-    "withdraw",
-    "next-stop",
-    "unknown-stop",
-  ]);
-  expect(starts.at(-1)).toBe("unknown-stop");
+  expect(afterRelease).toEqual(["roster", "event-only", "activity", "unknown-stop"]);
 });
+
+it.each([
+  ["gateway.suspend.resume", { suspensionId: "suspension" }],
+  ["question.list", {}],
+] as const)(
+  "keeps %s behind a parked roster and ahead of a later scoped write",
+  async (barrier, params) => {
+    const dispatch = browser("viewer");
+    const held = createEnteredGate();
+    const starts: string[] = [];
+    handle.mockImplementation(async ({ req, respond }) => {
+      if (req.id.startsWith("hold-")) {
+        respond(true);
+        await held.hold();
+      } else {
+        starts.push(req.id);
+      }
+    });
+    const requests: Promise<void>[] = [];
+    try {
+      await saturatePreparations(requests);
+      requests.push(
+        dispatch("roster", "sessions.subscribe", { limit: 1 }),
+        dispatch("barrier", barrier, params),
+        dispatch("send", "chat.send", send),
+        dispatch("stop", "sessions.abort", { key }),
+      );
+      await dispatch("marker", "health");
+      expect([...starts]).toEqual(["marker"]);
+    } finally {
+      held.release();
+      await Promise.all(requests);
+    }
+    expect(starts).toEqual(["marker", "roster", "barrier", "send", "stop"]);
+  },
+);
