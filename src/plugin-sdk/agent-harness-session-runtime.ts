@@ -52,4 +52,3 @@ export {
   projectTranscriptForModel,
   type TranscriptModelOptions,
 } from "../shared/transcript-model-context.js";
-export { isUnsettledToolReceipt } from "../shared/model-context-message.js";

@@ -24,15 +24,33 @@ export const UNSETTLED_TOOL_RESULT_STATUSES: readonly string[] = [
   "accepted",
 ];
 
-/** Only interim or indeterminate receipts block replay. A domain status can describe a completed operation. */
-export function isUnsettledToolReceipt(details: unknown): boolean {
+export const DISPATCH_RECEIPT_TOOLS: readonly string[] = ["dispatch_action", "tool_call"];
+export const UNSETTLED_TOOL_RESULT_REASONS: readonly string[] = [
+  "missing_tool_result",
+  "outcome-unknown",
+];
+
+function isPendingReceipt(details: unknown): boolean {
   const receipt = asOptionalRecord(details);
   const status = receipt?.status;
   return (
-    receipt?.reason === "missing_tool_result" ||
-    receipt?.reason === "outcome-unknown" ||
+    (typeof receipt?.reason === "string" &&
+      UNSETTLED_TOOL_RESULT_REASONS.includes(receipt.reason)) ||
     (typeof status === "string" && UNSETTLED_TOOL_RESULT_STATUSES.includes(status))
   );
+}
+
+export function isUnsettledToolReceipt(
+  message: Extract<AgentMessage, { role: "toolResult" }>,
+): boolean {
+  if (isPendingReceipt(message.details)) {
+    return true;
+  }
+  if (!DISPATCH_RECEIPT_TOOLS.includes(message.toolName)) {
+    return false;
+  }
+  const target = asOptionalRecord(asOptionalRecord(message.details)?.result);
+  return isPendingReceipt(target?.details);
 }
 
 const stripDetails = memoizeFrozenPlainDataProjection((record: Record<string, unknown>) => {
@@ -109,7 +127,7 @@ export function projectSessionReplayMessage(
   onFreshMetadata?: (metadata: Record<string, unknown>) => void,
 ): AgentMessage {
   const projected = projectModelContextMessages([message], onFreshMetadata)[0]!;
-  if (message.role !== "toolResult" || !isUnsettledToolReceipt(message.details)) {
+  if (message.role !== "toolResult" || !isUnsettledToolReceipt(message)) {
     return projected;
   }
   const replay = { ...projected, openclawUnsettledToolResult: true };

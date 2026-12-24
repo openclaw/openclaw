@@ -1,5 +1,5 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
-import * as sessionRuntime from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import { isUnsettledToolReceipt } from "openclaw/plugin-sdk/codex-session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export const MISSING_TOOL_RESULT_ERROR =
@@ -27,9 +27,5 @@ export function isSettledToolResult(message: Extract<AgentMessage, { role: "tool
   ) {
     return false;
   }
-  // Older hosts lack the receipt projection. Keep the original allowance error there.
-  return (
-    typeof sessionRuntime.isUnsettledToolReceipt === "function" &&
-    !sessionRuntime.isUnsettledToolReceipt(details)
-  );
+  return !isUnsettledToolReceipt(message);
 }

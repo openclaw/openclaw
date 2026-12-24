@@ -631,7 +631,7 @@ async function appendLargeToolExchange(
   options: {
     answer?: boolean;
     unansweredCall?: boolean;
-    extraResult?: { toolName?: string; isError: boolean; details: Record<string, string> };
+    extraResult?: { toolName?: string; isError: boolean; details: Record<string, unknown> };
     commentaryAfterResult?: Record<string, unknown>;
     answerFields?: Record<string, unknown>;
   } = {},
@@ -761,6 +761,28 @@ it("resumes after a created goal when an answer contains both commentary and fin
 });
 
 it.each([
+  [
+    "a dispatched poll that is still running",
+    {
+      extraResult: {
+        toolName: "dispatch_action",
+        isError: false,
+        details: { tool: { name: "process" }, result: { details: { status: "running" } } },
+      },
+    },
+  ],
+  [
+    "unsigned progress beside an empty signed Responses answer",
+    {
+      answerFields: {
+        api: "openai-responses",
+        content: [
+          { type: "text", text: "CHECKING" },
+          { type: "text", text: "", textSignature: "msg_final" },
+        ],
+      },
+    },
+  ],
   [
     "only a scheduled result",
     { answerFields: { provider: "openclaw", model: "automation-result" } },

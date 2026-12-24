@@ -4,6 +4,7 @@ import {
   estimateRenderedLlmBoundaryTokenPressure,
   prepareAgentRunTerminalReply,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { resolveRawAssistantAnswerText } from "openclaw/plugin-sdk/codex-session-transcript-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
 import {
   sanitizeAssistantVisibleText,
@@ -103,21 +104,6 @@ function appendHistoryItems(items: JsonValue[], text: string, images?: ImageCont
   }
 }
 
-function readTextSignaturePhase(part: object): unknown {
-  const signature = Reflect.get(part, "textSignature");
-  if (typeof signature !== "string" || !signature.startsWith("{")) {
-    return undefined;
-  }
-  try {
-    const parsed: unknown = JSON.parse(signature);
-    return parsed && typeof parsed === "object" && Reflect.get(parsed, "v") === 1
-      ? Reflect.get(parsed, "phase")
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function isTerminalAssistantAnswer(message: AgentMessage) {
   if (
     !isModelAuthoredAssistant(message) ||
@@ -131,24 +117,7 @@ function isTerminalAssistantAnswer(message: AgentMessage) {
   ) {
     return false;
   }
-  const unphased: string[] = [];
-  const finals: string[] = [];
-  let hasExplicitPhase = false;
-  for (const part of message.content) {
-    if (part.type !== "text") {
-      continue;
-    }
-    const phase = readTextSignaturePhase(part);
-    if (phase === "final_answer" || phase === "commentary") {
-      hasExplicitPhase = true;
-      if (phase === "final_answer") {
-        finals.push(part.text);
-      }
-    } else {
-      unphased.push(part.text);
-    }
-  }
-  const rawText = (hasExplicitPhase ? finals : unphased).join("");
+  const rawText = resolveRawAssistantAnswerText(message);
   const visible = stripInlineDirectiveTagsForDelivery(sanitizeAssistantVisibleText(rawText)).text;
   return prepareAgentRunTerminalReply({ rawText: visible }).terminalReply.disposition === "visible";
 }

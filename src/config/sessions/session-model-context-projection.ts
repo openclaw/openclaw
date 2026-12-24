@@ -24,6 +24,8 @@ import type { EngineConnection } from "../../infra/sql-connection.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   MODEL_CONTEXT_PRIVATE_METADATA_KEYS,
+  DISPATCH_RECEIPT_TOOLS,
+  UNSETTLED_TOOL_RESULT_REASONS,
   UNSETTLED_TOOL_RESULT_STATUSES,
 } from "../../shared/model-context-message.js";
 import { projectSessionModelContextEntry } from "./session-model-context-entry.js";
@@ -93,6 +95,16 @@ function projectDeepModelContextSql(
   ]);
 }
 
+function unsettledReceiptSql(db: EngineConnection, event: Expression<unknown>) {
+  const tool = jsonPathValue(db, event, sql.lit("$.message.toolName"));
+  const pending = (path: "details" | "details.result.details") => {
+    const status = jsonPathValue(db, event, sql.lit(`$.message.${path}.status`));
+    const reason = jsonPathValue(db, event, sql.lit(`$.message.${path}.reason`));
+    return /* kysely-allow-raw: Fixed receipt fields and bound interim values. */ sql`(${status} IN (${sql.join(UNSETTLED_TOOL_RESULT_STATUSES)}) OR ${reason} IN (${sql.join(UNSETTLED_TOOL_RESULT_REASONS)}))`;
+  };
+  return /* kysely-allow-raw: Only Tool Search wraps the target receipt. */ sql`${pending("details")} OR (${tool} IN (${sql.join(DISPATCH_RECEIPT_TOOLS)}) AND ${pending("details.result.details")})`;
+}
+
 export function projectModelContextEventSql(
   db: EngineConnection,
   event: Expression<string | Uint8Array>,
@@ -103,7 +115,7 @@ export function projectModelContextEventSql(
   hydrate = false,
 ): RawBuilder<string> {
   if (isPostgresSqlConnection(db)) {
-    const model = postgresModelEventSql(event, role, hydrate);
+    const model = postgresModelEventSql(event, role, hydrate ? db : undefined);
     const bounded = toolResultOmission
       ? /* kysely-allow-raw: Replace only an explicitly omitted tool body in native JSONB. */ sql`CASE WHEN ${toolResultOmission} IS NOT NULL AND ${role} = 'toolResult'
           THEN jsonb_set(${model}, '{message,content}', jsonb_build_array(jsonb_build_object('type', 'text', 'text', ${toolResultOmission}::text)))
@@ -119,8 +131,6 @@ export function projectModelContextEventSql(
     paths.map((path) => sql.val(path)),
   );
   const receipt = sql.ref("receipt");
-  const status = jsonPathValue(db, receipt, sql.lit("$.message.details.status"));
-  const reason = jsonPathValue(db, receipt, sql.lit("$.message.details.reason"));
   const unsettled = jsonSetPath(
     db,
     receipt,
@@ -129,7 +139,7 @@ export function projectModelContextEventSql(
     true,
   );
   const marked = /* kysely-allow-raw: Only carry the unsettled fact across the projection. */ sql`CASE
-    WHEN ${status} IN (${sql.join(UNSETTLED_TOOL_RESULT_STATUSES)}) OR ${reason} IN ('missing_tool_result', 'outcome-unknown')
+    WHEN ${unsettledReceiptSql(db, receipt)}
     THEN ${unsettled} ELSE ${receipt} END`;
   const modelEvent = !hydrate
     ? /* kysely-allow-raw: The v1 projection excludes replay facts. */ sql<string>`CASE WHEN ${role} = 'toolResult' THEN ${jsonRemovePaths(db, projected, [sql.lit("$.message.details")])} ELSE ${projected} END`
@@ -401,18 +411,17 @@ export function projectPostgresModelContextRowsSql(
 function postgresModelEventSql(
   event: Expression<unknown>,
   role: Expression<unknown>,
-  hydrate = false,
+  hydrationDb?: EngineConnection,
 ) {
   let projected = event;
   for (const key of MODEL_CONTEXT_PRIVATE_METADATA_KEYS) {
     projected = /* kysely-allow-raw: Closed private metadata paths retain the existing model projection. */ sql`(${projected}::jsonb #- ${sql.lit(`{message,__openclaw,${key}}`)}::text[])`;
   }
-  if (!hydrate) {
+  if (!hydrationDb) {
     return /* kysely-allow-raw: Stored projection excludes replay metadata. */ sql`CASE WHEN ${role} = 'toolResult' THEN ${projected} #- '{message,details}' ELSE ${projected} END`;
   }
   return /* kysely-allow-raw: Keep the model payload binary until byte accounting or hydration. */ sql`CASE WHEN ${role} = 'toolResult'
-    THEN (CASE WHEN ${projected} #>> '{message,details,status}' IN (${sql.join(UNSETTLED_TOOL_RESULT_STATUSES)})
-      OR ${projected} #>> '{message,details,reason}' IN ('missing_tool_result', 'outcome-unknown')
+    THEN (CASE WHEN ${unsettledReceiptSql(hydrationDb, projected)}
       THEN jsonb_set(${projected}, '{message,openclawUnsettledToolResult}', 'true'::jsonb)
       ELSE ${projected} END) #- '{message,details}' ELSE ${projected} END`;
 }
