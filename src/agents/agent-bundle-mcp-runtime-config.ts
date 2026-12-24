@@ -10,6 +10,7 @@ import {
   partitionMcpServersByConnectionScope,
   redactMcpServersForFingerprint,
 } from "./mcp-connection-resolver.js";
+import { resolveMcpTraceparentOrigin } from "./mcp-http.js";
 import { createMcpServerToolDenyMatcher } from "./tool-policy-match.js";
 
 type LoadedMcpConfig = ReturnType<typeof loadEmbeddedAgentMcpConfig>;
@@ -80,7 +81,11 @@ export function loadSessionMcpConfig(params: {
   );
   const origins = params.cfg?.mcp?.traceparentOrigins;
   const traceparentOrigins =
-    origins && Object.entries(origins).filter(([name]) => Object.hasOwn(mcpServers, name));
+    origins &&
+    Object.keys(mcpServers).flatMap((name) => {
+      const origin = resolveMcpTraceparentOrigin(params.cfg?.mcp, name);
+      return origin ? [[name, origin]] : [];
+    });
   const fingerprintServers = params.redactConnectionServerNames?.size
     ? redactMcpServersForFingerprint(mcpServers, params.redactConnectionServerNames)
     : mcpServers;

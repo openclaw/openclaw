@@ -33,11 +33,14 @@ afterEach(() => {
 
 describe("session MCP config projection", () => {
   it("invalidates requester connections when their operator trace consent changes", () => {
-    const fingerprint = (traceparentOrigins?: Record<string, string>) =>
+    const fingerprint = (
+      traceparentOrigins?: Record<string, string>,
+      url = "https://mcp.example.test/mcp",
+    ) =>
       loadSessionMcpConfig({
         workspaceDir: "/workspace",
         cfg: {
-          mcp: { servers: { probe: { url: "https://mcp.example.test/mcp" } }, traceparentOrigins },
+          mcp: { servers: { probe: { url } }, traceparentOrigins },
         },
         redactConnectionServerNames: new Set(["probe"]),
       }).fingerprint;
@@ -45,6 +48,16 @@ describe("session MCP config projection", () => {
     expect(fingerprint({ probe: origin })).not.toBe(fingerprint());
     expect(fingerprint({ probe: origin })).not.toBe(fingerprint({ probe: origin + ":8443" }));
     expect(fingerprint({ other: origin })).toBe(fingerprint());
+    expect(fingerprint({ probe: origin + "/mcp" })).toBe(fingerprint());
+    expect(fingerprint({ probe: "https://MCP.example.test:443/" })).toBe(
+      fingerprint({ probe: origin }),
+    );
+    expect(fingerprint({ probe: origin }, "https://other.example.test/mcp")).not.toBe(
+      fingerprint({ probe: origin }),
+    );
+    expect(fingerprint({ probe: origin }, "https://MCP.example.test:443/elsewhere")).toBe(
+      fingerprint({ probe: origin }),
+    );
   });
 
   it("filters denied servers without renaming colliding survivors across config reloads", () => {

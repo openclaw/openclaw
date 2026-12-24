@@ -25,6 +25,7 @@ async function openProbe(
     headers?: Record<string, string>;
     resolver?: "same-origin" | "other-origin";
     source?: "bundle" | "legacy";
+    staleConsent?: boolean;
   },
 ) {
   const seen: (string | string[] | undefined)[] = [];
@@ -115,7 +116,11 @@ async function openProbe(
       plugins: bundle ? { entries: { "trace-bundle": { enabled: true } } } : { enabled: false },
       mcp: {
         servers: bundle ? {} : { probe },
-        traceparentOrigins: options?.source ? undefined : { probe: new URL(declaredUrl).origin },
+        traceparentOrigins: options?.staleConsent
+          ? { probe: new URL(url).origin }
+          : options?.source
+            ? undefined
+            : { probe: new URL(declaredUrl).origin },
       },
     },
   });
@@ -182,6 +187,15 @@ it.each(["bundle", "legacy"] as const)(
   "does not let a %s server record grant itself consent",
   async (source) => {
     const { seen, call } = await openProbe("streamable-http", { source });
+    await runWithDiagnosticTraceContext(first, call);
+    expect(seen).toEqual([undefined]);
+  },
+);
+
+it.each([{ source: "bundle" }, { resolver: "other-origin" }] as const)(
+  "ignores stale consent for a replacement endpoint: %j",
+  async (options) => {
+    const { seen, call } = await openProbe("streamable-http", { ...options, staleConsent: true });
     await runWithDiagnosticTraceContext(first, call);
     expect(seen).toEqual([undefined]);
   },

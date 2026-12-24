@@ -18,6 +18,7 @@ import {
   OpenClawSSEClientTransport,
   OpenClawStreamableHTTPClientTransport,
 } from "./mcp-http-transport.js";
+import { resolveMcpTraceparentOrigin } from "./mcp-http.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { OpenClawStdioClientTransport } from "./mcp-stdio-transport.js";
@@ -127,9 +128,6 @@ export function resolveMcpTransport(
     ? withoutMcpAuthorizationHeader(resolved.headers)
     : resolved.headers;
   const endpoint = new URL(resolved.url);
-  const origins = options?.cfg?.mcp?.traceparentOrigins;
-  const traceOrigin =
-    origins && Object.hasOwn(origins, serverName) ? origins[serverName] : undefined;
   const errorRedactor = createMcpHttpErrorRedactor(endpoint, headers);
   const httpFetchOptions = {
     sslVerify: resolved.sslVerify,
@@ -137,7 +135,7 @@ export function resolveMcpTransport(
     clientKey: resolved.clientKey,
     resourceUrl: resolved.url,
     propagateTraceparent:
-      typeof traceOrigin === "string" && URL.parse(traceOrigin)?.origin === endpoint.origin,
+      resolveMcpTraceparentOrigin(options?.cfg?.mcp, serverName) === endpoint.origin,
     requestTimeoutMs: resolved.requestTimeoutMs,
     beforeRequest: options?.beforeRequest,
     observeAuthorization: dynamicAuthorization ? errorRedactor.observeAuthorization : undefined,
