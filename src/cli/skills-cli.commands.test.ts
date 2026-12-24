@@ -262,6 +262,8 @@ describe("skills cli commands", () => {
   it.each([
     ["install skills-sh/invalid", "Invalid skills.sh skill reference: skills-sh/invalid", false],
     ["update", "Provide a skill slug or use --all.", false],
+    ["update --json", "Provide a skill slug or use --all.", true],
+    ["update calendar --all --json", "Use either a skill slug or --all.", true],
     ["verify weather --global --agent main", "Use either --global or --agent, not both.", true],
   ])("preserves terminal failures for %s", async (argv, message, json) => {
     const exit = new ExitError(1);
@@ -390,6 +392,33 @@ describe("skills cli commands", () => {
       'ClawHub blocked artifact download for "calendar@1.2.3"; install was not started.';
     mocks.install.mockResolvedValue({ ok: false, code: "clawhub_download_blocked", error });
     await expectFailure("install calendar", error);
+  });
+  it("returns an empty JSON update report when no skills are tracked", async () => {
+    await run("--json update --all");
+    expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({ ok: true, results: [] });
+    expectUnused(mocks.update, runtime.log);
+  });
+  it("reports both successful and failed skill updates in JSON and exits nonzero", async () => {
+    setTty(true);
+    const results = [installedCalendar(), { ok: false, error: "Update failed" }];
+    mocks.tracked.mockResolvedValue(["calendar", "notes"]);
+    mocks.update.mockResolvedValue(results);
+    runtime.exit.mockImplementationOnce(() => {
+      throw new ExitError(1);
+    });
+    await expect(run("update --all --json")).rejects.toMatchObject({ code: 1 });
+    expect(mocks.update.mock.calls[0]?.[0]).not.toHaveProperty("onInstallPolicyWarning");
+    expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({ ok: false, results });
+  });
+  it("forwards explicit acknowledgement and reports thrown update errors once", async () => {
+    setTty(false);
+    mocks.update.mockRejectedValue(new Error("Update failed"));
+    await expectFailure("--json update calendar --acknowledge-install-policy-warning");
+    expectOptions(mocks.update, { onInstallPolicyWarning: expect.any(Function) });
+    expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({
+      ok: false,
+      error: { type: "cli_error", message: "Update failed" },
+    });
   });
   it("updates tracked skills with the requested force options", async () => {
     mocks.tracked.mockResolvedValue(["calendar"]);

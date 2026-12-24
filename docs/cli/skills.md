@@ -113,6 +113,10 @@ openclaw skills update @owner/<slug>
 openclaw skills update --all --global
 ```
 
+Pass `--json` before or after `update` to get `{ ok, results }` without prompts.
+When `--all` finds no tracked skills, `results` is empty. A single untracked skill
+produces a failed entry. Command-level errors return `{ ok: false, error }`.
+
 It stops when installed files have local changes. `--force` replaces the skill
 and discards those changes, and `--all --force` does so for every skill. Skills
 installed before file digests were recorded need one forced update.
