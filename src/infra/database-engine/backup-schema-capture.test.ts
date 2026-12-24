@@ -1695,6 +1695,32 @@ it.skipIf(!connection).each(["retirement sync failed", "ENOTSUP"])(
     }),
 );
 
+it.skipIf(!connection)(
+  "keeps both staged recovery files when an unexpected entry prevents cleanup",
+  () =>
+    withSeededWorkboard(async (seeded) => {
+      const old = await captureDoctorServer(seeded);
+      const staged = expectedRetirementPath(old.directory, old.schema);
+      await fs.rename(old.directory, staged);
+      const recoveryFiles = () =>
+        Promise.all(
+          ["manifest.json", "anchor.sqlite"].map((name) => fs.readFile(path.join(staged, name))),
+        );
+      const original = await recoveryFiles();
+      const extra = path.join(staged, ".DS_Store");
+      await fs.writeFile(extra, "unrelated");
+      const saved = await captureDoctorServer(seeded);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(true);
+      expect(await recoveryFiles()).toEqual(original);
+      expect(await fs.readFile(extra, "utf8")).toBe("unrelated");
+      expect(saved.cleanupWarnings).toEqual([expect.stringContaining(staged)]);
+      await fs.unlink(extra);
+      expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
+      expect(await present(staged)).toBe(false);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(false);
+    }),
+);
+
 it.skipIf(!connection)("finishes a partially removed retired capture on retry", () =>
   withSeededWorkboard(async (seeded) => {
     const old = await captureDoctorServer(seeded);

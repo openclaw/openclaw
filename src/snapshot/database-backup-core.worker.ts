@@ -598,7 +598,12 @@ export async function pruneOrphanedPostgresCaptures(
           }
           await dropRetiredCapture(client, schema, assertCurrent);
           if (params.selected || pending) {
-            for (const file of ["manifest.json", "anchor.sqlite"]) {
+            const files = ["manifest.json", "anchor.sqlite"];
+            const entries = await fs.readdir(retired, { withFileTypes: true });
+            if (entries.some((entry) => !entry.isFile() || !files.includes(entry.name))) {
+              throw new Error("Unexpected entries in staged PostgreSQL recovery capture");
+            }
+            for (const file of files) {
               await assertCurrent();
               await fs.unlink(path.join(retired, file)).catch(ignoreMissingPath);
             }
