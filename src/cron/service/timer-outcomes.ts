@@ -114,7 +114,10 @@ export function applyJobResult(
   const previousScheduleState = {
     enabled: job.enabled,
     lastRunAtMs: job.state.lastRunAtMs,
-    lastDeliveryStatus: job.state.lastDeliveryStatus,
+    lastRunIncomplete:
+      job.state.lastRunStatus === "skipped" ||
+      job.state.lastDeliveryStatus === "not-delivered" ||
+      job.state.lastDeliveryStatus === "unknown",
     nextRunAtMs: job.state.nextRunAtMs,
     pacedNextRunAtMs: job.state.pacedNextRunAtMs,
     forcePreservedNextRunAtMs: job.state.forcePreservedNextRunAtMs,
@@ -462,15 +465,13 @@ export function applyJobResult(
       job.state.nextRunAtMs = undefined;
       terminalOneShot = result.errorClassification?.kind !== "aborted";
     } else if (opts.scheduleMode === "preserve") {
-      const { nextRunAtMs, lastRunAtMs, lastDeliveryStatus, forcePreservedNextRunAtMs } =
+      const { nextRunAtMs, lastRunAtMs, lastRunIncomplete, forcePreservedNextRunAtMs } =
         previousScheduleState;
       const naturalNext =
         nextRunAtMs !== undefined &&
         nextRunAtMs > result.startedAt &&
         result.status === "ok" &&
-        (previousConsecutiveErrors > 0 ||
-          lastDeliveryStatus === "not-delivered" ||
-          lastDeliveryStatus === "unknown") &&
+        (previousConsecutiveErrors > 0 || lastRunIncomplete) &&
         isJobEnabled(job) &&
         isRecurringTimeSchedule(job.schedule) &&
         job.pacing === undefined &&
