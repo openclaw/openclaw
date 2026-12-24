@@ -27,7 +27,8 @@ public token. The table is optional: upgrading does not backfill profiles or
 change the shared-state schema version for this feature.
 
 The normalized PNG files live under `<state-root>/pwa-icons/`. Replacement
-writes the new images before committing their slot; reset removes the row.
+writes the new images before committing their slot. Restoring the default removes
+one browser’s row. Revoking all icon links removes every row for that profile.
 Only tokens in committed slots can serve artwork. On its first icon request
 after restart, the Gateway removes unreferenced PNGs left by an interrupted
 upload, replacement, or reset. A profile can have eight slots, with 128 slots

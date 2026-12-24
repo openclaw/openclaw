@@ -12,6 +12,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { ensureDeviceToken } from "../infra/device-pairing-tokens.js";
 import { requestDevicePairing } from "../infra/device-pairing.js";
+import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
@@ -76,13 +77,20 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
   const reset = (extra: Record<string, string> = {}) =>
     fetch(upload, { method: "DELETE", headers: { ...headers, ...extra } });
   try {
-    expect((await reset({ "x-openclaw-install-profile": alternate.id })).status).toBe(409);
+    for (const scope of [undefined, "profile"]) {
+      const target: Record<string, string> = scope ? { "x-openclaw-install-reset": scope } : {};
+      expect((await reset({ ...target, "x-openclaw-install-profile": alternate.id })).status).toBe(
+        409,
+      );
+      expect((await reset({ ...target, "x-forwarded-user": "" })).status).toBe(401);
+      expect((await reset({ ...target, "x-openclaw-scopes": "operator.read" })).status).toBe(403);
+      expect((await reset({ ...target, Origin: "https://other.example.test" })).status).toBe(403);
+      expect((await reset({ ...target, "x-openclaw-install-device": "" })).status).toBe(400);
+    }
     for (const slot of ["", "abc", "F".repeat(64), "../elsewhere"]) {
       expect((await post({ "x-openclaw-install-device": slot })).status).toBe(400);
       expect((await reset({ "x-openclaw-install-device": slot })).status).toBe(400);
     }
-    expect((await reset({ "x-forwarded-user": "" })).status).toBe(401);
-    expect((await reset({ "x-openclaw-scopes": "operator.read" })).status).toBe(403);
     expect((await post({ Origin: "https://other.example.test" })).status).toBe(403);
     expect((await post({ Origin: "" })).status).toBe(403);
     expect((await post({ "x-openclaw-scopes": "operator.read" })).status).toBe(403);
@@ -171,21 +179,15 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
     expect((await fetch(installUrl)).status).toBe(404);
     const directory = path.join(state, "pwa-icons");
     expect(await readdir(directory)).toHaveLength(8);
-    const secondPerson = await post({
+    const alternateHeaders = {
       "x-forwarded-user": "another@example.test",
       "x-openclaw-install-profile": alternate.id,
-    });
+    };
+    const secondPerson = await post(alternateHeaders);
     expect(secondPerson.status).toBe(200);
-    expect((await secondPerson.json()).iconUrl).not.toBe(iconUrl);
+    const alternateIcon = (await secondPerson.json()).iconUrl;
+    expect(alternateIcon).not.toBe(iconUrl);
     expect(await readdir(directory)).toHaveLength(12);
-    expect(
-      (
-        await reset({
-          "x-forwarded-user": "another@example.test",
-          "x-openclaw-install-profile": alternate.id,
-        })
-      ).status,
-    ).toBe(204);
     const durable = createPwaIconStore(state);
     const token = replacement.iconUrl.split("/").at(-2);
     expect(await durable.read(token, 1024)).toEqual(
@@ -203,19 +205,47 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
     expect((await fetch(origin + replacement.iconUrl)).status).toBe(200);
     expect((await reset()).status).toBe(204);
     expect((await reset()).status).toBe(204);
-    for (const file of [
-      "icon.png",
-      "icon-512.png",
-      "icon-192.png",
-      "apple-touch-icon.png",
-      "manifest.webmanifest",
-      "install",
-    ]) {
-      expect((await fetch(new URL(file, origin + replacement.iconUrl))).status).toBe(404);
-    }
+    const expectRevoked = async (url: string) => {
+      for (const file of [
+        "icon.png",
+        "icon-512.png",
+        "icon-192.png",
+        "apple-touch-icon.png",
+        "manifest.webmanifest",
+        "install",
+      ]) {
+        expect((await fetch(new URL(file, origin + url))).status).toBe(404);
+      }
+    };
+    await expectRevoked(replacement.iconUrl);
     expect((await fetch(origin + otherDevice.iconUrl)).status).toBe(200);
-    expect(await readdir(directory)).toHaveLength(4);
+    expect(await readdir(directory)).toHaveLength(8);
     expect(await createPwaIconStore(state).has(token)).toBe(false);
+
+    const restored = await post({});
+    expect(restored.status).toBe(200);
+    const restoredIcon = (await restored.json()).iconUrl;
+    const freshDevice = { "x-openclaw-install-device": "c".repeat(64) };
+    const revoke = { ...freshDevice, "x-openclaw-install-reset": "profile" };
+    expect((await reset(freshDevice)).status).toBe(204);
+    expect((await fetch(origin + restoredIcon)).status).toBe(200);
+    expect((await fetch(origin + otherDevice.iconUrl)).status).toBe(200);
+    expect((await reset(revoke)).status).toBe(204);
+    await expectRevoked(restoredIcon);
+    await expectRevoked(otherDevice.iconUrl);
+    expect((await reset(revoke)).status).toBe(204);
+    expect(await readdir(directory)).toHaveLength(4);
+    expect((await reset({ ...alternateHeaders, "x-openclaw-install-reset": "all" })).status).toBe(
+      400,
+    );
+    expect((await fetch(origin + alternateIcon)).status).toBe(200);
+    const reopened = createPwaIconStore(state);
+    for (const url of [restoredIcon, otherDevice.iconUrl]) {
+      expect(await reopened.has(url.split("/").at(-2))).toBe(false);
+    }
+    expect(await reopened.has(alternateIcon.split("/").at(-2))).toBe(true);
+    expect((await reset(alternateHeaders)).status).toBe(204);
+    await expectRevoked(alternateIcon);
   } finally {
     await closeHttpServer(server);
   }
@@ -297,11 +327,13 @@ it("recovers committed slot artwork after an interrupted replacement", async () 
   const artwork = Buffer.from("first raster fixture");
   const rasters = { 1024: artwork, 512: artwork, 192: artwork, 180: artwork };
   const store = createPwaIconStore(dir);
+  expect((await store.set("fixture-profile", device, null, "profile")).status).toBe("ok");
+  const { db } = openOpenClawStateDatabase({ env: { ...process.env, OPENCLAW_STATE_DIR: dir } });
+  expect(tableExists(db, "pwa_icon_slots")).toBe(false);
   const first = await store.set("fixture-profile", device, rasters);
   if (first.status !== "ok" || !first.token) {
     throw new Error("Missing initial icon");
   }
-  const { db } = openOpenClawStateDatabase({ env: { ...process.env, OPENCLAW_STATE_DIR: dir } });
   const rows = () => db.prepare("SELECT token FROM pwa_icon_slots").all();
   expect(rows()).toEqual([{ token: first.token }]);
   db.exec(`CREATE TRIGGER interrupt_icon AFTER UPDATE ON pwa_icon_slots
@@ -337,4 +369,9 @@ it("bounds new slots without preventing replacement or reset at quota", async ()
   expect((await store.set("0", slot(0), rasters)).status).toBe("ok");
   expect((await store.set("0", slot(0), null)).status).toBe("ok");
   expect((await store.set("new-profile", slot(0), rasters)).status).toBe("ok");
+  expect((await store.set("1", slot(8), null, "profile")).status).toBe("ok");
+  for (let d = 8; d < 16; ++d) {
+    expect((await store.set("1", slot(d), rasters)).status).toBe("ok");
+  }
+  expect((await store.set("new-profile", slot(1), rasters)).status).toBe("full");
 });

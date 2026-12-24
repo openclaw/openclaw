@@ -10,8 +10,8 @@ import { fetchWithControlUiAuth, readControlUiJsonResponse } from "./control-ui-
 import { createInstallIconCanvas } from "./control-ui-environment-presentation.runtime.ts";
 import { installIconSelection, selectPwaInstallIcon } from "./pwa-install-selection.ts";
 
-export function resetPwaInstallIcon(): Promise<void> {
-  return updatePwaInstallIcon(null);
+export function resetPwaInstallIcon(scope: "device" | "profile" = "device"): Promise<void> {
+  return updatePwaInstallIcon(null, scope);
 }
 
 type InstallArtwork = Blob | string | HTMLImageElement;
@@ -71,7 +71,10 @@ export function savePwaInstallIcon(source: InstallArtwork): Promise<void> {
   return updatePwaInstallIcon(source);
 }
 
-async function updatePwaInstallIcon(source: InstallArtwork | null): Promise<void> {
+async function updatePwaInstallIcon(
+  source: InstallArtwork | null,
+  reset?: "device" | "profile",
+): Promise<void> {
   const gateway = readAvatarGatewayContext();
   const owner = installIconSelection.owner;
   if (!owner || gateway.origin !== window.location.origin) {
@@ -96,6 +99,7 @@ async function updatePwaInstallIcon(source: InstallArtwork | null): Promise<void
         redirect: "error",
         headers: {
           ...(body ? { "Content-Type": "image/png" } : {}),
+          ...(reset === "profile" ? { "x-openclaw-install-reset": "profile" } : {}),
           "x-openclaw-install-device": deviceId,
           "x-openclaw-install-profile": owner.profileId,
         },

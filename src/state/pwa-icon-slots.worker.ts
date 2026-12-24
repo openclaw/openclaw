@@ -24,7 +24,7 @@ export const pwaIconReadOperations = {
   }),
 };
 
-type Change = { profileKey: string; device: string; token: string | null };
+type Change = { profileKey: string; device: string; token: string | null; reset?: "profile" };
 export const pwaIconOperations = {
   "pwaIcon.change": (input: Change, context: WorkerWriteOperationContext) => {
     if (input.token !== null) {
@@ -33,10 +33,21 @@ export const pwaIconOperations = {
     return context.writeAdmitted(
       ({ db }) => {
         const k = queries(db);
-        if (!tableExists(db, table)) {
-          return { status: "ok", previous: undefined } as const;
-        }
         const { profileKey, device, token } = input;
+        if (token === null) {
+          if (!tableExists(db, table)) {
+            return { status: "ok", previous: [] } as const;
+          }
+          const remove = k
+            .deleteFrom(table)
+            .where("profile_key", "=", profileKey)
+            .returning("token");
+          const previous = executeSqliteQuerySync(
+            db,
+            input.reset === "profile" ? remove : remove.where("device_key", "=", device),
+          ).rows;
+          return { status: "ok", previous } as const;
+        }
         const previous = executeSqliteQueryTakeFirstSync(
           db,
           k
@@ -44,39 +55,28 @@ export const pwaIconOperations = {
             .select("token")
             .where("profile_key", "=", profileKey)
             .where("device_key", "=", device),
-        )?.token;
-        if (token !== null) {
-          if (!previous) {
-            const counts = k.selectFrom(table).select((eb) => eb.fn.countAll<number>().as("n"));
-            if (
-              Number(executeSqliteQueryTakeFirstSync(db, counts)?.n) >= 128 ||
-              Number(
-                executeSqliteQueryTakeFirstSync(db, counts.where("profile_key", "=", profileKey))
-                  ?.n,
-              ) >= 8
-            ) {
-              return { status: "full" } as const;
-            }
+        );
+        if (!previous) {
+          const counts = k.selectFrom(table).select((eb) => eb.fn.countAll<number>().as("n"));
+          if (
+            Number(executeSqliteQueryTakeFirstSync(db, counts)?.n) >= 128 ||
+            Number(
+              executeSqliteQueryTakeFirstSync(db, counts.where("profile_key", "=", profileKey))?.n,
+            ) >= 8
+          ) {
+            return { status: "full" } as const;
           }
-          executeSqliteQuerySync(
-            db,
-            k
-              .insertInto(table)
-              .values({ profile_key: profileKey, device_key: device, token })
-              .onConflict((conflict) =>
-                conflict.columns(["profile_key", "device_key"]).doUpdateSet({ token }),
-              ),
-          );
-        } else if (previous) {
-          executeSqliteQuerySync(
-            db,
-            k
-              .deleteFrom(table)
-              .where("profile_key", "=", profileKey)
-              .where("device_key", "=", device),
-          );
         }
-        return { status: "ok", previous } as const;
+        executeSqliteQuerySync(
+          db,
+          k
+            .insertInto(table)
+            .values({ profile_key: profileKey, device_key: device, token })
+            .onConflict((conflict) =>
+              conflict.columns(["profile_key", "device_key"]).doUpdateSet({ token }),
+            ),
+        );
+        return { status: "ok", previous: previous ? [previous] : [] } as const;
       },
       { operationLabel: "pwaIcon.change" },
     );

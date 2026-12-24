@@ -189,7 +189,12 @@ export async function handlePwaIconHttpRequest(
     return true;
   }
   if (req.method === "DELETE") {
-    const result = await icons.set(profileId, slot, null);
+    const reset = req.headers["x-openclaw-install-reset"];
+    if (reset !== undefined && reset !== "profile") {
+      sendJson(res, 400, { error: "invalid_install_reset" });
+      return true;
+    }
+    const result = await icons.set(profileId, slot, null, reset);
     if (result.status === "busy") {
       sendJson(res, 429, { error: "icon_store_busy" });
     } else {

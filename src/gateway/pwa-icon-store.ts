@@ -92,7 +92,12 @@ export function createPwaIconStore(stateDir: string) {
         return undefined;
       }
     },
-    async set(profileId: string, device: string, rasters: PwaIconRasters | null) {
+    async set(
+      profileId: string,
+      device: string,
+      rasters: PwaIconRasters | null,
+      reset?: "profile",
+    ) {
       if (!/^[0-9a-f]{64}$/u.test(device)) {
         throw new Error("Invalid PWA icon device");
       }
@@ -117,7 +122,7 @@ export function createPwaIconStore(stateDir: string) {
           (scope) =>
             scope.execute({
               type: "pwaIcon.change",
-              input: { profileKey, device, token },
+              input: { profileKey, device, token, reset },
             }),
           {
             createAdmission: createSqliteWorkerWriteAdmission(
@@ -135,14 +140,16 @@ export function createPwaIconStore(stateDir: string) {
         if (token) {
           tokens.add(token);
         }
-        if (change.previous) {
-          tokens.delete(change.previous);
-          // Revocation is committed. A deferred file cleanup must not hide a successful receipt.
-          try {
-            await removeRasters(change.previous);
-          } catch {
-            ready = undefined; // Retry orphan cleanup from the canonical slot index on next use.
+        for (const previous of change.previous) {
+          tokens.delete(previous.token);
+        }
+        // Revocation is committed. A deferred file cleanup must not hide a successful receipt.
+        try {
+          for (const previous of change.previous) {
+            await removeRasters(previous.token);
           }
+        } catch {
+          ready = undefined; // Retry orphan cleanup from the canonical slot index on next use.
         }
         return { status: "ok", token } as const;
       } catch (error) {

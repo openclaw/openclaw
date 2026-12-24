@@ -58,20 +58,21 @@ function setup() {
   const save = vi.spyOn(icons, "savePwaInstallIcon").mockImplementation(async () => {
     selectPwaInstallIcon(installIconSelection.owner!, privateIcon);
   });
-  const reset = vi.spyOn(icons, "resetPwaInstallIcon").mockImplementation(async () => {
-    selectPwaInstallIcon(installIconSelection.owner!, null);
-  });
+  mockInstallDevice();
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => new Response(null, { status: 204 }));
   const [picture, setPicture] = createSignal<string | null>(null);
   const view = mountSolid(() => <InstalledAppIcon agentPicture={picture()} />);
   flush();
   const button = (name: string) => view.getByRole<HTMLButtonElement>("button", { name });
   const preview = () => view.getByRole("img").getAttribute("src");
   const status = () => view.getByRole("status").textContent;
-  return { login, gateway, view, privateIcon, save, reset, setPicture, button, preview, status };
+  return { login, gateway, view, privateIcon, save, fetch, setPicture, button, preview, status };
 }
 
 it("snapshots the selected agent only after a click and restores the bundled icon on reset", async () => {
-  const { view, privateIcon, save, reset, setPicture, button, preview, status } = setup();
+  const { view, privateIcon, save, fetch, setPicture, button, preview, status } = setup();
   const installLink = () => view.queryByRole("link", { name: "Open install page" });
   expect(installLink()).toBeNull();
   const agent = button("Use current agent picture");
@@ -98,8 +99,44 @@ it("snapshots the selected agent only after a click and restores the bundled ico
   expect(save).toHaveBeenCalledOnce();
   defaults.click();
   await waitForSolid(() => expect(preview()).toBe(original));
-  expect(reset).toHaveBeenCalledOnce();
   expect(installLink()).toBeNull();
+  expect(status()).toBe("");
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    "/base/pwa-icon",
+    expect.objectContaining({
+      method: "DELETE",
+      headers: {
+        "x-openclaw-install-device": "1".repeat(64),
+        "x-openclaw-install-profile": "installer",
+      },
+    }),
+  );
+});
+
+it("requires confirmation to revoke all profile links even without a local icon", async () => {
+  const { button, fetch, status, gateway } = setup();
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const revoke = button("Revoke all icon links for this profile");
+  revoke.click();
+  flush();
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("all devices"));
+  expect(fetch).not.toHaveBeenCalled();
+  revoke.click();
+  await waitForSolid(() => expect(status()).toBe("All icon links for this profile revoked."));
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(
+    "/base/pwa-icon",
+    expect.objectContaining({
+      method: "DELETE",
+      headers: {
+        "x-openclaw-install-device": "1".repeat(64),
+        "x-openclaw-install-profile": "installer",
+        "x-openclaw-install-reset": "profile",
+      },
+    }),
+  );
+  gateway.stop();
+  flush();
+  expect(revoke.disabled).toBe(true);
 });
 
 it("opens the file chooser without uploading and preserves the icon if the chosen upload fails", async () => {
@@ -153,22 +190,16 @@ it.each([
 ] as const)(
   "offers a recovery action after HTTP %i and lets the owner retry",
   async (status, error, action) => {
-    const { reset, view, button } = setup();
-    reset.mockRestore();
-    mockInstallDevice();
-    const fetch = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(Response.json({ error }, { status }))
-      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const { fetch, view, button, status: readStatus } = setup();
+    fetch.mockResolvedValueOnce(Response.json({ error }, { status }));
     button("Use OpenClaw default").click();
     await waitForSolid(() => expect(view.getByRole("alert").textContent).toContain(action));
     button("Use OpenClaw default").click();
-    await waitForSolid(() => expect(view.getByRole("status").textContent).toContain("saved"));
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(fetch.mock.lastCall?.[1]).toMatchObject({
-      method: "DELETE",
-      headers: { "x-openclaw-install-profile": "installer" },
+    await waitForSolid(() => {
+      expect(view.queryByRole("alert")).toBeNull();
+      expect(readStatus()).toBe("");
     });
+    expect(fetch).toHaveBeenCalledTimes(2);
   },
 );
 
@@ -187,11 +218,9 @@ it("keeps a file choice bound to the admission that opened the picker", () => {
 });
 
 it("cancels the previous profile’s pending reset without acknowledging it in the next profile", async () => {
-  const { login, reset, button, status } = setup();
-  reset.mockRestore();
-  mockInstallDevice();
+  const { login, fetch, button, status } = setup();
   const pending = createDeferred<Response>();
-  const fetch = vi.spyOn(globalThis, "fetch").mockReturnValueOnce(pending.promise);
+  fetch.mockReturnValueOnce(pending.promise);
   button("Use OpenClaw default").click();
   await waitForSolid(() => expect(fetch).toHaveBeenCalledOnce());
   login("second-installer");

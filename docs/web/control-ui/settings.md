@@ -115,18 +115,11 @@ For the Lobster toggles and the Lobsterdex, see [The Lobster](/web/lobster).
 - **Agent avatar**: the selected agent's avatar, with **Favicon shape** set to **Square**, **Rounded square**, or **Circle**.
 - **Lobsterdex**: a lobster already unlocked in this browser.
 
-The Home Screen preview uses a centered square crop of the artwork without the tab shape or activity dot. This fills the icon without stretching or changing the original picture. On iPhone or iPad, use **Share → Add to Home Screen** from the Control UI to use that artwork without creating an install link. Existing shortcuts may keep their old icon. To change an agent's image for everyone, use **Agent settings → Overview → Identity**.
+On iPhone or iPad, choose **Share → Add to Home Screen** from the Control UI. The centered square crop omits the tab shape and activity dot. This publishes no install link. Existing shortcuts may keep their old icon. To change an agent's image for everyone, use **Agent settings → Overview → Identity**.
 
 ## Installed app icon
 
-To give a new web app a custom icon without changing your browser tab, open the Gateway directly in the browser you plan to install from. Sign in with a profile that has write access.
-
-1. In **Settings → Appearance → Installed app icon**, choose **Use preview artwork** for the current Home Screen artwork, **Use current agent picture** when no custom preview is active, or **Upload custom picture** for a PNG, JPEG or WebP (up to 10 MB). The browser crops a square from the center. Keep important details away from the corners.
-2. Select **Open install page**. On that page, choose **File → Add to Dock** in Safari on Mac, **Share → Add to Home Screen** on iPhone or iPad, or **Install app** in Chrome.
-
-The installed app opens the normal Control UI. This does not change existing installations. On Mac, you can also open an installed web app's settings and click its icon to replace it.
-
-Saving a picture uploads a copy to your Gateway. **Anyone with the unlisted install or image link who can reach the Gateway can view the copy without signing in.** Changing profiles or signing out hides the selection but does not revoke the link. To revoke the previous links, replace the picture or select **Use OpenClaw default** in the same profile and browser. This cannot remove copies already downloaded.
+To customize new installations or revoke published links after clearing site data, see [Choose the installed app icon](/web/control-ui/connect-and-pair#choose-the-installed-app-icon).
 
 ## Community invitation
 

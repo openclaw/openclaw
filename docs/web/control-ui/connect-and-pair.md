@@ -181,9 +181,19 @@ and choose **Create setup code**.
 See [Pairing](/channels/pairing#pair-from-the-control-ui-recommended) for security details
 and other methods.
 
-### Choose the installed app icon
+## Choose the installed app icon
 
-For a custom Mac Dock icon or a separate installed app picture, follow [Installed app icon](/web/control-ui/settings#installed-app-icon). Install from the page you open there, not the Settings page.
+Open the Gateway directly and sign in with a profile that has write access.
+
+1. In **Settings → Appearance → Installed app icon**, choose **Use preview artwork**, **Use current agent picture** (when no custom preview is active), or **Upload custom picture** (PNG, JPEG or WebP up to 10 MB). The browser crops a centered square.
+2. Select **Open install page**. There, choose **File → Add to Dock** in Safari on Mac, **Share → Add to Home Screen** on iPhone or iPad, or **Install app** in Chrome.
+
+The app opens the normal Control UI. Existing installations and browser tabs stay unchanged. On Mac, click the icon in an installed web app's settings to replace it.
+
+Saving uploads a copy to the Gateway. **Anyone who can reach the Gateway and has the install or image link can view it without signing in.** Signing out or switching profiles does not revoke links.
+
+- To revoke this browser's links, replace the picture or select **Use OpenClaw default**.
+- If you cleared site data or lost a device, sign in to the same profile in any browser. Select **Revoke all icon links for this profile** and confirm. This revokes links across all devices, not copies already downloaded.
 
 ## Tailnet access (recommended)
 
