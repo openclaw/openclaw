@@ -10,7 +10,7 @@ import {
   inspectDatabasePort,
   readDatabasePortAllocations,
 } from "../infra/database-engine/port.worker.js";
-import { requireDirectorySync, sha256File, syncDirectory } from "../infra/directory-durability.js";
+import { sha256File, syncDirectory } from "../infra/directory-durability.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { writePostgresExportEnvelope, type PostgresExportEnvelope } from "./export-envelope.js";
@@ -301,6 +301,14 @@ export function retiringPostgresCapturePath(directory: string, schema: string) {
   return `${directory}.retiring-${schema}`;
 }
 
+export async function syncPostgresCaptureParent(parent: string) {
+  const outcome = await syncDirectory(parent);
+  if (outcome.status !== "synced") {
+    const code = outcome.code ? ` (${outcome.code})` : "";
+    throw new Error(`PostgreSQL capture retirement requires directory synchronization${code}.`);
+  }
+}
+
 export async function pruneOrphanedPostgresCaptures(
   client: Client,
   params: {
@@ -375,7 +383,7 @@ export async function pruneOrphanedPostgresCaptures(
         }
         const parent = path.dirname(directory);
         if (pending || (await fs.lstat(parent).catch(ignoreMissingPath))) {
-          requireDirectorySync(await syncDirectory(parent), "PostgreSQL recovery capture parent");
+          await syncPostgresCaptureParent(parent);
         }
         await params.assertCurrent();
         await discardPostgresNamespace(client, schema);

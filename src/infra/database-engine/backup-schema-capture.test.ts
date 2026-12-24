@@ -38,6 +38,7 @@ import {
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as durability from "../directory-durability.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
+import { createSqliteReadOnlyWorkerScope } from "../sqlite-readonly-worker-context.js";
 import * as updateDatabaseBackup from "../update-database-backup.js";
 import { formatUpdateDatabaseSnapshotReceipt } from "../update-database-snapshot-receipt.js";
 import { runWithDoctorMigrationBackup } from "../update-doctor-migration-attribution.js";
@@ -932,38 +933,125 @@ it.skipIf(!connection)("protects the original schema even if its directory was m
   }),
 );
 
-it.skipIf(!connection)("keeps the schema until the retirement parent sync succeeds", () =>
+it.skipIf(!connection)(
+  "interrupts a blocked historical capture read before releasing the lock",
+  () =>
+    withSeededWorkboard(async (seeded) => {
+      const old = await captureDoctorServer(seeded);
+      await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
+      const table = `"${old.schema}".workboard_cards`;
+      const controller = new AbortController();
+      const interrupted = new Error("Doctor interrupted");
+      const scope = createSqliteReadOnlyWorkerScope({
+        signal: controller.signal,
+        deadlineOwnedByCaller: false,
+      });
+      await seeded.client.query(`BEGIN; LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
+      let failure: unknown;
+      const pending = scope
+        .run(() => withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded)))
+        .catch((error: unknown) => {
+          failure = error;
+        });
+      try {
+        await expect
+          .poll(
+            async () =>
+              (
+                await seeded.client.query(
+                  "SELECT 1 FROM pg_locks WHERE relation = $1::regclass AND NOT granted",
+                  [table],
+                )
+              ).rowCount,
+            { timeout: 15000 },
+          )
+          .toBe(1);
+        controller.abort(interrupted);
+        await expect.poll(() => failure, { timeout: 3000 }).toBe(interrupted);
+      } finally {
+        await seeded.client.query("ROLLBACK");
+        await pending;
+        await scope.close();
+        await registerDoctorSchemas(seeded);
+      }
+      expect(await present(old.directory)).toBe(true);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(true);
+    }),
+);
+
+it.skipIf(!connection)("leaves the capture in place when retirement sync is unsupported", () =>
   withSeededWorkboard(async (seeded) => {
     const old = await captureDoctorServer(seeded);
     await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
+    const publish = databaseBackup.capturePostgresBackup;
     const sync = durability.syncDirectory;
-    const refuse = vi.spyOn(durability, "syncDirectory").mockImplementation(async (directory) => {
-      if (directory === path.dirname(old.directory) && !(await present(old.directory))) {
-        throw new Error("retirement sync failed");
-      }
-      return sync(directory);
-    });
+    let published = false;
+    const capture = vi
+      .spyOn(databaseBackup, "capturePostgresBackup")
+      .mockImplementation(async (...args) => {
+        const manifest = await publish(...args);
+        published = true;
+        return manifest;
+      });
+    const unsupported = vi
+      .spyOn(durability, "syncDirectory")
+      .mockImplementation(async (directory) =>
+        published && directory === path.dirname(old.directory)
+          ? { status: "unsupported", code: "ENOTSUP" }
+          : sync(directory),
+      );
     try {
       const saved = await withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded));
-      expect(saved.cleanupWarnings).toEqual([expect.stringContaining("retirement sync failed")]);
-      expect(await present(old.directory)).toBe(false);
+      expect(saved.cleanupWarnings).toEqual([expect.stringContaining("ENOTSUP")]);
+      expect(await present(old.directory)).toBe(true);
       expect(await schemaExists(seeded.client, old.schema)).toBe(true);
       expect(await present(saved.directory)).toBe(true);
-      await expect(
-        pruneOrphanedPostgresCaptures(seeded.client, {
-          namespace: seeded.namespace,
-          storeId: seeded.storeId,
-          directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
-          assertCurrent() {},
-        }),
-      ).rejects.toThrow("retirement sync failed");
-      expect(await schemaExists(seeded.client, old.schema)).toBe(true);
     } finally {
-      refuse.mockRestore();
+      unsupported.mockRestore();
+      capture.mockRestore();
     }
-    expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
-    expect(await schemaExists(seeded.client, old.schema)).toBe(false);
   }),
+);
+
+it.skipIf(!connection).each(["retirement sync failed", "ENOTSUP"])(
+  "keeps the schema until the retirement parent sync succeeds (%s)",
+  (failure) =>
+    withSeededWorkboard(async (seeded) => {
+      const old = await captureDoctorServer(seeded);
+      await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
+      const sync = durability.syncDirectory;
+      const refuse = vi.spyOn(durability, "syncDirectory").mockImplementation(async (directory) => {
+        if (directory === path.dirname(old.directory) && !(await present(old.directory))) {
+          if (failure === "ENOTSUP") {
+            return { status: "unsupported", code: failure } as const;
+          }
+          throw new Error(failure);
+        }
+        return sync(directory);
+      });
+      try {
+        const saved = await withDoctorRetention({ maxAgeDays: 1 }, () =>
+          captureDoctorServer(seeded),
+        );
+        expect(saved.cleanupWarnings).toEqual([expect.stringContaining(failure)]);
+        expect(await present(old.directory)).toBe(false);
+        expect(await schemaExists(seeded.client, old.schema)).toBe(true);
+        expect(await present(saved.directory)).toBe(true);
+        await expect(
+          pruneOrphanedPostgresCaptures(seeded.client, {
+            namespace: seeded.namespace,
+            storeId: seeded.storeId,
+            directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+            assertCurrent() {},
+          }),
+        ).rejects.toThrow(failure);
+        expect(await schemaExists(seeded.client, old.schema)).toBe(true);
+      } finally {
+        refuse.mockRestore();
+      }
+      expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(false);
+    }),
 );
 
 it.skipIf(!connection)("finishes a partially removed retired capture on retry", () =>

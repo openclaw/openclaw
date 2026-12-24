@@ -34,6 +34,7 @@ export {
   captureDatabaseArtifact,
   assertDatabaseArtifact,
   retiringPostgresCapturePath,
+  syncPostgresCaptureParent,
 } from "./database-backup-core.worker.js";
 export {
   inspectPostgresUpgrade,
@@ -300,7 +301,9 @@ export function preparePostgresRestore({ assertCurrent, ...params }: Restore) {
 export async function verifyPostgresCaptureRows(
   config: OpenClawConfig,
   manifest: PostgresExportEnvelope,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const { schema, source, verification } = manifest;
   if (!schema) {
     throw new Error("Expected a PostgreSQL server capture.");
@@ -314,24 +317,29 @@ export async function verifyPostgresCaptureRows(
     version: source.schemaVersion,
   });
   assertPostgresRestoreVersion(descriptor, manifest);
-  await withDatabasePortConnection(config, async (db) => {
-    const endpoint = { engine: "postgres" as const, db, namespace: schema };
-    const admitted = await admitDatabasePortDescriptor(
-      endpoint,
-      descriptor,
-      manifest.activeFragments,
-    );
-    const { catalog: _catalog, ...actual } = await inspectDatabasePort(
-      endpoint,
-      admitted,
-      source.storeId,
-      true,
-      !verification.digest,
-    );
-    if (!isDeepStrictEqual(actual, verification)) {
-      throw new Error("PostgreSQL capture data differs from its manifest.");
-    }
-  });
+  await withDatabasePortConnection(
+    config,
+    async (db) => {
+      const endpoint = { engine: "postgres" as const, db, namespace: schema };
+      const admitted = await admitDatabasePortDescriptor(
+        endpoint,
+        descriptor,
+        manifest.activeFragments,
+      );
+      const { catalog: _catalog, ...actual } = await inspectDatabasePort(
+        endpoint,
+        admitted,
+        source.storeId,
+        true,
+        !verification.digest,
+      );
+      if (!isDeepStrictEqual(actual, verification)) {
+        throw new Error("PostgreSQL capture data differs from its manifest.");
+      }
+    },
+    undefined,
+    { signal },
+  );
 }
 
 export async function prunePostgresSchemaCaptures(

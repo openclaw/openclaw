@@ -4,16 +4,19 @@ import path from "node:path";
 import { readBackupEngineInProcess } from "../infra/database-engine/physical-store-inspection.js";
 import type { DatabaseEngineInput } from "../infra/database-engine/types.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
   type DoctorPostgresRetention,
   ensureDoctorPostgresRetention,
   hasUpdateDoctorMigrationCapture,
 } from "../infra/update-doctor-migration-context.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import {
   capturePostgresBackup,
   fingerprintPostgresBackup,
   prunePostgresSchemaCaptures,
   retiringPostgresCapturePath,
+  syncPostgresCaptureParent,
   verifyMatchedPostgresBackup,
   verifyPostgresCaptureRows,
 } from "../snapshot/database-backup.js";
@@ -32,11 +35,15 @@ async function retireExpiredServerCaptures(params: {
   storeId: string;
   retained: Map<string, string>;
   retention: DoctorPostgresRetention;
+  signal?: AbortSignal;
   assertCurrent: () => Promise<void>;
   removed: string[];
   warn: (target: string, error: unknown) => void;
 }) {
-  const { sourcePath, newest, storeId, retention, warn } = params;
+  const { sourcePath, newest, storeId, retention, signal, warn } = params;
+  signal?.throwIfAborted();
+  const folder = path.dirname(sourcePath);
+  await syncPostgresCaptureParent(folder);
   const { protectedCopies, limits } = retention;
   const first = protectedCopies.get(storeId);
   if (!first) {
@@ -51,12 +58,12 @@ async function retireExpiredServerCaptures(params: {
     ) {
       throw new Error("The protected original recovery capture changed.");
     }
-    await verifyPostgresCaptureRows(params.config, original);
+    await verifyPostgresCaptureRows(params.config, original, signal);
   }
   const protectedNames = new Set([path.basename(first.directory), path.basename(newest)]);
-  const folder = path.dirname(sourcePath);
   const captures: { directory: string; schema: string; createdAt: number }[] = [];
   for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
+    signal?.throwIfAborted();
     const directory = path.join(folder, entry.name);
     if (
       protectedNames.has(entry.name) ||
@@ -92,7 +99,7 @@ async function retireExpiredServerCaptures(params: {
           "The marked PostgreSQL recovery schema is missing or does not match this capture.",
         );
       }
-      await verifyPostgresCaptureRows(params.config, verified);
+      await verifyPostgresCaptureRows(params.config, verified, signal);
       captures.push({
         directory,
         schema: verified.schema,
@@ -106,6 +113,7 @@ async function retireExpiredServerCaptures(params: {
   captures.sort((a, b) => b.createdAt - a.createdAt || a.directory.localeCompare(b.directory));
   let slots = (limits.maxEntries ?? Infinity) - protectedNames.size;
   for (const { directory, schema, createdAt } of captures) {
+    signal?.throwIfAborted();
     try {
       const files = await fs.readdir(directory);
       if (
@@ -137,6 +145,8 @@ export async function backupDoctorPostgresMigration(
   input: NonNullable<DatabaseEngineInput>,
   maintenance: { assertAdmission(): void },
 ): Promise<{ changes: string[]; cleanupWarnings: string[]; generation?: string }> {
+  const signal = resolveSqliteInspectionSignal(getAsyncWorkSignal());
+  signal?.throwIfAborted();
   maintenance.assertAdmission();
   const anchor = await readBackupEngineInProcess(sourcePath, true);
   if (anchor.engine !== "postgres") {
@@ -156,6 +166,7 @@ export async function backupDoctorPostgresMigration(
     } catch (cause) {
       throw new CaptureCustodyError(formatErrorMessage(cause), { cause });
     }
+    signal?.throwIfAborted();
   };
   const prefix = `${sourcePath}.pre-startup-migration-`;
   const captureId = randomUUID();
@@ -165,6 +176,7 @@ export async function backupDoctorPostgresMigration(
   const pruned: string[] = [];
   const retired: string[] = [];
   const warn = (target: string, error: unknown) => {
+    signal?.throwIfAborted();
     if (error instanceof CaptureCustodyError) {
       throw error;
     }
@@ -239,6 +251,7 @@ export async function backupDoctorPostgresMigration(
       storeId: anchor.storeId,
       retained,
       retention,
+      signal,
       assertCurrent,
       removed: retired,
       warn,

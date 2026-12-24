@@ -9,16 +9,31 @@ export class DatabasePortDataError extends Error {}
 export async function withPostgresConnection<T>(
   input: NonNullable<DatabaseEngineInput>,
   run: (client: Client) => Promise<T>,
-  options?: { connectionTimeoutMillis?: number; query_timeout?: number },
+  options?: { connectionTimeoutMillis?: number; query_timeout?: number; signal?: AbortSignal },
 ): Promise<T> {
   const { Client } = await import("pg");
-  const client = new Client({ connectionString: input.connection, ...options });
+  const { signal, ...connectionOptions } = options ?? {};
+  signal?.throwIfAborted();
+  const client = new Client({ connectionString: input.connection, ...connectionOptions });
   client.on("error", () => undefined);
-  await client.connect();
+  let closing: Promise<void> | undefined;
+  const close = () => (closing ??= client.end());
+  const abort = () => {
+    void close().catch(() => {});
+  };
+  signal?.addEventListener("abort", abort, { once: true });
   try {
-    return await run(client);
+    await client.connect();
+    signal?.throwIfAborted();
+    const result = await run(client);
+    signal?.throwIfAborted();
+    return result;
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error;
   } finally {
-    await client.end();
+    signal?.removeEventListener("abort", abort);
+    await close();
   }
 }
 
