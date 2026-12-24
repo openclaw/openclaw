@@ -27,6 +27,7 @@ import {
   isKnownTransportErrorCode,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import { plainTextProviderRejection } from "../../shared/provider-rejection-text.js";
 import { refusedProviderRoutePresentation } from "../../shared/provider-run-failure-presentation.js";
 import { formatRunFailurePresentationText } from "../../shared/run-failure-notice.js";
 import {
@@ -34,10 +35,8 @@ import {
   appendProviderErrorDetail,
   renderAssistantFormatFailureCopy,
   renderAssistantRequestFailureCopy,
-  renderFormatErrorCopy,
   renderModelLoadFailureCopy,
   renderSpecificProviderAccessFailureCopy,
-  renderThinkingFailureCopy,
 } from "../failover/assistant-request-failure-copy.js";
 import {
   failoverReasonFromClassification,
@@ -233,19 +232,13 @@ export function formatAssistantErrorText(
   if (failoverReason === "context_overflow") {
     return CONTEXT_OVERFLOW_ERROR_MESSAGE;
   }
-  const thinkingCopy = renderThinkingFailureCopy(msg);
-  if (thinkingCopy) {
-    return thinkingCopy;
-  }
-
-  // Only use headline advice after checking the selected rejection. A
-  // proxy can report a token or cache limit from an earlier attempt.
-  const formatCopy = renderFormatErrorCopy(raw);
-  if (
-    (formatStatus === 400 || formatStatus === 422) &&
-    formatCopy !== PROVIDER_SCHEMA_REJECTION_USER_TEXT &&
-    !formatCopy.startsWith("LLM request rejected:")
-  ) {
+  // Recovery and field-specific advice must agree with saved history.
+  // Keep generic provider details behind replay and tool recovery below.
+  const formatCopy = renderAssistantFormatFailureCopy(
+    msg,
+    providerRuntimeFailureKind === "schema" ? "format" : failoverReason,
+  );
+  if (formatCopy && !formatCopy.startsWith("LLM request rejected:")) {
     return formatCopy;
   }
 
@@ -279,7 +272,9 @@ export function formatAssistantErrorText(
     apiError?.type?.toLowerCase().includes("invalid_request") &&
     apiError.message?.trim()
   ) {
-    return `LLM request rejected: ${apiError.message.trim()}`;
+    // Keep the internal plain-text form, without returning a nested
+    // validation envelope or its diagnostic fields as the explanation.
+    return plainTextProviderRejection(formatCopy ?? PROVIDER_SCHEMA_REJECTION_USER_TEXT);
   }
 
   if (isGenericProviderInternalError(raw)) {
@@ -302,7 +297,7 @@ export function formatAssistantErrorText(
   }
 
   if (providerRuntimeFailureKind === "schema" || failoverReason === "format") {
-    return formatCopy;
+    return formatCopy ?? PROVIDER_SCHEMA_REJECTION_USER_TEXT;
   }
 
   if (!raw) {

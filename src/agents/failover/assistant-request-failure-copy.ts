@@ -14,6 +14,7 @@ import {
   extractErrorHttpStatus,
   formatGatewayCredentialError,
   formatTransportErrorCopy,
+  isNonValidationStatus,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
 import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-limit.js";
@@ -281,17 +282,24 @@ type FailureCopyOptions = {
   includeRawFormatDetails?: boolean;
 };
 
+const MAX_PROVIDER_ERROR_DEPTH = 4;
+const VALIDATION_HEADER_RE =
+  /^(?:bad request|unprocessable (?:entity|content)|param(?:eter)?\s+incorrect[.!]?)\s*:?\s*(?=[{[<]|$)/iu;
+
 function readProviderErrorMessage(raw: string, stripErrorPrefix = true): string {
   const trimmed = raw.trim();
   const normalized =
     extractErrorHttpStatus(trimmed)?.rest ??
     (stripErrorPrefix ? trimmed.replace(ERROR_PREFIX_RE, "").trim() : trimmed);
   let candidate = extractErrorHttpStatus(normalized)?.rest ?? normalized;
-  for (let depth = 0; depth < 4; depth++) {
-    candidate = (extractErrorHttpStatus(candidate)?.rest ?? candidate).replace(
-      /^(?:bad request|unprocessable (?:entity|content))\s*:?\s*(?=[{[<])/iu,
-      "",
-    );
+  for (let depth = 0; depth <= MAX_PROVIDER_ERROR_DEPTH; depth++) {
+    const content = extractErrorHttpStatus(candidate)?.rest ?? candidate;
+    candidate = content.replace(VALIDATION_HEADER_RE, "") || content;
+    // Strip the final header even at the limit so the display filter
+    // can still recognize and withhold an unresolved JSON body.
+    if (depth === MAX_PROVIDER_ERROR_DEPTH) {
+      break;
+    }
     const parsedMessage = parseApiErrorInfo(candidate)?.message?.trim();
     if (!parsedMessage || parsedMessage === candidate) {
       break;
@@ -536,40 +544,54 @@ type AssistantFormatFailure = {
 
 // Live replies and history must use the selected failure. A proxy's
 // headline can blame effort while the final attempt rejected a summary.
-export function renderThinkingFailureCopy(
-  message: AssistantFormatFailure,
-  options?: FailureCopyOptions,
-) {
+function renderThinkingFailureCopy(message: AssistantFormatFailure, options?: FailureCopyOptions) {
   const body = typeof message.errorBody === "string" ? message.errorBody.trim() : "";
   const raw = (typeof message.errorMessage === "string" && message.errorMessage.trim()) || body;
   const failure = captureApiRejection(raw, message);
-  if (!failure.rejection && /^[{[]/u.test(body)) {
-    // JSON history drops the in-memory selection. A clipped body or a
-    // redaction marker cannot tell us which control the proxy rejected.
-    const detail = parseApiErrorInfo(body, "rejection");
+  // Keep the transport's selected attempt. Inline HTTP errors can also
+  // wrap a second validation response, so peel them as the display does.
+  for (let depth = 0; depth <= MAX_PROVIDER_ERROR_DEPTH; depth++) {
+    const selected = failure.rejection;
+    if (selected?.code === "item_conflict") {
+      return ITEM_CONFLICT_USER_TEXT;
+    }
+    if (selected?.param) {
+      break;
+    }
+    const text = selected?.message ?? raw;
+    const status = extractErrorHttpStatus(text);
+    if (isNonValidationStatus(status?.code) || isNonValidationStatus(selected?.upstreamStatus)) {
+      return undefined;
+    }
+    const content = (status?.rest ?? text).replace(VALIDATION_HEADER_RE, "");
+    const inline = /^[{[<]/u.test(content);
+    const diagnostic = inline ? content : selected ? "" : body;
+    if (!/^[{[<]/u.test(diagnostic)) {
+      break;
+    }
+    // History drops the in-memory selection. Never interpret partial
+    // JSON, a trace, or a redaction marker as a plain effort complaint.
+    if (depth === MAX_PROVIDER_ERROR_DEPTH) {
+      return undefined;
+    }
+    const detail = parseApiErrorInfo(diagnostic, "rejection");
     if (!detail) {
       return undefined;
     }
-    // A validation headline can name the parameter category without naming
-    // any field. Only then can the body supply the missing diagnostic.
-    const status = extractErrorHttpStatus(raw);
-    if (
-      (status?.code === 400 || status?.code === 422) &&
-      /^(?:bad request|unprocessable (?:entity|content)|param(?:eter)?\s+incorrect[.!]?)?$/iu.test(
-        status.rest,
-      )
-    ) {
-      // The transport may have a separate access or throttling label.
-      failure.rejection = {
-        ...detail,
-        message: detail.message ?? "",
-        additionalLabels: [
-          ...(detail.additionalLabels ?? []),
-          failure.errorCode ?? "",
-          failure.errorType ?? "",
-        ],
-      };
+    // Only a bare validation status can borrow a detached diagnosis.
+    if (!inline && (content || !status)) {
+      break;
     }
+    failure.rejection = {
+      ...detail,
+      message: detail.message ?? "",
+      additionalLabels: [
+        ...(detail.additionalLabels ?? []),
+        ...(selected?.additionalLabels ?? []),
+        selected?.code ?? failure.errorCode ?? "",
+        selected?.type ?? failure.errorType ?? "",
+      ],
+    };
   }
   const rejection = readThinkingRejection(failure);
   if (rejection?.kind === "summary") {
@@ -604,10 +626,13 @@ export function renderAssistantFormatFailureCopy(
   reason?: FailoverReason | null,
   options?: FailureCopyOptions,
 ): string | undefined {
-  if (message.errorCode === "item_conflict" || message.errorMessage === ITEM_CONFLICT_USER_TEXT) {
-    return ITEM_CONFLICT_USER_TEXT;
+  const recovery = renderAssistantRequestFailureCopy({
+    code: typeof message.errorCode === "string" ? message.errorCode : undefined,
+  });
+  if (recovery || message.errorMessage === ITEM_CONFLICT_USER_TEXT) {
+    return recovery ?? ITEM_CONFLICT_USER_TEXT;
   }
-  const thinkingCopy = renderThinkingFailureCopy(message, options);
+  let fallback: string | undefined;
   for (const [isBody, raw] of [
     [true, message.errorBody],
     [false, message.errorMessage],
@@ -624,7 +649,7 @@ export function renderAssistantFormatFailureCopy(
     ) {
       return ITEM_CONFLICT_USER_TEXT;
     }
-    if (isBody && !info?.message) {
+    if (fallback || (isBody && !info?.message)) {
       continue;
     }
     const status = extractErrorHttpStatus(raw)?.code;
@@ -640,12 +665,13 @@ export function renderAssistantFormatFailureCopy(
     ) {
       continue;
     }
-    const copy = thinkingCopy ?? renderFormatErrorCopy(raw, options);
+    const copy = renderFormatErrorCopy(raw, options);
     if (copy !== PROVIDER_SCHEMA_REJECTION_USER_TEXT) {
-      return copy;
+      fallback = copy;
     }
   }
-  return undefined;
+  // A token or cache error in the headline can describe an earlier attempt.
+  return renderThinkingFailureCopy(message, options) ?? fallback;
 }
 
 export function renderModelLoadFailureCopy(

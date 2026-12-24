@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { appendAudienceFailureDetail } from "../../auto-reply/reply/agent-runner-failure-audience.js";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
-import { formatUserFacingAssistantErrorText } from "../embedded-agent-helpers/error-text.js";
+import { OVERRIDE_CODES } from "../../shared/provider-run-failure-shape.js";
+import {
+  formatAssistantErrorText,
+  formatUserFacingAssistantErrorText,
+} from "../embedded-agent-helpers/error-text.js";
 import { FailoverError, isNonProviderRuntimeCoordinationError } from "../failover-error.js";
 import {
   appendFailedCandidateAttempt,
@@ -463,6 +467,23 @@ describe("renderAssistantRequestFailureCopy", () => {
     },
   );
 
+  it.each([...OVERRIDE_CODES, "incomplete_tool_call"])(
+    "keeps recovery for %s ahead of detached configuration advice",
+    (code) => {
+      const fields = {
+        errorCode: code,
+        errorMessage: "400 Param Incorrect",
+        errorBody: JSON.stringify({
+          error: { type: "invalid_request_error", message: effortHeadline },
+        }),
+      };
+      for (const reply of copies(makeAssistant(fields))) {
+        expect(reply).toBeTruthy();
+        expect(reply).toBe(renderAssistantRequestFailureCopy({ code }));
+      }
+    },
+  );
+
   it("gives the custom-model opt-out for rejected reasoning controls", () => {
     const detail = "'reasoning_effort' is not supported for this model";
     expectBoth(
@@ -496,6 +517,63 @@ describe("renderAssistantRequestFailureCopy", () => {
       String.raw`bge\-m3\:latest is an embedding model and cannot chat; pick a chat model with /model (or remove it from models.providers.ollama.models).`,
       { provider: "ollama", model: "bge-m3:latest", errorMessage: "400 " + errorBody, errorBody },
     );
+  });
+
+  it.each([
+    ["422 Unprocessable Entity: ", "reasoning.summary", 422, "reasoning summary setting"],
+    ["400 Bad Request: ", "reasoning_summary", 400, "reasoning summary setting"],
+    ["422 Unprocessable Content: ", "reasoning.effort", 422, "/think minimal"],
+    ["400 Bad Request: ", "reasoning.summary", 503, undefined],
+    ["400 Bad Request: ", "service_tier", 400, undefined],
+  ] as const)(
+    "reads inline validation fields before offering effort guidance (%s, %s, %i)",
+    (prefix, param, status, advice) => {
+      const error = { type: "invalid_request_error", param, message: "Reasoning is required." };
+      const payload =
+        status === 503
+          ? {
+              attempts: [
+                { status: 400, details: { error: { ...error, param: "reasoning.effort" } } },
+                { status, details: { error } },
+              ],
+            }
+          : { error };
+      const inner = prefix + JSON.stringify({ ...payload, trace: "PRIVATE_TRACE" });
+      for (const errorMessage of [
+        inner,
+        JSON.stringify({ error: { type: "invalid_request_error", message: inner } }),
+      ]) {
+        const assistant = makeAssistant({ errorMessage });
+        for (const reply of [formatAssistantErrorText(assistant), ...copies(assistant)]) {
+          expect(reply).toBeTruthy();
+          expect(reply).not.toContain("PRIVATE_TRACE");
+          if (advice) {
+            expect(reply).toContain(advice);
+          } else {
+            expect(reply).not.toMatch(/\/think|reasoning summary setting|supportsReasoningEffort/);
+          }
+        }
+      }
+    },
+  );
+
+  it.each([4, 5])("does not use leftover validation JSON as advice at depth %i", (depth) => {
+    let errorMessage =
+      "422 Unprocessable Entity: " +
+      JSON.stringify({
+        error: { param: "service_tier", message: "Reasoning is required." },
+        trace: "PRIVATE_TRACE",
+      });
+    for (let i = 0; i < depth; i++) {
+      errorMessage = JSON.stringify({
+        error: { type: "invalid_request_error", message: errorMessage },
+      });
+    }
+    const assistant = makeAssistant({ errorMessage });
+    for (const reply of [formatAssistantErrorText(assistant), ...copies(assistant)]) {
+      expect(reply).toBeTruthy();
+      expect(reply).not.toMatch(/\/think|PRIVATE_TRACE|supportsReasoningEffort/);
+    }
   });
 
   it("unwraps direct and nested upstream rejections with status prefix", () => {
@@ -541,6 +619,17 @@ it("gives compacted-history recovery guidance for structured and terminal item c
       errorMessage: "An input item conflicts with an existing record.",
     },
     { errorMessage: "LLM request rejected: An input item conflicts with an existing record." },
+    {
+      errorMessage:
+        "422 Unprocessable Entity: " +
+        JSON.stringify({
+          error: {
+            type: "invalid_request_error",
+            code: "item_conflict",
+            message: "Reasoning is required.",
+          },
+        }),
+    },
   ]) {
     expect(renderRecordedAssistantFailureCopy(message)).toBe(expected);
     expect(
