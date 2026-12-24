@@ -541,7 +541,7 @@ describe("createChatSendReplyDispatch", () => {
           webchatReply: {
             requesterContext: { Surface: "webchat" },
             prepareFinal: async (reply) =>
-              reply === payload ? { ...reply, text: "Reviewed chart" } : null,
+              reply === payload ? { ...reply, text: "Approved", spokenText: "Draft" } : null,
           },
           payloads: [{ text: "Suppressed" }, payload],
           idempotencyKey: `chat:background:${runId}`,
@@ -558,9 +558,9 @@ describe("createChatSendReplyDispatch", () => {
       expect(replies).toMatchObject([
         {
           openclawDelivery: { replyToId: inputId },
-          content: [{ type: "text", text: expect.stringMatching(/^Reviewed chart\n/) }],
+          content: [{ type: "text", text: expect.stringMatching(/^Approved\n/) }],
           openclawDisplayContent: expect.arrayContaining([
-            textBlock("Reviewed chart"),
+            textBlock("Approved"),
             expect.objectContaining({ type: "image" }),
             expect.objectContaining({
               type: "attachment",

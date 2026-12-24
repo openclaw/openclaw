@@ -70,7 +70,7 @@ export async function commitBackgroundPayloadsToSession(
     }
     replies = prepared;
   }
-  const payloads = replies.map(toTranscriptPayload);
+  const payloads = replies.map((reply) => toTranscriptPayload(reply, Boolean(webchatReply)));
   const mirror = projectOutboundPayloadPlanForMirror(createStructuredOutboundPayloadPlan(payloads));
   const text = resolveMirroredTranscriptText(mirror);
   if (!text) {
@@ -126,14 +126,14 @@ export async function commitBackgroundPayloadsToSession(
   }
 }
 
-function toTranscriptPayload(payload: ReplyPayload): ReplyPayload {
+function toTranscriptPayload(payload: ReplyPayload, webchat: boolean): ReplyPayload {
   const spokenText = normalizeOptionalString(payload.spokenText);
   if (!spokenText) {
     return payload;
   }
   return copyReplyPayloadMetadata(payload, {
     ...payload,
-    text: spokenText,
+    text: webchat ? (normalizeOptionalString(payload.text) ?? spokenText) : spokenText,
     spokenText: undefined,
     audioAsVoice: undefined,
     mediaUrl: undefined,

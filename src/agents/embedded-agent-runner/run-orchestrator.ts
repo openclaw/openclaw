@@ -750,7 +750,11 @@ async function runEmbeddedAgentForSession(
             if (!committed.ok) {
               throw new Error(committed.reason);
             }
-            result.sourceReplyDeliveryState = "delivered";
+            if (committed.skipped) {
+              owner.replySuppressed = true;
+            } else {
+              result.sourceReplyDeliveryState = "delivered";
+            }
           }
         }
         if (

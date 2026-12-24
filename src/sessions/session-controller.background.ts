@@ -18,6 +18,7 @@ type BackgroundOperation = {
     operation: SessionControllerOperation;
     backendRunId?: string;
     usage?: UsageAccumulator;
+    replySuppressed?: true;
     webchatReply?: SessionControllerInput["webchatReply"];
     releaseTranscript?: () => void;
     attachment: SessionControllerEntry["attachment"];

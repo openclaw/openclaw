@@ -7,7 +7,7 @@ import {
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
-import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
+import { getBackgroundSessionOwner } from "../../sessions/session-controller.background.js";
 import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
@@ -42,10 +42,7 @@ import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 export async function finalizeReplyAgentRun(
   context: FinalizeReplyAgentRunInput,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
-  const deliveredInBackground =
-    context.execution.status === "ok" &&
-    context.execution.result.sourceReplyDeliveryState === "delivered" &&
-    getBackgroundSessionOperation(context.replyOperation);
+  const background = getBackgroundSessionOwner(context.replyOperation);
   markReplyRunStep(context.replyOperation, "terminal-accounting-admission");
   const { result, accounting: completedAccounting } = await withAgentTurnCompletion(
     {
@@ -67,12 +64,17 @@ export async function finalizeReplyAgentRun(
       const current = { ...context, completion };
       markReplyRunStep(context.replyOperation, "terminal-accounting");
       const accounting = await accountAgentTurn(current);
-      if (deliveredInBackground) {
+      if (
+        background &&
+        context.execution.status === "ok" &&
+        (background.replySuppressed ||
+          context.execution.result.sourceReplyDeliveryState === "delivered")
+      ) {
         const state = resolveReplyOperationRunState(context.opts);
         if (state?.replyCompletion) {
           state.replyCompletion = resolveReplyCompletion(
             state.replyCompletion.expectation,
-            "delivered",
+            background.replySuppressed ? "blocked" : "delivered",
           );
         }
         return { result: undefined, accounting };
