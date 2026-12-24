@@ -206,11 +206,13 @@ function PaletteSearch(props: {
       pluginSearchFailed() ? t("palette.pluginSearchFailed") : null,
       current().sessionSearchFailed
         ? t("palette.searchFailed")
-        : current().sessionSearchIndexing
-          ? t("palette.searchIndexing")
-          : current().sessionSearchPartial
-            ? t("palette.searchPartial")
-            : null,
+        : current().sessionSearchPartial
+          ? t("palette.searchPartial")
+          : current().sessionSearchTruncation === "more"
+            ? t("palette.searchMore")
+            : current().sessionSearchTruncation === "none-recent"
+              ? t("palette.searchNoneRecent")
+              : null,
     ].filter((notice): notice is string => Boolean(notice));
   const searchSettled = () =>
     Boolean(current().searchQuery.trim()) &&
@@ -246,11 +248,6 @@ function PaletteSearch(props: {
               </button>
             )}
           </For>
-        </div>
-      </Show>
-      <Show when={sessionSearchPending() || catalogSearchPending()}>
-        <div class="cmd-palette__empty" role="status">
-          {t(sessionSearchPending() ? "palette.searchingSessions" : "palette.searchingCommands")}
         </div>
       </Show>
       <div
@@ -558,13 +555,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                     </div>
                   )}
                 >
-                  <Loading
-                    fallback={
-                      <div class="cmd-palette__empty" role="status">
-                        {t("palette.searchingSessions")}
-                      </div>
-                    }
-                  >
+                  <Loading>
                     <PaletteSearch
                       readProps={search}
                       readCurrentProps={readCurrent}
@@ -589,8 +580,16 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                     <PaletteSessionModel draft={current().draft} revision={current()} />
                   </div>
                   <div class="agent-chat__composer-actions">
-                    <openclaw-tooltip prop:content={reason()} placement="bottom-end">
-                      <Show when={!reason()}>
+                    <openclaw-tooltip
+                      prop:content={
+                        reason() ??
+                        (isMobileBrowserPlatform()
+                          ? t("palette.startSessionBackground")
+                          : undefined)
+                      }
+                      placement="bottom-end"
+                    >
+                      <Show when={!reason() && !isMobileBrowserPlatform()}>
                         <span slot="content">
                           <ShortcutHint
                             label={t("palette.startSessionBackground")}
@@ -656,10 +655,12 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                 </Show>
               }
             >
-              <CommandPaletteHint
-                shortcut={<KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.modifiedEnter} />}
-                label={t("palette.footer.send")}
-              />
+              <Show when={!isMobileBrowserPlatform()}>
+                <CommandPaletteHint
+                  shortcut={<KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.modifiedEnter} />}
+                  label={t("palette.footer.send")}
+                />
+              </Show>
             </Show>
           </CommandPaletteDock>
         </div>

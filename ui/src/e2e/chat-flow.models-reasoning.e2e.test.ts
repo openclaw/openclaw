@@ -448,10 +448,8 @@ suite.define(() => {
     await page.locator(".agent-chat__composer-combobox textarea").fill(prompt);
     await page.getByRole("button", { name: "Send message" }).click();
 
-    await page.locator(".chat-queue").getByText("Applying session settings").waitFor({
-      timeout: 10_000,
-    });
-    await page.locator(".chat-queue").getByText(prompt).waitFor({ timeout: 10_000 });
+    await page.locator(".chat-group.user").getByText(prompt).waitFor({ timeout: 10_000 });
+    expect(await page.locator(".chat-queue__item").count()).toBe(0);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
     await gateway.resolveDeferred("sessions.patch", {});

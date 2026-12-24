@@ -110,10 +110,9 @@ const BASH_LONG_OPTIONS = new Set([
   "wordexp",
 ]);
 
-export function createPosixShellOptionNormalizer(
-  argv: readonly string[],
-): (token: string, index: number) => string {
+export function createShellOptionScanner(argv: readonly string[], posix = true) {
   const shell = normalizeExecutableToken(argv[0] ?? "");
+  let shOptionLetters = false;
   let prefixEnd = 1;
   if (shell === "bash" || shell === "sh") {
     while (prefixEnd < argv.length) {
@@ -129,25 +128,54 @@ export function createPosixShellOptionNormalizer(
       prefixEnd += name === "init-file" || name === "rcfile" ? 2 : 1;
     }
   }
-  return (token, index) =>
-    index < prefixEnd && token.startsWith("-") && !token.startsWith("--") ? `-${token}` : token;
+  return (index: number, raw = argv[index] ?? "") => {
+    if (!posix) {
+      return { token: raw, terminator: raw === "--" };
+    }
+    const token =
+      index < prefixEnd && raw.startsWith("-") && !raw.startsWith("--") ? `-${raw}` : raw;
+    const terminator =
+      token === "--" ||
+      token === "-" ||
+      (token === "+" && (shell === "zsh" || shell === "ksh" || shell === "mksh")) ||
+      (shell === "zsh" &&
+        (/^[+-][^-o]*-$/u.test(token) || (!shOptionLetters && /^[+-][^-o]*b/u.test(token))));
+    let enabledOption: string | undefined;
+    if (shell === "zsh" && !terminator) {
+      const named = /^(?:[+-]-|[+-][^-o]*o)(.*)$/u.exec(token);
+      if (named) {
+        const name = (named[1] || argv[index + 1] || "").toLowerCase().replaceAll(/[_-]/gu, "");
+        const negated = name.startsWith("no");
+        const option = negated ? name.slice(2) : name;
+        const enabled = token.startsWith("-") !== negated;
+        enabledOption = enabled ? option : undefined;
+        if (option === "shoptionletters") {
+          shOptionLetters = enabled;
+        }
+      }
+    }
+    return { token, terminator, enabledOption };
+  };
 }
 
 const POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES = new Set(["ksh", "mksh", "yash", "zsh"]);
+const POSIX_SHELLS_WITH_PLUS_COMMAND = new Set(["bash", "dash", "sh", "zsh"]);
 
-function countSeparateValueOptionChars(token: string, shell: string): number {
+function countSeparateValueOptionChars(
+  token: string,
+  shell: string,
+  visit?: (flag: string, offset: number, attached?: string) => void,
+): number {
   const attachedValues = POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell);
   let count = 0;
   for (let index = 1; index < token.length; index += 1) {
-    const char = token[index];
-    if (char === "o") {
-      if (attachedValues) {
-        return index === token.length - 1 ? count + 1 : count;
-      }
-      count += 1;
-      continue;
+    const char = token.charAt(index);
+    if (char === "o" && attachedValues && index + 1 < token.length) {
+      visit?.(char, count, token.slice(index + 1));
+      break;
     }
-    if (char === "O" && !attachedValues) {
+    visit?.(char, count);
+    if (char === "o" || (char === "O" && !attachedValues)) {
       count += 1;
     }
   }
@@ -158,7 +186,8 @@ function parseCombinedCommandFlag(
   token: string,
   shell: string,
 ): { attachedCommand: string | null; separateValueCount: number } | null {
-  if (token.length < 2 || token[0] !== "-" || token[1] === "-") {
+  const plusCommand = token[0] === "+" && POSIX_SHELLS_WITH_PLUS_COMMAND.has(shell);
+  if (token.length < 2 || (token[0] !== "-" && !plusCommand) || token[1] === "-") {
     return null;
   }
   const optionChars = token.slice(1);
@@ -194,10 +223,6 @@ function combinedSeparateValueOptionCount(token: string, shell: string): number 
   return countSeparateValueOptionChars(token, shell);
 }
 
-function isPosixShortOption(token: string, option: string): boolean {
-  return token.startsWith("-") && !token.includes("-", 1) && token.includes(option, 1);
-}
-
 export function advancePosixInlineOptionScan(token: string, shell: string): number {
   const combinedValueCount = combinedSeparateValueOptionCount(token, shell);
   if (combinedValueCount > 0) {
@@ -225,14 +250,11 @@ export function resolveInlineCommandMatch(
   } = {},
 ): { command: string | null; valueTokenIndex: number | null } {
   const shell = normalizeExecutableToken(argv[0] ?? "");
-  const normalizeOption = createPosixShellOptionNormalizer(argv);
+  const scan = createShellOptionScanner(argv, options.allowCombinedC === true);
+  const scanAfterC = options.allowCombinedC && POSIX_SHELLS_WITH_PLUS_COMMAND.has(shell);
   for (let i = 1; i < argv.length;) {
-    const rawToken = options.allowCombinedC ? argv[i] : argv[i]?.trim();
-    const token = rawToken && options.allowCombinedC ? normalizeOption(rawToken, i) : rawToken;
-    if (
-      options.allowCombinedC &&
-      (!token || token === "-" || token === "+" || (shell === "zsh" && token === "+-"))
-    ) {
+    const { token, terminator } = scan(i, options.allowCombinedC ? argv[i] : argv[i]?.trim());
+    if (options.allowCombinedC && (!token || (token === "+" && !scanAfterC))) {
       break;
     }
     if (!token) {
@@ -240,9 +262,6 @@ export function resolveInlineCommandMatch(
       continue;
     }
     const lower = normalizeLowercaseStringOrEmpty(token);
-    if (lower === "--") {
-      break;
-    }
     const comparableToken = options.allowCombinedC ? token : lower;
     const exact = flags.has(comparableToken);
     const combined =
@@ -251,7 +270,19 @@ export function resolveInlineCommandMatch(
       if (combined && combined.attachedCommand !== null) {
         return { command: combined.attachedCommand.trim() || null, valueTokenIndex: i };
       }
-      const commandIndex = i + 1 + (combined?.separateValueCount ?? 0);
+      let commandIndex = i + 1 + (combined?.separateValueCount ?? 0);
+      if (scanAfterC) {
+        while (commandIndex < argv.length) {
+          const next = scan(commandIndex);
+          if (!next.token.startsWith("-") && !next.token.startsWith("+")) {
+            break;
+          }
+          commandIndex += advancePosixInlineOptionScan(next.token, shell);
+          if (next.terminator) {
+            break;
+          }
+        }
+      }
       const valueTokenIndex = !combined && commandIndex >= argv.length ? null : commandIndex;
       const command =
         exact && options.restValueFlags?.has(comparableToken)
@@ -263,7 +294,7 @@ export function resolveInlineCommandMatch(
           : argv[commandIndex]?.trim();
       return { command: command ? command : null, valueTokenIndex };
     }
-    if (options.allowCombinedC && shell === "zsh" && /^[+-][^-o]*b/u.test(token)) {
+    if (terminator) {
       break;
     }
     if (options.valueOptions?.has(lower)) {
@@ -348,46 +379,104 @@ export function isPowerShellInlineEncodedCommandFlag(token: string): boolean {
   return POWERSHELL_INLINE_ENCODED_COMMAND_FLAGS.has(normalizeLowercaseStringOrEmpty(token));
 }
 
+export function resolvePosixShellOptions(
+  argv: readonly string[],
+  initial?: { autoExport: boolean; errexit: boolean; nounset: boolean },
+) {
+  const shell = normalizeExecutableToken(argv[0] ?? "");
+  const scan = createShellOptionScanner(argv);
+  let autoExport = initial?.autoExport ?? false;
+  let errexit = initial?.errexit ?? false;
+  let nounset = initial?.nounset ?? false;
+  const apply = (flag: string, enabled: boolean, name?: string) => {
+    const option = shell === "zsh" ? name?.replaceAll("_", "").toLowerCase() : name;
+    if (flag === "a" || option === "allexport") {
+      autoExport = enabled;
+    } else if (flag === "e" || option === "errexit") {
+      errexit = enabled;
+    } else if (flag === "u" || option === "nounset") {
+      nounset = enabled;
+    }
+  };
+  for (let i = 1; i < argv.length;) {
+    const { token, terminator } = scan(i);
+    if (terminator || !/^[+-]/u.test(token)) {
+      break;
+    }
+    let advance;
+    if (token.startsWith("--")) {
+      apply("o", true, token.slice(2));
+      advance = advancePosixInlineOptionScan(token, shell);
+    } else {
+      advance =
+        1 +
+        countSeparateValueOptionChars(token, shell, (flag, offset, attached) => {
+          apply(
+            flag,
+            token[0] === "-",
+            flag === "o" ? (attached ?? argv[i + 1 + offset]) : undefined,
+          );
+        });
+    }
+    if (POSIX_INLINE_COMMAND_FLAGS.has(token) || parseCombinedCommandFlag(token, shell)) {
+      break;
+    }
+    i += advance;
+  }
+  return { autoExport, errexit, nounset };
+}
+
 export function hasPosixInteractiveStartupBeforeInlineCommand(
   argv: readonly string[],
   flags: ReadonlySet<string>,
 ): boolean {
-  return hasPosixStartupModeBeforeInlineCommand(argv, flags, "--interactive", "i");
+  return hasPosixStartupMode(argv, flags, "--interactive", "i");
 }
 
 export function hasPosixLoginStartupBeforeInlineCommand(
   argv: readonly string[],
   flags: ReadonlySet<string>,
 ): boolean {
-  return hasPosixStartupModeBeforeInlineCommand(argv, flags, "--login", "l");
+  return hasPosixStartupMode(argv, flags, "--login", "l");
 }
 
-function hasPosixStartupModeBeforeInlineCommand(
+export function hasPosixLoginStartupBeforeScript(argv: readonly string[]): boolean {
+  return hasPosixStartupMode(argv, null, "--login", "l");
+}
+
+function hasPosixStartupMode(
   argv: readonly string[],
-  flags: ReadonlySet<string>,
+  flags: ReadonlySet<string> | null,
   longOption: string,
   shortOption: string,
 ): boolean {
   const shell = normalizeExecutableToken(argv[0] ?? "");
-  const normalizeOption = createPosixShellOptionNormalizer(argv);
+  const scan = createShellOptionScanner(argv);
   let sawStartupMode = false;
   for (let i = 1; i < argv.length;) {
-    const token = normalizeOption(argv[i]?.trim() ?? "", i);
-    if (!token) {
-      i += 1;
-      continue;
-    }
-    if (token === "--") {
-      return false;
-    }
-    if (token === longOption || isPosixShortOption(token, shortOption)) {
-      sawStartupMode = true;
-    }
-    if (flags.has(token) || parseCombinedCommandFlag(token, shell) !== null) {
+    const { token, terminator, enabledOption } = scan(i);
+    if (!token.startsWith("-") && !token.startsWith("+")) {
       return sawStartupMode;
     }
-    if (!token.startsWith("-") && !token.startsWith("+")) {
+    if (flags === null && token === "--noprofile" && shell === "bash") {
       return false;
+    }
+    const short = token.startsWith("-") && !token.startsWith("--") ? token.slice(1) : "";
+    const named = POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell) ? short.indexOf("o") : -1;
+    const switches = named < 0 ? short : short.slice(0, named);
+    if (
+      token === longOption ||
+      switches.includes(shortOption) ||
+      enabledOption === longOption.slice(2)
+    ) {
+      sawStartupMode = true;
+    }
+    if (
+      terminator ||
+      ((sawStartupMode || !POSIX_SHELLS_WITH_PLUS_COMMAND.has(shell)) &&
+        (flags?.has(token) || parseCombinedCommandFlag(token, shell) !== null))
+    ) {
+      return sawStartupMode;
     }
     i += advancePosixInlineOptionScan(token, shell);
   }

@@ -1,3 +1,5 @@
+import type { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
+
 export type RunRetryKind = "progress_continuation" | "recovery";
 
 export type RunRetryBudget = {
@@ -29,9 +31,15 @@ export function recordRunRetry(budget: RunRetryBudget, kind: RunRetryKind): void
   }
 }
 
-export type ProviderRetryState = {
+export type RunModelWorkState = {
+  conversationScribe?: ConversationScribeWork;
+  hasModelWork: boolean;
+};
+
+export type ProviderRetryState = RunModelWorkState & {
   transientRetryCount: number;
   outputLimitRetryCount: number;
+  idleRetryCount: number;
   rateLimitSeen: boolean;
   sharedTpmFallback: boolean;
   transientRetryWindowStartMs: number | null;
@@ -40,8 +48,10 @@ export type ProviderRetryState = {
 
 export function createProviderRetryState(): ProviderRetryState {
   return {
+    hasModelWork: false,
     transientRetryCount: 0,
     outputLimitRetryCount: 0,
+    idleRetryCount: 0,
     rateLimitSeen: false,
     sharedTpmFallback: false,
     transientRetryWindowStartMs: null,

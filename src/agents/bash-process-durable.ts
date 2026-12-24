@@ -94,9 +94,46 @@ async function removeDurableRecord(
     }
   }).catch(warn);
 }
+
+const periodicReads = new WeakMap<
+  ProcessSession,
+  { due: number; reads: number; blocked?: boolean; missingPid?: number }
+>();
+
 async function observe() {
   for (const session of sessions()) {
-    await session.durable!.observe().catch(warn);
+    if (session.exited || session.processActivity?.resultSettled) {
+      continue;
+    }
+    const last = periodicReads.get(session);
+    const pid = session.pid;
+    let missingPid: number | undefined;
+    if (last && performance.now() < last.due) {
+      if (last.blocked || (pid ? pid === last.missingPid : last.reads >= 3)) {
+        continue;
+      }
+      if (pid) {
+        try {
+          process.kill(pid, 0);
+          continue;
+        } catch (error) {
+          if (!hasErrnoCode(error, "ESRCH")) {
+            continue;
+          }
+          missingPid = pid;
+        }
+      }
+    }
+    const poll = { due: Infinity, reads: (last?.reads ?? 0) + 1, blocked: true, missingPid };
+    periodicReads.set(session, poll);
+    try {
+      await session.durable!.observe();
+      poll.blocked = false;
+    } catch {
+      warn();
+    } finally {
+      poll.due = performance.now() + 5_000;
+    }
   }
 }
 
@@ -422,7 +459,7 @@ export async function disposeDurableProcesses() {
 }
 
 export async function canStartDurableExecProcess(
-  session: ProcessSession,
+  session: Pick<ProcessSession, "agentId" | "sessionKey">,
   env?: NodeJS.ProcessEnv,
 ): Promise<boolean> {
   if (

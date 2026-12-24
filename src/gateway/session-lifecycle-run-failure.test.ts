@@ -16,13 +16,17 @@ import {
 } from "../agents/embedded-agent-runner/run-entry-terminal.js";
 import { resolveEmbeddedRunTerminal } from "../agents/embedded-agent-runner/run/terminal-resolution.js";
 import { makeTerminalInput } from "../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
+import { resolveEmbeddedRunTerminalTimeout } from "../agents/embedded-agent-runner/run/terminal-timeout.js";
 import type { EmbeddedAgentRunResult } from "../agents/embedded-agent-runner/types.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { renderAssistantRequestFailureCopy } from "../agents/failover/assistant-request-failure-copy.js";
 import { resolveReplyFailoverFacts } from "../agents/failover/request-error-facts.js";
 import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
-import { buildEmbeddedRunnerAssistant } from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import {
+  buildEmbeddedRunnerAssistant,
+  makeEmbeddedRunnerAttempt,
+} from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import {
   createAgentLifecycleTerminalBackstop,
   resolveAgentLifecycleTerminalMetadata,
@@ -142,6 +146,67 @@ function terminalHarness(id: string) {
 }
 
 describe("durable pre-reply run failure", () => {
+  it("keeps a suppressed failure diagnostic without a live or saved chat notice", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const { h, deliver, persisted } = terminalHarness(runId);
+      deliver({ stream: "lifecycle", data: { ...event.data, suppressErrorNotice: true } });
+      await persisted();
+      expect(await reports()).toMatchObject([{ display: false, details: { runId } }]);
+      expect(h.chat().map(([, payload]) => payload)).toMatchObject([
+        { runId, state: "error", suppressErrorNotice: true },
+      ]);
+    });
+  });
+
+  it.each([true, false].flatMap((direct) => [true, false].map((history) => ({ direct, history }))))(
+    "preserves native timeout details through live=$direct and history=$history audiences",
+    async ({ direct, history }) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { direct, history } } });
+        await seed();
+        const generic = "The request timed out.";
+        const notice =
+          generic +
+          "\n\nError details: Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.";
+        const input = makeTerminalInput({
+          runParams: { ...target, runId },
+          attempt: makeEmbeddedRunnerAttempt({
+            terminal: { kind: "timeout", phase: "prompt", source: "runtime", aborted: true },
+            promptTimeoutOutcome: { message: notice, replayInvalid: true },
+          }),
+        });
+        const result = resolveEmbeddedRunTerminalTimeout({
+          ...input,
+          terminalPrepared: input.prepared,
+        });
+        assert(result);
+        expect(result.payloads?.at(-1)?.text).toBe(notice);
+        const { h, deliver, persisted } = terminalHarness(runId);
+        emitCommandResult(result, runId, deliver);
+        await persisted();
+        expect(h.chat().at(-1)?.[1]).toMatchObject({
+          state: "error",
+          errorMessage: direct ? notice : generic,
+        });
+        const visible = projectChatDisplayMessages(
+          await readSessionMessagesAsync(target, {
+            mode: "full",
+            reason: "native timeout details",
+          }),
+        );
+        const savedGeneric = renderAssistantRequestFailureCopy({ reason: "timeout" });
+        expect(visible.at(-1)).toMatchObject({
+          openclawRunError: {
+            runId,
+            summary: history ? savedGeneric + notice.slice(generic.length) : savedGeneric,
+          },
+        });
+      });
+    },
+  );
+
   it("keeps runner-produced mount timeout guidance in saved Chat", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot({});

@@ -35,8 +35,6 @@ export async function runCodexAppServerAttempt(
     if (!replacement.requested || !(error instanceof CodexThreadClientReplacementError)) {
       throw error;
     }
-    // Preserve startup's one replacement retry, now rebuilding the surface on
-    // the replacement connection before computing prompt/history fingerprints.
     return await runCodexAppServerAttemptOnce(params, options, { requested: false }, assembly);
   }
 }
@@ -128,7 +126,7 @@ async function runCodexAppServerAttemptOnce(
 
           const turnRuntime = createCodexAttemptTurnState(startedResources);
           try {
-            const lifecycle = createCodexAttemptLifecycleController(startedResources, turnRuntime);
+            using lifecycle = createCodexAttemptLifecycleController(startedResources, turnRuntime);
             const notifications = createCodexAttemptNotificationController(
               startedResources,
               turnRuntime,

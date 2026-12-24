@@ -435,8 +435,6 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       resolveCodexDynamicToolsLoading(pluginConfig) === "searchable" &&
       !shouldDisableCodexToolSearchForModel(effectiveRuntimeModelId)
     ) {
-      // This is the startup lease, not a disposable catalog probe. Startup uses
-      // this exact connection; a replacement rebuilds preparation and membership.
       const assertDiscoveryCurrent = () => {
         connection.assertCurrent();
         nativeExecutionPolicy.source?.();

@@ -3,6 +3,7 @@ import {
   resolveMaintenanceConfigFromInput,
   resolveSessionColdStorageConfig,
 } from "../config/sessions/store-maintenance.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { createHostIoPressureProbe } from "../infra/host-io-pressure.js";
@@ -46,7 +47,7 @@ export function startSessionColdStorageMaintenance(params: {
 }): MaintenanceOwner {
   const previousDrain = owners.get(params.getRuntimeConfig)?.stop();
   const scheduler = params.scheduler.scope();
-  const hasIoPressure = createHostIoPressureProbe();
+  const hasIoPressure = createHostIoPressureProbe({ reservationRoot: resolveStateDir });
   let inFlight: Promise<void> | undefined;
   let nextStart = new AbortController();
   const status = idleStatus();

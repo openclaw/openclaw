@@ -3,10 +3,44 @@ import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import type { projectGitHubPublicationTasks } from "../../lib/reactive/github-publication.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { GitHubPublicationOwner } from "../../lib/sessions/github-publication-owner.ts";
 import type { createSessionGitHubPublication } from "../../lib/sessions/session-github-publication.ts";
 import type { GitHubPublicationBinding } from "../../lib/sessions/session-types.ts";
+import { workspaceResultConflictFromPlacement } from "./workspace-conflict.ts";
+
+/** Bind publication tasks to their own workspaces while presenting them in the parent chat. */
+export function syncPublicationTasks(
+  tasks: ReturnType<typeof projectGitHubPublicationTasks>,
+  readRows: () => GatewaySessionRow[],
+  scope: Omit<
+    Parameters<typeof synchronizeChatPanePublication>[0],
+    "holder" | "readRow" | "runActive" | "workspaceConflict"
+  >,
+  parentRunEnded: boolean,
+) {
+  tasks.sync(
+    readRows()
+      .filter((row) => row.createdSurface === "github-publication")
+      .map((row) => row.key),
+    (key, holder) => {
+      const readRow = () => readRows().find((row) => row.key === key);
+      synchronizeChatPanePublication({
+        ...scope,
+        holder,
+        readRow,
+        runActive: readRow()?.hasActiveRun === true,
+        workspaceConflict: Boolean(workspaceResultConflictFromPlacement(readRow()?.placement)),
+      });
+      // The chat's pull request list shows published tasks. Holding their receipts here would
+      // keep a retained slot and hide the next request from the same task.
+      // Personal requests send no session event, and a reused task keeps the same row.
+      // The agent asks for confirmation as its run ends, so it also reads them then.
+      holder.binding?.settleTask(parentRunEnded);
+    },
+  );
+}
 
 export function synchronizeChatPanePublication(params: {
   holder: { binding: GitHubPublicationBinding | null };
@@ -40,6 +74,7 @@ export function synchronizeChatPanePublication(params: {
   const canMutate = !row.archived && !params.participationBlocked;
   const placement = row.placement;
   publication?.sync({
+    branch: row.worktree?.branch,
     canPublishShared:
       canMutate &&
       readSessionMethodAccess(gatewaySnapshot, {

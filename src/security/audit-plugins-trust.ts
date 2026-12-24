@@ -16,6 +16,7 @@ import {
 } from "../infra/package-update-utils.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-record-reader.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   createPluginRegistryIdNormalizer,
   loadPluginRegistrySnapshot,
@@ -191,7 +192,9 @@ async function collectNpmInstallFindings(
       ? "Plugin index records drift from installed package versions"
       : "Hook install records drift from installed package versions",
     detail: `Detected ${plugins ? "plugin" : "hook"} install metadata drift`,
-    remediation: `Run \`openclaw ${owner} update --all\` (or reinstall affected ${owner}) to refresh install metadata.`,
+    remediation: plugins
+      ? `${formatOfflinePluginUpdateHint(["--all"], { purpose: "to refresh install metadata" })} Or reinstall the affected plugins.`
+      : `Run \`openclaw ${owner} update --all\` (or reinstall affected ${owner}) to refresh install metadata.`,
   });
   return findings;
 }

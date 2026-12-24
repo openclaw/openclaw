@@ -171,6 +171,7 @@ export async function captureTargetDatabaseSchemaContext(
 export async function checkTargetDatabaseSchemasForContexts(
   supportedVersions: OpenClawSchemaVersions | undefined,
   contexts: readonly TargetDatabaseSchemaContext[],
+  onAgentDatabaseChecked?: (candidates: number) => Promise<void>,
 ): Promise<OpenClawDatabaseSchemaPreflight> {
   if (!supportedVersions) {
     return { incompatible: [], indeterminate: [] };
@@ -200,6 +201,7 @@ export async function checkTargetDatabaseSchemasForContexts(
   );
   return preflightOpenClawDatabaseSchemaContexts({
     contexts: inspectionContexts,
+    onAgentDatabaseChecked,
     supportedVersions,
     preserveSourceArtifacts: isArtifactPreservingStateRead(),
   });

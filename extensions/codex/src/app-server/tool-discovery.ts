@@ -13,7 +13,6 @@ import {
   type CodexAppServerClientOptions,
 } from "./shared-client.js";
 
-/** Membership is a bounded proxy, not a native tool_mode capability guarantee. */
 export async function isCodexModelListedOnConnection(params: {
   request: CodexAppServerScopedRequest;
   model: string;
@@ -54,7 +53,6 @@ export function createCodexToolDiscoveryRequest(params: {
   };
 }
 
-/** Acquire the actual startup lease before catalog-dependent prompt preparation. */
 export async function acquireCodexToolDiscoveryClient(params: {
   factory: CodexAppServerClientFactory;
   callerOwnedAttemptClient?: boolean;
@@ -69,7 +67,6 @@ export async function acquireCodexToolDiscoveryClient(params: {
     if (ownsClient) {
       await closeCodexStartupClientBestEffort(client);
     } else if (client && retireSharedCodexAppServerClientIfCurrent(client)?.closed) {
-      // A borrowed custom client has no entry; only the shared owner may retire it.
       await client.closeAndWait();
     }
   };
@@ -91,7 +88,6 @@ export async function acquireCodexToolDiscoveryClient(params: {
           ...params.options,
           abandonSignal: signal,
           onStartedClient: (started) => {
-            // A shared process still belongs to its service before lease acquisition.
             if (params.factory !== getLeasedSharedCodexAppServerClient) {
               observedClient = started;
               if (abandoned) {

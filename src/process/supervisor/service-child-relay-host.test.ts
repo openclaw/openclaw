@@ -241,7 +241,7 @@ it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () 
     })
     .then(({ ready }) => ready)
     .catch((error: unknown) => error);
-  const { start, emit } = relayPeer(stub);
+  const { start, emit } = await vi.waitFor(() => relayPeer(stub));
   emit({ type: "prepared" });
   await nextTurn();
   emit({
@@ -793,6 +793,64 @@ it.each(["darwin", "linux", "uncertified"] as const)(
       exit: { code: 0, signal: null },
     });
     expect(platform === "linux" ? groupProbe.mock.calls : []).toEqual([]);
+  },
+);
+
+it.each(["silent", "draining", "stuck"] as const)(
+  "separates a %s native anchor from one still finishing forced cleanup",
+  async (mode) => {
+    const f = mockWritableRelay("linux");
+    const starting = startRelay();
+    const { emit } = relayPeer(f);
+    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+    const adapter = await starting;
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    const now = clock();
+    const advance = async (ms: number) => {
+      now.mockReturnValue(performance.now() + ms);
+      await vi.advanceTimersByTimeAsync(ms);
+      await nextTurn();
+    };
+    const [outcomes, settled] = observeSettlement(
+      Promise.allSettled([adapter.wait(), adapter.waitForExtinction()]),
+    );
+    runWithProcessCleanupBudget({ deadline: 13_000, warn: vi.fn() }, () => adapter.kill("SIGTERM"));
+    await advance(1_500);
+    if (mode !== "silent") {
+      emit({ type: "cancel-received" });
+    }
+    await advance(750);
+    const ownerKill = [-f.child.pid!, "SIGKILL"];
+    if (mode === "silent") {
+      expect(kill.mock.calls).toContainEqual(ownerKill);
+      const [, extinction] = await outcomes;
+      expect(extinction).toMatchObject({
+        reason: expect.objectContaining({
+          message: expect.stringContaining("did not answer forced cancellation"),
+        }),
+      });
+      return;
+    }
+    expect(settled).not.toHaveBeenCalled();
+    expect(kill.mock.calls).not.toContainEqual(ownerKill);
+    if (mode === "stuck") {
+      await advance(750);
+      expect(kill.mock.calls).toContainEqual(ownerKill);
+      expect((await outcomes).map((result) => result.status)).toEqual(["rejected", "rejected"]);
+      return;
+    }
+    emit({ type: "root-result", code: null, signal: "SIGKILL" });
+    f.stdout.end();
+    f.stderr.end();
+    f.lineage.end();
+    emit({ type: "closing", reason: "cancel", descendantsReaped: true });
+    await nextTurn();
+    f.control.destroy();
+    f.disconnectMock();
+    f.emitExit(0);
+    await advance(100);
+    expect((await outcomes).map((result) => result.status)).toEqual(["fulfilled", "fulfilled"]);
+    expect(kill.mock.calls).not.toContainEqual(ownerKill);
   },
 );
 

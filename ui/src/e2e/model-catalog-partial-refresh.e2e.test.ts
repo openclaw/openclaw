@@ -179,10 +179,14 @@ suite.define(() => {
           const effort = composer.locator("[data-chat-thinking-select]");
           await expect.poll(() => effort.isVisible()).toBe(true);
           await effort.click();
-          const ultra = composer.locator('[data-chat-thinking-option="ultra"]');
-          await ultra.waitFor({ state: "visible" });
-          await expect.poll(() => ultra.isEnabled()).toBe(true);
-          await ultra.click();
+          const slider = composer.locator("[data-chat-thinking-slider]");
+          await slider.waitFor({ state: "visible" });
+          await expect.poll(() => slider.isVisible()).toBe(true);
+          const sliderBounds = await slider.boundingBox();
+          expect(sliderBounds).not.toBeNull();
+          await slider.click({
+            position: { x: sliderBounds!.width - 2, y: sliderBounds!.height / 2 },
+          });
           await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("ultra");
           if (route === "chat") {
             expect((await gateway.waitForRequest("sessions.patch")).params).toEqual({

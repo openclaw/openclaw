@@ -4,7 +4,12 @@ import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
 import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
-import { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE } from "../provider-types.js";
+import { projectProviderMessages } from "../provider-transcript-transform.js";
+import {
+  PROVIDER_MODEL_INPUT,
+  PROVIDER_STATE_SCOPE,
+  PROVIDER_STATE_SOURCE,
+} from "../provider-types.js";
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
 import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
@@ -65,6 +70,7 @@ import {
   createResponsesStreamWithRecovery,
   createResponsesItemConflictRecovery,
 } from "./openai-responses-replay-internal.js";
+import { resolveResponsesAudioHandoff } from "./openai-responses-replay-messages-internal.js";
 import { createResponsesRequestFetch } from "./openai-responses-request-fetch.js";
 import {
   responsesRequestLifecycle,
@@ -204,11 +210,16 @@ function createResponsesTransportExecutor(config: {
         );
         const client = await config.createClient(model, apiKey, httpHeaders, fetchOverride);
         const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
-        const nativeAstra = model.id === "gpt-6-astra" && nativeEndpoint;
+        const astraModel = "gpt-6-astra";
+        const nativeAstra = nativeEndpoint && model.id === astraModel;
         const asyncToolExecutionEligible =
           nativeAstra &&
           options?.asyncToolExecution === true &&
           !responsesOptions?.openclawCodeModeToolSurface;
+        const allowAsyncTools = (request: ReturnType<typeof config.buildRequest>) =>
+          asyncToolExecutionEligible &&
+          request.model === astraModel &&
+          request.multi_agent?.enabled !== true;
         const prepareRequest = async (request: ReturnType<typeof config.buildRequest>) => {
           let params = request;
           const validatePayload =
@@ -277,12 +288,7 @@ function createResponsesTransportExecutor(config: {
             );
             assertCodeModeResponsesToolSurface(params, visibleToolNames, allowedHostedToolTypes);
           }
-          if (
-            asyncToolExecutionEligible &&
-            params.model === "gpt-6-astra" &&
-            params.multi_agent?.enabled !== true &&
-            params.tools
-          ) {
+          if (allowAsyncTools(params) && params.tools) {
             const synchronousTools = new Set(
               context.tools?.flatMap((tool) => (tool.async === false ? [tool.name] : [])),
             );
@@ -294,11 +300,25 @@ function createResponsesTransportExecutor(config: {
           }
           return params;
         };
-        const buildRequest = (replayMode?: OpenAIResponsesReplayMode, requestContext = context) =>
+        let requestContext = context;
+        const handoff = resolveResponsesAudioHandoff(model.api, context, responsesOptions);
+        if (handoff) {
+          const providerContext = await handoff;
+          if (providerContext !== context) {
+            requestContext = {
+              ...providerContext,
+              messages: projectProviderMessages(providerContext.messages, {
+                ...model,
+                input: responsesOptions?.[PROVIDER_MODEL_INPUT] ?? model.input,
+              }),
+            };
+          }
+        }
+        const buildRequest = (replayMode?: OpenAIResponsesReplayMode, source = requestContext) =>
           prepareRequest(
             config.buildRequest(
               model,
-              requestContext,
+              source,
               responsesOptions,
               turnState?.metadata,
               replayMode,
@@ -307,10 +327,7 @@ function createResponsesTransportExecutor(config: {
           );
         const buildItemConflictRequest = () => itemRecovery.retry(buildRequest);
         let params = await buildRequest();
-        const asyncTools =
-          asyncToolExecutionEligible &&
-          params.model === "gpt-6-astra" &&
-          params.multi_agent?.enabled !== true;
+        const asyncTools = allowAsyncTools(params);
         const providerState = responsesOptions?.[PROVIDER_STATE_SCOPE];
         const httpContinuationEligible =
           config.httpContinuation &&
@@ -394,6 +411,7 @@ function createResponsesTransportExecutor(config: {
             continuationClaim?.request ??
             params) as typeof params,
           initialAttemptKind: NonNullable<ResponsesStreamParams["initialAttemptKind"]> = "initial",
+          initialTierCeiling?: ResponsesStreamParams["initialTierCeiling"],
         ): Promise<AsyncIterable<unknown>> => {
           requestSignal = firstEvent.signal;
           const missingDeadline = responsesOptions?.missingCompactedDeadline;
@@ -421,6 +439,8 @@ function createResponsesTransportExecutor(config: {
               : encodeBody,
             observePrompt,
             initialAttemptKind,
+            initialTierCeiling,
+            onReplayOverride: options && modelRequestBodyState(options).onReplayOverride,
             preserveReasoningChain: Boolean(persistentClaim),
             buildFullHistoryRequest: () => buildRequest(),
             buildItemConflictRequest,
@@ -498,14 +518,12 @@ function createResponsesTransportExecutor(config: {
               callerSignal: options?.signal,
               degradeCooldownMs: websocketSessionPolicy?.degradeCooldownMs,
               onActiveResponse:
-                nativeAstra && params.model === "gpt-6-astra"
-                  ? options?.onActiveResponse
-                  : undefined,
+                nativeAstra && params.model === astraModel ? options?.onActiveResponse : undefined,
               steeringInput: (messages) =>
                 projectResponsesSteeringInput(params, () =>
                   buildRequest(undefined, {
-                    ...context,
-                    messages: [...context.messages, ...messages],
+                    ...requestContext,
+                    messages: [...requestContext.messages, ...messages],
                   }),
                 ),
             });

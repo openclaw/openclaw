@@ -1,5 +1,6 @@
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { captureMemoryAgentReadTarget } from "./memory-agent-database.js";
+import type { Quotations } from "./memory-forget-content.js";
 import type { ForgetIndexPlan, ForgetIndexReadInput } from "./memory-forget-index-task.js";
 
 const loadMemoryCpuWorkerRuntime = createLazyRuntimeModule(
@@ -14,6 +15,7 @@ export async function planMemoryIndex(
     excludedSessionIds: ReadonlySet<string>;
     entryKeys: ReadonlySet<string>;
     corpusSnippets: ReadonlySet<string>;
+    quotations: Quotations;
   },
   options: Parameters<typeof captureMemoryAgentReadTarget>[0],
 ): Promise<ForgetIndexPlan> {
@@ -26,6 +28,7 @@ export async function planMemoryIndex(
     excludedSessionIds: [...params.excludedSessionIds],
     entryKeys: [...params.entryKeys],
     corpusSnippets: [...params.corpusSnippets],
+    quotations: Array.from(params.quotations, ([length, hashes]) => [length, [...hashes]] as const),
   };
   const { runMemoryForgetIndexPlan } = await loadMemoryCpuWorkerRuntime();
   return runMemoryForgetIndexPlan(request);

@@ -164,6 +164,7 @@ export interface ProviderReplayState {
   baseUrlHash?: string;
   sessionHash?: string;
   authProfileHash?: string;
+  resolvedModel?: string;
 }
 
 export interface ImageContent {
@@ -181,7 +182,10 @@ export interface ToolCall {
   partialJson?: string;
   argumentsSignature?: { value: string; raw: string };
   thoughtSignature?: string;
+  thoughtSignatureFormat?: "google" | "provider_specific_fields" | "tool_call" | "function";
   executionMode?: "sequential" | "parallel";
+  /** Display-only link to the enclosing call, such as a Code Mode script; never sent to providers. */
+  parentToolCallId?: string;
 }
 
 export interface Usage {
@@ -190,6 +194,8 @@ export interface Usage {
   cacheRead: number;
   cacheWrite: number;
   cacheTelemetry?: { state: "available" | "unavailable" };
+  /** Input and writes without a read measurement in a mixed set of calls. */
+  cacheUnmeasuredInput?: number;
   cacheWrite1h?: number;
   cacheWrite5m?: number;
   usageReport?: { state: "available" | "unavailable" };
@@ -217,8 +223,17 @@ export type PricingTier = ModelCostRates & {
 
 export type RawPricingTier = ModelDataRawPricingTier;
 
-export type ModelCostConfig = ModelCostRates & { tieredPricing?: PricingTier[] };
-export type RawModelCostConfig = ModelCostRates & { tieredPricing?: RawPricingTier[] };
+type ModelCostCoverage = {
+  /** Numeric transport placeholders for these buckets do not declare a price. */
+  unpriced?: (keyof ModelCostRates)[];
+};
+/** Normalized pricing used by token accounting and usage summaries. */
+export type ModelCostConfig = ModelCostRates &
+  ModelCostCoverage & { tieredPricing?: PricingTier[] };
+export type RawModelCostConfig = ModelCostRates &
+  ModelCostCoverage & {
+    tieredPricing?: RawPricingTier[];
+  };
 
 export type StopReason = "stop" | "length" | "toolUse" | "error" | "aborted";
 
@@ -227,6 +242,7 @@ export const PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE = "PROVIDER_FAILURE_WITH_OU
 export const REPETITIVE_OUTPUT_ERROR_CODE = "openclaw_repetitive_output";
 export const DEGENERATE_OUTPUT_ERROR_CODE = "degenerate_output";
 export const MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE = "malformed_tool_call_arguments";
+export const OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE = "oversized_tool_call_arguments";
 
 export const DEFAULT_MISSING_TOOL_RESULT_TEXT =
   "Tool call interrupted before a result was recorded; its outcome is unknown. Retry only if the operation is read-only or safe to repeat. If it may have had side effects, verify the current state first instead of repeating it.";
@@ -539,6 +555,9 @@ export interface OpenAIResponsesCompat {
 }
 
 export interface AnthropicMessagesCompat {
+  supportsTemperature?: boolean;
+  /** Explicit false disables tool schemas, controls and native replay on this model. */
+  supportsTools?: boolean;
   supportsEagerToolInputStreaming?: boolean;
   supportsLongCacheRetention?: boolean;
   sendSessionAffinityHeaders?: boolean;
@@ -570,6 +589,7 @@ export interface VercelGatewayRouting {
 
 export interface Model<TApi extends Api = Api> {
   id: string;
+  wireModelId?: string;
   name: string;
   api: TApi;
   provider: Provider;

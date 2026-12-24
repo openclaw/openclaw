@@ -65,7 +65,11 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
           fallback: "none",
           model: modelRef?.model ?? configuredMemory?.model ?? "",
           ...(configuredMemory
-            ? { remote: configuredMemory.remote, local: configuredMemory.local }
+            ? {
+                remote: configuredMemory.remote,
+                local: configuredMemory.local,
+                outputDimensionality: configuredMemory.outputDimensionality,
+              }
             : {}),
         });
         if (!result.provider) {

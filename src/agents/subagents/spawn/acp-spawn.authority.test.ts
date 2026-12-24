@@ -85,7 +85,6 @@ beforeEach(async () => {
       },
     }),
   );
-  configRuntime.clearConfigCache();
   configRuntime.clearRuntimeConfigSnapshot();
   await configRuntime.captureRuntimeConfigAsyncReader()();
   await loadActivatedBundledPluginPublicSurfaceModule({
@@ -112,7 +111,6 @@ afterEach(async () => {
     spawnTesting.setDepsForTest();
     vi.restoreAllMocks();
     configRuntime.clearRuntimeConfigSnapshot();
-    configRuntime.clearConfigCache();
     try {
       await flushLogger();
       resetLogger();

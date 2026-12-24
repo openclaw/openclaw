@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
@@ -157,7 +158,10 @@ function validateFullJob(
     assertTriggerSupport(job, {
       cronConfig,
       validateAuthoredTrigger: triggerTouched,
-      lint: context.kind !== "declarative",
+      lint:
+        context.kind !== "declarative" &&
+        (triggerTouched ||
+          (context.kind === "patch" && context.patch.payload?.toolsAllow !== undefined)),
     });
     assertScriptPayloadSupport(job, {
       cronConfig,
@@ -321,6 +325,10 @@ export function createJob(
   return job;
 }
 
+function isOneShotSchedule(kind: CronSchedule["kind"]) {
+  return kind === "at" || kind === "on-exit";
+}
+
 export function applyJobPatch(
   job: CronStoredJob,
   patch: CronJobPatch,
@@ -336,6 +344,20 @@ export function applyJobPatch(
   if (!hasCanonicalCronDeliveryMode(job.delivery)) {
     assertCanonicalCronDeliveryMode(patch.delivery ?? job.delivery);
   }
+  const keepEventDelivery =
+    job.sessionTarget === "main" &&
+    job.payload.kind === "systemEvent" &&
+    job.delivery?.mode === "none" &&
+    !job.streamSandbox &&
+    !patch.delivery &&
+    Object.entries(patch).every(
+      ([key, value]) =>
+        key === "displayName" ||
+        key === "description" ||
+        key === "ownerProfileId" ||
+        key === "enabled" ||
+        isDeepStrictEqual(value, Reflect.get(job, key)),
+    );
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
@@ -359,18 +381,12 @@ export function applyJobPatch(
   if (typeof patch.enabled === "boolean") {
     job.enabled = patch.enabled;
   }
-  const hasDeleteAfterRunPatch = typeof patch.deleteAfterRun === "boolean";
-  if (hasDeleteAfterRunPatch) {
+  const wasOneShot = isOneShotSchedule(previousScheduleKind);
+  if (typeof patch.deleteAfterRun === "boolean") {
     job.deleteAfterRun = patch.deleteAfterRun;
-  } else if (
-    patch.schedule?.kind === "at" &&
-    (previousScheduleKind === "every" || previousScheduleKind === "cron")
-  ) {
+  } else if (patch.schedule?.kind === "at" && !wasOneShot) {
     job.deleteAfterRun = true;
-  } else if (
-    (previousScheduleKind === "at" || previousScheduleKind === "on-exit") &&
-    (patch.schedule?.kind === "every" || patch.schedule?.kind === "cron")
-  ) {
+  } else if (wasOneShot && patch.schedule && !isOneShotSchedule(patch.schedule.kind)) {
     delete job.deleteAfterRun;
   }
   if (patch.schedule) {
@@ -472,8 +488,10 @@ export function applyJobPatch(
         delivery: authoredDelivery,
       });
     }
-    const failureDestination = job.delivery?.failureDestination;
-    job.delivery = failureDestination ? { mode: "none", failureDestination } : undefined;
+    if (!keepEventDelivery) {
+      const failureDestination = job.delivery?.failureDestination;
+      job.delivery = failureDestination ? { mode: "none", failureDestination } : undefined;
+    }
   }
   if (patch.state) {
     if (job.requiresOperatorSource && Object.hasOwn(patch.state, "triggerState")) {

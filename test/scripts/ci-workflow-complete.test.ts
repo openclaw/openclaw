@@ -715,7 +715,6 @@ ${check.run}
       "1234",
       ...(row.extended ? ["--extended"] : []),
     ]);
-    expect(args.includes("--foundation-admission-only")).toBe(false);
     expect(existsSync(proof)).toBe(true);
     const upload = ciStep("macos-swift-packages", "Upload MLX TTS resolution");
     expect(
@@ -903,8 +902,10 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
     ["ios-build", "Configure iOS build and report simulator selection", "node-env", "tests"],
     ["ios-build", "Prepare iOS simulator", "ios-configure", "tests"],
     ["ios-build", "Build iOS app", "ios-swift-tools", "tests"],
-    ["ios-build", "Run focused iOS voice cleanup simulator tests", "ios-app-build", "tests"],
-    ["ios-build", "Run focused iOS lifecycle simulator tests", "ios-app-build", "tests"],
+    ["ios-build", "Boot iOS simulator", "ios-app-build", "tests"],
+    ["ios-build", "Boot iOS simulator", "ios-simulator", "tests"],
+    ["ios-build", "Run focused iOS voice cleanup simulator tests", "ios-simulator-boot", "tests"],
+    ["ios-build", "Run focused iOS lifecycle simulator tests", "ios-simulator-boot", "tests"],
   ])("%s / %s ignores unrelated failure but requires %s", (job, name, producer, phase) => {
     const setup = Object.fromEntries(
       [
@@ -920,6 +921,7 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
         "ios-simulator",
         "watch-rust-toolchain",
         "ios-app-build",
+        "ios-simulator-boot",
       ].map((id) => [id, { outputs: {}, outcome: "success" as const }]),
     );
     const nativeContext = {

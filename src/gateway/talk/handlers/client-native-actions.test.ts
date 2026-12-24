@@ -443,7 +443,13 @@ describe("native Talk action ownership through public plugin registration", () =
       if (transition === "closed") {
         const schedule = globalThis.setTimeout;
         vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) => {
-          if (ms === clientVoiceSessionTesting.digestDeliveryPolicy.failureRetentionMs) {
+          if (
+            ms === clientVoiceSessionTesting.digestDeliveryPolicy.failureRetentionMs &&
+            warn.mock.calls.some(
+              ([message]) =>
+                typeof message === "string" && message.includes("injected digest reader failure"),
+            )
+          ) {
             retainedDigest.resolve(() => callback(...args));
           }
           return schedule(callback, ms, ...args);

@@ -126,7 +126,10 @@ function makeClient(params: {
 const defaultClient = makeClient({ connId: "conn-test", deviceId: "device-test" });
 
 function makeContext(sessions: Map<string, SystemAgentChatSession>): GatewayRequestContext {
-  return { systemAgentSessions: sessions } as unknown as GatewayRequestContext;
+  return {
+    getRuntimeConfig: () => ({}),
+    systemAgentSessions: sessions,
+  } as unknown as GatewayRequestContext;
 }
 
 function seededSession(engine: FakeEngine): SystemAgentChatSession {
@@ -302,7 +305,9 @@ describe("openclaw.chat session ownership", () => {
 
     expect(sessions.get("github-rename")?.ownerKey).toBe("user:profile-account-a");
     expect(resumed.ok).toBe(true);
-    expect(handle).toHaveBeenCalledWith("continue");
+    expect(handle).toHaveBeenCalledWith("continue", {
+      assertCurrent: expect.any(Function),
+    });
   });
 
   it("rejects pending GitHub ownership and binds only the attached canonical profile", async () => {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { createKnowledgeFixture } from "../../../scripts/lib/plugin-view-benchmark-fixtures.ts";
 import { installNativePluginMockGateway } from "../test-helpers/control-ui-plugin-e2e.ts";
 import {
   chatMessage,
@@ -12,6 +13,62 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({ name: "Knowledge reader wording" });
 suite.define(() => {
+  it("keeps the Name heading clear when scrolling past several days in Browse", async () => {
+    await suite.withPage(
+      { viewport: { width: 1180, height: 820 }, locale: "en-US" },
+      async ({ page }) => {
+        const fixture = createKnowledgeFixture(40, Date.UTC(2026, 11, 20));
+        const records = fixture.pages.map((record, i) => ({
+          ...record,
+          updatedAt: new Date(fixture.now - i * 3_600_000 * 6).toISOString(),
+        }));
+        const answers: Record<string, unknown> = {
+          stores_snapshot: { defaultAgent: "main", agents: [], stores: [] },
+          status: fixture.status,
+          ontology: { view: "catalog", nextOffset: null, definitions: [] },
+          records_detail: { records, total: records.length, offset: 0, nextOffset: null },
+        };
+        await installNativePluginMockGateway(
+          page,
+          {
+            operatorScopes: ["operator.read"],
+            nativePlugins: [
+              {
+                pluginId: "knowledge",
+                rootDir: path.resolve("extensions/knowledge"),
+                source: "./src/control-ui.ts",
+              },
+            ],
+          },
+          {
+            requestHandlers: {
+              "plugins.sessionAction": (params) => {
+                const action = requireString(requireRecord(params).actionId, "action");
+                if (!(action in answers)) {
+                  throw new Error("Unexpected browse action: " + action);
+                }
+                return { ok: true, result: answers[action] };
+              },
+            },
+          },
+        );
+        await page.goto(
+          new URL("/plugin?plugin=knowledge&id=overview&p.view=browse", suite.server.baseUrl).href,
+        );
+        await page.getByRole("button", { name: records[25]!.title }).scrollIntoViewIfNeeded();
+        const heading = page.getByRole("columnheader", { name: "Name", exact: true });
+        expect(
+          await heading.evaluate((cell) => {
+            const box = cell.getBoundingClientRect();
+            return (
+              document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === cell
+            );
+          }),
+        ).toBe(true);
+      },
+    );
+  });
+
   it.each(["citations", "identity-request", "version-layout", "breadcrumb"])(
     "opens the %s reader with accurate outcomes",
     async (scenario) => {

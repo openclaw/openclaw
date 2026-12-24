@@ -145,6 +145,7 @@ function runtimeProbeOptions(options: { env?: NodeJS.ProcessEnv; cwd?: string } 
     env: options.env ?? { ...process.env, NODE_OPTIONS: undefined },
     timeout: 1_000,
     maxBuffer: 8_192,
+    windowsHide: true,
   };
 }
 
@@ -289,7 +290,7 @@ export function classifyChildRuntimeFailure(params: RuntimeFailure): Error | und
 }
 
 export async function prepareChildRuntimeFailure(
-  params: RuntimeFailure,
+  params: RuntimeFailure & { probe?: false },
 ): Promise<Error | undefined> {
   if (params.started) {
     return undefined;
@@ -304,7 +305,7 @@ export async function prepareChildRuntimeFailure(
   ) {
     return recordUnavailableRuntime(execPath, params.error, params.stderr);
   }
-  if (params.error || !needsRuntimeProbe(params)) {
+  if (params.probe === false || params.error || !needsRuntimeProbe(params)) {
     return undefined;
   }
   const probe = await probeChildRuntimeExecutable(execPath);

@@ -50,6 +50,10 @@ it("keeps standalone defaults separate from the registered static catalog", asyn
       ),
     ),
   ).toEqual({
+    "mistral-5-flash": "high",
+    "mistral-5-0-flash": "high",
+    "mistral-5-nano": "high",
+    "mistral-5-0-nano": "high",
     "mistral-large-latest": "high",
     "mistral-large-4": "high",
     "mistral-large-4-0": "high",

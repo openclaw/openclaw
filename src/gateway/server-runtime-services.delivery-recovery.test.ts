@@ -16,6 +16,7 @@ import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js
 import {
   createUpdateRun,
   finishUpdateRun,
+  getUpdateRun,
   recordUpdateRunStep,
 } from "../infra/update-run-ledger.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
@@ -32,7 +33,7 @@ import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js"
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { activateGatewayScheduledServices } from "./server-runtime-services.js";
 import * as updateRunNotices from "./update-run-notice.runtime.js";
-import { startUpdateRunWatcher } from "./update-run-watcher.js";
+import { startUpdateRunWatcher, wakeUpdateRunWatcher } from "./update-run-watcher.js";
 
 vi.mock("../sessions/session-upstream-monitor.js", () => ({
   startSessionUpstreamMonitor: () => ({ stop() {} }),
@@ -202,6 +203,18 @@ it("recovers a watcher-owned update notice on its runtime state after ambient ro
     recoveryState: "completed_permanent",
   });
   expect(await findDeliveryIntentOwner(queueId, rootB)).toBeNull();
+  await advance(5_000);
+  expect(attempts).toHaveLength(2);
+  expect(receipts).toHaveLength(1);
+
+  await watcher.stop();
+  vi.stubEnv("OPENCLAW_STATE_DIR", rootA);
+  expect(getUpdateRun(run.runId)?.verification.noticeDelivered).toBeUndefined();
+  const notified = notifyPhase.mock.calls.length;
+  watcher = startUpdateRunWatcher({ lifecycle, broadcast, log });
+  wakeUpdateRunWatcher(run.runId);
+  await vi.waitFor(() => expect(notifyPhase.mock.calls.length).toBe(notified + 1));
+  await notifyPhase.mock.results.at(-1)?.value;
   await advance(5_000);
   expect(attempts).toHaveLength(2);
   expect(receipts).toHaveLength(1);

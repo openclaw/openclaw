@@ -52,54 +52,71 @@ const captureSchema = z.object({
   seedTooling: z.boolean(),
   runs: z.array(capturedRunSchema),
 });
-const timingCaptureSchema = captureSchema.superRefine((capture, context) => {
+type CaptureScope = Pick<z.infer<typeof captureSchema>, "lower" | "upper" | "seedTooling">;
+
+function validateWindow(capture: CaptureScope, invalid: (message: string) => void) {
   const lower = Date.parse(capture.lower);
   const upper = Date.parse(capture.upper);
-  const ids = new Set<number>();
-  const invalid = (message: string) => context.addIssue({ code: "custom", message });
   if (upper - lower !== 7 * 86_400_000) {
     invalid("Capture must retain its frozen seven-day UTC window");
   }
+}
+
+function validateRun(
+  capture: CaptureScope,
+  run: CapturedTimingRun,
+  invalid: (message: string) => void,
+) {
+  if (
+    Date.parse(run.created_at) < Date.parse(capture.lower) ||
+    Date.parse(run.created_at) > Date.parse(capture.upper)
+  ) {
+    invalid(`Duplicate or out-of-window captured run ${run.id}`);
+  }
+  const expectedEvent =
+    run.source === "main"
+      ? "schedule"
+      : run.source === "pull-request" || run.source === "tooling"
+        ? "pull_request"
+        : "workflow_dispatch";
+  if (
+    run.event !== expectedEvent ||
+    (run.source === "main" && run.head_branch !== "main") ||
+    ((run.source === "release" || run.source === "tooling") && run.conclusion !== "success") ||
+    capture.seedTooling !== (run.source === "tooling")
+  ) {
+    invalid(`Invalid captured source for run ${run.id}`);
+  }
+  const kinds =
+    run.source === "main"
+      ? ["compact", "uiE2e"]
+      : run.source === "release"
+        ? ["repoE2e"]
+        : run.source === "pull-request"
+          ? ["compact", "direct"]
+          : run.source === "tooling"
+            ? ["tooling", "direct"]
+            : ["compact", "release-packed"];
+  if (run.logs.some((log) => !kinds.includes(log.kind))) {
+    invalid(`Invalid captured log kind for run ${run.id}`);
+  }
+}
+
+const timingCaptureSchema = captureSchema.superRefine((capture, context) => {
+  const ids = new Set<number>();
+  const invalid = (message: string) => context.addIssue({ code: "custom", message });
+  validateWindow(capture, invalid);
   for (const run of capture.runs) {
-    if (
-      ids.has(run.id) ||
-      Date.parse(run.created_at) < lower ||
-      Date.parse(run.created_at) > upper
-    ) {
+    if (ids.has(run.id)) {
       invalid(`Duplicate or out-of-window captured run ${run.id}`);
     }
     ids.add(run.id);
-    const expectedEvent =
-      run.source === "main"
-        ? "schedule"
-        : run.source === "pull-request" || run.source === "tooling"
-          ? "pull_request"
-          : "workflow_dispatch";
-    if (
-      run.event !== expectedEvent ||
-      (run.source === "main" && run.head_branch !== "main") ||
-      ((run.source === "release" || run.source === "tooling") && run.conclusion !== "success") ||
-      capture.seedTooling !== (run.source === "tooling")
-    ) {
-      invalid(`Invalid captured source for run ${run.id}`);
-    }
-    const kinds =
-      run.source === "main"
-        ? ["compact", "uiE2e"]
-        : run.source === "release"
-          ? ["repoE2e"]
-          : run.source === "pull-request"
-            ? ["compact", "direct"]
-            : run.source === "tooling"
-              ? ["tooling", "direct"]
-              : ["compact", "release-packed"];
-    if (run.logs.some((log) => !kinds.includes(log.kind))) {
-      invalid(`Invalid captured log kind for run ${run.id}`);
-    }
+    validateRun(capture, run, invalid);
   }
 });
 
 export type TimingCapture = z.infer<typeof timingCaptureSchema>;
+type TimingCaptureMetadata = Omit<TimingCapture, "version" | "complete" | "runs">;
 
 const headerSchema = captureSchema
   .omit({ version: true, complete: true, runs: true })
@@ -172,14 +189,41 @@ async function* captureLines(input: ReadStream): AsyncGenerator<string> {
   }
 }
 
-export async function readTimingCapture(file: string): Promise<TimingCapture> {
+export async function visitTimingCapture(
+  file: string,
+  visitor: {
+    header: (metadata: TimingCaptureMetadata) => void | Promise<void>;
+    run: (run: CapturedTimingRun) => void | Promise<void>;
+  },
+): Promise<TimingCaptureMetadata> {
   const input = createReadStream(file, { encoding: "utf8" });
-  let header: z.infer<typeof headerSchema> | undefined;
+  let header: TimingCaptureMetadata | undefined;
   let legacy: TimingCapture | undefined;
   let complete = false;
   let logs = 0;
-  const runs: CapturedTimingRun[] = [];
+  let runs = 0;
+  const ids = new Set<number>();
   let current: CapturedTimingRun | undefined;
+  const invalid = (message: string): never => {
+    throw new Error(message);
+  };
+  const visitRun = async () => {
+    if (!current || !header) {
+      return;
+    }
+    validateRun(header, current, invalid);
+    const run = current;
+    current = undefined;
+    await visitor.run(run);
+  };
+  const visitLegacy = async (capture: TimingCapture) => {
+    const { version: _version, complete: _complete, runs: legacyRuns, ...metadata } = capture;
+    await visitor.header(metadata);
+    for (const run of legacyRuns) {
+      await visitor.run(run);
+    }
+    return metadata;
+  };
   try {
     for await (const line of captureLines(input)) {
       if (!line.trim()) {
@@ -196,7 +240,7 @@ export async function readTimingCapture(file: string): Promise<TimingCapture> {
           throw error;
         }
         input.destroy();
-        return timingCaptureSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+        return await visitLegacy(timingCaptureSchema.parse(JSON.parse(readFileSync(file, "utf8"))));
       }
       if (!header && legacyVersionSchema.safeParse(value).success) {
         legacy = timingCaptureSchema.parse(value);
@@ -207,12 +251,20 @@ export async function readTimingCapture(file: string): Promise<TimingCapture> {
         if (header) {
           throw new Error("Timing capture has more than one header");
         }
-        header = record;
+        const { type: _type, version: _version, ...metadata } = record;
+        validateWindow(metadata, invalid);
+        header = metadata;
+        await visitor.header(header);
       } else if (!header) {
         throw new Error("Timing capture must start with its header");
       } else if (record.type === "run") {
+        await visitRun();
+        if (ids.has(record.run.id)) {
+          invalid(`Duplicate or out-of-window captured run ${record.run.id}`);
+        }
+        ids.add(record.run.id);
         current = { ...record.run, logs: [] };
-        runs.push(current);
+        runs += 1;
       } else if (record.type === "log") {
         if (!current) {
           throw new Error("Timing capture log has no run");
@@ -220,20 +272,32 @@ export async function readTimingCapture(file: string): Promise<TimingCapture> {
         current.logs.push(record.log);
         logs += 1;
       } else {
-        if (record.runs !== runs.length || record.logs !== logs) {
+        await visitRun();
+        if (record.runs !== runs || record.logs !== logs) {
           throw new Error("Timing capture completion counts do not match its records");
         }
         complete = true;
       }
     }
     if (legacy) {
-      return legacy;
+      return await visitLegacy(legacy);
     }
     if (!header || !complete) {
       throw new Error("Timing capture is incomplete: missing header or completion record");
     }
-    return timingCaptureSchema.parse({ ...header, version: 1, complete: true, runs });
+    return header;
   } finally {
     input.destroy();
   }
+}
+
+export async function readTimingCapture(file: string): Promise<TimingCapture> {
+  const runs: CapturedTimingRun[] = [];
+  const metadata = await visitTimingCapture(file, {
+    header: () => {},
+    run: (run) => {
+      runs.push(run);
+    },
+  });
+  return { ...metadata, version: 1, complete: true, runs };
 }

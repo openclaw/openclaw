@@ -49,12 +49,6 @@ export async function readMemoryHostEvents(params: {
   limit?: number;
   env?: NodeJS.ProcessEnv;
 }): Promise<MemoryHostEvent[]> {
-  const events = await readMemoryHostEventRecords({
-    workspaceDir: params.workspaceDir,
-    ...(params.env ? { env: params.env } : {}),
-  });
-  const legacyEvents = events.filter(
-    (event): event is MemoryHostEvent => event.type !== "memory.recall.skipped",
-  );
-  return applyMemoryHostEventLimit(legacyEvents, params.limit);
+  const events = await readMemoryHostEventRecords({ ...params, type: "memory.recall.recorded" });
+  return events.filter((event) => event.type === "memory.recall.recorded");
 }

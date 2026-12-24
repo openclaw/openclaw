@@ -249,6 +249,28 @@ describe("prepareAgentCompactionWork", () => {
     ).toThrow("Compaction cannot find the admitted request");
   });
 
+  it.each([
+    { name: "negative byte budget", maxBytes: 125, checkpointBytes: 101, maxEvents: 100 },
+    { name: "exhausted byte budget", maxBytes: 125, checkpointBytes: 100, maxEvents: 100 },
+    { name: "negative event budget", maxBytes: 32_768, checkpointBytes: 100, maxEvents: 4 },
+    { name: "exhausted event budget", maxBytes: 32_768, checkpointBytes: 100, maxEvents: 5 },
+  ])("rejects a summary-only checkpoint with $name", ({ name: _name, ...historyGuard }) => {
+    const entries = [
+      userEntry("first", "Earlier work."),
+      userEntry("second", "Recent work.", "first"),
+    ];
+    const before = structuredClone(entries);
+    expect(() =>
+      prepareAgentCompactionWork(entries, {
+        itemId: "checkpoint",
+        mode: "auto",
+        settings: { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 },
+        historyGuard,
+      }),
+    ).toThrow("The checkpoint cannot fit within the stored history guard.");
+    expect(entries).toEqual(before);
+  });
+
   it("summarizes the configured recent tail when recovery asks for the minimum tail", () => {
     const entries = ["first", "second", "third"].map((id, index, ids) =>
       userEntry(id, `Turn ${id}.`, index ? ids[index - 1] : null),

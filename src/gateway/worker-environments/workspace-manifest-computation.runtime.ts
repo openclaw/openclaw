@@ -169,6 +169,23 @@ export async function executeWorkspaceManifestComputation(
           action.kind === "archive")
       ) {
         preparedLocalManifest = { owner, records };
+        if (
+          command.input.pairProbes &&
+          action.kind === "probe" &&
+          action.target === "canonical" &&
+          result.kind === "scan" &&
+          result.previousRoot === result.resultingRoot &&
+          !result.observation
+        ) {
+          const projection = await executeWorkspaceManifestComputation({
+            type: "workspace.manifest.local",
+            input: { owner },
+          });
+          if (projection.kind === "scan") {
+            projection.oversizedFiles = result.oversizedFiles;
+          }
+          return projection;
+        }
       }
       return result;
     }
@@ -385,14 +402,6 @@ export async function executeWorkspaceManifestComputation(
         ...command.input,
         assertCurrent: assertBeforeMutation,
       });
-    }
-    case "workspace.reconcile.diff": {
-      const { readWorkspacePatch } = await import("./workspace-reconcile-recovery.js");
-      return await readWorkspacePatch(
-        command.input.root,
-        command.input.baseTree,
-        command.input.currentTree,
-      );
     }
     case "workspace.reconcile.patch": {
       const { createWorkspacePatch } = await import("./workspace-reconcile-recovery.js");

@@ -1,10 +1,10 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { compareSessionRowsByUpdatedAt, sessionMatchesArchivedFilter } from "./navigation.ts";
 import {
+  createUiSessionRowMatcher,
   normalizeAgentId,
   parseAgentSessionKey,
   resolveUiSelectedGlobalAgentId,
-  uiSessionRowMatchesSelectedChat,
   type UiSessionDefaultsHost,
 } from "./session-key.ts";
 import {
@@ -97,7 +97,21 @@ export function reconcileRosterPresentationMetadata(
   if (!incoming || !existing) {
     return incoming;
   }
-  const existingByKey = new Map(existing.sessions.map((session) => [session.key, session]));
+  const existingByKey = new Map<string, GatewaySessionRow>();
+  for (const session of existing.sessions) {
+    if (
+      session.derivedTitle !== undefined ||
+      session.lastMessagePreview !== undefined ||
+      session.lastAssistantMessage !== undefined
+    ) {
+      existingByKey.set(session.key, session);
+    } else if (existingByKey.size > 0) {
+      existingByKey.delete(session.key);
+    }
+  }
+  if (existingByKey.size === 0) {
+    return incoming;
+  }
   return mapSessionResultRows(incoming, (session) =>
     preserveRosterPresentationMetadata(session, existingByKey.get(session.key)),
   );
@@ -110,7 +124,8 @@ export function preserveCurrentSessionRow(
   backgroundHydrate: boolean,
 ): SessionsListResult {
   const currentKey = snapshot.sessionKey?.trim();
-  if (!currentKey) {
+  const previous = state.result?.sessions;
+  if (!currentKey || !previous?.length) {
     return result;
   }
   const parsedAgentId = parseAgentSessionKey(currentKey)?.agentId;
@@ -120,9 +135,9 @@ export function preserveCurrentSessionRow(
   if (!parsedAgentId && normalizeAgentId(state.agentId ?? "") !== currentAgentId) {
     return result;
   }
-  const matchesCurrent = (row: GatewaySessionRow) =>
-    uiSessionRowMatchesSelectedChat(snapshot, row.key, currentKey, row.agentId);
-  const previousCurrentRow = state.result?.sessions.find(matchesCurrent);
+  const matches = createUiSessionRowMatcher(snapshot, currentKey);
+  const matchesCurrent = (row: GatewaySessionRow) => matches(row.key, row.agentId);
+  const previousCurrentRow = previous.find(matchesCurrent);
   if (
     previousCurrentRow &&
     (backgroundHydrate || previousCurrentRow.archived === true) &&

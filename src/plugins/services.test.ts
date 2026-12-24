@@ -114,9 +114,9 @@ describe("startPluginServices", () => {
     expect(listPluginServiceHealthFailures(registry)).toEqual([]);
   });
 
-  it.each([false, true])(
-    "drains producers before exporters and retains failures (strict=%s)",
-    async (strict) => {
+  it.each(["ordinary", "strict", "deferred"] as const)(
+    "drains producers before exporters and retains failures (%s)",
+    async (mode) => {
       const order: string[] = [];
       const producerError = unreadableError("producer stop failed");
       const exporterError = new Error("exporter stop failed");
@@ -171,7 +171,7 @@ describe("startPluginServices", () => {
         );
       }
       const handle = await start(registry);
-      if (strict) {
+      if (mode === "strict") {
         await expect(
           handle.stop({ strict: true, deadlineAtMs: Date.now() + 5_000 }),
         ).rejects.toMatchObject({
@@ -186,6 +186,14 @@ describe("startPluginServices", () => {
             },
           ],
         });
+      } else if (mode === "deferred") {
+        const defer = vi.fn<(stop: () => ReturnType<PluginServicesHandle["stop"]>) => void>();
+        await expect(handle.stop({ deferDiagnosticsExporters: defer })).resolves.toEqual({
+          errors: [producerError],
+        });
+        expect(defer).toHaveBeenCalledOnce();
+        expect(order).not.toContain("diagnostics-otel");
+        await expect(defer.mock.calls[0]![0]()).resolves.toEqual({ errors: [exporterError] });
       } else {
         await expect(handle.stop()).resolves.toEqual({ errors: [producerError, exporterError] });
       }

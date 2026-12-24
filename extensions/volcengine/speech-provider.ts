@@ -277,6 +277,7 @@ export function buildVolcengineSpeechProvider(): SpeechProviderPlugin {
           body: JSON.stringify(payload),
         },
         timeoutMs,
+        ...(req.signal ? { signal: req.signal } : {}),
         policy: { hostnameAllowlist: [new URL(baseUrl).hostname] },
         auditContext: "volcengine.tts",
       });

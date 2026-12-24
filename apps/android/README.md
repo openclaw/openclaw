@@ -49,8 +49,11 @@ not the phone identity, server-side pairing, or server history.
 Basic login does not establish Gateway user identity or isolate users. Named
 operator roles also require trusted identity forwarding on WebSocket upgrades.
 If onboarding asks for an authenticated setup code, generate it with
-`openclaw qr --url` using that proxy's `wss://` address. Browser-only SSO does not
-authenticate the Android app. Mutually untrusted users need separate, isolated
+`openclaw qr --url` using that proxy's `wss://` address. For browser-session proxies,
+choose **Browser sign-in** when confirming the HTTPS destination. The app uses
+an isolated WebView profile. If pairing is required, approve it in the native
+flow. Only the Gateway’s operator response confirms the browser login.
+A login in an external browser does not authenticate the app. Mutually untrusted users need separate, isolated
 Gateways; see the [Gateway trust model](https://docs.openclaw.ai/gateway/security/trust-model#scope-one-trust-boundary-per-gateway).
 
 Failed credential writes preserve the saved login and Gateway authentication.

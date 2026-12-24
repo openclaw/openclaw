@@ -20,6 +20,7 @@ import {
 } from "./attempt-context.js";
 import { isNonEmptyString } from "./attempt-workspace-context.js";
 import type { CodexNativeModelContext } from "./client-workspace-state.js";
+import { projectCodexModelHistory } from "./codex-model-history.js";
 import { reserveCodexHistoryBudget } from "./context-engine-history-items.js";
 import { prepareCodexContextEngineHistory } from "./context-engine-history.js";
 import {
@@ -229,13 +230,14 @@ export async function prepareCodexAttemptPrompt(
     return view?.messages;
   };
   const applyContinuityProjection = async (
-    messages = selectFreshHistory(historyState.messages),
+    messages = selectFreshHistory(projectCodexModelHistory(historyState.messages, admittedMessage)),
   ) => {
     const projection = await projectContextEngineAssemblyForCodex({
-      assembledMessages: [
-        ...(switchHistory(messages) ?? messages),
-        ...(params.continuation?.messages ?? []),
-      ],
+      assembledMessages: projectCodexModelHistory(
+        [...(switchHistory(messages) ?? messages), ...(params.continuation?.messages ?? [])],
+        admittedMessage,
+      ),
+      sourceReplyHistory: [...historyState.messages, ...(params.continuation?.messages ?? [])],
       prompt: params.prompt,
       maxRenderedContextChars: codexContinuityProjectionMaxChars,
       toolPayloadMode: preserveToolPayloads ? "preserve" : "elide",
@@ -283,8 +285,6 @@ export async function prepareCodexAttemptPrompt(
       : undefined;
     const historyBudget = reserveCodexHistoryBudget(promptBudget);
     try {
-      // Physical client replacement must not select new history for the same run.
-      // Preserve rejected outcomes too; projection below still uses fresh authority.
       const assembled: Awaited<ReturnType<typeof assembleHarnessContextEngine>> =
         await (assembly.result ??= activeContextEngine
           ? assembleHarnessContextEngine({
@@ -443,6 +443,11 @@ export async function prepareCodexAttemptPrompt(
         assertActive: connection.assertLegacyCurrent,
       },
       continuity: (reportedContinuity = resolveContinuity()),
+      execContext: {
+        execOverrides: params.execOverrides,
+        bashElevated: params.bashElevated,
+        toolNames: () => toolBridge.callableTools.map((tool) => tool.name),
+      },
     });
   const applyFrozenPrompt = bindCodexFrozenPrompt(params);
   const decorateCodexTurnPromptText = (
@@ -560,9 +565,11 @@ export async function prepareCodexAttemptPrompt(
   const applyResumeStaleBindingContinuityProjection = async (
     binding: NonNullable<typeof mutable.startupBinding>,
   ) => {
-    const newerVisibleMessages = selectCodexStaleBindingDelta(historyState.messages, binding, {
-      toolResults: preserveToolPayloads,
-    });
+    const newerVisibleMessages = selectCodexStaleBindingDelta(
+      projectCodexModelHistory(historyState.messages, admittedMessage),
+      binding,
+      { toolResults: preserveToolPayloads },
+    );
     if (newerVisibleMessages.length === 0) {
       return false;
     }

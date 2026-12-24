@@ -80,7 +80,6 @@ export function resolveCodexDynamicToolsLoadingForRuntime(
   options: {
     connectionClass?: CodexAppServerConnectionClass;
     nativeToolSurfaceEnabled?: boolean;
-    /** Exact final model membership on the executing app-server connection. */
     modelListedOnConnection?: boolean;
   } = {},
 ): CodexDynamicToolsLoading {

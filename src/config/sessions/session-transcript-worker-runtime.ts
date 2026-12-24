@@ -98,10 +98,6 @@ export function runSessionBranchSummaryWorkerRequest(
   );
 }
 
-export function isSessionHistoryWorkerCold(lane: SessionHistoryWorkerLane = historyLane): boolean {
-  return lane.pending === 0 && !lane.native;
-}
-
 export async function prewarmSessionHistoryWorker(
   options: OpenClawAgentDatabaseOptions,
   lane: SessionHistoryWorkerLane = historyLane,
@@ -185,6 +181,7 @@ export function retainSessionHistoryWorkerDatabase(
         timeoutMs = 60_000,
         pointRead,
         diagnosticOperation,
+        onReadTiming,
       }: SessionHistoryWorkerRequestOptions = {},
     ) => {
       let retirement: Promise<void> | undefined;
@@ -195,9 +192,11 @@ export function retainSessionHistoryWorkerDatabase(
         ...options,
         ...database,
         lane,
-        readIdentities: options.readIdentity
-          ? new Map([[database.path, options.readIdentity]])
-          : undefined,
+        // Once the schema is known, an identity would only queue other reads behind this one.
+        readIdentities:
+          options.readIdentity && !hasSqliteDatabaseSchemaAdmissionForIdentity(options.readIdentity)
+            ? new Map([[database.path, options.readIdentity]])
+            : undefined,
       };
       const readRequest = {
         knownSource,
@@ -285,7 +284,7 @@ export function retainSessionHistoryWorkerDatabase(
                 return runSessionReadWithCapacityWait(
                   () => {
                     const attemptRemaining = remainingTime();
-                    return requestLane.pool.run(
+                    return requestLane.pool.runDatabaseRead(
                       () => {
                         assertCurrent();
                         assertAgentCreationClaimAliases(readOptions);
@@ -394,6 +393,9 @@ export function retainSessionHistoryWorkerDatabase(
               readAdmissionOptions,
             );
           });
+          if (reply.readAt) {
+            onReadTiming?.(reply.readAt);
+          }
           await retirement;
           creationClaim?.assertCurrent();
           const received =
@@ -513,6 +515,7 @@ export async function runProcessHeldHistoryTask(
           return { kind: "cli-process-history", request };
         },
         {
+          diagnosticOperation: "cli-process-history",
           timeoutMs: 60_000,
           onRequest,
           signal,

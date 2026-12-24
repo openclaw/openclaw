@@ -3,12 +3,14 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { satisfies } from "semver";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import {
   captureTargetDatabaseSchemaContext,
   checkTargetDatabaseSchemasForContexts,
   formatSchemaRefusalLines,
   hasSchemaRefusal,
 } from "../cli/update-cli/schema-preflight.js";
+import { projectLegacyConfigForUpdateAdmission } from "../commands/doctor-automatic-heartbeat-repair.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
 import { findPinnedGatewayReleaseEntry } from "../daemon/service-layout.js";
@@ -16,18 +18,20 @@ import { resolveServiceAccountName } from "../daemon/systemd-service-account-com
 import { readSystemdServiceCommandLocation } from "../daemon/systemd-service-files.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import type { NodeNpm } from "../infra/node-npm.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { shellEscape } from "../shared/shell-quote.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
 
 async function existingAncestor(file: string): Promise<string> {
   for (let current = file; ; current = path.dirname(current)) {
-    // The filesystem root is returned unchecked; a missing root fails at the caller's realpath.
     if (
       path.dirname(current) === current ||
       (await fs.access(current).then(() => true, ignoreMissingPath))
@@ -54,15 +58,12 @@ export async function checkNodeEngine(
     : `The new release requires Node ${engine ?? "(unavailable)"}; the service uses ${version || node}. Upgrade the service's Node and retry.`;
 }
 
-export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutMs: number) {
-  const command = [npm, "--version"];
+export async function checkNodeNpm(npm: NodeNpm, env: NodeJS.ProcessEnv, timeoutMs: number) {
+  const argv = [npm.command, "--version"];
   let detail: string;
   try {
-    const result = await runCommandWithTimeout(command, {
-      baseEnv: { ...env, PATH: `${path.dirname(npm)}${path.delimiter}${env.PATH ?? ""}` },
-      timeoutMs,
-      killProcessTree: true,
-    });
+    const baseEnv = withNodeRuntimePath(env, npm.node);
+    const result = await runCommandWithTimeout(argv, { baseEnv, timeoutMs, killProcessTree: true });
     if (result.code === 0) {
       return null;
     }
@@ -71,8 +72,8 @@ export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutM
     detail = formatErrorMessage(error);
   }
   return {
-    message: `The updater could not run npm at ${npm}. Install npm alongside the Node.js used by the Gateway, then retry.`,
-    detail: `${command.join(" ")}: ${detail}`,
+    message: `The updater could not run npm at ${npm.command}. Install npm alongside the Node.js used by the Gateway or on the PATH this update runs with, then retry.`,
+    detail: `${argv.join(" ")}: ${detail}`,
   };
 }
 
@@ -101,6 +102,7 @@ export async function preflight(params: {
   prefix: string;
   node?: string;
   env?: NodeJS.ProcessEnv;
+  onStep?: (status: "in_progress" | "completed" | "failed", detail?: string) => Promise<void>;
   statfs?: (file: string) => Promise<{ bavail: number | bigint; bsize: number | bigint }>;
 }): Promise<PreflightResult> {
   const env = params.env ?? process.env;
@@ -110,7 +112,7 @@ export async function preflight(params: {
     const ancestor = await existingAncestor(params.prefix);
     reason = "unsupported-install";
     const realInstallPath = await fs.realpath(await existingAncestor(params.runningRoot));
-    if (env.IN_NIX_SHELL || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
+    if (env.OPENCLAW_NIX_MODE === "1" || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
       return refuse("nix-install", "This installation belongs to Nix. Update it with Nix instead.");
     }
     if (/(?:^|[\\/])(?:Cellar|Homebrew)[\\/]/u.test(realInstallPath)) {
@@ -119,27 +121,19 @@ export async function preflight(params: {
         "This installation belongs to Homebrew. Run brew upgrade openclaw instead.",
       );
     }
-    reason = "service-pins-release";
-    const pin = await checkGatewayReleasePin(params.prefix, env);
-    if (pin) {
-      return { ok: false, ...pin };
-    }
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
     const node = params.node ?? process.execPath;
     const bun = runsOnBun(node);
-    if (params.target.kind === "git" || bun) {
+    if (bun && params.target.kind === "package") {
       reason = "missing-tool";
-      const tool = params.target.kind === "git" ? "git" : "npm";
-      const result = await runCommandWithTimeout(
-        tool === "npm" ? resolveNpmCommand(["--version"]) : [tool, "--version"],
-        { env, timeoutMs: 10_000, killProcessTree: true },
-      );
-      if (result.code !== 0) {
-        return refuse(
-          reason,
-          `Required tool ${tool} is unavailable. Install it and retry the update.`,
-        );
+      const npm = await runCommandWithTimeout(resolveNpmCommand(["--version"]), {
+        env,
+        timeoutMs: 10_000,
+        killProcessTree: true,
+      });
+      if (npm.code !== 0) {
+        return refuse(reason, "Required tool npm is unavailable. Install it and retry the update.");
       }
     }
     if (params.target.kind === "git") {
@@ -185,15 +179,28 @@ export async function preflight(params: {
         return refuse(reason, mismatch);
       }
     }
-    if (params.target.schemaVersions) {
+    const versions = params.target.schemaVersions;
+    if (versions) {
       reason = "database-schema-preflight";
-      const context = await captureTargetDatabaseSchemaContext(env);
-      const schemas = await checkTargetDatabaseSchemasForContexts(params.target.schemaVersions, [
-        context,
-      ]);
+      await params.onStep?.("in_progress");
+      let checked = 0;
+      const progress = async (total: number) => {
+        if (++checked % Math.ceil(total / 10) === 0) {
+          await params.onStep?.("in_progress", `${checked} checked`);
+        }
+      };
+      const context = await withArtifactPreservingStateReads(() =>
+        captureTargetDatabaseSchemaContext(env, {
+          validateConfigForAdmission: (config) =>
+            projectLegacyConfigForUpdateAdmission(config, env, false),
+        }),
+      );
+      const schemas = await checkTargetDatabaseSchemasForContexts(versions, [context], progress);
       if (hasSchemaRefusal(schemas)) {
+        await params.onStep?.("failed");
         return refuse(reason, formatSchemaRefusalLines(schemas).join("\n"));
       }
+      await params.onStep?.("completed", checked ? `${checked} checked` : undefined);
     }
     reason = "disk-space-unavailable";
     const stat = await (params.statfs ?? fs.statfs)(ancestor);
@@ -205,6 +212,7 @@ export async function preflight(params: {
     }
     return { ok: true };
   } catch (error) {
+    reason = error instanceof UpdatePreMutationError ? error.reason : reason;
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
       ["EACCES", "EPERM", "EROFS"].some((code) => hasErrnoCode(error, code))

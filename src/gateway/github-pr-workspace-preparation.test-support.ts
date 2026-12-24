@@ -284,6 +284,7 @@ export async function fixture(
         return commandResult(JSON.stringify(value));
       }
       if (argv.includes("fetch")) {
+        expect(commandOptions?.env?.GIT_ALLOW_PROTOCOL).toBe("https");
         return await runCommandBuffered(
           argv.map((arg) =>
             /^https:\/\/github\.com\/(openclaw|contributor)\/openclaw\.git$/u.test(arg)
@@ -294,7 +295,7 @@ export async function fixture(
             ...commandOptions,
             cwd: commandOptions?.cwd ?? cwd,
             timeoutMs: 10_000,
-            env: isolatedGitEnv(commandOptions?.env),
+            env: { ...isolatedGitEnv(commandOptions?.env), GIT_ALLOW_PROTOCOL: "file" },
           },
         );
       }

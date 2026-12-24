@@ -9,6 +9,7 @@ import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import type { UsageLike } from "./usage.js";
 
 export type IsolatedCompletionResult = {
+  truncated?: true;
   text: string;
   provider: string;
   model: string;

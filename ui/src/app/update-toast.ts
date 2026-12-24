@@ -5,7 +5,7 @@ import { showToast, type ToastSeverity } from "../lib/toast.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { isNativeMobileHost } from "./native-web-chrome.ts";
 import type { ApplicationOverlays } from "./overlays-types.ts";
-import { resolveKnownUpdateGuidance } from "./update-overlay-helpers.ts";
+import { resolveKnownUpdateGuidance } from "./update-guidance.ts";
 
 export function bindUpdateToast(
   gateway: ApplicationGateway,
@@ -17,7 +17,11 @@ export function bindUpdateToast(
   let current: { runId: string; controller: AbortController; copyKey: string } | undefined;
   function publish() {
     const { updateRun: run, updateRunAcknowledged } = overlays.snapshot;
-    if (run?.origin.noticeSurface !== "app" || updateRunAcknowledged) {
+    if (
+      run?.origin.noticeSurface !== "app" ||
+      updateRunAcknowledged ||
+      run.status === "succeeded"
+    ) {
       current?.controller.abort();
       current = undefined;
       return;
@@ -34,16 +38,12 @@ export function bindUpdateToast(
         ? waiting
           ? undefined
           : t(`updates.run.phase.${run.phase}`)
-        : run.status === "succeeded"
-          ? undefined
-          : (resolveKnownUpdateGuidance(run.reason) ?? t("updates.run.toast.reviewOutcome"));
+        : (resolveKnownUpdateGuidance(run.reason) ?? t("updates.run.toast.reviewOutcome"));
     const severity: ToastSeverity = running
       ? "progress"
-      : run.status === "succeeded"
-        ? "success"
-        : run.status === "failed"
-          ? "error"
-          : "warning";
+      : run.status === "failed"
+        ? "error"
+        : "warning";
     const copyKey = JSON.stringify([message, description, severity]);
     if (current?.runId !== run.runId) {
       current?.controller.abort();
@@ -59,7 +59,7 @@ export function bindUpdateToast(
       description,
       severity,
       placement: "top-right",
-      durationMs: running || run.status === "succeeded" ? null : 10_000,
+      durationMs: running ? null : 10_000,
       dismissible: !running,
       dedupeKey: run.runId,
       signal: receipt.controller.signal,
