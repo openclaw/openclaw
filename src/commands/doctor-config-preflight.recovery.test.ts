@@ -1,43 +1,26 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it as baseIt, vi } from "vitest";
-import { listConfigAuditRecordsForTests } from "../config/io.audit.test-support.js";
 import {
   patchConfigHealthEntryToStore,
   readConfigHealthStateFromStore,
 } from "../config/io.health-state.js";
-import * as configHealthKernel from "../config/io.health-state.kernel.js";
 import { createConfigIO } from "../config/io.js";
 import { createConfigHealthFingerprint } from "../config/io.observe-state.js";
-import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
-import { createSqliteFamilyEngines } from "../infra/database-engine/selection-fixture.test-support.js";
+import * as configSnapshot from "../config/io.snapshot.js";
+import { CORE_HEALTH_CHECKS } from "../flows/doctor-core-checks.js";
 import {
   readDeferredPluginMigrations,
   recordDeferredPluginMigrations,
 } from "../infra/deferred-plugin-migrations.js";
-import * as fsSafe from "../infra/fs-safe.js";
-import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { withPluginGenerationSourceCustody } from "../plugins/plugin-generation-source-lookup.js";
 import { writeArtifacts } from "../plugins/public-surface.test-support.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
-import { createNonExitingRuntime } from "../runtime.js";
-import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
-import * as existingStateWrite from "../state/openclaw-state-db-existing-write.js";
-import * as stateRead from "../state/openclaw-state-db-readonly.js";
-import {
-  closeOpenClawStateDatabaseByPathAsync,
-  isOpenClawStateDatabaseOpen,
-  openOpenClawStateDatabase,
-} from "../state/openclaw-state-db.js";
-import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import * as cleanupService from "./cleanup-service.js";
 import { runDoctorConfigPreflight } from "./doctor-config-preflight.js";
 import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 import type { DoctorConfigPreflightOptions } from "./doctor/shared/config-migration-result.js";
-import { handleReset } from "./onboard-helpers.js";
-import { resetCommand } from "./reset.js";
 
 const note = vi.hoisted(() => vi.fn());
 vi.mock("../../packages/terminal-core/src/note.js", async (importOriginal) => ({
@@ -70,313 +53,6 @@ async function expectClobbered(configPath: string, original?: string) {
     await expectFiles({ [path.join(stateDir, files[0]!)]: original });
   }
 }
-
-const missingConfigBackup = {
-  gateway: { mode: "local", port: 19201 },
-  plugins: { enabled: false },
-};
-const globalPostgres = { engine: "postgres" } as const;
-const configResetOptions = { scope: "config", yes: true, nonInteractive: true } as const;
-const { DatabaseSync } = requireNodeSqlite();
-
-it.for([
-  { scenario: "matching .last-good", suffix: ".last-good", restore: true },
-  { scenario: "matching .bak", suffix: ".bak", restore: true },
-  { scenario: "no health record", suffix: ".bak", noHealth: true },
-  { scenario: "a .bak hash mismatch", suffix: ".bak", tampered: true },
-  { scenario: "a .last-good hash mismatch", suffix: ".last-good", tampered: true },
-  { scenario: "a redacted .bak", suffix: ".bak", redacted: true },
-  { scenario: "a redacted .last-good", suffix: ".last-good", redacted: true },
-  { scenario: "a newer writer", suffix: ".bak", newer: true },
-  {
-    scenario: "a newer .bak and a compatible .last-good",
-    suffix: ".bak",
-    newer: true,
-    fallback: true,
-    restore: true,
-  },
-  { scenario: "global PostgreSQL", suffix: ".bak", database: globalPostgres },
-  {
-    scenario: "agent-only PostgreSQL",
-    suffix: ".bak",
-    database: { families: { agent: { engine: "postgres" } } },
-  },
-  { scenario: "an update in progress", suffix: ".bak", updating: true },
-])("handles a missing config with $scenario", async (row, { configPath, home }) => {
-  const { suffix, restore, noHealth, tampered, redacted, newer, updating, fallback, database } =
-    row;
-  const backupPath = `${configPath}${suffix}`;
-  const config = {
-    ...missingConfigBackup,
-    ...(redacted ? { gateway: { ...missingConfigBackup.gateway, auth: { token: "***" } } } : {}),
-    ...(newer ? { meta: { lastTouchedVersion: "9999.1.1" } } : {}),
-    ...(database ? { database } : {}),
-  };
-  const raw = `// Authored config\n${JSON.stringify(config, null, 2)}\n`;
-  const backup = tampered ? raw.replace("19201", "19202") : raw;
-  const restoredPath = fallback ? `${configPath}.last-good` : backupPath;
-  const restoredRaw = fallback ? JSON.stringify(missingConfigBackup, null, 2) : raw;
-  await fs.writeFile(backupPath, backup);
-  if (fallback) {
-    await fs.writeFile(restoredPath, restoredRaw);
-  }
-  if (!noHealth) {
-    const fingerprint = createConfigHealthFingerprint({ raw, parsed: config, stat: null });
-    patchConfigHealthEntryToStore(
-      { env: process.env, homedir: () => home, logger: console },
-      configPath,
-      {
-        lastKnownGood: fingerprint,
-        lastPromotedGood: fallback
-          ? createConfigHealthFingerprint({
-              raw: restoredRaw,
-              parsed: missingConfigBackup,
-              stat: null,
-            })
-          : fingerprint,
-      },
-    );
-  }
-  note.mockClear();
-  const result = await withEnvAsync(
-    {
-      OPENCLAW_UPDATE_IN_PROGRESS: updating ? "true" : undefined,
-      OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: undefined,
-    },
-    () => runDoctorConfigPreflight(repairOptions),
-  );
-  expect(result.snapshot.exists).toBe(Boolean(restore));
-  await expectFiles({ [backupPath]: backup });
-  await expectClobbered(configPath);
-  const notes = note.mock.calls.map(([message]) => String(message));
-  const skippedNotes = notes.filter((message) => message.includes("Doctor skipped"));
-  if (!restore) {
-    await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
-    if (newer || database) {
-      expect(skippedNotes).toHaveLength(1);
-      expect(skippedNotes[0]).toContain(backupPath);
-      expect(skippedNotes[0]).toContain(newer ? "older than the config" : "selects PostgreSQL");
-      expect(skippedNotes[0]).toContain(`copy the verified backup to ${configPath}`);
-      expect(skippedNotes[0]).toContain("doctor --fix");
-    } else {
-      expect(skippedNotes).toHaveLength(0);
-    }
-    return;
-  }
-  await expectFiles({ [configPath]: restoredRaw, [restoredPath]: restoredRaw });
-  expect(skippedNotes).toHaveLength(0);
-  const configNotes = notes.join("\n");
-  expect(configNotes).toContain(
-    `The config file was missing and was recovered from ${restoredPath}.`,
-  );
-  expect(configNotes).toContain("reset --scope config");
-  expect(listConfigAuditRecordsForTests({ env: process.env, homedir: () => home })).toContainEqual(
-    expect.objectContaining({
-      event: "config.observe",
-      exists: false,
-      clobberedPath: null,
-      restoredFromBackup: true,
-      restoredBackupPath: restoredPath,
-    }),
-  );
-});
-
-async function seedResetConfig(configPath: string, raw = JSON.stringify(missingConfigBackup)) {
-  await fs.writeFile(configPath, raw);
-  const io = createConfigIO({ configPath });
-  const snapshot = await io.readConfigFileSnapshot();
-  expect(await io.promoteConfigSnapshotToLastKnownGood(snapshot)).toBe(true);
-  return { io, snapshot };
-}
-
-it.for([
-  { reset: "config", scope: "config" },
-  { reset: "config+creds+sessions", scope: "config+creds+sessions" },
-  {
-    reset: "config+creds+sessions with a credentials failure",
-    scope: "config+creds+sessions",
-    failCredentials: true,
-  },
-  { reset: "onboard", scope: "onboard" },
-] as const)(
-  "keeps the previous config deleted after $reset reset and repeated Doctor repair",
-  async (row, { configPath, home }) => {
-    const raw = `${JSON.stringify(missingConfigBackup, null, 2)}\n`;
-    const lastGood = `${configPath}.last-good`;
-    const rotating = `${configPath}.bak`;
-    await fs.writeFile(rotating, raw);
-    const { io, snapshot } = await seedResetConfig(configPath, raw);
-    const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
-    if (row.scope === "onboard") {
-      const dbPath = resolveOpenClawStateSqlitePath();
-      await closeOpenClawStateDatabaseByPathAsync(dbPath);
-      using _ = vi.spyOn(fsSafe, "movePathToTrash").mockImplementationOnce(async (source) => {
-        const trashed = path.join(home, "trashed-config.json");
-        await fs.rename(source, trashed);
-        return trashed;
-      });
-      await handleReset("config", path.join(home, "workspace"), runtime);
-      expect(isOpenClawStateDatabaseOpen(dbPath)).toBe(false);
-      expect(openOpenClawStateDatabase().db.isOpen).toBe(true);
-    } else {
-      using stop = vi.spyOn(cleanupService, "stopGatewayForCleanup").mockResolvedValue(true);
-      const options = { ...configResetOptions, scope: row.scope };
-      if (!("failCredentials" in row)) {
-        await resetCommand(runtime, { ...options, dryRun: true });
-        await expectFiles({ [configPath]: raw });
-        expect(
-          readConfigHealthStateFromStore({ env: process.env, homedir: () => home, logger: console })
-            .entries?.[configPath]?.lastPromotedGood?.hash,
-        ).toBe(snapshot.hash);
-        await resetCommand(runtime, options);
-      } else {
-        const credentials = path.join(await fs.realpath(path.dirname(configPath)), "credentials");
-        await fs.mkdir(credentials, { recursive: true });
-        const rm = fs.rm;
-        using remove = vi.spyOn(fs, "rm").mockImplementation(async (target, opts) => {
-          if (target === credentials) {
-            throw new Error("credentials cleanup failed");
-          }
-          await rm(target, opts);
-        });
-        await withEnvAsync({ OPENCLAW_OAUTH_DIR: credentials }, async () => {
-          await expect(resetCommand(runtime, options)).rejects.toMatchObject({ code: 1 });
-        });
-        expect(remove).toHaveBeenCalledWith(credentials, { recursive: true, force: true });
-        expect(runtime.error).toHaveBeenCalledWith(
-          expect.stringContaining("credentials cleanup failed"),
-        );
-      }
-      expect(stop).toHaveBeenCalledTimes(row.scope === "config" ? 0 : 1);
-    }
-    await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
-    await expectFiles({ [lastGood]: raw, [rotating]: raw });
-    const first = await runDoctorConfigPreflight(repairOptions);
-    expect(first.snapshot.exists).toBe(false);
-    await io.writeConfigFile({ plugins: { enabled: false } }, { baseSnapshot: first.snapshot });
-    const written = await fs.readFile(configPath, "utf8");
-    expect((await io.readConfigFileSnapshot({ recoverSuspicious: true })).raw).toBe(written);
-    const second = await runDoctorConfigPreflight(repairOptions);
-    expect(second.snapshot.sourceConfig.gateway?.mode).toBeUndefined();
-    await expectFiles({ [configPath]: written, [lastGood]: raw, [rotating]: raw });
-    await expectClobbered(configPath);
-  },
-);
-
-it("records a config-only reset without upgrading v41 shared state", async ({
-  configPath,
-  home,
-}) => {
-  await seedResetConfig(configPath);
-  const dbPath = resolveOpenClawStateSqlitePath();
-  await closeOpenClawStateDatabaseByPathAsync(dbPath);
-  const schema = `SELECT user_version, schema_version, name, sql
-    FROM pragma_user_version, schema_meta, sqlite_schema WHERE meta_key = 'primary' ORDER BY name`;
-  const before = (() => {
-    using db = new DatabaseSync(dbPath);
-    db.exec(`
-      ALTER TABLE worker_session_placements DROP COLUMN confirmed_loss_recovery_json;
-      PRAGMA user_version = 41;
-      UPDATE schema_meta SET schema_version = 41;
-      UPDATE config_machine_state SET value_json = '41'
-        WHERE state_key = 'state.schema.contentVersion';
-    `);
-    return db.prepare(schema).all();
-  })();
-  await resetCommand(createNonExitingRuntime(), configResetOptions);
-  await closeOpenClawStateDatabaseByPathAsync(dbPath);
-  {
-    using db = new DatabaseSync(dbPath, { readOnly: true });
-    expect(db.prepare(schema).all()).toEqual(before);
-  }
-  const deps = { env: process.env, homedir: () => home, logger: console };
-  expect(readConfigHealthStateFromStore(deps).entries?.[configPath]?.lastKnownGood?.bytes).toBe(0);
-  expect((await runDoctorConfigPreflight(repairOptions)).snapshot.exists).toBe(false);
-});
-
-it("warns about both backups when recording the reset fails", async ({ configPath }) => {
-  await seedResetConfig(configPath);
-  using write = vi.spyOn(configHealthKernel, "writeConfigHealthPatchInDatabase");
-  write.mockImplementationOnce(() => {
-    throw new Error("health update refused");
-  });
-  const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
-  await resetCommand(runtime, configResetOptions);
-  expect(write).toHaveBeenCalledOnce();
-  await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
-  expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining(
-      `Move ${configPath}.bak and ${configPath}.last-good aside before running "openclaw doctor --fix"`,
-    ),
-  );
-});
-
-it.for(["an empty health table", "a PostgreSQL anchor"] as const)(
-  "resets silently without writing to %s",
-  async (store, { configPath }) => {
-    await fs.writeFile(configPath, JSON.stringify(missingConfigBackup));
-    const dbPath = resolveOpenClawStateSqlitePath();
-    if (store === "a PostgreSQL anchor") {
-      await fs.mkdir(path.dirname(dbPath), { recursive: true });
-      using db = new DatabaseSync(dbPath);
-      db.exec("CREATE TABLE openclaw_engine_anchor (store_id TEXT, engine TEXT, schema TEXT)");
-      db.exec("INSERT INTO openclaw_engine_anchor VALUES ('id', 'postgres', 'state')");
-    } else {
-      openOpenClawStateDatabase();
-      await closeOpenClawStateDatabaseByPathAsync(dbPath);
-    }
-    const before = await fs.readFile(dbPath);
-    const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
-    await resetCommand(runtime, configResetOptions);
-    await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(runtime.error).not.toHaveBeenCalled();
-    await closeOpenClawStateDatabaseByPathAsync(dbPath);
-    expect(await fs.readFile(dbPath)).toEqual(before);
-  },
-);
-
-it("skips state access on config reset with PostgreSQL selected", async ({ configPath }) => {
-  await fs.writeFile(configPath, JSON.stringify(missingConfigBackup));
-  const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
-  using read = vi.spyOn(stateRead, "withExistingOpenClawStateDatabaseReadOnly");
-  using write = vi.spyOn(existingStateWrite, "runExistingOpenClawStateWriteTransaction");
-  await withDatabaseEngineSelection(
-    {
-      effectiveEngines: createSqliteFamilyEngines({ state: "postgres" }),
-      postgres: { connection: "postgresql://unused.invalid/reset", schemaPrefix: "reset" },
-    },
-    async () => {
-      expect(isStatePostgres()).toBe(true);
-      await resetCommand(runtime, configResetOptions);
-    },
-  );
-  await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
-  expect(read).not.toHaveBeenCalled();
-  expect(write).not.toHaveBeenCalled();
-  expect(runtime.error).not.toHaveBeenCalled();
-});
-
-it.skipIf(process.platform === "win32")(
-  "unlinks a dangling config symlink without following it",
-  async ({ configPath }) => {
-    await fs.symlink(`${configPath}.missing`, configPath);
-    await resetCommand(createNonExitingRuntime(), configResetOptions);
-    await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
-  },
-);
-
-it("promotes the first config written after a reset", async ({ configPath }) => {
-  const { io } = await seedResetConfig(configPath);
-  const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
-  await resetCommand(runtime, configResetOptions);
-  await io.writeConfigFile(
-    { gateway: { mode: "local", port: 19203 }, plugins: { enabled: false } },
-    { baseSnapshot: await io.readConfigFileSnapshot() },
-  );
-  const written = await io.readConfigFileSnapshot();
-  expect(await io.promoteConfigSnapshotToLastKnownGood(written)).toBe(true);
-  await expectFiles({ [`${configPath}.last-good`]: written.raw ?? "" });
-});
 
 it.for(["valid-truncation", "invalid-live-config"] as const)(
   "recovers a cold deferred plugin backup after %s",
@@ -1046,3 +722,52 @@ it.for([
   );
   await expectFiles({ [configPath]: small, [goodCopy]: healthy });
 });
+
+it.for(["doctor", "lint", "no backup", "unusable backup", "read error"] as const)(
+  "advises on a config without gateway.mode (%s)",
+  async (scenario, { configPath }) => {
+    const healthy = '{"gateway":{"mode":"local"},"plugins":{"enabled":false}}\n';
+    const goodCopy = `${configPath}.last-good`;
+    await fs.writeFile(configPath, healthy);
+    const io = createConfigIO({ configPath });
+    expect(await io.promoteConfigSnapshotToLastKnownGood(await io.readConfigFileSnapshot())).toBe(
+      true,
+    );
+    await fs.writeFile(configPath, "{}\n");
+    if (scenario === "no backup") {
+      await fs.rm(goodCopy);
+    }
+    if (scenario === "unusable backup") {
+      await fs.mkdir(`${configPath}.bak`);
+    }
+    using readSnapshot = vi.spyOn(configSnapshot, "readConfigFileSnapshotFromContext");
+    using planRecovery = vi.spyOn(configSnapshot, "prepareConfigRecoveryFromContext");
+    if (scenario === "read error") {
+      readSnapshot.mockRejectedValueOnce(new Error("config read failed"));
+    }
+
+    const check = CORE_HEALTH_CHECKS.find(({ id }) => id === "core/doctor/gateway-config")!;
+    const [finding] = await check.detect({
+      mode: scenario === "lint" ? "lint" : "doctor",
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      cfg: {},
+      configPath,
+      env: { ...process.env, OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined },
+    });
+
+    await expectFiles({ [configPath]: "{}\n" });
+    if (scenario !== "doctor") {
+      expect(finding?.fixHint).toBe(
+        "Run `openclaw --profile work configure` and set Gateway mode (local/remote), or `openclaw --profile work config set gateway.mode local`.",
+      );
+      expect(planRecovery).toHaveBeenCalledTimes(scenario === "no backup" ? 1 : 0);
+      return;
+    }
+    expect(finding?.fixHint).toContain(
+      `run \`openclaw --profile work doctor --fix\` before changing the config. It can restore it from ${goodCopy}.`,
+    );
+    expect(finding?.fixHint).not.toContain("config set");
+    await runDoctorConfigPreflight(repairOptions);
+    await expectFiles({ [configPath]: healthy });
+  },
+);

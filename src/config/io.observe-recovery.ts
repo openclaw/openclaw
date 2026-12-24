@@ -1,11 +1,7 @@
-import { randomUUID } from "node:crypto";
 import type fs from "node:fs";
 import path from "node:path";
 import { replaceFileAtomic, replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
 import JSON5 from "json5";
-import { publishFileExclusive } from "../infra/directory-durability.js";
-import { hasErrnoCode } from "../infra/errno.js";
-import { pathMayExistSync } from "../infra/path-existence.js";
 import { stateRootDirectoryMode } from "../infra/private-dir-mode.js";
 import {
   enqueueConfigAuditRecord,
@@ -39,7 +35,6 @@ import { resolveConfigObserveSuspiciousReasons } from "./io.observe-suspicious.j
 import { hashConfigRaw, resolveGatewayMode } from "./io.read-helpers.js";
 import type { ConfigSnapshotReadMeasure, NormalizedConfigIoDeps } from "./io.read.types.js";
 import type {
-  AcceptConfigRecoveryCandidate,
   ConfigRecoveryCandidate,
   ConfigRecoveryCandidatePreparation,
   PrepareConfigRecoveryCandidate,
@@ -65,98 +60,27 @@ export type ObserveRecoveryDeps = Pick<NormalizedConfigIoDeps, "fs" | "env" | "h
   logger: Pick<typeof console, "warn">;
 };
 
-type ConfigRecoveryParams = {
+type ConfigReadRecoveryParams = {
   deps: ObserveRecoveryDeps;
   configPath: string;
-  raw: string | null;
+  raw: string;
   parsed: unknown;
   prepareBackup: PrepareConfigRecoveryCandidate;
   prepareBackupAsync?: (
     candidate: ConfigRecoveryCandidate,
   ) => Promise<ConfigRecoveryCandidatePreparation>;
-  acceptCandidate?: AcceptConfigRecoveryCandidate;
   assertCurrent?: () => void;
   allowBackupRecovery?: () => Promise<boolean>;
   measure?: ConfigSnapshotReadMeasure;
   intent?: "doctor-repair";
 };
 
-type ConfigReadRecoveryParams = ConfigRecoveryParams & { raw: string };
 type ConfigReadRecoveryResult = Pick<ConfigRecoveryCandidate, "raw" | "parsed">;
-
-async function publishMissingConfig(params: {
-  fs: typeof fs;
-  publicationPath: string;
-  configPath: string;
-  backupPath: string;
-  content: string;
-  mode: number;
-  assertCurrent: () => void;
-}): Promise<void> {
-  const {
-    fs: ioFs,
-    publicationPath,
-    configPath,
-    backupPath,
-    content,
-    mode,
-    assertCurrent,
-  } = params;
-  const tempPath = path.join(
-    path.dirname(publicationPath),
-    `.openclaw-recovery-${randomUUID()}.tmp`,
-  );
-  assertCurrent();
-  const temp = await ioFs.promises.open(tempPath, "wx", mode);
-  try {
-    try {
-      await temp.writeFile(content);
-      await temp.sync();
-    } finally {
-      await temp.close();
-    }
-    assertCurrent();
-    try {
-      const publication = {
-        sourcePath: tempPath,
-        targetPath: publicationPath,
-        expectedSourceIdentity: await ioFs.promises.lstat(tempPath, { bigint: true }),
-      };
-      try {
-        await publishFileExclusive({ ...publication, strategy: "rename-noreplace" });
-      } catch (error) {
-        if (!hasErrnoCode(error, "helper-unavailable") || pathMayExistSync(publicationPath)) {
-          throw error;
-        }
-        await publishFileExclusive({ ...publication, strategy: "link-required" });
-      }
-    } catch (error) {
-      if (!pathMayExistSync(publicationPath)) {
-        throw new Error(
-          `Could not restore config from ${backupPath} to ${configPath}. Copy the backup to the config path manually, then run "openclaw doctor --fix" again. To start over instead, run "openclaw reset --scope config".`,
-          { cause: error },
-        );
-      }
-      if (hasErrnoCode(error, "EEXIST") || hasErrnoCode(error, "already-exists")) {
-        throw new ConfigMutationConflictError(
-          "config recovery target appeared during publication",
-          {
-            retryable: false,
-          },
-        );
-      }
-      throw error;
-    }
-  } finally {
-    await ioFs.promises.rm(tempPath, { force: true }).catch(() => undefined);
-  }
-}
 
 function createRecoveryCommitEffect(params: {
   deps: ObserveRecoveryDeps;
   configPath: string;
   raw: string;
-  missingSourceBackupPath?: string;
   beforeCommit?: () => void;
 }): ConfigRecoveryEffect<void> {
   const { path: publicationPath, pathProof } = captureConfigRootWriteTarget(
@@ -186,22 +110,8 @@ function createRecoveryCommitEffect(params: {
       commitConfigRecoveryFile({
         health,
         beforeCommit: params.beforeCommit,
-        write: (assertCurrent) => {
-          if (params.missingSourceBackupPath) {
-            return publishMissingConfig({
-              fs: params.deps.fs,
-              publicationPath,
-              configPath: params.configPath,
-              backupPath: params.missingSourceBackupPath,
-              content: params.raw,
-              mode: options.mode,
-              assertCurrent: () => {
-                assertCurrent();
-                pathProof.assertCurrent();
-              },
-            });
-          }
-          return replaceFileAtomic({
+        write: (assertCurrent) =>
+          replaceFileAtomic({
             ...options,
             copyFallbackOnPermissionError: false,
             fileSystem: {
@@ -213,8 +123,7 @@ function createRecoveryCommitEffect(params: {
                 },
               },
             },
-          });
-        },
+          }),
       }),
   };
 }
@@ -287,17 +196,17 @@ export function maybeRecoverSuspiciousConfigReadSync(
 
 type ConfigRecoveryOperation<T> = Generator<ConfigRecoveryEffect<unknown>, T, unknown>;
 type SuspiciousConfigRecoveryPlan = {
-  candidate: ConfigReadRecoveryResult;
   backupPath: string;
+  candidate: ConfigReadRecoveryResult;
   assertBackupUnchanged: () => void;
   apply: (
     beforeCommit?: () => void,
   ) => ConfigRecoveryOperation<{ restored: boolean; error: unknown }>;
 };
 
-export async function prepareSuspiciousConfigRead(params: ConfigRecoveryParams): Promise<{
-  candidate: ConfigReadRecoveryResult;
+export async function prepareSuspiciousConfigRead(params: ConfigReadRecoveryParams): Promise<{
   backupPath: string;
+  candidate: ConfigReadRecoveryResult;
   assertBackupUnchanged: () => void;
   apply: (beforeCommit?: () => void) => Promise<void>;
 } | null> {
@@ -314,8 +223,8 @@ export async function prepareSuspiciousConfigRead(params: ConfigRecoveryParams):
   );
   return (
     plan && {
-      candidate: plan.candidate,
       backupPath: plan.backupPath,
+      candidate: plan.candidate,
       assertBackupUnchanged: plan.assertBackupUnchanged,
       apply: async (beforeCommit) => {
         const result = await runConfigRecoveryAsync(plan.apply(beforeCommit), health, appendAudit);
@@ -349,7 +258,7 @@ function* recoverSuspiciousConfigRead(
 }
 
 function* planSuspiciousConfigRead(
-  params: ConfigRecoveryParams,
+  params: ConfigReadRecoveryParams,
   requireIdentity = false,
 ): ConfigRecoveryOperation<SuspiciousConfigRecoveryPlan | null> {
   const { deps, configPath, raw, parsed } = params;
@@ -358,16 +267,15 @@ function* planSuspiciousConfigRead(
   }
   const rotatingBackupPath = `${configPath}.bak`;
   const doctorRepair = params.intent === "doctor-repair";
-  if (raw === null && deps.fs.lstatSync(configPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
-    return null;
-  }
   const backupMissing = yield createConfigBackupMissingEffect(deps, rotatingBackupPath);
   if (backupMissing && !doctorRepair) {
     return null;
   }
-  const stat = (
-    raw === null ? null : yield createConfigRecoveryStatEffect(deps, configPath, requireIdentity)
-  ) as fs.Stats | null;
+  const stat = (yield createConfigRecoveryStatEffect(
+    deps,
+    configPath,
+    requireIdentity,
+  )) as fs.Stats | null;
   const now = new Date().toISOString();
   const current = createConfigHealthFingerprint({
     raw,
@@ -383,9 +291,6 @@ function* planSuspiciousConfigRead(
         : health.read(),
   }) as ConfigHealthSnapshot; // SAFETY: Both effect runners return the typed health-owner snapshot.
   const entry = readConfigHealthEntry(healthSnapshot.state, configPath);
-  if (raw === null && !entry.lastKnownGood) {
-    return null;
-  }
   let baselineRaw: string | null = null;
   if (!entry.lastKnownGood && !backupMissing) {
     baselineRaw = (yield createConfigBackupReadEffect(deps, rotatingBackupPath)) as string | null;
@@ -452,9 +357,7 @@ function* planSuspiciousConfigRead(
     }) as ConfigRecoveryCandidatePreparation;
     if (
       !prepared.ok ||
-      ((promotedFallback || raw === null) &&
-        collectPollutedSecretPlaceholders(prepared.candidate.parsed).length > 0) ||
-      params.acceptCandidate?.(prepared.candidate, candidatePath) === false
+      (promotedFallback && collectPollutedSecretPlaceholders(prepared.candidate.parsed).length > 0)
     ) {
       continue;
     }
@@ -494,33 +397,35 @@ function* planSuspiciousConfigRead(
     requireIdentity,
   );
   return {
-    candidate: preparedCandidate,
     backupPath,
+    candidate: preparedCandidate,
     assertBackupUnchanged,
     *apply(beforeCommit) {
-      let clobberedPath: string | null = null;
-      if (raw !== null) {
-        const snapshotParams = { deps, configPath, raw, observedAt: now };
-        clobberedPath = (yield {
-          sync: () => {
-            beforeCommit?.();
-            assertUnchanged();
-            return persistBoundedClobberedConfigSnapshotSync(snapshotParams);
-          },
-          async: (health) => {
-            beforeCommit?.();
-            assertUnchanged();
-            health.assertCurrent();
-            return persistBoundedClobberedConfigSnapshot(snapshotParams);
-          },
-        }) as string | null;
-        if (clobberedPath === null) {
-          const error = new Error(
-            `Config backup recovery deferred: ${configPath}; original config snapshot could not be saved. Retry recovery.`,
-          );
-          deps.logger.warn(error.message);
-          return { restored: false, error };
-        }
+      const snapshotParams = {
+        deps,
+        configPath,
+        raw,
+        observedAt: now,
+      };
+      const clobberedPath = (yield {
+        sync: () => {
+          beforeCommit?.();
+          assertUnchanged();
+          return persistBoundedClobberedConfigSnapshotSync(snapshotParams);
+        },
+        async: (health) => {
+          beforeCommit?.();
+          assertUnchanged();
+          health.assertCurrent();
+          return persistBoundedClobberedConfigSnapshot(snapshotParams);
+        },
+      }) as string | null;
+      if (clobberedPath === null) {
+        const error = new Error(
+          `Config backup recovery deferred: ${configPath}; original config snapshot could not be saved. Retry recovery.`,
+        );
+        deps.logger.warn(error.message);
+        return { restored: false, error };
       }
       let restoredFromBackup = false;
       let restoreError: unknown;
@@ -536,19 +441,16 @@ function* planSuspiciousConfigRead(
           deps,
           configPath,
           raw: preparedCandidate.raw,
-          missingSourceBackupPath: raw === null ? backupPath : undefined,
           beforeCommit: () => {
             beforeCommit?.();
             assertUnchanged();
           },
         });
-        if (raw !== null) {
-          const chmodParams = { deps, configPath, context: "backup restore" };
-          yield {
-            sync: () => chmodConfigBestEffortSync(chmodParams),
-            async: () => chmodConfigBestEffort(chmodParams),
-          };
-        }
+        const chmodParams = { deps, configPath, context: "backup restore" };
+        yield {
+          sync: () => chmodConfigBestEffortSync(chmodParams),
+          async: () => chmodConfigBestEffort(chmodParams),
+        };
         restoredFromBackup = true;
       } catch (error) {
         restoreError = error;
@@ -564,17 +466,13 @@ function* planSuspiciousConfigRead(
           ? `; ${restoreErrorDetails.message}`
           : "";
       deps.logger.warn(
-        `Config ${result}: ${configPath} (${suspicious.join(", ")}${detail}).` +
-          (clobberedPath
-            ? ` Original config kept at ${clobberedPath}; to undo, stop the Gateway and copy it back to ${configPath} after correcting the reported problem.`
-            : ""),
+        `Config ${result}: ${configPath} (${suspicious.join(", ")}${detail}). Original config kept at ${clobberedPath}; to undo, stop the Gateway and copy it back to ${configPath} after correcting the reported problem.`,
       );
       const audit = {
         env: deps.env,
         homedir: deps.homedir,
         record: createConfigObserveAuditRecord({
           configPath,
-          exists: raw !== null,
           valid: restoredFromBackup,
           current,
           suspicious,

@@ -3,8 +3,6 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { patchConfigHealthEntryToStore } from "../config/io.health-state.js";
-import { createConfigHealthFingerprint } from "../config/io.observe-state.js";
 import { recordDeferredPluginMigrations } from "../infra/deferred-plugin-migrations.js";
 import { migrateLegacyAcpSessionMetadata } from "../infra/state-migrations.acp-session-metadata.js";
 import { migrateDaemonRuntimePins } from "../infra/state-migrations.daemon-runtime-pins.js";
@@ -192,25 +190,6 @@ describe("doctor config-flow pending", () => {
     expect(await decide("legacy-config", { env: legacy.env, integrityCheck: "quick" })).toBe(
       "work",
     );
-  });
-
-  it("answers work for a missing config with a verified backup unless an update is in progress", async () => {
-    const config = { gateway: { mode: "local" }, plugins: { enabled: false } };
-    const { stateDir, env } = makeInstall(config);
-    const configPath = path.join(stateDir, "openclaw.json");
-    const raw = fs.readFileSync(configPath, "utf8");
-    holdOpen(await createStateDatabase(env));
-    patchConfigHealthEntryToStore({ env, homedir: () => env.HOME, logger: console }, configPath, {
-      lastKnownGood: createConfigHealthFingerprint({ raw, parsed: config, stat: null }),
-    });
-    fs.renameSync(configPath, `${configPath}.bak`);
-
-    const expectUnchanged = trackStore(stateDir);
-    expect(await decide("legacy-config", { env })).toBe("work");
-    expect(
-      await decide("legacy-config", { env: { ...env, OPENCLAW_UPDATE_IN_PROGRESS: "true" } }),
-    ).toBe("none");
-    expectUnchanged();
   });
 
   it("answers work while a retired state file remains", async () => {

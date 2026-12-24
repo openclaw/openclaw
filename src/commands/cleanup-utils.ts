@@ -18,7 +18,6 @@ import {
   prepareWorkspaceStateDeletion,
 } from "../agents/workspace-state-store.js";
 import { removeCompletionRegistrations } from "../cli/completion-runtime.js";
-import { recordConfigResetInStore } from "../config/io.health-state.js";
 import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveMacosInstallationPaths } from "../daemon/launchd-gateway-ownership.js";
@@ -214,22 +213,6 @@ export async function removePath(
   opts?: RemovalOptions,
 ): Promise<RemovalResult> {
   return removePathPreserving(target, [], runtime, opts);
-}
-
-export async function recordConfigReset(
-  configPath: string,
-  runtime: RuntimeEnv,
-  env = process.env,
-): Promise<void> {
-  try {
-    if (!(await pathExists(configPath))) {
-      recordConfigResetInStore(configPath, env);
-    }
-  } catch (error) {
-    runtime.error(
-      `Config was removed, but the reset could not be recorded: ${formatErrorMessage(error)}. Move ${configPath}.bak and ${configPath}.last-good aside before running "openclaw doctor --fix", or Doctor may restore the previous settings.`,
-    );
-  }
 }
 
 async function existingPaths(paths: readonly string[]): Promise<string[]> {

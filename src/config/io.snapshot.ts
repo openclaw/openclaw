@@ -48,7 +48,6 @@ import {
   finalizeReadConfigSnapshotInternalResult,
 } from "./io.snapshot-shared.js";
 import type {
-  AcceptConfigRecoveryCandidate,
   BestEffortConfigSnapshot,
   ConfigSnapshotReadOptions,
   ConfigSnapshotMetadataReadOptions,
@@ -473,13 +472,14 @@ export async function prepareConfigRecoveryFromContext(
   context: ConfigIoContext,
   current: ConfigFileSnapshot,
   intent?: "doctor-repair",
-  acceptCandidate?: AcceptConfigRecoveryCandidate,
 ): Promise<PreparedConfigRecovery | null> {
   return await withArtifactPreservingStateReads(async () => {
-    const recoverableSource = current.exists
-      ? current.raw !== null
-      : intent === "doctor-repair" && current.raw === null;
-    if (!current.valid || !recoverableSource || containsConfigIncludeDirective(current.parsed)) {
+    if (
+      !current.exists ||
+      !current.valid ||
+      typeof current.raw !== "string" ||
+      containsConfigIncludeDirective(current.parsed)
+    ) {
       return null;
     }
     if (current.path !== context.configPath) {
@@ -505,7 +505,6 @@ export async function prepareConfigRecoveryFromContext(
       parsed: current.parsed,
       prepareBackup: previewContext.prepareRecoveryBackupCandidate,
       prepareBackupAsync: previewContext.prepareRecoveryBackupCandidateAsync,
-      acceptCandidate,
     });
     if (!plan) {
       return null;
@@ -522,9 +521,9 @@ export async function prepareConfigRecoveryFromContext(
       }
       return snapshot.valid
         ? {
+            backupPath: plan.backupPath,
             snapshot,
             pluginMetadataSnapshot,
-            backupPath: plan.backupPath,
             assertBackupUnchanged: plan.assertBackupUnchanged,
             apply: plan.apply,
           }

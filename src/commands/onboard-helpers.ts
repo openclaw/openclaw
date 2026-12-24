@@ -24,12 +24,7 @@ import { canonicalPathFromExistingAncestor, isPathInside } from "../infra/fs-saf
 import type { RuntimeEnv } from "../runtime.js";
 import { displayPath, resolveConfigDir, shortenHomeInString, sleep } from "../utils.js";
 import { VERSION } from "../version.js";
-import {
-  moveToTrash,
-  recordConfigReset,
-  removeAgentSessions,
-  removeWorkspaceDirs,
-} from "./cleanup-utils.js";
+import { moveToTrash, removeAgentSessions, removeWorkspaceDirs } from "./cleanup-utils.js";
 import type { OnboardMode, ResetScope } from "./onboard-types.js";
 export {
   resolveAdvertisedControlUiLinks,
@@ -250,9 +245,7 @@ export async function handleReset(scope: ResetScope, workspaceDir: string, runti
       runtime,
     );
   }
-  const configPath = resolveConfigPath();
-  await trashRequiredPath(configPath);
-  await recordConfigReset(configPath, runtime);
+  await trashRequiredPath(resolveConfigPath());
   if (scope === "config") {
     throwIfResetFailed(failures);
     return;

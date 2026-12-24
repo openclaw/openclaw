@@ -467,16 +467,7 @@ describe("reset canonical sessions", () => {
         await expectFileText(credentials, "keep credentials");
 
         const before = await fs.readFile(databasePath);
-        await fs.writeFile(`${state.configPath}.bak`, config);
-        error.mockClear();
         await reset(runtime, false, true);
-        if (kind === "state") {
-          expect(error).toHaveBeenCalledExactlyOnceWith(
-            expect.stringContaining(`${state.configPath}.bak and ${state.configPath}.last-good`),
-          );
-        } else {
-          expect(error).not.toHaveBeenCalled();
-        }
         await expectMissing(state.configPath, credentials);
         expect(await fs.readFile(databasePath)).toEqual(before);
       }),

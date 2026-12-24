@@ -1,8 +1,6 @@
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
-import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { formatRecoveryCommand } from "../cli/command-format.js";
 import { formatUnparseableConfigNextSteps } from "../cli/config-recovery-hints.js";
 import {
   getDeferredPluginMigrationConfigFacts,
@@ -27,8 +25,6 @@ import { findLegacyConfigRuleIssues } from "../config/legacy.shared.js";
 import { resolveCanonicalConfigPath, resolveIsConfigReadOnly } from "../config/paths.js";
 import type { ConfigFileSnapshot } from "../config/types.js";
 import { resolveCronJobsStorePathFromConfig } from "../cron/store/paths.js";
-import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
-import { isTruthyEnvValue } from "../infra/env.js";
 import { listRetiredCronStateFiles } from "../infra/state-migrations.retired-cron-files.js";
 import { assertNoRetiredStateFiles } from "../infra/state-migrations.retired-files.js";
 import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
@@ -89,15 +85,17 @@ export async function migrateLegacyDoctorConfig(params: {
   return changes.length > 0;
 }
 
-async function planDoctorConfigRecovery(snapshot: ConfigFileSnapshot, env: NodeJS.ProcessEnv) {
-  if (
-    !snapshot.valid ||
-    resolveFutureConfigActionBlock({ action: "recover config", snapshot, env }) ||
-    (!snapshot.exists && isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS))
-  ) {
-    return { recovery: null };
+export async function hasDoctorConfigRecoveryWork(snapshot: ConfigFileSnapshot): Promise<boolean> {
+  return (await findDoctorConfigRecoveryBackupPath(snapshot)) !== undefined;
+}
+
+export async function findDoctorConfigRecoveryBackupPath(
+  snapshot: ConfigFileSnapshot,
+  env?: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
+  if (!snapshot.valid || resolveFutureConfigActionBlock({ action: "recover config", snapshot })) {
+    return undefined;
   }
-  let skippedBackup: { path: string; reason: string } | undefined;
   const recovery = await prepareConfigRecoveryFromContext(
     createConfigIoContext(
       {
@@ -109,36 +107,8 @@ async function planDoctorConfigRecovery(snapshot: ConfigFileSnapshot, env: NodeJ
     ),
     snapshot,
     "doctor-repair",
-    snapshot.exists
-      ? undefined
-      : (candidate, backupPath) => {
-          const config = candidate.config ?? coerceConfig(candidate.parsed);
-          const versionBlock = resolveFutureConfigActionBlock({
-            action: "recover config",
-            config,
-            env,
-          });
-          const reason =
-            versionBlock?.message ??
-            (Object.values(resolveDatabaseFamilyEngines(config)).includes("postgres")
-              ? "The backup selects PostgreSQL."
-              : undefined);
-          if (reason) {
-            skippedBackup ??= { path: backupPath, reason };
-            return false;
-          }
-          return true;
-        },
   );
-  return { recovery, skippedBackup };
-}
-
-export async function hasDoctorConfigRecoveryWork(
-  snapshot: ConfigFileSnapshot,
-  env = process.env,
-): Promise<boolean> {
-  const { recovery } = await planDoctorConfigRecovery(snapshot, env);
-  return recovery !== null;
+  return recovery?.backupPath;
 }
 
 export async function prepareDoctorConfigRecovery(params: {
@@ -172,26 +142,22 @@ export async function prepareDoctorConfigRecovery(params: {
   let activeConfigRepair: Awaited<ReturnType<typeof planAutomaticConfigRepair>> = null;
   const recoveryEnabled =
     params.enabled && !resolveFutureConfigActionBlock({ action: "recover config", snapshot });
-  const missing = !snapshot.exists;
-  if (params.enabled && params.databaseAccess !== "none") {
-    const { recovery, skippedBackup } = await planDoctorConfigRecovery(snapshot, process.env);
+  if (recoveryEnabled && snapshot.valid && params.databaseAccess !== "none") {
+    const recovery = await prepareConfigRecoveryFromContext(
+      createConfigIoContext(
+        {
+          configPath: snapshot.path,
+          deferredPluginMigrations: getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig),
+        },
+        transformDoctorRecoveryCandidate,
+      ),
+      snapshot,
+      "doctor-repair",
+    );
     if (recovery) {
       await recovery.apply();
-      if (missing) {
-        const command = formatRecoveryCommand("openclaw reset --scope config");
-        note(
-          terminalText`The config file was missing and was recovered from ${recovery.backupPath}. Recent changes may be missing from this copy. To start over, run ${command}.`,
-          "Config",
-        );
-      }
       snapshotRead = await params.readSnapshot();
       snapshot = snapshotRead.snapshot;
-    } else if (skippedBackup) {
-      const command = formatRecoveryCommand("openclaw doctor --fix");
-      note(
-        terminalText`The config file is missing. Doctor skipped ${skippedBackup.path}. ${skippedBackup.reason} To recover manually, copy the verified backup to ${snapshot.path}, then run ${command} with a compatible OpenClaw version and database setup.`,
-        "Config",
-      );
     }
   }
   if (recoveryEnabled && snapshot.exists && !snapshot.valid) {

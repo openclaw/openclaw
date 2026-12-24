@@ -172,9 +172,7 @@ function doctorConfigFlowPendingInputs(
         }
         const snapshot = await readSnapshot();
         if (!snapshot.exists) {
-          return decideLive([], async () =>
-            decided(await hasDoctorConfigRecoveryWork(snapshot, env)),
-          );
+          return "none";
         }
         if (!snapshot.valid || snapshot.legacyIssues.length > 0) {
           return "work";

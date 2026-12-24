@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { formatRecoveryCommand } from "../cli/command-format.js";
 import {
   maybeRepairOwnedChromeExtensionNativeHosts,
@@ -25,8 +26,10 @@ import {
   collectCodexRuntimeCompatibilityWarnings,
   collectDisabledCodexPluginRouteIssues,
 } from "../commands/doctor/shared/codex-route-warnings.js";
+import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
 import { hasAmbiguousGatewayAuthModeConfig } from "../gateway/auth-mode-policy.js";
+import { isAbortError } from "../infra/abort-signal.js";
 import type { SkillStatusEntry } from "../skills/discovery/status.js";
 import { acpAgentModelCheck } from "./doctor-acp-agent-model-check.js";
 import { finalConfigValidationCheck } from "./doctor-config-validation-check.js";
@@ -60,6 +63,29 @@ const gatewayConfigCheck: CoreHealthCheck = {
   async detect(ctx) {
     const findings: HealthFinding[] = [];
     if (!ctx.cfg.gateway?.mode) {
+      let backupPath: string | undefined;
+      if (ctx.mode !== "lint") {
+        try {
+          const { createConfigIO } = await import("../config/io.factory.js");
+          const { findDoctorConfigRecoveryBackupPath } =
+            await import("../commands/doctor-config-preflight-legacy-config.js");
+          // Reading applies the config's env block, so keep it out of the live environment.
+          const env = cloneEnvWithPlatformSemantics(ctx.env ?? process.env);
+          const io = createConfigIO({ configPath: ctx.configPath, env, observe: false });
+          const snapshot = await io.readConfigFileSnapshot();
+          const readable = [".bak", ".last-good"].every(
+            (suffix) =>
+              statSync(`${snapshot.path}${suffix}`, { throwIfNoEntry: false })?.isFile() ?? true,
+          );
+          backupPath = readable
+            ? await findDoctorConfigRecoveryBackupPath(snapshot, env)
+            : undefined;
+        } catch (error) {
+          if (isAbortError(error)) {
+            throw error;
+          }
+        }
+      }
       findings.push({
         checkId: "core/doctor/gateway-config",
         category: "fix-now",
@@ -67,7 +93,9 @@ const gatewayConfigCheck: CoreHealthCheck = {
         severity: "warning",
         message: "gateway.mode is unset; gateway start will be blocked.",
         path: "gateway.mode",
-        fixHint: `Run \`${formatRecoveryCommand("openclaw configure", ctx.env)}\` and set Gateway mode (local/remote), or \`${formatRecoveryCommand("openclaw config set gateway.mode local", ctx.env)}\`.`,
+        fixHint: backupPath
+          ? `If your earlier config was lost by accident, run \`${formatRecoveryCommand("openclaw doctor --fix", ctx.env)}\` before changing the config. It can restore it from ${backupPath}. Setting gateway.mode first prevents that restore. If you reset the config on purpose, don't run \`doctor --fix\` yet. Run \`${formatRecoveryCommand("openclaw configure", ctx.env)}\` and set Gateway mode (local/remote).`
+          : `Run \`${formatRecoveryCommand("openclaw configure", ctx.env)}\` and set Gateway mode (local/remote), or \`${formatRecoveryCommand("openclaw config set gateway.mode local", ctx.env)}\`.`,
       });
     }
     if (ctx.cfg.gateway?.mode !== "remote" && hasAmbiguousGatewayAuthModeConfig(ctx.cfg)) {

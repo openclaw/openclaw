@@ -14,7 +14,6 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { resolveCleanupPlanForDryRun, resolveCleanupPlanForRemoval } from "./cleanup-plan.js";
 import { stopGatewayForCleanup } from "./cleanup-service.js";
 import {
-  recordConfigReset,
   removeConfigCredentialsAndSessions,
   removePath,
   removeStateAndLinkedPaths,
@@ -148,8 +147,6 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
     if (!(await removePath(configPath, runtime, { dryRun, configFile: true })).ok) {
       runtime.error("Reset incomplete. Resolve the removal error above, then retry reset.");
       runtime.exit(1);
-    } else if (!dryRun) {
-      await recordConfigReset(configPath, runtime);
     }
     return;
   }
@@ -174,7 +171,6 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
   }
   let failed = false;
   if (scope === "config+creds+sessions") {
-    let interrupted = false;
     try {
       failed = !(await removeConfigCredentialsAndSessions(cleanupPlan, runtime, {
         dryRun,
@@ -184,12 +180,6 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
       }));
     } catch (error) {
       runtime.error(error instanceof Error ? error.message : String(error));
-      interrupted = true;
-    }
-    if (!dryRun) {
-      await recordConfigReset(cleanupPlan.configPath, runtime, cleanupPlan.env);
-    }
-    if (interrupted) {
       runtime.exit(1);
       return;
     }

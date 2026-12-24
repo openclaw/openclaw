@@ -210,7 +210,6 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   for (const table of [
     "agent_database_leases",
     "agent_deletion_journal",
-    "config_health_entries",
     "config_machine_state",
     "gateway_restart_intent",
     "schema_meta",

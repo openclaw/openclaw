@@ -25,7 +25,7 @@ export function readConfigHealthEntry(
 }
 
 export function createConfigHealthFingerprint(params: {
-  raw: string | null;
+  raw: string;
   parsed: unknown;
   resolved?: unknown;
   stat: fs.Stats | null;
@@ -33,7 +33,7 @@ export function createConfigHealthFingerprint(params: {
 }): ConfigHealthFingerprint {
   return {
     hash: hashConfigRaw(params.raw),
-    bytes: Buffer.byteLength(params.raw ?? "", "utf-8"),
+    bytes: Buffer.byteLength(params.raw, "utf-8"),
     mtimeMs: params.stat?.mtimeMs ?? null,
     ctimeMs: params.stat?.ctimeMs ?? null,
     ...resolveConfigStatMetadata(params.stat),
