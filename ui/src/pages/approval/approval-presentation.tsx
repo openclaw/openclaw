@@ -245,6 +245,7 @@ export function ApprovalContent(props: {
   approval: ApprovalSnapshot;
   page: ApprovalPageView;
   retry: (className: string) => JSX.Element;
+  conversationHref?: string | null;
 }) {
   const pending = () => props.approval.status === "pending";
   const presentation = () => props.approval.presentation;
@@ -368,7 +369,13 @@ export function ApprovalContent(props: {
         when={pending()}
         fallback={
           <div class="approval-page__terminal" role="status">
-            {t("approvalPage.safeToClose")}
+            <Show when={props.conversationHref} fallback={t("approvalPage.safeToClose")}>
+              {(href) => (
+                <a class="btn primary" href={href()}>
+                  {t("approvalPage.returnToConversation")}
+                </a>
+              )}
+            </Show>
           </div>
         }
       >
