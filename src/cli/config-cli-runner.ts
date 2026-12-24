@@ -14,7 +14,7 @@ import {
 import { prepareConfigWriteValues } from "../config/io.write-prepare.js";
 import { prepareConfigWriteTopology } from "../config/io.write-topology.js";
 import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
-import { resolveConfigPath } from "../config/paths.js";
+import { resolveConfigPath, resolveGatewayPort } from "../config/paths.js";
 import { REDACTED_SENTINEL, restoreRedactedValues } from "../config/redact-snapshot.js";
 import type { ConfigSchemaResponse } from "../config/schema.js";
 import { findSkillWorkshopPolicyWriteRefusal } from "../config/skill-workshop-plugin-migration.js";
@@ -31,7 +31,7 @@ import { ExitError, writeRuntimeJson } from "../runtime.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { toDotPath } from "../shared/dot-path.js";
 import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
-import { formatCliCommand } from "./command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "./command-format.js";
 import type { ConfigMutationOptions, ConfigSetOperation } from "./config-cli-input.js";
 import {
   normalizeConfigMutationExplicitSetPath,
@@ -586,11 +586,24 @@ export async function runConfigOperations(params: {
   let hint = committedHint ?? "No gateway restart needed.";
   if (!committedHint && paths.length > 0) {
     const plan = buildGatewayReloadPlan(paths, { candidateConfig: nextConfig });
+    const portChanged = nextConfig.gateway?.port !== currentConfig.gateway?.port;
     if (
+      portChanged ||
       plan.restartGateway ||
       (plan.hotReasons.length > 0 && resolveGatewayReloadSettings(nextConfig).mode === "off")
     ) {
       hint = "Restart the gateway to apply.";
+      if (portChanged) {
+        const port = resolveGatewayPort(nextConfig, {
+          OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,
+        });
+        const command = formatRecoveryCommand(`openclaw gateway install --force --port ${port}`);
+        hint += ` For an OpenClaw-installed service, preserve its credentials and run \`${command}\` instead with the service's environment.`;
+        const activePort = resolveGatewayPort(nextConfig);
+        if (activePort !== port) {
+          hint += ` OPENCLAW_GATEWAY_PORT currently selects port ${activePort}; set it to ${port} for the CLI and Gateway, inside any target container.`;
+        }
+      }
     } else if (plan.hotReasons.length > 0) {
       hint = "Change will apply without restarting the gateway.";
     }

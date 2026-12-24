@@ -5,11 +5,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { isMissingPathError } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { runInstallCommand } from "../infra/install-command.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { readOpenClawManagedNpmRootOverrides } from "../infra/npm-managed-root.js";
 import { pathMayExistSync } from "../infra/path-existence.js";
 import { createSafeNpmInstallEnv } from "../infra/safe-package-install.js";
-import { runCommandWithTimeout } from "../process/exec.js";
 import {
   isPluginNpmManagedPath,
   isPluginNpmProjectDir,
@@ -511,7 +511,7 @@ export async function applyPluginUninstallDirectoryRemoval(
   }
   if (removal.cleanup?.kind === "npm" && npmCleanupManifestExists && usesLegacySharedNpmRoot) {
     assertPersistentApply();
-    const uninstall = await runCommandWithTimeout(
+    const uninstall = await runInstallCommand(
       resolveNpmCommand([
         "uninstall",
         "--loglevel=error",

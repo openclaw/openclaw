@@ -154,6 +154,7 @@ export async function runTelegramDispatchTurn(turn: Turn) {
             ...replyPipeline,
             humanDelay: resolveHumanDelayConfig(turn.cfg, context.route.agentId),
             beforeDeliver: async (payload) => payload,
+            handlesFinalDeliveryFailure: true,
             onBeforeDeliverCancelled: (payload, info) =>
               info.kind === "block"
                 ? enqueueDraftEvent(turn, async () => {

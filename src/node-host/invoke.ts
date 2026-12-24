@@ -305,6 +305,9 @@ export async function handleInvoke(
         : undefined;
     if (result) {
       if (result.ok) {
+        if (!runtime.signal?.aborted) {
+          await runtime.flushPluginCommandIo?.();
+        }
         await response.json(result.payload);
       } else {
         await response.error(result.code, result.message);
