@@ -265,6 +265,21 @@ describe("fal video generation provider", () => {
         generate_audio: true,
       },
     })),
+    ...["", "flash/"].flatMap((tier) =>
+      ["text-to-video", "image-to-video"].map((mode) => ({
+        model: `bytedance/seedance-2.5/${tier}${mode}`,
+        image: mode === "image-to-video",
+        ignored: mode === "image-to-video" ? ["size", "aspectRatio"] : ["size"],
+        resolution: tier ? "720P" : "1080P",
+        durationSeconds: 30,
+        controls: {
+          ...(mode === "text-to-video" ? { aspect_ratio: "16:9" } : {}),
+          resolution: tier ? "720p" : "1080p",
+          duration: "30",
+          generate_audio: true,
+        },
+      })),
+    ),
   ])(
     "maps supported controls and reports ignored overrides for $model",
     async ({ model, ignored, controls, image, resolution = "480P", durationSeconds = 8 }) => {

@@ -205,6 +205,13 @@ The bundled `fal` video-generation provider defaults to
     - `fal/bytedance/seedance-2.0/image-to-video`
     - `fal/bytedance/seedance-2.0/reference-to-video`
 
+    **Seedance 2.5:**
+
+    - `fal/bytedance/seedance-2.5/flash/text-to-video`
+    - `fal/bytedance/seedance-2.5/flash/image-to-video`
+    - `fal/bytedance/seedance-2.5/text-to-video`
+    - `fal/bytedance/seedance-2.5/image-to-video`
+
     Use a listed `text-to-video` endpoint for a prompt alone. The listed
     `image-to-video` endpoints require one starting image. For a video reference,
     choose a Seedance `reference-to-video` endpoint. OpenClaw skips incompatible
@@ -230,6 +237,10 @@ The bundled `fal` video-generation provider defaults to
     | [Wan v2.2 a14b](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/wan/v2.2-a14b/text-to-video) | Whole seconds from 2 to 10 | `480p`, `580p`, `720p` | Ignored |
     | [Seedance 2.0 fast](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seedance-2.0/fast/text-to-video) | Whole seconds from 4 to 15 | `480p`, `720p` | Supported |
     | [Seedance 2.0](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seedance-2.0/text-to-video) | Whole seconds from 4 to 15 | `480p`, `720p`, `1080p`, `4k` | Supported |
+    | [Seedance 2.5 Flash](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seedance-2.5/flash/text-to-video) | Whole seconds from 4 to 30 | `480p`, `720p` | Supported |
+    | [Seedance 2.5](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seedance-2.5/text-to-video) | Whole seconds from 4 to 30 | `480p`, `720p`, `1080p`, `4k` | Supported |
+
+    Seedance 2.5 `image-to-video` ignores `aspectRatio`.
 
     Wan duration requests use a nominal frame budget at 16 fps, not a measured
     output duration. Omitting duration keeps the endpoint default.
