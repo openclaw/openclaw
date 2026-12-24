@@ -321,6 +321,10 @@ logical payload. Core records a typed non-visible result and skips durable selec
 `message_sending`, and native delivery, so a later modifying hook cannot resurrect
 content the channel rejected.
 
+When a final answer fails after sending started, OpenClaw sends the person one notice that part of
+the reply may be missing. Set `handlesFinalDeliveryFailure: true` in the dispatcher options only
+when your channel tells the person itself. OpenClaw then sends no notice for that failure.
+
 Core also owns terminal `message_sent` observation when the adapter opts in.
 Keep these responsibilities separate so one payload cannot produce duplicate
 modifier or terminal events.
