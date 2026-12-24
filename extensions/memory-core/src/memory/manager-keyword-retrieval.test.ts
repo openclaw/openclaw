@@ -10,6 +10,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import * as memoryCpuWorkerRuntime from "./manager-cpu-worker-runtime.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
+import type { MemorySearchRetrieval } from "./manager-search-retrieval.js";
 
 const memoryIndex = await import("./index.js");
 
@@ -161,6 +162,49 @@ describe("memory index", () => {
         expect(semantic?.vectorScore).toBeCloseTo(0.49);
         expect(semantic?.textScore).toBeGreaterThan(0);
       }
+    },
+  );
+
+  const candidateCases: Array<[query: string, files: Record<string, string>, expected: string[]]> =
+    [
+      [
+        "port number",
+        {
+          "a.md": "Support ticket number 1.",
+          "b.md": "Support ticket number 2.",
+          "port number.md": `Uses port number 9100. ${"Check the paper tray. ".repeat(20)}`,
+          "port number list.md": "Unrelated.",
+        },
+        ["a.md", "b.md", "port number.md"],
+      ],
+      [
+        "port",
+        {
+          "a.md": "support",
+          "b.md": `The port is 8080. ${"other ".repeat(50)}`,
+          "found.md": `Use port 9090. ${"other ".repeat(200)}`,
+          "port-list.md": "Firewall notes for the router",
+        },
+        ["a.md", "b.md", "found.md", "port-list.md"],
+      ],
+    ];
+
+  it.each(candidateCases)(
+    "keeps the other candidates when adding found notes for %s",
+    async (query, files, expected) => {
+      await writeFiles(files);
+      for (let index = 0; index < 20; index++) {
+        await writeFiles({ [`other-${index}.md`]: "unrelated entry" });
+      }
+      const manager = await keywordManager({ ftsTokenizer: "trigram" });
+      await manager.sync({ reason: "test" });
+      const hits = await (manager as unknown as MemorySearchRetrieval)["searchKeyword"](
+        query,
+        2,
+        { boostFallbackRanking: true },
+        ["memory"],
+      );
+      expect(hits.map((hit) => path.basename(hit.path)).toSorted()).toEqual(expected);
     },
   );
 

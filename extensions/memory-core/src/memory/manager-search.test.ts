@@ -86,6 +86,22 @@ itWithTrigramFts("keeps the mixed-script candidate limit when adding a found not
   expect(hits.map((hit) => hit.id).toSorted()).toEqual(["found", "zh-a", "zh-b"]);
 });
 
+itWithTrigramFts("does not add a note for its short filler words", async () => {
+  const { db, search } = createKeywordSearch("trigram");
+  const notes = [
+    ["a", "restart gateway"],
+    ["b", "restart gateway"],
+    ["car", `I do my own car service every spring. ${"other ".repeat(40)}`],
+    ...Array.from({ length: 20 }, (_, index) => [`other-${index}`, "unrelated entry"] as const),
+  ] as const;
+  for (const [id, text] of notes) {
+    insertKeywordFixture(db, { id, path: `memory/${id}.md`, text });
+  }
+  const options = { limit: 2, boostFallbackRanking: true, matchAny: true };
+  const hits = await search("how do I restart the gateway service", options);
+  expect(hits.map((hit) => hit.id).toSorted()).toEqual(["a", "b"]);
+});
+
 itWithTrigramFts("requires every exact word when looking behind partial matches", async () => {
   const { db, search } = createKeywordSearch("trigram");
   const notes = [

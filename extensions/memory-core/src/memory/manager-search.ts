@@ -561,7 +561,7 @@ export async function searchKeyword(
             (word) =>
               !params.matchAny ||
               prioritizeCoverage ||
-              !/^\p{L}{3,}$/u.test(word) ||
+              !/^\p{L}+$/u.test(word) ||
               extractKeywords(word, params).length > 0,
           )
           .map((word) => ({
@@ -628,24 +628,27 @@ export async function searchKeyword(
       hasBodyMatch: true as const,
     });
   });
-  if (rescued.length > 0) {
-    const isWhole = rows.map((row) => words.length - missingWords(row).length >= minimum);
-    const partial = Math.max(
-      0,
-      ...results.filter((_, position) => !isWhole[position]).map((result) => result.score),
-    );
-    for (const [position, result] of results.entries()) {
-      if (isWhole[position] && result.score <= partial) {
-        result.score = partial + (1 - partial) * result.score * 1e-6;
-      }
-    }
-  }
-  const found = results.splice(results.length - rescued.length);
+  const initial = results.slice(0, results.length - rescued.length);
   const kept =
-    results.length > params.limit
-      ? results.toSorted((left, right) => right.score - left.score).slice(0, params.limit)
-      : results;
-  return [...kept, ...found];
+    initial.length > params.limit
+      ? initial.toSorted((left, right) => right.score - left.score).slice(0, params.limit)
+      : initial;
+  if (rescued.length === 0) {
+    return kept;
+  }
+  const isWhole = rows.map((row) => words.length - missingWords(row).length >= minimum);
+  const partial = Math.max(
+    0,
+    ...results.filter((_, position) => !isWhole[position]).map((result) => result.score),
+  );
+  const whole = results
+    .filter((_, position) => isWhole[position])
+    .map((result) =>
+      result.score > partial
+        ? result
+        : Object.assign({}, result, { score: partial + (1 - partial) * result.score * 1e-6 }),
+    );
+  return [...kept, ...whole];
 }
 
 export async function searchPathKeyword(
