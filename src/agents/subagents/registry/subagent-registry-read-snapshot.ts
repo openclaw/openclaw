@@ -263,7 +263,8 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
             return false;
           }
           const entry = full.get(runId);
-          if (entry && entry === evicted.get(runId)) {
+          const evictedEntry = evicted.get(runId);
+          if (entry && entry === evictedEntry) {
             throw new Error("Retained subagent payload is unavailable");
           }
           return entry ? isSubagentRunPayloadEvicted(entry) : !missingAtPreparation.has(runId);
