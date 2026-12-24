@@ -4,7 +4,8 @@ import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { projectCronJobThroughStorageCodec } from "../store/row-codec.js";
 import type { CronJob, CronJobCreate, CronJobPatch } from "../types.js";
-import { applyJobPatch, createJob } from "./jobs.js";
+import { toPublicCronJob } from "../public-job.js";
+import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "./jobs.js";
 
 function makeJob(overrides: Partial<CronJob> = {}): CronJob {
   return makeCronJob({
@@ -283,5 +284,58 @@ describe("applyJobPatch failure alert merge", () => {
     applyJobPatch(job, { failureAlert: null });
     expect(job.failureAlert).toBeUndefined();
     expect(projectCronJobThroughStorageCodec(job).failureAlert).toBeUndefined();
+  });
+});
+
+describe("skill reference semantics marker", () => {
+  const createInput = (message: string) =>
+    ({
+      name: "Daily",
+      enabled: true,
+      schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      payload: { kind: "agentTurn", message },
+    }) as unknown as CronJobCreate;
+
+  it("stamps newly created agentTurn jobs and survives the storage codec", () => {
+    const job = createJob(
+      { deps: { nowMs: () => 1_700_000_000_000, defaultAgentId: "main" } },
+      createInput("Run $manual-skill."),
+    );
+    expect(job.skillReferenceSemantics).toBe("explicit-v1");
+    expect(projectCronJobThroughStorageCodec(job).skillReferenceSemantics).toBe("explicit-v1");
+    expect(toPublicCronJob(job)).not.toHaveProperty("skillReferenceSemantics");
+  });
+
+  it("does not stamp a legacy job for name, schedule, or same-message edits", () => {
+    const job = makeJob({ payload: { kind: "agentTurn", message: "Run $manual-skill." } });
+    applyJobPatch(job, { name: "Renamed" });
+    expect(job.skillReferenceSemantics).toBeUndefined();
+    applyJobPatch(job, { schedule: { kind: "cron", expr: "0 10 * * *", tz: "UTC" } });
+    expect(job.skillReferenceSemantics).toBeUndefined();
+    applyJobPatch(job, { payload: { kind: "agentTurn", message: "Run $manual-skill." } });
+    expect(job.skillReferenceSemantics).toBeUndefined();
+  });
+
+  it("stamps a legacy job when the message is deliberately edited", () => {
+    const job = makeJob({ payload: { kind: "agentTurn", message: "Run $manual-skill." } });
+    applyJobPatch(job, { payload: { kind: "agentTurn", message: "Run $manual-skill now." } });
+    expect(job.skillReferenceSemantics).toBe("explicit-v1");
+  });
+
+  it("stamps when the payload becomes an agentTurn", () => {
+    const job = makeMainJob();
+    applyJobPatch(job, { payload: { kind: "agentTurn", message: "Run $manual-skill." } });
+    expect(job.skillReferenceSemantics).toBe("explicit-v1");
+  });
+
+  it("declarative sync stamps only on message change", () => {
+    const job = makeJob({ payload: { kind: "agentTurn", message: "Run $manual-skill." } });
+    const opts = { enabledExplicit: false, nowMs: 1_700_000_000_000 };
+    applyDeclarativeJobSpec(job, createInput("Run $manual-skill."), opts);
+    expect(job.skillReferenceSemantics).toBeUndefined();
+    applyDeclarativeJobSpec(job, createInput("Run $manual-skill now."), opts);
+    expect(job.skillReferenceSemantics).toBe("explicit-v1");
   });
 });

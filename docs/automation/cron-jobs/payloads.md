@@ -40,6 +40,8 @@ Doctor converts heartbeat monitors into editable `agentTurn` jobs; see [Heartbea
 
 The `--clear-*` flags apply to `automations edit` and cannot be combined with the flag they clear.
 
+An agent-turn message can explicitly reference a skill with `$skill-name` (or a leading `/skill_name`), including manual-only skills; the run then receives that skill's `SKILL.md` path, and referencing a skill outside the agent's allowlist fails the run before any model request. References inside Markdown code stay literal, and trigger data appended at run time (event, condition, or stream content) never selects skills. Jobs saved before this behavior existed keep treating skill-like text literally until you edit the message; creating a job or editing its message opts it in, while renaming or rescheduling does not.
+
 | Flag                                                    | Effect                                                                                                                                                        |
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--message <text>`                                      | Prompt text (required). A whitespace-only message counts as missing.                                                                                          |

@@ -72,6 +72,7 @@ async function resolveCronAutomationMessage(params: {
   agentId: string;
   runSessionKey: string;
   message: string;
+  savedMessage?: string;
   sourceSessionKey?: string;
   sourceEntry?: SessionEntry;
   storePath: string;
@@ -93,22 +94,27 @@ async function resolveCronAutomationMessage(params: {
         })
       : undefined;
   const jobMessage = job.payload.kind === "agentTurn" ? job.payload.message : params.message;
-  // Only the operator-authored job message may select skills. External hook
-  // content and prepended conversation context stay literal.
+  const savedMessage = params.savedMessage ?? jobMessage;
+  const runtimeSuffix = jobMessage.startsWith(savedMessage)
+    ? jobMessage.slice(savedMessage.length)
+    : undefined;
   const expandedMessage =
-    params.isExternalHook || job.payload.kind !== "agentTurn"
+    params.isExternalHook ||
+    job.payload.kind !== "agentTurn" ||
+    job.skillReferenceSemantics !== "explicit-v1" ||
+    runtimeSuffix === undefined
       ? jobMessage
-      : await expandCronExplicitSkillReferences({
+      : (await expandCronExplicitSkillReferences({
           cfg: params.cfg,
           agentId: params.agentId,
           runSessionKey: params.runSessionKey,
-          message: jobMessage,
+          message: savedMessage,
           assertCurrent: params.assertCurrent,
           skillContext: {
             ...params.skillContext,
             sessionEntry: params.skillContext.sessionEntry ?? sourceEntry,
           },
-        });
+        })) + runtimeSuffix;
   const message = await applyLegacyHeartbeatPromptContribution({
     cfg: params.cfg,
     jobId: job.id,

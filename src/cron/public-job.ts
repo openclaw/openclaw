@@ -15,6 +15,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     streamSandbox: _streamSandbox,
     streamOperatorSource: _streamOperatorSource,
     skillLibrarySelections: _skillLibrarySelections,
+    skillReferenceSemantics: _skillReferenceSemantics,
     createdActor: _createdActor,
     toolsAllowProvenance: _toolsAllowProvenance,
     toolsAllowExecTarget: _toolsAllowExecTarget,

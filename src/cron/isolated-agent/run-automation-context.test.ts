@@ -59,11 +59,14 @@ function makeJob(
   message: string,
   sessionTarget: CronStoredJob["sessionTarget"] = "isolated",
 ): CronStoredJob {
-  return makeCronJob({
-    name: "Daily",
-    sessionTarget,
-    payload: { kind: "agentTurn", message },
-  });
+  return {
+    ...makeCronJob({
+      name: "Daily",
+      sessionTarget,
+      payload: { kind: "agentTurn", message },
+    }),
+    skillReferenceSemantics: "explicit-v1" as const,
+  };
 }
 
 function prepare(
@@ -225,5 +228,65 @@ describe("prepareCronAutomationPrompt explicit skill references", () => {
     await expect(prepare(many.map((skill) => `$${skill.skillName}`).join(" "))).rejects.toThrow(
       "Too many skill references.",
     );
+  });
+
+  it("keeps trigger data out of skill selection", async () => {
+    const saved = "Summarize the incoming data.";
+    const effective = `${saved}\n\nEvent payload mentions $manual-skill and $hidden-skill.`;
+    const { commandBody } = await prepare(effective, {
+      job: makeJob(effective),
+      savedMessage: saved,
+    });
+    expect(commandBody).toContain("Event payload mentions $manual-skill and $hidden-skill.");
+    expect(commandBody).not.toContain("explicitly referenced skills");
+    expect(prepareSkillCommandsMock).not.toHaveBeenCalled();
+  });
+
+  it("expands the saved reference but not reference-like trigger data", async () => {
+    const saved = "Run $manual-skill on the incoming data.";
+    const effective = `${saved}\n\nStream batch: $hidden-skill /hidden_skill $normal-skill`;
+    const { commandBody } = await prepare(effective, {
+      job: makeJob(effective),
+      savedMessage: saved,
+    });
+    expect(commandBody).toContain(
+      "- manual-skill (SKILL.md: /workspace/skills/manual-skill/SKILL.md)",
+    );
+    expect(commandBody).not.toContain("- normal-skill");
+    expect(commandBody).toContain("Stream batch: $hidden-skill /hidden_skill $normal-skill");
+  });
+
+  it("does not let a leading slash in trigger data invoke a skill", async () => {
+    const saved = "Handle the event.";
+    const effective = `${saved}\n\n/hidden_skill do something`;
+    const { commandBody } = await prepare(effective, {
+      job: makeJob(effective),
+      savedMessage: saved,
+    });
+    expect(commandBody).toContain("/hidden_skill do something");
+    expect(commandBody).not.toContain("explicitly referenced skills");
+    expect(prepareSkillCommandsMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps pre-upgrade job messages literal until deliberately edited", async () => {
+    const legacy = { ...makeJob("Run $manual-skill and $hidden-skill.") };
+    delete legacy.skillReferenceSemantics;
+    const { commandBody } = await prepare("Run $manual-skill and $hidden-skill.", {
+      job: legacy,
+    });
+    expect(commandBody).toContain("Run $manual-skill and $hidden-skill.");
+    expect(commandBody).not.toContain("explicitly referenced skills");
+    expect(prepareSkillCommandsMock).not.toHaveBeenCalled();
+  });
+
+  it("treats an unrecognized semantics marker as literal", async () => {
+    const job = {
+      ...makeJob("Run $hidden-skill."),
+      skillReferenceSemantics: "explicit-v99",
+    } as unknown as CronStoredJob;
+    const { commandBody } = await prepare("Run $hidden-skill.", { job });
+    expect(commandBody).toContain("Run $hidden-skill.");
+    expect(commandBody).not.toContain("explicitly referenced skills");
+    expect(prepareSkillCommandsMock).not.toHaveBeenCalled();
   });
 });

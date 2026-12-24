@@ -301,6 +301,7 @@ export async function executeJobCore(
     }
     assertCurrent();
     let effectiveJob = job;
+    let savedMessage = options?.savedMessage;
     let triggerEval: CronTriggerEvalOutcome | undefined;
     if (job.trigger) {
       const evaluator = state.deps.evaluateCronTrigger;
@@ -377,6 +378,9 @@ export async function executeJobCore(
         };
       }
       if (evaluation.message !== undefined) {
+        if (savedMessage === undefined && job.payload.kind === "agentTurn") {
+          savedMessage = job.payload.message;
+        }
         effectiveJob = { ...job, payload: appendCronPayloadText(job.payload, evaluation.message) };
       }
     }
@@ -412,6 +416,9 @@ export async function executeJobCore(
       return triggerEval ? { ...result, triggerEval } : result;
     }
     if (options?.streamBatch !== undefined) {
+      if (savedMessage === undefined && effectiveJob.payload.kind === "agentTurn") {
+        savedMessage = effectiveJob.payload.message;
+      }
       effectiveJob = {
         ...effectiveJob,
         payload: appendCronPayloadText(effectiveJob.payload, options.streamBatch),
@@ -454,6 +461,7 @@ export async function executeJobCore(
       occurrence,
       abortSignal,
       options,
+      savedMessage,
     ).catch(cronOperatorSourceRefusal);
     return triggerEval ? { ...result, triggerEval } : result;
   } finally {
@@ -527,6 +535,7 @@ async function executeDetachedCronJob(
   occurrence: ScheduledOccurrence,
   abortSignal: AbortSignal | undefined,
   options?: ExecuteJobCoreOptions,
+  savedMessage?: string,
 ): Promise<
   CronRunOutcome &
     CronRunTelemetry &
@@ -616,6 +625,7 @@ async function executeDetachedCronJob(
     job,
     admissionSource: resolveCronRunAdmissionSource(job),
     message: job.payload.message,
+    savedMessage,
     abortSignal,
     onSessionAbort: options?.onSessionAbort,
     onExecutionStarted: options?.onExecutionStarted,

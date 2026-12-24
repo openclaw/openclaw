@@ -342,6 +342,9 @@ export function normalizeCronJobInput(
       delete next[field];
     }
   }
+  if (base.skillReferenceSemantics !== "explicit-v1") {
+    delete next.skillReferenceSemantics;
+  }
   if (base.runtimeAuthorityRecoveryRequired === true) {
     next.runtimeAuthorityRecoveryRequired = true;
   } else {

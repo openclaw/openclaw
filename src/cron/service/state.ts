@@ -233,6 +233,7 @@ export type CronServiceDeps = {
     job: CronJob;
     admissionSource?: AdmittedRunContext["admissionSource"];
     message: string;
+    savedMessage?: string;
     abortSignal?: AbortSignal;
     onSessionAbort?: (reason: Error) => void;
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;

@@ -532,6 +532,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             agentId,
             runSessionKey,
             message: input.message,
+            savedMessage: input.savedMessage,
             sourceSessionKey,
             sourceEntry,
             storePath: cronSession.storePath,

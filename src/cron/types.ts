@@ -422,6 +422,7 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
   streamOperatorSource?: import("./stream-operator-source.js").CronStreamOperatorSource;
   streamSandbox?: CronStreamSandboxTarget;
   skillLibrarySelections?: SessionEntry["skillLibrarySelections"];
+  skillReferenceSemantics?: "explicit-v1";
   createdActor?: SessionCreatedActor;
   toolsAllowProvenance?: CronToolsAllowProvenance;
   toolsAllowExecTarget?: CronToolsAllowExecTarget;

@@ -353,6 +353,13 @@ vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => {
 
 vi.mock("../skills/discovery/chat-commands.runtime.js", () => ({
   expandExplicitSkillReferences: ({ text }: { text: string }) => ({ body: text, skills: [] }),
+  expandExplicitSkillReferencesForAgent: async (params: {
+    text: string;
+    pluginMetadataSnapshot?: unknown;
+  }) => {
+    state.listSkillCommandsForWorkspaceMock(params);
+    return { body: params.text, skills: [] };
+  },
   hasSkillReferenceCandidate: () => true,
   prepareSkillCommandsForWorkspace: async (params: unknown) =>
     state.listSkillCommandsForWorkspaceMock(params),

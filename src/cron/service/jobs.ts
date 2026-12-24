@@ -286,6 +286,9 @@ export function createJob(
       input.payload.kind === "script"
         ? normalizeCronScriptPayload(structuredClone(input.payload))
         : structuredClone(input.payload),
+    ...(input.payload.kind === "agentTurn"
+      ? { skillReferenceSemantics: "explicit-v1" as const }
+      : {}),
     delivery: resolveInitialCronDelivery(input),
     failureAlert: input.failureAlert,
     ...(input.trigger ? { trigger: structuredClone(input.trigger) } : {}),
@@ -434,7 +437,15 @@ export function applyJobPatch(
     job.wakeMode = patch.wakeMode;
   }
   if (patch.payload) {
+    const previousMessage =
+      job.payload.kind === "agentTurn" ? job.payload.message : undefined;
     job.payload = mergeCronPayload(job.payload, patch.payload);
+    if (
+      job.payload.kind === "agentTurn" &&
+      job.payload.message !== previousMessage
+    ) {
+      job.skillReferenceSemantics = "explicit-v1";
+    }
     if (job.requiresOperatorSource && job.payload.kind !== "script") {
       throw new TypeError(
         "Create a new automation to change a script copy to another payload kind.",
@@ -630,10 +641,18 @@ export function applyDeclarativeJobSpec(
   } else {
     delete job.idleOnly;
   }
+  const previousDeclarativeMessage =
+    job.payload.kind === "agentTurn" ? job.payload.message : undefined;
   job.payload =
     input.payload.kind === "script"
       ? normalizeCronScriptPayload(structuredClone(input.payload))
       : structuredClone(input.payload);
+  if (
+    job.payload.kind === "agentTurn" &&
+    job.payload.message !== previousDeclarativeMessage
+  ) {
+    job.skillReferenceSemantics = "explicit-v1";
+  }
   if (input.trigger) {
     job.trigger = structuredClone(input.trigger);
   } else {
