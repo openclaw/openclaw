@@ -549,7 +549,7 @@ export function projectChatTranscript(
     props.queuedMessageAction?.onDiscard,
     props.replyMessageAccess?.navigationId ?? "",
   ]);
-  transcript.entryAnimations.project(chatItems, realtimeConversation.captionIds());
+  transcript.entryAnimations.project(chatItems, realtimeConversation.replacedCaptionIds());
   transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, {
     messages: props.messages,
     search: search.open ? { query: search.query.trim(), empty: noSearchHistoryRows } : null,
