@@ -540,6 +540,7 @@ it.each([
 
 it.each([
   { reason: "restart", code: "aborted_for_restart", phase: "end", stopReason: "restart" },
+  { reason: "user", code: "aborted_for_restart", phase: "error", stopReason: "aborted" },
   {
     reason: "restart",
     code: "aborted_for_restart",
@@ -564,6 +565,10 @@ it.each([
     state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
       if (reason === "superseded") {
         replyOperation.supersede();
+      } else if (reason === "user") {
+        upstreamAbort.abort(
+          Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" }),
+        );
       } else if (!("backendOwned" in testCase)) {
         upstreamAbort.abort(createAgentRunRestartAbortError());
       }

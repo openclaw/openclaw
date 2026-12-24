@@ -161,11 +161,10 @@ BytePlus ARK gives international users access to Volcano Engine models.
 - Example model: `byteplus-plan/ark-code-latest`
 - CLI: `openclaw onboard --auth-choice byteplus-api-key`
 
-Install the official plugin and restart the Gateway:
+Install the official plugin:
 
 ```bash
 openclaw plugins install @openclaw/byteplus-provider
-openclaw gateway restart
 ```
 
 ```json5

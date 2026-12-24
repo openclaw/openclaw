@@ -131,6 +131,7 @@ export function prepareCronRunAdmission(params: {
             ? scheduledToolPolicy.ownerAccountId
             : undefined,
         deliveryAttempt: {
+          prepare: deliveryAttemptFence.prepare,
           beforeAttempt: () => deliveryAttemptFence.beforeAttempt(),
           assertCurrent: composeSessionSourceAssertion([
             assertAdmittedRun,

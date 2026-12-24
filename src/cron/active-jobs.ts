@@ -95,6 +95,7 @@ export type CronActiveJobMarker = {
   storeKey?: string;
   generation: number;
   token: number;
+  operatorProfileId?: string;
   cancellation?:
     | { kind: "bound"; cancel: (reason: string) => void }
     | { kind: "requested"; reason: string };
@@ -347,6 +348,31 @@ export function requestActiveCronJobCancellation(
   }
   requestCronActiveJobMarkerCancellation(marker, reason);
   return true;
+}
+
+export function noteActiveCronJobOperator(jobId: string, profileId: string | undefined): void {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (marker) {
+    marker.operatorProfileId = profileId;
+  }
+}
+
+export function requestActiveCronJobCancellationsFor(
+  profileId: string,
+  reason: string,
+): Set<string> {
+  const runIds = new Set<string>();
+  for (const jobId of listActiveCronJobIds()) {
+    const marker = getCurrentCronActiveJobMarker(jobId);
+    if (marker?.operatorProfileId === profileId) {
+      requestCronActiveJobMarkerCancellation(marker, reason);
+      const run = getCronActiveJobState().admittedJobRuns.get(marker)?.context;
+      if (run) {
+        runIds.add(run.operationalRunInstance.runId);
+      }
+    }
+  }
+  return runIds;
 }
 
 export function captureActiveCronJobAgentDeletion(

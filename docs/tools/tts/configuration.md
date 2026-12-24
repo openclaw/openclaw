@@ -133,7 +133,7 @@ fields replace the legacy names `voice`, `voiceId`, and `voiceName`, which still
     providers: {
       "tts-local-cli": {
         command: "say",
-        args: ["-o", "{{OutputPath}}", "{{Text}}"],
+        args: ["-o", "{{OutputPath}}", "--data-format=LEI16@22050", "{{Text}}"],
         outputFormat: "wav",
         timeoutMs: 120000,
       },

@@ -153,7 +153,7 @@ To run managed background work on a paired device, enable [session hosting](/nod
 
 ## Control UI
 
-Open **Processes** from the chat side panel's **+** menu or the header's **Panels** menu. It shows this conversation's running and recently finished commands with their status, duration, and output. **Stop** ends one process.
+Open **Processes** from the chat side panel's **+** menu or the header's **Panels** menu. It shows this conversation's running and recently finished commands with their status, duration, and output. **Stop** ends one process. An automation's chat also shows commands from its runs, including after you turn the automation off, except from runs you can't open.
 
 ## Process cleanup
 

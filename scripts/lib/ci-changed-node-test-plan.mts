@@ -463,6 +463,19 @@ const BEHAVIOR_DEPENDENCIES = [
   },
   {
     owners: [
+      /^src\/agents\/(?!.*\.test)(?:apply-patch|bash-tools\.(?:descriptions|exec-output|process-actions|schemas)|code-mode|openclaw-tools(?:\.[^/.]+)?|schema\/typebox|sessions\/tools\/(?:edit|ls|read|tool-schemas|write)|tool-(?:catalog|description-presets|search(?:-catalog)?)|tools\/[^/]+)\.ts$/u,
+      /^src\/infra\/outbound\/channel-target\.ts$/u,
+    ],
+    tests: ["src/agents/embedded-agent-runner/run/attempt-prompt-budget.test.ts"],
+  },
+  {
+    owners: [
+      /^src\/agents\/(?:(?:bootstrap|credential-safety|promised-work|ui-presentation)-prompt|delegation-guidance|system-prompt(?:-[^/.]+)?|tool-search-directory)\.ts$/u,
+    ],
+    tests: ["src/agents/embedded-agent-runner/run/attempt-prompt-budget.test.ts"],
+  },
+  {
+    owners: [
       /^src\/agents\/(?:embedded-agent-runner\/run\/request-boundary-compaction|sessions\/agent-session-compaction)\.ts$/u,
       /^packages\/agent-core\/src\/harness\/compaction\/[^/.]+\.ts$/u,
     ],

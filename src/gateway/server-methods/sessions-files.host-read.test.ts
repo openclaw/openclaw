@@ -14,6 +14,7 @@ import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
 import {
+  allowFileNameSearchToFinish,
   assistantToolCall,
   createSessionFilesHandlerInvoker,
   createSessionFilesClient,
@@ -307,6 +308,7 @@ it("stats a reference as openable only when the reader would open it", async () 
   mockVisibleMessages([assistantToolCall("read", { path: "docs/report.md" })]);
   const references = ["docs/report.md", "docs/other.md", "docs/linked.md", "linked.md"];
 
+  using _ = allowFileNameSearchToFinish();
   const stat = await fixture.files.ok("stat", {
     files: references.map((reference) => ({ path: reference })),
   });

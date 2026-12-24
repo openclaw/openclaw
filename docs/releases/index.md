@@ -17,6 +17,9 @@ who contributed, with links to the source changes.
   <Card title="v2026.12.21" href="/releases/2026.12.21">
     Ask about a recording, sign in on your agent’s browser tab, or check another computer without installing OpenClaw on it.
   </Card>
+  <Card title="v2026.12.20" href="/releases/2026.12.20">
+    More reliable chat recovery, Telegram attachments, updates, and memory search.
+  </Card>
   <Card title="v2026.12.19" href="/releases/2026.12.19">
     More reliable setup and updates, fixes for missing replies, and more model choices for chat.
   </Card>
