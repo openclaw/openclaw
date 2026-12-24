@@ -29,52 +29,37 @@ async function expandCronExplicitSkillReferences(params: {
   if (!message.includes("$") && !message.trimStart().startsWith("/")) {
     return message;
   }
-  const {
-    expandExplicitSkillReferences,
-    hasSkillReferenceCandidate,
-    prepareSkillCommandsForWorkspace,
-    resolveEffectiveAgentSkillFilter,
-  } = await import("../../skills/discovery/chat-commands.runtime.js");
-  const hasCandidate = message.trimStart().startsWith("/") || hasSkillReferenceCandidate(message);
-  if (!hasCandidate) {
-    return message;
-  }
+  const { expandExplicitSkillReferencesForAgent } =
+    await import("../../skills/discovery/chat-commands.runtime.js");
   const workspaceDir =
     params.skillContext.workspaceDir ??
     (await import("../../agents/agent-scope.js")).resolveAgentWorkspaceDir(
       params.cfg,
       params.agentId,
     );
-  const skillFilter = resolveEffectiveAgentSkillFilter(params.cfg, params.agentId);
-  const commandParams = {
-    workspaceDir,
-    cfg: params.cfg,
-    agentId: params.agentId,
-    sessionEntry: params.skillContext.sessionEntry,
-    sessionKey: params.runSessionKey,
-    ...(params.skillContext.executionWorkspaceDir
-      ? {
-          executionWorkspaceDir: params.skillContext.executionWorkspaceDir,
-          executionWorkspaceFileHost: params.skillContext.executionWorkspaceFileHost,
-        }
-      : {}),
-    ...(params.skillContext.pluginMetadataSnapshot
-      ? { pluginMetadataSnapshot: params.skillContext.pluginMetadataSnapshot }
-      : {}),
-    ...(skillFilter ? { skillFilter } : {}),
-  };
-  const skillCommands = await prepareSkillCommandsForWorkspace(commandParams, params.assertCurrent);
-  const allSkillCommands = skillFilter
-    ? await prepareSkillCommandsForWorkspace(
-        { ...commandParams, includeAllowlistHidden: true },
-        params.assertCurrent,
-      )
-    : skillCommands;
-  const expansion = expandExplicitSkillReferences({
-    text: message,
-    skillCommands,
-    allSkillCommands,
-  });
+  const expansion = await expandExplicitSkillReferencesForAgent(
+    {
+      text: message,
+      workspaceDir,
+      cfg: params.cfg,
+      agentId: params.agentId,
+      sessionEntry: params.skillContext.sessionEntry,
+      sessionKey: params.runSessionKey,
+      ...(params.skillContext.executionWorkspaceDir
+        ? {
+            executionWorkspaceDir: params.skillContext.executionWorkspaceDir,
+            executionWorkspaceFileHost: params.skillContext.executionWorkspaceFileHost,
+          }
+        : {}),
+      ...(params.skillContext.pluginMetadataSnapshot
+        ? { pluginMetadataSnapshot: params.skillContext.pluginMetadataSnapshot }
+        : {}),
+    },
+    params.assertCurrent,
+  );
+  if (!expansion) {
+    return message;
+  }
   if (expansion.error) {
     throw new Error(expansion.error);
   }
@@ -154,7 +139,7 @@ export async function prepareCronAutomationPrompt(
     isExternalHook,
     skillContext: params,
   });
-  const prompt = buildCronCommandBody({ ...params, message });
+  const prompt = buildCronCommandBody({ ...params, message, isExternalHook });
   const scratchSnapshot = await readCronScratchSnapshot(
     params.cronStorePath ?? (await resolveCronJobsStorePathFromConfigAsync(params.cfg)),
     { kind: "job", jobId: params.job.id, createdAtMsFallback: params.job.createdAtMs },

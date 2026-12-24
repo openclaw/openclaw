@@ -78,11 +78,83 @@ function isEscapedReference(text: string, index: number): boolean {
   return backslashes % 2 === 1;
 }
 
+function codeSpanRanges(text: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  let fence: { marker: string; start: number } | undefined;
+  let offset = 0;
+  for (const line of text.split("\n")) {
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/u.exec(line);
+    if (fence) {
+      if (
+        fenceMatch &&
+        fenceMatch[1]?.[0] === fence.marker[0] &&
+        (fenceMatch[1]?.length ?? 0) >= fence.marker.length
+      ) {
+        ranges.push([fence.start, offset + line.length]);
+        fence = undefined;
+      }
+    } else if (fenceMatch?.[1]) {
+      fence = { marker: fenceMatch[1], start: offset };
+    }
+    offset += line.length + 1;
+  }
+  if (fence) {
+    ranges.push([fence.start, text.length]);
+  }
+  const inFence = (index: number) => ranges.some(([start, end]) => index >= start && index < end);
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] !== "`" || isEscapedReference(text, index) || inFence(index)) {
+      continue;
+    }
+    let runEnd = index;
+    while (text[runEnd] === "`") {
+      runEnd += 1;
+    }
+    const runLength = runEnd - index;
+    if (runLength >= 3) {
+      index = runEnd - 1;
+      continue;
+    }
+    let cursor = runEnd;
+    let closed = false;
+    while (cursor < text.length) {
+      const next = text.indexOf("`", cursor);
+      if (next === -1) {
+        break;
+      }
+      let nextEnd = next;
+      while (text[nextEnd] === "`") {
+        nextEnd += 1;
+      }
+      if (nextEnd - next === runLength && !isEscapedReference(text, next)) {
+        ranges.push([index, nextEnd]);
+        index = nextEnd - 1;
+        closed = true;
+        break;
+      }
+      cursor = nextEnd;
+    }
+    if (!closed) {
+      index = runEnd - 1;
+    }
+  }
+  return ranges;
+}
+
 function* skillReferenceNames(text: string): IterableIterator<string> {
+  const codeRanges = text.includes("`") ? codeSpanRanges(text) : [];
+  const inCode = (index: number) =>
+    codeRanges.some(([start, end]) => index >= start && index < end);
   for (const match of text.matchAll(/\$([-a-zA-Z0-9_:]+)/gu)) {
     const name = match[1]?.replace(/:+$/gu, "");
     const index = match.index;
-    if (name && index !== undefined && !isEscapedReference(text, index) && /[a-z]/u.test(name)) {
+    if (
+      name &&
+      index !== undefined &&
+      !inCode(index) &&
+      !isEscapedReference(text, index) &&
+      /[a-z]/u.test(name)
+    ) {
       yield name;
     }
   }

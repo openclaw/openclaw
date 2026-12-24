@@ -1,5 +1,6 @@
 export {
   expandExplicitSkillReferences,
+  expandExplicitSkillReferencesForAgent,
   prepareBundledSkillCommandForWorkspace,
   hasSkillReferenceCandidate,
   listSkillCommandsForAgents,

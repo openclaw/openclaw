@@ -26,24 +26,40 @@ const hiddenSkill = {
 const prepareSkillCommandsMock = vi.hoisted(() => vi.fn());
 const skillFilterMock = vi.hoisted(() => vi.fn());
 
-// mock-isolation: cron prompt tests control the discovered skill catalog and
-// allowlist without scanning a real workspace or plugin registry.
+// mock-isolation: cron tests control the skill catalog/allowlist; real module scans workspace/plugins.
 vi.mock("../../skills/discovery/chat-commands.runtime.js", async () => {
   const invocation = await import("../../skills/discovery/chat-command-invocation.js");
   return {
-    expandExplicitSkillReferences: invocation.expandExplicitSkillReferences,
-    hasSkillReferenceCandidate: invocation.hasSkillReferenceCandidate,
-    prepareSkillCommandsForWorkspace: prepareSkillCommandsMock,
-    resolveEffectiveAgentSkillFilter: skillFilterMock,
+    expandExplicitSkillReferencesForAgent: async (params: {
+      text: string;
+      cfg: unknown;
+      agentId: string;
+    }) => {
+      const { text } = params;
+      if (
+        !text.trimStart().startsWith("/") &&
+        !invocation.hasSkillReferenceCandidate(text)
+      ) {
+        return null;
+      }
+      const skillFilter = skillFilterMock(params.cfg, params.agentId);
+      const skillCommands = await prepareSkillCommandsMock({
+        ...(skillFilter ? { skillFilter } : {}),
+      });
+      const allSkillCommands = skillFilter
+        ? await prepareSkillCommandsMock({ skillFilter, includeAllowlistHidden: true })
+        : skillCommands;
+      return invocation.expandExplicitSkillReferences({ text, skillCommands, allSkillCommands });
+    },
   };
 });
 
-// mock-isolation: scratch state is covered by scratch-store tests; here it
-// would only add filesystem state to prompt-shape assertions.
+// mock-isolation: scratch state is covered by scratch-store tests; here it only adds filesystem state.
 vi.mock("../scratch-read.js", () => ({
   readCronScratchSnapshot: vi.fn(async () => undefined),
 }));
 
+// mock-isolation: conversation context shape is covered by run-current-context tests.
 vi.mock("./run-current-context.js", () => ({
   buildCurrentConversationContextBlock: vi.fn(
     async () => "Conversation context mentions $manual-skill literally.",
@@ -128,6 +144,32 @@ describe("prepareCronAutomationPrompt explicit skill references", () => {
     expect(unknown.commandBody).not.toContain("explicitly referenced skills");
     const escaped = await prepare(String.raw`Literal \$manual-skill only.`);
     expect(escaped.commandBody).not.toContain("explicitly referenced skills");
+  });
+
+  it("treats backtick-quoted references as literal text, even outside the allowlist", async () => {
+    const inline = await prepare("Quote `$hidden-skill` and `$manual-skill` literally.");
+    expect(inline.commandBody).toContain("Quote `$hidden-skill` and `$manual-skill` literally.");
+    expect(inline.commandBody).not.toContain("explicitly referenced skills");
+    const fenced = await prepare("Example:\n```\nRun $hidden-skill\n```\nDone.");
+    expect(fenced.commandBody).not.toContain("explicitly referenced skills");
+    expect(prepareSkillCommandsMock).not.toHaveBeenCalled();
+  });
+
+  it("expands only references outside code spans in mixed messages", async () => {
+    const { commandBody } = await prepare(
+      "Quote `$hidden-skill`, then run $manual-skill.\n```\n$normal-skill\n```",
+    );
+    expect(commandBody).toContain(
+      "- manual-skill (SKILL.md: /workspace/skills/manual-skill/SKILL.md)",
+    );
+    expect(commandBody).not.toContain("- normal-skill");
+  });
+
+  it("still expands after an unclosed backtick, which is literal text", async () => {
+    const { commandBody } = await prepare("A stray ` tick, then run $manual-skill.");
+    expect(commandBody).toContain(
+      "- manual-skill (SKILL.md: /workspace/skills/manual-skill/SKILL.md)",
+    );
   });
 
   it("does not discover skills when the job message has no reference candidate", async () => {
