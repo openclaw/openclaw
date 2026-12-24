@@ -185,15 +185,15 @@ function applyGlobalDotEnvFiles(
   const parsed = [...globalEnvs, gatewayEnv].filter(
     (file): file is LoadedDotEnvFile => file !== null,
   );
+  const appliedKeysByFile = loadParsedDotEnvFiles(parsed, env, overrideKeys, onWarning);
   for (const { filePath, hasUtf16Text } of parsed) {
     if (onWarning && hasUtf16Text && !reportedUtf16Files.has(filePath)) {
       reportedUtf16Files.add(filePath);
       onWarning(
-        `${filePath} contains UTF-16 text, which OpenClaw cannot read. Windows PowerShell 5.1 writes it with > and >>. Save the file as UTF-8.`,
+        `${filePath} contains UTF-16 text, which OpenClaw cannot read. Windows PowerShell 5.1 writes it with > and >>. Copy the entries to a new UTF-8 file, and type garbled ones again.`,
       );
     }
   }
-  const appliedKeysByFile = loadParsedDotEnvFiles(parsed, env, overrideKeys, onWarning);
   return {
     dotenvPresentKeys: [...new Set(parsed.flatMap((file) => file.entries.map(({ key }) => key)))],
     stateEnvAppliedKeys: globalEnvs.flatMap((file) =>

@@ -47,18 +47,21 @@ it.each([
   { name: "async", load: loadGlobalRuntimeDotEnvFilesAsyncCore },
 ])("reports UTF-16 text in a .env file once for $name dotenv loads", async ({ load }) => {
   const stateEnvPath = tmpFile("runtime.env", "API_KEY=secret\r\n");
-  const env: NodeJS.ProcessEnv = { HOME: tmpDir() };
-  const onWarning = vi.fn();
-  await load({ env, stateEnvPath, onWarning });
-  expect(onWarning).not.toHaveBeenCalled();
+  const HOME = tmpDir();
+  const report = vi.fn();
+  const loadAndReport = async () => {
+    const env: NodeJS.ProcessEnv = { HOME };
+    await load({ env, stateEnvPath, onWarning: (message) => report(message, env.API_KEY) });
+  };
+  await loadAndReport();
+  expect(report).not.toHaveBeenCalled();
   appendFileSync(stateEnvPath, "OTHER_KEY=value\r\n", "utf16le");
-  await load({ env, stateEnvPath });
-  await load({ env, stateEnvPath, onWarning });
-  await load({ env, stateEnvPath, onWarning });
-  expect(onWarning.mock.calls).toEqual([
-    [expect.stringMatching(/runtime\.env contains UTF-16 text.*Save the file as UTF-8\.$/)],
+  await load({ env: { HOME }, stateEnvPath });
+  await loadAndReport();
+  await loadAndReport();
+  expect(report.mock.calls).toEqual([
+    [expect.stringMatching(/runtime\.env contains UTF-16 text.* UTF-8 file/), "secret"],
   ]);
-  expect(env).toMatchObject({ API_KEY: "secret" });
 });
 
 it.each([
