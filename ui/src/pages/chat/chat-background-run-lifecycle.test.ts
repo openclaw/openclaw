@@ -307,16 +307,20 @@ describe("self-woken continuation projection", () => {
     const [first, second, ...rest] = historyFrames(sessionKey, messages);
     expect(rest).toEqual([]);
     expect(first!.parts.map((part) => [part.kind, chatItemGroups(part)[0]?.runId])).toEqual([
+      ["work-group", "late"],
       ["group", "ask"],
-      ["activity-run", "late"],
-      ["activity-run", "settle"],
       ["group", "settle"],
     ]);
+    expect(
+      chatItemGroups(first!.parts[0]!).map((group) =>
+        readProjectedContinuation(group.messages[0]?.message),
+      ),
+    ).toEqual(["exec", "subagent"]);
     expect(
       first!.parts.map((part) =>
         readProjectedContinuation(chatItemGroups(part)[0]?.messages[0]?.message),
       ),
-    ).toEqual([undefined, "exec", "subagent", undefined]);
+    ).toEqual(["exec", undefined, undefined]);
     expect(second!.runId).toBe("next");
   });
 
@@ -334,7 +338,7 @@ describe("self-woken continuation projection", () => {
       first!.parts.map((part) =>
         readProjectedContinuation(chatItemGroups(part)[0]?.messages[0]?.message),
       ),
-    ).toEqual([undefined, "exec", undefined]);
+    ).toEqual(["exec", undefined, undefined]);
   });
 
   it.each(["worker", "steer", "child chat"])("keeps a %s settle in the answered block", (kind) => {
@@ -440,6 +444,18 @@ describe("self-woken continuation projection", () => {
     ];
     for (const visible of [messages.slice(0, 3), messages]) {
       const sessionKey = `agent:main:dashboard:late-receipt-${visible.length}`;
+      const expected =
+        visible.length === 3
+          ? [
+              [
+                "ask",
+                [visible[2], visible[1]].map((message) => readSessionMessageIdentity(message)?.id),
+              ],
+            ]
+          : [
+              ["ask", [readSessionMessageIdentity(visible[1])?.id]],
+              ["announce", [readSessionMessageIdentity(visible[3])?.id]],
+            ];
       expect(
         historyFrames(sessionKey, visible).map((frame) => [
           frame.runId,
@@ -449,10 +465,7 @@ describe("self-woken continuation projection", () => {
               group.messages.map(({ message }) => readSessionMessageIdentity(message)?.id),
             ),
         ]),
-      ).toEqual([
-        ["ask", ["answer"]],
-        ["announce", visible.slice(2).map((message) => readSessionMessageIdentity(message)?.id)],
-      ]);
+      ).toEqual(expected);
     }
   });
 });
