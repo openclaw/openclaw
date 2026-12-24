@@ -51,9 +51,6 @@ const stripDetails = memoizeFrozenPlainDataProjection((record: Record<string, un
   } else {
     delete sanitized.details;
   }
-  if (isUnsettledToolReceipt(details)) {
-    sanitized.openclawUnsettledToolResult = true;
-  }
   if (owned) {
     markOwnedTranscriptPayload(Object.freeze(sanitized));
   }
@@ -104,4 +101,17 @@ export function projectModelContextMessages(
     output.push({ ...record, __openclaw: projected });
   }
   return output;
+}
+
+/** Carry settlement only when hydrating replay, never when estimating model or fork budgets. */
+export function projectSessionReplayMessage(
+  message: AgentMessage,
+  onFreshMetadata?: (metadata: Record<string, unknown>) => void,
+): AgentMessage {
+  const projected = projectModelContextMessages([message], onFreshMetadata)[0]!;
+  if (message.role !== "toolResult" || !isUnsettledToolReceipt(message.details)) {
+    return projected;
+  }
+  const replay = { ...projected, openclawUnsettledToolResult: true };
+  return replay;
 }

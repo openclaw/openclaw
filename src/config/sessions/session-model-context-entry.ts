@@ -1,5 +1,8 @@
 import type { SessionTreeEntry } from "@openclaw/agent-core";
-import { projectModelContextMessages } from "../../shared/model-context-message.js";
+import {
+  projectModelContextMessages,
+  projectSessionReplayMessage,
+} from "../../shared/model-context-message.js";
 
 export function isRetiredCompactionReplay(replay: unknown): boolean {
   const type = replay && typeof replay === "object" ? Reflect.get(replay, "type") : undefined;
@@ -29,16 +32,10 @@ export function projectSessionModelContextEntry(
   if (event.type !== "message") {
     return event;
   }
-  const [message] = projectModelContextMessages([event.message]);
-  const projected = { ...event, message: message! };
-  if (
-    !hydrate &&
-    projected.message.role === "toolResult" &&
-    Reflect.get(projected.message, "openclawUnsettledToolResult") === true
-  ) {
-    projected.message = { ...projected.message };
-    Reflect.deleteProperty(projected.message, "openclawUnsettledToolResult");
-  }
+  const message = hydrate
+    ? projectSessionReplayMessage(event.message)
+    : projectModelContextMessages([event.message])[0]!;
+  const projected = { ...event, message };
   if (omitCheckpoint && projected.message.role === "assistant") {
     projected.message = { ...projected.message };
     delete projected.message.providerReplay;

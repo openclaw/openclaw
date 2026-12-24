@@ -498,6 +498,11 @@ describe("model context projection isolation", () => {
   const missingResult = { ...toolResult, details: missingDetails };
   const cases: Array<[string, Message, unknown]> = [
     ["plain tool result", toolResult, toolResult],
+    [
+      "running tool receipt",
+      { ...toolResult, details: { status: "running", sessionId: "private" } },
+      { ...toolResult, openclawUnsettledToolResult: true },
+    ],
     ["tool evidence", { ...toolResult, details: { evidence: "private" } }, toolResult],
     ["missing-result marker", missingResult, missingResult],
     [

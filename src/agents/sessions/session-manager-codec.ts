@@ -17,7 +17,7 @@ import {
 import { selectSessionTranscriptLeafControlledPath } from "../../config/sessions/transcript-tree.js";
 import { MIN_READABLE_SESSION_VERSION } from "../../config/sessions/version.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
-import { projectModelContextMessages } from "../../shared/model-context-message.js";
+import { projectSessionReplayMessage } from "../../shared/model-context-message.js";
 import { isOpenClawSubagentCompletionMirrorAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { SessionTreeEntry as CoreSessionTreeEntry } from "../runtime/index.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
@@ -289,10 +289,7 @@ function projectSessionModelContextEntry(entry: SessionEntry, owned: boolean): S
   if (entry.type !== "message") {
     return entry;
   }
-  const message = projectModelContextMessages(
-    [entry.message],
-    owned ? Object.freeze : undefined,
-  )[0]!;
+  const message = projectSessionReplayMessage(entry.message, owned ? Object.freeze : undefined);
   if (message === entry.message) {
     return entry;
   }

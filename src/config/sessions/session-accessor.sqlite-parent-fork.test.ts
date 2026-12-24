@@ -265,3 +265,25 @@ it("uses the selected leaf rather than a later completed turn", () => {
 
   expectForkContext(history.events, []);
 });
+
+it("does not charge a parent fork for a running tool's private receipt", () => {
+  const history = createHistory();
+  history.turn("exec", true);
+  function estimate(details?: { status: string }) {
+    const receipt = timedMessageEvent("receipt", "exec-assistant", "2026-10-07T00:00:01.000Z", {
+      role: "toolResult",
+      toolCallId: "exec-call",
+      toolName: "lookup",
+      content: [{ type: "text", text: "Still running" }],
+      isError: false,
+      timestamp: 0,
+      ...(details ? { details } : {}),
+    });
+    return estimateParentForkPromptTokens(
+      resolveParentForkSourceTranscript([...history.events, receipt]),
+    );
+  }
+  const maxTokens = estimate();
+  assert(maxTokens);
+  expect(estimate({ status: "running" })).toBe(maxTokens);
+});
