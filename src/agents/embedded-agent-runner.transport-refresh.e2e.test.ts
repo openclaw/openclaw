@@ -248,6 +248,12 @@ it("recovers the first turn by sending a smaller completion quota", async () => 
   expect(server.requests.map(({ status }) => status)).toEqual([400, 200]);
   expect(server.requests[0]?.maxTokens).toBe(modelLimits.maxTokens);
   expect(server.requests[1]?.maxTokens).toBeLessThanOrEqual(servingWindow - inputTokens);
+
+  const next = await runStoredSession(initial, "overflow-follow-up-session");
+
+  expect(server.requests.map(({ status }) => status)).toEqual([400, 200, 200]);
+  expect(next.payloads?.[0]?.text).toBe("recovered");
+  expect(server.requests[2]?.maxTokens).toBeLessThanOrEqual(servingWindow - inputTokens);
 });
 
 it.each([

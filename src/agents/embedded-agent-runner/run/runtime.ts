@@ -11,6 +11,7 @@ import {
 } from "../../admitted-run-context.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../../model-auth-markers.js";
 import { hasSyntheticLocalProviderAuthConfig } from "../../model-auth-provider-config.js";
+import { withModelServingContextWindow } from "../../model-serving-context.js";
 import { withPreparedModelRuntimePluginGenerationScope } from "../../prepared-model-runtime-generation-scope.js";
 import {
   acquirePreparedModelRuntimeSnapshot,
@@ -110,13 +111,7 @@ export async function prepareEmbeddedRunRuntime(
         contextWindowInfo: admitted.contextWindowInfo,
         outerContextTokenMeta: admitted.outerContextTokenMeta,
         ...(narrowed !== undefined && {
-          effectiveModel: {
-            ...effectiveModel,
-            contextWindow: narrowed,
-            ...(effectiveModel.contextTokens !== undefined && {
-              contextTokens: Math.min(effectiveModel.contextTokens, narrowed),
-            }),
-          },
+          effectiveModel: withModelServingContextWindow(effectiveModel, narrowed),
           contextTokenBudget: narrowed,
           contextWindowInfo: { tokens: narrowed, source: "model" as const },
           outerContextTokenMeta: { contextTokens: narrowed, contextTokensSource: undefined },

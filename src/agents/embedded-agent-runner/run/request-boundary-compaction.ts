@@ -13,6 +13,7 @@ import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-
 import {
   deferBoundaryMaintenanceOnce,
   isEngineCompactionDeclined,
+  takeBoundaryOutputQuotaRetry,
 } from "../../context-pressure.js";
 import {
   isIdleSummaryDisabled,
@@ -170,6 +171,7 @@ export function createRequestBoundaryCompaction(params: {
     projectedPressure,
     assembledView,
   ) => {
+    const outputQuotaRetry = takeBoundaryOutputQuotaRetry(params.runId);
     if (engineBoundary && params.engineRequest?.owner.info.ownsCompaction) {
       return engineBoundary(
         streamFn,
@@ -466,7 +468,11 @@ export function createRequestBoundaryCompaction(params: {
       outgoing.pressureSource === "provider_context_usage" ? 0 : additionalInputTokens;
     const promptTokens = outgoing.estimatedPromptTokens + unmeasuredInput;
     const overWindow = promptTokens > window;
-    if (!historyGuard.shouldCompact && !overWindow && conservativeInputTokens < softTriggerTokens) {
+    if (
+      !historyGuard.shouldCompact &&
+      !overWindow &&
+      (outputQuotaRetry || conservativeInputTokens < softTriggerTokens)
+    ) {
       return undefined;
     }
     const afterToolResult =

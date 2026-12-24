@@ -17,7 +17,7 @@ import {
   formatContextOverflowLimitGuidance,
 } from "../../../shared/assistant-error-format.js";
 import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
-import { declineEngineCompaction } from "../../context-pressure.js";
+import { declineEngineCompaction, markBoundaryOutputQuotaRetry } from "../../context-pressure.js";
 import {
   extractObservedOverflowTokenCount,
   extractObservedOverflowContextWindow,
@@ -35,6 +35,8 @@ import {
   readModelServingContextWindow,
   readRecordedModelServingContextLimit,
 } from "../../model-serving-context.js";
+import { resolveProviderRequestPolicy } from "../../provider-attribution.js";
+import { getModelProviderRequestRouteFacts } from "../../provider-request-config.js";
 import { compactionEstimateLimit } from "../../sessions/context-token-pressure.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { classifyCompactionReason, isBenignCompactionSkipResult } from "../compact-reasons.js";
@@ -228,6 +230,7 @@ export async function recoverEmbeddedRunOverflow(
   }
   input.assertRecoveryActive();
   const { provider, model } = input.modelSelection;
+  const { requestModel } = input;
   const reportedWindow = extractObservedOverflowContextWindow(errorText);
   const statedContextWindow =
     reportedWindow ??
@@ -236,7 +239,6 @@ export async function recoverEmbeddedRunOverflow(
       : undefined);
   const contextTokenBudget = Math.min(input.contextTokenBudget, statedContextWindow ?? Infinity);
   if (statedContextWindow !== undefined && statedContextWindow < input.contextTokenBudget) {
-    const requestModel = input.requestModel;
     if (reportedWindow !== undefined && requestModel?.baseUrl) {
       recordLiveServingContextLimit(
         {
@@ -356,9 +358,12 @@ export async function recoverEmbeddedRunOverflow(
   const windowAdopted =
     reportedWindow !== undefined &&
     reportedWindow < input.contextTokenBudget &&
-    input.requestModel?.api === "openai-completions" &&
-    input.adoptServingContextWindow(input.requestModel, reportedWindow);
+    requestModel?.api === "openai-completions" &&
+    (getModelProviderRequestRouteFacts(requestModel)?.capabilities.usesExplicitProxyLikeEndpoint ??
+      resolveProviderRequestPolicy(requestModel).usesExplicitProxyLikeEndpoint) &&
+    input.adoptServingContextWindow(requestModel, reportedWindow);
   if (windowAdopted && input.attemptCompactionCount === 0) {
+    markBoundaryOutputQuotaRetry(input.runParams.runId);
     log.warn(
       `context overflow detected; retrying ${provider}/${model} within the server's ${reportedWindow}-token limit`,
     );

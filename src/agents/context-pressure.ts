@@ -42,6 +42,19 @@ export function deferBoundaryMaintenanceOnce(runId: string | undefined): boolean
   return true;
 }
 
+const outputQuotaRetryRuns = resolveGlobalSingleton(
+  Symbol.for("openclaw.boundaryOutputQuotaRetry"),
+  () => new Set<string>(),
+);
+
+export function markBoundaryOutputQuotaRetry(runId: string): void {
+  outputQuotaRetryRuns.add(runId);
+}
+
+export function takeBoundaryOutputQuotaRetry(runId: string | undefined): boolean {
+  return runId !== undefined && outputQuotaRetryRuns.delete(runId);
+}
+
 const DECLINED_KEY = Symbol.for("openclaw.engineCompactionDeclined");
 const declinedRuns = resolveGlobalSingleton(DECLINED_KEY, () => new Set<string>());
 
@@ -55,5 +68,6 @@ export function isEngineCompactionDeclined(runId: string | undefined): boolean {
 
 export function clearBoundaryMaintenance(runId: string): void {
   deferredRuns.delete(runId);
+  outputQuotaRetryRuns.delete(runId);
   declinedRuns.delete(runId);
 }

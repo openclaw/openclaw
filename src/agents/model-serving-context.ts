@@ -101,6 +101,19 @@ export function effectiveModelServingContextWindow(
     : Math.min(serving, model.contextTokens ?? Infinity, model.contextWindow ?? Infinity);
 }
 
+export function withModelServingContextWindow<T extends { contextTokens?: number }>(
+  model: T,
+  contextWindow: number,
+): T & { contextWindow: number } {
+  return {
+    ...model,
+    contextWindow,
+    ...(model.contextTokens !== undefined && {
+      contextTokens: Math.min(model.contextTokens, contextWindow),
+    }),
+  };
+}
+
 export function applyModelObservations(
   model: Model,
   observations: ReadonlyMap<string, ProviderModelObservations>,

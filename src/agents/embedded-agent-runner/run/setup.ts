@@ -36,7 +36,10 @@ import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { FailoverError } from "../../failover-error.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import { resolveModelContextWindowProfile } from "../../model-context-window.js";
-import { readModelServingContextWindow } from "../../model-serving-context.js";
+import {
+  readModelServingContextWindow,
+  withModelServingContextWindow,
+} from "../../model-serving-context.js";
 import { log } from "../logger.js";
 import type { RunEmbeddedAgentInternalParams } from "./internal-params.js";
 
@@ -303,10 +306,19 @@ export function resolveEmbeddedRuntimeModelPolicy(params: {
           referenceTokens: ctxInfo.referenceTokens ?? ctxInfo.tokens,
         }
       : ctxInfo;
-  const effectiveModel =
-    !params.nativeModelOwned && contextTokenBudget < (params.runtimeModel.contextWindow ?? Infinity)
-      ? { ...params.runtimeModel, contextWindow: contextTokenBudget }
-      : params.runtimeModel;
+  const { runtimeModel } = params;
+  let effectiveModel = runtimeModel;
+  if (!params.nativeModelOwned) {
+    const modelWindow = runtimeModel.contextWindow ?? Infinity;
+    if (servingContextWindow !== undefined) {
+      effectiveModel = withModelServingContextWindow(
+        runtimeModel,
+        Math.min(contextTokenBudget, modelWindow),
+      );
+    } else if (contextTokenBudget < modelWindow) {
+      effectiveModel = { ...runtimeModel, contextWindow: contextTokenBudget };
+    }
+  }
   return {
     contextWindowInfo,
     contextTokenBudget,

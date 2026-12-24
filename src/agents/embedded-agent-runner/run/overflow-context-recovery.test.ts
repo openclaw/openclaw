@@ -7,7 +7,11 @@ import { buildContextEngineRuntimeSettings } from "../../../context-engine/runti
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registry.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
-import { clearBoundaryMaintenance, isEngineCompactionDeclined } from "../../context-pressure.js";
+import {
+  clearBoundaryMaintenance,
+  isEngineCompactionDeclined,
+  takeBoundaryOutputQuotaRetry,
+} from "../../context-pressure.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
@@ -125,7 +129,18 @@ async function withRecovery(
   }
 }
 
-it("retries within a smaller server window before compacting history once", async () => {
+it.each([
+  {
+    provider: "fixture-provider",
+    baseUrl: "http://127.0.0.1:1/smaller-window/v1",
+    retriesWithSmallerQuota: true,
+  },
+  {
+    provider: "openai",
+    baseUrl: "https://api.openai.com/v1",
+    retriesWithSmallerQuota: false,
+  },
+])("recovers a smaller server window at $baseUrl", async (route) => {
   const manager = SessionManager.inMemory("/tmp/workspace");
   await manager.appendMessageAsync(makeUserMessage("Earlier request", 1));
   await manager.appendMessageAsync(
@@ -135,13 +150,15 @@ it("retries within a smaller server window before compacting history once", asyn
     }),
   );
   await manager.appendMessageAsync(makeUserMessage("Continue", 3));
-  await withRecovery(manager, "run-smaller-window", async (input) => {
+  const runId = `run-smaller-window-${route.provider}`;
+  await withRecovery(manager, runId, async (input) => {
     const compact = vi.fn<ContextEngine["compact"]>(async () => ({
       ok: true,
       compacted: true,
       result: { summary: "Earlier exchange", tokensBefore: 45_000, tokensAfter: 2_000 },
     }));
     input.contextEngine.compact = compact;
+    const adoptServingContextWindow = vi.fn(() => true);
     const prepareCompactedTranscriptRetry = vi.fn(async () => {});
     const recovery: RecoveryParams = {
       ...input,
@@ -149,20 +166,24 @@ it("retries within a smaller server window before compacting history once", asyn
       promptError: new Error("Context window exceeded: maximum context length is 40960 tokens."),
       requestModel: {
         id: "fixture-model",
-        provider: "fixture-provider",
+        provider: route.provider,
         api: "openai-completions",
-        baseUrl: "http://127.0.0.1:1/smaller-window/v1",
+        baseUrl: route.baseUrl,
         input: ["text"],
       },
-      adoptServingContextWindow: () => true,
+      adoptServingContextWindow,
       prepareCompactedTranscriptRetry,
     };
     await expect(recoverEmbeddedRunOverflow(recovery)).resolves.toEqual({ action: "retry" });
-    expect(compact).not.toHaveBeenCalled();
-    expect(input.state.overflowRecoveryAttempted).toBe(false);
-
+    expect(takeBoundaryOutputQuotaRetry(runId)).toBe(route.retriesWithSmallerQuota);
     const narrowed = { ...recovery, contextTokenBudget: 40_960 };
-    await expect(recoverEmbeddedRunOverflow(narrowed)).resolves.toEqual({ action: "retry" });
+    if (route.retriesWithSmallerQuota) {
+      expect(compact).not.toHaveBeenCalled();
+      expect(input.state.overflowRecoveryAttempted).toBe(false);
+      await expect(recoverEmbeddedRunOverflow(narrowed)).resolves.toEqual({ action: "retry" });
+    } else {
+      expect(adoptServingContextWindow).not.toHaveBeenCalled();
+    }
     expect(compact).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ tokenBudget: 40_960 }),
     );
@@ -174,7 +195,9 @@ it("retries within a smaller server window before compacting history once", asyn
       userText: expect.stringContaining("Context overflow: prompt too large for the model."),
     });
     expect(compact).toHaveBeenCalledOnce();
-    expect(prepareCompactedTranscriptRetry).toHaveBeenCalledTimes(2);
+    expect(prepareCompactedTranscriptRetry).toHaveBeenCalledTimes(
+      route.retriesWithSmallerQuota ? 2 : 1,
+    );
   });
 });
 
