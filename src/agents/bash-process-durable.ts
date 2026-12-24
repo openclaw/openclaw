@@ -36,6 +36,7 @@ import {
   addSession,
   appendOutput,
   createProcessSession,
+  deleteSession,
   listExecSessionsForCancellation,
   setDurableProcessObserver,
   setExitWakeRecorder,
@@ -189,6 +190,7 @@ const ordinaryExitWakeRecorder = {
     const record: DurableProcessRecord = {
       kind: "ordinary",
       ...(session.sandboxContainerName ? { sandboxed: true as const } : {}),
+      ...(session.mcpTask ? { mcpTask: true as const } : {}),
       id: session.id,
       agentId: session.agentId,
       sessionKey: session.sessionKey,
@@ -218,13 +220,15 @@ const ordinaryExitWakeRecorder = {
     writeOrdinary(session.id, () => persistence.remove(record.id));
   },
   hasPendingWake(chat: { agentId: string; sessionKey: string }) {
-    if (!store || !isExecNotifyOnExitEnabled(chat.agentId)) {
+    if (!store) {
       return false;
     }
+    const execNotices = isExecNotifyOnExitEnabled(chat.agentId);
     for (const record of pendingRestartWakes) {
       if (
         record.agentId === chat.agentId &&
         record.sessionKey === chat.sessionKey &&
+        (execNotices || record.mcpTask) &&
         canWakeRestoredChat(record)
       ) {
         return true;
@@ -257,9 +261,11 @@ async function settleLostOrdinaryProcess(
   appendOutput(
     session,
     "stderr",
-    stopped
-      ? `This background command (started ${startedAt}) was stopped when the Gateway ${crashed ? "restarted unexpectedly" : "shut down"}, so its result will not arrive. If you still need it, check its output and side effects, then run it again.\n`
-      : `The Gateway ${crashed ? "restarted unexpectedly" : "restarted"} while this background command (started ${startedAt}) was running. It may still be running, but its result will not wake this conversation. Check its output and side effects before running it again.\n`,
+    record.mcpTask
+      ? `The Gateway restarted while OpenClaw was following the MCP job in background session ${record.id} (started ${startedAt}). OpenClaw has lost track of it, which does not mean that it failed, stopped or was interrupted: the MCP server may still be running it or may have finished it. Its result will not arrive in this conversation. It should be started again only if the user asks for that.\n`
+      : stopped
+        ? `This background command (started ${startedAt}) was stopped when the Gateway ${crashed ? "restarted unexpectedly" : "shut down"}, so its result will not arrive. If you still need it, check its output and side effects, then run it again.\n`
+        : `The Gateway ${crashed ? "restarted unexpectedly" : "restarted"} while this background command (started ${startedAt}) was running. It may still be running, but its result will not wake this conversation. Check its output and side effects before running it again.\n`,
   );
   session.finalizing = true;
   session.notifyOnExit = canWakeRestoredChat(record);
@@ -293,6 +299,9 @@ async function settleLostOrdinaryProcess(
         durationMs: Date.now() - record.startedAt,
       }),
   });
+  if (record.mcpTask) {
+    deleteSession(session.id);
+  }
 }
 
 export async function initializeDurableProcesses(
