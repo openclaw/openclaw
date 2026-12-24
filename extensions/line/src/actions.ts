@@ -73,12 +73,11 @@ function truncateLineActionText(text: string, limit: number): string {
   let result = "";
   let count = 0;
   for (const { segment } of graphemeSegmenter.segment(text)) {
-    const codePointCount = Array.from(segment).length;
-    if (count + codePointCount > limit) {
+    if (count + 1 > limit) {
       break;
     }
     result += segment;
-    count += codePointCount;
+    count += 1;
   }
   return result;
 }
@@ -319,7 +318,7 @@ function normalizeImagemapAction(action: ImagemapAction): ImagemapAction {
   const label =
     action.label === undefined
       ? undefined
-      : truncateLineActionText(action.label, LINE_IMAGEMAP_ACTION_LABEL_LIMIT);
+      : truncateUtf16Safe(action.label, LINE_IMAGEMAP_ACTION_LABEL_LIMIT);
 
   if (action.type === "uri") {
     if (!isValidLineUri(action.linkUri)) {

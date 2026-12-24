@@ -350,9 +350,11 @@ describe("LINE message cards", () => {
     const emojiText = "😀".repeat(300);
     expect(messageAction("Open", emojiText)).toMatchObject({ text: emojiText });
     const familyEmoji = "👨‍👩‍👧‍👦";
-    expect(truncateLineActionLabel(familyEmoji.repeat(3))).toBe(familyEmoji.repeat(2));
-    expect(truncateLineActionLabel(`👩${"‍👩".repeat(10)}`)).toBe("…");
-    expect(messageAction("Open", familyEmoji.repeat(43))).toEqual(expectedUnavailableMessageText);
+    expect(truncateLineActionLabel(familyEmoji.repeat(3))).toBe(familyEmoji.repeat(3));
+    expect(truncateLineActionLabel(`👩${"‍👩".repeat(10)}`)).toBe(`👩${"‍👩".repeat(10)}`);
+    expect(messageAction("Open", familyEmoji.repeat(43))).toMatchObject({
+      text: familyEmoji.repeat(43),
+    });
     expect(messageAction("Open", familyEmoji.repeat(42))).toMatchObject({
       text: familyEmoji.repeat(42),
     });
