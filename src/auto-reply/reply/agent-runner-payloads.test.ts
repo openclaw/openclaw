@@ -510,20 +510,30 @@ describe("buildReplyPayloads media filter integration", () => {
     });
   });
 
-  it("reports a timed-out stream once without replaying the blocked answer", async () => {
-    await expectBuiltPayloads({
-      blockStreamingEnabled: true,
-      blockReplyPipeline: makePipeline({
-        didStream: () => true,
-        isAborted: () => true,
-        isFinalPayloadRetryBlocked: () => true,
-      }),
-      payloads: [{ text: "Sent prefix and missing tail" }, { text: "More text" }],
-      expected: [
-        { text: "Part of my reply may be missing because delivery timed out.", isError: true },
-      ],
-    });
-  });
+  it.each([undefined, "https://example.com/result.png"])(
+    "reports a timed-out stream once and keeps unsent media (%s)",
+    async (mediaUrl) => {
+      const { replyPayloads } = await buildTestReplyPayloads({
+        blockStreamingEnabled: true,
+        blockReplyPipeline: makePipeline({
+          didStream: () => true,
+          isAborted: () => true,
+          isFinalPayloadRetryBlocked: (payload) => !payload.mediaUrl,
+        }),
+        payloads: mediaUrl
+          ? [{ text: "Sent prefix and missing tail", mediaUrl }]
+          : [{ text: "Sent prefix and missing tail" }, { text: "More text" }],
+      });
+      expect(replyPayloads).toEqual([
+        ...(mediaUrl ? [expect.objectContaining({ mediaUrl, text: undefined })] : []),
+        expect.objectContaining({ text: expect.stringContaining("resend"), isStatusNotice: true }),
+      ]);
+      expect(
+        getReplyPayloadMetadata(expectDefined(replyPayloads.at(-1), "timeout notice"))
+          ?.blockReplyTimeout,
+      ).toBe(true);
+    },
+  );
 
   it("drops final caption and media already sent as one coalesced block payload", async () => {
     const pipeline = createBlockReplyPipeline({

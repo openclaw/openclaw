@@ -251,6 +251,7 @@ export type ReplyPayloadMetadata = {
   blockSourceRange?: readonly [start: number, end: number];
   streamedSourceBoundary?: true;
   blockReplySources?: readonly BlockReplySource[];
+  blockReplyTimeout?: true;
   tts?: AssistantDeliveryTtsFacts;
   ttsDirectivesParsed?: true;
   ttsExplicit?: true;

@@ -293,7 +293,15 @@ export async function buildReplyPayloads(params: {
     const applicableFragments = directTextFragmentsByAssistantMessage.get(assistantMessageIndex);
     return applicableFragments ? applicableFragments.join("").trim() === text : false;
   };
-  let reportedTimeout = false;
+  let reportTimeout = false;
+  const isBlockRetryBlocked = (payload: ReplyPayload) => {
+    if (!params.blockReplyPipeline?.isFinalPayloadRetryBlocked?.(payload)) {
+      return false;
+    }
+    reportTimeout ||=
+      params.blockReplyPipeline.isAborted() && isReplyPayloadTerminalContent(payload);
+    return true;
+  };
   const preserveUnsentMediaAfterBlockSend = (payload: ReplyPayload): ReplyPayload | null => {
     if (
       payload.isError ||
@@ -302,18 +310,7 @@ export async function buildReplyPayloads(params: {
     ) {
       return payload;
     }
-    if (params.blockReplyPipeline?.isFinalPayloadRetryBlocked?.(payload)) {
-      if (
-        !reportedTimeout &&
-        params.blockReplyPipeline.isAborted() &&
-        isReplyPayloadTerminalContent(payload)
-      ) {
-        reportedTimeout = true;
-        return {
-          text: "Part of my reply may be missing because delivery timed out.",
-          isError: true,
-        };
-      }
+    if (isBlockRetryBlocked(payload)) {
       return null;
     }
     const reply = resolveSendableOutboundReplyParts(payload);
@@ -338,9 +335,7 @@ export async function buildReplyPayloads(params: {
     });
     const textShouldBeOmitted =
       params.blockReplyPipeline?.hasSentPayload(textOnlyPayload) ||
-      params.blockReplyPipeline?.isFinalPayloadRetryBlocked?.(
-        copyReplyPayloadMetadata(payload, { text: payload.text }),
-      ) ||
+      isBlockRetryBlocked(copyReplyPayloadMetadata(payload, { text: payload.text })) ||
       isDirectTextRetryBlocked(textOnlyPayload);
     if (!textShouldBeOmitted) {
       return payload;
@@ -364,6 +359,17 @@ export async function buildReplyPayloads(params: {
           return preserveUnsentMediaAfterBlockSend(payload) ?? [];
         })
       : dedupedPayloads;
+  if (reportTimeout) {
+    contentSuppressedPayloads.push(
+      setReplyPayloadMetadata(
+        {
+          text: "Part of my reply may be missing because delivery timed out. Ask me to resend the missing part.",
+          isStatusNotice: true,
+        },
+        { blockReplyTimeout: true },
+      ),
+    );
+  }
   const blockMediaUrlsToOmit = await normalizeSentMediaUrlsForDedupe({
     sentMediaUrls: [
       ...(params.blockStreamingEnabled
