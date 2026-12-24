@@ -3,7 +3,10 @@ import {
   makeSettledChild,
   REQUESTER,
 } from "../announce/subagent-announce.requester-settle-wake.test-support.js";
-import { isRequesterSettleWakeForRun } from "./subagent-requester-settle-identity.js";
+import {
+  createRequesterSettleWakeMatcher,
+  isRequesterSettleWakeForRun,
+} from "./subagent-requester-settle-identity.js";
 
 const identity = {
   requesterSessionKey: REQUESTER,
@@ -102,3 +105,21 @@ it.each([
     expect(recognizes(entry, retryId.replace(":retry-1", ""), [entry, other])).toBe(true);
   },
 );
+
+it("does not share the admitted attempt across interleaved members of one batch", () => {
+  const batch = ["run-a", "run-b"];
+  const first = child(
+    { runId: "run-a", completionTarget: undefined },
+    { batchRunIds: batch, attemptCount: 2 },
+  );
+  const second = child({ completionTarget: undefined }, { batchRunIds: batch, attemptCount: 3 });
+  const matches = createRequesterSettleWakeMatcher({
+    ...identity,
+    runsById: new Map([first, second].map((entry) => [entry.runId, entry])),
+  });
+  const admitted = retryId.replace("run-b", batch.join(","));
+  expect(matches(first, admitted)).toBe(true);
+  expect(matches(second, admitted)).toBe(false);
+  expect(matches(second, admitted.replace("retry-1", "retry-2"))).toBe(true);
+  expect(matches(first, admitted)).toBe(true);
+});

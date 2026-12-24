@@ -18,8 +18,10 @@ import { bindSessionControllerEntryTarget } from "../../../sessions/session-cont
 import { resetSessionControllerStateForTest } from "../../../sessions/session-lifecycle-admission.test-support.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import * as announce from "../../announce-idempotency.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { reserveSubagentCompletionControllerSource as reserveCompletion } from "../announce/subagent-announce-controller-source.js";
+import { captureExecRequestSubagentSelection } from "./subagent-control-scope.js";
 import {
   hasSubagentControllerInput as hasInput,
   retireSubagentControllerInputs as retireInputs,
@@ -90,6 +92,45 @@ afterEach(async () => {
   inputs.length = 0;
   subagentRuns.clear();
   resetSessionControllerStateForTest();
+});
+
+it("derives one announcement ID per batch during selection and none during retirement", () => {
+  const ids = ["child-".repeat(48), "sibling"] as const;
+  for (const runId of [ids[0], "other", ids[1]]) {
+    subagentRuns.set(
+      runId,
+      child({
+        runId,
+        childSessionKey: `agent:main:subagent:${runId}`,
+        requesterStorePath: undefined,
+        requesterSettleWake: pendingWake(runId === "other" ? [runId] : [...ids]),
+      }),
+    );
+  }
+  const key = `requester-settle:main:global:${ids.join(",")}:yield-4`;
+  const other = reserve("requester-settle:main:global:other:yield-4");
+  const exact = reserve(key);
+  const requesterTurnRunId = announce.buildAnnounceIdempotencyKey(key);
+  using derive = vi.spyOn(announce, "buildAnnounceIdempotencyKey");
+  const { runs } = captureExecRequestSubagentSelection({
+    cfg: {},
+    controller: {
+      controllerSessionKey: requesterKey,
+      controllerAgentId: "main",
+      callerSessionKey: requesterKey,
+      callerIsSubagent: false,
+      controlScope: "children",
+    },
+    requesterTurnRunId,
+    owners: [],
+  });
+  expect(runs.map((run) => run.runId)).toEqual(ids);
+  expect(derive).toHaveBeenCalledTimes(2);
+  derive.mockClear();
+  runs.forEach(retireInputs);
+  expect(exact.abortSignal.aborted).toBe(true);
+  expect(other.abortSignal.aborted).toBe(false);
+  expect(derive).not.toHaveBeenCalled();
 });
 
 it("retires only the exact legacy completion source in its physical requester", () => {

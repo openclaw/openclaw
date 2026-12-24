@@ -16,7 +16,7 @@ import { buildSubagentRunReadIndexFromRuns } from "./subagent-registry-queries.j
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import { withSubagentRunReadSnapshot } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { isRequesterSettleWakeForRun } from "./subagent-requester-settle-identity.js";
+import { createRequesterSettleWakeMatcher } from "./subagent-requester-settle-identity.js";
 import { recordLatestSubagentRun } from "./subagent-run-generation.js";
 
 // Prompt data is sanitized then JSON-quoted so active subagent state cannot add
@@ -119,6 +119,11 @@ export async function buildActiveSubagentRuntimeContext(params: {
       };
     },
     ({ snapshot: readSnapshot, latest }, snapshot) => {
+      const matchesWake = createRequesterSettleWakeMatcher({
+        requesterSessionKey: controllerSessionKey,
+        requesterAgentId: agentId,
+        runsById: snapshot,
+      });
       const visible = [...snapshot.values()].filter(isVisible);
       const runs = visible.filter(
         (entry) => latest.get(entry.childSessionKey.trim())?.runId === entry.runId,
@@ -134,13 +139,7 @@ export async function buildActiveSubagentRuntimeContext(params: {
               params.runId &&
               entry.requesterSettleWake?.status === "dispatching" &&
               entry.requesterSettleWake.nextAttemptAt === undefined &&
-              isRequesterSettleWakeForRun({
-                entry,
-                runId: params.runId,
-                requesterSessionKey: controllerSessionKey,
-                requesterAgentId: agentId,
-                runsById: snapshot,
-              })
+              matchesWake(entry, params.runId)
             ),
         )
         .toSorted(

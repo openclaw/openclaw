@@ -5,7 +5,7 @@ import {
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { buildRequesterSettleWakeIdentity } from "./subagent-requester-settle-identity.js";
+import { prepareRequesterSettleWakeBatchKey } from "./subagent-requester-settle-identity.js";
 
 /** The stable reservation ID of a run's individual completion input. */
 export const subagentCompletionSourceId = (entry: SubagentRunRecord) =>
@@ -26,7 +26,15 @@ function* subagentControllerInputs(entry: SubagentRunRecord) {
       member.requesterSettleWake.rearmGeneration === wake?.rearmGeneration
     );
   });
-  const belongsToBatch = batchRunIds?.includes(entry.runId) === true;
+  const batchKey = batchRunIds?.includes(entry.runId)
+    ? prepareRequesterSettleWakeBatchKey({
+        requesterSessionKey: entry.requesterSessionKey,
+        batchRunIds,
+        rearmGeneration: wake?.rearmGeneration,
+        pause,
+      })
+    : undefined;
+  const recordedKey = batchKey?.(entry.requesterAgentId);
   for (const mailbox of sessionControllerMailboxes()) {
     const target = mailbox.owner.target;
     if (
@@ -39,18 +47,8 @@ function* subagentControllerInputs(entry: SubagentRunRecord) {
     ) {
       continue;
     }
-    const batchIds = belongsToBatch
-      ? [entry.requesterAgentId, target.agentId].map(
-          (requesterAgentId) =>
-            buildRequesterSettleWakeIdentity({
-              requesterSessionKey: entry.requesterSessionKey,
-              requesterAgentId,
-              batchRunIds: batchRunIds!,
-              rearmGeneration: wake?.rearmGeneration,
-              pause,
-            }).batchKey,
-        )
-      : [];
+    const targetKey =
+      target.agentId === entry.requesterAgentId ? recordedKey : batchKey?.(target.agentId);
     for (const input of mailbox.entries.slice()) {
       const sourceTarget = input.target ?? target;
       if (
@@ -59,7 +57,8 @@ function* subagentControllerInputs(entry: SubagentRunRecord) {
             entry.requesterStorePath) &&
         input.phase !== "consumed" &&
         (input.sourceTurnId === completionId ||
-          (input.sourceTurnId !== undefined && batchIds.includes(input.sourceTurnId)))
+          (input.sourceTurnId !== undefined &&
+            (input.sourceTurnId === recordedKey || input.sourceTurnId === targetKey)))
       ) {
         yield input;
       }

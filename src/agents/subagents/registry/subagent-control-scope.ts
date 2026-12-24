@@ -52,7 +52,7 @@ import {
   withSubagentRunReadSnapshot,
 } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { isRequesterSettleWakeForRun } from "./subagent-requester-settle-identity.js";
+import { createRequesterSettleWakeMatcher } from "./subagent-requester-settle-identity.js";
 import {
   isSameSubagentRun,
   isSameSubagentRunOwner,
@@ -214,16 +214,14 @@ function listControlledSubagentRunsForTurn(
       )
       .map((entry) => [entry.runId, entry]),
   );
+  const matchesWake = createRequesterSettleWakeMatcher({
+    requesterSessionKey: controller.controllerSessionKey,
+    requesterAgentId: controller.controllerAgentId,
+    runsById,
+  });
   return controlledRuns.filter(
     (entry) =>
-      entry.requesterTurnRunId === requesterTurnRunId ||
-      isRequesterSettleWakeForRun({
-        entry,
-        runId: requesterTurnRunId,
-        requesterSessionKey: controller.controllerSessionKey,
-        requesterAgentId: controller.controllerAgentId,
-        runsById,
-      }),
+      entry.requesterTurnRunId === requesterTurnRunId || matchesWake(entry, requesterTurnRunId),
   );
 }
 
