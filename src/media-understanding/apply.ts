@@ -225,22 +225,20 @@ export async function applyMediaUnderstanding(params: {
           }
           ctx.media = facts;
         }
-        if (originalUserText) {
-          ctx.CommandBody = originalUserText;
-          ctx.RawBody = originalUserText;
-        } else {
-          ctx.CommandBody = transcript;
-          ctx.RawBody = transcript;
-        }
-        const audioCfg = cfg.tools?.media?.audio;
-        const echoTranscript = formatAudioTranscripts(
-          audioOutputs.filter((output) => media[output.attachmentIndex]?.source !== "quote"),
+        // Quoted audio is someone else's speech: context for the agent, never the sender's command.
+        const senderOutputs = audioOutputs.filter(
+          (output) => media[output.attachmentIndex]?.source !== "quote",
         );
-        if (audioCfg?.echoTranscript && echoTranscript) {
+        const senderTranscript =
+          senderOutputs.length > 0 ? formatAudioTranscripts(senderOutputs) : "";
+        ctx.CommandBody = originalUserText ?? senderTranscript;
+        ctx.RawBody = originalUserText ?? senderTranscript;
+        const audioCfg = cfg.tools?.media?.audio;
+        if (audioCfg?.echoTranscript && senderTranscript) {
           await sendTranscriptEcho({
             ctx,
             cfg,
-            transcript: echoTranscript,
+            transcript: senderTranscript,
             format: audioCfg.echoFormat ?? DEFAULT_ECHO_TRANSCRIPT_FORMAT,
           });
         }

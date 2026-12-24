@@ -526,6 +526,44 @@ describe("applyMediaUnderstanding", () => {
     ).toEqual([]);
   });
 
+  // A quoted voice note is someone else's speech. It is context, never the sender's command.
+  it.each([
+    { name: "only quoted speech", own: false, command: "" },
+    { name: "own and quoted speech", own: true, command: "heard own.ogg" },
+  ])(
+    "keeps quoted audio out of a captionless message's command: $name",
+    async ({ own, command }) => {
+      const content = createSafeAudioFixtureBuffer(2048);
+      const quoted = {
+        ...(await attachment("quoted.ogg", content, "audio/ogg")),
+        source: "quote" as const,
+      };
+      const ctx: MsgContext = {
+        ...mediaCtx(
+          [...(own ? [await attachment("own.ogg", content, "audio/ogg")] : []), quoted],
+          "history: $catchup",
+        ),
+        RawBody: "",
+        CommandBody: "",
+        BodyForAgent: "",
+      };
+
+      await applyAudio(ctx, async ({ fileName }) => ({ text: `heard ${fileName}` }), {
+        cfg: mediaConfig({
+          audio: { enabled: true, attachments: { mode: "all", maxAttachments: 2 } },
+          models: [{ provider: "groq", model: "whisper-large-v3-turbo", capabilities: ["audio"] }],
+        }),
+      });
+
+      expect(ctx.BodyForAgent).toContain("heard quoted.ogg");
+      expect(ctx).toMatchObject({
+        CommandBody: command,
+        RawBody: command,
+        BodyForCommands: command,
+      });
+    },
+  );
+
   it("keeps a captionless image's command empty instead of using the channel envelope", async () => {
     const ctx: MsgContext = {
       ...mediaCtx([await attachment("photo.jpg", "image-bytes", "image/jpeg")], "user: $catchup"),
