@@ -82,7 +82,8 @@ export function registerCronListCommand(cron: Command) {
             return;
           }
           const deliveryPreviews = coerceCronDeliveryPreviews(res);
-          printCronList(res.jobs, defaultRuntime, { deliveryPreviews });
+          const schedulerDisabled = await warnIfCronSchedulerDisabled(opts);
+          printCronList(res.jobs, defaultRuntime, { deliveryPreviews, schedulerDisabled });
         } catch (err) {
           handleCronCliError(err);
         }

@@ -16,6 +16,7 @@ import {
   withPluginRuntimeGatewayContextResolver as withinGateway,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   buildTalkTestProviderConfig,
   readTalkTestProviderApiKey,
@@ -244,7 +245,7 @@ describe("hosted lifecycle Gateway dispatch", () => {
     });
   });
 
-  it("keeps cron and detached subagent cleanup on their Gateway with lifecycle preconditions", async () => {
+  it("keeps cron and detached subagent cleanup on their Gateway for non-admin owners with lifecycle preconditions", async () => {
     const deletions: unknown[] = [];
     let current: GatewayRequestContext | undefined = createGateway({
       "sessions.delete": ({ params, respond }) => {
@@ -254,13 +255,20 @@ describe("hosted lifecycle Gateway dispatch", () => {
     })();
     const resolveGatewayContext = () => current;
     await withinGateway(resolveGatewayContext, () =>
-      expect(
-        deleteCronSessionViaGateway({
-          agentSessionKey: "agent:main:cron:job:run:one",
-          sessionId: "cron-session",
-          lifecycleRevision: "cron-revision",
-        }),
-      ).resolves.toBe(true),
+      withOperatorToolGatewayAuthority(
+        {
+          authenticatedUserProfile: gatewayProfile(ensureProfileForEmail("owner@example.test").id),
+          scopes: ["operator.write"],
+        },
+        () =>
+          expect(
+            deleteCronSessionViaGateway({
+              agentSessionKey: "agent:main:cron:job:run:one",
+              sessionId: "cron-session",
+              lifecycleRevision: "cron-revision",
+            }),
+          ).resolves.toBe(true),
+      ),
     );
     await expect(cleanupChild(resolveGatewayContext)).resolves.toBe("deleted");
     expect(deletions).toMatchObject([
