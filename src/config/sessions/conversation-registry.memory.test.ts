@@ -127,8 +127,14 @@ describe("memory conversation registry", () => {
 
   it("registers an address catalogue without manufacturing a session", async () => {
     const identity = address("catalogue");
-    await register([identity], 1);
-    expect(await read(identity.conversationRef)).toHaveProperty("target", "reef:catalogue");
+    await register([{ ...identity, label: "Ivan" }], 1);
+    await register([identity], 2);
+    expect(await read(identity.conversationRef)).toMatchObject({
+      target: "reef:catalogue",
+      label: "Ivan",
+    });
+    await register([{ ...identity, label: "Vanya" }], 3);
+    expect(await read(identity.conversationRef)).toHaveProperty("label", "Vanya");
     expect(readOwner().listSessions(authority)).toEqual([]);
   });
 

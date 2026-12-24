@@ -36,6 +36,7 @@ For a remote Gateway, connect over [SSH or Tailscale](/gateway/remote). You do n
 ### History
 
 - Scroll up to load older messages.
+- Everyone who can read this session can see messages the agent sends with the message tool, even during a private subagent completion. For another chat, WebChat shows the recipient when known, the channel, the sent text, and file names, not the files themselves.
 - Very long messages load shortened first, then in full. `[chat.history omitted: message too large]` marks a message that is too large to show.
 - Compaction appears as a divider. Earlier messages stay readable.
 - Select the time on a finished reply to see its statistics. Generation speed (`tok/s`) appears only for supported local models.

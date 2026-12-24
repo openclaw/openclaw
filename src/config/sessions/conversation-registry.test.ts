@@ -342,9 +342,11 @@ describe("conversation registry", () => {
     expect(original).toHaveProperty("role", "primary");
     const hint = {
       ...routedEntry("session", "telegram:group:@roomname", "telegram", 101),
+      label: "Weekend plans",
       chatType: "direct" as const,
     };
     await upsertSessionEntry(scope, hint);
+    expect((await list({ channel: "telegram" }))[0]?.label).toBeUndefined();
     expect((await primary(scope, "session"))?.conversationRef).toBe(original!.conversationRef);
     await upsertSessionEntry(scope, { ...hint, chatType: "group", updatedAt: 102 });
     expect(await primary(scope, "session")).toMatchObject({

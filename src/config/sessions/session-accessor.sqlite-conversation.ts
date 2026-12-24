@@ -270,7 +270,7 @@ export function upsertConversationIdentities(
           thread_id: eb.ref("excluded.thread_id"),
           native_channel_id: eb.ref("excluded.native_channel_id"),
           native_direct_user_id: eb.ref("excluded.native_direct_user_id"),
-          label: eb.ref("excluded.label"),
+          label: eb.fn.coalesce("excluded.label", "conversations.label"),
           metadata_json: eb.ref("excluded.metadata_json"),
           updated_at: updatedAt,
         })),

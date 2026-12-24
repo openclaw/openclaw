@@ -10,7 +10,6 @@ import {
   validateMessageActionParams,
   validateSendParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import {
   durableMessageBatchMayHaveReachedRecipient,
   sendDurableMessageBatchCore,
@@ -24,6 +23,7 @@ import { createChannelPartialDeliveryError } from "../../channels/turn/partial-d
 import { createOutboundSendDeps } from "../../cli/deps.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { resolveOutboundChannelPlugin } from "../../infra/outbound/channel-resolution.js";
+import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
 import { resolveImplicitMessageActionTarget } from "../../infra/outbound/message-action-normalization.js";
 import {
   hydrateAttachmentParamsForAction,
@@ -333,13 +333,19 @@ export const sendHandlers: GatewayRequestHandlers = {
                     Boolean(trustedContext.messageActionAuthorization?.scheduled)),
               };
               let payload: unknown;
-              let deliveredPayloads: readonly ReplyPayload[] | undefined;
+              let delivered: Extract<MessageActionResult, { kind: "send" }> | undefined;
               const useMessageRunner = request.action === "send" || canonicalAction;
               if (useMessageRunner || scopedRead || messageAuthority.assertScheduledWriteCurrent) {
                 const { runMessageAction } =
                   await import("../../infra/outbound/message-action-runner.js");
+                const displayCaller = client?.internal?.messageToolDisplayCaller;
                 const result = await runMessageAction({
                   ...actionContext,
+                  displayMessageToolSend: Boolean(
+                    displayCaller &&
+                    displayCaller.agentId === agentId &&
+                    displayCaller.sessionKey === sessionKey,
+                  ),
                   sourceReplySessionKey,
                   gatewayOwnedDelivery: true,
                   actionOrigin:
@@ -355,7 +361,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                 });
                 payload = result.payload;
                 if (result.kind === "send" && result.deliveredPayloads?.length) {
-                  deliveredPayloads = result.deliveredPayloads;
+                  delivered = result;
                 }
                 if (result.kind === "action") {
                   settleMutation?.(channel, accountId, result.toolResult);
@@ -385,8 +391,10 @@ export const sendHandlers: GatewayRequestHandlers = {
                 context,
                 mirror: {
                   ...sourceReplyMirror,
+                  sentTo: delivered?.sentTo,
+                  mediaAccess,
                   deliveredPayload: payload,
-                  ...(deliveredPayloads ? { deliveredPayloads } : {}),
+                  deliveredPayloads: delivered?.deliveredPayloads,
                 },
               });
               return request.action === "download-file"

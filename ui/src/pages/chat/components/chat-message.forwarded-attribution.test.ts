@@ -459,3 +459,38 @@ it.each(["loaded", "fetched"] as const)("keeps viewer identity out of %s replies
   });
   expect(resolve("original")).toMatchObject({ senderLabel: "Message", text: message.content });
 });
+
+it.each([
+  ["telegram", "Ivan", "To Ivan · Telegram"],
+  ["telegram", undefined, "To another chat · Telegram"],
+])("keeps the %s recipient on its own bubble (%s)", (channel, recipient, label) => {
+  const groups = groupMessages([
+    narration("Sent", 1000, {
+      idempotencyKey: "run:message-tool:fingerprint:call",
+      openclawDeliveryMirror: { kind: "message-tool-send", channel, recipient },
+    }),
+    narration("Second", 1500, {
+      idempotencyKey: "run:message-tool:second:call2",
+      openclawDeliveryMirror: { kind: "message-tool-send", channel: "telegram", recipient: "Anna" },
+    }),
+    narration("Ordinary", 2000, { __openclaw: { runId: "run" } }),
+  ]).filter((item) => item.kind === "group");
+  expect(groups).toHaveLength(3);
+  for (const group of groups.slice(0, 2)) {
+    group.replyToSender = { name: "You", id: "owner" };
+  }
+  const frames = coalesceAgentRunFrames(groups).filter((item) => item.kind === "agent-run-frame");
+  expect(frames).toHaveLength(3);
+  const sent = renderFrame(expectDefined(frames[0], "outbound send"));
+  expect(text(attributionSelector)).toBe(label);
+  expect(container.querySelectorAll(".chat-reply-attribution")).toHaveLength(1);
+  expect(query(".chat-group--sender-tint")).not.toBeNull();
+  sent.unmount();
+  const second = renderFrame(expectDefined(frames[1], "second send"));
+  expect(text(attributionSelector)).toBe("To Anna · Telegram");
+  second.unmount();
+  renderFrame(expectDefined(frames[2], "ordinary reply"));
+  expect(
+    query(".chat-reply-attribution, .chat-group--sender-tint, .chat-group--forwarded"),
+  ).toBeNull();
+});

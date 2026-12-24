@@ -105,6 +105,7 @@ export type SessionTranscriptUpdateMode = "inline" | "file-only" | "none";
 type InternalSessionTranscriptDeliveryMirror =
   | SessionTranscriptDeliveryMirror
   | SubagentCompletionDirectDeliveryMirror
+  | { kind: "message-tool-send"; channel?: string; recipient?: string }
   | {
       kind: "message-tool-source-reply";
       final: boolean;

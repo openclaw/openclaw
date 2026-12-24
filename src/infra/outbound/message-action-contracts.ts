@@ -107,6 +107,7 @@ export type MessageActionInput = Pick<
   agentId?: string;
   /** @internal The Gateway owns this call and may use its active gateway-mode adapter directly. */
   gatewayOwnedDelivery?: boolean;
+  displayMessageToolSend?: boolean;
   /** @internal Bypass provider-native action dispatch so core durable delivery owns the send. */
   forceCoreDelivery?: boolean;
   /** @internal Vets the session route this send resolved; throwing stops the send before any post. */
@@ -166,6 +167,7 @@ export type MessageActionResult =
       normalization?: MessageActionNormalization;
       deliveredText?: string;
       deliveredPayloads?: ReplyPayload[];
+      sentTo?: { sessionKey?: string; target: string; displayName?: string; threadId?: string };
       toolResult?: AgentToolResult<unknown>;
       sendResult?: MessageSendResult;
       sessionRoute?: { sessionKey: string; threadId?: string };

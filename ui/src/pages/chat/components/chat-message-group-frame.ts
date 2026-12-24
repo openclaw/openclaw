@@ -1,3 +1,4 @@
+import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
@@ -7,6 +8,7 @@ import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.t
 import { formatSenderLabel } from "../../../lib/chat/sender-label.ts";
 import { gatewayClientKind } from "../../../lib/gateway-client-kind.ts";
 import { resolveIdentityHue } from "../../../lib/identity-avatar.ts";
+import { formatSessionChannelLabel } from "../../../lib/session-display.ts";
 import { DEFAULT_AGENT_ID } from "../../../lib/sessions/session-key.ts";
 import {
   assistantMessageCanOwnTurnActions,
@@ -118,11 +120,27 @@ export function prepareMessageGroupFrame(
   const isOwnGroup = isOwnSenderGroup(group, opts.userId);
   const isPeerGroup =
     normalizedRole === "user" && Boolean(opts.userId && group.sender) && !isOwnGroup;
+  const row = asRecord(group.messages[0]?.message);
+  const marker = asRecord(row?.openclawDeliveryMirror);
+  const sentLabel =
+    row?.role === "assistant" &&
+    marker?.kind === "message-tool-send" &&
+    typeof marker.channel === "string"
+      ? t("chat.messages.sentTo", {
+          recipient:
+            typeof marker.recipient === "string"
+              ? marker.recipient
+              : t("chat.messages.anotherChat"),
+          channel: formatSessionChannelLabel(marker.channel),
+        })
+      : undefined;
   const forwardedSource = hasForwardedSource(group);
   const isForwarded = normalizedRole === "assistant" && forwardedSource;
-  const replyLine = opts.frameContent
-    ? (opts.frameReplyLine ?? NO_REPLY_LINE)
-    : resolveGroupReplyLine(group, opts.resolveReplyPreview);
+  const replyLine = sentLabel
+    ? NO_REPLY_LINE
+    : opts.frameContent
+      ? (opts.frameReplyLine ?? NO_REPLY_LINE)
+      : resolveGroupReplyLine(group, opts.resolveReplyPreview);
   const ownIdentity =
     group.sender?.identity ??
     (normalizedRole === "assistant"
@@ -193,12 +211,12 @@ export function prepareMessageGroupFrame(
   const hasUserFooterActions =
     normalizedRole === "user" &&
     ((opts.onRewind && !opts.rewindDisabled) || hasMessageActionButtons(footerActionDetails, opts));
-  const senderHue =
-    isForwarded && sourceSessionKey
-      ? resolveIdentityHue({ id: sourceSessionKey })
-      : isPeerGroup && group.sender
-        ? resolveIdentityHue(group.sender)
-        : null;
+  const tintId = sentLabel ?? (isForwarded ? sourceSessionKey : undefined);
+  const senderHue = tintId
+    ? resolveIdentityHue({ id: tintId })
+    : isPeerGroup && group.sender
+      ? resolveIdentityHue(group.sender)
+      : null;
   const pendingSend = preparedMessages.at(-1)?.pendingSend ?? null;
   const waitingForPlacement =
     opts.queuedMessageAction?.id === pendingSend?.id &&
@@ -228,6 +246,7 @@ export function prepareMessageGroupFrame(
     assistantName,
     isOwnGroup,
     isPeerGroup,
+    sentLabel,
     forwardedSource,
     isForwarded,
     replyLine,
@@ -268,7 +287,7 @@ export function prepareMessageGroupFrame(
         "chat-group--turn-block": isTurnBlock,
         "chat-group--latest-assistant": opts.latestAssistant,
         "chat-group--peer": isPeerGroup,
-        "chat-group--forwarded": isForwarded,
+        "chat-group--forwarded": isForwarded || Boolean(sentLabel),
         "chat-group--sender-tint": senderHue !== null,
         "chat-group--reply": holdsReplyRow,
         "chat-group--frame-fragment": opts.frameFooter === false,

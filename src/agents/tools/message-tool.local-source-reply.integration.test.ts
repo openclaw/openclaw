@@ -596,14 +596,17 @@ it.each([
   {
     name: "different recipient",
     receipt: { ok: true, messageId: "elsewhere", channelId: "99999" },
-    stored: 0,
+    stored: 1,
   },
 ])("does not complete the stored source turn for $name", async ({ args, receipt, stored }) => {
   await withLocalSource("automatic", async ({ tool, scope, handleAction }) => {
     handleAction.mockResolvedValue(jsonResult(receipt));
     await tool.execute("not-final", { action: "send", message: "60", final: true, ...args });
-    const progress = { openclawDeliveryMirror: { final: false } };
-    expect(await assistantMessages(scope)).toMatchObject(stored ? [progress] : []);
+    const marker =
+      args?.final === false ? { final: false } : { kind: "message-tool-send", channel: "discord" };
+    expect(await assistantMessages(scope)).toMatchObject(
+      stored ? [{ openclawDeliveryMirror: marker }] : [],
+    );
     await expectPendingHistory(scope, true);
   });
 });
