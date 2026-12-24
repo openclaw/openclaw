@@ -630,7 +630,9 @@ describe("config cli", () => {
         let output = "";
         try {
           const initial = parseCliProfileArgs(["node", "openclaw", ...profileFlag.split(" ")]);
-          if (!initial.ok || !initial.profile) throw new Error("expected initial profile selector");
+          if (!initial.ok || !initial.profile) {
+            throw new Error("expected initial profile selector");
+          }
           applyCliProfileEnv({ profile: initial.profile });
           await expect(runConfigCommand(["config", "validate"])).rejects.toThrow(ExitError);
           expectErrorIncludes(
@@ -651,7 +653,9 @@ describe("config cli", () => {
             .replace(/^openclaw\s+/u, "")
             .split(/\s+/) ?? [];
         const parsed = parseCliProfileArgs(["node", "openclaw", ...rerun]);
-        if (!parsed.ok || !parsed.profile) throw new Error("expected rerun profile selector");
+        if (!parsed.ok || !parsed.profile) {
+          throw new Error("expected rerun profile selector");
+        }
         vi.stubEnv("HOME", home);
         vi.stubEnv("OPENCLAW_PROFILE", "work");
         vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, ".openclaw-work"));
