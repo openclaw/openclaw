@@ -1055,8 +1055,8 @@ it.each([
   expect(createRun).not.toHaveBeenCalled();
 });
 
-it.each(["matching", "replaced", "history unavailable", "cleanup failed", "trial started"])(
-  "handles a refused tagged restart with the pending trial %s",
+it.each(["json", "tty", "replaced", "history unavailable", "cleanup failed", "trial started"])(
+  "handles a refused tagged restart (%s)",
   async (scenario) => {
     install.kind = "package";
     const before = { version: "2026.12.18", sha: "b".repeat(40) };
@@ -1102,9 +1102,13 @@ it.each(["matching", "replaced", "history unavailable", "cleanup failed", "trial
       ok: false,
       code: "launcher-node-unavailable",
     }));
+    const interactive = scenario === "tty";
+    vi.spyOn(terminal, "isTerminalInteractive").mockReturnValue(interactive);
+    const select = vi.spyOn(prompts, "select").mockResolvedValue("dismiss");
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
     const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
     const update = runReleaseUpdateCli({
-      json: true,
+      json: !interactive,
       restart: true,
       runningRoot: root,
       tag: "2026.12.19",
@@ -1125,7 +1129,7 @@ it.each(["matching", "replaced", "history unavailable", "cleanup failed", "trial
       }
       return;
     }
-    if (scenario !== "matching") {
+    if (scenario !== "json" && !interactive) {
       const failed = scenario === "cleanup failed";
       await expect(update).rejects.toThrow(
         failed
@@ -1145,6 +1149,13 @@ it.each(["matching", "replaced", "history unavailable", "cleanup failed", "trial
     await update;
     expect(process.exitCode).toBe(1);
     expect(await releaseStore.readTrial()).toBeNull();
+    if (interactive) {
+      expect(error).toHaveBeenCalledWith(
+        expect.stringMatching(/Restart the Gateway.*Node.js.*retry/i),
+      );
+      expect(select).not.toHaveBeenCalled();
+      return;
+    }
     expect(json).toHaveBeenCalledWith(
       expect.objectContaining({
         runId: run.runId,

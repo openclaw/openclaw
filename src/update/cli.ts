@@ -387,7 +387,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       ? await requestGatewayUpdate(target, opts, deadline, undefined, channelWritten)
       : null;
   let record: UpdateRunRecord | undefined;
-  let followedActivation = request !== null;
+  let gatewayReplied = request !== null;
   let expiredBeforeRestart = false;
   let lastLine = "";
   const logProgress = (run: UpdateRunRecord) => {
@@ -425,10 +425,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           throw error;
         },
       );
+      // A refused restart already gives the operator a recovery step. Don't prompt for local diagnostics.
+      gatewayReplied = restart !== null;
       if (restart && "runId" in restart) {
         record = restart;
       } else if (restart) {
-        followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
         record = await followRun(record.runId, restart, logProgress, deadline, record);
         if (record && releaseAdmission) {
@@ -471,7 +472,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       defaultRuntime.error(overrideWarning);
     }
     const service =
-      followedActivation || expiredBeforeRestart
+      gatewayReplied || expiredBeforeRestart
         ? undefined
         : await readGatewayServiceState(resolveGatewayService(), { env: process.env }).catch(
             () => undefined,
@@ -482,7 +483,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         ? `OpenClaw ${record.after?.version} is prepared but not active: no Gateway service is installed. Start the Gateway with ${formatCliCommand("openclaw gateway run")}, or stop and rerun it if it is already running.`
         : !opts.restart
           ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
-          : followedActivation
+          : gatewayReplied
             ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
             : expiredBeforeRestart
               ? "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result."
@@ -493,7 +494,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     if (record.status === "failed" || record.status === "rolled-back") {
       defaultRuntime.error(summary);
       if (
-        !followedActivation &&
+        !gatewayReplied &&
         !opts.yes &&
         record.reason !== "interrupted" &&
         isTerminalInteractive() &&
