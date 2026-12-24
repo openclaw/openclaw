@@ -160,13 +160,16 @@ Every state is durable and restart-safe. Local access works throughout.
 - `openclawId.status` adds `protocol: { active, offered }` and
   `upgrade: null | { state, hostname, impact }`. `impact` counts owner devices, members,
   nodes, pending invites and automations that will pause.
-- Setup actions (`setup_key`, `setup_prepare`, `setup_commit`, `setup_resume`) accept the
-  upgrade: when a v1 link exists, `setup_key` reuses its hostname, and `setup_commit` produces
+- Setup actions (`setup_key`, `setup_prepare`, `setup_commit`) accept the upgrade: when a v1
+  link exists, `setup_key` reuses its hostname, and `setup_commit` produces
   the handover. They accept the local operator, or a verified personal sign-in whose current role
   is admin, on one authenticated connection. The role is checked again right before the switch is
   saved. Only the account that owns the v1 claw can approve the binding.
+- After an interruption, read `upgrade.state` from `openclawId.status`. The Gateway finishes a
+  recorded switch itself. An attempt that never reached the switch is discarded, so start again
+  with `setup_key`. `setup_resume` is only for unfinished first-time setup; upgrades refuse it.
 - `openclawId.formerPeople` returns the snapshot for the reconnect screen; it is cleared when
-  the owner dismisses it.
+  the owner dismisses it, which only the local operator can do.
 - CLI: `openclaw id status` shows the offered upgrade and its progress. The flow itself runs
   in the Control UI, because saving the kit and confirming the binding need a browser.
 
