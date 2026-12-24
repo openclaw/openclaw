@@ -48,9 +48,9 @@ public enum DashboardRouteMap {
         }
         if let fragment {
             guard fragment.hasPrefix("#"),
-                  let encoded = URLComponents(string: fragment, encodingInvalidCharacters: false)?.percentEncodedFragment
+                  let value = URLComponents(string: fragment, encodingInvalidCharacters: false)?.percentEncodedFragment
             else { return nil }
-            components.percentEncodedFragment = encoded
+            components.percentEncodedFragment = value
         }
         let basePath = components.percentEncodedPath.hasSuffix("/")
             ? components.percentEncodedPath : components.percentEncodedPath + "/"

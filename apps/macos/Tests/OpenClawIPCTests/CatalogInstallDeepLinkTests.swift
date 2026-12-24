@@ -8,14 +8,16 @@ final class CatalogInstallDeepLinkTests: XCTestCase {
         let url = try XCTUnwrap(URL(
             string: "openclaw://reef/invite?reefInvite=https%3A%2F%2Freef.test%2Finvite%23from%3Dleo%26to%3Dmira%26invite%3Dexample"))
         let fragment = try XCTUnwrap(DeepLinkHandler.reefInviteFragment(url))
+        let dashboard = try XCTUnwrap(URL(string: "https://my.example.test/control/"))
         let destination = try XCTUnwrap(DashboardRouteMap.dashboardURL(
             byAppendingSameAppPath: "/settings/channels", fragment: fragment,
-            to: try XCTUnwrap(URL(string: "https://my.example.test/control/"))))
+            to: dashboard))
         XCTAssertEqual(destination.host, "my.example.test")
         XCTAssertEqual(destination.path, "/control/settings/channels")
         XCTAssertNil(destination.query)
-        XCTAssertEqual(destination.fragment, "reefInvite=https%3A%2F%2Freef.test%2Finvite%23from%3Dleo%26to%3Dmira%26invite%3Dexample")
-        XCTAssertNil(try DeepLinkHandler.reefInviteFragment(XCTUnwrap(URL(string: url.absoluteString + "&gatewayUrl=other"))))
+        XCTAssertEqual(destination.fragment, url.query)
+        let extra = try XCTUnwrap(URL(string: url.absoluteString + "&gatewayUrl=other"))
+        XCTAssertNil(DeepLinkHandler.reefInviteFragment(extra))
     }
 
     func testClawHubLinkOpensTheMatchingCatalogPage() throws {
