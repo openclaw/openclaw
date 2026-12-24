@@ -31,7 +31,15 @@ it("applies manifest policies before built-in provider normalization", () => {
   expect(staticId("google-vertex", "pro", policies)).toBe("gemini-3.1-pro-preview");
 });
 
+it("preserves hosted Helium without changing native Google aliases", () => {
+  for (const provider of ["google", "google-vertex", "google-gemini-cli"]) {
+    expect(configuredId(provider, "gemini-4-helium")).toBe("gemini-helium");
+  }
+  expect(configuredId("openrouter", "google/gemini-4-helium")).toBe("google/gemini-4-helium");
+});
+
 it.each([
+  ["gemini-4-helium", "gemini-4-helium"],
   ["gemini-3-pro-preview", "gemini-3.1-pro-preview"],
   ["gemma-4-26b", "gemma-4-26b-a4b-it"],
 ])("normalizes gateway-prefixed Google catalog ref %s", (model, expected) => {

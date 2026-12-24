@@ -1,6 +1,7 @@
 import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import {
   normalizeGooglePreviewModelId,
+  normalizeHostedGoogleModelId,
   normalizeTogetherModelId,
 } from "@openclaw/model-catalog-core/provider-model-id-normalize";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
@@ -75,8 +76,11 @@ const GOOGLE_PROVIDER_IDS = new Set(["google", "google-gemini-cli", "google-vert
 
 /** Applies existing Google/Together model fixes while preserving literal catalog namespaces. */
 export function normalizeProviderCatalogModelIdForConfig(provider: string, model: string): string {
-  if (GOOGLE_PROVIDER_IDS.has(provider) || model.startsWith("google/")) {
+  if (GOOGLE_PROVIDER_IDS.has(provider)) {
     return normalizeGooglePreviewModelId(model);
+  }
+  if (model.startsWith("google/")) {
+    return normalizeHostedGoogleModelId(model);
   }
   return provider === "together" ? normalizeTogetherModelId(model) : model;
 }

@@ -68,6 +68,25 @@ it.each(["opus", "sonnet"])("defaults %s without taking over an authored alias",
   expect(defaultModels(structuredClone(models))).toEqual(models);
 });
 
+it("keeps hosted Helium settings separate from Google's retired model alias", () => {
+  const hosted = "openrouter/google/gemini-4-helium";
+  const native = "google/gemini-4-helium";
+  const settings = { alias: "hosted", params: { temperature: 0.4 } };
+  const defaults = {
+    model: { primary: hosted, fallbacks: [native] },
+    models: { [hosted]: structuredClone(settings), [native]: { alias: "direct" } },
+  };
+  expect(applyModelDefaults({ agents: { defaults } }).agents?.defaults).toEqual({
+    model: { primary: hosted, fallbacks: ["google/gemini-helium"] },
+    models: { [hosted]: settings, "google/gemini-helium": { alias: "direct" } },
+  });
+  const config = providerConfig("openrouter", { id: "google/gemini-4-helium", maxTokens: 1234 });
+  expect(applyModelDefaults(config).models?.providers?.openrouter?.models?.[0]).toMatchObject({
+    id: "google/gemini-4-helium",
+    maxTokens: 1234,
+  });
+});
+
 it("preserves an authored Gemini alias and explicit Argon primary alongside Carbon", () => {
   const defaults = {
     model: { primary: "google/gemini-4-argon", fallbacks: ["google/gemini-helium"] },
