@@ -37,6 +37,8 @@ import { projectMcpCallToolResult } from "./mcp-content.js";
 import { followMcpTask } from "./mcp-task-background.js";
 import { createFollowedMcpTask, describeUnconfirmedMcpStop } from "./mcp-task.js";
 import { createAgentRunRestartAbortError } from "./run-termination.js";
+import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -161,6 +163,48 @@ it.each(["finishes", "stopped", "unconfirmed", "restarting", "shutting down"] as
     });
   },
 );
+
+it("tells a child chat whose parent awaits its report to yield", async () => {
+  await withOpenClawTestState({ label: "mcp-task-child" }, async () => {
+    const sessionKey = "agent:main:dashboard:mcp-child";
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey },
+      { sessionId: "mcp-child", updatedAt: Date.now() },
+    );
+    const run = createSubagentRunRecord({
+      runId: "child-run",
+      childSessionKey: sessionKey,
+      childAgentId: "main",
+      expectsCompletionMessage: true,
+    });
+    subagentRuns.set(run.runId, run);
+    const result = createDeferredCore<Awaited<ReturnType<McpFollowedTask["settle"]>>>();
+    const started = await followMcpTask(
+      {
+        agentId: "main",
+        sessionKey,
+        scopeKey: sessionKey,
+        backgroundMs: 1,
+        sessionsYieldAvailabilityRef: { value: true },
+      },
+      { cancel: async () => {}, settle: () => result.promise },
+      {
+        serverName: "research",
+        toolName: "report",
+        label: "report",
+        waits: false,
+        acquireLease: () => () => {},
+      },
+    );
+    const text = JSON.stringify(started);
+    expect(text).toContain("call sessions_yield now");
+    expect(text).not.toContain("end this turn");
+    subagentRuns.delete(run.runId);
+    result.resolve({ content: [] });
+    await expect.poll(() => listRunningSessions()).toEqual([]);
+  });
+});
 
 it("stops a script whose call moves to the background", async () => {
   await withOpenClawTestState({ label: "mcp-task-script" }, async () => {

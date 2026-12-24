@@ -29,7 +29,7 @@ import { maybeNotifyOnExit, prepareExecExitNotification } from "./bash-tools.exe
 import {
   buildExecRuntimeErrorOutcome,
   EXEC_MANUAL_COLLECTION_FOLLOW_UP,
-  hasExitWake,
+  describeExitWake,
   type ExecProcessOutcome,
 } from "./bash-tools.exec-output.js";
 import { resolveExecNotificationDefaults } from "./bash-tools.exec-request-preparation.js";
@@ -190,7 +190,12 @@ export async function followMcpTask(
   };
   const settled = createDeferredCore<McpTaskResult>();
   void settled.promise.catch(() => undefined);
-  await prepareExecExitNotification(session, false, false, defaults.sessionKey);
+  await prepareExecExitNotification(
+    session,
+    false,
+    defaults.sessionsYieldAvailabilityRef?.value === true,
+    defaults.sessionKey,
+  );
   const follow = async () => {
     const releaseLease = call.acquireLease();
     try {
@@ -251,11 +256,10 @@ export async function followMcpTask(
   const yielded = createDeferredCore<McpTaskResult>();
   const yieldToBackground = () => {
     markBackgrounded(session);
+    const exitWake = describeExitWake(session);
     const notice = [
       `The MCP server is still working on this call; it now runs in the background as session ${session.id}.`,
-      hasExitWake(session)
-        ? "Its result starts a new turn in this conversation when it is ready. If only waiting remains, end this turn now."
-        : EXEC_MANUAL_COLLECTION_FOLLOW_UP,
+      exitWake ? `${exitWake} now.` : EXEC_MANUAL_COLLECTION_FOLLOW_UP,
       "Do not call the tool again for the same result.",
       "Use process poll, log or kill with that session to check on it or cancel it.",
     ].join(" ");
