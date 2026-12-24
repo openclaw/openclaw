@@ -170,6 +170,11 @@ else if (!process.argv.at(-1).startsWith("openclaw@")) {
         hasCredential: false,
         providerKey: "synthetic-local-provider",
       });
+      expect(
+        (await fs.readdir(directory)).filter((entry) =>
+          entry.startsWith("openclaw-native-admission-"),
+        ),
+      ).toEqual([]);
     } finally {
       server.close();
       await once(server, "close");

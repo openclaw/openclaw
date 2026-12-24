@@ -13,7 +13,7 @@ parentPort.on("message", (message) => {
 const samples = [];
 parentPort.postMessage({ type: "ready" }, []);
 while (!controller.signal.aborted) {
-  const startedAtMs = Date.now();
+  const startedAtMs = performance.timeOrigin + performance.now();
   const started = performance.now();
   let status = 0;
   let errorName;
@@ -26,12 +26,14 @@ while (!controller.signal.aborted) {
   }
   samples.push({
     startedAtMs,
-    finishedAtMs: Date.now(),
+    finishedAtMs: performance.timeOrigin + performance.now(),
     ms: performance.now() - started,
     status,
     ...(errorName ? { error: errorName } : {}),
   });
-  await delay(10);
+  if (workerData.intervalMs > 0) {
+    await delay(workerData.intervalMs);
+  }
 }
 parentPort.postMessage({ type: "complete", samples }, []);
 parentPort.close();

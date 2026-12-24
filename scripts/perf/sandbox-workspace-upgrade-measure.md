@@ -20,9 +20,11 @@ creates task-specific containers and images and removes only those resources. Pa
 archive's SHA-256 digest so the measured artifacts cannot change unnoticed.
 
 Both workloads use task-owned Docker client configuration and restricted environments
-for package installation and Gateway processes. The native Docker and rootless
-Podman workload uses the same published Gateway RPC client in both arms. Chat
-timing starts after connection and ends when the run settles. Response history
+for package installation and Gateway processes. Both use the same published
+Gateway RPC client in both arms. Files and chat timings start after connection.
+The Files client runs in the Gateway's network namespace and records each
+request from dispatch until its response arrives. The native Docker and rootless
+Podman chat timing ends when the run settles. Response history
 is verified outside the timed interval.
 It records both verified package digests and checks a seeded file in every
 managed worktree after each measured sample.
@@ -54,7 +56,9 @@ Before the first run, put this acceptance rule in the PR:
   acceptance. An unpatched baseline may have no migration operation; that
   distribution and any absent first-Files overlap are reported as null. Also compare the same first ten seconds
   after readiness in both arms, and health latency during the five subsequent
-  Files requests, retaining only probes that overlap an actual request. The worker keeps sampling while the harness runs synchronous
+  Files requests, retaining only probes that overlap an actual request. During
+  these short requests the worker sends the next health probe immediately after
+  the previous one finishes. The worker keeps sampling while the harness runs synchronous
   Docker inspection commands. Record engine work during prepared Files access
   separately from the initial cutover.
 - Kill the candidate Gateway after Docker has stopped the exact old shared

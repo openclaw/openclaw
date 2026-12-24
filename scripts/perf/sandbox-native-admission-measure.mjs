@@ -77,7 +77,18 @@ assert(
 );
 const output = path.resolve(values.output);
 assert(!existsSync(output));
-const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-native-admission-"));
+let disposeStore;
+await using task = {
+  root: await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-native-admission-")),
+  async [Symbol.asyncDispose]() {
+    if (values.retain) {
+      return;
+    }
+    await disposeStore?.();
+    await fs.rm(this.root, { recursive: true, force: true });
+  },
+};
+const root = task.root;
 const data = path.join(root, "data");
 const proof = path.join(root, "proof");
 const snapshot = path.join(root, "snapshot");
@@ -155,11 +166,18 @@ const engineInfo =
         values["docker-data-root"],
       )
     : JSON.parse(engine(["info", "--format", "json"]));
+async function assertPrivatePodmanStore(info) {
+  assert.equal(info.host.security.rootless, true);
+  assert.equal(await fs.realpath(info.store.graphRoot), await fs.realpath(storageRoot));
+  assert.equal(await fs.realpath(info.store.runRoot), await fs.realpath(storageRunRoot));
+}
 if (backend === "podman") {
-  assert.equal(engineInfo.host.security.rootless, true);
-  assert.equal(await fs.realpath(engineInfo.store.graphRoot), await fs.realpath(storageRoot));
-  assert.equal(await fs.realpath(engineInfo.store.runRoot), await fs.realpath(storageRunRoot));
+  await assertPrivatePodmanStore(engineInfo);
   assert.equal(engine(["ps", "-aq", "--no-trunc"]).trim(), "", "Test engine must be empty");
+  disposeStore = async () => {
+    await assertPrivatePodmanStore(JSON.parse(engine(["info", "--format", "json"])));
+    engine(["system", "reset", "--force"]);
+  };
 }
 const json = (text) => {
   const results = parseJsonOutputValues(text);
@@ -1066,15 +1084,20 @@ for line in sys.stdin:
         owned.add(id);
       }
     }
-  } catch {}
+  } catch (error) {
+    failures.push(error);
+  }
   for (const id of owned) {
     try {
       engine(["rm", "--force", id]);
-    } catch {}
-  }
-  if (!values.retain) {
-    for (const dir of [data, snapshot, proof, ...Object.values(roots)]) {
-      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    } catch (error) {
+      try {
+        if (runtimeIds().includes(id)) {
+          failures.push(error);
+        }
+      } catch {
+        failures.push(error);
+      }
     }
   }
   if (cpuClockClosed) {

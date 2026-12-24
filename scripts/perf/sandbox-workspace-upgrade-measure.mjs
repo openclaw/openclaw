@@ -6,6 +6,7 @@ import { createReadStream, existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
 import { Worker } from "node:worker_threads";
@@ -125,7 +126,60 @@ let proof;
 let gatewayUrl;
 let token;
 let activeHealthSampler;
+let filesPeer;
 let preparationNoticeSeen = false;
+
+const filesClientProgram = String.raw`
+import { createInterface } from "node:readline";
+import { GatewayClient } from "openclaw/plugin-sdk/gateway-runtime";
+let client;
+async function close() {
+  const current = client;
+  client = undefined;
+  await current?.stopAndWait({ timeoutMs: 5000 });
+}
+try {
+  for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+    try {
+      const { action, params } = JSON.parse(line);
+      let result;
+      if (action === "connect") {
+        await close();
+        const ready = Promise.withResolvers();
+        client = new GatewayClient({
+          url: "ws://127.0.0.1:18789",
+          token: process.env.OPENCLAW_GATEWAY_TOKEN,
+          deviceIdentity: null,
+          clientName: "cli",
+          mode: "cli",
+          role: "operator",
+          scopes: ["operator.read"],
+          onHelloOk: ready.resolve,
+          onConnectError: ready.reject,
+        });
+        client.start();
+        const timeout = setTimeout(() => ready.reject(new Error("Files connection timed out")), 30000);
+        try { await ready.promise; } finally { clearTimeout(timeout); }
+      } else if (action === "get") {
+        const startedAtMs = performance.timeOrigin + performance.now();
+        const started = performance.now();
+        const response = await client.request("sessions.files.get", params, { timeoutMs: 600000 });
+        result = { response, ms: performance.now() - started, startedAtMs,
+          finishedAtMs: performance.timeOrigin + performance.now() };
+      } else if (action === "disconnect") {
+        await close();
+      } else if (action !== "ready") {
+        throw new Error("Unknown Files client action");
+      }
+      process.stdout.write("OPENCLAW_FILES " + JSON.stringify({ result }) + "\n");
+    } catch (error) {
+      process.stdout.write("OPENCLAW_FILES " + JSON.stringify({ error: String(error) }) + "\n");
+    }
+  }
+} finally {
+  await close();
+}
+`;
 
 const wrapper = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -176,6 +230,95 @@ const rpc = async (method, params = {}, admin = false) =>
       "--json",
     ]),
   );
+async function filesCall(action, params) {
+  const peer = filesPeer;
+  assert(peer, "Files client is unavailable");
+  await new Promise((resolve, reject) => {
+    peer.child.stdin.write(`${JSON.stringify({ action, params })}\n`, (error) =>
+      error ? reject(error) : resolve(),
+    );
+  });
+  let timeout;
+  try {
+    const read = async () => {
+      for (;;) {
+        const row = await peer.lines.next();
+        assert(!row.done, "Files client exited before replying");
+        if (row.value.startsWith("OPENCLAW_FILES ")) {
+          const message = JSON.parse(row.value.slice("OPENCLAW_FILES ".length));
+          if (message.error) {
+            throw new Error(message.error);
+          }
+          return message.result;
+        }
+      }
+    };
+    return await Promise.race([
+      read(),
+      new Promise((_, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error("Files client deadline")),
+          action === "get" ? 610_000 : 45_000,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+async function startFilesPeer() {
+  const id = docker([
+    "create",
+    "--interactive",
+    "--network",
+    `container:${gatewayContainer}`,
+    "--env",
+    `OPENCLAW_GATEWAY_TOKEN=${token}`,
+    stableImage,
+    "node",
+    "--input-type=module",
+    "--eval",
+    filesClientProgram,
+  ]).trim();
+  owned.add(id);
+  const child = spawn("docker", ["start", "--attach", "--interactive", id], {
+    env: environment,
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  child.stdin.on("error", () => {});
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })[
+    Symbol.asyncIterator
+  ]();
+  filesPeer = { id, child, lines };
+  await filesCall("ready");
+}
+async function stopFilesPeer() {
+  const peer = filesPeer;
+  filesPeer = undefined;
+  if (!peer) {
+    return;
+  }
+  try {
+    if (peer.child.exitCode === null && peer.child.signalCode === null) {
+      const closed = once(peer.child, "exit");
+      peer.child.stdin.end();
+      const timer = setTimeout(() => peer.child.kill("SIGKILL"), 10_000);
+      try {
+        const [code, signal] = await closed;
+        assert.equal(code, 0, `Files client exited ${code}/${signal}`);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  } finally {
+    removeOwnedContainer(peer.id);
+  }
+}
+async function measuredFiles() {
+  const result = await filesCall("get", { sessionKey: sessionKey("main"), path: "notes.md" });
+  assert.equal(result.response.file.content, "shared-notes");
+  return result;
+}
 const list = () => json(cli(["sandbox", "list", "--json"])).containers;
 const sessionKey = (agent) => `agent:${agent}:workspace-upgrade-measure`;
 const pick = (entries, agent) => {
@@ -251,6 +394,9 @@ function launchGateway(label) {
   return ready;
 }
 async function stopGateway(signal = "SIGTERM") {
+  if (filesPeer) {
+    await filesCall("disconnect");
+  }
   const child = gateway;
   gateway = undefined;
   if (!child || child.exitCode !== null || child.signalCode !== null) {
@@ -282,9 +428,9 @@ async function health() {
   await response.arrayBuffer();
   return performance.now() - began;
 }
-async function startHealthSampler() {
+async function startHealthSampler(intervalMs = 10) {
   const worker = new Worker(new URL("./sandbox-workspace-upgrade-health.mjs", import.meta.url), {
-    workerData: { url: `${gatewayUrl}/healthz` },
+    workerData: { url: `${gatewayUrl}/healthz`, intervalMs },
   });
   let resolveReady;
   let rejectReady;
@@ -388,6 +534,7 @@ async function cleanupSample() {
   if (proof) {
     await fs.writeFile(path.join(proof, "release"), "release").catch(() => {});
   }
+  await stopFilesPeer();
   await stopGateway();
   if (gatewayContainer) {
     removeOwnedContainer(gatewayContainer);
@@ -631,6 +778,7 @@ async function fixture(arm, sampleIndex) {
       assert.equal(inspect(saved.id).State.Running, true);
     }
   }
+  await startFilesPeer();
   return { old, privateRuntimes, privatePath, source, sourceIdentity };
 }
 function assertPrivateRuntimes(privateRuntimes, stage, lastUsedSince) {
@@ -695,15 +843,11 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   try {
     readyMs = await launchGateway(`${arm} candidate`);
     readyAtMs = Date.now();
-    const began = performance.now();
-    firstFilesStartedAtMs = Date.now();
-    assert.equal(
-      (await rpc("sessions.files.get", { sessionKey: sessionKey("main"), path: "notes.md" })).file
-        .content,
-      "shared-notes",
-    );
-    firstFilesMs = performance.now() - began;
-    firstFilesFinishedAtMs = Date.now();
+    await filesCall("connect");
+    const firstFiles = await measuredFiles();
+    firstFilesStartedAtMs = firstFiles.startedAtMs;
+    firstFilesMs = firstFiles.ms;
+    firstFilesFinishedAtMs = firstFiles.finishedAtMs;
     await delay(Math.max(0, readyAtMs + 10_000 - Date.now()));
   } finally {
     healthRecords = await sampler.stop();
@@ -836,21 +980,15 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     warmHealthMs.push(await health());
   }
   const preparedCommandStart = commandRecords().length;
-  const preparedSampler = await startHealthSampler();
+  const preparedSampler = await startHealthSampler(0);
   const preparedFilesMs = [];
   const preparedFilesIntervals = [];
   let preparedHealthRecords;
   try {
     for (let index = 0; index < 5; index++) {
-      const began = performance.now();
-      const startedAtMs = Date.now();
-      assert.equal(
-        (await rpc("sessions.files.get", { sessionKey: sessionKey("main"), path: "notes.md" })).file
-          .content,
-        "shared-notes",
-      );
-      preparedFilesMs.push(performance.now() - began);
-      preparedFilesIntervals.push({ startedAtMs, finishedAtMs: Date.now() });
+      const { ms, startedAtMs, finishedAtMs } = await measuredFiles();
+      preparedFilesMs.push(ms);
+      preparedFilesIntervals.push({ startedAtMs, finishedAtMs });
     }
   } finally {
     preparedHealthRecords = await preparedSampler.stop();
@@ -871,13 +1009,8 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   const preparedCommands = commandCounts(preparedRecords);
   await stopGateway();
   const restartMs = await launchGateway(`${arm} restart`);
-  const restartFilesStarted = performance.now();
-  assert.equal(
-    (await rpc("sessions.files.get", { sessionKey: sessionKey("main"), path: "notes.md" })).file
-      .content,
-    "shared-notes",
-  );
-  const restartFilesMs = performance.now() - restartFilesStarted;
+  await filesCall("connect");
+  const restartFilesMs = (await measuredFiles()).ms;
   await assertWorkspace("restart");
   let workspacePreparation;
   if (arm === "after" && values["assert-preparation-status"]) {
