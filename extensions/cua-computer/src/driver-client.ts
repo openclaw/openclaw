@@ -43,8 +43,9 @@ export const ScrollDirection = {
 } as const;
 export type ScrollDirection = (typeof ScrollDirection)[keyof typeof ScrollDirection];
 
-export type CuaDriverSession = Pick<DirectCuaDriverSession, keyof DirectCuaDriverSession> & {
+export type CuaDriverSession = Omit<DirectCuaDriverSession, "shutdownFailure" | "dispose"> & {
   readonly generation: string;
+  dispose(): Promise<void>;
   prepareAvailability?(): Promise<void>;
   prepareExecution?(signal?: AbortSignal, assertAuthority?: () => void): Promise<void>;
   resetAvailabilityCache(): void;
@@ -81,6 +82,7 @@ class DirectCuaDriverSession {
   private startPromise: Promise<void> | undefined;
   private started = false;
   private disposed = false;
+  shutdownFailure?: Error;
 
   constructor(private readonly sdk: CuaDriverSdk) {
     const unrestricted = sdk.SessionPermissionMode.Unrestricted;
@@ -263,7 +265,10 @@ class DirectCuaDriverSession {
     );
   }
 
-  async dispose(): Promise<void> {
+  async dispose(mode: "terminal" | "expired" = "terminal"): Promise<void> {
+    if (this.shutdownFailure) {
+      throw this.shutdownFailure;
+    }
     if (this.disposed) {
       return;
     }
@@ -287,9 +292,19 @@ class DirectCuaDriverSession {
       failure ??= error;
     }
     try {
-      await this.runtime.shutdown();
+      // The direct SDK guarantees idempotent shutdown and drains admitted work.
+      // Retry only that drain, never session operations or desktop input.
+      await this.runtime.shutdown().catch(() => this.runtime.shutdown());
+      if (failure && mode === "terminal") {
+        process.emitWarning("CUA session cleanup failed, but the native runtime shut down.");
+        failure = undefined;
+      }
     } catch (error) {
-      failure ??= error;
+      this.shutdownFailure = new Error(
+        "COMPUTER_DRIVER_UNAVAILABLE: Native desktop shutdown failed. Restart the node host before reopening the desktop.",
+        { cause: error },
+      );
+      failure = this.shutdownFailure;
     }
     try {
       (this.runtime as CuaDriverLike & { uniffiDestroy?: () => void }).uniffiDestroy?.();
@@ -363,6 +378,9 @@ class LazyCuaDriverSession implements CuaDriverSession {
 
   private async requireRuntime(): Promise<DirectCuaDriverSession> {
     const runtime = this.resolveRuntime();
+    if (runtime?.shutdownFailure) {
+      throw runtime.shutdownFailure;
+    }
     if (runtime) {
       return runtime;
     }
@@ -415,10 +433,14 @@ class LazyCuaDriverSession implements CuaDriverSession {
         }
         assertActive();
         try {
-          await runtime.dispose();
+          await runtime.dispose("expired");
         } finally {
-          this.runtime = undefined;
-          this.generation = randomUUID();
+          // Keep a failed drain attached so both subsequent input and final close
+          // see the same refusal. Session errors after a confirmed drain can recover.
+          if (!runtime.shutdownFailure) {
+            this.runtime = undefined;
+            this.generation = randomUUID();
+          }
         }
         assertActive();
         this.runtime = new DirectCuaDriverSession(sdk);
