@@ -259,6 +259,7 @@ it("warns when an agent-local override moves an inherited plan to metered access
     saveModelProviderApiKey({
       provider: "plan",
       apiKey: "synthetic-local-key",
+      agentScopedPaste: true,
       agentId: "work",
       agentDir: path.join(stateDir, "agents", "work", "agent"),
     });

@@ -10,7 +10,7 @@ import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { OpenClawConfigWithLegacyRoster } from "./legacy.roster.js";
 import { resolveAgentModelPrimaryValue } from "./model-input.js";
 import { getConfigResolutionFacts } from "./resolution-facts.js";
-import type { AgentModelConfig } from "./types.agents-shared.js";
+import type { AgentModelConfig, AgentModelOverrideConfig } from "./types.agents-shared.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
 export function hasUtilityModelSeparationMigrationMarker(raw: unknown): boolean {
@@ -86,7 +86,15 @@ function canMaterialize(cfg: unknown): boolean {
   );
 }
 
-function withPrimary(model: AgentModelConfig | undefined, primary: string): AgentModelConfig {
+function withPrimary(model: AgentModelConfig | undefined, primary: string): AgentModelConfig;
+function withPrimary(
+  model: AgentModelOverrideConfig | undefined,
+  primary: string,
+): AgentModelOverrideConfig;
+function withPrimary(
+  model: AgentModelOverrideConfig | undefined,
+  primary: string,
+): AgentModelOverrideConfig {
   return { ...(isRecord(model) ? model : {}), primary };
 }
 

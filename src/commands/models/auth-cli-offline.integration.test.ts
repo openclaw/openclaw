@@ -5,7 +5,6 @@ import fs from "node:fs/promises";
 import { CANCEL_SYMBOL } from "@clack/prompts";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { resolveAgentModelFallbacksOverride } from "../../agents/agent-scope.js";
 import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
 import {
   setAuthProfileOrder,
@@ -16,6 +15,7 @@ import { resolveSessionAuthSelection } from "../../agents/auth-profiles/session-
 import { loadPersistedAuthProfileState } from "../../agents/auth-profiles/state.js";
 import { loadAuthProfileStoreWithoutExternalProfiles } from "../../agents/auth-profiles/store-runtime.js";
 import { resolveApiKeyForProviderCore } from "../../agents/model-auth-provider.js";
+import { resolveConfiguredModelFallbacks } from "../../agents/model-selection-config.js";
 import { registerConfigCli } from "../../cli/config-cli.js";
 import { registerModelsCli } from "../../cli/models-cli.js";
 import { createCliTtyMock } from "../../cli/test-runtime-capture.js";
@@ -166,7 +166,7 @@ it.each(["scalar", "object", "inherited"] as const)(
               api: "openai-completions",
               auth: "api-key",
               apiKey,
-              models: ["model-a", "backup", "main-model"].map((id) => ({
+              models: ["model-a", "backup", "new-backup", "main-model"].map((id) => ({
                 id,
                 name: id,
                 reasoning: false,
@@ -228,7 +228,7 @@ it.each(["scalar", "object", "inherited"] as const)(
         if (shape === "inherited") {
           const batch = JSON.stringify([
             { path: "agents.entries.work.model.primary", value: primary },
-            { path: "agents.entries.work.model.fallbacks", value: ["synthetic/backup"] },
+            { path: "agents.entries.work.model.fallbacks", value: "inherit" },
           ]);
           expect(output).toContain(`openclaw config set --batch-json '${batch}'`);
           await run(["config", "set", "--batch-json", batch]);
@@ -243,7 +243,7 @@ it.each(["scalar", "object", "inherited"] as const)(
         expect(saved.agents?.defaults).toEqual(config.agents?.defaults);
         expect(saved.agents?.entries?.main).toEqual(config.agents?.entries?.main);
         expect(saved.agents?.entries?.work?.params).toEqual({ temperature: 0.3 });
-        expect(resolveAgentModelFallbacksOverride(saved, "work")).toEqual(fallbacks);
+        expect(resolveConfiguredModelFallbacks({ cfg: saved, agentId: "work" })).toEqual(fallbacks);
         expect(loadPersistedAuthProfileStore()).toEqual(shared);
         const selection = await resolveSessionAuthSelection({
           cfg: saved,
@@ -262,6 +262,18 @@ it.each(["scalar", "object", "inherited"] as const)(
             profileId: selection?.profileId,
           }),
         ).resolves.toMatchObject({ apiKey: "synthetic-private-key", profileId });
+        if (shape === "inherited") {
+          await run([
+            "config",
+            "set",
+            "agents.defaults.model.fallbacks",
+            '["synthetic/new-backup"]',
+          ]);
+          const later: OpenClawConfig = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+          expect(resolveConfiguredModelFallbacks({ cfg: later, agentId: "work" })).toEqual([
+            "synthetic/new-backup",
+          ]);
+        }
       } finally {
         ttyMock.restore();
       }

@@ -28,7 +28,16 @@ export type OnboardingAgentTarget = ReturnType<typeof resolveOnboardingAgentTarg
 
 function splitAgentModelDefaults<
   T extends Pick<AgentEntryConfig, "model" | "utilityModel" | "models" | "modelPolicy">,
->({ model, utilityModel, models, modelPolicy, ...rest }: T) {
+>({
+  model,
+  utilityModel,
+  models,
+  modelPolicy,
+  ...rest
+}: T): {
+  rest: Omit<T, "model" | "utilityModel" | "models" | "modelPolicy">;
+  modelDefaults: Partial<Pick<T, "model" | "utilityModel" | "models" | "modelPolicy">>;
+} {
   return {
     rest,
     modelDefaults: {
@@ -187,13 +196,28 @@ export function prepareAgentModelDefaults(
   target: OnboardingAgentTarget,
 ): OpenClawConfig {
   const entry = resolveMutableAgentEntry(config, target.agentId);
+  const { model, ...modelDefaults } = splitAgentModelDefaults(entry ?? {}).modelDefaults;
   return {
     ...config,
     agents: {
       ...config.agents,
       defaults: {
         ...config.agents?.defaults,
-        ...splitAgentModelDefaults(entry ?? {}).modelDefaults,
+        ...modelDefaults,
+        ...(model !== undefined
+          ? {
+              model:
+                typeof model === "string"
+                  ? model
+                  : {
+                      ...model,
+                      fallbacks:
+                        model.fallbacks === "inherit"
+                          ? resolveAgentModelFallbackValues(config.agents?.defaults?.model)
+                          : model.fallbacks,
+                    },
+            }
+          : {}),
       },
     },
   };
@@ -244,11 +268,20 @@ export function projectAgentModelDefaults(
   const hasAgentUtilityModel =
     entry?.utilityModel !== undefined ||
     updatedDefaults?.utilityModel !== originalDefaults?.utilityModel;
+  const updatedModel = updatedDefaults?.model;
+  const model =
+    typeof entry?.model === "object" &&
+    entry.model.fallbacks === "inherit" &&
+    typeof updatedModel === "object" &&
+    isDeepStrictEqual(
+      updatedModel.fallbacks,
+      resolveAgentModelFallbackValues(originalDefaults?.model),
+    )
+      ? { ...updatedModel, fallbacks: "inherit" as const }
+      : updatedModel;
   const nextEntry = {
     ...splitAgentModelDefaults(entry ?? {}).rest,
-    ...(hasAgentModel && updatedDefaults?.model !== undefined
-      ? { model: updatedDefaults.model }
-      : {}),
+    ...(hasAgentModel && model !== undefined ? { model } : {}),
     ...(agentModels && Object.keys(agentModels).length > 0 ? { models: agentModels } : {}),
     ...(hasAgentModelPolicy && updatedDefaults?.modelPolicy !== undefined
       ? { modelPolicy: updatedDefaults.modelPolicy }

@@ -185,7 +185,9 @@ export function runAuthModelCommand<T extends object>(
     });
     if (result) {
       if (result.warning) {
-        defaultRuntime.error(sanitizeTerminalText(result.warning));
+        for (const line of result.warning.split("\n")) {
+          defaultRuntime.error(sanitizeTerminalText(line));
+        }
       }
       for (const line of Array.isArray(result.billingRouteWarnings)
         ? result.billingRouteWarnings

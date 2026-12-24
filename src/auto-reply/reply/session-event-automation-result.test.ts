@@ -661,6 +661,7 @@ it.for([
   { result: "thrown" },
   { result: "progress", notification: "none" },
   { result: "progress", notification: "stale" },
+  { result: "progress", notification: "late-one-shot" },
   { result: "progress", notification: "conversation" },
   { result: "no_change", notification: "conversation" },
   { result: "progress", notification: "unavailable" },
@@ -685,6 +686,7 @@ it.for([
     const notificationDisabled = notification === "none";
     const unavailable = notification === "unavailable";
     const stale = notification === "stale";
+    const lateOneShot = notification === "late-one-shot";
     const deliveryFails = stale || unavailable || nativeOnly;
     const alias = "alias" in scenario ? scenario.alias : undefined;
     const globalScope = alias === "global-main";
@@ -751,7 +753,7 @@ it.for([
                 ? "agent:main:primary"
                 : "agent:main:automation-result",
         };
-        if (stale) {
+        if (stale || lateOneShot) {
           scope.sessionKey = "agent:main:main";
         }
         const sessionId = "automation-result-session";
@@ -809,11 +811,13 @@ it.for([
           }),
           sourceConversation: alias ? undefined : source,
         };
-        if (stale) {
+        if (stale || lateOneShot) {
           const started = Date.now();
           const due = started - 4 * 60 * 60_000;
           job.sessionTarget = "main";
-          job.schedule = { kind: "at", at: new Date(due).toISOString() };
+          job.schedule = lateOneShot
+            ? { kind: "at", at: new Date(due).toISOString() }
+            : { kind: "every", everyMs: 24 * 60 * 60_000, anchorMs: due };
           job.state = { runningAtMs: started, nextRunAtMs: due };
         }
         let automationRunId: string | undefined;
@@ -949,7 +953,7 @@ it.for([
               }
             }
             expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual(
-              "notification" in scenario || "messageTool" in scenario
+              ("notification" in scenario && !lateOneShot) || "messageTool" in scenario
                 ? []
                 : [`${labelResults ? `[${job.name}]\n` : ""}Reasoning for the report.`, summary],
             );

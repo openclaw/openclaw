@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
   })),
   gateway: vi.fn(async (opts: CallGatewayOptions): Promise<unknown> =>
     opts.method === "models.authStatus"
-      ? { ts: 1, providers: [] }
+      ? { ts: 1, providers: [], agentScopedApiKeyPaste: true }
       : { provider: "openai", profileId: "openai:manual" },
   ),
   readKey: vi.fn(async (opts?: { provider?: string; agent?: string; profileId?: string }) => ({
@@ -327,6 +327,7 @@ it.each(["allowed", "refused", "unavailable"] as const)(
     vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     mocks.gateway.mockResolvedValueOnce({
       ts: 1,
+      agentScopedApiKeyPaste: true,
       providers: [
         {
           provider: "openai",
@@ -373,10 +374,50 @@ it.each(["allowed", "refused", "unavailable"] as const)(
   },
 );
 
+it("refuses an implicit private paste before input when the owner cannot confirm support", async () => {
+  mocks.gateway.mockResolvedValueOnce({
+    ts: 1,
+    providers: [{ provider: "openai", profiles: [] }],
+    sharedApiKeyProviders: ["openai"],
+  });
+  vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+  vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+    throw new ExitError(code);
+  });
+
+  await expect(runAuth("auth paste-api-key --provider openai --agent work")).rejects.toMatchObject({
+    code: 1,
+  });
+
+  expect(mocks.readKey).not.toHaveBeenCalled();
+  expect(mocks.gateway.mock.calls.map(([options]) => options.method)).toEqual([
+    "models.authStatus",
+  ]);
+});
+
+it("prints a copyable live recovery command without terminal controls", async () => {
+  const command =
+    "openclaw config set 'agents.entries.work.model.primary' 'openai/gpt-4o-mini@openai:manual'";
+  mocks.gateway.mockResolvedValueOnce({ ts: 1, providers: [], agentScopedApiKeyPaste: true });
+  mocks.gateway.mockResolvedValueOnce({
+    provider: "openai",
+    profileId: "openai:manual",
+    warning: `\u001b[31mAPI key saved.\u001b[0m\n\n${command}\n\nGateway refresh is pending.`,
+  });
+  const errors = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+  vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+
+  await runAuth("auth paste-api-key --provider openai --agent work");
+
+  const output = errors.mock.calls.flat().join("\n");
+  expect(output.split("\n")).toContain(command);
+  expect(output).not.toContain("\u001b");
+});
+
 it("prints the live owner's billing-route notices once beside its profile line", async () => {
   const notice =
     "Billing route changed for agents.entries.main.model.primary (agent main): openai/gpt via subscription/OAuth profile openai:account -> openai/gpt via metered API-key profile openai:manual.";
-  mocks.gateway.mockResolvedValueOnce({ ts: 1, providers: [] });
+  mocks.gateway.mockResolvedValueOnce({ ts: 1, providers: [], agentScopedApiKeyPaste: true });
   mocks.gateway.mockResolvedValueOnce({
     provider: "openai",
     profileId: "openai:manual",

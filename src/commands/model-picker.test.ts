@@ -414,28 +414,41 @@ it("keeps empty-default provider browsing off unrelated provider setup surfaces"
   expect(optionValues(pickerOptions(select, 0))).not.toContain("provider-plugin:nvidia:api-key");
 });
 
-it("seeds scoped choices with a fallback-only agent's inherited primary", async () => {
-  const config = {
-    agents: {
-      defaults: { model: "openai/global-model", models: { "anthropic/outside-scope": {} } },
-      entries: { ops: { model: { fallbacks: ["openai/backup-model"] } } },
-    },
-  } satisfies OpenClawConfig;
-  const before = structuredClone(config);
-  const allowedKeys = ["openai/global-model", "openai/backup-model"];
-  const { result, multiselect } = await pickAllowlist({
-    config,
-    agentId: "ops",
-    agentDir: "/tmp/ops-agent",
-    allowedKeys,
-    loadCatalog: false,
-  });
-  const prompt = multiselect.mock.calls[0]?.[0];
-  expect(optionValues(prompt.options)).toEqual(allowedKeys);
-  expect(prompt.initialValues).toEqual(allowedKeys);
-  expect(result).toEqual({ models: allowedKeys, scopeKeys: allowedKeys });
-  expect(config).toEqual(before);
-});
+it.each(["explicit", "inherited"] as const)(
+  "seeds scoped choices with %s fallbacks",
+  async (mode) => {
+    const config = {
+      agents: {
+        defaults: {
+          model: { primary: "openai/global-model", fallbacks: ["openai/backup-model"] },
+          models: { "anthropic/outside-scope": {} },
+        },
+        entries: {
+          ops: {
+            model:
+              mode === "explicit"
+                ? { fallbacks: ["openai/backup-model"] }
+                : { primary: "openai/global-model", fallbacks: "inherit" },
+          },
+        },
+      },
+    } satisfies OpenClawConfig;
+    const before = structuredClone(config);
+    const allowedKeys = ["openai/global-model", "openai/backup-model"];
+    const { result, multiselect } = await pickAllowlist({
+      config,
+      agentId: "ops",
+      agentDir: "/tmp/ops-agent",
+      allowedKeys,
+      loadCatalog: false,
+    });
+    const prompt = multiselect.mock.calls[0]?.[0];
+    expect(optionValues(prompt.options)).toEqual(allowedKeys);
+    expect(prompt.initialValues).toEqual(allowedKeys);
+    expect(result).toEqual({ models: allowedKeys, scopeKeys: allowedKeys });
+    expect(config).toEqual(before);
+  },
+);
 
 it("preserves static OpenAI route facts for future model auth checks", async () => {
   loadStaticManifestCatalogRowsForList.mockReturnValue([

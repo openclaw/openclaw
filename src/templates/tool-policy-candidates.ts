@@ -19,7 +19,7 @@ class TemplateMigrationError extends Error {
   }
 }
 
-type ModelConfig = NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>["model"];
+type ModelConfig = AgentConfig["model"];
 
 function modelPrimary(model: ModelConfig): string | undefined {
   if (typeof model === "string") {

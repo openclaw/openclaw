@@ -154,23 +154,34 @@ describe("cron model selection", () => {
 });
 
 describe("resolveCronAgentConfig", () => {
-  it("keeps the active runtime snapshot after agent-default derivation", () => {
-    const discordConfig = (
-      token: NonNullable<NonNullable<OpenClawConfig["channels"]>["discord"]>["token"],
-    ): OpenClawConfig => ({ channels: { discord: { token } } });
-    const sourceCfg = discordConfig({
-      provider: "default",
-      source: "env",
-      id: "DISCORD_BOT_TOKEN",
-    });
-    const runtimeCfg = discordConfig("resolved-discord-token");
-    setRuntimeConfigSnapshot(runtimeCfg, sourceCfg);
-    const { agentDefaults, cfgWithAgentDefaults, runtimeConfig } = resolveCronAgentConfig({
-      config: sourceCfg,
-      agentConfigOverride: { model: "openai/gpt-5.5" },
-    });
-    expect(runtimeConfig).toBe(runtimeCfg);
-    expect(agentDefaults.model).toEqual({ primary: "openai/gpt-5.5" });
-    expect(cfgWithAgentDefaults.channels).toBe(runtimeCfg.channels);
-  });
+  it.each([false, true])(
+    "keeps the runtime snapshot and inherited fallbacks=%s after agent-default derivation",
+    (inherit) => {
+      const discordConfig = (
+        token: NonNullable<NonNullable<OpenClawConfig["channels"]>["discord"]>["token"],
+      ): OpenClawConfig => ({ channels: { discord: { token } } });
+      const sourceCfg = discordConfig({
+        provider: "default",
+        source: "env",
+        id: "DISCORD_BOT_TOKEN",
+      });
+      const runtimeCfg = {
+        ...discordConfig("resolved-discord-token"),
+        agents: { defaults: { model: { fallbacks: ["openai/backup"] } } },
+      };
+      setRuntimeConfigSnapshot(runtimeCfg, sourceCfg);
+      const { agentDefaults, cfgWithAgentDefaults, runtimeConfig } = resolveCronAgentConfig({
+        config: sourceCfg,
+        agentConfigOverride: {
+          model: inherit ? { primary: "openai/gpt-5.5", fallbacks: "inherit" } : "openai/gpt-5.5",
+        },
+      });
+      expect(runtimeConfig).toBe(runtimeCfg);
+      expect(agentDefaults.model).toEqual({
+        primary: "openai/gpt-5.5",
+        fallbacks: ["openai/backup"],
+      });
+      expect(cfgWithAgentDefaults.channels).toBe(runtimeCfg.channels);
+    },
+  );
 });

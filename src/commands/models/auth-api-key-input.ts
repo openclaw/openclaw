@@ -14,10 +14,10 @@ import {
   shouldPreferExplicitConfigApiKeyAuth,
 } from "../../agents/model-auth-provider-config.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
-import { resolveConfiguredModelFallbacks } from "../../agents/model-selection-config.js";
 import { resolveConfiguredModelRef } from "../../agents/model-selection.js";
 import { formatRecoveryCommand } from "../../cli/command-format.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { LEGACY_IMPLICIT_AGENT_ID } from "../../routing/session-key.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { shellEscape } from "../../shared/shell-quote.js";
 
@@ -29,17 +29,26 @@ type ApiKeyPasteTarget = {
   agentDir: string;
 };
 
+export function isSharedApiKeyTarget(
+  params: Pick<ApiKeyPasteTarget, "agentId" | "agentDir">,
+): boolean {
+  return (
+    params.agentId === LEGACY_IMPLICIT_AGENT_ID ||
+    isSharedAuthProfileWrite({
+      agentDir: params.agentDir,
+      allowExplicitMain: true,
+      env: prepareAuthProfileWriteEnvironment({ env: getScopedAuthProfileEnv() }),
+    })
+  );
+}
+
 export function needsApiKeyPastePreflight(params: ApiKeyPasteTarget): boolean {
   const connectionId = findNormalizedProviderKey(params.config.models?.providers, params.provider);
   return Boolean(
     !params.profileId &&
     connectionId &&
     shouldPreferExplicitConfigApiKeyAuth(params.config, connectionId) &&
-    !isSharedAuthProfileWrite({
-      agentDir: params.agentDir,
-      allowExplicitMain: true,
-      env: prepareAuthProfileWriteEnvironment({ env: getScopedAuthProfileEnv() }),
-    }),
+    !isSharedApiKeyTarget(params),
   );
 }
 
@@ -101,17 +110,12 @@ export function apiKeySelectionCommands(
   const model = selectedModel ?? "<provider/model>";
   const modelPath = `${appendConfigPathSegment("agents.entries", params.agentId)}.model`;
   const value = `${model}@${profileId}`;
-  const fallbacks = resolveConfiguredModelFallbacks({
-    cfg: params.config,
-    agentId: params.agentId,
-  });
   const select = formatRecoveryCommand(
-    resolveAgentModelFallbacksOverride(params.config, params.agentId) === undefined &&
-      fallbacks.length > 0
+    resolveAgentModelFallbacksOverride(params.config, params.agentId) === undefined
       ? `openclaw config set --batch-json ${shellEscape(
           JSON.stringify([
             { path: `${modelPath}.primary`, value },
-            { path: `${modelPath}.fallbacks`, value: fallbacks },
+            { path: `${modelPath}.fallbacks`, value: "inherit" },
           ]),
         )}`
       : `openclaw config set ${shellEscape(`${modelPath}.primary`)} ${shellEscape(value)}`,
@@ -128,7 +132,7 @@ export function apiKeySelectionCommands(
   ];
 }
 
-export function apiKeySelectionModel(
+function apiKeySelectionModel(
   params: Pick<ApiKeyPasteTarget, "config" | "provider" | "agentId">,
 ): string | undefined {
   const primary = resolveNativeModelPrimary(params.config, params.agentId);

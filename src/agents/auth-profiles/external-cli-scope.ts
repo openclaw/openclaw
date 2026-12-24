@@ -3,7 +3,6 @@ import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
 } from "../../config/model-input.js";
-import type { AgentModelConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { listAgentEntries } from "../agent-scope-config.js";
 
@@ -36,7 +35,10 @@ function addProviderScopeFromModelRef(out: Set<string>, value: string | undefine
   addProviderScopeId(out, raw.slice(0, slash));
 }
 
-function addProviderScopeFromModelConfig(out: Set<string>, model: AgentModelConfig | undefined) {
+function addProviderScopeFromModelConfig(
+  out: Set<string>,
+  model: Parameters<typeof resolveAgentModelPrimaryValue>[0],
+) {
   addProviderScopeFromModelRef(out, resolveAgentModelPrimaryValue(model));
   for (const fallback of resolveAgentModelFallbackValues(model)) {
     addProviderScopeFromModelRef(out, fallback);

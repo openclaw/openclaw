@@ -95,6 +95,7 @@ export type PersonalModelAccountStatus = {
 
 export type ModelAuthStatusResult = {
   ts: number;
+  agentScopedApiKeyPaste?: true;
   providers: ModelAuthStatusProvider[];
   sharedApiKeyProviders?: "all" | string[];
   personalAccounts?: PersonalModelAccountStatus[];

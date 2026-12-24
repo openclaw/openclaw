@@ -135,10 +135,18 @@ export function removeModelAuthProfileSelections(
       if (key === "utilityModel" && typeof originalModel === "string" && !originalModel.trim()) {
         continue;
       }
-      const own = toAgentModelListLike(originalModel);
+      const own =
+        typeof originalModel === "object"
+          ? {
+              ...originalModel,
+              fallbacks: Array.isArray(originalModel.fallbacks)
+                ? originalModel.fallbacks
+                : undefined,
+            }
+          : toAgentModelListLike(originalModel);
       const inherited = toAgentModelListLike(beforeDefaults?.[key]);
       const nextInherited = toAgentModelListLike(defaults?.[key]);
-      const model = toAgentModelListLike(stripModel(originalModel, ids)) ?? {};
+      const model = toAgentModelListLike(stripModel(own, ids)) ?? {};
       if (own?.primary === undefined && inherited?.primary !== undefined) {
         const primary = strip(inherited.primary, ids);
         if (primary !== nextInherited?.primary) {
@@ -148,12 +156,20 @@ export function removeModelAuthProfileSelections(
       if (Object.keys(model).length > 0) {
         const source =
           originalModel ?? (key === "utilityModel" ? beforeDefaults?.utilityModel : undefined);
-        entry[key] =
-          typeof source === "string" && model.fallbacks === undefined ? model.primary : model;
+        if (
+          key === "model" &&
+          typeof originalModel === "object" &&
+          originalModel.fallbacks === "inherit"
+        ) {
+          entry.model = { ...model, fallbacks: "inherit" };
+        } else {
+          entry[key] =
+            typeof source === "string" && model.fallbacks === undefined ? model.primary : model;
+        }
       }
       const fallbacks = resolveFallbacks(cfg, key).map((ref) => strip(ref, ids)!);
       if (!isDeepStrictEqual(fallbacks, resolveFallbacks(next, key))) {
-        entry[key] = { ...toAgentModelListLike(entry[key]), fallbacks };
+        entry[key] = { ...model, fallbacks };
       }
     }
     if (implicitAgent && Object.keys(entry).length === 0 && next.agents) {

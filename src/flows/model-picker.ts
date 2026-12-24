@@ -19,6 +19,7 @@ import {
 } from "../agents/model-provider-auth.js";
 import { formatLiteralProviderPrefixedModelRef } from "../agents/model-ref-shared.js";
 import { createModelPickerVisibleProviderPredicate } from "../agents/model-runtime-aliases.js";
+import { resolveConfiguredModelFallbacks } from "../agents/model-selection-config.js";
 import {
   buildModelAliasIndex,
   type ModelAliasIndex,
@@ -34,7 +35,6 @@ import {
   normalizeAgentModelRefForConfig,
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
-  toAgentModelListLike,
 } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOwningPluginIdsForProviderRef } from "../plugins/providers.js";
@@ -130,8 +130,8 @@ function resolveModelPickerConfig(cfg: OpenClawConfig, agentId?: string): OpenCl
         ...(agent.model !== undefined
           ? {
               model: {
-                ...toAgentModelListLike(agent.model),
                 primary: resolveAgentEffectiveModelPrimary(cfg, agentId),
+                fallbacks: resolveConfiguredModelFallbacks({ cfg, agentId }),
               },
             }
           : {}),

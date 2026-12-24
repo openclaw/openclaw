@@ -293,7 +293,7 @@ openclaw models auth order clear --provider <id>
 
 Without `--profile-id`, a private agent saves its own key; `main` keeps shared-save behavior. For deliberate shared rotation, use `--agent main --profile-id <id>`.
 
-If config forces a shared key, paste refuses before input and prints commands to save and select a private key, preserving shared settings and fallbacks. Follow the printed commands, using the full `provider/model` when requested. An explicit account order remains unchanged; an excluded key gets selection guidance.
+If config forces a shared key, paste refuses before input and prints commands to save and select a private key, preserving shared settings and fallback inheritance. Follow the printed commands, using the full `provider/model` when requested. An explicit account order remains unchanged; an excluded key gets selection guidance.
 
 `login` options:
 

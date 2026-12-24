@@ -11,7 +11,11 @@ import {
   resolvePrimaryStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import type { AgentModelEntryConfig } from "./types.agent-defaults.js";
-import type { AgentModelConfig, AgentToolModelConfig } from "./types.agents-shared.js";
+import type {
+  AgentModelConfig,
+  AgentModelOverrideConfig,
+  AgentToolModelConfig,
+} from "./types.agents-shared.js";
 import type { ModelDefinitionConfig } from "./types.models.js";
 
 type AgentModelListLike = {
@@ -19,7 +23,7 @@ type AgentModelListLike = {
   fallbacks?: string[];
 };
 
-type AgentModelInput = AgentModelConfig | AgentToolModelConfig;
+type AgentModelInput = AgentModelOverrideConfig | AgentToolModelConfig;
 
 export function resolveAgentModelPrimaryValue(model?: AgentModelInput): string | undefined {
   return resolvePrimaryStringValue(model);
@@ -33,7 +37,7 @@ export function resolveAgentModelFallbackValues(model?: AgentModelInput): string
 }
 
 export function resolveSelectedModelFallbacksOverride(
-  raw: AgentModelConfig | undefined,
+  raw: AgentModelOverrideConfig | undefined,
 ): string[] | undefined {
   if (!raw) {
     return undefined;

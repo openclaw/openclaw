@@ -1,7 +1,11 @@
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
-import { AgentModelSchema, DecisionModelSchema } from "./zod-schema.agent-model.js";
+import {
+  AgentModelOverrideSchema,
+  AgentModelSchema,
+  DecisionModelSchema,
+} from "./zod-schema.agent-model.js";
 import { RecommendedPromptsSchema } from "./zod-schema.recommended-prompts.js";
 
 export const WorkspaceFileModeSchema = z.enum(["0600", "0620", "0640", "0660"], {
@@ -88,7 +92,7 @@ export const AgentEntryBaseSchema = z.strictObject({
   workspaceFileMode: WorkspaceFileModeSchema.optional(),
   cwd: z.string().optional(),
   agentDir: z.string().optional(),
-  model: AgentModelSchema.optional(),
+  model: AgentModelOverrideSchema.optional(),
   modelProfile: AgentModelProfileSchema.optional(),
   utilityModel: AgentModelSchema.optional(),
   decisionModel: DecisionModelSchema.optional(),

@@ -94,37 +94,50 @@ describe("onboarding agent target", () => {
     },
   );
 
-  it("projects a provider utility mutation only onto the selected agent", () => {
-    const config = fleet(
-      {
-        main: { utilityModel: "local-utility/main" },
-        OPS: {
-          model: { primary: "openai/gpt-5.4", fallbacks: ["openai/gpt-5.5"] },
+  it.each(["explicit", "inherited"] as const)(
+    "projects utility changes while keeping %s model fallbacks",
+    (mode) => {
+      const config = fleet(
+        {
+          main: { utilityModel: "local-utility/main" },
+          OPS: {
+            model: {
+              primary: "openai/gpt-5.4",
+              fallbacks: mode === "explicit" ? ["openai/gpt-5.5"] : "inherit",
+            },
+          },
         },
-      },
-      { model: "openai/gpt-5.5", utilityModel: "local-utility/shared" },
-    );
-    const target = resolveOnboardingAgentTarget(config, "ops");
-
-    const updated = applyAgentModelDefaults(config, target, (projected) => {
-      expect(projected.agents?.defaults?.utilityModel).toBe("local-utility/shared");
-      return {
-        ...projected,
-        plugins: { entries: { "local-utility": { enabled: true } } },
-        agents: {
-          ...projected.agents,
-          defaults: { ...projected.agents?.defaults, utilityModel: "local-utility/tiny" },
+        {
+          model: { primary: "openai/gpt-5.5", fallbacks: ["openai/shared-backup"] },
+          utilityModel: "local-utility/shared",
         },
-      };
-    });
+      );
+      const target = resolveOnboardingAgentTarget(config, "ops");
 
-    expect(updated.agents?.defaults).toEqual(config.agents?.defaults);
-    expect(updated.agents?.entries).toEqual({
-      ...config.agents?.entries,
-      OPS: { ...config.agents?.entries?.OPS, utilityModel: "local-utility/tiny" },
-    });
-    expect(updated.plugins?.entries?.["local-utility"]?.enabled).toBe(true);
-  });
+      const updated = applyAgentModelDefaults(config, target, (projected) => {
+        expect(projected.agents?.defaults?.utilityModel).toBe("local-utility/shared");
+        expect(projected.agents?.defaults?.model).toEqual({
+          primary: "openai/gpt-5.4",
+          fallbacks: mode === "explicit" ? ["openai/gpt-5.5"] : ["openai/shared-backup"],
+        });
+        return {
+          ...projected,
+          plugins: { entries: { "local-utility": { enabled: true } } },
+          agents: {
+            ...projected.agents,
+            defaults: { ...projected.agents?.defaults, utilityModel: "local-utility/tiny" },
+          },
+        };
+      });
+
+      expect(updated.agents?.defaults).toEqual(config.agents?.defaults);
+      expect(updated.agents?.entries).toEqual({
+        ...config.agents?.entries,
+        OPS: { ...config.agents?.entries?.OPS, utilityModel: "local-utility/tiny" },
+      });
+      expect(updated.plugins?.entries?.["local-utility"]?.enabled).toBe(true);
+    },
+  );
 
   it("uses the system agent for explicit fleets without changing legacy ownership", () => {
     const entries = {

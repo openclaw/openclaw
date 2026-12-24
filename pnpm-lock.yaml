@@ -2823,6 +2823,9 @@ importers:
       '@solidjs/web':
         specifier: 2.0.5
         version: 2.0.5(solid-js@2.0.5)
+      kysely:
+        specifier: 0.29.9
+        version: 0.29.9
       solid-js:
         specifier: 2.0.5
         version: 2.0.5

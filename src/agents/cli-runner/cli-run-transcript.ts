@@ -221,8 +221,8 @@ export async function buildCliAssistantTranscriptUsage(params: {
     if (parentCost) {
       counters.cost = parentCost;
     }
-    let measured = Boolean(parentCost);
-    let partial = params.childUsage.incomplete || !parentCost;
+    let measured = parentCost !== undefined && parentCost.status !== "unavailable";
+    let partial = params.childUsage.incomplete || !parentCost || parentCost.status !== undefined;
     counters.contextUsage ??= { state: "unavailable" };
     let unmeasured = unmeasuredCacheInput(counters);
     for (const { model, usage } of params.childUsage.calls) {
@@ -241,7 +241,8 @@ export async function buildCliAssistantTranscriptUsage(params: {
         counters.cacheWrite1h = (counters.cacheWrite1h ?? 0) + usage.cacheWrite1h;
       }
       if (cost) {
-        measured = true;
+        measured ||= cost.status !== "unavailable";
+        partial ||= cost.status !== undefined;
         counters.cost.total += cost.total;
       } else {
         partial = true;
@@ -261,7 +262,12 @@ export async function buildCliAssistantTranscriptUsage(params: {
     agentDir: params.agentDir,
   });
   const cost = rates ? estimateTranscriptUsageCost(counters, rates) : undefined;
-  return cost ? { usage: { ...counters, cost }, costUsd: cost.total } : { usage: counters };
+  return cost
+    ? {
+        usage: { ...counters, cost },
+        ...(cost.status ? {} : { costUsd: cost.total }),
+      }
+    : { usage: counters };
 }
 
 export async function persistCliAssistantTranscript(params: {
@@ -278,6 +284,7 @@ export async function persistCliAssistantTranscript(params: {
   phase?: "commentary";
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
+  tainted?: boolean;
   /** The switch view this run's reseed was served; the final reply records it. */
   contextHandoff?: ContextHandoffRecord;
 }): Promise<{
@@ -339,6 +346,7 @@ export async function persistCliAssistantTranscript(params: {
               interim: true as const,
               phase: reply.phase,
             }),
+        tainted: reply.tainted,
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
         contextHandoff: params.contextHandoff,
@@ -419,11 +427,12 @@ export async function persistCliAssistantTranscript(params: {
           : null;
       },
       message: {
-        ...(nativeMetadata || params.contextHandoff
+        ...(nativeMetadata || params.contextHandoff || params.tainted
           ? {
               __openclaw: {
                 ...nativeMetadata,
                 ...(params.contextHandoff && { contextHandoff: params.contextHandoff }),
+                ...(params.tainted && { turnTainted: true }),
               },
             }
           : {}),

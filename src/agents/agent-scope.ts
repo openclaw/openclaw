@@ -10,7 +10,7 @@ import {
 import { hasSessionAutoModelFallbackProvenance } from "../config/sessions/model-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { AgentDefaultsConfig } from "../config/types.agent-defaults.js";
-import type { AgentModelConfig } from "../config/types.agents-shared.js";
+import type { AgentModelConfig, AgentModelOverrideConfig } from "../config/types.agents-shared.js";
 import type { AgentConfig } from "../config/types.agents.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { isPathInside } from "../infra/path-guards.js";
@@ -306,7 +306,15 @@ export function resolveAgentEffectiveModelPrimary(
 function updateAgentModelPrimary(
   existing: AgentModelConfig | undefined,
   primary: string,
-): AgentModelConfig {
+): AgentModelConfig;
+function updateAgentModelPrimary(
+  existing: AgentModelOverrideConfig | undefined,
+  primary: string,
+): AgentModelOverrideConfig;
+function updateAgentModelPrimary(
+  existing: AgentModelOverrideConfig | undefined,
+  primary: string,
+): AgentModelOverrideConfig {
   if (existing && typeof existing === "object" && !Array.isArray(existing)) {
     return { ...existing, primary };
   }
@@ -354,7 +362,7 @@ export function resolveAgentModelFallbacksOverride(
 }
 
 function resolveFirstModelFallbacksOverride(
-  candidates: Array<AgentModelConfig | undefined>,
+  candidates: Array<AgentModelOverrideConfig | undefined>,
 ): string[] | undefined {
   for (const candidate of candidates) {
     const fallbackOverride = resolveSelectedModelFallbacksOverride(candidate);
@@ -368,7 +376,7 @@ function resolveFirstModelFallbacksOverride(
 type SubagentModelConfigSelectionSource = "subagent" | "agent" | "default-subagent";
 
 export type SubagentModelConfigSelectionResult = {
-  raw: AgentModelConfig;
+  raw: AgentModelOverrideConfig;
   source: SubagentModelConfigSelectionSource;
 };
 

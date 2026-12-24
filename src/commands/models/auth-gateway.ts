@@ -26,6 +26,11 @@ export async function preflightGatewayApiKeyPaste(
   if (status.unavailable) {
     throw new Error(status.unavailable.message);
   }
+  if (!status.agentScopedApiKeyPaste) {
+    throw new Error(
+      "Nothing was saved. Update and restart the Gateway before pasting an agent-only key.",
+    );
+  }
   const refusal = status.providers.find((entry) => entry.provider === provider)?.apiKeyPasteRefusal;
   if (refusal) {
     throw new Error(

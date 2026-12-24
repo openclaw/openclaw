@@ -208,6 +208,27 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     },
   );
 
+  it.each(["PATH=bin", "export PATH=bin", "declare -x PATH=bin"])(
+    "checks executable lookup for an exact Gateway grant after %s",
+    async (assignment) => {
+      const allowlist = ["report", "/bin/echo stable"].map((target) => ({
+        pattern: fs.realpathSync("/bin/bash"),
+        argPattern: "^-c " + assignment + "; " + target + "$",
+      }));
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+        agents: { main: { allowlist } },
+      });
+      const exec = tool(reviewer(), "allowlist");
+      const result = await exec.execute("bare", { command: `bash -c '${assignment}; report'` });
+      expect(JSON.stringify(result.content)).toContain("absolute paths");
+      expect(boundary.spawn).not.toHaveBeenCalled();
+      await exec.execute("fixed", { command: `bash -c '${assignment}; /bin/echo stable'` });
+      expect(boundary.spawn).toHaveBeenCalledOnce();
+    },
+  );
+
   it("gates encoded arithmetic before spawning while literal builtins still run", async () => {
     saveExecApprovals({
       version: 1,
@@ -288,6 +309,318 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(boundary.spawn).not.toHaveBeenCalled();
     expect(review).not.toHaveBeenCalled();
     expect(callGatewayTool).not.toHaveBeenCalled();
+  });
+
+  it("keeps a nested login shell on the human approval path", async () => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
+    const review = reviewer();
+    review.mockResolvedValue({ decision: "ask", risk: "medium", rationale: "review startup" });
+    const result = await tool(review).execute("nested-login", {
+      command: "bash -c 'RANDOM=2\nbash -lc true'",
+    });
+    expect(result.details.status).toBe("failed");
+    expect(review).not.toHaveBeenCalled();
+    expect(boundary.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each(["x=field; bash -lc true", "RANDOM=2\nbash -lc true"])(
+    "registers an ordinary nested login for human approval (%s)",
+    async (payload) => {
+      vi.stubEnv("BASH_ENV", undefined);
+      vi.stubEnv("ENV", undefined);
+      setPolicy("allowlist");
+      approve("allow-once");
+      const review = reviewer();
+      const result = await tool(review, "ask").execute("login", {
+        command: "bash -c '" + payload + "'",
+      });
+      expect(vi.mocked(callGatewayTool).mock.calls.map(([method]) => method)).toContain(
+        "exec.approval.request",
+      );
+      expect(result.details.status).toBe("completed");
+      expect(boundary.spawn).toHaveBeenCalledOnce();
+      expect(review).not.toHaveBeenCalled();
+    },
+  );
+
+  it.skipIf(!python3).each([
+    ["stable", "RANDOM=2\n"],
+    ["changed", "RANDOM=2\n"],
+    ["startup", "RANDOM=2\n"],
+    ["stable", "RANDOM=2; "],
+    ["changed", "RANDOM=2; "],
+    ["changed", "RANDOM=2+1\n"],
+    ["stable", "RANDOM=2+1; "],
+    ["changed", "RANDOM=2+1; "],
+    ["lookup", "PATH=bin\n"],
+  ])(
+    "checks the script inside a wrapper before approved dispatch (%s, %j)",
+    async (scenario, prefix) => {
+      vi.stubEnv("BASH_ENV", scenario === "startup" ? "/dev/null" : undefined);
+      vi.stubEnv("ENV", undefined);
+      if (!python3) {
+        throw new Error("Python is required for the script fixture");
+      }
+      const script = path.join(root, "task.py");
+      fs.writeFileSync(script, "print(1)\n");
+      approve(
+        "allow-once",
+        scenario === "changed" ? () => fs.writeFileSync(script, "print(2)\n") : undefined,
+      );
+      const result = await tool(reviewer(), "ask", [path.dirname(python3)]).execute("script", {
+        command: "bash -c '" + prefix + "python3 task.py'",
+      });
+      if (scenario === "lookup") {
+        expect(callGatewayTool).not.toHaveBeenCalled();
+        expect(JSON.stringify(result.content)).toContain("absolute paths");
+      } else if (scenario === "startup") {
+        expect(callGatewayTool).not.toHaveBeenCalled();
+        expect(result.content).toContainEqual(
+          expect.objectContaining({
+            text: expect.stringContaining("approval cannot safely bind shell startup environment"),
+          }),
+        );
+      } else {
+        expect(
+          vi
+            .mocked(callGatewayTool)
+            .mock.calls.filter(([method]) => method === "exec.approval.waitDecision"),
+        ).toHaveLength(1);
+      }
+      expect(result.details.status).toBe(scenario === "stable" ? "completed" : "failed");
+      expect(boundary.spawn).toHaveBeenCalledTimes(scenario === "stable" ? 1 : 0);
+    },
+  );
+
+  it.each([
+    { mode: "ask", changed: false },
+    { mode: "ask", changed: true },
+    { mode: "auto", changed: false },
+  ] as const)(
+    "rechecks AWK files with the request's cleared AWKPATH ($mode, changed=$changed)",
+    async ({ mode, changed }) => {
+      vi.stubEnv("AWKPATH", path.join(root, "search"));
+      const script = path.join(root, "rules.awk");
+      fs.writeFileSync(script, 'BEGIN { print "approved" }\n');
+      const review = reviewer();
+      if (mode === "ask") {
+        approve(
+          "allow-once",
+          changed ? () => fs.writeFileSync(script, 'BEGIN { print "changed" }\n') : undefined,
+        );
+      }
+      const result = await tool(review, mode).execute("awk", {
+        command: "awk -f rules.awk",
+        env: { AWKPATH: "" },
+      });
+      expect(review).toHaveBeenCalledTimes(mode === "auto" ? 1 : 0);
+      expect(result.details.status).toBe(changed ? "failed" : "completed");
+      expect(JSON.stringify(result.content)).toContain(
+        changed ? "script operand changed" : "approved",
+      );
+      expect(boundary.spawn).toHaveBeenCalledTimes(changed ? 0 : 1);
+    },
+  );
+
+  it("keeps the Gateway work limit ahead of inline review", async () => {
+    const exec = createExecTool({
+      host: "gateway",
+      mode: "full",
+      strictInlineEval: true,
+      nonInteractiveApproval: true,
+      cwd: root,
+    });
+    await expect(
+      exec.execute("limit", {
+        command: `node -p 17; bash -c 'bash -c "command bash -c true"'`,
+      }),
+    ).rejects.toThrow("command explanation work limit");
+    expect(boundary.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "RANDOM=2 && node -e 0",
+    "HOME=${missing:-$(node -e 0)}; true",
+    "x=${missing:-$(node -e 0)}; true",
+    "x=${missing:-ok}; node -e 0",
+    'x=local; sh -c "node -e 0"',
+    "x=local; f() { node -e 0; }; f",
+    "x=local; f() { node -e 0; }; export -f f; bash -c f",
+    "x=local; f() { node -e 0; }; declare -fx f; bash -c f",
+    "x=local; set -a; f() { node -e 0; }; set +a; bash -c f",
+    "x=local; f() { :; }; export -f f; f() { node -e 0; }; bash -c f",
+    'x=f; f() { node -e 0; }; export -f "$x"; bash -c f',
+    "x=local; f() { node -e 0; }; export -f f; if false; then export -nf f; fi; bash -c f",
+    "x=local; f() { node -p 17; }; export -f f; exec bash -c f",
+    'handler="node -p 17"; trap "$handler" EXIT',
+    'x=17; trap "node -p $x" EXIT',
+    'x=local; set -e; readonly y=1; trap "node -p 17" EXIT; y=2; trap - EXIT',
+    'x=local; set -e; readonly y=1; trap "node -p 17" EXIT; unset y; trap - EXIT',
+    'x=local; set -e; trap "node -p 17" EXIT; unset UID; trap - EXIT',
+    'x=local; set -e; trap "node -p 17" EXIT; y=ok && unset UID; trap - EXIT',
+    'x=local; trap "node -p 17" EXIT; exit 0; trap - EXIT',
+    "x=local; f() { node -p 17; }; export -f f; command bash -c f",
+    "x=local; f() { node -e 0; }; trap f EXIT",
+    "x=local; f() { node -e 0; }; trap f ERR; false; trap - ERR",
+    "x=local; trap f ERR; f() { node -e 0; }; false; trap - ERR",
+    "x=local; f() { g; }; trap f ERR; g() { node -e 0; }; false; trap - ERR",
+    "x=local; set -e; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "x=local; set -e; f() { node -e 0; }; trap f EXIT; (false); trap - EXIT",
+    "x=local; g() { if false; then local -; fi; set -e; local -; set +e; }; g; f() { node -e 0; }; trap f EXIT; (false); trap - EXIT",
+    "x=local; shopt -so errexit; f() { node -e 0; }; trap f EXIT; (false); trap - EXIT",
+    "x=local; shopt -o -s errexit; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "x=local; shopt -qso errexit; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "x=local; shopt -pos errexit; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "x=local; g() { local -; set -e; local -; set +e; }; g; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "x=local; set -eu; f() { node -e 0; }; trap f EXIT; x=$1; trap - EXIT",
+    "x=local; f() { node -e 0; }; trap f EXIT; x=${1:?missing}; trap - EXIT",
+    'x=local; f() { node -e 0; }; trap f EXIT; x="${1?missing}"; trap - EXIT',
+    "x=local; set -u; f() { node -e 0; }; trap f EXIT; declare y=$1; trap - EXIT",
+    "x=local; f() { node -e 0; }; trap f EXIT; x=$((1/0)); trap - EXIT",
+    'x=local; f() { node -e 0; }; trap f EXIT; : "${1:?missing}"; trap - EXIT',
+    'x=local; set -u; f() { node -e 0; }; trap f EXIT; : "$1"; trap - EXIT',
+    "x=local; f() { node -e 0; }; trap f EXIT; function trap { :; }; trap - EXIT",
+    'x=local; zsh -fc "TRAPEXIT() { node -e 0; }; true"',
+    "x=local; shopt() { :; }; set -e; shopt -uo errexit; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "x=local; function set { :; }; shopt -so errexit; set +e; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    'x=local; set -o nounset; f() { node -e 0; }; trap f EXIT; x="$1"; trap - EXIT',
+    "x=local; set -e; g() { local -; set +e; }; g; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "x=local; g() { local -; set -e; }; g; f() { node -e 0; }; trap f EXIT; (false); trap - EXIT",
+    'flag=-f; f() { node -e 0; }; export "$flag" f; bash -c f',
+    'flag=-fx; f() { node -e 0; }; declare "$flag" f; bash -c f',
+    "x=local; g() { exit 0; }; f() { node -e 0; }; false && g; trap f EXIT; g; trap - EXIT",
+    'x=local; f() { node -e 0; }; trap f EXIT; for i in ok "${1:?missing}"; do :; done; trap - EXIT',
+    "x=local; f() { node -e 0; }; trap f EXIT; exit 0; trap - EXIT",
+    "x=local; trap f EXIT; f() { node -e 0; }",
+    'x=f; f() { node -e 0; }; trap "$x" EXIT',
+    'flag=-p; trap "node $flag 17" EXIT',
+    "RANDOM=2; f() { node -e 0; }; g() { f; }; g",
+    'x=local; f() { sh -c "g() { node -e 0; }; g"; }; f',
+    "x=local; f() { g; }; g() { node -e 0; }; f",
+    "x=local; f() { g() { node -e 0; }; g; }; f",
+    "x=local; f() { g() { node -e 0; }; }; f; g",
+    "x=local; f() { node -e 0; }; if false; then f() { true; }; fi; f",
+    "x=local; f() { node -e 0; }; false && f() { true; }; f",
+    "x=local; f() { true; }; for i in 1 2; do f; f() { node -e 0; }; done",
+    "x=local; f() { true; }; for i in 1 2; do (f); f() { node -e 0; }; done",
+    "x=local; f() { node -e 0; }; g() { return; f() { true; }; }; g; f",
+    "x=local; f() { node -e 0; }; g() { for i in 1; do return; done; f() { true; }; }; g; f",
+    "x=local; f() { node -e 0; }; g() { for i in 1; do builtin return; done; f() { true; }; }; g; f",
+    "x=local; f() { node -e 0; }; g() { command return; f() { true; }; }; g; f",
+    'x=local; f() { node -e 0; }; g() { builtin "$1"; f() { true; }; }; g return; f',
+    "x=local; f() { true; }; for i in 1; do (for j in 1 2; do f; f() { node -e 0; }; done); done",
+    'x=local; f() { node -e 0; }; g() { f() { true; }; }; g "$(f)"',
+    "x=local; f() { node -e 0; }; g() { f() { true; }; }; g & wait; f",
+    "x=local; f() { true; }; g() { f() { node -e 0; }; }; for i in 1 2; do f; g; done",
+    'x=f; f() { node -e 0; }; "$x"',
+  ])(
+    "requires strict inline approval inside a wrapper with an assignment (%s)",
+    async (payload) => {
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "full", ask: "off", askFallback: "deny" },
+      });
+      const exec = createExecTool({
+        host: "gateway",
+        mode: "full",
+        strictInlineEval: true,
+        nonInteractiveApproval: true,
+        cwd: root,
+      });
+      const result = await exec.execute("inline", { command: "bash -c '" + payload + "'" });
+      expect(result.details).toMatchObject({ status: "failed", failureKind: "approval_required" });
+      expect(boundary.spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    "true; true() { node -e 0; }",
+    "(true() { node -e 0; }); true",
+    "f() { g() { node -e 0; }; }; f; true",
+    "f() { node -e 0; }; f() { true; }; f",
+    "true() { node -e 0; }; bash -c true",
+    "true() { node -e 0; }; export -f true; export -nf true; bash -c true",
+    "true() { node -e 0; }; (export -f true); bash -c true",
+    "true() { node -e 0; }; export -f true; dash -c true",
+    "f() { node -e 0; }; export -f f; bash -c true",
+    'flag=-f; true() { node -e 0; }; export "$flag" true; export -nf true; bash -c true',
+    'f() { node -e 0; }; trap f EXIT; for i in "${1:-ok}"; do :; done; trap - EXIT',
+    "x=local; true() { node -p 17; }; export -f true; exec -c bash -c true",
+    'x=local; set -e; y=1; trap "node -p 17" EXIT; unset y; trap - EXIT',
+    'x=local; set -e; readonly y=1; trap "node -p 17" EXIT; set +e; unset y; trap - EXIT',
+    'x=local; trap "node -p 17" EXIT; trap - EXIT',
+    "x=local; f() { node -p 17; }; export -f f; command bash -c true",
+    "f() { node -e 0; }; trap f EXIT; trap - EXIT",
+    "set -e; f() { node -e 0; }; trap f EXIT; trap - EXIT",
+    "set -e; set +e; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "g() { local -; set -e; }; g; set +e; f() { node -e 0; }; trap f EXIT; (false); trap - EXIT",
+    "set -e; shopt -uo errexit; f() { node -e 0; }; trap f EXIT; (false); trap - EXIT",
+    "shopt -qo errexit; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "set -e; shopt -quo errexit; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "set -eu; set +u; f() { node -e 0; }; trap f EXIT; x=$1; trap - EXIT",
+    "set -eu; f() { node -e 0; }; trap f EXIT; x=ready; trap - EXIT",
+    "f() { node -e 0; }; trap f EXIT; x=${1:-ready}; trap - EXIT",
+    "f() { node -e 0; }; trap f EXIT; function trap { :; }; builtin trap - EXIT",
+    "f() { node -e 0; }; trap f EXIT; trap - EXIT; x=$((1/0))",
+    "f() { node -e 0; }; trap f EXIT; x=$((1+2)); trap - EXIT",
+    'set -u; f() { node -e 0; }; trap f EXIT; : "${1:-ok}"; trap - EXIT',
+    'handler="node -p 17"; trap "$handler" EXIT; trap - EXIT',
+    'x=17; trap "node -p $x" EXIT; trap - EXIT',
+    'flag=-p; trap "node $flag 17" EXIT; trap - EXIT',
+    'x=local; set -e; y=1; trap "node -p 17" EXIT; y=2; trap - EXIT',
+    "TRAPEXIT() { node -e 0; }; true",
+    "set -u; set +u; f() { node -e 0; }; trap f EXIT; declare y=$1; trap - EXIT",
+    "function shopt { :; }; set -e; builtin shopt -uo errexit; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "f() { true; }; trap f ERR; g() { node -e 0; }; false; trap - ERR",
+    "f() { node -e 0; }; trap f EXIT; trap true EXIT",
+    "f() { node -e 0; }; trap true EXIT",
+    "f() { node -e 0; }; g() { f() { true; }; }; g; f",
+    "f() { true; }; for i in 1 2; do f; (f() { node -e 0; }); done",
+    "f() { true; }; g() { f() { node -e 0; }; }; f; g",
+    'f() { sh -c "g() { node -e 0; }; g"; }; true',
+  ])("keeps inactive functions out of strict inline inspection (%s)", async (payload) => {
+    saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
+    const exec = createExecTool({
+      host: "gateway",
+      mode: "full",
+      strictInlineEval: true,
+      cwd: root,
+    });
+    const result = await exec.execute("inactive", {
+      command: "bash -c 'x=local; " + payload + "'",
+    });
+    expect(result.details.status).toBe("completed");
+    expect(boundary.spawn).toHaveBeenCalledOnce();
+  });
+
+  it("checks possible function calls through eval under strict inline review", async () => {
+    saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
+    const exec = createExecTool({
+      host: "gateway",
+      mode: "full",
+      strictInlineEval: true,
+      nonInteractiveApproval: true,
+      cwd: root,
+    });
+    const result = await exec.execute("indirect", { command: "f() { node -p 17; }; eval f" });
+    expect(result.details).toMatchObject({ status: "failed", failureKind: "approval_required" });
+    expect(boundary.spawn).not.toHaveBeenCalled();
+  });
+
+  it("ignores a cleared EXIT handler in a direct assignment command", async () => {
+    saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
+    const exec = createExecTool({
+      host: "gateway",
+      mode: "full",
+      strictInlineEval: true,
+      cwd: root,
+    });
+    const result = await exec.execute("cleared", {
+      command: 'x=local; trap "node -p 17" EXIT; trap - EXIT',
+    });
+    expect(result.details.status).toBe("completed");
+    expect(boundary.spawn).toHaveBeenCalledOnce();
   });
 
   function allowEcho() {

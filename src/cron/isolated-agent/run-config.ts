@@ -32,7 +32,11 @@ export function resolveCronAgentConfig(params: {
   if (typeof overrideModel === "string") {
     agentDefaults.model = { ...existingModel, primary: overrideModel };
   } else if (overrideModel) {
-    agentDefaults.model = { ...existingModel, ...overrideModel };
+    const model = { ...existingModel, ...overrideModel };
+    agentDefaults.model = {
+      ...model,
+      fallbacks: model.fallbacks === "inherit" ? existingModel.fallbacks : model.fallbacks,
+    };
   }
   return {
     runtimeConfig,

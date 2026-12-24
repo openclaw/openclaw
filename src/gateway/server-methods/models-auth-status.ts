@@ -360,7 +360,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         provider,
         apiKey: params.apiKey,
         ...(requestedProfileId ? { profileId: requestedProfileId } : {}),
-        ...(expectedOwnerId !== undefined ? { refusePinnedKey: true } : {}),
+        ...(expectedOwnerId !== undefined ? { agentScopedPaste: true } : {}),
         agentId: scope.agentId,
         agentDir: scope.agentDir,
         assertCurrent,
@@ -369,7 +369,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         log.info(modelAccess);
       }
       const refreshWarning = await refreshAfterCredentialMutation(context, scope.agentId);
-      const warning = [configWarning, refreshWarning].filter(Boolean).join(" ");
+      const warning = [configWarning, refreshWarning].filter(Boolean).join("\n\n");
       const result: ModelsAuthSetApiKeyResult = {
         provider,
         profileId,
@@ -845,6 +845,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       }
       const result: ModelAuthStatusResult = {
         ts: now,
+        agentScopedApiKeyPaste: true,
         providers,
         providerCapabilities,
         usageRefreshAt,

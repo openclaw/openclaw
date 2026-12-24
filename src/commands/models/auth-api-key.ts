@@ -3,11 +3,6 @@ import {
   findNormalizedProviderKey,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
-import { resolveMutableAgentEntry } from "../../agents/agent-scope-config.js";
-import {
-  resolveAgentModelFallbacksOverride,
-  setAgentEffectiveModelPrimary,
-} from "../../agents/agent-scope.js";
 import {
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
   isProfileInCooldown,
@@ -22,15 +17,11 @@ import {
 import { resolveDefaultTokenProfileId } from "../../agents/auth-profiles/identity.js";
 import { resolveSharedAuthStorePath } from "../../agents/auth-profiles/path-resolve.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
-import { isSharedAuthProfileWrite } from "../../agents/auth-profiles/shared-store-bootstrap.js";
-import { prepareAuthProfileWriteEnvironment } from "../../agents/auth-profiles/sqlite.js";
-import { getScopedAuthProfileEnv } from "../../agents/auth-profiles/store.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
 import {
   resolveProviderConfigSecretInput,
   resolveProviderEntryApiKeyProfileReference,
 } from "../../agents/model-auth-provider-config.js";
-import { resolveConfiguredModelFallbacks } from "../../agents/model-selection-config.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { formatRecoveryCommand } from "../../cli/command-format.js";
 import {
@@ -50,10 +41,9 @@ import { AuthProfileCredentialPublicationPendingError } from "../../state/user-m
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import {
-  apiKeyPasteRefusal,
   apiKeySelectionCommands,
-  apiKeySelectionModel,
   assertApiKeyPasteAllowed,
+  isSharedApiKeyTarget,
 } from "./auth-api-key-input.js";
 import {
   normalizeManualAuthProvider,
@@ -67,7 +57,7 @@ export async function saveModelProviderApiKey(params: {
   provider: string;
   apiKey: string;
   profileId?: string;
-  refusePinnedKey?: true;
+  agentScopedPaste?: true;
   agentId: string;
   agentDir: string;
   assertCurrent?: () => void;
@@ -89,11 +79,8 @@ export async function saveModelProviderApiKey(params: {
     throw new Error(validationError);
   }
   const config = params.config ?? (await loadValidConfigSnapshotOrThrow()).runtimeConfig;
-  const sharedWrite = isSharedAuthProfileWrite({
-    agentDir: params.agentDir,
-    allowExplicitMain: true,
-    env: prepareAuthProfileWriteEnvironment({ env: getScopedAuthProfileEnv() }),
-  });
+  const sharedWrite = isSharedApiKeyTarget(params);
+  const privatePaste = params.agentScopedPaste === true && !sharedWrite && !params.profileId;
   const validateCurrentCredential = (existing: AuthProfileCredential | undefined) => {
     if (existing?.type === "api_key" && existing.keyRef) {
       throw new Error(
@@ -128,7 +115,7 @@ export async function saveModelProviderApiKey(params: {
     connectionId === undefined ? undefined : configuredBinding(config, connectionId);
   const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
   const replacementId =
-    !connectionId || !sharedWrite
+    !connectionId || privatePaste
       ? resolveAuthProfileOrder({ cfg: config, store, provider }).find((id) => {
           const credential = store.profiles[id];
           return credential?.type === "api_key" && !credential.keyRef;
@@ -142,15 +129,8 @@ export async function saveModelProviderApiKey(params: {
       ? configuredReference.profileId
       : undefined;
   const target = { ...params, config, provider, profileIds: Object.keys(store.profiles) };
-  const pinned = apiKeyPasteRefusal(target);
-  const selectedModel = pinned ? apiKeySelectionModel(target) : undefined;
-  if (pinned && params.refusePinnedKey) {
+  if (params.agentScopedPaste) {
     assertApiKeyPasteAllowed(target);
-  }
-  if (pinned && !selectedModel) {
-    throw new Error(
-      `A shared key is set for ${JSON.stringify(provider)}. Nothing was saved. Choose a ${provider} model for ${JSON.stringify(params.agentId)}, then save its private key.`,
-    );
   }
   const profileId =
     params.profileId ??
@@ -163,20 +143,15 @@ export async function saveModelProviderApiKey(params: {
     );
   }
   const keyExists = store.profiles[profileId] !== undefined;
-  const profileOwnerAgentDir = keyExists
-    ? await resolvePersistedAuthProfileOwnerAgentDirAsync({
-        agentDir: params.agentDir,
-        profileId,
-      })
-    : sharedWrite
-      ? undefined
+  const profileOwnerAgentDir =
+    keyExists && (privatePaste || !connectionId)
+      ? await resolvePersistedAuthProfileOwnerAgentDirAsync({
+          agentDir: params.agentDir,
+          profileId,
+        })
       : params.agentDir;
-  const agentDir = params.profileId
-    ? profileOwnerAgentDir
-    : sharedWrite
-      ? undefined
-      : params.agentDir;
-  const createsLocalOverride = agentDir !== undefined && profileOwnerAgentDir === undefined;
+  const agentDir = privatePaste ? params.agentDir : connectionId ? undefined : profileOwnerAgentDir;
+  const createsLocalOverride = privatePaste && profileOwnerAgentDir === undefined;
   const updatesSharedConnection = connectionId !== undefined && agentDir === undefined;
   const localCandidates = updatesSharedConnection
     ? (await listCandidateAuthProfileStores({ cfg: config })).filter(
@@ -266,14 +241,6 @@ export async function saveModelProviderApiKey(params: {
             "The provider connection changed during the key update. Reopen the connection and save the key again",
           );
         }
-        if (
-          selectedModel &&
-          apiKeySelectionModel({ ...target, config: current }) !== selectedModel
-        ) {
-          throw new Error(
-            "The agent model changed during the key update. Reopen Models before selecting the saved key.",
-          );
-        }
         let next = applyAuthProfileConfig(current, {
           ...current.auth?.profiles?.[profileId],
           profileId,
@@ -293,21 +260,6 @@ export async function saveModelProviderApiKey(params: {
           };
         }
         next = structuredClone(next);
-        if (selectedModel) {
-          const fallbacks = resolveConfiguredModelFallbacks({
-            cfg: current,
-            agentId: params.agentId,
-          });
-          const inherited =
-            resolveAgentModelFallbacksOverride(current, params.agentId) === undefined;
-          setAgentEffectiveModelPrimary(next, params.agentId, `${selectedModel}@${profileId}`, {
-            forceAgent: true,
-          });
-          const agent = resolveMutableAgentEntry(next, params.agentId);
-          if (agent && inherited && fallbacks.length > 0) {
-            agent.model = { primary: `${selectedModel}@${profileId}`, fallbacks };
-          }
-        }
         modelAccess = allowProviderModelsInConfig(next, params.agentId, provider);
         configChanged = !isDeepStrictEqual(current, next);
         const { order } = resolveExplicitAuthOrderSelection({
@@ -317,8 +269,9 @@ export async function saveModelProviderApiKey(params: {
           providerAuthKey: resolveProviderIdForAuth(provider, { config: next }),
         });
         if (
+          params.agentScopedPaste &&
           !sharedWrite &&
-          !selectedModel &&
+          agentDir !== undefined &&
           !configuredProfileId &&
           order &&
           !order.includes(profileId)
