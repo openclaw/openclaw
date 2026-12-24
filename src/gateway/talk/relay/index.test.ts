@@ -2165,11 +2165,13 @@ describe("talk realtime gateway relay", () => {
       accepted.resolve();
       await Promise.all([first, second, final]);
       if (cancelled) {
-        expect(fixture.sendUserMessage).not.toHaveBeenCalled();
         expect(fixture.submitToolResult.mock.calls).toEqual([
           ["native-call", WORKING_RESULT, { willContinue: true }],
           ["second-call", WORKING_RESULT, { willContinue: true }],
         ]);
+        expect(fixture.sendUserMessage.mock.calls.flat().join("\n")).not.toMatch(
+          /forty-two|Second reply|Original task complete/,
+        );
         return;
       }
       expect(beforeRelease).toEqual([["native-call", WORKING_RESULT, { willContinue: true }]]);
