@@ -81,7 +81,7 @@ describe("extractObservedOverflowTokenCount", () => {
 });
 
 describe("self-hosted overflow observations", () => {
-  it.each<[string, number, number]>([
+  it.each<[string, number | undefined, number]>([
     [
       "request (9842 tokens) exceeds the available context size (9259 tokens), try increasing it",
       9842,
@@ -92,6 +92,17 @@ describe("self-hosted overflow observations", () => {
       9000,
       8192,
     ],
+    [
+      "Requested token count exceeds the model's maximum context length of 40960 tokens. You requested a total of 43768 tokens: 11000 tokens from the input messages and 32768 tokens for the completion.",
+      undefined,
+      40_960,
+    ],
+    [
+      "The input (45000 tokens) is longer than the model's context length (40960 tokens).",
+      undefined,
+      40_960,
+    ],
+    ["`inputs` tokens + `max_new_tokens` must be <= 40960", undefined, 40_960],
     [
       "Trying to keep the first 15857 tokens when context the overflows. However, the model is loaded with context length of only 4096 tokens, which is not enough. Try to load the model with a larger context length, or provide a shorter input.",
       15857,

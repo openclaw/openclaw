@@ -1,6 +1,7 @@
 import type { Model, OpenAICompletionsCompat } from "@openclaw/llm-core";
 import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeOpenRouterModelFamilyId } from "@openclaw/model-catalog-core/provider-model-id-normalize";
+import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AiProviderRequestCapabilities, AiProviderRequestPolicyInput } from "../host.js";
 import {
@@ -191,6 +192,12 @@ export function resolveOpenAIPromptCacheKeySupport(model: {
 
 export function resolveCompletionsReasoningField(provider: string, field: string | undefined) {
   return provider === "opencode-go" && field === "reasoning" ? "reasoning_content" : field;
+}
+
+export function resolveCompletionsRequestWindow(
+  model: Pick<Model, "contextTokens" | "contextWindow">,
+): number | undefined {
+  return asPositiveFiniteNumber(model.contextTokens) ?? asPositiveFiniteNumber(model.contextWindow);
 }
 
 export function detectOpenAICompletionsCompat(

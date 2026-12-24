@@ -56,11 +56,13 @@ export function extractObservedOverflowTokenCount(errorMessage?: string): number
 
 const OBSERVED_OVERFLOW_CONTEXT_PATTERNS = [
   /available context size\s+\(([\d,]+)\s+tokens?\)/i,
-  /maximum context length is\s+([\d,]+)\s+tokens/i,
+  /maximum context length (?:is|of)\s+([\d,]+)\s+tokens/i,
   /context length of only\s+([\d,]+)\s+tokens/i,
   /greater than the context length\s+\(([\d,]+)\)/i,
+  /longer than the model'?s context length\s+\(([\d,]+)\s+tokens?\)/i,
   /longer than the maximum model length of\s+([\d,]+)/i,
   /exceeds the max_model_len\s+([\d,]+)/i,
+  /`?inputs`? tokens \+ `?max_new_tokens`? must be <=\s*([\d,]+)/i,
   /"n_ctx"\s*:\s*(\d+)\s*[,}]/i,
 ];
 

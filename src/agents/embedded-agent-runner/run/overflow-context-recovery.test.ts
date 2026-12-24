@@ -173,7 +173,7 @@ it.each([
       result: { summary: "Earlier exchange", tokensBefore: 45_000, tokensAfter: 2_000 },
     }));
     input.contextEngine.compact = compact;
-    const adoptServingContextWindow = vi.fn(() => true);
+    const adoptServingContextWindow = vi.fn(() => false).mockReturnValueOnce(true);
     const prepareCompactedTranscriptRetry = vi.fn(async () => {});
     const recovery: RecoveryParams = {
       ...input,
@@ -186,6 +186,7 @@ it.each([
         api: "openai-completions",
         baseUrl: route.baseUrl,
         input: ["text"],
+        contextWindow: 200_000,
       },
       adoptServingContextWindow,
       prepareCompactedTranscriptRetry,
@@ -415,6 +416,7 @@ describe("request body too large (#194854)", () => {
     api: "openai-completions",
     baseUrl: "http://127.0.0.1:1/v1",
     input: ["text", "image"],
+    contextWindow: 200_000,
   };
 
   async function seedViewImage(manager: SessionManager, images: number) {

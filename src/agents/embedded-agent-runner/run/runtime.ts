@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { resolveCompletionsRequestWindow } from "@openclaw/ai/internal/openai-completions-compat";
 import { readSourceReplyDeliveryRuntime } from "../../../auto-reply/reply/source-reply-delivery-runtime.js";
 import type { ThinkLevel } from "../../../auto-reply/thinking.shared.js";
 import { resolveMergedModelProviderConfig } from "../../../config/model-provider-config.js";
@@ -117,23 +118,20 @@ export async function prepareEmbeddedRunRuntime(
         return result;
       }
       const { tokens } = servingWindow;
-      if (tokens >= admitted.contextTokenBudget) {
-        return effectiveModel.contextTokens !== undefined && effectiveModel.contextTokens > tokens
-          ? { ...result, effectiveModel: { ...effectiveModel, contextTokens: tokens } }
-          : result;
-      }
       return {
         ...result,
         effectiveModel: {
           ...effectiveModel,
-          contextWindow: tokens,
+          contextWindow: Math.min(effectiveModel.contextWindow ?? Infinity, tokens),
           ...(effectiveModel.contextTokens !== undefined && {
             contextTokens: Math.min(effectiveModel.contextTokens, tokens),
           }),
         },
-        contextTokenBudget: tokens,
-        contextWindowInfo: { tokens, source: "model" as const },
-        outerContextTokenMeta: { contextTokens: tokens, contextTokensSource: undefined },
+        ...(tokens < admitted.contextTokenBudget && {
+          contextTokenBudget: tokens,
+          contextWindowInfo: { tokens, source: "model" as const },
+          outerContextTokenMeta: { contextTokens: tokens, contextTokensSource: undefined },
+        }),
       };
     };
     const hasStaticConfiguredTransport = (config: typeof params.config) =>
@@ -180,10 +178,12 @@ export async function prepareEmbeddedRunRuntime(
       snapshot,
       adoptServingContextWindow: (route: ServingRoute, tokens: number) => {
         const { contextTokenBudget, effectiveModel } = snapshot();
+        const requestWindow = resolveCompletionsRequestWindow(effectiveModel);
         if (
           !isSameRoute(route, effectiveModel) ||
           contextTokenBudget === undefined ||
-          tokens >= contextTokenBudget
+          requestWindow === undefined ||
+          tokens >= requestWindow
         ) {
           return false;
         }

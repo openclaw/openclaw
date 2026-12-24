@@ -54,6 +54,7 @@ import {
   detectOpenAICompletionsCompat,
   isKnownOpenAIEndpoint,
   isNativeOpenAIEndpoint,
+  resolveCompletionsRequestWindow,
   type ResolvedOpenAICompletionsCompat,
 } from "./openai-completions-compat.js";
 import {
@@ -320,8 +321,7 @@ function resolveProxyContextBudget(
   if (!detection?.capabilities.usesExplicitProxyLikeEndpoint) {
     return undefined;
   }
-  const window =
-    asPositiveFiniteNumber(model.contextTokens) ?? asPositiveFiniteNumber(model.contextWindow);
+  const window = resolveCompletionsRequestWindow(model);
   return window === undefined ? undefined : { window, usable: Math.max(0, window - 1) };
 }
 

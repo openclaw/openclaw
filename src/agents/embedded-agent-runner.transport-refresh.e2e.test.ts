@@ -139,7 +139,11 @@ const modelLimits = { contextWindow: 128_000, maxTokens: 32_768 };
 const servingWindow = 40_960;
 const inputTokens = 11_000;
 
-function createCompletionsServer(baseUrl: string) {
+function createCompletionsServer(
+  baseUrl: string,
+  options: { errorStyle?: "sglang" | "vllm"; serverInputTokens?: number } = {},
+) {
+  const { errorStyle = "sglang", serverInputTokens = inputTokens } = options;
   const requests: { baseUrl: string; maxTokens: number; status: number }[] = [];
   const runAttempt = async ({ model, sessionId }: EmbeddedRunAttemptParams) => {
     const payload = buildOpenAICompletionsParams(
@@ -148,7 +152,7 @@ function createCompletionsServer(baseUrl: string) {
       undefined,
     );
     const maxTokens = Number(payload.max_tokens ?? payload.max_completion_tokens);
-    const requested = inputTokens + maxTokens;
+    const requested = serverInputTokens + maxTokens;
     const rejected = model.baseUrl === baseUrl && requested > servingWindow;
     requests.push({ baseUrl: model.baseUrl, maxTokens, status: rejected ? 400 : 200 });
     if (!rejected) {
@@ -161,10 +165,13 @@ function createCompletionsServer(baseUrl: string) {
         model: "chat",
         stopReason: "error",
         errorMessage:
-          "400 Requested token count exceeds the model's maximum context length. " +
-          `The model's maximum context length is ${servingWindow} tokens. ` +
-          `You requested a total of ${requested} tokens: ${inputTokens} tokens from the input ` +
-          `messages and ${maxTokens} tokens for the completion.`,
+          errorStyle === "vllm"
+            ? `400 This model's maximum context length is ${servingWindow} tokens. ` +
+              `However, you requested ${requested} tokens (${serverInputTokens} in the messages, ` +
+              `${maxTokens} in the completion).`
+            : `400 Requested token count exceeds the model's maximum context length of ${servingWindow} tokens. ` +
+              `You requested a total of ${requested} tokens: ${serverInputTokens} tokens from the input ` +
+              `messages and ${maxTokens} tokens for the completion.`,
       }),
     });
   };
@@ -229,32 +236,96 @@ async function runStoredSession(cfg: OpenClawConfig, runId: string) {
   return await run(cfg, runId);
 }
 
-it("recovers the first turn by sending a smaller completion quota", async () => {
-  const baseUrl = `${oldUrl}/overflow-first-turn`;
-  const initial = config(false, {
-    baseUrl,
-    limits: { ...modelLimits, contextTokens: modelLimits.contextWindow },
-  });
-  const server = createCompletionsServer(baseUrl);
+it.each([
+  {
+    session: "overflow-sglang",
+    port: 21433,
+    errorStyle: "sglang",
+    contextWindow: 128_000,
+    contextTokens: 128_000,
+  },
+  {
+    session: "overflow-equal-budget",
+    port: 21434,
+    errorStyle: "vllm",
+    contextWindow: 40_960,
+    contextTokens: 65_536,
+  },
+  {
+    session: "overflow-lower-budget",
+    port: 21435,
+    errorStyle: "vllm",
+    contextWindow: 36_000,
+    contextTokens: 65_536,
+  },
+] as const)(
+  "recovers the first turn by sending a smaller completion quota ($session)",
+  async ({ session, port, errorStyle, contextWindow, contextTokens }) => {
+    const baseUrl = `http://127.0.0.1:${port}/v1`;
+    const initial = config(false, {
+      baseUrl,
+      limits: { ...modelLimits, contextWindow, contextTokens },
+    });
+    const server = createCompletionsServer(baseUrl, { errorStyle });
+    await publish(initial);
+    attempt.mockImplementation(server.runAttempt);
+
+    const result = await runStoredSession(initial, session);
+
+    expect(result.payloads?.[0]?.text).toBe("recovered");
+    const retryBudget = Math.min(contextWindow, servingWindow);
+    expect(
+      attempt.mock.calls.map(([p]) => [
+        p.model.contextWindow,
+        p.model.contextTokens,
+        p.contextTokenBudget,
+      ]),
+    ).toEqual([
+      [contextWindow, contextTokens, contextWindow],
+      [retryBudget, servingWindow, retryBudget],
+    ]);
+    expect(server.requests.map(({ status }) => status)).toEqual([400, 200]);
+    expect(server.requests[0]?.maxTokens).toBe(modelLimits.maxTokens);
+    expect(server.requests[1]?.maxTokens).toBeLessThanOrEqual(servingWindow - inputTokens);
+
+    const next = await runStoredSession(initial, `${session}-follow-up`);
+
+    expect(server.requests.map(({ baseUrl: url, status }) => [url, status])).toEqual([
+      [baseUrl, 400],
+      [baseUrl, 200],
+      [baseUrl, 200],
+    ]);
+    expect(next.payloads?.[0]?.text).toBe("recovered");
+    expect(server.requests[2]?.maxTokens).toBeLessThanOrEqual(servingWindow - inputTokens);
+  },
+);
+
+it("falls back to compaction when the same serving window rejects the reduced quota", async () => {
+  const baseUrl = "http://127.0.0.1:21436/v1";
+  const initial = config(false, { baseUrl, limits: modelLimits });
+  const server = createCompletionsServer(baseUrl, { serverInputTokens: 20_000 });
   await publish(initial);
   attempt.mockImplementation(server.runAttempt);
+  const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+  try {
+    await runStoredSession(initial, "overflow-repeated-limit");
 
-  const result = await runStoredSession(initial, "overflow-first-turn");
-
-  expect(result.payloads?.[0]?.text).toBe("recovered");
-  expect(attempt.mock.calls.map(([p]) => [p.model.contextWindow, p.contextTokenBudget])).toEqual([
-    [128_000, 128_000],
-    [servingWindow, servingWindow],
-  ]);
-  expect(server.requests.map(({ status }) => status)).toEqual([400, 200]);
-  expect(server.requests[0]?.maxTokens).toBe(modelLimits.maxTokens);
-  expect(server.requests[1]?.maxTokens).toBeLessThanOrEqual(servingWindow - inputTokens);
-
-  const next = await runStoredSession(initial, "overflow-follow-up-session");
-
-  expect(server.requests.map(({ status }) => status)).toEqual([400, 200, 200]);
-  expect(next.payloads?.[0]?.text).toBe("recovered");
-  expect(server.requests[2]?.maxTokens).toBeLessThanOrEqual(servingWindow - inputTokens);
+    expect(server.requests.slice(0, 2).map(({ status }) => status)).toEqual([400, 400]);
+    expect(server.requests[0]?.maxTokens).toBe(modelLimits.maxTokens);
+    expect(server.requests[1]?.maxTokens).toBeLessThanOrEqual(servingWindow - inputTokens);
+    expect(
+      warn.mock.calls.filter(
+        ([message]) =>
+          typeof message === "string" &&
+          message.includes(`within the server's ${servingWindow}-token limit`),
+      ),
+    ).toHaveLength(1);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("context overflow detected; compacting once"),
+    );
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 it.each([
