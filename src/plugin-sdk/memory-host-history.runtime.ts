@@ -112,7 +112,7 @@ async function openHistorySources(params: MemoryHistoryOpenParams): Promise<Memo
           : {}),
       })
     ).filter((entry) => {
-      if (excludedSessionKey !== undefined && entry.sessionKey === excludedSessionKey) {
+      if (entry.sessionKey === excludedSessionKey) {
         onExcluded?.(entry);
         return false;
       }
