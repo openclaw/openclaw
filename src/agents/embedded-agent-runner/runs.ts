@@ -431,7 +431,7 @@ function projectActiveEmbeddedRunOwner(
   const stop = (): "aborted" | "finalizing" | "unchanged" => {
     if (
       registration.operation
-        ? getCurrentControllerEmbeddedRun(registration.operation, runId) !== registration
+        ? getCurrentControllerEmbeddedRun(runId) !== registration
         : getActiveNativeAttempt(registration.sessionId) !== handle ||
           ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(runId) !== registration
     ) {
@@ -498,7 +498,7 @@ export function resolveActiveEmbeddedRunOwnerByRunId(
     return undefined;
   }
   const current = registration.operation
-    ? getCurrentControllerEmbeddedRun(registration.operation, normalizedRunId) === registration
+    ? getCurrentControllerEmbeddedRun(normalizedRunId) === registration
     : getActiveNativeAttempt(registration.sessionId) === registration.handle;
   return current ? projectActiveEmbeddedRunOwner(registration, registration.handle) : undefined;
 }

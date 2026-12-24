@@ -5,6 +5,7 @@ import { createEnteredGate } from "../../../agents/entered-gate.test-support.js"
 import { resolveDefaultSessionStorePath } from "../../../config/sessions/paths.js";
 import * as workMetrics from "../../../infra/gateway-work-metrics-events.js";
 import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-context-binding.js";
+import type { ReplyOperation } from "../../../sessions/session-controller.contracts.js";
 import {
   getRpcSource,
   registerRpcSource,
@@ -230,6 +231,9 @@ it.each([
 );
 
 it.each([
+  ["chat.abort", { sessionKey: "agent:main:elsewhere", runId: "embedded" }, false],
+  ["sessions.abort", { runId: "embedded" }, false],
+  ["sessions.abort", { runId: "overlapping-native" }, true],
   ["chat.abort", { sessionKey: beta, runId: "owned" }, true],
   ["sessions.abort", { key: beta, runId: "owned" }, true],
   ["sessions.abort", { runId: "owned" }, true],
@@ -243,6 +247,17 @@ it.each([
   "orders %s %j with a booked withdrawal by its queue target",
   async (method, params, waits) => {
     const gateway = () => undefined;
+    if (params.runId === "embedded" || params.runId === "overlapping-native") {
+      const sessionKey = params.runId === "embedded" ? "agent:main:elsewhere" : key;
+      const ref = createRpcSourceForTest(
+        {},
+        { runId: "frontend", sessionKey, storeScope: resolveDefaultSessionStorePath("main") },
+      );
+      bindGatewayContextResolver(ref.input, gateway);
+      registerRpcSource("frontend", ref);
+      await claimRpcSourceForTest(ref);
+      await attachNative(params.runId, ref.input.claim!.operation!);
+    }
     bookRun("owned", key, gateway);
     bookRun("owned", beta, () => undefined);
     bookRun("independent", beta, gateway);
@@ -1129,27 +1144,51 @@ it.each([
   },
 );
 
+async function attachNative(runId: string, operation?: ReplyOperation, aborted = false) {
+  const { clearTestEmbeddedRun, createEmbeddedRunHandle, registerTestEmbeddedRun } =
+    await import("../../../agents/embedded-agent-runner/runs.test-support.js");
+  const nativeHandle = createEmbeddedRunHandle({ runId });
+  nativeHandle.isAborted = () => aborted;
+  const sessionId = operation?.sessionId ?? "embedded-session";
+  registerTestEmbeddedRun(
+    sessionId,
+    nativeHandle,
+    operation?.key ?? key,
+    undefined,
+    operation?.agentId ?? "main",
+    operation,
+  );
+  const detach = () => clearTestEmbeddedRun(sessionId, nativeHandle);
+  onTestFinished(detach);
+  return detach;
+}
+
 async function registerObservedRun(
   state:
     | "running"
     | "preparing"
     | "queued"
     | "embedded"
+    | "crowded"
+    | "native-other-store"
     | "idle"
     | "other-store"
     | "other-gateway" = "running",
   gateway?: () => undefined,
 ) {
-  const storeScope = resolveDefaultSessionStorePath(state === "other-store" ? "research" : "main");
+  const storeScope = resolveDefaultSessionStorePath(
+    state === "other-store" || state === "native-other-store" ? "research" : "main",
+  );
   if (state === "idle") {
     return;
   }
-  if (state === "embedded") {
-    const { clearTestEmbeddedRun, createEmbeddedRunHandle, registerTestEmbeddedRun } =
-      await import("../../../agents/embedded-agent-runner/runs.test-support.js");
-    const embedded = createEmbeddedRunHandle({ runId: "embedded" });
-    registerTestEmbeddedRun("embedded-session", embedded, key, undefined, "main");
-    onTestFinished(() => clearTestEmbeddedRun("embedded-session", embedded));
+  if (state === "embedded" || state === "crowded") {
+    await attachNative("embedded");
+    if (state === "crowded") {
+      for (let i = 0; i < 32; i++) {
+        createRpcSourceForTest({}, { sessionKey: key });
+      }
+    }
     return;
   }
   const source = createRpcSourceForTest(
@@ -1167,6 +1206,9 @@ async function registerObservedRun(
   registerRpcSource("running", source);
   if (state !== "queued") {
     await claimRpcSourceForTest(source, { executionStarted: state !== "preparing" });
+    if (state === "native-other-store") {
+      await attachNative("embedded", source.input.claim!.operation!);
+    }
   }
 }
 
@@ -1177,6 +1219,13 @@ it.each([
   ["sessions.abort", { key, userInitiated: true }, true],
   ["sessions.abort", { key: "main", agentId: "main", userInitiated: true }, true],
   ["sessions.abort", { key }, true, "embedded"],
+  ["chat.abort", { sessionKey: "main", agentId: "main", runId: "embedded" }, true, "embedded"],
+  ["sessions.abort", { key, runId: "embedded" }, true, "embedded"],
+  ["sessions.abort", { runId: "embedded" }, true, "embedded"],
+  ["sessions.abort", { key: "main", runId: "embedded" }, true, "embedded"],
+  ["sessions.abort", { runId: "embedded" }, false, "crowded"],
+  ["sessions.abort", { runId: "embedded" }, false, "native-other-store"],
+  ["chat.abort", { sessionKey: key, sessionId: "other", runId: "embedded" }, false, "embedded"],
   ["sessions.abort", { key }, false, "idle"],
   ["sessions.abort", { key }, false, "queued"],
   ["sessions.abort", { key }, false, "preparing"],
@@ -1426,24 +1475,20 @@ it.each([
   ["chat.abort", { sessionKey: key, discardPendingInput: true }, "current", false],
   ["sessions.abort", { key }, "other gateway", false],
   ["sessions.abort", { key }, "queued source", false],
+  ["chat.abort", { sessionKey: key }, "reserved source", false],
+  ["chat.abort", { sessionKey: key }, "retired reservation", true],
+  ["sessions.abort", {}, "foreign RPC source", true],
+  ["chat.abort", { sessionKey: key }, "foreign reservation", true],
+  ["sessions.abort", {}, "reservation budget", true],
 ] as const)(
   "bounds exact native Stop %s %j (%s) to the suggestion decision",
   async (method, params, state, waits) => {
-    const { clearTestEmbeddedRun, createEmbeddedRunHandle, registerTestEmbeddedRun } =
-      await import("../../../agents/embedded-agent-runner/runs.test-support.js");
     const gateway = () => undefined;
     await registerObservedRun("running", gateway);
     const operation = getRpcSource("running")!.input.claim!.operation!;
-    const attach = (runId: string, owner = operation) => {
-      const native = createEmbeddedRunHandle({ runId });
-      native.isAborted = () => state === "aborted";
-      const sessionId = owner.sessionId;
-      registerTestEmbeddedRun(sessionId, native, owner.key, undefined, owner.agentId, owner);
-      const detach = () => clearTestEmbeddedRun(sessionId, native);
-      onTestFinished(detach);
-      return detach;
-    };
-    const detach = attach("native");
+    const attach = (runId: string, owner = operation) =>
+      attachNative(runId, owner, state === "aborted");
+    const detach = await attach("native");
     const dispatch = browser("viewer", {
       buildRequestContext: () => ({
         getRuntimeConfig: () => twoAgentConfig,
@@ -1468,10 +1513,10 @@ it.each([
       if (state === "rolled over" || state === "reattached") {
         operation.updateSessionId("next-session");
         if (state === "reattached") {
-          attach("native");
+          await attach("native");
         }
       } else if (state === "replaced") {
-        attach("replacement");
+        await attach("replacement");
       } else if (state === "detached") {
         detach();
       } else if (state === "other gateway") {
@@ -1479,14 +1524,38 @@ it.each([
         bindGatewayContextResolver(foreign.input, () => undefined);
         registerRpcSource("foreign", foreign);
         await claimRpcSourceForTest(foreign);
-        attach("native", foreign.input.claim!.operation!);
-      } else if (state === "queued source") {
+        await attach("native", foreign.input.claim!.operation!);
+      } else if (state === "reservation budget") {
+        for (let i = 0; i < 33; i++) {
+          createRpcSourceForTest({}, { runId: "native", sessionKey: "agent:main:owner-" + i });
+        }
+      } else if (
+        [
+          "queued source",
+          "reserved source",
+          "retired reservation",
+          "foreign RPC source",
+          "foreign reservation",
+        ].includes(state)
+      ) {
         const queued = createRpcSourceForTest(
           {},
           { runId: "native", sessionKey: key, phase: "waiting" },
         );
-        bindGatewayContextResolver(queued.input, gateway);
-        registerRpcSource("native", queued);
+        bindGatewayContextResolver(
+          queued.input,
+          state === "foreign RPC source" || state === "foreign reservation"
+            ? () => undefined
+            : gateway,
+        );
+        if (state === "retired reservation") {
+          const { retireSessionControllerInput } =
+            await import("../../../sessions/session-controller.mailbox.js");
+          retireSessionControllerInput(queued.input);
+          await queued.input.settlement.promise;
+        } else if (state === "queued source" || state === "foreign RPC source") {
+          registerRpcSource("native", queued);
+        }
       }
       stop = dispatch("stop", method, { ...params, runId: "native" });
       await dispatch("marker", "health");
@@ -1504,6 +1573,8 @@ it.each([
 
 it.each([
   ["execute", 1, ["stop"], ["stop", "observe", "send"]],
+  ["exact execute", 1, ["stop"], ["stop", "observe", "send"]],
+  ["native attach", 1, ["stop"], ["stop", "observe", "send"]],
   ["foreign", 1, [], ["observe", "send", "stop"]],
   ["clear", 0, [], ["observe", "send", "stop"]],
   ["mutation", 0, [], ["observe", "send", "barrier", "stop"]],
@@ -1555,7 +1626,17 @@ it.each([
       if (outcome === "mutation") {
         requests.push(dispatch("barrier", "question.list"));
       }
-      const stop = dispatch("stop", "sessions.abort", outcome === "clear" ? clear : { key });
+      const stop = dispatch(
+        "stop",
+        "sessions.abort",
+        outcome === "clear"
+          ? clear
+          : outcome === "native attach"
+            ? { runId: "native" }
+            : outcome === "exact execute"
+              ? { runId: "running" }
+              : { key },
+      );
       requests.push(stop);
       await nextTurn();
       expect([...starts]).toEqual([]);
@@ -1582,7 +1663,11 @@ it.each([
           expect([...starts]).toEqual([]);
           expect(listeners).toBe(1);
         }
-        markReplyOperationExecutionStarted(operation);
+        if (outcome === "native attach") {
+          await attachNative("native", operation);
+        } else {
+          markReplyOperationExecutionStarted(operation);
+        }
         await nextTurn();
         await nextTurn();
       }

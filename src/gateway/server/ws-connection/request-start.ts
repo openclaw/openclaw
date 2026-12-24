@@ -18,15 +18,17 @@ import { onGatewayWorkMetricsChanged } from "../../../infra/gateway-work-metrics
 import { runWithMainThreadTask } from "../../../infra/main-thread-stall.js";
 import { getSqliteDatabaseAdmissionSourceForPath } from "../../../infra/sqlite-database-admission.js";
 import { runOutsideGatewayRootWorkAdmission } from "../../../process/gateway-work-admission.js";
-import { normalizeAgentId, parseAgentSessionKey } from "../../../routing/session-key.js";
+import { parseAgentSessionKey } from "../../../routing/session-key.js";
+import type { ReplyOperation } from "../../../sessions/session-controller.contracts.js";
 import {
-  getRpcSourceForGateway,
+  selectRpcSourceForExactStop,
   getRpcSourceIdentity,
   isEnqueuedRpcSource,
   isRpcSourceExecuting,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import {
   findSessionControllerEntry,
+  getSessionControllerEntryForOperation,
   hasReplyOperationExecutionStarted,
 } from "../../../sessions/session-controller.state.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
@@ -291,10 +293,7 @@ type BrowserReceipt = {
   scopedStop?: boolean;
   executingExact?: boolean;
   interventionTurn?: ReturnType<typeof liveSessionTurn>;
-  matchesEmbeddedTurn?: (
-    turn: NonNullable<ReturnType<typeof liveSessionTurn>>,
-    target: BrowserQueueTarget,
-  ) => boolean;
+  exactTurn?: ReplyOperation | "unresolved";
   labelStore?: string | null;
   waitsOnlyForObservers?: (parked: Set<BrowserReceipt>) => boolean;
   refreshExact?: () => boolean;
@@ -436,6 +435,14 @@ function liveSessionTurn(
   }
 }
 
+function exactRpcTurn(source: ReturnType<typeof selectRpcSourceForExactStop>) {
+  return source === "unresolved"
+    ? source
+    : source && source !== "reserved"
+      ? source.input.claim?.operation
+      : undefined;
+}
+
 function browserQueueReceipt(
   method: string,
   rawKey: string | undefined,
@@ -473,84 +480,85 @@ function browserQueueReceipt(
       return scoped ? { config: cfg, targets: [requestedTarget] } : {};
     }
     const receipt: BrowserReceipt = { config: cfg, scopedStop: scoped };
-    receipt.matchesEmbeddedTurn = (turn, target) => {
-      const requiredSessionId = params?.sessionId;
-      if (requiredSessionId !== undefined && typeof requiredSessionId !== "string") {
-        return false;
-      }
-      const attachment = getCurrentControllerEmbeddedRun(turn, exactRun, requiredSessionId);
-      if (
-        !attachment?.sessionKey ||
-        !isEmbeddedRunHandleInProgress(attachment.handle) ||
-        liveSessionTurn(cfg, target, resolveGatewayContext) !== turn
-      ) {
-        return false;
-      }
-      const nativeAgentId =
-        (!sessionAbort && attachment.agentId) ||
-        resolveSessionKeyAgentId(attachment.sessionKey, cfg);
-      if (!nativeAgentId || normalizeAgentId(nativeAgentId) !== target.agentId) {
-        return false;
-      }
-      const selected =
-        requestedTarget ??
-        (sessionAbort &&
-          browserQueueTarget(
-            cfg,
-            rawKey ?? attachment.sessionKey,
-            agentId ?? target.agentId,
-            resolveGatewayContext,
-          ));
-      return Boolean(
-        selected &&
-        sameBrowserTarget(selected, target) &&
-        (!rawKey || attachment.sessionKey === selected.key || attachment.sessionKey === rawKey),
-      );
-    };
     receipt.refreshExact = () => {
       receipt.targets = undefined;
       receipt.executingExact = false;
+      receipt.exactTurn = undefined;
       let enqueued = false;
       try {
-        const source = getRpcSourceForGateway(exactRun, resolveGatewayContext);
-        if (!source) {
-          return false;
+        const source = selectRpcSourceForExactStop(
+          exactRun,
+          resolveGatewayContext,
+          MAX_LIVE_STOP_OWNER_CANDIDATES,
+        );
+        receipt.exactTurn = exactRpcTurn(source);
+        if (typeof source === "string") {
+          return enqueued;
         }
-        enqueued = isEnqueuedRpcSource(source);
-        if (source.input.target && !(sessionAbort && rawKey && !requestedTarget)) {
-          const identity = getRpcSourceIdentity(source);
-          const runTarget = browserQueueTarget(
-            cfg,
-            identity.sessionKey,
-            identity.agentId,
-            resolveGatewayContext,
-            undefined,
-            identity.storePath,
-          );
-          if (runTarget) {
-            if (!rawKey && agentId) {
-              const explicit = browserQueueTarget(
-                cfg,
-                identity.sessionKey,
-                agentId,
-                resolveGatewayContext,
-              );
-              if (!explicit || !sameBrowserTarget(explicit, runTarget)) {
-                return enqueued;
-              }
-            }
-            const matches =
-              requestedTarget !== undefined && sameBrowserTarget(requestedTarget, runTarget);
-            if (needsRunOwnerMatch && !matches) {
-              return enqueued;
-            }
-            receipt.executingExact = (!rawKey || matches) && isRpcSourceExecuting(source);
-            receipt.targets =
-              sessionAbort && requestedTarget && !matches
-                ? [requestedTarget, runTarget]
-                : [runTarget];
+        if (source) {
+          enqueued = isEnqueuedRpcSource(source);
+          if (!source.input.target || (sessionAbort && rawKey && !requestedTarget)) {
+            return enqueued;
           }
         }
+        const native =
+          !source && (params?.sessionId === undefined || typeof params.sessionId === "string")
+            ? getCurrentControllerEmbeddedRun(exactRun, params?.sessionId)
+            : undefined;
+        const rpcIdentity = source && getRpcSourceIdentity(source);
+        const identity = rpcIdentity ?? native;
+        if (!identity?.sessionKey) {
+          return enqueued;
+        }
+        const ownerAgent =
+          native && sessionAbort
+            ? resolveSessionKeyAgentId(native.sessionKey, cfg)
+            : identity.agentId;
+        const ownerScope = native && getSessionControllerEntryForOperation(native.operation).target;
+        const runTarget = browserQueueTarget(
+          cfg,
+          identity.sessionKey,
+          ownerAgent,
+          resolveGatewayContext,
+          undefined,
+          rpcIdentity?.storePath ?? ownerScope?.physicalStorePath ?? ownerScope?.storeScope,
+        );
+        if (!runTarget) {
+          return enqueued;
+        }
+        const selected =
+          requestedTarget ??
+          ((native && sessionAbort) || (!rawKey && agentId)
+            ? browserQueueTarget(
+                cfg,
+                rawKey ?? identity.sessionKey,
+                agentId ?? ownerAgent,
+                resolveGatewayContext,
+              )
+            : undefined);
+        const matches = selected !== undefined && sameBrowserTarget(selected, runTarget);
+        if (((!rawKey && agentId) || needsRunOwnerMatch || native) && !matches) {
+          return enqueued;
+        }
+        if (
+          native &&
+          ((rawKey && native.sessionKey !== rawKey && native.sessionKey !== runTarget.key) ||
+            (sessionAbort && !ownerAgent) ||
+            !isEmbeddedRunHandleInProgress(native.handle) ||
+            liveSessionTurn(cfg, runTarget, resolveGatewayContext) !== native.operation)
+        ) {
+          return enqueued;
+        }
+        if (native) {
+          receipt.exactTurn = native.operation;
+        }
+        receipt.executingExact =
+          (!rawKey || matches) &&
+          (native
+            ? hasReplyOperationExecutionStarted(native.operation)
+            : isRpcSourceExecuting(source));
+        receipt.targets =
+          sessionAbort && requestedTarget && !matches ? [requestedTarget, runTarget] : [runTarget];
       } catch {
         return enqueued;
       }
@@ -704,13 +712,16 @@ export function createBrowserStopOrder() {
           return false;
         }
         if (turn && typeof params?.runId === "string") {
-          const source = getRpcSourceForGateway(params.runId, resolveGatewayContext);
-          const target = earlier.targets?.[0];
-          if (
-            source
-              ? source.input.claim?.operation !== turn
-              : !target || !receipt.matchesEmbeddedTurn?.(turn, target)
-          ) {
+          const exactTurn = receipt.refreshExact
+            ? receipt.exactTurn
+            : exactRpcTurn(
+                selectRpcSourceForExactStop(
+                  params.runId,
+                  resolveGatewayContext,
+                  MAX_LIVE_STOP_OWNER_CANDIDATES,
+                ),
+              );
+          if (exactTurn !== "unresolved" && exactTurn !== turn) {
             return false;
           }
         }

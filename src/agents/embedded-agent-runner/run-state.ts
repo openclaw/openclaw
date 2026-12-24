@@ -91,13 +91,13 @@ export function getControllerEmbeddedAttachment(
 }
 
 export function getCurrentControllerEmbeddedRun(
-  operation: ReplyOperation,
   runId: string,
   requiredSessionId?: string,
 ): EmbeddedRunAttachment | undefined {
-  const attachment = getControllerEmbeddedAttachment(operation);
-  return attachment &&
-    ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(runId) === attachment &&
+  const attachment = ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(runId);
+  const operation = attachment?.operation;
+  return operation &&
+    getControllerEmbeddedAttachment(operation) === attachment &&
     (requiredSessionId === undefined || selectBySessionId(operation, requiredSessionId))
     ? selectBySessionId(attachment, operation.sessionId)
     : undefined;
