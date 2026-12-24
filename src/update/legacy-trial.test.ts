@@ -1,8 +1,11 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { getEnvironmentData } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { deadDriverFixture } from "../infra/update-run-fixture.test-support.js";
 import { persistInterruptedUpdateObservationAsync } from "../infra/update-run-interruption-worker.js";
 import { acknowledgeAbandonedUpdateRun } from "../infra/update-run-ledger.js";
@@ -128,6 +131,7 @@ it.each(["matching config", "other config", "direct"])(
     const config = path.join(path.dirname(prefix), "owner.json");
     const other = path.join(path.dirname(prefix), "other-profile");
     const receipt = JSON.stringify({ ...f.trial, config });
+    await fs.writeFile(config, JSON.stringify({ database: { engine: "sqlite" } }));
     await fs.writeFile(f.file, receipt);
     const original = { env: { ...process.env } };
     await prepareLegacyTrialRun(f.runId, f.root, () => {});
@@ -154,7 +158,18 @@ it.each(["matching config", "other config", "direct"])(
       expect(captured).toBeDefined();
       expect(recover).toBeDefined();
       await expect(fs.stat(f.file)).rejects.toMatchObject({ code: "ENOENT" });
-      await recover!();
+      const connection: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
+      if (mode === "other config" && typeof connection === "string") {
+        await withDatabaseEngineSelection(
+          {
+            effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+            postgres: { connection, schemaPrefix: "legacy_other" },
+          },
+          recover!,
+        );
+      } else {
+        await recover!();
+      }
       expect((await getUpdateRunAsync(f.runId, original))?.status).toBe("succeeded");
     }
     expect(await getUpdateRunAsync(unrelated.runId)).toEqual(before);

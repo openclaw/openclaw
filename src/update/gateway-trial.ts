@@ -242,22 +242,19 @@ export async function observeLegacyTrialReadiness(
   runningRoot: string | null,
   captured?: LegacyTrial,
 ): Promise<(() => Promise<boolean>) | undefined> {
-  const { captureLegacyTrial, disarmLegacyTrial, recoverLegacyTrialRun } =
-    await import("./legacy-trial.js");
+  const { captureLegacyTrial, disarmLegacyTrial } = await import("./legacy-trial.js");
   const trial = captured ?? (await captureLegacyTrial(runningRoot, buildId));
   if (!trial || !runningRoot) {
     return undefined;
   }
   const settled = await disarmLegacyTrial(runningRoot, trial);
-  if (!settled) {
-    return undefined;
+  if (settled) {
+    await attachInstallerGitWrapper(
+      path.resolve(path.dirname(servingGitReleaseSlot(settled.prefix)), trial.previous),
+      settled.prefix,
+    );
   }
-  const { prefix, receipt } = settled;
-  await attachInstallerGitWrapper(
-    path.resolve(path.dirname(servingGitReleaseSlot(prefix)), trial.previous),
-    prefix,
-  );
-  return () => recoverLegacyTrialRun(receipt, prefix);
+  return settled?.recover;
 }
 
 export async function announceReady(buildId: string | null): Promise<void> {
