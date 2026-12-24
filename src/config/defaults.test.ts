@@ -1,4 +1,4 @@
-import { normalizeModelCostConfig } from "@openclaw/llm-core";
+import { calculateUsageCost, normalizeModelCostConfig } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { listAgentIds } from "../agents/agent-roster.js";
@@ -752,6 +752,25 @@ describe("applyModelDefaults catalog seeding", () => {
         cost: normalizeModelCostConfig(model.cost),
       }),
     ).toBeCloseTo(expectedUsd, 10);
+  });
+
+  it("keeps the unpriced mark when it fills omitted rates", () => {
+    const authored = { input: 0.8, unpriced: ["cacheWrite"] };
+    const model = materializedModel(
+      // SAFETY: config schema accepts partial cost before materialization.
+      withModels(
+        [{ id: "custom", name: "Custom", cost: authored } as never],
+        "pricing-fixture",
+        "https://pricing.example/v1",
+      ),
+      catalog({}) as never,
+      "pricing-fixture",
+    );
+    expect(model.cost).toEqual({ ...freeCost, ...authored });
+    expect(calculateUsageCost({ input: 1_000_000, cacheWrite: 50 }, model.cost)).toMatchObject({
+      total: 0.8,
+      status: "partial",
+    });
   });
 
   it("copies frozen catalog metadata before downstream normalization", () => {

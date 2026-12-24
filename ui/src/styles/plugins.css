@@ -156,6 +156,19 @@
   }
 }
 
+.plugin-filter-menu__trigger {
+  position: relative;
+}
+
+.plugin-filter-menu__count.settings-count {
+  position: absolute;
+  inset-block-start: -3px;
+  inset-inline-end: -3px;
+  padding: 0 5px;
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
 .plugin-catalog-results {
   display: grid;
   gap: var(--space-4);

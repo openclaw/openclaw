@@ -318,7 +318,7 @@ export async function prepareDirectCompactionAttempt(
       });
       runtimeModel = applyPreparedRuntimeAuthToModel(runtimeModel, preparedAuth);
       runtimeApiKey = preparedAuth?.apiKey ?? apiKeyInfo.apiKey;
-      hasRuntimeAuthExchange = Boolean(preparedAuth?.apiKey);
+      hasRuntimeAuthExchange = Boolean(preparedAuth?.apiKey) && preparedAuth?.exchanged !== false;
       if (!runtimeApiKey) {
         throw new Error(`Provider "${runtimeModel.provider}" runtime auth returned no apiKey.`);
       }

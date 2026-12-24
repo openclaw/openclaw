@@ -492,7 +492,7 @@ async function readMatchingActivityPages(options: {
 }
 
 export function createSessionsHistoryTool(opts?: {
-  historyAfter?: (key: string) => number | undefined;
+  historyAfter?: (key: string, result: object) => number | undefined;
   recoveryExhausted?: (key: string, offset: number) => void;
   recoverBoundary?: (key: string, offset: number) => boolean;
   agentSessionKey?: string;
@@ -686,7 +686,8 @@ export function createSessionsHistoryTool(opts?: {
         expectedSessionId: access.expectedSessionId,
         targetSessionKey: resolvedKey,
         run: async () => {
-          const after = messageId ? undefined : opts?.historyAfter?.(displayKey);
+          const read = !messageId && opts?.historyAfter ? { sessionKey: displayKey } : undefined;
+          const after = read ? opts?.historyAfter?.(displayKey, read) : undefined;
           let pageLimit = limit;
           let initialVisibleCount: number | undefined;
           let windowReset = false;
@@ -816,7 +817,7 @@ export function createSessionsHistoryTool(opts?: {
               ) {
                 opts?.recoveryExhausted?.(displayKey, pageOffset);
               }
-              return jsonResult(payload);
+              return jsonResult(read ? Object.assign(read, payload) : payload);
             };
             const bytes = measureHistoryPayload(payload, view === "files");
             const pendingBytes = pending ? jsonUtf8Bytes(pending.pendingInputs) : 0;
