@@ -200,3 +200,38 @@ export function isDeliveredMessageToolOnlySourceReplyResult(params: {
     (deliveryFact ? deliveryFact.status === "settled" : isDeliveredMessagingToolResult(params))
   );
 }
+
+/**
+ * Whether a tool batch that no reply followed ended its turn with a final `message` send. Reads only
+ * what model history keeps: delivery details are stripped there. A batch that also yielded resumes
+ * on its children. A run cut off right after such a send counts as finished too; its reply was sent.
+ */
+export function endsTurnWithFinalSend(
+  assistant: { content: readonly unknown[] },
+  results: readonly { toolCallId: string; toolName: string; isError?: boolean }[],
+): boolean {
+  const byCall = new Map(results.map((result) => [result.toolCallId, result]));
+  const calls = assistant.content.flatMap((block) => {
+    const call = asOptionalRecord(block);
+    return call?.type === "toolCall"
+      ? [{ args: asOptionalRecord(call.arguments), result: byCall.get(String(call.id)) }]
+      : [];
+  });
+  return (
+    calls.every(({ result }) => result && result.toolName !== "sessions_yield") &&
+    calls.some(
+      ({ args, result }) =>
+        result !== undefined &&
+        !result.isError &&
+        normalizeToolPolicyName(result.toolName) === "message" &&
+        // A preview or a removed reaction reaches nobody; a reaction is the whole reply only when it says so.
+        args?.dryRun !== true &&
+        args?.remove !== true &&
+        (isMessageToolSourceReplyActionName(args?.action) || args?.final === true) &&
+        resolveMessageToolSourceReplyFinal(args, true, {
+          assistantMessage: assistant,
+          toolCallId: result.toolCallId,
+        }),
+    )
+  );
+}

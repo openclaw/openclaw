@@ -3,6 +3,7 @@ import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { expectDefined } from "@openclaw/normalization-core";
 import { CHARS_PER_TOKEN_ESTIMATE } from "@openclaw/normalization-core/cjk-chars";
 import { IMAGE_BLOCK_TOKENS } from "../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
+import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
@@ -533,6 +534,10 @@ export function readTrailingToolBatch(
     }
     if (message.role !== "assistant") {
       return undefined;
+    }
+    // OpenClaw's own delivery rows sit between a model reply and its tool results.
+    if (isTranscriptArtifactProvider(message.provider)) {
+      continue;
     }
     const answered = new Set(results.map((result) => result.toolCallId));
     return {

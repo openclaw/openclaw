@@ -283,7 +283,7 @@ describe("keep-warm eligibility", () => {
     agentRuntimeOverride?: string;
     fastMode?: "auto" | "ultrafast";
     replyTimestamp: number;
-    tail?: "handoff" | "declined" | "running" | "already pending";
+    tail?: "handoff" | "declined" | "running" | "already pending" | "sent" | "progress";
     pendingChild?: "running" | "paused";
     runDone?: true;
     automation?: true;
@@ -628,7 +628,53 @@ describe("keep-warm eligibility", () => {
         await manager.appendMessageAsync(mail);
       }
     };
-    if (params.tail) {
+    if (params.tail === "sent" || params.tail === "progress") {
+      await manager.appendMessageAsync({
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "call-send",
+            name: "message",
+            arguments: { action: "send", message: "Done.", final: params.tail === "sent" },
+          },
+        ],
+        api: target.api,
+        provider: target.provider,
+        model: target.model,
+        usage,
+        stopReason: "toolUse",
+        timestamp: params.replyTimestamp,
+      });
+      // The delivered text is mirrored between the call and its result.
+      await manager.appendMessageAsync({
+        role: "assistant",
+        content: [{ type: "text", text: "Done." }],
+        api: "openclaw-transcript",
+        provider: "openclaw",
+        model: "delivery-mirror",
+        usage: { ...usage, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        stopReason: "stop",
+        timestamp: params.replyTimestamp + 1,
+      });
+      await manager.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: "call-send",
+        toolName: "message",
+        content: [{ type: "text", text: "sent" }],
+        details: {
+          status: "ok",
+          messageDelivery: {
+            status: "settled",
+            partialDelivery: false,
+            createdThreadIds: [],
+            sourceReplyDelivered: true,
+          },
+        },
+        isError: false,
+        timestamp: params.replyTimestamp + 2,
+      });
+    } else if (params.tail) {
       await yieldTurn(
         params.replyTimestamp,
         params.tail === "running" ? ["call-spawn"] : ["call-spawn", "call-yield"],
@@ -789,6 +835,8 @@ describe("keep-warm eligibility", () => {
       awaiting: "command",
       slot: "ping",
     },
+    { name: "a turn that sent its final reply with the message tool", tail: "sent", slot: "ping" },
+    { name: "a turn that only sent a progress update", tail: "progress", slot: "none" },
     { name: "a turn with a tool call still running", tail: "running", slot: "none" },
     { name: "a turn whose yield found nothing to wait on", tail: "declined", slot: "none" },
     { name: "an automation turn waiting on its children", tail: "handoff", automation: true },
