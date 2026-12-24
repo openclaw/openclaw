@@ -67,9 +67,9 @@ If a fetch takes more than five seconds, the channel shows
 
 If `tools.web.fetch.provider` is unset, `web_fetch` uses only the built-in fetcher. Changing the search provider or adding an API key does not select a fetch fallback. For example, you can use Brave for search and TinyFish for fetch.
 
-Installing a plugin from a **chat card** can replace the search provider, fetch provider, or both, depending on which providers are ready and which tools are enabled. The agent tells you which providers changed. See [TinyFish](/tools/tinyfish#search-without-a-key) for a keyless and a keyed example.
+Installing a ready plugin from a chat card, the Control UI, or the CLI with a running Gateway can replace the search provider, fetch provider, or both. The install result tells you what changed. See [Install plugins](/plugins/manage-plugins#install-plugins) for readiness checks and exceptions.
 
-If you install the plugin from the CLI or add credentials in Settings, choose the fetch fallback explicitly:
+To choose a different fallback, or select one after adding credentials:
 
 - **Settings:** Open **Agents → Agent defaults → Tools → Web tools → Fetch** and enter the provider ID in **Web fetch provider**. The [search provider setting](/tools/web#search-settings) is separate.
 - **CLI:** Run `openclaw infer web providers` to list IDs, then `openclaw config set tools.web.fetch.provider <id>`. To explicitly choose no plugin fallback, run `openclaw config unset tools.web.fetch.provider`. This records the choice even if the field was already empty; Doctor will not select a provider later.
@@ -80,7 +80,7 @@ Upgrade and Doctor do not run executable secret providers to make this decision.
 
 If your config uses `$include`, is read-only, or is mounted as a single file, a managed update stops before switching releases when that fallback needs to be saved. Set `tools.web.fetch.provider` in the file or managed config source that owns your fetch settings, then retry the update. For an externally managed image, make the same change before replacing it. If you start the new Gateway without that edit, startup names the setting and provider in its warning; the valid config stays untouched, and fetch stays direct-only until you select a fallback.
 
-If a write fails, the Gateway keeps serving. It does not switch to model-hosted fetch while the previous choice is unverified. If the old config names a file credential that cannot be read, restore that secret source and run `openclaw doctor --fix`. Once the state writer has advanced, a key visible only in the environment cannot prove which fallback was used before. Even if it genuinely was your old key, select the provider explicitly or record no plugin fallback; Doctor will not pin it on a later retry. A new writable profile or a verified upgrade with no previous fallback records that the migration is complete without selecting a plugin. Its normal hosted-tool policy survives restart. If history was lost before completion could be saved, the Gateway stays direct-only until you select a provider or explicitly record no plugin fallback with the command above.
+If a write fails, the Gateway keeps serving. It does not switch to model-hosted fetch while the previous choice is unverified. If an old file credential cannot be read, restore its secret source before switching releases and retry the update or run `openclaw doctor --fix`. Once the state writer has advanced, neither a current environment key nor a current config value or file reference proves which fallback was used before. Even if it genuinely was your old credential, select the provider explicitly or record no plugin fallback. Repair will not choose one on your behalf in that case. A new writable profile or a verified upgrade with no previous fallback records that the migration is complete without selecting a plugin. Its normal hosted-tool policy survives restart. If history was lost before completion could be saved, the Gateway stays direct-only until you select a provider or explicitly record no plugin fallback with the command above.
 
 ## Config
 

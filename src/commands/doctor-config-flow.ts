@@ -493,7 +493,6 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       () =>
         runDoctorRepairSequence({
           state,
-          authoredConfig: snapshot.authoredConfig ?? snapshot.parsed,
           installedPluginIdRecovery: installedPluginRecovery.recovery,
           doctorFixCommand,
           requestText: interactive ? prompter?.requestRepairText : undefined,

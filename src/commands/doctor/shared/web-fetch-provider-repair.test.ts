@@ -176,9 +176,12 @@ describe("legacy credential-ordered fetch provider migration", () => {
       expect(pending.warnings?.[0]).toMatch(/credential.*restore.*doctor --fix/is);
       await writeFile(file, JSON.stringify({ usable: "restored" }));
       expect(
-        (await preserveLegacyWebFetchProvider(config, {}, VERSION, false, config)).config.tools?.web
-          ?.fetch?.provider,
+        (await preserveLegacyWebFetchProvider(config, {}, "2026.12.18")).config.tools?.web?.fetch
+          ?.provider,
       ).toBe("working");
+      const later = await preserveLegacyWebFetchProvider(config, {}, VERSION);
+      expect(later.config).toBe(config);
+      expect(later.warnings?.[0]).toMatch(/cannot verify.*config unset tools.web.fetch.provider/is);
     });
   });
 
@@ -378,45 +381,79 @@ describe("legacy credential-ordered fetch provider migration", () => {
     }
   });
 
-  it("does not pin a key added after an unresolved fetch registration disappears between Doctor repairs", async () => {
-    const [
-      { withOpenClawTestState },
-      { createConfigIO },
-      { planAutomaticConfigRepair, commitAutomaticConfigRepair },
-    ] = await Promise.all([
-      import("../../../test-utils/openclaw-test-state.js"),
-      import("../../../config/io.factory.js"),
-      import("./automatic-config-repair.js"),
-    ]);
-    await withOpenClawTestState({ label: "late-key-after-registration-removal" }, async (state) => {
-      await writeFile(
-        state.configPath,
-        JSON.stringify({ meta: { lastTouchedVersion: "2026.12.18" }, gateway: { mode: "local" } }),
+  it.each(["environment", "literal", "file"] as const)(
+    "does not pin a later %s credential after an unresolved fetch registration disappears between Doctor repairs",
+    async (source) => {
+      const [
+        { withOpenClawTestState },
+        { createConfigIO },
+        { planAutomaticConfigRepair, commitAutomaticConfigRepair },
+      ] = await Promise.all([
+        import("../../../test-utils/openclaw-test-state.js"),
+        import("../../../config/io.factory.js"),
+        import("./automatic-config-repair.js"),
+      ]);
+      await withOpenClawTestState(
+        { label: "late-key-after-registration-removal" },
+        async (state) => {
+          await writeFile(
+            state.configPath,
+            JSON.stringify({
+              meta: { lastTouchedVersion: "2026.12.18" },
+              gateway: { mode: "local" },
+            }),
+          );
+          const run = async (writer: string, lateKey: boolean) => {
+            const repairEnv = {
+              ...state.env,
+              FIRECRAWL: lateKey ? "only-after-second-repair" : "",
+            };
+            const io = createConfigIO({
+              configPath: state.configPath,
+              env: repairEnv,
+              observe: false,
+            });
+            const source = await io.readConfigFileSnapshot({ observe: false });
+            const plan = await planAutomaticConfigRepair(source, undefined, repairEnv, {
+              startupState: { stateAppVersion: writer },
+            });
+            if (plan) {
+              await commitAutomaticConfigRepair(plan, source);
+            }
+            return (await io.readConfigFileSnapshot({ observe: false })).sourceConfig;
+          };
+          resolveProviders.mockResolvedValue([entry("firecrawl", 50), entry("reader")]);
+          const first = await run("2026.12.18", false);
+          expect(first.tools?.web?.fetch?.provider).toBeUndefined();
+          expect(first.meta?.migrations?.webFetchProvider).toBeUndefined();
+          const second = await run(VERSION, false);
+          expect(second.meta?.migrations?.webFetchProvider).toBeUndefined();
+          const fire = entry("firecrawl", 50);
+          if (source !== "environment") {
+            const file = state.path("later-key.json");
+            await writeFile(file, JSON.stringify({ key: "new-on-third" }), { mode: 0o600 });
+            const ref = { source: "file", provider: "later", id: "/key" };
+            const apiKey = source === "file" ? ref : "later-literal";
+            await writeFile(
+              state.configPath,
+              JSON.stringify({
+                meta: { lastTouchedVersion: "2026.12.18" },
+                gateway: { mode: "local" },
+                plugins: { entries: { firecrawl: { config: { webFetch: { apiKey } } } } },
+                secrets: { providers: { later: { source: "file", path: file } } },
+              }),
+            );
+            fire.credentialPath = "plugins.entries.firecrawl.config.webFetch.apiKey";
+            fire.getConfiguredCredentialValue = () => apiKey;
+          }
+          resolveProviders.mockResolvedValue([fire]);
+          const third = await run(VERSION, source === "environment");
+          expect(third.tools?.web?.fetch?.provider).toBeUndefined();
+          expect(third.meta?.migrations?.webFetchProvider).toBeUndefined();
+        },
       );
-      const run = async (writer: string, lateKey: boolean) => {
-        const repairEnv = { ...state.env, FIRECRAWL: lateKey ? "only-after-second-repair" : "" };
-        const io = createConfigIO({ configPath: state.configPath, env: repairEnv, observe: false });
-        const source = await io.readConfigFileSnapshot({ observe: false });
-        const plan = await planAutomaticConfigRepair(source, undefined, repairEnv, {
-          startupState: { stateAppVersion: writer },
-        });
-        if (plan) {
-          await commitAutomaticConfigRepair(plan, source);
-        }
-        return (await io.readConfigFileSnapshot({ observe: false })).sourceConfig;
-      };
-      resolveProviders.mockResolvedValue([entry("firecrawl", 50), entry("reader")]);
-      const first = await run("2026.12.18", false);
-      expect(first.tools?.web?.fetch?.provider).toBeUndefined();
-      expect(first.meta?.migrations?.webFetchProvider).toBeUndefined();
-      const second = await run(VERSION, false);
-      expect(second.meta?.migrations?.webFetchProvider).toBeUndefined();
-      resolveProviders.mockResolvedValue([entry("firecrawl", 50)]);
-      const third = await run(VERSION, true);
-      expect(third.tools?.web?.fetch?.provider).toBeUndefined();
-      expect(third.meta?.migrations?.webFetchProvider).toBeUndefined();
-    });
-  });
+    },
+  );
 
   it("distinguishes the trusted search-only release from a same-name third-party registration", () => {
     const owner = {

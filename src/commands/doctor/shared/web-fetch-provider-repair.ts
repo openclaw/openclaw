@@ -29,9 +29,7 @@ function credential(
   entry: PluginWebFetchProviderEntry,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  authored: unknown,
-  retry: boolean,
-): "ambient" | "bound" | SecretRef | null | undefined {
+): true | SecretRef | null | undefined {
   const defaults = config.secrets?.defaults;
   const legacyPath = `tools.web.fetch.${entry.id}.apiKey`;
   let value =
@@ -40,7 +38,7 @@ function credential(
   let paths = [entry.credentialPath, legacyPath];
   if (!coerceSecretRef(value, defaults) && !normalizeOptionalSecretInput(value)) {
     if (readWebProviderEnvValue(entry.envVars, env)) {
-      return "ambient";
+      return true;
     }
     const fallback = entry.getConfiguredCredentialFallback?.(config);
     value = fallback?.value;
@@ -54,21 +52,15 @@ function credential(
     .map((p) => p.split("."));
   const ref = coerceSecretRef(value, defaults);
   if (!ref) {
-    if (!normalizeOptionalSecretInput(value)) {
-      return undefined;
-    }
-    return owned.some((path) => readObjectPath(authored, path, "canonical") === value)
-      ? "bound"
-      : "ambient";
+    return normalizeOptionalSecretInput(value) ? true : undefined;
   }
   if (ref.source === "env" && !entry.envVars.includes(ref.id)) {
     return null;
   }
-  const matches = (source: unknown, path: string[]) => {
-    const stored = coerceSecretRef(readObjectPath(source, path, "canonical"), defaults);
+  return owned.some((path) => {
+    const stored = coerceSecretRef(readObjectPath(config, path, "canonical"), defaults);
     return stored && secretRefKey(stored) === secretRefKey(ref);
-  };
-  return owned.some((path) => matches(config, path) && (!retry || matches(authored, path)))
+  })
     ? ref
     : null;
 }
@@ -78,7 +70,6 @@ async function planFetchRepair(
   env: NodeJS.ProcessEnv,
   writer: string | null | undefined,
   fresh = false,
-  authored?: unknown,
 ): Promise<Decision> {
   const fetch = config.tools?.web?.fetch;
   if (
@@ -104,7 +95,8 @@ async function planFetchRepair(
     (!touched || touched === VERSION) &&
     (state === VERSION || (!state && touched === VERSION));
   const oldWriter = state !== VERSION && isLegacy(state);
-  if (!collision && !oldWriter && !isLegacy(touched)) {
+  const historical = oldWriter || isLegacy(touched);
+  if (!collision && !historical && (fresh || !saved)) {
     return fresh && !saved ? "complete" : undefined;
   }
   const { resolvePluginWebFetchProvidersAsync, inspectHistoricalFetchRegistrations } =
@@ -132,6 +124,11 @@ async function planFetchRepair(
       `The earlier writer and this build report the same version (${VERSION}); OpenClaw cannot verify which fetch fallback was used`,
     );
   }
+  if (!historical || (state && !oldWriter)) {
+    return advise(
+      "The state writer has advanced or the previous fetch route was not recorded. OpenClaw cannot verify that a credential configured now was used before the upgrade",
+    );
+  }
   const { ordered, unverified } = await inspectHistoricalFetchRegistrations(
     entries,
     env,
@@ -143,15 +140,10 @@ async function planFetchRepair(
         unverified.map((e) => JSON.stringify(e.id)).join(", "),
     );
   }
-  const retry = Boolean(state) && !oldWriter;
-  const chooseLater = () =>
-    advise(
-      "The state writer has advanced and the previous fetch fallback is not recorded. A key available now does not prove it was available before the upgrade",
-    );
   const cache: SecretRefResolveCache = {};
   let pending: Advisory | undefined;
   for (const entry of ordered) {
-    const input = credential(entry, config, env, authored, retry);
+    const input = credential(entry, config, env);
     if (input === undefined) {
       continue;
     }
@@ -188,9 +180,6 @@ async function planFetchRepair(
         continue;
       }
     }
-    if (retry && (input === "ambient" || (typeof input === "object" && input.source === "env"))) {
-      return chooseLater();
-    }
     if (saved) {
       return advise(
         `Earlier releases could fall back to ${entry.id}; to use it, set tools.web.fetch.provider to ${JSON.stringify(entry.id)} in the authoritative config`,
@@ -201,9 +190,6 @@ async function planFetchRepair(
   }
   if (pending) {
     return pending;
-  }
-  if (retry) {
-    return chooseLater();
   }
   return entries.length && !saved ? "complete" : undefined;
 }
@@ -219,7 +205,7 @@ export async function webFetchRepairRefusal(
   parsed?: unknown,
   path?: string,
 ) {
-  const plan = await planFetchRepair(config, env, writer, false, parsed);
+  const plan = await planFetchRepair(config, env, writer);
   if (!plan || plan === "complete") {
     return undefined;
   }
@@ -242,14 +228,13 @@ export async function preserveLegacyWebFetchProvider(
   env: NodeJS.ProcessEnv,
   writer?: string | null,
   fresh = false,
-  authored?: unknown,
 ): Promise<{
   config: OpenClawConfig;
   changes: string[];
   warnings?: string[];
   retry?: Advisory["retry"];
 }> {
-  const plan = await planFetchRepair(config, env, writer, fresh, authored);
+  const plan = await planFetchRepair(config, env, writer, fresh);
   if (!plan) {
     return { config, changes: [] };
   }

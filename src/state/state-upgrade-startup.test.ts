@@ -283,10 +283,8 @@ it.each([
       await start();
       const restarted = await read();
       if (kind === "retry-file") {
-        expect(restarted.tools?.web?.fetch?.provider).toBe("firecrawl");
-        expect(restarted.meta?.migrations?.webFetchProvider).toBe(true);
-        expect(requiresGatewayOnlyWebFetch(restarted)).toBe(false);
-        return;
+        expect(restarted.tools?.web?.fetch?.provider).toBeUndefined();
+        expect(restarted.meta?.migrations?.webFetchProvider).toBeUndefined();
       }
       expect(requiresGatewayOnlyWebFetch(restarted)).toBe(guarded);
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(firstBytes);

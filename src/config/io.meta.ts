@@ -76,10 +76,9 @@ function stampWebFetchProviderMigration(cfg: OpenClawConfig, previous: unknown):
   if (
     previous !== null &&
     getConfigValueAtPath(prev, ["meta", "migrations", "webFetchProvider"]) !== true &&
-    !normalizeLowercaseStringOrEmpty(
+    normalizeLowercaseStringOrEmpty(
       getConfigValueAtPath(prev, ["tools", "web", "fetch", "provider"]),
-    ) &&
-    !normalizeLowercaseStringOrEmpty(cfg.tools?.web?.fetch?.provider)
+    ) === normalizeLowercaseStringOrEmpty(cfg.tools?.web?.fetch?.provider)
   ) {
     return cfg;
   }

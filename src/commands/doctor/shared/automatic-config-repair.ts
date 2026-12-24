@@ -119,12 +119,7 @@ async function planConfigRepair(
 ): Promise<AutomaticConfigRepairPlan | null> {
   if (!canPlanAutomaticConfigRepair(snapshot)) {
     if (pluginContracts && onAdvisory && snapshot.valid && snapshot.includedPaths?.length) {
-      const sourceEdit = await webFetchRepairRefusal(
-        snapshot.sourceConfig,
-        env,
-        stateAppVersion,
-        snapshot.authoredConfig ?? snapshot.parsed,
-      );
+      const sourceEdit = await webFetchRepairRefusal(snapshot.sourceConfig, env, stateAppVersion);
       if (sourceEdit) {
         onAdvisory(sourceEdit);
       }
@@ -178,7 +173,6 @@ async function planConfigRepair(
         env,
         stateAppVersion,
         verifiedFreshFetchSource,
-        snapshot.authoredConfig ?? snapshot.parsed,
       )
     : { config: googleAdaptive.config, changes: [], warnings: [] };
   for (const message of fetch.warnings ?? []) {

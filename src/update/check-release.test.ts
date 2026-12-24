@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { stampConfigWriteMetadata } from "../config/io.meta.js";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { mockLinuxMountInfo } from "../plugins/test-helpers/linux-mountinfo.js";
@@ -186,6 +187,14 @@ it.each([undefined, "missing-reader"])(
     });
     expect(await fs.readFile(configPath, "utf8")).toBe(raw);
     if (saved) {
+      const previous = JSON.parse(raw);
+      const unrelated = stampConfigWriteMetadata(
+        { ...previous, tools: { web: { fetch: { provider: saved, maxChars: 4321 } } } },
+        "2026.12.17",
+        previous,
+      );
+      expect(unrelated.meta?.migrations?.webFetchProvider).toBeUndefined();
+      await fs.writeFile(configPath, JSON.stringify(unrelated));
       expect((await checkRelease()).reason).toContain(saved);
       await fs.writeFile(
         configPath,

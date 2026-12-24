@@ -74,7 +74,6 @@ import { preserveLegacyWebFetchProvider } from "./shared/web-fetch-provider-repa
 
 export async function runDoctorRepairSequence(params: {
   state: DoctorConfigMutationState;
-  authoredConfig?: unknown;
   doctorFixCommand: string;
   requestText?: (message: string) => Promise<string | undefined>;
   modelReplacements?: readonly import("./shared/model-replacement.js").DoctorModelReplacement[];
@@ -332,7 +331,7 @@ export async function runDoctorRepairSequence(params: {
     applyMutation(repairStalePluginConfig(state.candidate));
   }
   const fetchRepair = await runWithCurrentPluginMetadata(() =>
-    preserveLegacyWebFetchProvider(state.candidate, env, undefined, false, params.authoredConfig),
+    preserveLegacyWebFetchProvider(state.candidate, env),
   );
   applyMutation(fetchRepair);
   await applyRepairStages([
