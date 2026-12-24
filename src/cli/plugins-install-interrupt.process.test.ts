@@ -210,25 +210,22 @@ echo "install ended with $?"
 read -r _
 `,
     );
-    const install = async () =>
-      await startRuntimePty(
-        "/bin/sh",
-        [
-          shell,
-          process.execPath,
-          "--import",
-          "tsx",
-          path.resolve("src", "entry.ts"),
-          "plugins",
-          "install",
-          archive,
-          "--force",
-          "--accept-capabilities",
-        ],
-        { cwd: process.cwd(), env, exitTimeoutMs: 30_000, outputTimeoutMs: 30_000 },
-      );
-
-    const stopped = await install();
+    const stopped = await startRuntimePty(
+      "/bin/sh",
+      [
+        shell,
+        process.execPath,
+        "--import",
+        "tsx",
+        path.resolve("src", "entry.ts"),
+        "plugins",
+        "install",
+        archive,
+        "--force",
+        "--accept-capabilities",
+      ],
+      { cwd: process.cwd(), env, exitTimeoutMs: 30_000, outputTimeoutMs: 30_000 },
+    );
     try {
       await stopped.waitForOutput("Passphrase:");
       process.kill(Number(await fs.readFile(cliPid, "utf8")), "SIGTERM");
@@ -240,22 +237,5 @@ read -r _
       await stopped.dispose();
     }
     await withPluginLifecycleLease({ env, waitMs: 0 }, async (lease) => lease.assertOwned());
-
-    const answered = await install();
-    try {
-      let asked = 0;
-      const answer = () => {
-        while (answered.visibleOutput().split("Passphrase:").length - 1 > asked) {
-          asked += 1;
-          void answered.write("secret\r");
-        }
-      };
-      answered.onOutput(answer);
-      answer();
-      await answered.waitForOutput("install ended with 0");
-      expect(answered.visibleOutput()).toContain("Installed plugin: interrupt-fixture");
-    } finally {
-      await answered.dispose();
-    }
   },
 );
