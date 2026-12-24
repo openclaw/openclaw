@@ -206,26 +206,18 @@ export function projectChatTranscript(
     props.runActive || props.runWorking
       ? (props.runId ?? chatItemsInput.soleActiveRunId)
       : undefined;
-  if (state.standaloneTalkStatusRun?.sessionKey !== props.sessionKey) {
+  if (
+    state.standaloneTalkStatusRun?.sessionKey !== props.sessionKey ||
+    state.standaloneTalkStatusRun.runId !== statusRunId
+  ) {
     state.standaloneTalkStatusRun = undefined;
   }
-  // A pending caption or late spoken answer can outlive its run. Within the
-  // same call, only a new user turn can grant another run its own Working row.
-  const previous = state.standaloneTalkStatusRun;
-  if (!props.realtimeTalkActive) {
-    if (previous) {
-      previous.userCaptionIds = undefined;
-    }
-  } else if (statusRunId && realtimeConversation.hasVisibleEntries()) {
-    const userCaptionIds = realtimeConversation.userCaptionIds();
-    const claimed = previous?.userCaptionIds;
-    if (!claimed || userCaptionIds.some((id) => !claimed.includes(id))) {
-      state.standaloneTalkStatusRun = {
-        sessionKey: props.sessionKey,
-        runId: statusRunId,
-        userCaptionIds,
-      };
-    }
+  if (
+    statusRunId &&
+    statusRunId === props.realtimeTalkConsultRunId &&
+    realtimeConversation.hasVisibleEntries()
+  ) {
+    state.standaloneTalkStatusRun ??= { sessionKey: props.sessionKey, runId: statusRunId };
   }
   const transcriptChainOptions = {
     sessionKey: props.sessionKey,
@@ -236,8 +228,7 @@ export function projectChatTranscript(
     searchActive: searchFiltering,
     showToolCalls: props.showToolCalls,
     bubbleMode: props.chatBubbleMode === true,
-    standaloneStatusRunId:
-      state.standaloneTalkStatusRun?.runId === statusRunId ? statusRunId : undefined,
+    standaloneStatusRunId: state.standaloneTalkStatusRun?.runId,
     session: props.transcriptMetadata ?? activeSession,
   };
   const transcriptChain = projectTranscriptChain(chatItems, transcriptChainOptions);

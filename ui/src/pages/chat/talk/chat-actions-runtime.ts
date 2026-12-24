@@ -236,7 +236,7 @@ export async function startChatRealtimeSession(
     client,
     sessionKey,
     {
-      onConsultRun: (run) => state.adoptTalkConsultRun?.(run),
+      onConsultRun: forCurrentSession((run) => state.adoptTalkConsultRun?.(run)),
       onStatus: (status, detail) => {
         const snapshot = state.realtimeTalk.snapshot;
         if (snapshot.realtimeTalkSession !== session) {
