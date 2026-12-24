@@ -14,11 +14,14 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import { resolveDirectBundledProviderPolicySurface } from "../plugins/provider-policy-surface.js";
 import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { resolveInitialThinkLevel } from "./embedded-agent-runner/run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "./embedded-agent-runner/run/runtime-resolution.js";
 import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "./model-profile-thinking.test-support.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import { PLUGIN_MODEL_PROFILE_BINDINGS } from "./model-profiles/plugin-bindings.generated.js";
@@ -185,22 +188,32 @@ describe.each([
       requestedProfileDefault: true,
     });
     if (provider === "google") {
-      expect.soft(resolveInitialThinkLevel(run)).toBe("high");
-      expect.soft(resolveInitialThinkLevel({ ...run, preparedModelProfile })).toBe("high");
+      expect.soft(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(run))).toBe("high");
+      expect
+        .soft(
+          resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...run, preparedModelProfile })),
+        )
+        .toBe("high");
     }
   });
 
   it("respects a per-model preference with no session override", () => {
     const cfg = config({ models: modelThinking(`${provider}/${modelId}`, "low") });
     expect(resolveThinkingSelection({ ...session, preparedModelProfile, cfg }).level).toBe("low");
-    expect(resolveInitialThinkLevel({ ...run, preparedModelProfile, config: cfg })).toBe("low");
+    expect(
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({ ...run, preparedModelProfile, config: cfg }),
+      ),
+    ).toBe("low");
   });
 
   it.each(["low", "medium", "high"] as const)("honors explicit %s", (level) => {
     expect(resolveThinkingSelection({ ...session, preparedModelProfile, level }).level).toBe(level);
-    expect(resolveInitialThinkLevel({ ...run, preparedModelProfile, requested: level })).toBe(
-      level,
-    );
+    expect(
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({ ...run, preparedModelProfile, requested: level }),
+      ),
+    ).toBe(level);
   });
 
   it("maps legacy saved adaptive onto high", () => {
@@ -248,8 +261,12 @@ describe.each(["google", "google-vertex", "google-gemini-cli"])(
       expect
         .soft(resolveThinkingSelection({ ...session, preparedModelProfile }).level)
         .toBe("medium");
-      expect.soft(resolveInitialThinkLevel(run)).toBe("medium");
-      expect.soft(resolveInitialThinkLevel({ ...run, preparedModelProfile })).toBe("medium");
+      expect.soft(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(run))).toBe("medium");
+      expect
+        .soft(
+          resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...run, preparedModelProfile })),
+        )
+        .toBe("medium");
     });
   },
 );
@@ -328,7 +345,7 @@ describe("Gemini 3.5 Flash profile default", () => {
   ];
 
   it.each(cases)(
-    "preserves reply and standalone thinking for $name",
+    "preserves raw defaults and supported attempts for $name",
     ({ row, cfg = {}, level, reply, standalone, accepted }) => {
       const model: ModelCatalogEntry = {
         provider: "google",
@@ -379,8 +396,22 @@ describe("Gemini 3.5 Flash profile default", () => {
         agentRuntime: "openclaw",
         requested: level,
       };
-      expect(resolveInitialThinkLevel(attempt)).toBe(standalone);
-      expect(resolveInitialThinkLevel({ ...attempt, preparedModelProfile })).toBe(standalone);
+      if (level === undefined) {
+        expect(
+          resolveThinkingDefault({
+            cfg,
+            provider: model.provider,
+            model: modelId,
+            catalog: [{ provider: model.provider, id: modelId, reasoning: model.reasoning }],
+          }),
+        ).toBe(standalone);
+      }
+      expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(attempt))).toBe(reply);
+      expect(
+        resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({ ...attempt, preparedModelProfile }),
+        ),
+      ).toBe(reply);
     },
   );
 

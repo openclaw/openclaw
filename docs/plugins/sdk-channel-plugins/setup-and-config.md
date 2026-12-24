@@ -129,6 +129,6 @@ The `threading.resolveReplyTransport` hook can receive these optional facts:
 If your platform lets a bot change its own settings, add `botSettings` so that the agent can propose a change through the `openclaw` tool. A person approves every change, even with Full access. Both functions receive the config, an optional account, the setting name and whether to turn it on:
 
 - `describe` returns the account, the bot's permanent ID and the text a person sees before approving. Name the bot and say what will change for people. It must not change anything.
-- `apply` also receives the approved `botId`. Refuse if the account now uses a different bot. Otherwise make the change, confirm it with the platform and return a summary.
+- `apply` also receives the approved `botId` and `assertCurrent`. Refuse if the account now uses a different bot. Call `assertCurrent()` immediately before the write: it throws if the request or the account was stopped. Then make the change, confirm it with the platform and return a summary.
 
 Throw an error with the next step if the setting is unknown or the bot cannot be checked; OpenClaw then makes no change. The types are `ChannelBotSettingsAdapter` and `ChannelBotSettingChange` from `openclaw/plugin-sdk/channel-contract`.

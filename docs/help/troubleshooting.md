@@ -120,11 +120,13 @@ Recovery:
 
 ```bash
 openclaw doctor --deep
+openclaw gateway stop
 openclaw plugins update --all
+openclaw gateway start
 openclaw status --all
 ```
 
-If your policy is strict on purpose, relax it, run `openclaw plugins update --all`, then restore it. If a failed update disabled a plugin, inspect it before you enable it again:
+`plugins update` is offline-only, so stop the Gateway before it and start the Gateway again after, even if the update fails. If your policy is strict on purpose, relax it, run `openclaw plugins update --all` with the Gateway stopped, then restore it. If a failed update disabled a plugin, inspect it before you enable it again:
 
 ```bash
 openclaw plugins inspect <plugin-id> --runtime --json

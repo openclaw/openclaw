@@ -54,6 +54,7 @@ import {
   type RunEntryGoalUsage,
 } from "../embedded-agent-runner/run-entry-goal-usage.js";
 import { findCliTerminalStopError } from "../failover-error.js";
+import { appendFailoverErrorDetail } from "../failover/assistant-request-failure-copy.js";
 import { resolveAgentRunErrorLifecycleFields } from "../run-termination.js";
 import { buildCliDeliveredFailure, buildCliRunResult } from "./cli-run-settlement.js";
 import { getCliMessagingDeliveryEvidence } from "./delivery-evidence.js";
@@ -731,6 +732,35 @@ it.each([0, 1])(
     });
   },
 );
+
+it.each([0, 1])("retains only trustworthy Claude reset timing on CLI exit %i", async (exitCode) => {
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(Date.parse("2026-12-23T19:09Z"));
+  for (const [clockText, expected] of [
+    ["12pm (America/Los_Angeles)", Date.parse("2026-12-23T20:00Z")],
+    ["12pm (America[path]", undefined],
+    ["12pm (/fixture/private-zone)", undefined],
+    ["10:30am (America/Los_Angeles)", undefined],
+  ] as const) {
+    const message = "You've hit your 5-hour limit · resets " + clockText;
+    mockOutput([jsonl({ type: "result", subtype: "success", is_error: true, result: message })], {
+      exitCode,
+    });
+    const error = await executePreparedCliRun(claudeJsonlContext()).catch(
+      (caught: unknown) => caught,
+    );
+    assert(error instanceof Error);
+    expect(error).toMatchObject({
+      reason: "rate_limit",
+      code: "claude_five_hour_limit",
+      rateLimitResetAt: expected,
+    });
+    const reply = buildExternalRunFailureReply({ message: error.message, error });
+    const notice = appendFailoverErrorDetail(reply.text, error);
+    expect(notice).not.toContain("Error details:");
+    expect(notice).not.toContain("resets " + clockText);
+  }
+});
 
 it("surfaces a local Claude synthetic empty terminal through the output error path", async () => {
   const stdout =

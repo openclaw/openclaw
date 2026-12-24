@@ -1,6 +1,7 @@
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import type { SystemAgentOperation } from "./operation-types.js";
+import type { SystemAgentCommandDeps } from "./operations-parse.js";
 
 type ChannelBotSettingOperation = Extract<SystemAgentOperation, { kind: "channel-bot-setting" }>;
 
@@ -16,20 +17,43 @@ async function resolveChange(operation: ChannelBotSettingOperation) {
   return { adapter, change: { cfg, accountId, setting, enabled } };
 }
 
+function assertAccountNotStopped(
+  channel: string,
+  accountId: string,
+  deps: SystemAgentCommandDeps | undefined,
+) {
+  if (deps?.isChannelAccountStopped?.(channel, accountId)) {
+    throw new Error(
+      `The ${channel} account "${accountId}" is stopped. Start it again, then ask again.`,
+    );
+  }
+}
+
 export async function reviewChannelBotSetting(
   operation: ChannelBotSettingOperation,
+  deps?: SystemAgentCommandDeps,
 ): Promise<ChannelBotSettingOperation> {
   const { adapter, change } = await resolveChange(operation);
   const { accountId, botId, description } = await adapter.describe(change);
+  assertAccountNotStopped(operation.channel, accountId, deps);
   return { ...operation, accountId, reviewed: { botId, description } };
 }
 
 export async function applyChannelBotSetting(
   operation: ChannelBotSettingOperation,
+  options: { deps?: SystemAgentCommandDeps; assertCurrent?: () => void },
 ): Promise<{ summary: string }> {
-  if (!operation.reviewed) {
+  const { accountId, channel, reviewed } = operation;
+  if (!reviewed || !accountId) {
     throw new Error("This bot setting change was not reviewed. Request it again.");
   }
   const { adapter, change } = await resolveChange(operation);
-  return await adapter.apply({ ...change, botId: operation.reviewed.botId });
+  return await adapter.apply({
+    ...change,
+    botId: reviewed.botId,
+    assertCurrent: () => {
+      options.assertCurrent?.();
+      assertAccountNotStopped(channel, accountId, options.deps);
+    },
+  });
 }

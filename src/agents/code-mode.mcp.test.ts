@@ -932,6 +932,41 @@ it("keeps closed-world MCP discovery clean and marks declarations with other sou
   }
 });
 
+it("finds MCP tools by a Chinese word inside a longer phrase", async () => {
+  const h = harness([
+    materializedMcpTool({
+      name: "netdisk__quota",
+      serverName: "netdisk",
+      toolName: "quota",
+      description: "百度网盘容量配额(查询)",
+    }),
+    materializedMcpTool({
+      name: "weather__forecast",
+      serverName: "weather",
+      toolName: "forecast",
+      description: "查询天气预报",
+    }),
+  ]);
+
+  const result = await h.run(`
+    const found = {};
+    for (const query of ["百度网盘容量配额", "百度网盘", "天气", "导航"]) {
+      found[query] = (await catalog.search(query)).map((tool) => tool.callableName);
+    }
+    return found;
+  `);
+
+  expect(resultDetails(result)).toMatchObject({
+    status: "completed",
+    value: {
+      百度网盘容量配额: ["MCP.netdisk.quota"],
+      百度网盘: ["MCP.netdisk.quota"],
+      天气: ["MCP.weather.forecast"],
+      导航: [],
+    },
+  });
+});
+
 it("bounds MCP discovery and wraps remote metadata before any tool executes", async () => {
   const { catalogRef, tools } = createCodeModeHarness();
   const config = { tools: { codeMode: { enabled: true, maxSearchLimit: 3 } } };

@@ -28,6 +28,8 @@ import type { UsageCostJsonlCheckpoint } from "./session-cost-usage-rollup-codec
 import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
 
 const USAGE_COST_TRANSCRIPT_STAT_CONCURRENCY = 32;
+const MAX_EXACT_ARCHIVE_KEYS = 256;
+const MAX_EXACT_ARCHIVE_KEY_LENGTH = 4096;
 
 type UsageArchiveScope = {
   agentId: string;
@@ -86,17 +88,26 @@ export function createUsageArchiveIndex(
   >,
 ) {
   const currentKeys = new Map<string, { primary: string; preferred: boolean }>();
+  let exactPaths = true;
   for (const [primary, file] of sources) {
     if (file.kind !== "jsonl") {
       continue;
     }
     for (const sourcePath of [file.sourcePath, ...(file.aliases ?? [])]) {
-      if (sourcePath === primary && !sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
+      const compressed = sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX);
+      if (sourcePath === primary && !compressed) {
         continue;
       }
-      const id = sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)
-        ? resolveSessionArchiveReadPathPrefix(sourcePath, ".")
-        : sourcePath;
+      const id = compressed ? resolveSessionArchiveReadPathPrefix(sourcePath, ".") : sourcePath;
+      if (exactPaths) {
+        const prior = currentKeys.get(id);
+        exactPaths =
+          !compressed &&
+          sourcePath.length <= MAX_EXACT_ARCHIVE_KEY_LENGTH &&
+          path.isAbsolute(sourcePath) &&
+          !sessionArchiveCachePrefix(sourcePath) &&
+          (!prior || prior.primary === primary);
+      }
       currentKeys.set(id, { primary, preferred: sourcePath === file.sourcePath });
     }
   }
@@ -106,6 +117,11 @@ export function createUsageArchiveIndex(
   const resolve = (key: string) => currentKeys.get(sessionArchiveCachePrefix(key) ?? key);
   const previous = new Map<string, { key: string; updatedAt: number; preferred: boolean }[]>();
   return {
+    get exactKeys() {
+      return exactPaths && currentKeys.size <= MAX_EXACT_ARCHIVE_KEYS
+        ? [...currentKeys.keys()]
+        : undefined;
+    },
     currentKey: (key: string) => resolve(key)?.primary,
     hasPrior: (primary: string) => previous.has(primary),
     remember(key: string, updatedAt: number) {
