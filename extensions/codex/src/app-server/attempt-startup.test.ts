@@ -875,7 +875,7 @@ describe("startCodexAttemptThread", () => {
             "pluginName" in params &&
             params.pluginName === "notes"
           ) {
-            return pluginDetail("notes", []);
+            return pluginDetail("notes", [], { mcpServers: ["notes-mcp"] });
           }
           return pluginDetail("calendar", [appSummary("calendar-app")], {
             mcpServers: ["calendar-mcp"],
@@ -907,8 +907,8 @@ describe("startCodexAttemptThread", () => {
         appServer: { command: "codex", mode: "yolo" },
         ...codexPluginConfig({
           plugins: {
-            calendar: curatedPlugin("calendar", { allow_destructive_actions: false }),
-            notes: curatedPlugin("notes"),
+            calendar: curatedPlugin("calendar", { allow_destructive_actions: true }),
+            notes: curatedPlugin("notes", { allow_destructive_actions: true }),
           },
         }),
       },
@@ -941,16 +941,22 @@ describe("startCodexAttemptThread", () => {
       expect(result.thread.pluginAppPolicyContext).toMatchObject({
         apps: {},
         nativeMcp: {
-          incomplete: true,
           plugins: [
             {
               configKey: "calendar",
               mcpServerNames: ["calendar-mcp"],
+              allowDestructiveActions: true,
+            },
+            {
+              configKey: "notes",
+              mcpServerNames: ["notes-mcp"],
               allowDestructiveActions: false,
+              destructiveApprovalMode: "deny",
             },
           ],
         },
       });
+      expect(result.thread.pluginAppPolicyContext?.nativeMcp).not.toHaveProperty("incomplete");
       const start = await waitForRequest(harness, "thread/start");
       expect(start.params).toMatchObject({ config: { "features.apps": false } });
     } finally {

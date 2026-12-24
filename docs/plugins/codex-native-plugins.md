@@ -237,8 +237,8 @@ settings and log an error; other plugins continue.
 Inventory or authentication failures disable hosted apps. Scheduled runs with saved
 app access stop. Native MCP approval follows the active call's plugin identity, so
 same-named configured servers keep their own policy. Unverified plugin requests are
-declined. Responses OAuth checks active plugins without activation and keeps hosted
-apps disabled.
+declined. Responses OAuth checks installed plugins without activating them and keeps
+hosted apps disabled. Inactive plugins stay blocked.
 
 ## Connected account apps
 

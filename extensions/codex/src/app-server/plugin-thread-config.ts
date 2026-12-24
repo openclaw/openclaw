@@ -310,30 +310,32 @@ export async function buildCodexPluginThreadConfig(
       continue;
     }
     const activation = activationResults.get(record.policy.configKey);
-    if (activation?.ok === false || (record.activationRequired && !activation)) {
-      continue;
-    }
-    if (record.activationRequired && activation?.installAttempted) {
+    const active =
+      activation?.ok !== false &&
+      (!record.activationRequired || (activation !== undefined && !activation.installAttempted));
+    if (!active && activation?.ok && activation.installAttempted) {
       diagnostics.push({
         code: "plugin_activation_failed",
         plugin: record.policy,
         message: `Codex did not confirm activation of ${record.policy.pluginName} in ${record.policy.marketplaceName}.`,
       });
-      continue;
     }
-    if (Array.isArray(record.detail?.mcpServers)) {
+    if (
+      Array.isArray(record.detail?.mcpServers) &&
+      (active || (record.summary.installed && !record.searchMarketplace))
+    ) {
       nativeMcpPlugins.push({
         pluginId: record.summary.id,
         configKey: record.policy.configKey,
         marketplaceName: record.policy.marketplaceName,
         pluginName: record.policy.pluginName,
-        allowDestructiveActions: record.policy.allowDestructiveActions,
+        allowDestructiveActions: active && record.policy.allowDestructiveActions,
         allowOpenWorld: true,
-        destructiveApprovalMode: record.policy.destructiveApprovalMode,
+        destructiveApprovalMode: active ? record.policy.destructiveApprovalMode : "deny",
         mcpServerNames: [...record.detail.mcpServers].toSorted(),
       });
     }
-    if (params.hostedAppsEnabled === false || record.appOwnership !== "proven") {
+    if (!active || params.hostedAppsEnabled === false || record.appOwnership !== "proven") {
       continue;
     }
     pluginAppIds[record.policy.configKey] = [...record.ownedAppIds].toSorted();

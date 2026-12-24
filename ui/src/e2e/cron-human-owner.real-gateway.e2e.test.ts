@@ -695,13 +695,20 @@ suite.define(() => {
     if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
       const artifacts = createControlUiE2eArtifactDir("automation-owner-after");
       const surface = alice.locator(".cron-page");
-      const frame = await takeControlUiScreenshotFrame(
-        alice,
-        surface,
-        [alice.locator("#cron-name"), ownerPicker],
-        { viewport: { width: 1440, height: 1000 }, animations: "disabled" },
-      );
+      const advanced = alice.locator('[data-test-id="cron-advanced"]');
+      const revealOwner = !(await ownerPicker.isVisible());
+      if (revealOwner) {
+        await advanced.click();
+      }
+      const frame = await takeControlUiScreenshotFrame(alice, surface, [ownerPicker], {
+        viewport: { width: 1440, height: 1000 },
+        scrollTo: ownerPicker,
+        animations: "disabled",
+      });
       await writeFile(path.join(artifacts, "owner-editor.png"), frame.png);
+      if (revealOwner) {
+        await advanced.click();
+      }
     }
     await alice.locator("#cron-name").fill("Unsaved owner draft");
     await authorize.click();
