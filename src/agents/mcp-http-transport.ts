@@ -359,8 +359,11 @@ abstract class OpenClawMcpHttpTransport implements Transport {
   onerror?: (error: Error) => void;
   onmessage?: (message: JSONRPCMessage) => void;
   protected closed = false;
-  protected readonly taskCalls = new Set<unknown>();
   private closeEmitted = false;
+
+  protected get offersTasks(): boolean {
+    return false;
+  }
 
   protected emitClose(): void {
     if (this.closeEmitted) {
@@ -388,7 +391,7 @@ abstract class OpenClawMcpHttpTransport implements Transport {
               ...message,
               error: { ...message.error, message: this.redactErrorMessage(message.error.message) },
             }
-          : "result" in message && this.taskCalls.delete(message.id)
+          : this.offersTasks
             ? carryMcpTaskHandle(message)
             : message,
       );
@@ -607,6 +610,10 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
     return this.transport.protocolVersion;
   }
 
+  protected override get offersTasks(): boolean {
+    return Boolean(this.modernClientCapabilities) && (this.protocolVersion ?? "") >= "2026-07-28";
+  }
+
   protected onTransportError(error: Error): void {
     if (this.closed) {
       setTimeout(() => void this.transport.close(), 0).unref();
@@ -631,11 +638,8 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
     if (
       this.modernClientCapabilities &&
       "method" in message &&
-      (message.method === "server/discover" || (this.protocolVersion ?? "") >= "2026-07-28")
+      (message.method === "server/discover" || this.offersTasks)
     ) {
-      if (message.method === "tools/call" && "id" in message) {
-        this.taskCalls.add(message.id);
-      }
       return this.transport.send(
         {
           ...message,

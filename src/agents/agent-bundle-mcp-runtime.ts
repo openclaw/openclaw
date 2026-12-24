@@ -9,6 +9,7 @@ import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.j
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import {
   getSessionMcpRequestSignal,
+  getSessionMcpToolCallAuthority,
   runWithSessionMcpRequestSignal,
   withSessionMcpCallerAuthority,
 } from "./agent-bundle-mcp-request-context.js";
@@ -867,13 +868,18 @@ function createServerMcpRuntime(
         handle,
         get: (signal) => runWithSessionMcpRequestSignal(signal, () => requestTask("tasks/get")),
         cancel: (signal) =>
-          runWithSessionMcpRequestSignal(signal, () => requestTask("tasks/cancel")),
+          runInDetachedAsyncContext(() =>
+            runWithSessionMcpRequestSignal(signal, () => requestTask("tasks/cancel")),
+          ),
         retired: lifecycleAbortController.signal,
-        assertCurrent: options?.assertCurrent,
+        assertCurrent: () => {
+          options?.assertCurrent?.();
+          getSessionMcpToolCallAuthority()?.();
+        },
         validateResult,
       });
       const followed: McpFollowedTask = {
-        cancel: task.cancel,
+        cancel: () => runInDetachedAsyncContext(task.cancel),
         settle: async (settleOptions) =>
           toLegacyMcpCallToolResult(await task.settle(settleOptions)),
       };
@@ -885,7 +891,11 @@ function createServerMcpRuntime(
         return await followed.settle({ signal });
       } catch (error) {
         if (signal?.aborted) {
-          await runInDetachedAsyncContext(() => requestTask("tasks/cancel")).catch(() => undefined);
+          try {
+            await followed.cancel();
+          } catch (cancelError) {
+            throw new Error(tasks.describeUnconfirmedMcpStop(cancelError), { cause: cancelError });
+          }
         }
         throw error;
       }

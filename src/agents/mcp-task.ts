@@ -37,6 +37,10 @@ export const mcpTaskRequestSchemas = {
   "tasks/cancel": z.looseObject({}),
 } as const;
 
+export function describeUnconfirmedMcpStop(error: unknown): string {
+  return `The MCP server did not confirm that the job stopped, so it may still be running: ${redactMcpDiagnosticError(error)}`;
+}
+
 export class McpTaskLostError extends Error {}
 
 export function carryMcpTaskHandle(message: JSONRPCMessage): JSONRPCMessage {

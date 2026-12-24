@@ -38,7 +38,7 @@ import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { isAcceptedTurnHandoff } from "./embedded-agent-runner/run/attempt-sessions-yield.js";
 import { projectMcpCallToolResult } from "./mcp-content.js";
 import { redactMcpDiagnosticError } from "./mcp-error.js";
-import { McpTaskLostError } from "./mcp-task.js";
+import { describeUnconfirmedMcpStop, McpTaskLostError } from "./mcp-task.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import {
   getGatewayToolCallerIdentity,
@@ -185,64 +185,56 @@ export async function followMcpTask(
   const settled = createDeferredCore<McpTaskResult>();
   void settled.promise.catch(() => undefined);
   await prepareExecExitNotification(session, false, false, defaults.sessionKey);
-  void runInDetachedAsyncContext(() =>
-    runOutsideAsyncWorkScope(async () => {
-      const releaseLease = call.acquireLease();
-      try {
-        const result = await task.settle({
-          signal: stopController.signal,
-          onStatus: (message) => appendOutput(session, "stdout", `${message}\n`),
-        });
-        if (!session.backgrounded) {
-          settled.resolve(result);
-        }
-        const text = session.backgrounded ? await renderResult(result, session) : "";
-        if (result.isError) {
-          await finish(failure(text));
-        } else {
-          appendOutput(session, "stdout", `\n${text}`);
-          await finish({
-            status: "completed",
-            exitCode: 0,
-            exitSignal: null,
-            durationMs: Date.now() - startedAt,
-            aggregated: session.aggregated,
-            timedOut: false,
-          });
-        }
+  const follow = async () => {
+    const releaseLease = call.acquireLease();
+    try {
+      const result = await task.settle({
+        signal: stopController.signal,
+        onStatus: (message) => appendOutput(session, "stdout", `${message}\n`),
+      });
+      if (!session.backgrounded) {
         settled.resolve(result);
-      } catch (error) {
-        settled.reject(error);
-        if (stopController.signal.aborted) {
-          try {
-            await task.cancel();
-            await finish(
-              failure(
-                "The MCP server confirmed that the job is no longer running.",
-                "manual-cancel",
-              ),
-            );
-          } catch (cancelError) {
-            session.cleanupUncertain = true;
-            await finish(
-              failure(
-                `The MCP server did not confirm that the job stopped, so it may still be running: ${redactMcpDiagnosticError(cancelError)}`,
-              ),
-            );
-          }
-        } else if (error instanceof McpTaskLostError && isGatewayRestartDraining()) {
-          leaveToRestartNotice();
-        } else {
-          await finish(failure(redactMcpDiagnosticError(error)));
-        }
-      } finally {
-        requestSignal?.removeEventListener("abort", onRequestAbort);
-        operatorAuthority?.signal?.removeEventListener("abort", onAccessLost);
-        releaseOperatorAuthority?.();
-        releaseLease();
       }
-    }),
-  );
+      const text = session.backgrounded ? await renderResult(result, session) : "";
+      if (result.isError) {
+        await finish(failure(text));
+      } else {
+        appendOutput(session, "stdout", `\n${text}`);
+        await finish({
+          status: "completed",
+          exitCode: 0,
+          exitSignal: null,
+          durationMs: Date.now() - startedAt,
+          aggregated: session.aggregated,
+          timedOut: false,
+        });
+      }
+      settled.resolve(result);
+    } catch (error) {
+      settled.reject(error);
+      if (stopController.signal.aborted) {
+        try {
+          await task.cancel();
+          await finish(
+            failure("The MCP server confirmed that the job is no longer running.", "manual-cancel"),
+          );
+        } catch (cancelError) {
+          session.cleanupUncertain = true;
+          await finish(failure(describeUnconfirmedMcpStop(cancelError)));
+        }
+      } else if (error instanceof McpTaskLostError && isGatewayRestartDraining()) {
+        leaveToRestartNotice();
+      } else {
+        await finish(failure(redactMcpDiagnosticError(error)));
+      }
+    } finally {
+      requestSignal?.removeEventListener("abort", onRequestAbort);
+      operatorAuthority?.signal?.removeEventListener("abort", onAccessLost);
+      releaseOperatorAuthority?.();
+      releaseLease();
+    }
+  };
+  void (waits ? follow() : runInDetachedAsyncContext(() => runOutsideAsyncWorkScope(follow)));
   if (requestSignal?.aborted) {
     onRequestAbort();
   }

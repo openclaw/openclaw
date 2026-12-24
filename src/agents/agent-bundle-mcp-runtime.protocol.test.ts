@@ -8,19 +8,22 @@ import {
 } from "@modelcontextprotocol/client";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpHandler, inputRequired, McpServer } from "@modelcontextprotocol/server";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
 import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { runWithMcpElicitationHandler } from "./mcp-client-elicitation.js";
+import { followMcpTask } from "./mcp-task-background.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const task of cleanup.splice(0).toReversed()) {
     await task();
   }
@@ -260,8 +263,7 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
   expect(changed).toEqual(["allowed", "new-header"]);
 });
 
-it("follows a call the server turns into a task and cancels it when the caller stops", async () => {
-  const seen: string[] = [];
+async function connectTaskServer(seen: string[]) {
   const handler = createMcpHandler(
     () => {
       const server = new McpServer({ name: "task-fixture", version: "1.0.0" });
@@ -311,7 +313,12 @@ it("follows a call the server turns into a task and cancels it when the caller s
       return Response.json({ jsonrpc: "2.0", id, result: { resultType: "complete", ...outcome } });
     },
   });
-  const runtime = await connect((request, response) => void serve(request, response));
+  return await connect((request, response) => void serve(request, response));
+}
+
+it("follows a call the server turns into a task and cancels it when the caller stops", async () => {
+  const seen: string[] = [];
+  const runtime = await connectTaskServer(seen);
 
   await expect(runtime.callTool("fixture", "finishes", {})).resolves.toMatchObject({
     content: [{ type: "text", text: "done" }],
@@ -322,9 +329,11 @@ it("follows a call the server turns into a task and cancels it when the caller s
   await expect(runtime.callTool("fixture", "refuses", {})).rejects.toThrow(/lost track/);
   await expect(runtime.callTool("fixture", "ordinary", {})).resolves.toMatchObject({ content: [] });
   const abort = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => timeout(100));
   const stopped = expect(
     runWithSessionMcpRequestSignal(abort.signal, () => runtime.callTool("fixture", "endless", {})),
-  ).rejects.toThrow();
+  ).rejects.toThrow(/did not confirm that the job stopped/);
   await expect.poll(() => seen).toContain("tasks/get endless");
   abort.abort(new Error("stop"));
   await stopped;
@@ -337,6 +346,36 @@ it("follows a call the server turns into a task and cancels it when the caller s
     "tools/call endless",
     "tasks/cancel endless",
   ]);
+});
+
+it("keeps a personal server's job in the turn and stops asking when the requester changes", async () => {
+  const seen: string[] = [];
+  const runtime = await connectTaskServer(seen);
+  let current = true;
+  const view = await materializeBundleMcpToolsForRun({
+    runtime: Object.assign(Object.create(runtime) as typeof runtime, {
+      isRequesterScopedServer: () => true,
+    }),
+    assertRequesterCurrent: () => {
+      if (!current) {
+        throw new Error("requester changed");
+      }
+    },
+    followTask: (...task) =>
+      followMcpTask({ sessionKey: "agent:main:chat", agentId: "main", backgroundMs: 1 }, ...task),
+  });
+  const polls = () => seen.filter((entry) => entry === "tasks/get endless").length;
+  const call = view.tools.find((tool) => tool.name.endsWith("endless"))!.execute("call", {});
+  const refused = expect(call).rejects.toThrow("requester changed");
+  await expect.poll(polls, { timeout: 5_000 }).toBeGreaterThan(0);
+  current = false;
+  await refused;
+  const asked = polls();
+  await new Promise((resolve) => {
+    setTimeout(resolve, 700);
+  });
+  expect(polls()).toBe(asked);
+  await view.dispose();
 });
 
 it("hears tool changes after the 2026-07-28 change stream drops", async () => {

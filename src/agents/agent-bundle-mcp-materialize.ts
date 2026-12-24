@@ -534,7 +534,9 @@ export async function materializeBundleMcpToolsForRun(params: {
                         serverName,
                         toolName,
                         label: `${serverName}: ${tool.title ?? toolName}`,
-                        waits: Boolean(tool.uiResourceUri),
+                        waits:
+                          Boolean(tool.uiResourceUri) ||
+                          runtime.isRequesterScopedServer?.(serverName) === true,
                         acquireLease: () => {
                           const release = params.runtime.acquireLease?.();
                           return () =>
