@@ -9,6 +9,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { TINY_PNG_BASE64 } from "../../gateway/server-methods/chat-message.test-fixtures.js";
 import { cleanOldMedia } from "../../media/store.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   createSandboxMediaContexts,
   withSandboxMediaTempHome as withHome,
@@ -70,6 +71,31 @@ it("keeps device-folder media in managed storage instead of the Gateway workspac
     expect(ctx.media?.[0]?.path).toBe(source);
     await expect(fs.stat(workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
   }));
+
+it.each([
+  { state: "active", gatewayFiles: [] },
+  { state: "reclaimed", gatewayFiles: [] },
+  { state: "local", gatewayFiles: ["media"] },
+  { state: undefined, gatewayFiles: ["media"] },
+])(
+  "copies workspace-only media into the Gateway workspace only when the turn runs there ($state)",
+  ({ state, gatewayFiles }) =>
+    withHome("worker-media-", async (home) => {
+      const getManyAsync = async ([sessionId]: string[]) =>
+        new Map(state && sessionId === entry.sessionId ? [[sessionId, { state }]] : []);
+      const { source, workspaceDir, ctx, result } = await withPluginRuntimeGatewayRequestScope(
+        {
+          context: { workerSessionPlacementService: { getManyAsync } } as never,
+          isWebchatConnect: () => false,
+        },
+        () => stage(home, { ...entry, permissionMode: "guarded" }),
+      );
+
+      expect(result.staged.size).toBe(gatewayFiles.length);
+      expect(ctx.media?.[0]?.path === source).toBe(gatewayFiles.length === 0);
+      expect(await fs.readdir(workspaceDir).catch(() => [])).toEqual(gatewayFiles);
+    }),
+);
 
 it("keeps host inputs readable per session without populating the shared workspace", () =>
   withHome("gateway-media-", async (home) => {
