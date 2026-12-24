@@ -2,7 +2,7 @@ import path from "node:path";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { Static, TSchema } from "typebox";
 import { Value } from "typebox/value";
-import { runKnownDirectoryIo } from "../infra/volume-io.js";
+import { runVolumeIo } from "../infra/volume-io.js";
 import { sniffMimeFromBase64 } from "../media/sniff-mime-from-base64.js";
 import { clampNumber } from "../utils.js";
 import {
@@ -495,7 +495,7 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
         let sandboxResult: { resolved: string } | undefined;
         const ownFile = options?.bridge ? undefined : options?.ownFile;
         const ownPath = ownFile
-          ? await runKnownDirectoryIo(
+          ? await runVolumeIo(
               path.resolve(sandboxPath),
               () => ownFile(path.resolve(sandboxPath)),
               signal,
@@ -511,7 +511,7 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
             !ownPath &&
             (!options?.bridge || legacyBridge || options.readPathValidation !== "bridge")
           ) {
-            sandboxResult = await runKnownDirectoryIo(
+            sandboxResult = await runVolumeIo(
               path.resolve(options?.resolutionCwd ?? guardedRoot, sandboxPath),
               () =>
                 assertSandboxPathWithinAnyRoot({

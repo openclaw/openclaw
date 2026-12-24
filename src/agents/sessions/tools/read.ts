@@ -9,7 +9,7 @@ import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classif
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { hasErrnoCode, toErrorObject } from "../../../infra/errors.js";
 import { shortenPathWithHome } from "../../../infra/home-display.js";
-import { runRealPathIo, runVolumeIo } from "../../../infra/volume-io.js";
+import { runVolumeIo } from "../../../infra/volume-io.js";
 import type { ImageContent, TextContent } from "../../../llm/types.js";
 import {
   classifyMediaReferenceSource,
@@ -496,7 +496,7 @@ function createReadToolDefinitionInternal(
               const inputPathResolution = resolveReadToolInputPath(ops, path, cwd, signal);
               const identities = new Map<string, string>();
               const runFileIo = <T>(filePath: string, task: () => Promise<T>) =>
-                runRealPathIo(identities.get(filePath) ?? filePath, task, signal);
+                runVolumeIo(identities.get(filePath) ?? filePath, task, signal);
               const queueKeysResolution = inputPathResolution.then(
                 async (absoluteInputPath) =>
                   await Promise.all(

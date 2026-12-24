@@ -1,11 +1,9 @@
-import { readFileSync, statSync } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { resolveStateDir } from "../config/state-dir.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { toErrorObject } from "./errors.js";
-import { LruCache } from "./lru-cache.js";
 
 const DEFAULT_IO_THREADS = 4;
 const VOLUMES_FRESH_MS = 1_000;
@@ -20,7 +18,6 @@ const volumeIo = resolveGlobalSingleton(Symbol.for("openclaw.volumeIo"), () => {
     total: Math.max(1, threads - 1),
     running: new Set<Slot>(),
     waiting: new Set<Slot>(),
-    stateVolumeDirectories: new LruCache<string>(1_024),
     mounts,
     mountTable: "",
     stateVolume: "",
@@ -56,8 +53,7 @@ function refreshVolumes(): void {
   }
   volumeIo.readAt = now;
   const mountTable = readMountTable();
-  if (!mountTable || mountTable !== volumeIo.mountTable) {
-    volumeIo.stateVolumeDirectories.clear();
+  if (mountTable !== volumeIo.mountTable) {
     volumeIo.mountTable = mountTable;
     volumeIo.mounts = mountTable
       .split("\n")
@@ -123,41 +119,4 @@ export async function runVolumeIo<T>(
       }
     }
   }
-}
-
-export function isOnStateVolume(filePath: string): boolean {
-  refreshVolumes();
-  return volumeIo.stateVolumeDirectories.get(path.dirname(filePath)) === volumeOf(filePath);
-}
-
-export async function runKnownDirectoryIo<T>(
-  filePath: string,
-  task: () => Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  return isOnStateVolume(filePath) ? await task() : await runVolumeIo(filePath, task, signal);
-}
-
-export async function runRealPathIo<T>(
-  realPath: string,
-  task: () => Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  if (isOnStateVolume(realPath)) {
-    return await task();
-  }
-  return await runVolumeIo(
-    realPath,
-    async () => {
-      const result = await task();
-      const directory = path.dirname(realPath);
-      const device = (await stat(directory).catch(() => undefined))?.dev;
-      const stateDevice = statSync(resolveStateDir(), { throwIfNoEntry: false })?.dev;
-      if (device !== undefined && device === stateDevice) {
-        volumeIo.stateVolumeDirectories.set(directory, volumeOf(directory));
-      }
-      return result;
-    },
-    signal,
-  );
 }

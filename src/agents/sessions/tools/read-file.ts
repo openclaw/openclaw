@@ -1,4 +1,3 @@
-import { statSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { deserialize } from "node:v8";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
@@ -8,7 +7,7 @@ import { statIfExists } from "../../../infra/path-existence.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../../../infra/runtime-worker-url.js";
 import { isSqliteFilePath } from "../../../infra/sqlite-file-path.js";
-import { isOnStateVolume, runRealPathIo } from "../../../infra/volume-io.js";
+import { runVolumeIo } from "../../../infra/volume-io.js";
 import {
   resolveCommandProcessSignal,
   withCommandProcessScope,
@@ -23,19 +22,16 @@ import {
 } from "./read-file-page.js";
 import type { FileReadResult } from "./read-file.worker.js";
 
-async function requiresIsolatedRead(filePath: string, identity: string): Promise<boolean> {
+async function requiresIsolatedRead(filePath: string): Promise<boolean> {
   const stateDir = resolveStateDir();
   if (isSqliteFilePath(filePath) || isPathInside(stateDir, filePath)) {
     return true;
   }
-  const local = isOnStateVolume(identity);
-  const realPath = local
-    ? safeRealpathSync(filePath)
-    : await realpath(filePath).catch(() => undefined);
+  const realPath = await realpath(filePath).catch(() => undefined);
   if (!realPath) {
     return true;
   }
-  const stat = local ? statSync(realPath, { throwIfNoEntry: false }) : await statIfExists(realPath);
+  const stat = await statIfExists(realPath);
   return (
     isSqliteFilePath(realPath) ||
     isPathInside(safeRealpathSync(stateDir) ?? stateDir, realPath) ||
@@ -44,7 +40,7 @@ async function requiresIsolatedRead(filePath: string, identity: string): Promise
 }
 
 export async function readLocalFile(filePath: string, signal?: AbortSignal): Promise<Buffer> {
-  if (!(await requiresIsolatedRead(filePath, filePath))) {
+  if (!(await requiresIsolatedRead(filePath))) {
     return (await readRegularFile({ filePath })).buffer;
   }
   const broker = getSpawnBroker();
@@ -60,10 +56,10 @@ export async function captureLocalReadFile(
   signal?: AbortSignal,
   identity = filePath,
 ): Promise<ReadFilePage> {
-  const ordinary = await runRealPathIo(
+  const ordinary = await runVolumeIo(
     identity,
     async () =>
-      (await requiresIsolatedRead(filePath, identity))
+      (await requiresIsolatedRead(filePath))
         ? undefined
         : await captureReadFilePage(filePath, params, signal),
     signal,
