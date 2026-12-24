@@ -99,11 +99,11 @@ it(
       },
       identityScopes: { "it@cases.example.test": ["operator.admin" as const] },
     } satisfies NonNullable<NonNullable<OpenClawConfig["gateway"]>["auth"]>;
-    const task = "Prepare purchase case P-17.";
+    const tasks = new Set<string>();
     const child = "Verify purchase case P-17.";
     const errors: unknown[] = [];
-    let receipt: SpawnReceipt | undefined;
-    const requireReceipt = (): SpawnReceipt => expectDefined(receipt, "case child spawn receipt");
+    // A child completion can replay the previous assignment's spawn output during the next case.
+    const receipts = new Map<string, SpawnReceipt>();
     const provider = productProvider(errors, (raw, response) => {
       const body = JSON.parse(raw) as {
         tools?: { name: string }[];
@@ -116,14 +116,12 @@ it(
           messageId: randomUUID(),
           responseId: randomUUID(),
         });
-      if (
-        (!input.includes(task) && !input.includes(child)) ||
-        input.includes("Generate a concise session title")
-      ) {
+      const task = [...tasks].find((candidate) => input.includes(candidate));
+      if ((!task && !input.includes(child)) || input.includes("Generate a concise session title")) {
         reply("Purchase case");
         return;
       }
-      const parent = input.includes(task);
+      const parent = task !== undefined;
       const names = body.tools?.map((t) => t.name) ?? [];
       expect(
         names.filter(
@@ -153,8 +151,10 @@ it(
         });
       } else {
         if (parent) {
-          receipt = findSubagentSpawnReceipt(output);
-          expect(receipt).toBeDefined();
+          receipts.set(
+            task,
+            expectDefined(findSubagentSpawnReceipt(output), "case child spawn receipt"),
+          );
         } else {
           expect(JSON.stringify(output)).toMatch(
             /outside|escape|sandbox|denied|not allowed|workspace/i,
@@ -242,7 +242,8 @@ it(
       /scope|authorized|forbidden/i,
     );
     for (const client of [worker, itClient]) {
-      receipt = undefined;
+      const task = `Prepare purchase case P-17. Assignment: ${randomUUID()}`;
+      tasks.add(task);
       const { key } = await client.request<{ key: string }>("sessions.create", {
         agentId: "cases",
       });
@@ -257,7 +258,7 @@ it(
       const terminal = await waitForRun(runId);
       expect(errors).toEqual([]);
       expect(terminal).toMatchObject({ status: "ok" });
-      const accepted = requireReceipt();
+      const accepted = expectDefined(receipts.get(task), "case child spawn receipt");
       expect(await waitForRun(accepted.runId)).toMatchObject({ status: "ok" });
       const parentDir = workspaces.get(key);
       const childDir = workspaces.get(accepted.childSessionKey);
