@@ -7,6 +7,7 @@ import { firstCronActiveTimeInRange, OUTSIDE_CRON_ACTIVE_HOURS } from "../active
 import { isCronJobActive } from "../active-jobs.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
+import { resolveCronExecutionRetryHint } from "../retry-hint.js";
 import { coerceFiniteScheduleNumber } from "../schedule-number.js";
 import {
   computeNextRunAtMs,
@@ -299,6 +300,26 @@ function isStaggeredCronRunAtMs(job: CronJob, runAtMs: number): boolean {
   return previous === runAtMs;
 }
 
+function mayBePendingCronRetry(job: CronJob, slot: number): boolean {
+  const { state } = job;
+  const backoffUntilMs = resolveJobErrorBackoffUntilMs(job);
+  if (
+    backoffUntilMs === undefined ||
+    slot < backoffUntilMs ||
+    normalizeConsecutiveErrors(state.consecutiveErrors) > DEFAULT_MAX_TRANSIENT_RETRIES
+  ) {
+    return false;
+  }
+  const hint = resolveCronExecutionRetryHint({
+    error: state.lastError,
+    classifiedReason: state.lastErrorReason,
+  });
+  return (
+    hint.category === "rate_limit" ||
+    (slot === backoffUntilMs && (!state.lastErrorReason || hint.retryable))
+  );
+}
+
 export function isLegacyCronSlot(job: CronJob): boolean {
   const { schedule, state } = job;
   const slot = state.nextRunAtMs;
@@ -313,15 +334,8 @@ export function isLegacyCronSlot(job: CronJob): boolean {
     state.startupCatchupAtMs === slot ||
     state.pacedNextRunAtMs === slot ||
     state.forcePreservedNextRunAtMs === slot ||
-    hasPendingCronTriggerInterval(job, slot - 1)
-  ) {
-    return false;
-  }
-  const backoffUntilMs = resolveJobErrorBackoffUntilMs(job);
-  if (
-    backoffUntilMs !== undefined &&
-    normalizeConsecutiveErrors(state.consecutiveErrors) <= DEFAULT_MAX_TRANSIENT_RETRIES &&
-    (slot === backoffUntilMs || (state.lastErrorReason === "rate_limit" && slot > backoffUntilMs))
+    hasPendingCronTriggerInterval(job, slot - 1) ||
+    mayBePendingCronRetry(job, slot)
   ) {
     return false;
   }

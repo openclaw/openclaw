@@ -392,14 +392,27 @@ describe("CronService restart catch-up", () => {
     { scenario: "edited after a 429", errors: 1, edited: true },
     { scenario: "exhausted retries", errors: 4 },
     { scenario: "exhausted at admission", errors: 4, due: true },
-    { scenario: "exhausted at the backoff floor", errors: 4, minutesBefore: 15 },
-    { scenario: "third retry at the backoff floor", errors: 3, minutesBefore: 5, keep: true },
+    { scenario: "exhausted at the backoff floor", errors: 4, secondsBefore: 900 },
+    { scenario: "third retry at the backoff floor", errors: 3, secondsBefore: 300, keep: true },
+    {
+      scenario: "authentication error at the floor",
+      errors: 1,
+      secondsBefore: 30,
+      reason: "auth" as const,
+    },
+    {
+      scenario: "overload retry at the floor",
+      errors: 1,
+      secondsBefore: 30,
+      reason: "overloaded" as const,
+      keep: true,
+    },
   ])(
-    "recovers a monthly rate-limited job on restart: $scenario",
-    async ({ errors, edited, minutesBefore, due, keep }) => {
+    "recovers a monthly job after a failure: $scenario",
+    async ({ errors, edited, secondsBefore, due, keep, reason }) => {
       const slot = time("2026-12-25T00:00Z");
-      vi.setSystemTime(due ? slot : slot - 120_000);
-      const lastRunAtMs = minutesBefore ? slot - minutesBefore * 60_000 : time("2026-12-24T00:00Z");
+      vi.setSystemTime(due ? slot : slot - 10_000);
+      const lastRunAtMs = secondsBefore ? slot - secondsBefore * 1_000 : time("2026-12-24T00:00Z");
       await using h = await restartFixture({
         schedule: { kind: "cron", expr: "0 9 1 * ?", tz: "Asia/Tokyo" },
         sessionTarget: "isolated",
@@ -407,7 +420,7 @@ describe("CronService restart catch-up", () => {
         state: {
           lastRunAtMs,
           lastRunStatus: "error",
-          lastErrorReason: "rate_limit",
+          lastErrorReason: reason ?? "rate_limit",
           consecutiveErrors: errors,
           scheduleActivatedAtMs: edited ? time("2026-12-24T03:00Z") : undefined,
           nextRunAtMs: slot,
@@ -415,7 +428,7 @@ describe("CronService restart catch-up", () => {
       });
       expect(h.cron.getJob("restart-job")?.state).toMatchObject({
         lastRunAtMs,
-        lastErrorReason: "rate_limit",
+        lastErrorReason: reason ?? "rate_limit",
         consecutiveErrors: errors,
         nextRunAtMs: keep ? slot : time("2027-01-01T00:00Z"),
       });
