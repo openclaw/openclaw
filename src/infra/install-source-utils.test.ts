@@ -166,14 +166,14 @@ describe("packNpmSpecToArchive", () => {
     const archivePath = await createArchive();
     mockPackCommandResult({ stdout: JSON.stringify([packEntry]) });
 
-    const signal = new AbortController().signal;
+    const controller = new AbortController();
     expect(
       await packNpmSpecToArchive({
         spec: "openclaw-plugin@1.2.3",
         timeoutMs: 1000,
         workTimeoutMs: null,
         cwd,
-        signal,
+        signal: controller.signal,
       }),
     ).toEqual({ ok: true, archivePath, metadata: packMetadata });
     expect(runCommandWithTimeoutMock).toHaveBeenCalledWith(
@@ -187,7 +187,7 @@ describe("packNpmSpecToArchive", () => {
       ]),
       expect.objectContaining({
         timeoutMs: undefined,
-        signal,
+        signal: expect.any(AbortSignal),
         [process.platform === "win32" ? "killAttachedProcessTree" : "killProcessTree"]: true,
         env: expect.objectContaining({
           NPM_CONFIG_IGNORE_SCRIPTS: "true",
@@ -200,6 +200,8 @@ describe("packNpmSpecToArchive", () => {
         }),
       }),
     );
+    controller.abort();
+    expect(runCommandWithTimeoutMock.mock.lastCall?.[1].signal.aborted).toBe(true);
   });
 
   it.each([

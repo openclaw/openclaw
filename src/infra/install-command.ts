@@ -30,7 +30,9 @@ export async function runInstallCommand(
       signal: AbortSignal.any(
         [stop, options.signal, getAsyncWorkSignal()].filter((signal) => signal !== undefined),
       ),
-      ...(attached ? { killAttachedProcessTree: true } : { killProcessTree: true }),
+      ...(attached
+        ? { killAttachedProcessTree: true }
+        : { killProcessTree: true, joinBrokerCleanup: getSpawnBroker() ? true : undefined }),
     });
     // A stop during spawn returns early; npm may still write until its cleanup ends.
     const cleanup = await readCommandProcessCleanup(result);
