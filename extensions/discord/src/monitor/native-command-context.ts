@@ -127,7 +127,7 @@ export async function buildDiscordNativeInteractionContext(params: {
     channelIngress,
     accountId,
     messageId: interactionId,
-    timestamp: Date.now(),
+    timestamp: interaction.receivedAt,
     from: isDirectMessage
       ? `discord:${context.user.id}`
       : isGroupDm

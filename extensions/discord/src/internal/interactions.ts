@@ -79,6 +79,7 @@ function readInteractionUser(rawData: RawInteraction, client: InteractionClient)
 }
 
 class BaseInteraction {
+  readonly receivedAt = Date.now();
   readonly id: string;
   readonly token: string;
   readonly user: User | null;

@@ -27,8 +27,8 @@ function createContextInteraction(
 afterEach(() => vi.restoreAllMocks());
 
 describe("buildDiscordNativeInteractionContext", () => {
-  it("builds direct-message slash command context", async () => {
-    vi.spyOn(Date, "now").mockReturnValue(123);
+  it("keeps the time a direct-message stop arrived through command preparation", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(123);
     const { interaction, user } = createContextInteraction({
       id: "interaction-1",
       token: "test-token",
@@ -41,10 +41,11 @@ describe("buildDiscordNativeInteractionContext", () => {
       },
       channel: { id: "dm-1", type: ChannelType.DM },
     });
+    now.mockReturnValue(456);
     const { ctxPayload: ctx } = await buildDiscordNativeInteractionContext({
       buildContext: buildChannelInboundEventContext,
       cfg: { channels: { discord: { guilds: { "*": { tools: { deny: ["exec"] } } } } } },
-      prompt: "/status",
+      prompt: "/stop",
       commandArgs: {},
       interaction,
       route: createRouteState({
