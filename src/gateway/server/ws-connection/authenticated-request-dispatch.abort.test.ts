@@ -233,6 +233,41 @@ it.each(["admission", "preparation", "handler", "handler-response", "response"])
 
 describe("authenticated WebSocket request cancellation", () => {
   it.each([
+    ["sent", true],
+    ["sent", false],
+    ["unavailable", true],
+  ] as const)(
+    "keeps a usage refresh only after a successful reply (%s, ok=%s)",
+    async (kind, ok) => {
+      const { client, dispatcher, socket, send } = createDispatcher();
+      const connection = new AbortController();
+      const grant = new AbortController();
+      client.connectionSignal = connection.signal;
+      client.internal = {
+        operatorAccessAuthority: {
+          signal: grant.signal,
+          assertCurrent: () => grant.signal.throwIfAborted(),
+        },
+      };
+      send.mockReturnValueOnce({ kind });
+      let refresh: AbortSignal | undefined;
+      handleGatewayRequest.mockImplementationOnce(
+        async ({ signal, respond }: GatewayRequestOptions) => {
+          refresh = signal;
+          respond(ok, { cacheStatus: { status: "refreshing" } });
+        },
+      );
+      await dispatcher.dispatch(requestFrame("usage", "sessions.usage", { range: "all" }), client);
+      connection.abort();
+      socket.emit("close", 1000, Buffer.alloc(0));
+      expect(refresh?.aborted).toBe(!ok || kind !== "sent");
+      grant.abort();
+      expect(refresh?.aborted).toBe(true);
+      expect(socket.listenerCount("close")).toBe(0);
+    },
+  );
+
+  it.each([
     ["plugins.reload", { plugins: [{ pluginId: "demo" }] }, false],
     ["plugins.reload", { plugins: [{ pluginId: "demo" }], waitForDrain: true }, true],
     ["sessions.usage", { range: "all" }, true],

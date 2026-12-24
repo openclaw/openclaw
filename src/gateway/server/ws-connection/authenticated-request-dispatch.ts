@@ -380,6 +380,8 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         expectedProfileId === undefined
           ? undefined
           : await inRequestTrace(() => createExpectedProfileBinding(expectedProfileId, client));
+      const isSessionUsage = req.method === "sessions.usage";
+      let usageReplySent = false;
       const publishResponse = (
         initialOk: boolean,
         initialPayload?: unknown,
@@ -425,6 +427,9 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
               ok: responseOk,
               error: responseError,
             });
+          }
+          if (isSessionUsage && responseOk && sendResult.kind === "sent") {
+            usageReplySent = true;
           }
           diagnostics?.response(
             sendResult.kind === "sent" ? (responseOk ? "ok" : "error") : "unavailable",
@@ -499,7 +504,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         const cancelOnDisconnect =
           req.method === "gateway.suspend.prepare" ||
           req.method === "sessions.companion.ask" ||
-          req.method === "sessions.usage" ||
+          isSessionUsage ||
           req.method === "sessions.usage.logs" ||
           req.method === "sessions.usage.timeseries" ||
           (req.method === "plugins.reload" &&
@@ -518,13 +523,19 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           ? AbortSignal.any([
               requestController.signal,
               ...(accessSignal ? [accessSignal] : []),
-              ...(client.connectionSignal ? [client.connectionSignal] : []),
+              ...(client.connectionSignal && !isSessionUsage ? [client.connectionSignal] : []),
             ])
           : accessSignal;
-        const cancelRequest = () => requestController?.abort();
+        const cancelRequest = () => {
+          if (!usageReplySent) {
+            requestController?.abort();
+          }
+        };
+        const usageConnection = isSessionUsage ? client.connectionSignal : undefined;
         if (requestController) {
           client.socket.once("close", cancelRequest);
-          if (isClosed()) {
+          usageConnection?.addEventListener("abort", cancelRequest, { once: true });
+          if (isClosed() || usageConnection?.aborted) {
             cancelRequest();
           }
         }
@@ -662,6 +673,10 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           entry?.release();
           if (requestController) {
             client.socket.off("close", cancelRequest);
+            usageConnection?.removeEventListener("abort", cancelRequest);
+            if (isSessionUsage && !usageReplySent) {
+              requestController.abort();
+            }
           }
         }
       };
