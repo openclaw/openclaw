@@ -341,6 +341,29 @@ describe("projectProviderError", () => {
     },
   );
 
+  it.each([undefined, "The request could not be processed."])(
+    "keeps a typed rejection independent of a wrapper offer (%s)",
+    (message) => {
+      const error = { param: "reasoning.effort", code: "invalid_value", message };
+      const wrapper = {
+        error,
+        message: "Unsupported reasoning effort. Supported values are: low.",
+      };
+      const source = new APIError(422, wrapper, undefined, new Headers());
+      const projected = projectProviderError(source);
+      const failure = captureApiRejection(projected.errorMessage, projected);
+      const replay = projectProviderError(rejectedModelRequestError(failure.message, failure));
+      for (const record of [
+        captureApiRejection(source.message, source),
+        captureApiRejection(source.message, JSON.stringify(wrapper)),
+        failure,
+        captureApiRejection(replay.errorMessage, replay),
+      ]) {
+        expect(record.rejection).toMatchObject({ ...error, message: message ?? "" });
+      }
+    },
+  );
+
   it.each([0, 600, 5000, 17000])(
     "keeps the final attempt when the SDK displays the whole proxy body (%i extra bytes)",
     (length) => {

@@ -164,17 +164,25 @@ export function apiErrorInfo(
   const code = isErrorStatus(providerCode)
     ? String(providerCode)
     : (errorCode ?? readStringField(payload, "code"));
-  // A proxy can reject different parameters on successive attempts. Keep
-  // the parameter on the same object as the selected message.
+  // A final typed rejection can omit its message. Keep its field and
+  // code together without borrowing a retry offer from the wrapper.
   const message = readStringField(error, "message");
-  const param = readStringField(message === undefined ? payload : error, "param");
+  const field = readStringField(error, "param");
+  const nested =
+    message !== undefined ||
+    (purpose === "rejection" &&
+      field !== undefined &&
+      (error?.code !== undefined || errorType !== undefined));
+  const param = nested ? field : readStringField(payload, "param");
   return {
     httpCode,
     ...(attemptStatus === undefined ? {} : { upstreamStatus: attemptStatus }),
     type: type ?? readStringField(payload, "type"),
     ...(code === undefined ? {} : { code }),
     ...(param === undefined ? {} : { param }),
-    message: message ?? readStringField(payload, "message") ?? readStringField(payload, "error"),
+    message: nested
+      ? message
+      : (readStringField(payload, "message") ?? readStringField(payload, "error")),
     requestId: readStringField(payload, "request_id") ?? readStringField(payload, "requestId"),
   };
 }
@@ -342,7 +350,11 @@ export function captureApiRejection(
   // A proxy attempt is self-contained. Prefer the complete SDK attempt
   // when available since a bounded preview may contain only its labels.
   const attached = asOptionalRecord(sdk?.error) ?? sdk;
-  const sources = Array.isArray(attached?.attempts) ? [sdk, detached] : [detached, sdk];
+  // An SDK exception can itself hold a complete provider error envelope.
+  const diagnostic = asOptionalRecord(attached?.error) ? attached : sdk;
+  const sources = Array.isArray(attached?.attempts)
+    ? [diagnostic, detached]
+    : [detached, diagnostic];
   // The SDK may render the entire proxy body, or a JSON message inside it.
   // The first matching proxy owns the offer. Another rendering of that
   // final attempt can have a more complete set of failure labels.
@@ -356,7 +368,9 @@ export function captureApiRejection(
     const outer = asOptionalRecord(body.error) ?? body;
     const proxy = outer.attempts !== undefined || body.attempts !== undefined;
     const info = apiErrorInfo(body, undefined, "rejection");
-    const wrapped = proxy && readStringField(outer, "message");
+    const wrapped = proxy
+      ? readStringField(outer, "message")
+      : body !== sdk && info.param && readStringField(body, "message");
     // Responses adds the provider code to error and response.failed events.
     // Match only that diagnostic's code so a different error cannot supply the field.
     const detail = info.message && text(info.message);
@@ -377,12 +391,12 @@ export function captureApiRejection(
       }
     }
     const prior = proxy && !selectedProxy ? undefined : result.rejection;
+    // Without a message on either copy, require the same explicit field.
     const sameAttempt =
       !selectedProxy ||
       (proxy &&
-        prior?.message &&
-        prior.message === info.message &&
-        (!prior.param || !info.param || prior.param === info.param));
+        prior?.message === (info.message ?? "") &&
+        (prior.param && info.param ? prior.param === info.param : Boolean(prior.message)));
     // A matching response can veto a retry even when its copy of the last
     // attempt differs. Only the same attempt can contribute nested failures.
     const upstream = sameAttempt

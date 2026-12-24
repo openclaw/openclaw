@@ -59,11 +59,9 @@ export function resolveThinkingRetry(params: ThinkingRetryInput) {
           .map((entry) => entry.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "")),
   );
   if (!requiresReasoning && !supported.length && !/not supported/i.test(raw)) {
-    // A mere reference to effort is not a rejection. Only block a repeated
-    // request when the provider actually reports a bad value.
-    return /\b(?:unsupported|invalid|unrecognized|not allowed)\b/i.test(raw)
-      ? { level: undefined }
-      : undefined;
+    // The classifier has confirmed the rejection. No offer means there is
+    // no next level here, even if another summary triggers a retry.
+    return { level: undefined };
   }
   return { level: selectAllowedLevel(params, supported, requiresReasoning) };
 }

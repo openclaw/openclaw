@@ -450,6 +450,30 @@ it.each([
     { second: { message: "Invalid value", param: "reasoning_effort" }, outcome: "blocked" },
   ],
   [
+    "a typed effort rejection without an offer",
+    {
+      second: {
+        status: 422,
+        param: "reasoning.effort",
+        code: "invalid_value",
+        message: "The request could not be processed.",
+      },
+      outcome: "blocked",
+    },
+  ],
+  [
+    "a proxy effort rejection with only the field and code",
+    {
+      second: {
+        message: "No successful routes.",
+        attempts: [
+          { status: 422, details: { error: { param: "reasoning.effort", code: "invalid_value" } } },
+        ],
+      },
+      outcome: "blocked",
+    },
+  ],
+  [
     "wrong field",
     { second: { message: "Invalid value", param: "service_tier" }, outcome: "recovered" },
   ],

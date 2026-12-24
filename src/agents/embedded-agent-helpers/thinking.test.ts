@@ -301,6 +301,33 @@ describe("pickFallbackThinkingLevel", () => {
     expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe(expected);
   });
 
+  it.each([
+    ["reasoning.effort", "invalid_value", 422, true],
+    ["reasoning_effort", "invalid_value", 400, true],
+    ["thinking.level", "invalid_value", 422, true],
+    ["reasoning.effort", "invalid_api_key", 400, false],
+    ["reasoning.effort", "invalid_value", 503, false],
+    ["reasoning", "invalid_value", 422, false],
+    ["reasoning.summary", "invalid_value", 422, false],
+    ["service_tier", "invalid_value", 422, false],
+  ] as const)(
+    "records only typed effort rejections without an offer (%s, %s, %i)",
+    (param, code, status, rejected) => {
+      for (const message of ["The request could not be processed.", undefined]) {
+        const error = { param, code, message };
+        for (const body of [{ error }, { attempts: [{ status, details: { error } }] }]) {
+          const failure = {
+            message: status + " " + JSON.stringify(body),
+            attempted: new Set(["high"] as const),
+          };
+          expect(resolveThinkingRetry(failure)).toStrictEqual(
+            rejected ? { level: undefined } : undefined,
+          );
+        }
+      }
+    },
+  );
+
   it("does not change effort for a code-prefixed summary failure", () => {
     const message = "Reasoning is required.";
     const error = { code: "invalid_prompt", param: "reasoning.summary", message };
