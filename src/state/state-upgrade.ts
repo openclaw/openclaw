@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
 import type { DoctorStartupMigration } from "../commands/doctor-startup-migrations.js";
 import type { LegacyConfigUpdatePlan } from "../commands/doctor/legacy-config-repair.js";
@@ -421,6 +422,12 @@ export async function upgradeStateDirectory(params: {
         const migrationPaths = new Set(
           dataMigrations.flatMap((owner) => (owner.prepareBackup ? owner.databasePaths : [])),
         );
+        const heartbeatFiles = new Set(
+          listAgentIds(config)
+            .map((agentId) => resolveAgentWorkspaceDir(config, agentId, env))
+            .filter((directory) => isUpgradeRestorePath(stateDir, directory))
+            .map((directory) => path.join(directory, "HEARTBEAT.md")),
+        );
         const restoreTargets = skipMigration
           ? []
           : [
@@ -428,6 +435,15 @@ export async function upgradeStateDirectory(params: {
                 (target) => protectedTargets.includes(target) || migrationPaths.has(target.path),
               ),
               ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
+              ...(heartbeatMigration && !restore?.existing
+                ? [...heartbeatFiles]
+                    .filter(
+                      (file) =>
+                        fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
+                        isUpgradeRestorePath(stateDir, file),
+                    )
+                    .map((file) => ({ path: file, engine: "file" as const }))
+                : []),
               ...(configWritePending || includeRepair || restampConfig
                 ? [{ path: snapshot.path, engine: "file" as const }]
                 : []),
@@ -454,6 +470,7 @@ export async function upgradeStateDirectory(params: {
             new Set([
               ...inventory.targets.map((target) => target.path),
               snapshot.path,
+              ...heartbeatFiles,
               ...(restore?.existing?.files.map((file) => file.live) ?? []),
             ]),
             {
@@ -514,7 +531,7 @@ export async function upgradeStateDirectory(params: {
           captureFreshDoctorMigrationTables,
           async (): Promise<StateUpgradeResult> => {
             for (const file of restore?.existing?.files ?? []) {
-              if (file.preimage !== null) {
+              if (file.preimage !== null && fs.existsSync(file.live)) {
                 recordDoctorMigrationFullBackup(file.live, { path: file.preimage });
               }
             }

@@ -31,9 +31,13 @@ import { createUnmodifiedPreparedOutboundBatch } from "../infra/outbound/prepare
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import * as snapshotStaging from "../infra/sqlite-snapshot-staging.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
-import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  withOpenClawTestState,
+  type OpenClawTestState,
+} from "../test-utils/openclaw-test-state.js";
 import { LEGACY_ROLLBACK_SOURCE } from "../update/legacy-rollback-source.js";
-import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
+import { MANIFEST_RESTORE_SOURCE } from "../update/rollback-source.js";
+import { createTrialPending, resolvePrefix, writeTrial, type Trial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
 import { readConfigMachineState as readMachineState } from "./config-machine-state.js";
@@ -213,6 +217,141 @@ it("retries config repair after trial rollback and records trial convergence at 
       expect(planning).toHaveBeenCalledTimes(3);
     },
   );
+});
+
+async function createHeartbeatFixture(
+  state: OpenClawTestState,
+  options: { guestWorkspace?: string; olderDatabase?: boolean } = {},
+) {
+  const agents = { main: "Check the oven.", ops: "Check the servers." };
+  const files = Object.entries(agents).map(([id, content]) => ({
+    live: state.statePath(`workspace-${id}`, "HEARTBEAT.md"),
+    content,
+  }));
+  await state.writeConfig({ gateway: { mode: "local" }, plugins: { enabled: false } });
+  if (options.olderDatabase) {
+    const databasePath = state.statePath("state", "openclaw.sqlite");
+    fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+    using db = new DatabaseSync(databasePath);
+    db.exec(getOpenClawStatePredecessorSchema(41));
+    db.exec(`PRAGMA user_version = 41;
+      INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
+        VALUES ('primary', 'global', 41, 1, 1);`);
+  } else {
+    openOpenClawStateDatabase({ env: state.env });
+    await closeOpenClawStateDatabaseAsync();
+  }
+  const authored = JSON.stringify({
+    gateway: { mode: "local" },
+    plugins: { enabled: false },
+    agents: {
+      defaults: { heartbeat: { every: "30m" } },
+      entries: {
+        ...Object.fromEntries(
+          Object.keys(agents).map((id) => [id, { workspace: state.statePath(`workspace-${id}`) }]),
+        ),
+        ...(options.guestWorkspace ? { guest: { workspace: options.guestWorkspace } } : {}),
+      },
+    },
+  });
+  fs.writeFileSync(state.configPath, authored);
+  for (const { live, content } of files) {
+    fs.mkdirSync(path.dirname(live), { recursive: true });
+    fs.writeFileSync(live, content);
+  }
+  const prefix = resolvePrefix(state.env);
+  return {
+    authored,
+    files,
+    async startTrial(runId: string): Promise<Trial> {
+      const target = path.join(prefix, "releases", runId, "openclaw");
+      fs.mkdirSync(target, { recursive: true });
+      const pending = await createTrialPending(
+        { runId, target, previous: state.stateDir, version: "synthetic" },
+        prefix,
+      );
+      await writeTrial({ ...pending, phase: "trial" }, prefix);
+      return pending;
+    },
+    async upgrade() {
+      await upgradeStateOnGatewayStart(state.env, () => true);
+      await closeOpenClawStateDatabaseAsync();
+    },
+    async rollBack(trial: Trial) {
+      runInNewContext(
+        `${MANIFEST_RESTORE_SOURCE}\nrestoreManifestFiles(readRestoreManifest(trial, false));`,
+        { fs, path, trial, linked: (target: string) => path.resolve(prefix, target) },
+      );
+      await writeTrial({ ...trial, phase: "rolled-back" }, prefix);
+    },
+    async automationTexts() {
+      const { db } = openOpenClawStateDatabase({ env: state.env });
+      const rows = db.prepare("SELECT content FROM cron_job_scratch ORDER BY content").all();
+      await closeOpenClawStateDatabaseAsync();
+      return rows.map((row) => row.content);
+    },
+  };
+}
+
+it.each([
+  { database: "older", retained: 0 },
+  { database: "current", retained: 2 },
+])(
+  "restores every agent's HEARTBEAT.md after a trial rollback and keeps its text on the next update: $database database",
+  async ({ database, retained }) => {
+    await withOpenClawTestState({ label: "heartbeat-rollback" }, async (state) => {
+      const f = await createHeartbeatFixture(state, { olderDatabase: database === "older" });
+      const first = await f.startTrial("heartbeat-first");
+      await f.upgrade();
+      await f.upgrade();
+      expect(f.files.filter(({ live }) => fs.existsSync(live))).toEqual([]);
+      await f.rollBack(first);
+      expect(fs.readFileSync(state.configPath, "utf8")).toBe(f.authored);
+      for (const { live, content } of f.files) {
+        expect(fs.readFileSync(live, "utf8")).toBe(content);
+      }
+
+      await f.startTrial("heartbeat-second");
+      await f.upgrade();
+      expect(f.files.filter(({ live }) => fs.existsSync(live))).toHaveLength(retained);
+      expect(await f.automationTexts()).toEqual(["Check the oven.", "Check the servers."]);
+    });
+  },
+);
+
+it("rolls back a trial when two agents share the workspace with HEARTBEAT.md", async () => {
+  await withOpenClawTestState({ label: "heartbeat-shared" }, async (state) => {
+    const f = await createHeartbeatFixture(state, {
+      guestWorkspace: state.statePath("workspace-ops"),
+    });
+    const trial = await f.startTrial("heartbeat-shared");
+    await f.upgrade();
+    await f.rollBack(trial);
+    expect(fs.readFileSync(state.configPath, "utf8")).toBe(f.authored);
+    for (const { live, content } of f.files) {
+      expect(fs.readFileSync(live, "utf8")).toBe(content);
+    }
+  });
+});
+
+it("removes older recovery copies of HEARTBEAT.md and starts when the file returns during a trial", async () => {
+  await withOpenClawTestState({ label: "heartbeat-cleanup" }, async (state) => {
+    const outside = state.path("elsewhere");
+    const f = await createHeartbeatFixture(state, { guestWorkspace: outside });
+    const live = f.files[0]!.live;
+    fs.writeFileSync(`${live}.pre-2026.12.10`, "old copy");
+    const own = path.join(outside, "HEARTBEAT.md.pre-2026.12.10");
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(own, "my copy");
+    await f.startTrial("heartbeat-cleanup");
+    await f.upgrade();
+    expect(await f.automationTexts()).toEqual(["Check the oven.", "Check the servers."]);
+    fs.writeFileSync(live, "New text.");
+    fs.writeFileSync(state.configPath, f.authored);
+    await expect(f.upgrade()).resolves.toBeUndefined();
+    expect(fs.existsSync(`${live}.pre-2026.12.10`)).toBe(false);
+    expect(fs.readFileSync(own, "utf8")).toBe("my copy");
+  });
 });
 
 function saveSweepAndAuthoredJob(store: string) {
