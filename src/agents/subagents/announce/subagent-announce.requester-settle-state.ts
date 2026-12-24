@@ -3,15 +3,23 @@ import {
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
 } from "../../../config/sessions/session-restart-resume-scope.js";
-import { hasSessionControllerRestartTurn } from "../../../sessions/session-controller.context.js";
+import {
+  hasSessionControllerRestartTurn,
+  isCompetingSessionControllerWorkActive,
+} from "../../../sessions/session-controller.context.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.shared.js";
-import { isSubagentDeliveryClosed } from "../registry/subagent-delivery-state.js";
+import {
+  hasConsumedRequesterInput,
+  isSubagentDeliveryClosed,
+} from "../registry/subagent-delivery-state.js";
+import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import type {
   RequesterSettleWakeState,
   SubagentRunRecord,
 } from "../registry/subagent-registry.types.js";
 import { isSubagentObligationRetired } from "../registry/subagent-requester-settle-identity.js";
 import { isSameSubagentRun, isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
+import { isRequesterSettleMemberReady } from "../registry/subagent-run-liveness.js";
 import { finalizeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import type { loadRequesterSessionEntry } from "./subagent-announce-delivery.js";
 import type { SubagentAnnounceDeliveryResult } from "./subagent-announce-dispatch.js";
@@ -41,6 +49,76 @@ export function isRequesterStopped({
     !storePath ||
     !hasSessionControllerRestartTurn(storePath, [canonicalKey, entry.sessionId], agentId)
   );
+}
+
+function isDeliveredAfter(entry: SubagentRunRecord, other: SubagentRunRecord): boolean {
+  const difference = (entry.delivery?.deliveredAt ?? 0) - (other.delivery?.deliveredAt ?? 0);
+  return difference > 0 || (difference === 0 && entry.runId > other.runId);
+}
+
+export function resolveDeliveredYieldWake(params: {
+  batch: readonly SubagentRunRecord[];
+  batchRunIds: readonly string[];
+  requester: Awaited<ReturnType<typeof loadRequesterSessionEntry>>;
+  requesterRuns: readonly SubagentRunRecord[];
+  state: RequesterSettleWakeState;
+  wakeRunIds: readonly (string | undefined)[];
+}): "wake" | "wait" | "covered" {
+  const { batch, state } = params;
+  const isDelivered = ({ delivery }: SubagentRunRecord) =>
+    delivery?.status === "delivered" && delivery.deliveredAt !== undefined;
+  if (batch.length === 0 || !batch.every(isDelivered)) {
+    return "wake";
+  }
+  const newest = batch.reduce((last, entry) => (isDeliveredAfter(entry, last) ? entry : last));
+  const hasLaterWake = params.requesterRuns.some((entry) => {
+    const wake = entry.requesterSettleWake;
+    return (
+      wake?.requesterYieldBatch === true &&
+      wake.rearmGeneration !== undefined &&
+      Boolean(wake.batchRunIds?.length) &&
+      wake.yieldedFinalDeliverable === state.yieldedFinalDeliverable &&
+      entry.completionTarget === newest.completionTarget &&
+      entry.expectsCompletionMessage === true &&
+      !entry.killIntent &&
+      !params.batchRunIds.includes(entry.runId) &&
+      isDelivered(entry) &&
+      isDeliveredAfter(entry, newest) &&
+      isRequesterSettleMemberReady(entry) &&
+      !hasConsumedRequesterInput(entry) &&
+      !subagentRuns.isCompletionAuthorityRetired(entry)
+    );
+  });
+  const { agentId, canonicalKey, entry: requesterEntry, storePath } = params.requester;
+  if (!requesterEntry || !storePath) {
+    return "wake";
+  }
+  const { endedAt, goal, lastRunId, lifecycleRunId, sessionId, status } = requesterEntry;
+  if (hasLaterWake && (!lifecycleRunId || state.requesterRunId !== lifecycleRunId)) {
+    return "covered";
+  }
+  const identities = [canonicalKey, sessionId];
+  if (hasSessionControllerRestartTurn(storePath, identities, agentId)) {
+    return "wait";
+  }
+  const turnRunId = lifecycleRunId ?? lastRunId;
+  if (
+    !turnRunId ||
+    !state.requesterRunId ||
+    turnRunId === state.requesterRunId ||
+    params.wakeRunIds.includes(turnRunId)
+  ) {
+    return "wake";
+  }
+  if (isCompetingSessionControllerWorkActive(storePath, identities, agentId)) {
+    return "wait";
+  }
+  return !lifecycleRunId &&
+    status === "done" &&
+    goal?.status !== "active" &&
+    (newest.delivery?.deliveredAt ?? Infinity) <= (endedAt ?? 0)
+    ? "covered"
+    : "wake";
 }
 
 type RequesterSettleWakeBatchCallbacks = {

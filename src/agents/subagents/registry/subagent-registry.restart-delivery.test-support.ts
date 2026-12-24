@@ -13,6 +13,7 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
+import type { InternalSessionEntry as SessionEntry } from "../../../config/sessions/types.js";
 import { decideChannelOwnerPrincipal } from "../../../gateway/operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "../../../gateway/operator-run-authority.js";
 import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
@@ -51,6 +52,7 @@ import {
 } from "./subagent-registry.requester-wake-receipts.test-support.js";
 import type { RequesterWakeFixture } from "./subagent-registry.requester-wake-session.test-support.js";
 import * as registry from "./subagent-registry.test-helpers.js";
+import { buildRequesterSettleWakeIdentity } from "./subagent-requester-settle-identity.js";
 
 export function registerRequesterRestartDeliveryTests<Response>({
   requesterSessionKey,
@@ -192,6 +194,160 @@ export function registerRequesterRestartDeliveryTests<Response>({
       expect(getRequesterWakeCalls()).toHaveLength(reason.startsWith("stopped") ? 0 : 1);
     },
   );
+
+  it.each([
+    { name: "a later turn finished", turn: "later", status: "done", wakes: 0 },
+    { name: "a later turn finished while a goal waits", turn: "later", status: "done", wakes: 1 },
+    { name: "a later turn is still running", turn: "later", busy: "running", wakes: 0 },
+    { name: "an interrupted turn will resume", turn: "later", busy: "resuming", wakes: 0 },
+    { name: "a later turn died", turn: "later", wakes: 1 },
+    { name: "a later turn failed", turn: "later", status: "failed", wakes: 1 },
+    { name: "a later turn paused", turn: "later", paused: true, wakes: 1 },
+    { name: "the chat is still paused", turn: "yielded", paused: true, wakes: 1 },
+    {
+      name: "delivery followed the later turn",
+      turn: "later",
+      status: "done",
+      late: true,
+      wakes: 1,
+    },
+    { name: "only the wake itself ran", turn: "wake", status: "done", wakes: 1 },
+    { name: "nothing was delivered", turn: "later", status: "done", delivery: "pending", wakes: 2 },
+  ] as const)("gives two saved child results $wakes turns when $name", async (scenario) => {
+    const { sessionStore, sessionStorePath } = getFixture();
+    const facts: {
+      name: string;
+      status?: "done" | "failed";
+      delivery?: "pending";
+      paused?: boolean;
+      busy?: "running" | "resuming";
+      late?: boolean;
+    } = scenario;
+    const at = (second: number) => Date.now() - 60_000 + second * 1_000;
+    const wake = { status: "dispatching" as const, attemptCount: 1, rearmGeneration: 1 };
+    const children = ["first", "second"].map((name) => visibleChild(`saved-${name}`));
+    const turnRunId = {
+      yielded: "yielded-turn-1",
+      later: "later-turn",
+      wake: buildRequesterSettleWakeIdentity({
+        requesterSessionKey,
+        requesterAgentId: "main",
+        batchRunIds: [children[1]!.runId],
+        rearmGeneration: 1,
+        retainedWake: wake,
+      }).runId,
+    }[scenario.turn];
+    const saveParent = async (entry: SessionEntry) => {
+      sessionStore[requesterSessionKey] = entry;
+      await replaceSessionEntry(
+        { storePath: sessionStorePath, sessionKey: requesterSessionKey },
+        entry,
+      );
+    };
+    const parent = { ...sessionStore[requesterSessionKey]!, startedAt: at(1) };
+    await saveParent({
+      ...parent,
+      ...(facts.status
+        ? { lastRunId: turnRunId, status: facts.status, endedAt: at(10) }
+        : facts.busy === "resuming"
+          ? {
+              lastRunId: turnRunId,
+              status: "killed",
+              abortedLastRun: true,
+              endedAt: at(10),
+              resumeAfterRestart: { sourceRunId: turnRunId },
+            }
+          : { lifecycleRunId: turnRunId, endedAt: facts.paused ? at(10) : undefined }),
+      ...(scenario.name.endsWith("a goal waits")
+        ? {
+            goal: {
+              schemaVersion: 1 as const,
+              id: "goal-1",
+              objective: "Finish the work",
+              status: "active" as const,
+              createdAt: at(0),
+              updatedAt: at(0),
+              tokenStart: 0,
+              tokensUsed: 0,
+              continuationTurns: 0,
+            },
+          }
+        : {}),
+    });
+    for (const [index, child] of children.entries()) {
+      await registry.addSubagentRunForTests({
+        ...child,
+        childAgentId: "main",
+        childSessionIdentity: await prepareChildSession(child.childSessionKey, `sess-${index}`),
+        requesterSessionKey,
+        requesterAgentId: "main",
+        completionRequesterSessionId: parent.sessionId,
+        endedAt: at(0),
+        outcome: { status: "ok" },
+        completion: { required: true, resultText: `Saved result ${index}` },
+        delivery:
+          facts.delivery === "pending"
+            ? { status: "pending" }
+            : { status: "delivered", deliveredAt: at(facts.late ? 20 : 2 + index) },
+        cleanupCompletedAt: at(0),
+        requesterSettleWake: {
+          ...wake,
+          batchRunIds: [child.runId],
+          requesterYieldBatch: true,
+          requesterRunId: `yielded-turn-${index}`,
+        },
+      });
+    }
+    let endTurn: (() => void) | undefined;
+    if (facts.busy) {
+      const input = reserveSessionControllerSource(requesterSessionKey, {
+        policy: { mode: "followup" },
+        target: captureSessionTarget({
+          storeScope: sessionStorePath,
+          sessionKey: requesterSessionKey,
+          agentId: "main",
+          incarnation: parent.sessionId,
+        }),
+      });
+      const run = createQueueTestRun({ prompt: "Keep working" });
+      bindSessionControllerSource(input, run);
+      endTurn = () => retireSessionControllerInput(input);
+      onTestFinished(() => retireSessionControllerInput(input));
+      if (facts.busy === "resuming") {
+        run.run.inputProvenance = { kind: "internal_system", sourceTool: "restart" };
+      } else {
+        const pending = claimSessionControllerInput(run);
+        await vi.advanceTimersByTimeAsync(0);
+        const claim = await pending;
+        endTurn = () => releaseSessionControllerClaim(claim);
+        onTestFinished(() => releaseSessionControllerClaim(claim));
+      }
+    }
+    const context = createGatewayContext();
+    for (const child of children) {
+      bindGatewayContextResolver(subagentRuns.get(child.runId)!, context.resolveGatewayContext);
+    }
+    await registry.initSubagentRegistry();
+    await registry.activateSubagentRegistry(() => context);
+    await flushOwnedWork();
+    if (endTurn) {
+      expect(getRequesterWakeCalls()).toHaveLength(0);
+      endTurn();
+      await saveParent({ ...parent, lastRunId: turnRunId, status: "done", endedAt: at(10) });
+    }
+    await registry.testing.sweepOnceForTests();
+    await flushOwnedWork();
+
+    expect(getRequesterWakeCalls()).toHaveLength(scenario.wakes);
+    if (scenario.wakes === 1) {
+      expect(getRequesterWakeCalls()[0]?.params?.idempotencyKey).toContain(children[1]!.runId);
+    }
+    const saved = loadSubagentRegistryFromSqlite();
+    for (const child of children) {
+      expect(saved.get(child.runId)?.requesterSettleWake).toBeUndefined();
+      expect(saved.get(child.runId)?.delivery?.status).toBe("delivered");
+    }
+  });
 
   it.each([false, true])(
     "settles an ended child's restart-aborted delivery without replay (consumed=%s)",

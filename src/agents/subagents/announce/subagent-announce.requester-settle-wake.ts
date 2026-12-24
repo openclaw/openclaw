@@ -71,6 +71,7 @@ import {
   captureRequesterRunOwner,
   isRequesterSettleDeliveryClosed,
   isRequesterStopped,
+  resolveDeliveredYieldWake,
   resolveRequesterSettlePolicy,
   waitForRequesterDescendants,
   type RequesterSettleWakeParams,
@@ -389,6 +390,22 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     });
     const { batchKey } = identity;
     const directIdempotencyKey = identity.runId;
+    if (!pauseNotice && !followup && requesterRun?.pauseReason !== "sessions_yield") {
+      const need = resolveDeliveredYieldWake({
+        batch: settledBatch.filter((entry) => entry.expectsCompletionMessage === true),
+        batchRunIds,
+        requester,
+        requesterRuns: currentCompletionRows(readRequesterRuns()),
+        state,
+        wakeRunIds: [identity.runId, identity.retainedRunId],
+      });
+      if (need === "covered") {
+        await completeBatch(settledBatch, state, { delivered: true, path: "direct" });
+      }
+      if (need !== "wake") {
+        return false;
+      }
+    }
     activeContinuationRunId = directIdempotencyKey;
     const sourceReceiptAdmission = createRequesterSettleReceiptAdmission({
       requester,
