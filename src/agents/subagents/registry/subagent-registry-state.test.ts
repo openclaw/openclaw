@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import { readSqliteUserVersion } from "../../../infra/sqlite-user-version.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-state-db-async-lifecycle.js";
@@ -369,6 +370,11 @@ describe("subagent registry state", () => {
         pauseReason: "sessions_yield",
         endedAt: Date.now(),
       });
+      const requesterStorePath = resolvePhysicalSessionStorePath(
+        { sessionKey: parent.requesterSessionKey, agentId: "main" },
+        {},
+      );
+      parent.requesterStorePath = requesterStorePath;
       const child = record("child", {
         requesterSessionKey: parent.childSessionKey,
         expectsCompletionMessage: true,
@@ -378,6 +384,7 @@ describe("subagent registry state", () => {
       const older = record("older", {
         childSessionKey: parent.childSessionKey,
         generation: 1,
+        requesterStorePath,
         endedAt: 500,
         expectsCompletionMessage: true,
         completion: { required: true, resultText: "historical result" },
