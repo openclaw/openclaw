@@ -762,11 +762,12 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       if (!tokenCurrent && !tokenlessIdentityCurrent && !listedBrowserApproved) {
         refuse();
       }
-      const approvedScopes = paired?.approvedScopes ?? paired?.scopes ?? [];
+      const token = paired?.tokens?.operator;
+      const tokenScopes = token?.scopes ?? [];
       scopes = intersectOperatorScopes(scopes, [
         ...(tokenCurrent
-          ? intersectOperatorScopes(paired?.tokens?.operator?.scopes ?? [], approvedScopes)
-          : approvedScopes),
+          ? intersectOperatorScopes(tokenScopes, token?.person?.deviceScopes ?? tokenScopes)
+          : (paired?.approvedScopes ?? paired?.scopes ?? [])),
         ...(policy?.grant ?? []),
       ]);
     } else if (gateway && source?.authMethod === "tailscale") {

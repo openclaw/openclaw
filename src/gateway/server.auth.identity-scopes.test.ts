@@ -1120,12 +1120,13 @@ test("saves an automation from a browser paired with a one-time link over Tailsc
 });
 
 test.each([
-  { method: "trusted-proxy", approved: READ_WRITE, keepsAdmin: false },
-  { method: "tailscale", approved: READ_WRITE, keepsAdmin: false },
-  { method: "trusted-proxy", approved: ["operator.admin"], keepsAdmin: true },
+  { method: "trusted-proxy", approved: READ_WRITE, asked: READ_WRITE, keepsAdmin: false },
+  { method: "tailscale", approved: READ_WRITE, asked: READ_WRITE, keepsAdmin: false },
+  { method: "trusted-proxy", approved: UPGRADE_SCOPES, asked: READ_WRITE, keepsAdmin: false },
+  { method: "trusted-proxy", approved: UPGRADE_SCOPES, asked: UPGRADE_SCOPES, keepsAdmin: true },
 ])(
-  "limits a saved $method sign-in approved for $approved after its admin grant is removed",
-  async ({ method, approved, keepsAdmin }) => {
+  "limits a saved $method sign-in after its admin grant is removed (device $approved, asked $asked)",
+  async ({ method, approved, asked, keepsAdmin }) => {
     const email = "saved-admin@example.test";
     const identityScopes = { [email]: ["operator.admin" as const] };
     if (method === "tailscale") {
@@ -1135,10 +1136,15 @@ test.each([
       await configureGatewayAuth(proxyAuth(identityScopes));
     }
     await withIdentityServer(async ({ connect, tailscale }) => {
-      const options = { scopes: approved };
-      const { ws, connected } = await (method === "tailscale"
-        ? tailscale(email, options)
-        : connect(options, { ...TRUSTED_PROXY_HEADERS, "x-forwarded-user": email }));
+      const identityPath = deviceIdentityPath("saved-admin");
+      const signIn = (scopes: string[], prePairDevice: boolean) => {
+        const options = { scopes, prePairDevice, deviceIdentityPath: identityPath };
+        return method === "tailscale"
+          ? tailscale(email, options)
+          : connect(options, { ...TRUSTED_PROXY_HEADERS, "x-forwarded-user": email });
+      };
+      expect((await signIn(approved, true)).connected.ok).toBe(true);
+      const { ws, connected } = await signIn(asked, false);
       expect(responseAuth(connected)?.scopes).toContain("operator.admin");
       const added = await rpcReq<{ id: string }>(ws, "cron.add", {
         name: "Garden check",
