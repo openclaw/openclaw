@@ -287,14 +287,6 @@ The host receives hook and tool results, stream events and SessionManager append
 - `before_prompt_build` and `agent_turn_prepare` receive frozen transcript payloads. Return contribution fields instead; see the [prompt-hook migration](/plugins/sdk-migration#prompt-hook-history-is-read-only).
 - Post-turn hooks and deferred deliveries are refused once the instance is replaced or retired.
 
-Diagnostic dispatch is process-wide. When a non-activating load keeps a separate
-discovery instance of your plugin alive beside the Gateway's instance, both
-instances' subscriptions receive each event with the same `seq`, and a
-module-level guard does not see the other instance. A listener that records
-usage or cost then counts every event twice until the discovery instance is
-disposed. Subscribe only when `api.registrationMode === "full"` or from a service
-`start()`; see [Registration mode](/plugins/sdk-entrypoints/registration-mode#registration-mode).
-
 ### Handle native client errors
 
 Before connecting long-lived error emitters such as `pg.Client` and `pg.Pool`, attach an `error` listener. Query `try`/`catch` misses idle errors, which can terminate the Gateway.
