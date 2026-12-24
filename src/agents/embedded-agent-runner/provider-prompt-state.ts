@@ -460,6 +460,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
     state.lastAttempt = undefined;
     preparedRequests.delete(state);
     let preparedRequest: PreparedProviderRequest | undefined;
+    let finalizedOnPayload = false;
     let attempts = 0;
     let promptObservation: ResponsesPromptObservation | undefined;
     const readBranch = params.readBranch;
@@ -487,7 +488,10 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
           params.finalizePayload?.(preparedPayload as Record<string, unknown>);
           preparedRequest = { model: payloadModel, body: { ...preparedPayload } };
         }
-        if (modelRequestBodyState(observedOptions).enabled) {
+        // Socket recovery can encode this same payload over HTTP. Only a
+        // rebuilt request gets a fresh final policy decision.
+        finalizedOnPayload = !modelRequestBodyState(observedOptions).enabled;
+        if (!finalizedOnPayload) {
           return preparedPayload;
         }
         const finalPayload = params.transformPayload
@@ -558,9 +562,10 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
         thinking.current = undefined;
       }
       preparedRequests.delete(state);
-      const finalPayload = params.transformPayload
-        ? await params.transformPayload(replayData(payload, payload), model, context, options)
-        : payload;
+      const finalPayload =
+        params.transformPayload && !finalizedOnPayload
+          ? await params.transformPayload(replayData(payload, payload), model, context, options)
+          : payload;
       options?.signal?.throwIfAborted();
       const wirePayload = finalizePayload ? finalizePayload(finalPayload) : finalPayload;
       options?.signal?.throwIfAborted();
