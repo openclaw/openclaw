@@ -1273,7 +1273,9 @@ it.skipIf(!connection)(
     url.password = "";
     const client = new Client({ connectionString: url.toString() });
     try {
-      await admin.query(`CREATE ROLE "${runtime}" LOGIN; CREATE ROLE "${foreign}" NOLOGIN`);
+      await admin.query(
+        `CREATE ROLE "${runtime}" LOGIN CONNECTION LIMIT 1; CREATE ROLE "${foreign}" NOLOGIN`,
+      );
       for (const [owner, schema] of Object.entries(schemas)) {
         const marker = JSON.stringify({
           openclawCapture: {
@@ -1287,15 +1289,21 @@ it.skipIf(!connection)(
         INSERT INTO "${schema}".openclaw_schema_meta VALUES ('${storeId}');
         COMMENT ON SCHEMA "${schema}" IS '${marker}'`);
       }
+      const prune = {
+        storeId,
+        namespace: `openclaw_${id()}`,
+        directoryPrefix: prefix,
+        assertCurrent() {},
+      };
+      await expect(
+        prunePostgresSchemaCaptures(
+          { database: { engine: "postgres", postgres: { connection: url.toString() } } },
+          { ...prune, signal: new AbortController().signal },
+        ),
+      ).rejects.toMatchObject({ code: "53300" });
+      expect(await schemaExists(admin, schemas[runtime]!)).toBe(true);
       await client.connect();
-      expect(
-        await pruneOrphanedPostgresCaptures(client, {
-          storeId,
-          namespace: `openclaw_${id()}`,
-          directoryPrefix: prefix,
-          assertCurrent() {},
-        }),
-      ).toEqual([schemas[runtime]]);
+      expect(await pruneOrphanedPostgresCaptures(client, prune)).toEqual([schemas[runtime]]);
       expect(await schemaExists(admin, schemas[foreign]!)).toBe(true);
     } finally {
       await client.end().catch(() => {});

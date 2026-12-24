@@ -26,36 +26,44 @@ export async function withPostgresConnection<T>(
     ...connectionOptions,
   });
   client.on("error", () => undefined);
+  const control = signal
+    ? new Client({
+        connectionString: input.connection,
+        connectionTimeoutMillis: 3000,
+        query_timeout: 3000,
+      })
+    : undefined;
+  control?.on("error", () => undefined);
   type Backend = { pid: number; started: string };
   let backend: Backend | undefined;
   let cancellation: Promise<unknown> | undefined;
   let closing: Promise<void> | undefined;
   const close = () => (closing ??= client.end());
   const abort = () => {
-    const target = backend;
-    cancellation = target
-      ? withPostgresConnection(
-          input,
-          (control) =>
-            control.query(
-              "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = $1 AND backend_start = $2 AND datname = current_database() AND usename = session_user",
-              [target.pid, target.started],
-            ),
-          { connectionTimeoutMillis: 3000, query_timeout: 3000 },
-        )
-      : close();
-    void cancellation.catch(() => {});
+    const request =
+      backend && control
+        ? control.query(
+            "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = $1 AND backend_start = $2 AND datname = current_database() AND usename = session_user",
+            [backend.pid, backend.started],
+          )
+        : close();
+    cancellation = request.catch(() => undefined);
   };
   signal?.addEventListener("abort", abort, { once: true });
   try {
     await client.connect();
     signal?.throwIfAborted();
-    if (signal) {
+    if (control && signal) {
+      await control.connect();
+      signal.throwIfAborted();
       const result = await client.query<Backend>(
         "SELECT pid, backend_start::text AS started FROM pg_stat_activity WHERE pid = pg_backend_pid()",
       );
       backend = result.rows[0];
       signal.throwIfAborted();
+      if (!backend) {
+        throw new DatabasePortDataError("Cannot identify the PostgreSQL backend for cancellation.");
+      }
     }
     const result = await run(client);
     signal?.throwIfAborted();
@@ -65,11 +73,8 @@ export async function withPostgresConnection<T>(
     throw error;
   } finally {
     signal?.removeEventListener("abort", abort);
-    try {
-      await cancellation;
-    } finally {
-      await close();
-    }
+    await cancellation;
+    await Promise.all([close(), control?.end()]);
   }
 }
 
