@@ -21,6 +21,24 @@ vi.mock("../flows/provider-flow.js", () => ({
         group: { id: "fixture", label: "Fixture" },
       },
     },
+    {
+      providerId: "gateway",
+      source: "manifest",
+      option: {
+        value: "gateway-account-key",
+        label: "Gateway account ID and key",
+        group: { id: "gateway", label: "Gateway" },
+      },
+    },
+    {
+      providerId: "listed",
+      source: "manifest",
+      option: {
+        value: "fixture-free",
+        label: "Fixture free models",
+        group: { id: "listed", label: "Listed" },
+      },
+    },
   ],
 }));
 
@@ -302,6 +320,12 @@ describe("guided provider catalog", () => {
                 featured: false,
                 free: true,
               },
+              {
+                id: "gateway-account-key",
+                label: "Gateway account ID and key",
+                kind: "install",
+                featured: false,
+              },
             ],
             prepareOptions: [{ id: "fixture-local", label: "Fixture local" }],
             recommendedInstalls: ["fixture-local", "fixture-cli"].map((id) => ({
@@ -371,6 +395,29 @@ describe("guided provider catalog", () => {
       expect(h.activate).toHaveBeenCalledWith(
         expect.objectContaining({ authChoice: "fixture-api-key" }),
       );
+    });
+
+    it("keeps providers that ask for more than an API key", async () => {
+      const h = start(["api-key", "gateway"]);
+      h.activate.mockResolvedValueOnce(connected);
+      await expect(h.run()).resolves.toContain("Connected");
+      expect(h.activate).toHaveBeenCalledWith(
+        expect.objectContaining({ authChoice: "gateway-account-key" }),
+      );
+    });
+
+    it("explains the free start also when it is picked from the provider list", async () => {
+      const h = start(["subscription", "listed", "free"]);
+      h.activate
+        .mockImplementationOnce(async ({ onCredentialSaved }) => {
+          onCredentialSaved?.(saved);
+          return { ok: false, status: "rate_limit", error: "Daily limit reached." };
+        })
+        .mockResolvedValueOnce(connected);
+      await expect(h.run()).resolves.toContain("Connected");
+      const notes = vi.mocked(h.prompter.note).mock.calls.map(([message]) => message);
+      expect(notes.filter((message) => message.includes("training"))).toHaveLength(1);
+      expect(h.activate).toHaveBeenNthCalledWith(2, expect.objectContaining(saved));
     });
 
     it.each([

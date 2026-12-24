@@ -38,6 +38,7 @@ const OPENROUTER_OAUTH_TIMEOUT_MS = 5 * 60 * 1000;
 const OPENROUTER_OAUTH_FETCH_TIMEOUT_MS = 30 * 1000;
 const OPENROUTER_OAUTH_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 const OPENROUTER_OAUTH_PROFILE_ID = "openrouter:default";
+const OPENROUTER_FREE_PROFILE_ID = "openrouter:free";
 
 type OpenRouterOAuthKeyResult = {
   key: string;
@@ -248,7 +249,11 @@ export function createOpenRouterOAuthAuthMethod(): ProviderAuthMethod {
 async function loginOpenRouterFree(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   const result = await loginOpenRouterOAuth(ctx);
   return {
-    ...result,
+    // A free start is only a trial until a model replies, so it never replaces a key saved earlier.
+    profiles: result.profiles.map(({ credential }) => ({
+      profileId: OPENROUTER_FREE_PROFILE_ID,
+      credential,
+    })),
     configPatch: applyOpenrouterFreeConfig(ctx.config),
     defaultModel: OPENROUTER_FREE_MODEL_REF,
   };
@@ -258,12 +263,12 @@ export function createOpenRouterFreeAuthMethod(): ProviderAuthMethod {
   return {
     id: "free",
     label: "OpenRouter free models",
-    hint: "Browser sign-in, no card needed",
+    hint: "Browser sign-in, daily limit, messages may be used for training",
     kind: "oauth",
     wizard: {
       choiceId: "openrouter-free",
       choiceLabel: "OpenRouter free models",
-      choiceHint: "Browser sign-in, no card needed",
+      choiceHint: "Browser sign-in, daily limit, messages may be used for training",
       groupId: PROVIDER_ID,
       groupLabel: "OpenRouter",
       groupHint: "OAuth or API key",

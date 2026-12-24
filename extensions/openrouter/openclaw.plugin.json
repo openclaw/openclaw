@@ -369,7 +369,7 @@
       "credentialOnly": true,
       "appGuidedAuth": "oauth",
       "choiceLabel": "OpenRouter free models",
-      "choiceHint": "Browser sign-in, no card needed",
+      "choiceHint": "Browser sign-in, daily limit, messages may be used for training",
       "groupId": "openrouter",
       "groupLabel": "OpenRouter",
       "groupHint": "OAuth or API key",

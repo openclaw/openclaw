@@ -123,7 +123,6 @@ export async function runManualStage(params: {
         ...(allowedChoices ? { allowedChoices } : {}),
       });
     let choice: string;
-    let startingFree = false;
     if (askHowToStart && freeOption) {
       const start = await promptHowToStart(
         params.prompter,
@@ -135,14 +134,7 @@ export async function runManualStage(params: {
         return null;
       }
       if (start === "free") {
-        startingFree = true;
         choice = freeOption.id;
-        if (!savedFreeSignIn) {
-          await params.prompter.note(
-            t("wizard.guided.freeStartDetails", { provider: freeProvider }),
-            t("wizard.guided.freeStartTitle"),
-          );
-        }
       } else {
         const localChoices = new Set(detection.prepareOptions?.map((option) => option.id));
         if (start !== "api-key") {
@@ -157,6 +149,10 @@ export async function runManualStage(params: {
           start === "api-key"
             ? new Set([
                 ...detection.manualProviders.map((option) => option.id),
+                // Providers that ask for more than a key, such as an account ID.
+                ...detection.authOptions
+                  .filter((option) => option.kind === "install")
+                  .map((option) => option.id),
                 ...CORE_AUTH_CHOICE_OPTIONS.map((option) => option.value),
               ])
             : start === "local"
@@ -177,6 +173,14 @@ export async function runManualStage(params: {
 
     if (choice === "skip") {
       return null;
+    }
+    // The provider list offers the free start too, and its limits apply there just the same.
+    const startingFree = choice === freeOption?.id;
+    if (startingFree && !savedFreeSignIn) {
+      await params.prompter.note(
+        t("wizard.guided.freeStartDetails", { provider: freeProvider }),
+        t("wizard.guided.freeStartTitle"),
+      );
     }
     let candidate:
       | (Pick<SetupInferenceCandidate, "kind" | "modelRef"> & Partial<SetupInferenceCandidate>)
