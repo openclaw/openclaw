@@ -1706,7 +1706,10 @@ describe("GatewayClient connect auth payload", () => {
   ])(
     "stores hello authorization in the bound origin for $label",
     async ({ stored, token, method, connectionScopes, scopes }) => {
-      loadOriginDeviceTokenMock.mockReturnValue(stored);
+      loadOriginDeviceTokenMock.mockImplementation(({ onSnapshot }) => {
+        onSnapshot({ expectedToken: stored.token });
+        return stored;
+      });
       const client = createClientWithIdentity("device-1", () => {}, {
         deviceAuthScope: "wss://one.example/rpc",
         ...(method === "token" ? { token: "explicit-token" } : {}),
@@ -1729,7 +1732,7 @@ describe("GatewayClient connect auth payload", () => {
           token,
           scopes,
           env: undefined,
-          expectedToken: stored?.token ?? null,
+          expectedToken: stored.token,
         });
       });
       expect(storeDeviceAuthTokenMock).not.toHaveBeenCalled();
