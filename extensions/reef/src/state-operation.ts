@@ -98,7 +98,7 @@ function decideReefReview(
   return current.review;
 }
 
-export function lookupReefReviewDecision(
+function lookupReefReviewDecision(
   tx: PluginStateOperationTransaction,
   store: number,
   digest: string,
