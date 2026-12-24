@@ -140,6 +140,7 @@ export const ConversationInventory = Type.Object(
     ),
     offset: Type.Optional(Type.Integer({ minimum: 0 })),
     batchLimit: Type.Integer({ minimum: 0, maximum: 200 }),
+    adaptive: Type.Optional(Type.Boolean()),
     previousCursors: PreviousCursors,
     outstanding: Type.Optional(
       Type.Array(ConversationPlanInput.properties.sources.items.properties.sessionKey),

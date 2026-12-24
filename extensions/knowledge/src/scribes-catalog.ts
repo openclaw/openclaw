@@ -502,7 +502,17 @@ const FAILED =
 const numbered = (steps: string[]) =>
   steps.map((step, i) => `${i + 1}. ${step.replaceAll("\n", "\n   ")}`);
 
-export function runPrompt(setup: ScribeSetup, version?: RunWording, amounts = true) {
+export const KEEP_CAUGHT_UP =
+  "Keep caught up: continue while work remains and wake on new chat activity.";
+
+export const ongoingPrompt = (setup: ScribeSetup) => runPrompt(setup, undefined, true, true);
+
+export function runPrompt(
+  setup: ScribeSetup,
+  version?: RunWording,
+  amounts = true,
+  keepCaughtUp = false,
+) {
   const scribe = scribeById(setup.scribe)!;
   const batch =
     setup.scribe === "conversations" && "since" in setup.options && setup.options.since === "all";
@@ -510,6 +520,12 @@ export function runPrompt(setup: ScribeSetup, version?: RunWording, amounts = tr
   const settings = workSettings(setup, wording, amounts);
   if (batch && wording === CURRENT_WORDING) {
     settings.push(`${EACH_RUN} learn up to 8 pending conversations.`);
+    if (keepCaughtUp && setup.mode === "ongoing" && "scope" in setup.options) {
+      settings.push(
+        KEEP_CAUGHT_UP,
+        `List this agent only with archived: ${setup.options.scope === "all" ? '"all"' : "false"}, excludeSubagents: true, limit: 200 and no other filters. Read independent chats in pairs. Publish one at a time. Finish other chats if a read fails.`,
+      );
+    }
   }
   return [
     `Scheduled run of the Knowledge scribe "${scribe.title}". ${UNATTENDED}`,
@@ -631,7 +647,7 @@ export type RunMessageCheck =
   | { state: "current"; options: ScribeOptions[ScribeId] }
   | { state: "outdated"; current: string; options: ScribeOptions[ScribeId] }
   | { state: "custom" }
-  | { state: "differs"; current: string };
+  | { state: "differs"; current: string; options?: ScribeOptions[ScribeId] };
 
 export type RunSchedule = { kind: string; expr?: string };
 
@@ -654,6 +670,19 @@ export function checkRunMessage(
   const generate = (options: ScribeOptions[ScribeId], wording?: RunWording) =>
     runPrompt({ scribe: id, mode: "ongoing", options, timezone: "UTC" }, wording, amounts);
   for (const options of choices) {
+    if (id === "conversations" && "since" in options && options.since === "all") {
+      const current = ongoingPrompt({ scribe: id, mode: "ongoing", options, timezone: "UTC" });
+      if (message === current) {
+        return { state: "current", options };
+      }
+      if (
+        schedule &&
+        (message === generate(options) ||
+          EARLIER_WORDINGS.some((wording) => message === generate(options, wording)))
+      ) {
+        return { state: "differs", current, options };
+      }
+    }
     if (message === generate(options)) {
       return { state: "current", options };
     }

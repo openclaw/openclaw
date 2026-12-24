@@ -44,6 +44,7 @@ import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { truncateUtf16WithEllipsis } from "../shared/text-truncate.js";
 import { bindAgentDatabaseAdmissionRefusalReader } from "../state/agent-database-admission.js";
+import { watchConversationLearning } from "./conversation-learning.js";
 import { runCronCommandUnderSource, withCronHostProcessSource } from "./cron-command-source.js";
 import {
   createCronExitWatchers,
@@ -835,7 +836,10 @@ export function buildGatewayCronService(params: {
   let startPromise: Promise<void> | undefined;
   let schedulingPaused = false;
   let schedulingResume: Deferred | undefined;
+  let stopLearning: (() => void) | undefined;
   const stopCronLifecycle = (handover = false) => {
+    stopLearning?.();
+    stopLearning = undefined;
     stopped = true;
     heartbeatSummary.clear();
     started = false;
@@ -938,6 +942,9 @@ export function buildGatewayCronService(params: {
       return;
     }
     registerSessionAutomationSource(automationSource);
+    if (cronEnabled && !hostExecutionDisabled) {
+      stopLearning = watchConversationLearning(cron, params.scheduler);
+    }
     params.broadcast(
       "sessions.changed",
       { reason: "cron-bindings-loaded", ts: Date.now() },

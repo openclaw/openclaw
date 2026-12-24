@@ -1,4 +1,5 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { adaptiveLearning, conversationProgress } from "./conversation-progress.js";
 import { t } from "./i18n/index.js";
 import type { Page } from "./page-context.js";
 import { button, chip, el } from "./page-dom.js";
@@ -134,7 +135,7 @@ function activeMeta(snapshot: ScribeSnapshot) {
     parts.push(t("knowledge.scribes.runningNow"));
   }
   if (job && status !== "missing") {
-    parts.push(scheduleText(job.schedule));
+    parts.push(adaptiveLearning(job) ? "Keep caught up" : scheduleText(job.schedule));
     if (job.state.lastRunAtMs) {
       parts.push(t("knowledge.scribes.lastRunAt", { time: when(job.state.lastRunAtMs) }));
     }
@@ -510,7 +511,12 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
               ? "knowledge.scribes.stopAndDisable"
               : "knowledge.scribes.disable",
         ),
-        () => setScribePaused(host, job, !paused),
+        async () => {
+          await setScribePaused(host, job, !paused);
+          if (paused && adaptiveLearning(job)) {
+            await runScribeNow(host, job);
+          }
+        },
         t(paused ? "knowledge.scribes.resumed" : "knowledge.scribes.paused", {
           scribe: scribeTitle(scribe),
         }),
@@ -590,7 +596,10 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
       change.disabled = !canAdmin;
       scheduleValue.append(change);
     }
-    facts.push(["Schedule", scheduleValue]);
+    if (adaptiveLearning(job)) {
+      facts.push(["Keep caught up", conversationProgress(job, runs)]);
+    }
+    facts.push([adaptiveLearning(job) ? "Recovery check" : "Schedule", scheduleValue]);
     if (EDITABLE_SETTINGS.has(scribe.id) && status !== "missing") {
       facts.push(["Settings", settingsValue(ui, snapshot, job, agentId, detection)]);
     }

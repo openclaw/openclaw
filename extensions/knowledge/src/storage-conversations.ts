@@ -14,6 +14,7 @@ import {
 } from "./remember-contract.js";
 import { planRemember, claimPayload } from "./remember.js";
 import { exactLookup, withdrawnIds, eligible } from "./retrieval.js";
+import { scribeCheckpoint } from "./scribe-checkpoints.worker.js";
 import { StorageIngestion } from "./storage-ingestion.js";
 import { canonical, scopeKey, type Plan, type Row } from "./storage-types.js";
 import { digest } from "./vault.js";
@@ -289,6 +290,34 @@ export class StorageConversations extends StorageIngestion {
       const ordered = scheduled
         ? pending.toSorted((a, b) => priority.get(a)! - priority.get(b)! || a.localeCompare(b))
         : pending;
+      if (scheduled && input.adaptive && input.batchLimit && ordered.length) {
+        access.assertCurrent();
+        const owner = { scope: scopeKey(access.scope), agentId: access.agentId };
+        const scribe = "conversation-attempts";
+        const stamps = new Map(input.sources.map((row) => [row.sessionKey, row.updatedAt]));
+        const key = (k: string) => digest(canonical([k, stamps.get(k)]));
+        this.store.withDatabase((db) => {
+          const attempts = new Map<string, string>();
+          let after: string | undefined;
+          do {
+            const page = scribeCheckpoint(db, owner, { operation: "read", scribe, after });
+            for (const row of page.entries ?? []) {
+              attempts.set(row.key, row.updatedAt);
+            }
+            after = page.next;
+          } while (after);
+          const rank = new Map(ordered.map((k) => [k, attempts.get(key(k)) ?? ""]));
+          ordered.sort((a, b) => rank.get(a)!.localeCompare(rank.get(b)!));
+          const expiresAt = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+          scribeCheckpoint(db, owner, {
+            operation: "record",
+            scribe,
+            entries: ordered
+              .slice(0, input.batchLimit)
+              .map((k) => ({ key: key(k), state: { offered: true }, expiresAt })),
+          });
+        });
+      }
       return { pending: ordered, covered, ...(previousCursors.length ? { previousCursors } : {}) };
     });
   }

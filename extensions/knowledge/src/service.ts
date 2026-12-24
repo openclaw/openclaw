@@ -366,7 +366,7 @@ export function createKnowledgeService(
           if (!Check(ConversationInventory, batch)) {
             throw new Error("Invalid conversation inventory.");
           }
-          return use(context, "read", async (runtime, access) => {
+          return use(context, batch.adaptive ? "progress" : "read", async (runtime, access) => {
             const scope = JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope)]);
             let queue = queues.get(batch.sources);
             if (queue?.scope !== scope) {

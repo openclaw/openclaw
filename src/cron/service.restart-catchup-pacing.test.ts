@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { paceConversationLearning } from "./conversation-learning.js";
 import {
   cronTestDeps,
   cronTestInput,
@@ -56,6 +57,50 @@ function pacedServices(
 }
 
 describe("CronService restart catch-up with dynamic cadence", () => {
+  it("continues a backlog, goes idle at zero and pauses on a provider limit", () => {
+    const job = cronTestJob({
+      id: "learn",
+      enabled: true,
+      declarationKey: "knowledge:scribe:conversations",
+      schedule: { kind: "cron", expr: "0 4 * * *" },
+      payload: {
+        kind: "agentTurn",
+        message:
+          "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
+      },
+    });
+    const complete = (waiting: number) =>
+      paceConversationLearning(
+        job,
+        {
+          status: "ok",
+          endedAt: FIRST_RUN_AT,
+          summary: `Scribe status: on — 8 learned, 0 skipped, 0 incomplete, ${waiting} remaining`,
+        },
+        0,
+      );
+    complete(0);
+    expect(job.state.nextRunAtMs).toBeUndefined();
+    paceConversationLearning(
+      job,
+      {
+        status: "ok",
+        endedAt: FIRST_RUN_AT,
+        summary: "Scribe status: needs attention — 0 learned, 1 skipped, 1 incomplete, 0 remaining",
+      },
+      0,
+    );
+    expect(job.state.consecutiveErrors).toBe(1);
+    complete(12);
+    expect(job.state.nextRunAtMs).toBe(FIRST_RUN_AT + 2000);
+    paceConversationLearning(
+      job,
+      { status: "error", endedAt: FIRST_RUN_AT, rateLimitResetAt: FIRST_RUN_AT + MINUTE },
+      0,
+    );
+    expect(job.enabled).toBe(false);
+    expect(job.state.lastError).toContain("provider limit");
+  });
   it("does not reuse a consumed paced deadline after reported writes", async () => {
     const { storePath } = await makeStorePath();
     const run = vi

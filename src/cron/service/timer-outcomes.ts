@@ -1,6 +1,7 @@
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
+import { paceConversationLearning } from "../conversation-learning.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { recordNoticeRefusal } from "../notice-refusal.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
@@ -290,6 +291,9 @@ export function applyJobResult(
       previousScheduleState.pacedNextRunAtMs !== undefined
     ) {
       job.state.pacedNextRunAtMs = job.state.nextRunAtMs;
+    }
+    if (ownsSchedule && !opts.replaySchedule && !result.parentUnavailable) {
+      paceConversationLearning(job, result, previousConsecutiveErrors);
     }
     if (!result.parentUnavailable) {
       finalizeCronFailureNotifications(state, {

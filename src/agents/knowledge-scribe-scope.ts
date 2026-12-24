@@ -25,6 +25,14 @@ export function transferConversationReadActivity(source: unknown, target: unknow
   }
 }
 
+export function adaptiveConversationPrompt(message: string) {
+  return (
+    message.includes(
+      "\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
+    ) && /\n- Conversations: (?:active only|active and archived), from any time\.\n/.test(message)
+  );
+}
+
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
 
 export type MemoryScribeSource = "memory-md" | "lancedb" | "daily-notes";
@@ -78,7 +86,12 @@ export function scheduledKnowledgeScribeBindings(
   job?: Pick<CronStoredJob, "declarationKey" | "payload">,
 ) {
   return job?.declarationKey === KNOWLEDGE_CONVERSATION_SCRIBE && job.payload.kind === "agentTurn"
-    ? { knowledge_scribe: "conversations" as const }
+    ? {
+        knowledge_scribe: "conversations" as const,
+        ...(adaptiveConversationPrompt(job.payload.message)
+          ? { knowledge_adaptive_read: true }
+          : {}),
+      }
     : undefined;
 }
 

@@ -704,6 +704,7 @@ function* createOpenClawToolsSteps(
     }),
     createSessionsHistoryTool({
       ...sessionLookupToolOptions,
+      adaptiveRead: sessionReadAgentOnly && options?.toolBindings?.knowledge_adaptive_read === true,
       ...(sessionReadAgentOnly && typeof historyAfter === "function"
         ? {
             recoveryExhausted:

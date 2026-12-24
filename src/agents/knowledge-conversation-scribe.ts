@@ -1,7 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
-import { conversationReadActivity, scribeStatusLine } from "./knowledge-scribe-scope.js";
+import {
+  adaptiveConversationPrompt,
+  conversationReadActivity,
+  scribeStatusLine,
+} from "./knowledge-scribe-scope.js";
 
 type ConversationWindow = {
   updatedAt: number | undefined;
@@ -53,6 +57,7 @@ export class ConversationScribeWork {
   private constructor(
     private readonly sessionKey: string,
     readonly batch: number,
+    private readonly adaptive: boolean,
     private readonly activeOnly: boolean,
     private readonly eligible: (row: Record<string, unknown>) => boolean,
   ) {}
@@ -87,6 +92,7 @@ export class ConversationScribeWork {
     return new ConversationScribeWork(
       sessionKey,
       Number(/^- Each run: learn up to (\d+) pending conversations\.$/m.exec(prompt)?.[1] ?? 0),
+      adaptiveConversationPrompt(prompt),
       activeOnly,
       (row) => {
         if (activeOnly && row.archived === true) {
@@ -490,6 +496,7 @@ export class ConversationScribeWork {
       unavailable: this.snapshot.unavailable,
       offset: this.snapshot.offset,
       batchLimit: Math.max(0, slots),
+      ...(this.adaptive ? { adaptive: true } : {}),
     };
   }
 

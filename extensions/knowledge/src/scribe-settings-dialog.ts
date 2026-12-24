@@ -14,6 +14,8 @@ import { slackFields } from "./scribe-slack-fields.js";
 import { needsUpgrade, updateScribe } from "./scribes-actions.js";
 import {
   defaultOptions,
+  ongoingPrompt,
+  KEEP_CAUGHT_UP,
   runPrompt,
   scribeSetup,
   settingsSummary,
@@ -114,12 +116,16 @@ export function settingsValue(
   const host = ui.s.context.host;
   const value = el("span", undefined, "scribe-status");
   const options =
-    runMessage?.state === "current" || runMessage?.state === "outdated"
+    runMessage?.state === "current" ||
+    runMessage?.state === "outdated" ||
+    runMessage?.state === "differs"
       ? runMessage.options
       : undefined;
   const save = (next: ScribeOptions[ScribeId]) =>
     updateScribe(host, snapshot, job, agentId, {
-      runMessage: runPrompt(scribeSetup(scribe.id, "ongoing", next, job.schedule.tz)),
+      runMessage: (job.payload?.message?.includes(KEEP_CAUGHT_UP) ? ongoingPrompt : runPrompt)(
+        scribeSetup(scribe.id, "ongoing", next, job.schedule.tz),
+      ),
     });
   if (needsUpgrade(snapshot)) {
     value.append(
