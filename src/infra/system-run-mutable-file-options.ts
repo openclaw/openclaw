@@ -202,27 +202,26 @@ export function resolveNodeEntry(
       test = true;
       continue;
     }
-    const kind = runtimeOptionKind(
-      option,
-      false,
-      parsed.hasInlineValue ? parsed.inlineValue : argv[i + 1],
-    );
+    const value = parsed.hasInlineValue ? parsed.inlineValue : argv[i + 1];
+    const kind = runtimeOptionKind(option, false, value);
+    const standardStream =
+      option === "--test-reporter-destination" && (value === "stdout" || value === "stderr");
     if (kind === "module" || NODE_STARTUP_OPTIONS.has(option)) {
       return "additional-load";
     }
     if (["-e", "--eval", "-p", "--print"].includes(option)) {
       text = true;
-    } else if (kind !== "value" && !NODE_VALUE_OPTIONS.has(option)) {
+    } else if (kind !== "value" && !standardStream && !NODE_VALUE_OPTIONS.has(option)) {
       if (kind === "flag" || NODE_SCRIPT_FLAGS.has(option)) {
         continue;
       }
       return token === "-" ? null : "unknown-option";
     }
     if (!parsed.hasInlineValue) {
-      const value = argv[++i];
       if (value === undefined || value.startsWith("-")) {
         return null;
       }
+      i++;
     }
   }
   return text ? "command-text" : null;

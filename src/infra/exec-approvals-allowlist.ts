@@ -811,8 +811,14 @@ async function resolveSegmentSatisfaction(params: {
   return skillAllow ? "skills" : null;
 }
 
-function mayConvertGitShellArgument(word: string): boolean {
-  return /[:/]/u.test(word) && !/^(?:[a-z]:[\\/]|(?:\w+=)?[.\w~]+\/)[^:]*$/iu.test(word);
+function canDelegateGitShellArgv(argv: string[]): boolean {
+  const executable = argv[0] ?? "";
+  return (
+    (executable.includes("/") || /^[a-z]:\\/iu.test(executable)) &&
+    argv.every(
+      (word) => !/[:/]/u.test(word) || /^(?:[a-z]:[\\/]|(?:\w+=)?[.\w~]+\/)[^:]*$/iu.test(word),
+    )
+  );
 }
 
 async function evaluateShellWrapperInlineCommand(params: {
@@ -832,7 +838,7 @@ async function evaluateShellWrapperInlineCommand(params: {
     : undefined;
   if (
     argv === null ||
-    argv?.some(mayConvertGitShellArgument) ||
+    (argv && !canDelegateGitShellArgv(argv)) ||
     (argv?.[0] && expandHomePrefix(argv[0], { env: params.context.env }) !== argv[0])
   ) {
     return null;
@@ -1480,7 +1486,7 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
     return undefined;
   }
   const carriedArgv = argv.slice(argvIndex);
-  if (isWindowsPlatform(params.platform) && carriedArgv.some(mayConvertGitShellArgument)) {
+  if (isWindowsPlatform(params.platform) && !canDelegateGitShellArgv(carriedArgv)) {
     return undefined;
   }
   const carriedName = normalizeExecutableToken(carriedExecutable);

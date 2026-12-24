@@ -4,6 +4,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withTempDir } from "../test-utils/temp-dir.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { planShellAuthorization } from "./exec-authorization-plan.js";
 import { resolveUnpinnedAutoApprovalEligibility } from "./exec-auto-approval-eligibility.js";
@@ -1392,6 +1393,33 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it("refuses Windows mount paths forwarded through a positional shell command", async () => {
+    await withTempDir("forwarded-mount-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const file = path.join(cwd, "job.sh");
+      fs.writeFileSync(file, "true\n", { mode: 0o755 });
+      const shellCommand = '"$0"';
+      const command = (target: string) => ({
+        kind: "argv" as const,
+        argv: ["bash.exe", "-c", shellCommand, target],
+        shellCommand,
+      });
+      await withMockedPlatform("win32", async () => {
+        const rooted = file.replaceAll("\\", "/").replace(/^[a-z]:/iu, "");
+        await expect(
+          prepareSystemRunMutableFileBinding({ command: command(rooted), cwd }),
+        ).resolves.toEqual({
+          ok: false,
+          message: "SYSTEM_RUN_DENIED: shell expansion can change which command or script runs",
+        });
+        const binding = await bind(command("./job.sh"), cwd);
+        expect(scriptPaths(binding)).toEqual([file]);
+        fs.writeFileSync(file, "false\n");
+        await expectRevalidation(binding, cwd, false);
+      });
+    });
+  });
+
   it("binds a single Node test with built-in filters and reporters and refuses unbound inputs", async () => {
     await withTempDir("node-reporters-", async (root) => {
       const cwd = fs.realpathSync(root);
@@ -1418,6 +1446,8 @@ describe("mutable file operand binding", () => {
         ["--test", "--test-reporter=tap", "--"],
         ["--test", "--test-reporter=junit"],
         ["--test", "--test-reporter", "lcov"],
+        ["--test", "--test-reporter=tap", "--test-reporter-destination=stdout"],
+        ["--test", "--test-reporter=spec", "--test-reporter-destination", "stderr"],
       ]) {
         const argv = ["node", ...flags, "./one.test.mjs"];
         const binding = await bind({ kind: "argv", argv }, cwd);
@@ -1436,6 +1466,9 @@ describe("mutable file operand binding", () => {
         ["--test-concurrency", "1", "./one.test.mjs", "./other.mjs"],
         ["--test-reporter=./other.mjs", "./one.test.mjs"],
         ["--test-reporter=junit.mjs", "./one.test.mjs"],
+        ["--test-reporter=tap", "--test-reporter-destination=./output", "./one.test.mjs"],
+        ["--test-reporter=./other.mjs", "--test-reporter-destination=stdout", "./one.test.mjs"],
+        ["--test-reporter-destination", "stderr", "./one.test.mjs", "./other.mjs"],
         ["--test-isolation=none", "--import", "./other.mjs", "./one.test.mjs"],
         ["--test-isolation=none", "./one.test.mjs", "./other.mjs"],
         ["./one.test.mjs", "other.mjs"],

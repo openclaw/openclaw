@@ -178,7 +178,7 @@ export async function resolvePosixShellFileBinding(
   }
   const target = argv[selection.argvIndex] ?? "";
   const filePath = target.includes("/")
-    ? resolveExecFilePath(target, cwd)
+    ? resolvePosixShellScriptPath(target, cwd)
     : await resolveExecutablePathAsync(target, { cwd, env, literalArgv: true, useCache: false });
   return filePath ? { ...selection, filePath } : "unstable";
 }

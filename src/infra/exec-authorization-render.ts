@@ -20,12 +20,10 @@ type SourceReplacement = {
   text: string;
 };
 
-const SHELL_BARE_TOKEN_PATTERN = /^[A-Za-z0-9_@%+=:,./-]+$/u;
+const SHELL_BARE_TOKEN_PATTERN = /^[A-Za-z0-9_@%+:,./-]+$/u;
 
 function renderBareShellToken(value: string): string {
-  return !value.startsWith("=") && SHELL_BARE_TOKEN_PATTERN.test(value)
-    ? value
-    : shellEscapeSingleArg(value);
+  return SHELL_BARE_TOKEN_PATTERN.test(value) ? value : shellEscapeSingleArg(value);
 }
 
 function hasEnforcedShellExpansionSource(
