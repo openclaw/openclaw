@@ -126,6 +126,7 @@ export function createReplyInputAdmission(params: {
               sessionKey,
               entry,
               authority: followupRun.operatorAuthority,
+              permissionCeiling: input?.sourceAdapter?.permissionCeiling,
               originatingChannel: followupRun.originatingChannel,
               memoryImport: followupRun.run.toolBindings?.knowledge_scribe,
             })
