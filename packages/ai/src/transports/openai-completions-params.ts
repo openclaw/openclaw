@@ -326,16 +326,29 @@ function resolveProxyContextBudget(
   return window === undefined ? undefined : { window, usable: Math.max(0, window - 1) };
 }
 
-/** Returns a smaller output cap that fits the limit in a server's context rejection. */
-export function resolveRejectedOutputCap(
+/** Reads a request as sent. Hooks can change its cap or add the other output field. */
+export function readSentCompletionsRequest(body: Uint8Array) {
+  const payload: CompletionsRequest = JSON.parse(new TextDecoder().decode(body));
+  const caps = [payload.max_tokens, payload.max_completion_tokens].filter(
+    (cap) => cap !== undefined,
+  );
+  return { payload, outputCap: caps.every((cap) => cap === caps[0]) ? caps[0] : undefined };
+}
+
+/** Reads a context rejection of our own cap. `cap` is a smaller one, if it can fit. */
+export function resolveContextRejection(
   model: OpenAIModeModel,
-  payload: CompletionsRequest,
+  sentBody: Uint8Array,
+  ownCap: unknown,
   errorMessage: string,
-): number | undefined {
+): { contextWindow: number; cap?: number } | undefined {
   const budget = resolveProxyContextBudget(model, detectOpenAICompletionsCompat(model));
-  const rejection = budget && getAiTransportHost().observeContextRejection?.(model, errorMessage);
-  const current = payload[getCompat(model).maxTokensField];
-  if (!budget || !rejection || typeof current !== "number") {
+  const rejection = budget && getAiTransportHost().readContextRejection?.(errorMessage);
+  if (!budget || !rejection) {
+    return undefined;
+  }
+  const { payload, outputCap } = readSentCompletionsRequest(sentBody);
+  if (typeof outputCap !== "number" || outputCap !== ownCap) {
     return undefined;
   }
   const { contextWindow, inputTokens } = rejection;
@@ -344,13 +357,9 @@ export function resolveRejectedOutputCap(
     (inputTokens ?? estimateOpenAICompletionsInputTokens(payload));
   const hasTools = Boolean(payload.tools?.length && payload.tool_choice !== "none");
   const minimum = minimumCompletionsOutput(model.maxTokens, hasTools);
-  if (available < minimum) {
-    return undefined;
-  }
-  // The estimate can be too low, and there is no server count to check it against.
-  const estimatedCap = Math.floor(Math.min(available, current) / 2);
-  const cap = inputTokens ? available : Math.max(minimum, estimatedCap);
-  return cap < current ? cap : undefined;
+  // If the rejected cap seems to fit, the input estimate is too low, so halve the cap instead.
+  const cap = available < outputCap ? available : Math.max(minimum, Math.floor(outputCap / 2));
+  return { contextWindow, cap: available >= minimum && cap < outputCap ? cap : undefined };
 }
 
 function resolveRequestFormat(

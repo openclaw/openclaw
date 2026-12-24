@@ -146,9 +146,8 @@ export interface AiTransportHost {
     model?: object;
   }): ModelRequestHeaders | undefined;
   isLocalGenerationModel?(model: Model, responseModel?: string): boolean;
-  /** Remembers the limit in a context rejection. Returns undefined if the error states none. */
-  observeContextRejection?(
-    model: Pick<Model, "id" | "provider" | "api" | "baseUrl">,
+  /** Reads the limit, and the input count when stated, from a server's context rejection. */
+  readContextRejection?(
     errorMessage: string,
   ): { contextWindow: number; inputTokens?: number } | undefined;
   resolveModelRequestTimeoutMs(model: Model): number | undefined;

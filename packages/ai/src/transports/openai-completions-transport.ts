@@ -29,7 +29,6 @@ import { applyResponsesServiceTierPricing } from "../providers/openai-responses-
 import { mapOpenAIStopReason } from "../providers/openai-stop-reason.js";
 import { toOpenAIResponsesToolChoice } from "../providers/openai-tool-projection.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
-import { projectProviderError } from "../utils/provider-error.js";
 import {
   createFirstStreamEventAbortController,
   getFirstStreamEventTimeoutHandler,
@@ -39,7 +38,7 @@ import {
 import { boundResponseBody } from "../utils/streaming-byte-guard.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
-import { modelRequestBodyState, prepareModelRequestBody } from "./model-request-body.js";
+import { prepareModelRequestBody } from "./model-request-body.js";
 import { hasOpenAICompatibleConversationTurn } from "./openai-compatible-conversation-turn.js";
 import { readCompletionsCacheWriteTtl } from "./openai-completions-cache-control.js";
 import {
@@ -51,7 +50,8 @@ import { isAzureOpenAICompatibleHost } from "./openai-completions-host.js";
 import {
   buildOpenAICompletionsRequest,
   resolveCompletionsContextOutputBudget,
-  resolveRejectedOutputCap,
+  readSentCompletionsRequest,
+  resolveContextRejection,
   assertCompletionsPrewarmable,
   withPrewarmOutputCap,
 } from "./openai-completions-params.js";
@@ -518,6 +518,8 @@ export function streamOpenAICompletionsRequest(
       let contextOutputBudget = resolveCompletionsContextOutputBudget(builtParams, params);
       const emitReasoning = shouldEmitOpenAICompletionsReasoning(model, options, mode);
       const abort = (firstEventAbort = createFirstStreamEventAbortController(options?.signal));
+      let sentBody: Uint8Array | undefined;
+      let contextLimitNote = "";
       const send = async () => {
         const requestOptions =
           mode === "direct"
@@ -536,6 +538,7 @@ export function streamOpenAICompletionsRequest(
         if (URL.parse(client.baseURL)?.origin === "https://api.cortecs.ai") {
           Object.assign(requestOptions.headers, { "x-cortecs-cost-unit": "USD" });
         }
+        sentBody = requestOptions.body;
         const request = client.chat.completions.create(
           params as OpenAI.Chat.Completions.ChatCompletionCreateParams,
           requestOptions,
@@ -566,21 +569,31 @@ export function streamOpenAICompletionsRequest(
         deleteReasoningField(params.messages, rejectedField);
         return send();
       });
-      const { request, response } = await firstSend.catch(async (error: unknown) => {
-        const cap =
-          mode === "managed" && params[outputField] === generatedOutputCap
-            ? resolveRejectedOutputCap(model, params, projectProviderError(error).errorMessage)
-            : undefined;
-        if (cap === undefined) {
+      const resend = async (error: unknown, resendsLeft: number): ReturnType<typeof send> => {
+        const text = isRecord(error) && error.status === 400 ? String(error.message) : "";
+        const ownCap = contextOutputBudget ?? generatedOutputCap;
+        const rejection =
+          mode === "managed" && sentBody && resolveContextRejection(model, sentBody, ownCap, text);
+        if (!rejection) {
           throw error;
         }
-        params = { ...params, [outputField]: cap };
+        const { contextWindow, cap } = rejection;
+        // Recovery reads the limit from this text. Redaction can remove it from the server's own.
+        contextLimitNote = ` This model's maximum context length is ${contextWindow} tokens.`;
+        if (cap === undefined || resendsLeft === 0) {
+          throw new Error(`Context length exceeded:${contextLimitNote} ${text}`);
+        }
         contextOutputBudget = cap;
-        const sent = await send();
-        // Session forks replay the prepared payload, which still has the rejected cap.
-        modelRequestBodyState(options ?? {}).onReplayOverride?.({ [outputField]: cap });
-        return sent;
-      });
+        params = { ...params, [outputField]: cap };
+        return send().catch((next: unknown) => resend(next, resendsLeft - 1));
+      };
+      const { request, response } = await firstSend.catch((error: unknown) => resend(error, 2));
+      // A cap set by a hook is not an automatic budget, so its "length" stop stands.
+      if (contextOutputBudget !== undefined && sentBody) {
+        const { outputCap } = readSentCompletionsRequest(sentBody);
+        contextOutputBudget = outputCap === contextOutputBudget ? contextOutputBudget : undefined;
+      }
+      sentBody = undefined;
       const responseStream = {
         async *[Symbol.asyncIterator]() {
           if (!params.stream) {
@@ -729,7 +742,7 @@ export function streamOpenAICompletionsRequest(
         );
         if (discardCandidate) {
           throw new Error(
-            `Context length exceeded: automatic output budget of ${contextOutputBudget} tokens exhausted before completion.`,
+            `Context length exceeded: automatic output budget of ${contextOutputBudget} tokens exhausted before completion.${contextLimitNote}`,
           );
         }
         if (directEvents) {

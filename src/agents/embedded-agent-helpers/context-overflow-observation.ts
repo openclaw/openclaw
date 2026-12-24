@@ -57,19 +57,25 @@ export function extractObservedOverflowTokenCount(errorMessage?: string): number
 const OBSERVED_OVERFLOW_CONTEXT_PATTERNS = [
   /available context size\s+\(([\d,]+)\s+tokens?\)/i,
   /maximum context length (?:is|of)\s+([\d,]+)\s+tokens/i,
-  /context length of only\s+([\d,]+)\s+tokens/i,
+  /context length (?:of|is) only\s+([\d,]+)\s+tokens/i,
   /greater than the context length\s+\(([\d,]+)\)/i,
   /longer than the model'?s context length\s+\(([\d,]+)\s+tokens?\)/i,
   /longer than the maximum model length of\s+([\d,]+)/i,
   /exceeds the max_model_len\s+([\d,]+)/i,
   /"n_ctx"\s*:\s*(\d+)\s*[,}]/i,
+  // OpenAI has a similar sentence about its output limit. It continues after "tokens".
+  /max_completion_tokens is too large: [\d,]+\.\s*This model supports at most ([\d,]+) completion tokens\./i,
+  /cannot be greater than max_model_len=(?:max_total_tokens=)?([\d,]+)/i,
 ];
 
-// Newer vLLM reports "at least N input tokens". That is a lower bound, not a count.
+// vLLM's "at least" count is only a lower bound. It is useful when it alone exceeds the limit.
 const OBSERVED_OVERFLOW_INPUT_PATTERNS = [
   /([\d,]+)\s+tokens from the input messages/i,
-  /input \(([\d,]+)\s+tokens?\) is longer than/i,
+  /input (?:length )?\(([\d,]+)\s+tokens?\) (?:is longer than|exceeds)/i,
   /\(([\d,]+) in the messages,\s*[\d,]+ in the completion\)/i,
+  /(?:your request has|contains) ([\d,]+) input tokens/i,
+  /contains at least ([\d,]+) input tokens, which exceeds/i,
+  /decoder prompt \(length ([\d,]+)\)/i,
 ];
 
 export function extractObservedOverflowContextWindow(errorMessage?: string): number | undefined {

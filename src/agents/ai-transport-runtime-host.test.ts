@@ -12,7 +12,6 @@ import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-em
 import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import "./ai-transport-runtime-host.js";
-import { readRecordedModelServingContextLimit } from "./model-serving-context.js";
 import { attachModelProviderLocalServiceReconciler as attachReconciler } from "./provider-local-service-reconcile.js";
 import {
   attachModelProviderLocalService,
@@ -195,21 +194,10 @@ it("reconciles the current source before fetching with a structured-cloned proje
   }
 });
 
-it("remembers a rejected context limit for the endpoint that reported it", () => {
-  const model = makeProviderModelFixture<"openai-completions">({
-    id: "limited-model",
-    provider: "limited-server",
-    api: "openai-completions",
-    baseUrl: "http://127.0.0.1:12346/v1",
-  });
-  const rejection =
-    "Requested token count exceeds the model's maximum context length of 40960 tokens. You requested a total of 43768 tokens: 11000 tokens from the input messages and 32768 tokens for the completion.";
-
-  expect(getAiTransportHost().observeContextRejection?.(model, rejection)).toEqual({
-    contextWindow: 40_960,
-    inputTokens: 11_000,
-  });
-  expect(readRecordedModelServingContextLimit(model)?.tokens).toBe(40_960);
-  const otherEndpoint = { ...model, baseUrl: "http://127.0.0.1:12347/v1" };
-  expect(readRecordedModelServingContextLimit(otherEndpoint)).toBeUndefined();
+// Without this reader, a rejected reply cap is never shortened.
+it("reads the limit and input count of a context rejection", () => {
+  const text =
+    "This model's maximum context length is 40960 tokens. However, your request has 45000 input tokens.";
+  const rejection = getAiTransportHost().readContextRejection?.(text);
+  expect(rejection).toEqual({ contextWindow: 40_960, inputTokens: 45_000 });
 });
