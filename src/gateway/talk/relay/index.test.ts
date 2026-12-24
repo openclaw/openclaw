@@ -2065,6 +2065,29 @@ describe("talk realtime gateway relay", () => {
     expect(fixture.sendUserMessage).not.toHaveBeenCalled();
   });
 
+  it("settles native calls that join a held forced answer without repeating it", async () => {
+    const fixture = await createHeldSpeechFixture();
+    const joined = createDeferred();
+    fixture.submitToolResult.mockReturnValueOnce(joined.promise);
+    const submission = Promise.resolve(fixture.submit({ result: "Photos are added." }));
+    consultCall(fixture.bridgeRequest, "joined-item", "joined-1", "Can you check this?");
+    expect(fixture.submitToolResult).not.toHaveBeenCalled();
+
+    fixture.acceptance.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    consultCall(fixture.bridgeRequest, "later-item", "joined-2", "Can you check this?");
+    expect(fixture.finals()).toEqual([]);
+    joined.resolve();
+    await submission;
+
+    expect(fixture.submitToolResult.mock.calls).toEqual([
+      ["joined-1", DELIVERED_RESULT, { preferSilent: true }],
+      ["joined-2", DELIVERED_RESULT, { preferSilent: true }],
+    ]);
+    expect(fixture.submitUserMessage).toHaveBeenCalledOnce();
+    expect(fixture.finals()).toHaveLength(1);
+  });
+
   it.each([
     { label: "refuses", reset: false },
     { label: "loses in a continuity reset", reset: true },

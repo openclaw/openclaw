@@ -5,7 +5,7 @@ import {
   enqueueSessionEventForHost,
 } from "../../auto-reply/reply/session-event-handoff.js";
 import { shouldLogVerbose } from "../../globals.js";
-import { emitAgentEventForRunContext } from "../../infra/agent-events.js";
+import { emitAgentEventForRunContext, markAgentRunTextOpen } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
@@ -306,6 +306,9 @@ export async function executeCliProcess(params: {
           params.events.emitLiveEvents && runParams.emitCommentaryText
             ? params.events.emitCliCommentaryText
             : undefined,
+        onHeldTextStart: params.events.emitLiveEvents
+          ? () => markAgentRunTextOpen(runParams.runId)
+          : undefined,
         onSessionId: params.observeForkSuccessor,
         onNativeTools: params.toolTracking.onNativeTools,
         onAssistantMessage: (message) => {

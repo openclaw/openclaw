@@ -87,6 +87,8 @@ export type AgentRunContext = {
       wait?: "approval" | "user_input" | "agent_messages" | "children" | "external";
     };
   };
+  /** Text the run has begun but not finished; no `itemId` while a runtime still holds it back. */
+  openText?: { itemId?: string };
   lastActiveAt?: number;
   delegatedAuthority?: AgentRunDelegatedAuthority;
   assertSourceCurrent?: () => void;

@@ -8,6 +8,7 @@ import type { RuntimeMsgContext } from "../../auto-reply/templating.js";
 import { isSilentReplyText } from "../../auto-reply/tokens.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { onAgentEventForRun, type AgentEventPayload } from "../../infra/agent-events.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import { renderClassifiedAssistantRequestFailureCopy } from "../../shared/provider-run-failure-presentation.js";
 import { RUN_FAILURE_FALLBACK_SUMMARY } from "../../shared/run-failure-notice.js";
@@ -42,12 +43,15 @@ type ActiveRunWatch = {
   cursor?: { itemId?: string; full: string };
   segment: { start: number; openedAt?: number };
   preambleOpenedAt: Map<string, number>;
+  /** The text that the run was writing when the watch began, until it is complete. */
+  openText?: { itemId?: string };
   lastCompleted?: string;
   retryGrace?: ReturnType<typeof setTimeout>;
 };
 
 const watches = new Map<string, ActiveRunWatch>();
-let tick = 0;
+const OPEN_BEFORE_WATCH = 0;
+let tick = OPEN_BEFORE_WATCH;
 
 function isRealtimeVoiceConsultProvenance(provenance: InputProvenance | undefined): boolean {
   return (
@@ -67,6 +71,7 @@ function awaitSteeredConsultReply(
       unsubscribe: () => {},
       segment: { start: 0 },
       preambleOpenedAt: new Map(),
+      openText: getAgentRunContext(activeRunId)?.openText,
     };
     created.unsubscribe = onAgentEventForRun(activeRunId, (evt) => observe(created, evt));
     watches.set(activeRunId, created);
@@ -113,7 +118,7 @@ function observe(watch: ActiveRunWatch, evt: AgentEventPayload): void {
   const data = evt.data;
   if (evt.stream === "assistant") {
     if (typeof data.completedText === "string") {
-      const openedAt = watch.segment.openedAt ?? ++tick;
+      const openedAt = watch.segment.openedAt ?? (watch.openText ? OPEN_BEFORE_WATCH : ++tick);
       resetSegment(watch);
       if (data.completedText.trim() !== watch.lastCompleted) {
         deliver(watch, data.completedText, openedAt);
@@ -125,7 +130,7 @@ function observe(watch: ActiveRunWatch, evt: AgentEventPayload): void {
   }
   if (evt.stream === "item" && data.kind === "preamble") {
     const itemId = typeof data.itemId === "string" ? data.itemId : "";
-    const openedAt = watch.preambleOpenedAt.get(itemId) ?? ++tick;
+    const openedAt = watch.preambleOpenedAt.get(itemId) ?? textOpenedAt(watch, itemId);
     watch.preambleOpenedAt.set(itemId, openedAt);
     if (data.phase === "end" && typeof data.progressText === "string") {
       watch.preambleOpenedAt.delete(itemId);
@@ -208,7 +213,7 @@ function observeAssistantText(watch: ActiveRunWatch, data: Record<string, unknow
   }
   watch.cursor = { itemId, full };
   if (watch.segment.openedAt === undefined && full.slice(watch.segment.start).trim()) {
-    watch.segment.openedAt = ++tick;
+    watch.segment.openedAt = textOpenedAt(watch, itemId);
   }
 }
 
@@ -221,7 +226,13 @@ function flush(watch: ActiveRunWatch, runEnded = false): void {
   }
 }
 
+function textOpenedAt(watch: ActiveRunWatch, itemId: string | undefined): number {
+  const open = watch.openText;
+  return open && (open.itemId === undefined || open.itemId === itemId) ? OPEN_BEFORE_WATCH : ++tick;
+}
+
 function resetSegment(watch: ActiveRunWatch): void {
+  watch.openText = undefined;
   watch.segment = { start: watch.cursor?.full.length ?? 0 };
 }
 

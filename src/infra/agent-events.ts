@@ -319,6 +319,39 @@ function recordExecutionActivity(
   }
 }
 
+function recordOpenText(
+  context: AgentRunContext,
+  { stream, data }: Omit<AgentEventPayload, "seq" | "ts">,
+): void {
+  const itemId = typeof data.itemId === "string" ? data.itemId : undefined;
+  if (stream === "assistant") {
+    if (typeof data.completedText === "string") {
+      context.openText = undefined;
+      return;
+    }
+    const text = data.delta || data.text;
+    if (typeof text === "string" && text.trim()) {
+      context.openText = { itemId };
+    }
+  } else if (stream === "item" && data.kind === "preamble") {
+    context.openText = data.phase === "end" ? undefined : { itemId };
+  } else if (
+    stream === "lifecycle"
+      ? data.phase === "start" || data.phase === "end" || data.phase === "error"
+      : (stream === "tool" || stream === "item") && data.phase === "start"
+  ) {
+    context.openText = undefined;
+  }
+}
+
+/** For runtimes that hold text back until they know whether it is commentary or an answer. */
+export function markAgentRunTextOpen(runId: string): void {
+  const context = getAgentRunContext(runId);
+  if (context) {
+    context.openText = {};
+  }
+}
+
 type AgentEventInput = Omit<AgentEventPayload, "seq" | "ts"> &
   Pick<AgentEventRuntimePayload, "assistantAppendBase" | "replayAdmissionConflict">;
 
@@ -389,6 +422,7 @@ function enrichAgentEvent(
     if (context) {
       context.lastActiveAt = Date.now();
       recordExecutionActivity(context, event);
+      recordOpenText(context, event);
     }
   }
   const isControlUiVisible = routing?.isControlUiVisible ?? true;

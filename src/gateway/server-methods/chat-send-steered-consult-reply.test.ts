@@ -4,7 +4,12 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { emitAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
+import {
+  emitAgentEvent,
+  markAgentRunTextOpen,
+  resetAgentEventsForTest,
+} from "../../infra/agent-events.js";
+import { registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
@@ -155,6 +160,83 @@ describe("steered realtime Talk consult reply", () => {
     emitText("m2", "First message.");
     emitText("m3", "Second");
     expect(await settledResults("consult-message")).toEqual([{ result: "First message." }]);
+  });
+
+  const preamble = (itemId: string, phase: string, progressText: string) =>
+    emit("item", { kind: "preamble", itemId, phase, progressText });
+  const toolStart = () => emit("tool", { phase: "start", name: "read" });
+
+  it.each([
+    {
+      label: "commentary",
+      before: () => preamble("p1", "update", "Checking the"),
+      after: () => preamble("p1", "end", "Checking the calendar."),
+    },
+    {
+      label: "a draft that turns out to be commentary",
+      before: () => emitText("p1", "Checking the"),
+      after: () => {
+        emit("assistant", { itemId: "p1", text: "", delta: "", replace: true });
+        preamble("p1", "end", "Checking the calendar.");
+      },
+    },
+    {
+      label: "streamed text",
+      before: () => emitText("m1", "Checking the"),
+      after: () => {
+        emit("assistant", { itemId: "m1", text: "Checking the calendar.", delta: " calendar." });
+        toolStart();
+      },
+    },
+    {
+      label: "a completed answer",
+      before: () => emitText("m1", "Your calendar is empty."),
+      after: () => emit("assistant", { completedText: "Your calendar is empty." }),
+    },
+    {
+      label: "commentary that the runtime held back",
+      before: () => markAgentRunTextOpen(activeRun),
+      after: () => {
+        preamble("commentary-1", "end", "Checking the calendar.");
+        toolStart();
+      },
+    },
+    {
+      label: "an answer that the runtime held back",
+      before: () => markAgentRunTextOpen(activeRun),
+      after: () => {
+        emitText("cli", "Your calendar is empty.");
+        emit("assistant", { completedText: "Your calendar is empty." });
+      },
+    },
+  ])("skips $label begun before the steer", async ({ before, after }) => {
+    registerAgentRunContext(activeRun, { sessionKey: "agent:main:main" });
+    before();
+    steer("consult-1");
+    after();
+    preamble("p2", "end", "I'll add the photos too.");
+
+    await expect(settledResults("consult-1")).resolves.toEqual([
+      { result: "I'll add the photos too." },
+    ]);
+  });
+
+  it.each([
+    { label: "commentary", finish: () => preamble("p1", "end", "Checking.") },
+    { label: "a tool start", finish: toolStart },
+    {
+      label: "a completed answer",
+      finish: () => emit("assistant", { completedText: "Checking." }),
+    },
+  ])("takes the next text when $label finished before the steer", async ({ finish }) => {
+    registerAgentRunContext(activeRun, { sessionKey: "agent:main:main" });
+    emitText("cli", "Checking.");
+    finish();
+    steer("consult-1");
+    emit("assistant", { itemId: "cli", text: "Checking.\n\nDone.", delta: "\n\nDone." });
+    toolStart();
+
+    await expect(settledResults("consult-1")).resolves.toEqual([{ result: "Done." }]);
   });
 
   it("falls back to the active run's final answer, or submits nothing", async () => {

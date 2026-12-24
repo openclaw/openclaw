@@ -97,6 +97,7 @@ export function storeRunContext(
 ) {
   context.capacityWaits = undefined;
   context.executionActivity = undefined;
+  context.openText = undefined;
   context.localModelWait = undefined;
   context.eventState = { seq: 0 };
   context.modelCallSequence = { value: 0 };

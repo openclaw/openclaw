@@ -430,8 +430,15 @@ export function submitForcedTalkRealtimeRelayToolResult(
       return speakForcedConsultResult(session, forcedConsult, terminal, text);
     }
   };
+  // A matching native call can join while the provider still holds the spoken answer.
+  const settleJoinedCalls = () => {
+    terminal.result = buildAlreadyDeliveredToolResult();
+    terminal.options = providerOptions ?? { preferSilent: true };
+    return drainForcedTerminalProviderResults(session, forcedConsult, terminal);
+  };
   const drained = drainForcedTerminalProviderResults(session, forcedConsult, terminal);
-  const submission = drained ? drained.then(speak) : speak();
+  const spoken = drained ? drained.then(speak) : speak();
+  const submission = spoken?.then(settleJoinedCalls);
   return completeForcedTerminalProviderResult(session, callId, terminal, submission, () => {
     if (session.toolResultEpoch !== terminal.epoch) {
       return;

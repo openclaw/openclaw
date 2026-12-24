@@ -168,6 +168,8 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   onDisplayToolUseStart?: (delta: CliToolUseStartDelta) => void;
   onDisplayToolResult?: (delta: CliToolResultDelta) => void;
   onCommentaryText?: (text: string) => void;
+  /** Text began that stays held back until it is known to be commentary or an answer. */
+  onHeldTextStart?: () => void;
   onSessionId?: (sessionId: string) => void;
   onNativeTools?: (tools: unknown, sessionId?: string) => void;
   onAssistantMessage?: (message: unknown) => void;
