@@ -237,6 +237,19 @@ describe("channelsCapabilitiesCommand", () => {
     },
   );
 
+  it("formats completed probes even when probeAccount returns undefined", async () => {
+    selectPlugin({
+      status: {
+        probeAccount: async () => undefined,
+        formatCapabilitiesProbe: () => [{ text: "Check: local configuration verified" }],
+      },
+    });
+
+    await channelsCapabilitiesCommand({ channel: "slack" }, runtime);
+
+    expectReport("Check: local configuration verified");
+  });
+
   it("probes prepared accounts and reports their names", async () => {
     const account = { accountId: "default", name: "Prepared account" };
     const probeAccount = vi.fn(async () => ({ ok: true }));
