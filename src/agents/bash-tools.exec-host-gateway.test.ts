@@ -89,7 +89,7 @@ const durableApprovalMock = vi.hoisted(() => vi.fn(() => true));
 const exactApprovalMock = vi.hoisted(() => vi.fn(() => false));
 const requiresApprovalMock = vi.hoisted(() => vi.fn(() => false));
 const enforcedCommandMock = vi.hoisted(() =>
-  vi.fn<() => { ok: boolean; reason?: string; command?: string }>(),
+  vi.fn<() => { ok: boolean; reason?: string; command?: string; nativeShell?: boolean }>(),
 );
 const reviewerMock = vi.hoisted(() => vi.fn<ExecAutoReviewer>());
 const commitAuthorizationMock = vi.hoisted(() =>
@@ -299,23 +299,26 @@ describe("processGatewayAllowlist", () => {
     });
   }
 
-  it("uses the prepared Windows command on first explicit approval", async () => {
-    mockAllowlist({
-      segments: [{ raw: 'echo ok ""', argv: ["echo", "ok", ""], resolution: null }],
-    });
-    durableApprovalMock.mockReturnValue(false);
-    requiresApprovalMock.mockReturnValue(true);
-    approvalDecisionMock.mockResolvedValueOnce("allow-once");
-    const command = 'echo ok ""';
-    const rendered = '"echo" "ok" ""';
-    enforcedCommandMock.mockReturnValue({ ok: true, command: rendered });
-    const result = await withMockedPlatform("win32", () =>
-      runGatewayAllowlist({ command, ask: "on-miss", turnSourceChannel: "webchat" }),
-    );
-    expect(result.deniedResult).toBeUndefined();
-    expect(result.execCommandOverride).toBe(rendered);
-    expectAuthorization({ source: "explicit-approval" });
-  });
+  it.each([true, false])(
+    "preserves first Windows approval transport (native: %s)",
+    async (nativeShell) => {
+      mockAllowlist({
+        segments: [{ raw: 'echo ok ""', argv: ["echo", "ok", ""], resolution: null }],
+      });
+      durableApprovalMock.mockReturnValue(false);
+      requiresApprovalMock.mockReturnValue(true);
+      approvalDecisionMock.mockResolvedValueOnce("allow-once");
+      const command = 'echo ok ""';
+      const rendered = '"echo" "ok" ""';
+      enforcedCommandMock.mockReturnValue({ ok: true, command: rendered, nativeShell });
+      const result = await withMockedPlatform("win32", () =>
+        runGatewayAllowlist({ command, ask: "on-miss", turnSourceChannel: "webchat" }),
+      );
+      expect(result.deniedResult).toBeUndefined();
+      expect(result.execCommandOverride).toBe(nativeShell ? rendered : undefined);
+      expectAuthorization({ source: "explicit-approval" });
+    },
+  );
 
   function mockAllowlist(overrides: Partial<MockAllowlistResult> = {}) {
     allowlistMock.mockReturnValue({

@@ -166,6 +166,7 @@ describe("exec command analysis", () => {
       assert(executable.ok);
       expect(enforceWindows(command, analysis.segments)).toEqual({
         ok: true,
+        nativeShell: true,
         command: `$PSNativeCommandArgumentPassing='Legacy'; & ${executable.escaped} --% "job.sh" "" " " "blue" ""`,
       });
     },
@@ -179,6 +180,7 @@ describe("exec command analysis", () => {
     assert(executable.ok);
     expect(enforceWindows("bash.exe job.sh", analysis.segments)).toEqual({
       ok: true,
+      nativeShell: true,
       command: `$PSNativeCommandArgumentPassing='Legacy'; & ${executable.escaped} --% "job.sh" "say \\"hi\\"" "C:\\tail\\\\" "a&b|c"`,
     });
     const unsafe = await analyzeArgvCommand({

@@ -234,14 +234,18 @@ export async function processGatewayAllowlist(
     allowlistEval.authorizationPlan.dialect === "argv"
       ? directShellArgv
       : undefined;
+  const windowsEnforcedCommand =
+    shouldPrepareAllowlistExecution && analysisOk && process.platform === "win32"
+      ? buildEnforcedShellCommand({
+          command: params.command,
+          segments: allowlistEval.segments,
+          platform: process.platform,
+        })
+      : undefined;
   const gatewayEnforcedCommand =
     shouldPrepareAllowlistExecution && analysisOk
       ? process.platform === "win32"
-        ? buildEnforcedShellCommand({
-            command: params.command,
-            segments: allowlistEval.segments,
-            platform: process.platform,
-          })
+        ? windowsEnforcedCommand
         : enforcedShellArgv
           ? { ok: true, command: params.command }
           : allowlistEval.authorizationPlan
@@ -520,7 +524,10 @@ export async function processGatewayAllowlist(
       : undefined;
   const boundApprovedCommand = reviewedCommand?.ok ? reviewedCommand.command : undefined;
   const humanApprovedCommand =
-    boundApprovedCommand ?? (process.platform === "win32" ? plannedCommand : enforcedCommand);
+    boundApprovedCommand ??
+    (windowsEnforcedCommand?.ok && windowsEnforcedCommand.nativeShell
+      ? plannedCommand
+      : enforcedCommand);
   const approvedEnforcedCommand = boundApprovedCommand ?? autoReviewEnforcedCommand;
   const unpinnedEligibility =
     autoReviewEnforcedCommand !== undefined
@@ -906,8 +913,10 @@ export async function processGatewayAllowlist(
           decision !== null && approvedByAsk && directShellArgv
             ? { execCommandOverride: params.command, enforcedShellArgv: directShellArgv }
             : enforcement(
-                decision === null && fallbackSecurity === "allowlist"
-                  ? fallbackEnforcedCommand
+                decision === null
+                  ? fallbackSecurity === "allowlist"
+                    ? fallbackEnforcedCommand
+                    : enforcedCommand
                   : humanApprovedCommand,
               ),
       };

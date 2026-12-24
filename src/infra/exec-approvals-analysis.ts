@@ -95,7 +95,7 @@ export function buildEnforcedShellCommand(params: {
   command: string;
   segments: ExecCommandSegment[];
   platform?: string | null;
-}): { ok: boolean; command?: string; reason?: string } {
+}): { ok: boolean; command?: string; reason?: string; nativeShell?: boolean } {
   if (params.platform !== "win32") {
     return { ok: false, reason: "unsupported platform" };
   }
@@ -127,6 +127,7 @@ export function buildEnforcedShellCommand(params: {
   }
   return {
     ok: true,
+    ...(nativeShell ? { nativeShell: true } : {}),
     command: nativeShell
       ? `$PSNativeCommandArgumentPassing='Legacy'; ${rebuilt.command}`
       : rebuilt.command,

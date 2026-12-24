@@ -11,6 +11,7 @@ import { resolveExecutablePath } from "../infra/executable-path.js";
 import * as mutableFilePolicy from "../infra/system-run-mutable-file-policy.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
@@ -85,6 +86,40 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       messageProvider: "webchat",
     });
   }
+
+  it.each(["bash.exe", "sh.exe", "report.exe"])(
+    "keeps first Windows consent bound to the selected %s transport",
+    async (name) => {
+      const cwd = fs.realpathSync(root);
+      const program = path.join(cwd, "bin", name);
+      const script = path.join(cwd, "job.sh");
+      fs.writeFileSync(program, "", { mode: 0o755 });
+      fs.writeFileSync(script, "# inert");
+      const command = `${program} ${script} ok ""`;
+      const tool = createExecTool({
+        agentId: "main",
+        host: "gateway",
+        security: "allowlist",
+        ask: "on-miss",
+        cwd,
+        safeBins: [],
+        messageProvider: "webchat",
+      });
+      await withMockedPlatform("win32", async () => {
+        vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
+        expect((await tool.execute("deny", { command })).details.status).toBe("failed");
+        expect(spawn).not.toHaveBeenCalled();
+        vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
+        expect((await tool.execute("allow", { command })).details.status).toBe("completed");
+      });
+      expect(spawn).toHaveBeenCalledOnce();
+      expect(spawn.mock.calls[0]?.[0].argv?.at(-1)).toBe(
+        name === "report.exe"
+          ? command
+          : `$PSNativeCommandArgumentPassing='Legacy'; & ${program} --% "${script}" "ok" ""`,
+      );
+    },
+  );
 
   it("runs only the enforced script after a full-policy timeout falls back to the allowlist", async () => {
     const cwd = fs.realpathSync(root);
