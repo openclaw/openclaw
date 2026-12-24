@@ -71,6 +71,7 @@ type SessionEntryPatchResult = {
 };
 
 export async function patchSessionEntryInWorker(params: {
+  chatKeys?: readonly string[];
   database: OpenClawAgentDatabaseOptions & { path: string };
   databaseIdentity?: string;
   expectedCreationIdentity?: DatabasePathIdentity;
@@ -386,6 +387,7 @@ export async function runSessionEntryWorkerOperation<
   },
   Result,
 >(params: {
+  chatKeys?: readonly string[];
   workspaceEvidence?: AgentDatabaseRequestExecutionSource["workspaceEvidence"];
   readCustody?: AgentDatabaseRequestExecutionSource["readCustody"];
   database: OpenClawAgentDatabaseOptions & { path: string };
@@ -649,5 +651,6 @@ export async function runSessionEntryWorkerOperation<
     undefined,
     params.workspaceEvidence,
     params.readCustody,
+    params.chatKeys,
   );
 }

@@ -190,6 +190,7 @@ export function createAdmittedSessionEntryCohortReader(params: {
                 }
               },
               signal,
+              [params.sessionKey],
             ),
         },
       );
@@ -361,6 +362,7 @@ export async function withOrderedSessionEntriesInWorker<T>(
         }
       },
       signal,
+      selected[0]?.input.sessionKeys,
     );
   };
   return enter(0);

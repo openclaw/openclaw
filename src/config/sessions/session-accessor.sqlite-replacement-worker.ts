@@ -87,6 +87,7 @@ export async function withSessionEntryWorker<T>(
   concurrentBoardReads?: "transcript-only",
   workspaceEvidence?: AgentDatabaseRequestExecutionSource["workspaceEvidence"],
   readCustody?: AgentDatabaseRequestExecutionSource["readCustody"],
+  chatKeys?: readonly string[],
 ): Promise<T> {
   let execution: OpenClawAgentDatabaseExecution;
   let captured: Promise<Result<OpenClawAgentDatabaseExecution, unknown>>;
@@ -266,7 +267,7 @@ export async function withSessionEntryWorker<T>(
       operationMode === "prepared-read"
         ? await runPreparedRead()
         : await runOpenClawAgentWorkerWrite(
-            options,
+            chatKeys ? { ...options, chatKeys } : options,
             async () => {
               if (!prepare) {
                 await acquire();

@@ -160,7 +160,7 @@ export function commitSessionEntryPatch(
   input: SessionEntryPatchCommit | SessionEntryPatchReduction,
   { writeTransaction, admit }: AgentWorkerOperationContext,
 ): SessionEntryPatchReceipt {
-  return writeTransaction(input.operationLabel, "Session patch", (database) => {
+  const commit = (database: OpenClawAgentDatabase) => {
     const reuseEntry =
       input.retainedEntry &&
       input.retainedEntry.writeToken ===
@@ -331,7 +331,15 @@ export function commitSessionEntryPatch(
       }
     }
     return transferSessionEntryWorkerCandidate(database, admit, result);
-  });
+  };
+  return writeTransaction(
+    input.operationLabel,
+    "Session patch",
+    commit,
+    undefined,
+    false,
+    input.sessionKey,
+  );
 }
 
 export function transferSessionEntryWorkerCandidate(

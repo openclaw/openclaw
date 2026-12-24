@@ -159,6 +159,7 @@ export async function runExclusiveSqliteSessionWrite<T>(
     | "background-worker"
     | AgentBackgroundWriteBudget = "foreground",
   signal?: AbortSignal,
+  chatKeys?: readonly string[],
 ): Promise<T> {
   const writer = typeof mode === "object" || mode === "background-worker" ? "worker" : mode;
   const databaseOptions = toDatabaseOptions(scope);
@@ -229,7 +230,7 @@ export async function runExclusiveSqliteSessionWrite<T>(
                   : undefined,
             )
           : runOpenClawAgentWriteAdmission(
-              databaseOptions,
+              chatKeys ? { ...databaseOptions, chatKeys } : databaseOptions,
               admitted,
               writer === "foreground-reentrant",
               timing,

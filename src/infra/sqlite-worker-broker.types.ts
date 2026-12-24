@@ -85,6 +85,7 @@ export type Job = {
   detach(): void;
 };
 export type Slot = {
+  postgresWriter?: number;
   carrierClass?: "agent" | "shared-state" | "external";
   postgresPoolSent?: boolean;
   custody: SqliteWorkerSlotCustody;
@@ -176,6 +177,7 @@ export type SqliteWorkerStoreOptions = {
 };
 
 export type PreparedSqliteWorkerOpen = {
+  postgresWriter?: number;
   carrierClass?: Slot["carrierClass"];
   retireIdle?: () => Promise<void> | undefined;
   onNativeLost?: (reason: Error) => void;
@@ -230,6 +232,7 @@ export type SqliteWorkerOpenCustody = Pick<
   | "signal"
   | "retireIdle"
   | "carrierClass"
+  | "postgresWriter"
 > & { preparation?: unknown };
 export type SqliteWorkerInputRetention = "snapshot" | "stream";
 export type SqliteWorkerInputPreparation = {

@@ -157,6 +157,7 @@ export function captureSqliteWorkerOpen(
   const carrierUrl = resolveRuntimeWorkerGenerationUrl(carrier, options.runtimeGeneration);
   return {
     ...native,
+    postgresWriter: custody.postgresWriter,
     carrierClass: custody.carrierClass ?? options.isolation,
     retireIdle: retireIdle ? () => inCaller(retireIdle) : undefined,
     maintenanceScope: custody.cleanupAccess
@@ -239,7 +240,7 @@ export function captureSqliteWorkerAdmissionPaths(
   if (
     [...actors].some(
       (entry) =>
-        entry.key !== identity.key &&
+        entry.identity.key !== identity.key &&
         [...admittedPaths].some((pathname) => entry.pathReferences.has(pathname)),
     )
   ) {

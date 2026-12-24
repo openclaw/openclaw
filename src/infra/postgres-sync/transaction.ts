@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "../database-engine/policy.js";
 import { assertSyncTransactionResult, sqlPublicationAnchor } from "../sql-connection.js";
 import type { PostgresSqlConnection, PostgresTransactionOptions } from "../sql-connection.js";
@@ -45,11 +46,22 @@ export function runPostgresTransactionSync<T>(
       if (nested) {
         db.exec("SAVEPOINT openclaw_tx_nested");
       } else if (!db.isTransaction) {
+        const session = !readOnly && !options?.maintenance && options?.postgresSessionKey;
+        const lock = session ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock";
         db.exec(
           readOnly
             ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
-            : `BEGIN ISOLATION LEVEL READ COMMITTED; SELECT pg_advisory_xact_lock(${db.advisoryLockKey})`,
+            : `BEGIN ISOLATION LEVEL READ COMMITTED; SELECT ${lock}(${db.advisoryLockKey})`,
         );
+        if (session) {
+          const key = createHash("sha256")
+            .update(`${db.advisoryLockKey}:${session.trim().toLowerCase()}`)
+            .digest();
+          db.prepare("SELECT pg_advisory_xact_lock(?, ?)").get(
+            key.readInt32BE(0),
+            key.readInt32BE(4),
+          );
+        }
       }
       const previousTimeout =
         options?.maintenance && nested

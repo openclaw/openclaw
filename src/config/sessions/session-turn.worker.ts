@@ -383,6 +383,8 @@ export function applySessionTurn<T>(
             },
           ),
         { messages: input.options.messages.length },
+        false,
+        input.sessionKey,
       ),
     () => selectedPostimage,
   );

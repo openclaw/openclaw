@@ -551,13 +551,20 @@ async function loadSessionRowBackfillOperations() {
       input: Parameters<typeof backfillSessionRowTranscriptFieldsInDatabase>[1],
       { writeTransaction, admit },
     ) =>
-      writeTransaction("session.rowTranscript.backfill", "Session row backfill", (database) => {
-        const fields = withSqliteDatabaseWriteScope(database.db, [], () =>
-          backfillSessionRowTranscriptFieldsInDatabase(database, input),
-        );
-        admit("commit");
-        return fields;
-      }),
+      writeTransaction(
+        "session.rowTranscript.backfill",
+        "Session row backfill",
+        (database) => {
+          const fields = withSqliteDatabaseWriteScope(database.db, [], () =>
+            backfillSessionRowTranscriptFieldsInDatabase(database, input),
+          );
+          admit("commit");
+          return fields;
+        },
+        undefined,
+        false,
+        input.sessionKey,
+      ),
   } satisfies Handlers;
 }
 

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { SqliteWorkerReservationObservation } from "../infra/worker-request-diagnostics.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
@@ -26,8 +27,14 @@ export const agentDatabaseWriteAdmissionState = resolveGlobalSingleton(
       }
     >;
     acquisition?: Promise<void>;
+    writer: AsyncLocalStorage<{ index: number; active: boolean }>;
+    available: number[];
+    waiting: Array<(index: number) => void>;
   } => ({
     queues: new Map(),
+    writer: new AsyncLocalStorage(),
+    available: [0, 1, 2],
+    waiting: [],
   }),
 );
 

@@ -201,6 +201,7 @@ export async function appendSessionTurnInWorker(
     }
     const operation = {
       database,
+      chatKeys: custody || options.initialSessionEntry ? undefined : [scope.sessionKey],
       workspaceEvidence: ownerSource?.workspaceEvidence,
       readCustody: ownerSource?.readCustody,
       retainedExecution: execution,

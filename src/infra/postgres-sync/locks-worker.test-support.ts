@@ -18,7 +18,7 @@ export type PostgresLockWorkerInput = Record<
 > & {
   gates: SharedArrayBuffer;
   admissions: SqliteDatabaseAdmissions;
-  mode: "single" | "worker" | "deferred";
+  mode: "single" | "worker" | "deferred" | "maintenance";
   holdStatement?: boolean;
   holdAdmission?: boolean;
   holdRead?: boolean;
@@ -57,7 +57,16 @@ try {
       }
       return db.prepare("INSERT INTO events (id) VALUES (?)").run(input.id);
     };
-    if (input.mode === "single") {
+    if (input.mode === "maintenance") {
+      db.runTransaction(
+        () => {
+          const pid = db.prepare("SELECT pg_backend_pid() AS pid").get()?.pid;
+          post("statement", { value: Number(pid) });
+          wait(2);
+        },
+        { maintenance: true },
+      );
+    } else if (input.mode === "single") {
       runSqliteSingleStatementSync(db, statement);
     } else if (input.mode === "deferred") {
       post("admission");
