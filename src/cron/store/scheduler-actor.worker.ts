@@ -296,6 +296,15 @@ function boundedCatchup(
     config.startupDeferredMissedAgentJobDelayMs ??
       DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS,
   );
+  // A future slot recovered from last-run state is downtime, not a late live wake.
+  const isLateLiveSlot = (job: CronJob) => {
+    const dueAtMs = job.state.nextRunAtMs;
+    return (
+      dueAtMs !== undefined &&
+      dueAtMs <= nowMs &&
+      (lateWake || (options?.liveSinceMs !== undefined && dueAtMs >= options.liveSinceMs))
+    );
+  };
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
       const active = listActiveCronRunReceiptJobIdsInDatabase(db, storeKey);
@@ -349,9 +358,7 @@ function boundedCatchup(
         if (
           config.cronConfig?.skipMissedJobs &&
           (job.schedule.kind === "cron" || job.schedule.kind === "every") &&
-          // A wake that is only late, with no restart or clock jump, still runs the slot
-          // that came due while this Gateway was up.
-          !(lateWake && job.state.nextRunAtMs !== undefined && job.state.nextRunAtMs <= nowMs)
+          !isLateLiveSlot(job)
         ) {
           if (
             recomputeJobNextRunAtMs({ state, job, nowMs, deferredNotifications: notifications })
@@ -363,20 +370,6 @@ function boundedCatchup(
         }
       }
       missed.sort((left, right) => (left.state.nextRunAtMs ?? 0) - (right.state.nextRunAtMs ?? 0));
-      // Startup defers agent work missed during downtime. A due slot that came due
-      // after this Gateway went live, such as a job added before the scheduler
-      // finished starting, is only late; deferring it would push its first run out.
-      // A future nextRunAtMs means the miss was found from persisted lastRun state,
-      // which is downtime.
-      const isLateLiveSlot = (job: CronJob) => {
-        const dueAtMs = job.state.nextRunAtMs;
-        return (
-          options?.liveSinceMs !== undefined &&
-          dueAtMs !== undefined &&
-          dueAtMs >= options.liveSinceMs &&
-          dueAtMs <= nowMs
-        );
-      };
       const deferAgentWork = (job: CronJob) =>
         options?.deferAgentWork === true && isAgentWork(job) && !isLateLiveSlot(job);
       const eligible = missed.filter((job) => !deferAgentWork(job));
