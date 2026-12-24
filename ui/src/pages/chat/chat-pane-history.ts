@@ -182,6 +182,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
     if (options?.replaceSession) {
       invalidateChatInputHistory(state);
+      state.chatRunError = null;
     }
     if (options?.replaceSession || !state.chatRunId) {
       resetToolStream(state, { preserveStreamSegments: state.chatRunId !== null });

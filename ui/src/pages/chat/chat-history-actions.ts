@@ -237,6 +237,7 @@ export async function rewindChatHistory(
         .map((entry) => entry.message);
       clearRetainedReconnectReply(state);
       resetChatHistoryProjection(state, agentParams.agentId, retainedHistory);
+      state.chatRunError = null;
       const history = loadChatHistory(state);
       finishChange(history);
       await Promise.all([history, refreshChatBranches(state)]);
@@ -299,6 +300,7 @@ export async function switchChatHistoryBranch(
     }
     clearRetainedReconnectReply(state);
     resetChatHistoryProjection(state, agentParams.agentId);
+    state.chatRunError = null;
     const history = loadChatHistory(state);
     finishChange(history);
     await Promise.all([history, refreshChatBranches(state)]);

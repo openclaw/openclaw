@@ -671,6 +671,9 @@ it.each([
     const writer = mounted.mount(row.key);
     await Promise.all([follower, writer].map(refreshPane));
     follower.state.chatMessage = "unsent follower draft";
+    for (const pane of [follower, writer]) {
+      pane.state.chatRunError = { runId: "abandoned-run", summary: "Abandoned run failed" };
+    }
     await follower.loadOlderMessages();
     expect(follower.state.chatMessages).toHaveLength(6);
     expect(follower.state.chatHistoryPagination.hasMore).toBe(false);
@@ -718,5 +721,7 @@ it.each([
     expect(follower.state.currentSessionId).toBe("new-session");
     expect(follower.state.chatMessage).toBe("unsent follower draft");
     expect(follower.state.chatHistoryPagination.hasMore).toBe(false);
+    expect(writer.state.chatRunError).toBeNull();
+    expect(follower.state.chatRunError).toBeNull();
   },
 );

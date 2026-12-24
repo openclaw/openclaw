@@ -146,6 +146,10 @@ suite.define(() => {
           entryId: "persisted-failed-five-image-input",
         });
         await gateway.setHistoryMessages([]);
+        const failedRow = await gateway.getSessionRow(sessionKey);
+        await gateway.setSessionsListResponse({
+          sessions: [{ ...failedRow, key: sessionKey, status: undefined, lastRunId: undefined }],
+        });
         await gateway.resolveDeferred("sessions.rewind", {
           editorText: prompt,
           editorAttachments: params.attachments?.map(({ mimeType, content, fileName }) => ({
