@@ -376,6 +376,25 @@ async function rejectAdd(options: Record<string, string | true>, message: string
 
 describe("cron trigger CLI options", () => {
   it.each([
+    { args: [...addArgs, "--every", "1h"], condition: ["--trigger-script", "-"] },
+    { args: ["edit", "job-1"], condition: ["--trigger-script", "-"] },
+    { args: ["edit", "job-1"], condition: ["--trigger-once"] },
+  ] as const)(
+    "rejects --script with $condition on $args before reading stdin",
+    async ({ args, condition }) => {
+      const stdin = vi
+        .spyOn(process.stdin, Symbol.asyncIterator)
+        .mockImplementation(() => Readable.from([])[Symbol.asyncIterator]());
+      await expect(run([...args, "--script", "-", ...condition])).rejects.toMatchObject({
+        code: "commander.conflictingOption",
+        message: expect.stringContaining(condition[0]),
+      });
+      expect(stdin).not.toHaveBeenCalled();
+      expect(callGatewayFromCli).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
     ["Trigger script", readCronTriggerScript],
     ["Script payload", readCronPayloadScript],
     ["Cron scratch", readCronScratchContent],
