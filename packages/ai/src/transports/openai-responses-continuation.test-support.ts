@@ -54,3 +54,18 @@ export function sdkEvents(...events: Array<Record<string, unknown>>): SdkRespons
     response: new Response(null, { status: 200 }),
   };
 }
+
+export function sdkRateLimited(responseId: string): SdkResponse {
+  return sdkEvents(
+    { type: "response.created", response: { id: responseId, status: "in_progress", output: [] } },
+    {
+      type: "response.failed",
+      response: {
+        id: responseId,
+        status: "failed",
+        output: [],
+        error: { code: "rate_limit_exceeded", message: "Rate limit reached. Try again in 1s." },
+      },
+    },
+  );
+}

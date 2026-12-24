@@ -1,9 +1,4 @@
-import {
-  DEGENERATE_OUTPUT_ERROR_CODE,
-  type Context,
-  type Message,
-  type Model,
-} from "@openclaw/llm-core";
+import type { Context, Message, Model } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { prepareModelRequestBody } from "./model-request-body.js";
 import {
@@ -219,16 +214,15 @@ export class PersistentResponsesTurn {
     );
   }
 
+  // Only commit() advances these: retry a failed request from the last confirmed response.
   #identity?: string;
   #previous?: ResponsesContinuationState;
-  #pending?: { signal: AbortSignal; previous: ResponsesContinuationState };
   #replay?: readonly unknown[];
 
   prepare(
     params: HttpContinuationIdentity & {
       request: ResponsesContinuationRequest;
       resumingTool: boolean;
-      signal?: AbortSignal;
       messages: readonly Message[];
       missingDeadline?: CompactedDeadlineEvidence;
     },
@@ -240,19 +234,12 @@ export class PersistentResponsesTurn {
       throw persistentChainLostError();
     }
     const identity = responsesContinuationConnectionIdentity(params);
-    const reason: unknown = this.#pending?.signal.reason;
-    const retry =
-      isRecord(reason) && reason.code === DEGENERATE_OUTPUT_ERROR_CODE
-        ? this.#pending?.previous
-        : undefined;
-    const compacted = this.#compacted;
-    this.#compacted = false;
     const previous =
-      compacted && this.#previous
+      this.#compacted && this.#previous
         ? compactedToolBaseline(this.#previous, params.request, params.messages)
-        : (this.#previous ?? retry);
+        : this.#previous;
     const { request, continuationStatus } = resolveResponsesContinuationRequest(
-      previous && (params.resumingTool || compacted || retry)
+      previous
         ? {
             ...previous,
             lastRequest: { ...previous.lastRequest, service_tier: params.request.service_tier },
@@ -269,16 +256,14 @@ export class PersistentResponsesTurn {
     if (!previous) {
       this.#transitionIndex = persistentTransitionIndex(params.request.input ?? []);
     }
-    this.#identity = identity;
-    this.#pending = previous && params.signal ? { signal: params.signal, previous } : undefined;
-    this.#previous = undefined;
     const replay = this.#replay ? [...this.#replay, ...(request.input ?? [])] : undefined;
     const wire = replay ? { ...params.request, input: replay } : request;
     return {
       // On the first request the session may already have a validated stored prefix.
       request: previous ? wire : undefined,
       commit: (response: ContinuationResponse) => {
-        this.#pending = undefined;
+        this.#identity = identity;
+        this.#compacted = false;
         this.#previous = recordResponsesContinuationState(previous, params.request, response, true);
         const stored = params.request.store === true && response.store === true;
         this.#replay = stored

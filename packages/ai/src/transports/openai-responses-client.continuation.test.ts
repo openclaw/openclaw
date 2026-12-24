@@ -27,6 +27,7 @@ import {
   completedEvent,
   sdkCompletion,
   sdkEvents,
+  sdkRateLimited,
   sdkUncitedCompletion,
 } from "./openai-responses-continuation.test-support.js";
 import type { SdkResponse } from "./openai-responses-sdk.test-support.js";
@@ -294,6 +295,8 @@ describe("native OpenAI Responses SSE continuation", () => {
     { store: true, stored: true, interrupt: "degenerate_output" },
     { store: false, stored: false, interrupt: "degenerate_output" },
     { store: true, stored: true, interrupt: "cancelled" },
+    { store: true, stored: true, interrupt: "rate_limit_exceeded" },
+    { store: false, stored: false, interrupt: "rate_limit_exceeded" },
   ])(
     "checks Persistent tool continuation after Fast Auto expires: %o",
     async ({ store, stored, maxTokens, interrupt }) => {
@@ -365,7 +368,11 @@ describe("native OpenAI Responses SSE continuation", () => {
         isError: false,
         timestamp: 2,
       });
-      if (interrupt) {
+      const rateLimited = interrupt === "rate_limit_exceeded";
+      if (rateLimited) {
+        sseState.outcomes.unshift(sdkRateLimited("resp_failed"));
+        expect((await send({})).stopReason).toBe("error");
+      } else if (interrupt) {
         const controller = new AbortController();
         sseState.outcomes.unshift({
           response: new Response(null, { status: 200 }),
@@ -379,10 +386,10 @@ describe("native OpenAI Responses SSE continuation", () => {
         messages.push(userMessage("Continue from the saved results.", 3));
       }
       const second = await send({ maxTokens });
-      if (maxTokens || interrupt === "cancelled") {
+      if (maxTokens) {
         expect(second.errorMessage).toContain("Persistent lost the response chain");
         expect(second.errorCode).toBe("persistent_chain_lost");
-        expect(sseState.requests).toHaveLength(interrupt ? 2 : 1);
+        expect(sseState.requests).toHaveLength(1);
         return;
       }
       expect(second.errorMessage).toBeUndefined();
@@ -398,7 +405,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       }
       const followup = sseState.requests.at(-1);
       const result = { type: "function_call_output", call_id: "call_lookup", output: "42" };
-      const tail = interrupt ? [result, { role: "user" }] : [result];
+      const tail = interrupt && !rateLimited ? [result, { role: "user" }] : [result];
       if (stored) {
         expect(followup).toMatchObject({ previous_response_id: "resp_lookup", input: tail });
       } else {

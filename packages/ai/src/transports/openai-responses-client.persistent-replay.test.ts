@@ -12,6 +12,7 @@ import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-clien
 import {
   completedEvent,
   sdkEvents,
+  sdkRateLimited,
   sdkUncitedCompletion,
 } from "./openai-responses-continuation.test-support.js";
 import type { SdkResponse } from "./openai-responses-sdk.test-support.js";
@@ -424,7 +425,35 @@ describe("Persistent Responses replay", () => {
     expect(JSON.stringify(input)).not.toContain("call_original");
   });
 
+  it("retries the first Persistent request after a rate limit", async () => {
+    sseState.outcomes.push(
+      sdkRateLimited("resp_failed"),
+      sdkUncitedCompletion("resp_answer", "finished"),
+    );
+    const stream = wrapStreamFnWithProviderPromptState({
+      streamFn: createOpenAIResponsesTransportStreamFn(),
+      state: {},
+      persistent: true,
+      effectiveContextTokenBudget: 272_000,
+    });
+    const send = async () =>
+      (
+        await stream(
+          { ...requestModel, reasoning: true },
+          { messages: [userMessage("start", 1)] },
+          { apiKey: "synthetic-key" },
+        )
+      ).result();
+    expect((await send()).stopReason).toBe("error");
+    const answer = await send();
+    expect(answer.stopReason, answer.errorMessage).toBe("stop");
+    expect(sseState.requests).toHaveLength(2);
+    expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
+    expect(sseState.requests[1]?.input).toEqual(sseState.requests[0]?.input);
+  });
+
   it.each([
+    "retry",
     "committed",
     "unstored",
     "unmarked",
@@ -524,8 +553,15 @@ describe("Persistent Responses replay", () => {
           ? results.slice(1)
           : results),
     ];
+    if (scenario === "retry") {
+      for (const failure of [sdkRateLimited("resp_failed"), new Error("disconnected")]) {
+        sseState.outcomes.unshift(failure);
+        expect((await send(messages)).stopReason).toBe("error");
+        expect(sseState.requests.pop()).toHaveProperty("previous_response_id", "resp_cut");
+      }
+    }
     const answer = await send(messages, scenario === "different account" ? "different" : undefined);
-    if (scenario !== "committed" && scenario !== "unstored") {
+    if (!["committed", "unstored", "retry"].includes(scenario)) {
       expect(answer.errorMessage).toContain("Persistent lost the response chain");
       expect(sseState.requests).toHaveLength(1);
       return;
