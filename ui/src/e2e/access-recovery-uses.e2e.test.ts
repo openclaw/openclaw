@@ -7,13 +7,11 @@ import {
   createControlUiMockSameOriginGatewayScript,
   defaultControlUiFeatureMethods,
   installMockGateway,
-  startControlUiE2eServer,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Owner recovery-kit notices",
-  startServer: () => startControlUiE2eServer(undefined, { source: true }),
 });
 const use = {
   seq: 9,
@@ -368,7 +366,7 @@ suite.define(() => {
         } finally {
           receiveMail?.({ status: 410, body: "{}" });
         }
-        console.log("Owner recovery screenshots (source Control UI):", suite.artifactDir);
+        console.log("Owner recovery screenshots (bundled Control UI):", suite.artifactDir);
       },
     );
   });
