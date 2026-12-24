@@ -18,16 +18,16 @@ extension OpenClawChatMessage {
 extension [OpenClawChatMessage] {
     /// Fixtures written when folding required an OpenAI author. Folding is provider-neutral now,
     /// so the recorded model no longer decides whether a turn folds (web hasWorkAuthor).
-    func answeredByOpenAI() -> Self {
+    func withFixtureAuthor() -> Self {
         self.map { $0.provider == nil ? $0.answered(by: "openai", model: "gpt-5.6") : $0 }
     }
 }
 
 extension [ChatTranscriptRow] {
-    func answeredByOpenAI() -> Self {
+    func withFixtureAuthor() -> Self {
         self.map { row in
             guard case let .message(message) = row else { return row }
-            return .message([message].answeredByOpenAI()[0])
+            return .message([message].withFixtureAuthor()[0])
         }
     }
 }

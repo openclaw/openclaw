@@ -32,12 +32,11 @@ it("keeps a failed attempt's work beside its partial reply before a later comple
       runId: "failed-run",
       stopReason: "toolUse",
     }),
-    message(
-      "assistant",
-      [{ type: "toolCall", id: "read-notes", name: "read", arguments: {} }],
-      3,
-      { ...provider, runId: "failed-run", stopReason: "toolUse" },
-    ),
+    message("assistant", [{ type: "toolCall", id: "read-notes", name: "read", arguments: {} }], 3, {
+      ...provider,
+      runId: "failed-run",
+      stopReason: "toolUse",
+    }),
     tool("read-notes", 4, { runId: "failed-run" }),
     message("assistant", [{ type: "text", text: "I started reading the notes." }], 5, {
       ...provider,
