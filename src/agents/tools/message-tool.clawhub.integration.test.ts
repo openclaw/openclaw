@@ -478,12 +478,54 @@ it("shows the exactly named skill, official or community, without searching", as
   expect(JSON.stringify(result.content)).not.toContain("publisher.example");
   expect(reply?.text).toContain("@someone/calendar");
   expectNotice(result, note);
-
-  lookup.mockResolvedValueOnce(new Response("Skill not found", { status: 404 }));
-  const missing = await search({ skill: "@someone/calendar" }, undefined, "/workspace");
-  expect(missing.recommendations).toEqual([]);
-  expect(missing.reply?.text).toContain("No ClawHub skill named “@someone/calendar” was found");
 });
+
+it.each([
+  [404, true, false],
+  [404, false, false],
+  [401, true, false],
+  [403, false, false],
+  [403, true, true],
+] as const)(
+  "reviews exact skill lookup %s (UI enabled: %s, verified: %s)",
+  async (status, enabled, verified) => {
+    const lookup = vi.spyOn(globalThis, "fetch");
+    if (status !== 404) {
+      lookup.mockResolvedValueOnce(
+        Response.json({
+          skill: { slug: "calendar", displayName: "Calendar" },
+          owner: { handle: "maker" },
+        }),
+      );
+    }
+    lookup.mockResolvedValueOnce(new Response("private-registry.example", { status }));
+    registry.officialSkills.mockResolvedValue({
+      items: [skill("Calendar", verified ? "maker" : "other", true)],
+    });
+    const { reply, recommendations } = await search(
+      { skill: "@maker/calendar" },
+      undefined,
+      "/workspace",
+      {},
+      { gateway: { controlUi: { enabled } } },
+    );
+    expect(reply?.text).not.toMatch(/private-registry|community/iu);
+    if (verified) {
+      expect(recommendations).toMatchObject([{ id: "@maker/calendar", official: true }]);
+      return;
+    }
+    expect(recommendations).toEqual([]);
+    expect(reply?.text).toContain(
+      status === 404 ? "No public ClawHub skill" : "ClawHub requires access",
+    );
+    expect(reply?.text).toContain("authorized ClawHub account");
+    expect(reply?.text).toContain(enabled ? "Skills" : "operator");
+    if (!enabled) {
+      expect(reply?.text).not.toContain("Control UI");
+    }
+  },
+);
+
 it("matches an official skill to its exact linked publisher instead of its display name", async () => {
   registry.skills.mockResolvedValue(
     Array.from({ length: 20 }, (_, i) => skill("Calendar", `maker${i}`)),

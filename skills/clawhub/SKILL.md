@@ -79,7 +79,9 @@ openclaw skills verify @owner/my-skill --version 1.2.3
 
 A card doesn't pin a release. Keep the same registry, publisher, package,
 version and scope from verification through install. Before suggesting a CLI
-command, have the operator confirm their CLI uses the Gateway's ClawHub registry.
+command, tell the operator to run it on the Gateway host using the Gateway's
+profile. Skill commands write to the local workspace or shared skills directory.
+Have the operator confirm their CLI uses the Gateway's ClawHub registry.
 Don't print private registry settings. If they can't confirm a match, stop.
 Give the user the matching command to review and run themselves; never run it
 for them. For example:

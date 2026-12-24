@@ -209,7 +209,9 @@ export async function resolveClawHubRecommendations(
           return unavailable;
         }
         const installRef = `@${owner}/${slug}`;
-        const listing = await fetchClawHubSkillListing(identity).catch(detailFailed("Skills"));
+        const listing = await fetchClawHubSkillListing(identity).catch(
+          (error: unknown) => detailFailed("Skills")(error) ?? null,
+        );
         let official = listing && listing !== "missing" ? listing.official : undefined;
         if (official == null) {
           const matches = await fetchClawHubSkillCatalog({
@@ -224,12 +226,24 @@ export async function resolveClawHubRecommendations(
           official = matches.items.some(
             (item) => item.installRef === installRef && item.official === true,
           );
+          if (!official && listing === null) {
+            return unavailable;
+          }
         }
         cards = await skillCards([{ installRef, displayName, summary, icon, official }], params);
       }
     }
     const [card] = cards;
-    if (card && !card.official && !card.installed) {
+    if (!card) {
+      const kind = "plugin" in request ? "plugin" : "skill";
+      const page = kind === "plugin" ? "Plugins" : "Skills";
+      const review =
+        params.config.gateway?.controlUi?.enabled === false
+          ? "Ask the operator to review the exact package with an authorized ClawHub account."
+          : `Sign in to the Control UI and look up the exact package on the ${page} page with an authorized ClawHub account.`;
+      return { cards: [], text: `No public ClawHub ${kind} matched that exact name. ${review}` };
+    }
+    if (!card.official && !card.installed) {
       notice = `${packageReference(card) ?? "This"} is a community package. Review it before you install it.`;
     }
   } else {
@@ -348,6 +362,12 @@ export async function resolveClawHubRecommendations(
       }
       break;
     }
+    if (!appName && cards.length === 0) {
+      return {
+        cards,
+        text: `No ClawHub ${request.kind ?? "plugin or skill"} match was returned for “${request.query}”. Try a more specific capability name.`,
+      };
+    }
     if (appName && cards.length === 0) {
       const searched = bounded ? ` in the first ${APP_TITLE_SEARCH_LIMIT} results` : "";
       notice = `No plugin with “${appName}” in its title was returned${searched}. Search by capability instead, or name the exact plugin package.`;
@@ -372,24 +392,15 @@ export async function resolveClawHubRecommendations(
   return {
     cards,
     ...(notice ? { notice } : {}),
-    text:
-      cards.length > 0 || notice
-        ? [
-            notice,
-            ...cards.map(
-              (card) =>
-                `${packageReference(card) ?? card.kind}: ${card.installed ? "Installed" : "Available to install"}.`,
-            ),
-          ]
-            .filter(Boolean)
-            .join("\n")
-        : "plugin" in request
-          ? params.config.gateway?.controlUi?.enabled === false
-            ? "No public ClawHub plugin matched that exact name. Ask the operator to review the exact package with an authorized ClawHub account."
-            : "No public ClawHub plugin matched that exact name. Sign in to the Control UI and look up the exact package on the Plugins page with an authorized ClawHub account."
-          : "skill" in request
-            ? `No ClawHub skill named “${request.skill}” was found, so no card is shown. Check the exact reference, or search by capability instead.`
-            : `No ClawHub ${request.kind ?? "plugin or skill"} match was returned for “${request.query}”. Try a more specific capability name.`,
+    text: [
+      notice,
+      ...cards.map(
+        (card) =>
+          `${packageReference(card) ?? card.kind}: ${card.installed ? "Installed" : "Available to install"}.`,
+      ),
+    ]
+      .filter(Boolean)
+      .join("\n"),
   };
 }
 

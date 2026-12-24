@@ -225,7 +225,7 @@ describe("runMessageAction plugin dispatch", () => {
           : "openclaw skills install @maker/calendar --agent research";
       expect(headless.payload).toMatchObject({
         clawhub: null,
-        message: `Details\n\nThe Control UI is disabled. Before running this command, verify that the CLI uses the same ClawHub registry as the Gateway. If you cannot confirm it, stop and ask the operator.\n${command}`,
+        message: `Details\n\nThe Control UI is disabled. Run this command on the Gateway host using the Gateway’s profile. First verify that the CLI uses the same ClawHub registry as the Gateway. If you cannot confirm it, stop and ask the operator.\n${command}`,
       });
       expect(JSON.stringify(headless.payload)).not.toContain("private-registry.example");
       expect(headless.payload).not.toMatchObject({
