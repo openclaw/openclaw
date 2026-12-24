@@ -306,7 +306,14 @@ async function resolveClawHubReply(
   input: MessageActionInput,
   request: unknown,
   delivery: "cards" | "links",
+  dryRun: boolean,
 ) {
+  if (dryRun) {
+    const assertCurrent = captureMessageDeliveryAuthority(input);
+    assertCurrent();
+    await input.messageActionAuthorization?.deliveryAttempt?.prepare?.();
+    assertCurrent();
+  }
   const { resolveClawHubRecommendations } = await loadClawHubRecommendations();
   const agentId = input.agentId ?? resolveDefaultAgentId(input.cfg);
   const found = await resolveClawHubRecommendations({
@@ -346,6 +353,7 @@ async function handleInternalSourceReplySendAction(
         INTERNAL_MESSAGE_CHANNEL
         ? "cards"
         : "links",
+      dryRun,
     );
   }
   const mediaSources = collectActionMediaSourceHints(params, [], { structuredAttachments: "all" });
@@ -751,6 +759,7 @@ export async function runMessageAction(
                 { ...context.input, agentId: resolvedAgentId },
                 offer,
                 "links",
+                context.dryRun,
               );
         if (recommendations && !context.dryRun) {
           await beforeMessageDeliveryAttempt(context.input, "after-lookup");

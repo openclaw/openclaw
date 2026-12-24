@@ -138,6 +138,51 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
+  it.each(["external", "current"] as const)(
+    "checks scheduled %s previews without starting a delivery",
+    async (route) => {
+      registerGatewaySender();
+      const current = route === "current";
+      const toolContext = {
+        currentChannelProvider: current ? "otherchat" : "gatewaychat",
+        currentChannelId: "channel:123",
+      };
+      const prepare = vi.fn(async () => {}).mockRejectedValueOnce(new Error("delivery changed"));
+      const beforeAttempt = vi.fn(async () => {});
+      clawhub.detail.mockResolvedValue({
+        packageName: "@maker/calendar",
+        displayName: "Calendar",
+        family: "code-plugin",
+        isOfficial: true,
+        categories: [],
+      });
+      const preview = () =>
+        runMessageAction({
+          cfg: createEnabledMessageActionConfig("gatewaychat"),
+          action: "send",
+          dryRun: true,
+          sessionKey: "agent:main:otherchat:direct:123",
+          sourceReplyDeliveryMode: "message_tool_only",
+          toolContext,
+          messageActionAuthorization: {
+            toolContext,
+            deliveryAttempt: { prepare, beforeAttempt, assertCurrent: () => {} },
+            scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
+          },
+          params: {
+            ...(current ? {} : { channel: "gatewaychat", target: "channel:123" }),
+            clawhub: { plugin: "@maker/calendar" },
+          },
+        });
+      await expect(preview()).rejects.toThrow("delivery changed");
+      expectUncalled(clawhub.detail, beforeAttempt);
+      await expect(preview()).resolves.toMatchObject({ dryRun: true });
+      expect(prepare).toHaveBeenCalledTimes(2);
+      expect(clawhub.detail).toHaveBeenCalledOnce();
+      expect(beforeAttempt).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps the scheduled reply receipt pending until ClawHub has resolved the offer", async () => {
     const gate = createLookupGate();
     const order: string[] = [];

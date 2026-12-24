@@ -135,8 +135,9 @@ Ask them to confirm the release, review files, integrations, automations and
 permissions, and click **Add** themselves.
 
 If the Control UI is disabled, `openclaw templates add` cannot pin a registry
-release. For a pinned request, explain that limitation and ask the operator to
-use the versioned Control UI details page; don't offer an unversioned command.
+release. For a pinned request, explain that an administrator must first make the
+Control UI available on that Gateway. The user can then review the exact release
+on its versioned details page. Don't offer an unversioned command.
 For an unpinned request only, the operator can review and run
 `openclaw templates add @publisher/slug` after confirming the same registry and
 that no local path shadows the package. If Templates are disabled, ask the
