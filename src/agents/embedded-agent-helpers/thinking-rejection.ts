@@ -18,28 +18,37 @@ const EFFORT_CONTROL =
   /(?<![\w./-])(?:think(?:ing)?(?:[._]|\s+)(?:value|level|budget)|(?:chat_template_kwargs\.)?reasoning(?:[._]|\s+)(?:effort|level|budget))(?![\w/-]|\.[\w/-])/i;
 const SUMMARY = /\b(?:(?:reasoning|thinking)(?:[._]|\s+))?summar(?:y|ies)\b/i;
 
+function explicitlyRejectsEffort(text: string) {
+  const requirement =
+    /\b(?:requires reasoning|reasoning (?:is (?:mandatory|required)|cannot be disabled))\b/i;
+  if (requirement.test(text)) {
+    return true;
+  }
+  const effort = text.search(EFFORT_CONTROL);
+  if (effort < 0) {
+    return false;
+  }
+  // "Invalid effort for summaries" rejects effort. "Summary is invalid
+  // for this effort" rejects the summary instead.
+  return (
+    /\b(?:unsupported|invalid|unrecognized)(?:\s+(?:value for|field|parameter))?[\s:'"`]*$/i.test(
+      text.slice(0, effort),
+    ) ||
+    /\b(?:not allowed|not supported|unsupported|invalid|unrecognized)\b/i.test(text.slice(effort))
+  );
+}
+
 function withoutSummaryConstraints(message: string) {
   if (!SUMMARY.test(message)) {
     return message;
   }
-  // A fresh reasoning subject can introduce its own requirement even
-  // when the provider separates the two clauses without punctuation.
+  // A summary can mention an effort without rejecting it. Check both
+  // sides of the summary subject for a requirement on reasoning itself.
   return message
-    .split(/(?<=[.!?,;])\s+|\s+(?=reasoning\s+(?:is|cannot)\b)/i)
-    .filter((part) => {
-      const summary = part.search(SUMMARY);
-      if (summary < 0) {
-        return true;
-      }
-      // "Unsupported effort for summaries" rejects effort. A summary
-      // requirement can mention effort without rejecting it.
-      const beforeSummary = part.slice(0, summary);
-      return (
-        isReasoningConstraintErrorMessage(beforeSummary) ||
-        (EFFORT_CONTROL.test(beforeSummary) &&
-          /\b(?:unsupported|invalid|unrecognized|not allowed|not supported)\b/i.test(beforeSummary))
-      );
-    })
+    .split(/(?<=[.!?,;])\s+/)
+    .flatMap((part) =>
+      SUMMARY.test(part) ? part.split(SUMMARY).filter(explicitlyRejectsEffort) : part,
+    )
     .join(" ");
 }
 

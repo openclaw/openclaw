@@ -651,6 +651,24 @@ it.each([
     },
   ],
   [
+    "proxy validation masking an upstream response failure",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [
+          {
+            details: {
+              status: 400,
+              response: { status: 503 },
+              message: "Invalid reasoning_effort",
+            },
+          },
+        ],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
     "proxy status with a numeric upstream error",
     {
       second: {

@@ -76,6 +76,7 @@ describe("pickFallbackThinkingLevel", () => {
             fc.constantFrom(400, 422, 401, 429, 503),
             fc.constantFrom("attempt", "details", "error"),
             fc.constantFrom("status", "statusCode"),
+            fc.boolean(),
           ),
           { minLength: 1, maxLength: 4 },
         ),
@@ -88,14 +89,20 @@ describe("pickFallbackThinkingLevel", () => {
             message: "Unsupported value. Supported values are: low.",
             param,
           };
-          for (const [status, source, field] of statuses.toReversed()) {
+          for (const [status, source, field, response] of statuses.toReversed()) {
             const details: Record<string, unknown> = { error };
             const attempt: Record<string, unknown> = { details };
             if (source !== "attempt") {
               attempt.status = 400;
             }
             const targets = { attempt, details, error };
-            targets[source][field] = status;
+            // A validation wrapper can share a record with the upstream response.
+            Object.assign(
+              targets[source],
+              response
+                ? { status: 400, response: { [field]: status } }
+                : { [field]: status, response: { statusCode: 422 } },
+            );
             error = { message, trace: "x".repeat(size), attempts: [{ status: 503 }, attempt] };
           }
           const projection = projectProviderError({
@@ -177,19 +184,48 @@ describe("pickFallbackThinkingLevel", () => {
   });
 
   it.each([
+    { status: 400, response: { status: 503 } },
+    { status: 200, statusCode: 429 },
+    { status: 401, response: { statusCode: 422 } },
+  ])("keeps an upstream HTTP failure on the matching response body (%j)", (fields) => {
+    const message = "Unsupported reasoning_effort. Supported values are: low.";
+    const attempt = { status: 400, details: { message } };
+    for (const body of [
+      { ...fields, error: { message, attempts: [attempt] } },
+      { error: { ...fields, message } },
+    ]) {
+      const projected = projectProviderError({ status: 400, message, body });
+      for (const failure of [
+        { message: "400 " + JSON.stringify(body) },
+        captureApiRejection("400 " + message, JSON.stringify(body)),
+        captureApiRejection(projected.errorMessage, projected),
+      ]) {
+        expect(resolveThinkingRetry({ ...failure, attempted: new Set(["high"]) })).toBeUndefined();
+      }
+    }
+  });
+
+  it.each([
     [{ status: 429 }, undefined],
     [{ statusCode: 503 }, undefined],
     [{ response: { status: 502 } }, undefined],
+    [{ status: 400, response: { status: 503 } }, undefined],
+    [{ status: 422, statusCode: 429 }, undefined],
+    [{ status: 503, response: { statusCode: 400 } }, undefined],
+    [{ status: 400, response: { statusCode: 422 } }, "low"],
     [{ status: 422 }, "low"],
   ] as const)("respects the SDK error status %j when the message omits it", (fields, expected) => {
     const message = "Unsupported value. Supported values are: low.";
     const error = Object.assign(new Error(message), { param: "reasoning.effort", ...fields });
-    expect(
-      pickFallbackThinkingLevel({
-        ...captureApiRejection(message, error),
-        attempted: new Set(["high"]),
-      }),
-    ).toBe(expected);
+    const projected = projectProviderError(error);
+    for (const failure of [
+      captureApiRejection(message, error),
+      captureApiRejection(projected.errorMessage, projected),
+    ]) {
+      expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe(
+        expected,
+      );
+    }
   });
 
   it.each([
@@ -358,6 +394,8 @@ describe("pickFallbackThinkingLevel", () => {
     ["service_tier", "Reasoning is required", undefined],
     ["reasoning", "Reasoning summaries cannot be disabled", undefined],
     ["thinking", "This endpoint requires reasoning summaries", undefined],
+    ["reasoning", "This model requires reasoning.summary, not reasoning effort.", undefined],
+    ["reasoning.summary", "This model requires reasoning.", undefined],
     ["reasoning", "Reasoning is mandatory", "minimal"],
     ["reasoning.effort", "Reasoning cannot be disabled", "minimal"],
     ["reasoning.enabled", "Reasoning is required", "minimal"],
@@ -390,6 +428,8 @@ describe("pickFallbackThinkingLevel", () => {
     "The 'reasoning.effort' parameter is not supported",
     "Reasoning summaries cannot be disabled for models with reasoning effort enabled",
     "Reasoning summaries are not supported for this reasoning effort.",
+    "Reasoning summaries are unsupported for this reasoning effort. Supported values are: low.",
+    "The provided summary is invalid for this reasoning effort. Supported values are: low.",
     "The summary is not supported with this reasoning effort.",
     "Models with reasoning effort enabled require reasoning summaries. Supported values are: low.",
     "429 Rate limit exceeded for reasoning effort. Supported values are: low.",
@@ -420,6 +460,10 @@ describe("pickFallbackThinkingLevel", () => {
     "Reasoning is required, while reasoning summaries are optional.",
     "Reasoning is required while reasoning summaries are optional.",
     "Reasoning summaries are optional but reasoning is required.",
+    "Reasoning summaries are optional but this model requires reasoning.",
+    "This model requires reasoning but reasoning summaries are optional.",
+    "Reasoning summaries are optional but reasoning cannot be disabled.",
+    "Reasoning summaries are optional but reasoning effort 'off' is not supported.",
     "Reasoning is required, even when reasoning summaries are disabled. Unsupported reasoning effort 'off'.",
     "Invalid value for 'reasoning.effort' with reasoning summaries enabled.",
     "Reasoning effort 'off' is not supported with reasoning summaries.",

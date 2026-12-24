@@ -10,6 +10,7 @@ import {
 } from "./credential-redaction.js";
 import {
   captureApiRejection,
+  rejectionStatus,
   replayedProviderFailure,
   rememberProviderFailure,
 } from "./provider-failure.js";
@@ -211,7 +212,7 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal) {
   // formatter has to omit the entire body. Never keep the SDK response.
   const diagnostic = asOptionalRecord(bodyValue) ?? body;
   const failure = captureApiRejection(providerMessage, {
-    status,
+    status: rejectionStatus(error),
     errorBody: diagnostic,
     errorCode,
     errorType,

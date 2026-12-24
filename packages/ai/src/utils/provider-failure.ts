@@ -113,13 +113,18 @@ export function apiErrorInfo(
   purpose: ErrorDetailPurpose = "display",
 ) {
   let payload = initialPayload;
-  let attemptStatus: number | undefined;
+  const statuses: unknown[] = [];
   const httpCode = status === undefined ? undefined : String(status);
   const maxDepth = 4;
   for (let depth = 0; depth <= maxDepth; depth++) {
+    const error = asOptionalRecord(payload.error);
+    if (purpose === "rejection") {
+      // A proxy can put the upstream status on its body, its error, or
+      // the selected attempt. Ignore failures from superseded attempts.
+      statuses.push(rejectionStatus(payload), rejectionStatus(error));
+    }
     const attempts: unknown =
-      asOptionalRecord(payload.error)?.attempts ??
-      (purpose === "rejection" ? payload.attempts : undefined);
+      error?.attempts ?? (purpose === "rejection" ? payload.attempts : undefined);
     const finalAttempt = Array.isArray(attempts) ? asOptionalRecord(attempts.at(-1)) : undefined;
     if (!finalAttempt || depth === maxDepth) {
       // Display can use a wrapper. A retry cannot borrow its offer when
@@ -135,23 +140,10 @@ export function apiErrorInfo(
     }
     payload =
       typeof details === "string" ? { message: details } : (asOptionalRecord(details) ?? {});
-    // An attempt and its details may each report an HTTP failure. A nested
-    // 400 cannot undo a transient status anywhere on the selected path.
-    const statuses =
-      purpose === "rejection"
-        ? [
-            rejectionStatus(finalAttempt),
-            rejectionStatus(payload),
-            rejectionStatus(asOptionalRecord(payload.error)),
-          ]
-        : [finalAttempt.status];
-    for (const candidate of statuses) {
-      if (isErrorStatus(candidate) && !isNonValidationStatus(attemptStatus)) {
-        attemptStatus = candidate;
-      }
-    }
+    statuses.push(purpose === "rejection" ? rejectionStatus(finalAttempt) : finalAttempt.status);
   }
 
+  const attemptStatus = selectFailureStatus(statuses);
   const error = asOptionalRecord(payload.error);
   const errorCode = readStringField(error, "code");
   const errorType = readStringField(error, "type");
@@ -185,6 +177,13 @@ export function apiErrorInfo(
 
 function isErrorStatus(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 400 && value <= 599;
+}
+
+// Keep the last validation status only if the selected path contains no
+// conflicting HTTP error. A nested 400 cannot undo a transient failure.
+function selectFailureStatus(statuses: unknown[]) {
+  const errors = statuses.filter(isErrorStatus);
+  return errors.find(isNonValidationStatus) ?? errors.at(-1);
 }
 
 export function isNonValidationStatus(status: number | undefined): boolean {
@@ -246,6 +245,15 @@ export function rememberProviderFailure(
   failure: ApiRejection,
 ): ProviderErrorProjection {
   const detail = failure.rejection;
+  // Plain connection errors have no response facts to carry across copies.
+  if (
+    !detail &&
+    failure.status === undefined &&
+    target.retryAfterMs === undefined &&
+    !target.errorBody
+  ) {
+    return target;
+  }
   const label = (value?: string) => value && truncateUtf16Safe(value, 256);
   const rejection =
     detail &&
@@ -269,11 +277,15 @@ export function rememberProviderFailure(
   return target;
 }
 
-function rejectionStatus(body?: Record<string, unknown>) {
+export function rejectionStatus(body?: Record<string, unknown>) {
   const response = asOptionalRecord(body?.response);
-  return [body?.status, body?.statusCode, response?.status, response?.statusCode].find(
-    (value): value is number =>
-      typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599,
+  const statuses = [body?.status, body?.statusCode, response?.status, response?.statusCode];
+  return (
+    selectFailureStatus(statuses) ??
+    statuses.find(
+      (value): value is number =>
+        typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599,
+    )
   );
 }
 
@@ -327,7 +339,7 @@ export function captureApiRejection(
     }
     const outer = asOptionalRecord(body.error) ?? body;
     const proxy = outer.attempts !== undefined;
-    const info = apiErrorInfo(proxy ? { error: outer } : body, undefined, "rejection");
+    const info = apiErrorInfo(body, undefined, "rejection");
     const wrapped = proxy && readStringField(outer, "message");
     // Responses adds the provider code to error and response.failed events.
     // Match only that diagnostic's code so a different error cannot supply the field.
@@ -347,7 +359,13 @@ export function captureApiRejection(
         result.status = bodyStatus;
       }
     }
-    if (!proxy && !info.param && !info.code && !info.type) {
+    if (
+      !proxy &&
+      !info.param &&
+      !info.code &&
+      !info.type &&
+      !isNonValidationStatus(info.upstreamStatus)
+    ) {
       continue;
     }
     // A matching SDK body and exception can each supply a missing field.
@@ -356,9 +374,10 @@ export function captureApiRejection(
     const param = prior?.param ?? info.param;
     const code = prior?.code ?? info.code ?? (proxy ? undefined : result.errorCode);
     const type = prior?.type ?? info.type ?? (proxy ? undefined : result.errorType);
+    const upstreamStatus = selectFailureStatus([prior?.upstreamStatus, info.upstreamStatus]);
     result.rejection = {
       message: info.message ?? "",
-      ...(info.upstreamStatus === undefined ? {} : { upstreamStatus: info.upstreamStatus }),
+      ...(upstreamStatus === undefined ? {} : { upstreamStatus }),
       ...(param ? { param } : {}),
       ...(code ? { code } : {}),
       ...(type && type !== code ? { type } : {}),
