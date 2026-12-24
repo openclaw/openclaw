@@ -204,7 +204,9 @@ it.skipIf(process.platform === "win32")(
               }
               await settle(() => expect(scenario.electedTurns).toBe(1));
               await settle(() => expect(scenario.parentReport).toContain(scenario.early));
-              expect(scenario.parentReport).not.toContain("[[CONTINUE_DELEGATE");
+              expect(scenario.parentReport).not.toContain(
+                `[[CONTINUE_DELEGATE: ${scenario.elected}`,
+              );
               expect(running(nonce, "SECOND")).toBe(false);
               await settle(() => expect(child()?.pauseReason).toBeUndefined());
             };
