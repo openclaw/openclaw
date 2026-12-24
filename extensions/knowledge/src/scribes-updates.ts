@@ -110,18 +110,14 @@ export function updateNotice(
   if (scribe.id === "conversations" && next.includes(KEEP_CAUGHT_UP)) {
     const switchMode = button(
       "Keep caught up",
-      async () => {
+      () => {
         switchMode.disabled = true;
-        try {
-          await updateScribe(ui.s.context.host, snapshot, job, agentId, { runMessage: next });
-          if (job.enabled) {
-            await runScribeNow(ui.s.context.host, job);
-          }
-        } catch (error) {
-          ui.announce(ui.errorText(error));
-        } finally {
-          await ui.load();
-        }
+        void updateScribe(ui.s.context.host, snapshot, job, agentId, { runMessage: next })
+          .then(() => (job.enabled ? runScribeNow(ui.s.context.host, job) : undefined))
+          .finally(() => {
+            void ui.load();
+          })
+          .catch((error: unknown) => ui.announce(ui.errorText(error)));
       },
       "knowledge-button knowledge-small",
     );
