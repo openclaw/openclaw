@@ -657,7 +657,7 @@ async function runCronIsolatedAgentTurnInTrace(
                   : undefined;
               return prepared.context.withRunSession({
                 status: "error",
-                error: terminalAuthRecovery && signIn ? signIn : error,
+                error: terminalAuthRecovery && signIn && !failover?.attempts ? signIn : error,
                 failureNotificationDetail: interruptedByRestart
                   ? undefined
                   : resolveCronRecoveryFailureDetail(recoveryClassification),

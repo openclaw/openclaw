@@ -536,7 +536,7 @@ export function enqueueSessionEventForHost(
           const signIn = cronSignInMessage(terminalAuthRecovery);
           if (signIn) {
             errorReason = "auth_permanent";
-            failure = signIn;
+            failure = failover.attempts ? failover.message : signIn;
           }
           if (errorReason === "auth" || errorReason === "auth_permanent") {
             automationResult = { ...automationResult, terminalAuthRecovery };
