@@ -195,6 +195,7 @@ export async function backupDoctorPostgresMigration(
     await prunePostgresSchemaCaptures(config, {
       ...anchor,
       directoryPrefix: prefix,
+      signal,
       assertCurrent,
       dropped: pruned,
       retained: inventory,

@@ -315,6 +315,7 @@ export async function pruneOrphanedPostgresCaptures(
     storeId: string;
     namespace: string;
     directoryPrefix: string;
+    signal?: AbortSignal;
     assertCurrent: () => void | Promise<void>;
     dropped?: string[];
     retained?: Map<string, string>;
@@ -328,6 +329,7 @@ export async function pruneOrphanedPostgresCaptures(
   const dropped = params.dropped ?? [];
   const prefixHash = createHash("sha256").update(params.directoryPrefix).digest("hex");
   for (const { schema, note } of marked.rows) {
+    params.signal?.throwIfAborted();
     if (schema === params.namespace) {
       continue;
     }
@@ -358,6 +360,7 @@ export async function pruneOrphanedPostgresCaptures(
       const meta = await client
         .query<{ store_id: string }>(`SELECT store_id FROM "${schema}".openclaw_schema_meta`)
         .catch((error: unknown) => {
+          params.signal?.throwIfAborted();
           if (existing) {
             return undefined;
           }

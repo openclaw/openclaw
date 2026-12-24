@@ -933,13 +933,13 @@ it.skipIf(!connection)("protects the original schema even if its directory was m
   }),
 );
 
-it.skipIf(!connection)(
-  "interrupts a blocked historical capture read before releasing the lock",
-  () =>
+it.skipIf(!connection).each(["openclaw_schema_meta", "workboard_cards"])(
+  "interrupts a blocked historical capture read before releasing the lock (%s)",
+  (relation) =>
     withSeededWorkboard(async (seeded) => {
       const old = await captureDoctorServer(seeded);
       await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
-      const table = `"${old.schema}".workboard_cards`;
+      const table = `"${old.schema}".${relation}`;
       const controller = new AbortController();
       const interrupted = new Error("Doctor interrupted");
       const scope = createSqliteReadOnlyWorkerScope({
