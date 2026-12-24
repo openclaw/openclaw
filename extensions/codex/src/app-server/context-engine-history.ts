@@ -98,8 +98,7 @@ export async function prepareCodexContextEngineHistory(params: {
   recordSwitch?: (record: ContextHandoffRecord | undefined) => void;
   /** Rows recorded outside the reused native thread since its last covered turn. */
   missedHistory?: (messages: AgentMessage[]) => AgentMessage[] | undefined;
-  /** Whether the saved results of these missed calls are all final. */
-  areToolCallsSettled: (calls: ReadonlySet<string>) => Promise<boolean>;
+  canShortenToolResults: (calls: ReadonlySet<string>) => Promise<boolean>;
   baseDeveloperInstructions: string;
   assertCurrent: () => void;
 }) {
@@ -169,8 +168,7 @@ export async function prepareCodexContextEngineHistory(params: {
         error instanceof CodexContextAttachmentError
           ? omitLargeCodexToolResults(seedMessages)
           : undefined;
-      // A failed read keeps the allowance error: any other one starts a turn without these rows.
-      if (!omitted || !(await params.areToolCallsSettled(omitted.calls).catch(() => false))) {
+      if (!omitted || !(await params.canShortenToolResults(omitted.calls).catch(() => false))) {
         throw error;
       }
       return await buildSeed(omitted.messages, { attachments: false });

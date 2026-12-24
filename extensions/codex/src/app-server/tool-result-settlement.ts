@@ -1,83 +1,114 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readSessionTranscriptVisibleMessageDelta } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   resolveCodexHistoryTarget,
   type CodexMirroredSessionHistoryTarget,
 } from "./session-history.js";
 
+type ToolResultMessage = Extract<AgentMessage, { role: "toolResult" }>;
+
 const RECEIPT_PAGE_BYTES = 4 * 1024 * 1024;
 const MAX_RECEIPT_BYTES = 64 * 1024 * 1024;
-/** Truncated details list at most this many of their original keys. */
-const MAX_LISTED_DETAIL_KEYS = 40;
+const MAX_REPLAYED_RESULT_CHARS = 8_000;
+const SHORTENED_RESULT_EDGE_CHARS = 1_000;
 const DISPATCH_TOOLS = new Set(["dispatch_action", "tool_call"]);
-const UNSETTLED_REASONS = new Set<unknown>(["missing_tool_result", "outcome-unknown"]);
-const UNSETTLED_STATUSES = new Set<unknown>([
-  "running",
-  "started",
-  "queued",
-  "pending",
-  "approval-pending",
-  "skipped",
-  "waiting",
-  "inProgress",
-  "in_progress",
-  "interrupted",
-  "unknown",
-  "accepted",
-  "yielded",
-  "already_pending",
+const CONTENT_TOOLS = new Set<unknown>([
+  "ls",
+  "memory_get",
+  "memory_search",
+  "pdf",
+  "read",
+  "skills_read",
+  "web_fetch",
+  "web_search",
+  "x_search",
 ]);
+const COMMAND_TOOLS = new Set<unknown>(["bash", "exec", "process"]);
+const PROCESS_NOTE_TOOLS = new Set<unknown>(["exec", "process"]);
+const PROCESS_NOTES = [
+  ["Still running: pid ", "their later output is discarded."],
+  ["OpenClaw could not confirm that every process", "for long-running services."],
+] as const;
 
-/** Fields that mark a receipt unfinished and are lost when its details are saved truncated. */
-const UNSETTLED_KEYS = ["reason", "sentBeforeError", "pending"];
-
-function isUnsettled(details: Record<string, unknown> | undefined): boolean {
-  return (
-    UNSETTLED_STATUSES.has(details?.status) ||
-    UNSETTLED_REASONS.has(details?.reason) ||
-    details?.sentBeforeError === true ||
-    (Array.isArray(details?.pending) && details.pending.length > 0)
-  );
+export function resolveToolResultCut(message: ToolResultMessage) {
+  const text = message.content
+    .flatMap((part) => (part.type === "text" ? [part.text] : []))
+    .join("\n");
+  if (text.length <= MAX_REPLAYED_RESULT_CHARS) {
+    return undefined;
+  }
+  return {
+    text,
+    start: sliceUtf16Safe(text, 0, SHORTENED_RESULT_EDGE_CHARS).length,
+    end: text.length - sliceUtf16Safe(text, -SHORTENED_RESULT_EDGE_CHARS).length,
+  };
 }
 
-/** Takes the saved result: model history has already dropped its details. */
-export function isSettledToolResult(
-  message: Extract<AgentMessage, { role: "toolResult" }>,
-): boolean {
+function cutsProcessNote(message: ToolResultMessage): boolean {
+  const cut = resolveToolResultCut(message);
+  if (!cut) {
+    return false;
+  }
+  return PROCESS_NOTES.some(([first, last]) => {
+    let from = cut.text.indexOf(first);
+    while (from !== -1 && from < cut.end) {
+      const close = cut.text.indexOf(last, from);
+      const to = close === -1 ? cut.text.length : close + last.length;
+      if (to > cut.start) {
+        return true;
+      }
+      from = cut.text.indexOf(first, to);
+    }
+    return false;
+  });
+}
+
+function resolveReceipt(message: ToolResultMessage) {
   const details = asOptionalRecord(message.details);
+  if (!DISPATCH_TOOLS.has(message.toolName)) {
+    return { toolName: message.toolName, details };
+  }
+  return {
+    toolName: asOptionalRecord(details?.tool)?.name,
+    details: asOptionalRecord(asOptionalRecord(details?.result)?.details),
+  };
+}
+
+export function canShortenToolResult(message: ToolResultMessage): boolean {
+  const { toolName, details } = resolveReceipt(message);
   const output = asOptionalRecord(asOptionalRecord(Reflect.get(message, "__openclaw"))?.toolOutput);
+  const status = details?.status;
   if (
-    isUnsettled(details) ||
+    output?.outcome === "unknown" ||
     details?.openclawSyntheticMissingToolResult === true ||
-    output?.outcome === "unknown"
+    details?.reason !== undefined ||
+    (typeof status === "string" &&
+      status !== "completed" &&
+      status !== "failed" &&
+      !(status === "ok" && CONTENT_TOOLS.has(toolName)))
   ) {
     return false;
   }
-  const dispatched = DISPATCH_TOOLS.has(message.toolName);
-  if (details?.persistedDetailsTruncated === true) {
-    // Oversized details are saved without these fields or the dispatched target's receipt.
-    const keys = details.originalDetailKeys;
-    return (
-      !dispatched &&
-      Array.isArray(keys) &&
-      keys.length < MAX_LISTED_DETAIL_KEYS &&
-      !UNSETTLED_KEYS.some((key) => keys.includes(key))
-    );
+  if (CONTENT_TOOLS.has(toolName)) {
+    return true;
   }
-  return !(dispatched && isUnsettled(asOptionalRecord(asOptionalRecord(details?.result)?.details)));
+  const detailKeys = details?.originalDetailKeys;
+  return (
+    COMMAND_TOOLS.has(toolName) &&
+    !(details?.persistedDetailsTruncated === true && status === undefined) &&
+    details?.sessions === undefined &&
+    !(Array.isArray(detailKeys) && detailKeys.includes("sessions")) &&
+    !(PROCESS_NOTE_TOOLS.has(toolName) && cutsProcessNote(message))
+  );
 }
 
-/** Ids can be reused by other turns, so a call is its id and the time of the message that made it. */
 export function codexToolCallKey(message: AgentMessage, id: string): string {
   return `${message.timestamp}:${id}`;
 }
 
-/**
- * Whether every saved result of these calls is final. Replay keeps one result per call, so a
- * later conflicting one is only visible here.
- */
-export async function areCodexToolCallsSettled(
+export async function canShortenCodexToolResults(
   target: CodexMirroredSessionHistoryTarget,
   calls: ReadonlySet<string>,
 ): Promise<boolean> {
@@ -86,7 +117,7 @@ export async function areCodexToolCallsSettled(
     return false;
   }
   const open = new Map<string, string>();
-  const settled = new Set<string>();
+  const checked = new Set<string>();
   let cursor: string | undefined;
   let maxBytes = RECEIPT_PAGE_BYTES;
   while (maxBytes <= MAX_RECEIPT_BYTES) {
@@ -114,15 +145,15 @@ export async function areCodexToolCallsSettled(
       } else if (message.role === "toolResult") {
         const call = open.get(message.toolCallId);
         if (call) {
-          if (!isSettledToolResult(message)) {
+          if (!canShortenToolResult(message)) {
             return false;
           }
-          settled.add(call);
+          checked.add(call);
         }
       }
     }
     if (!page.hasMore) {
-      return settled.size === calls.size;
+      return checked.size === calls.size;
     }
     cursor = page.cursor;
     maxBytes = page.requiredBytes ?? RECEIPT_PAGE_BYTES;

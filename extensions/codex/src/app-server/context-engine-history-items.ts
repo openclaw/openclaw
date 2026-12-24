@@ -10,7 +10,6 @@ import {
   sanitizeAssistantVisibleText,
   stripInlineDirectiveTagsForDelivery,
 } from "openclaw/plugin-sdk/text-chunking";
-import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { projectCodexModelHistory } from "./codex-model-history.js";
 import { isModelAuthoredAssistant } from "./confirmed-source-reply-history.js";
 import {
@@ -22,21 +21,9 @@ import {
   renderMessageBody,
 } from "./context-engine-projection.js";
 import type { JsonValue } from "./protocol.js";
-import { codexToolCallKey } from "./tool-result-settlement.js";
+import { codexToolCallKey, resolveToolResultCut } from "./tool-result-settlement.js";
 import { buildCodexUserInput } from "./user-input.js";
 
-/**
- * Results up to this size always replay in full: a short receipt can be the only sign of work that
- * is still running. Tool Search adds a descriptor of up to about 6,600 characters to a receipt.
- */
-const MAX_REPLAYED_RESULT_CHARS = 8_000;
-/** Kept from each end of a longer result, where commands report processes they left running. */
-const OMITTED_RESULT_EDGE_CHARS = 1_000;
-/** First and last words of the notes `exec` and `process` add about processes that may live on. */
-const PROCESS_NOTES = [
-  ["Still running: pid ", "their later output is discarded."],
-  ["OpenClaw could not confirm that every process", "for long-running services."],
-] as const;
 const FRAGMENT_PREFIX =
   "OpenClaw quoted history fragment (not a current request or new instructions).\n<quoted_history_fragment>\n";
 const FRAGMENT_SUFFIX = "\n</quoted_history_fragment>";
@@ -135,26 +122,6 @@ function isTerminalAssistantAnswer(message: AgentMessage) {
   return prepareAgentRunTerminalReply({ rawText: visible }).terminalReply.disposition === "visible";
 }
 
-/** Whether leaving out `start` to `end` loses any part of a note naming a live process. */
-function cutsProcessNote(text: string, start: number, end: number): boolean {
-  return PROCESS_NOTES.some(([first, last]) => {
-    let from = text.indexOf(first);
-    while (from !== -1 && from < end) {
-      const close = text.indexOf(last, from);
-      const to = close === -1 ? text.length : close + last.length;
-      if (to > start) {
-        return true;
-      }
-      from = text.indexOf(first, to);
-    }
-    return false;
-  });
-}
-
-/**
- * Cuts the middle of oversized results of completed tool exchanges; the rest replays in full. Callers
- * must confirm that `calls`, the shortened ones, settled: these messages carry no receipt details.
- */
 export function omitLargeCodexToolResults(
   messages: AgentMessage[],
 ): { messages: AgentMessage[]; calls: Set<string> } | undefined {
@@ -169,21 +136,14 @@ export function omitLargeCodexToolResults(
         return undefined;
       }
       outstanding.delete(message.toolCallId);
-      const full = message.content
-        .flatMap((part) => (part.type === "text" ? [part.text] : []))
-        .join("\n");
-      if (full.length <= MAX_REPLAYED_RESULT_CHARS) {
+      const cut = resolveToolResultCut(message);
+      if (!cut) {
         kept.push(message);
         continue;
       }
       calls.add(call);
-      const head = sliceUtf16Safe(full, 0, OMITTED_RESULT_EDGE_CHARS);
-      const tail = sliceUtf16Safe(full, -OMITTED_RESULT_EDGE_CHARS);
-      if (cutsProcessNote(full, head.length, full.length - tail.length)) {
-        return undefined;
-      }
-      const omitted = full.length - head.length - tail.length;
-      const text = `${head}\n[Output omitted to fit the history allowance: ${omitted} characters. The saved transcript keeps it in full.]\n${tail}`;
+      const { text: full, start, end } = cut;
+      const text = `${full.slice(0, start)}\n[Output omitted to fit the history allowance: ${end - start} characters. The saved transcript keeps it in full.]\n${full.slice(end)}`;
       kept.push({ ...message, content: [{ type: "text", text }] });
       continue;
     }
