@@ -33,6 +33,8 @@ async function load(root) {
   // The measured login-list owner only needs the exact comparator, not manifest discovery.
   const choices = source.choices
     .slice(0, source.choices.indexOf(marker))
+    // Expose the private owner only in this synthetic module; older roots already export it.
+    .replace(/^function listProviderLoginOptions\(/m, "export function listProviderLoginOptions(")
     .replace(/^import[\s\S]*?;\n/gm, "");
   const code = stripTypeScriptTypes(`${source.identities}\n${source.order}\n${choices}`);
   assert(!/^import /m.test(code), "owner imports changed; review extraction");

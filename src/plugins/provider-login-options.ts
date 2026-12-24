@@ -79,7 +79,7 @@ export function isProviderCliLoginChoiceStartable(choice: ProviderAuthChoiceMeta
   );
 }
 
-export function listProviderLoginOptions(
+function listProviderLoginOptions(
   choices: readonly ProviderAuthChoiceMetadata[],
 ): ProviderLoginOption[] {
   return (

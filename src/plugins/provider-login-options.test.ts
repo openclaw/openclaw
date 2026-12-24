@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeProviderAuthChoices } from "./manifest-setup-normalizers.js";
+import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import type { ProviderAuthChoiceMetadata } from "./provider-auth-choices.js";
 import {
-  listProviderLoginOptions,
+  resolveModelProviderCapabilities,
   resolveProviderChannelLoginChoice,
 } from "./provider-login-options.js";
 
@@ -27,6 +28,18 @@ function choice(overrides: Partial<ProviderAuthChoiceMetadata> = {}): ProviderAu
     channelLogin: {},
     ...overrides,
   };
+}
+
+function loginOptions(choices: readonly ProviderAuthChoiceMetadata[]) {
+  declarations.read.mockReturnValue(choices);
+  return resolveModelProviderCapabilities({
+    metadataSnapshot: createPluginMetadataSnapshotFixture({
+      plugins: [
+        { id: "demo", providers: ["demo"] },
+        { id: "meta", providers: ["meta"] },
+      ],
+    }),
+  }).capabilities.flatMap((capability) => capability.loginOptions ?? []);
 }
 
 describe("provider login choices", () => {
@@ -54,7 +67,7 @@ describe("provider login choices", () => {
       choice({ choiceId: "undetected", assistantVisibility: "detected-only" }),
       choice({ choiceId: "media", onboardingScopes: ["image-generation"] }),
     ];
-    const options = listProviderLoginOptions(choices);
+    const options = loginOptions(choices);
     expect(options).toMatchObject([
       { id: "demo/demo-device" },
       { id: "meta/muse-code", brandId: "meta", kind: "device-code", requiresSetup: true },
@@ -72,7 +85,7 @@ describe("provider login choices", () => {
       }),
       choice({ choiceId: "chatgpt", choiceLabel: "Sign in with ChatGPT", assistantPriority: -50 }),
     ]);
-    expect(listProviderLoginOptions(choices).map((option) => option.id)).toEqual([
+    expect(loginOptions(choices).map((option) => option.id)).toEqual([
       "demo/chatgpt",
       "demo/codex-device",
     ]);
