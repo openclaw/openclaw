@@ -8,13 +8,15 @@ import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import type { UpdateRunStepInput } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
+import {
+  reconcileBootPlugins,
+  reportPluginsNotLoaded,
+} from "../infra/update-run-plugin-warning.js";
 import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
 import {
   finishUpdateRunAsync,
   recordUpdateRunStepAsync,
-  refreshPluginsNotLoaded,
-  reportPluginsNotLoaded,
   reportReleaseCleanup,
 } from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
@@ -151,7 +153,7 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
         };
       }
       const { lastRun } = await getUpdateRunStatusAsync();
-      await refreshPluginsNotLoaded(listEnabledPluginsNotLoaded(), lastRun);
+      await reconcileBootPlugins(listEnabledPluginsNotLoaded(), step);
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
       if (
         lastRun?.after?.version === VERSION &&
@@ -206,10 +208,7 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       );
       await attachInstallerGitWrapper(trial.previous, prefix);
       await settleOwedServiceDefinition(trial.runId);
-      const pluginsNotLoaded = listEnabledPluginsNotLoaded();
-      if (pluginsNotLoaded.length > 0) {
-        await reportPluginsNotLoaded(pluginsNotLoaded, trial.runId);
-      }
+      await reportPluginsNotLoaded(listEnabledPluginsNotLoaded(), trial.runId);
     }
     if (!trial.reported) {
       trial.reported = true;

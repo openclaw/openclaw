@@ -11,6 +11,7 @@ import {
   UPDATE_OWED_STEP_HISTORY,
   type UpdateOwedStep,
 } from "./update-run-owed-step.js";
+import { selectEarlierPluginWarnings } from "./update-run-plugin-warning.js";
 import { getUpdateRunHistoryStatusAsync, listUpdateRunsAsync } from "./update-run-reader.js";
 import { isAcknowledgedAbandonedUpdateRun, toPublicUpdateRun } from "./update-run-record.js";
 
@@ -24,7 +25,7 @@ export function formatUpdateStatusInspectionError(error: unknown): string {
 
 export async function readUpdateRunStatusWithOwedSteps(
   onStatus: (status: UpdateRunStatus) => void,
-): Promise<UpdateRunStatus & { owedSteps?: UpdateOwedStep[] }> {
+): Promise<UpdateRunStatus & { owedSteps?: UpdateOwedStep[]; pluginWarnings?: string[] }> {
   let healed = false;
   const status = await readUpdateRunStatus(() => {
     healed = true;
@@ -33,12 +34,18 @@ export async function readUpdateRunStatusWithOwedSteps(
   if (!("lastRun" in status) || !status.lastRun) {
     return status;
   }
-  const owedSteps = await listUpdateRunsAsync(
+  const runs = await listUpdateRunsAsync(
     { limit: UPDATE_OWED_STEP_HISTORY },
     {},
     { current: healed },
-  ).then(selectUpdateOwedSteps, () => []);
-  return owedSteps.length ? { ...status, owedSteps } : status;
+  ).catch(() => []);
+  const owedSteps = selectUpdateOwedSteps(runs);
+  const pluginWarnings = selectEarlierPluginWarnings(runs);
+  return {
+    ...status,
+    ...(owedSteps.length ? { owedSteps } : {}),
+    ...(pluginWarnings.length ? { pluginWarnings } : {}),
+  };
 }
 
 type UpdateRunStatus = Awaited<ReturnType<typeof readUpdateRunStatus>>;

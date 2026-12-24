@@ -1412,14 +1412,14 @@ it("logs phases once and deduplicates preparation progress across the restart", 
 
 it("prints recorded warnings after a successful update", async () => {
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-  const detail = "Plugins not loaded after the update: broken.";
+  const detail = "Plugin broken did not load after the update.";
   runsGet.push(() => ({
     run: {
       status: "succeeded",
       phase: "finished",
       after: { version: VERSION },
       origin: {},
-      steps: [{ step: "warning:plugins-not-loaded", status: "completed", detail }],
+      steps: [{ step: "warning:plugin-not-loaded:broken", status: "completed", detail }],
     },
   }));
 

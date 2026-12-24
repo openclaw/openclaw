@@ -46,6 +46,10 @@ import { UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { selectUpdateOwedSteps } from "../infra/update-run-owed-step.js";
 import {
+  reportPluginsNotLoaded,
+  selectEarlierPluginWarnings,
+} from "../infra/update-run-plugin-warning.js";
+import {
   getUpdateRunAsync,
   getUpdateRunStatusAsync,
   listUpdateRunsAsync,
@@ -1653,7 +1657,8 @@ it.each([
       expect(updateRunWarningMessages(finished!.steps)).toEqual(
         status === "succeeded"
           ? [
-              "Run `openclaw plugins doctor` to see why these plugins did not load after the update: broken, too-old",
+              "Plugin broken did not load after the update. Run `openclaw plugins doctor` to see why.",
+              "Plugin too-old did not load after the update. Run `openclaw plugins doctor` to see why.",
             ]
           : [],
       );
@@ -1663,89 +1668,94 @@ it.each([
   },
 );
 
-it("keeps the diagnostic command when the plugin list exceeds the step text limit", async () => {
-  await useState("openclaw-trial-plugin-limit-");
+it.each([
+  { name: "clears repaired plugins", warned: ["a", "b"], failing: ["b"], left: ["b"] },
+  { name: "ignores a later failure of another plugin", warned: ["a"], failing: ["b"], left: [] },
+  { name: "adds no warning to a clean update", warned: [], failing: ["a"], left: [] },
+  {
+    name: "keeps warnings of another version",
+    warned: ["a"],
+    failing: [],
+    left: ["a"],
+    version: "0",
+  },
+  {
+    name: "keeps warnings of another build",
+    warned: ["a"],
+    failing: [],
+    left: ["a"],
+    buildId: "x",
+  },
+  {
+    name: "reaches past a same-version update",
+    warned: ["a"],
+    failing: ["a"],
+    left: ["a"],
+    noop: true,
+  },
+  { name: "clears past a same-version update", warned: ["a"], failing: [], left: [], noop: true },
+])("reconciles plugin warnings on a later boot: $name", async (test) => {
+  await useState("openclaw-trial-plugin-refresh-");
   openOpenClawStateDatabase({ env: process.env });
   const registry = createEmptyPluginRegistry();
-  for (let index = 0; index < 100; index += 1) {
-    registry.plugins.push(createPluginRecord({ id: `broken-plugin-${index}`, status: "error" }));
-  }
+  registry.plugins.push(
+    ...["a", "b"].map((id) =>
+      createPluginRecord({ id, status: test.failing.includes(id) ? "error" : "loaded" }),
+    ),
+  );
   setActivePluginRegistry(registry);
   try {
     const run = await writes.createUpdateRunAsync({ trigger: "cli" });
-    await writeTrial({
-      ...trialFor(run.runId, "committed"),
-      outcome: { status: "succeeded", at: Date.now() },
+    await writes.finishUpdateRunAsync(run.runId, {
+      status: "succeeded",
+      after: {
+        version: test.version ?? VERSION,
+        ...(test.buildId ? { buildId: test.buildId } : {}),
+      },
     });
-    const work = new AsyncWorkScope();
-    await work.run(bootReady);
+    await reportPluginsNotLoaded(test.warned, run.runId);
+    if (test.noop) {
+      const noop = await writes.createUpdateRunAsync({
+        trigger: "cli",
+        before: { version: VERSION },
+      });
+      await writes.finishUpdateRunAsync(noop.runId, {
+        status: "skipped",
+        reason: "already-current",
+      });
+    }
+    vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+      stdout: JSON.stringify(createPostCorePluginUpdateResult({ status: "ok", changed: false })),
+      stderr: "",
+      code: 0,
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
+    await bootReady();
     await Promise.all(backgroundWork);
-    await work.drain();
-    const [message] = updateRunWarningMessages((await getUpdateRunAsync(run.runId))!.steps);
-    expect(message).toContain("Run `openclaw plugins doctor` to see why");
-    expect(message).toContain("broken-plugin-0");
-    expect(message).not.toContain("broken-plugin-99");
+    const expected = test.left.map(
+      (id) =>
+        `Plugin ${id} did not load after the update. Run \`openclaw plugins doctor\` to see why.`,
+    );
+    expect(updateRunWarningMessages((await getUpdateRunAsync(run.runId))!.steps)).toEqual(expected);
+    expect(selectEarlierPluginWarnings(await listUpdateRunsAsync({ limit: 10 }))).toEqual(
+      test.noop ? expected : [],
+    );
   } finally {
     resetPluginRuntimeStateForTest();
   }
 });
 
 it.each([
-  { warned: true, broken: false },
-  { warned: true, broken: true },
-  { warned: false, broken: true },
+  { broken: true, activated: true, maintained: false },
+  { broken: true, activated: false, maintained: false },
+  { broken: false, activated: true, maintained: false },
+  { broken: true, activated: true, maintained: true },
+  { broken: false, activated: true, maintained: true },
 ])(
-  "refreshes the plugin warning on a later boot (warned=$warned, broken=$broken)",
-  async ({ warned, broken }) => {
-    await useState("openclaw-trial-plugin-refresh-");
-    openOpenClawStateDatabase({ env: process.env });
-    const registry = createEmptyPluginRegistry();
-    registry.plugins.push(
-      createPluginRecord({ id: "repaired", status: "loaded" }),
-      createPluginRecord({ id: "example", status: broken ? "error" : "loaded" }),
-    );
-    setActivePluginRegistry(registry);
-    try {
-      const run = await writes.createUpdateRunAsync({ trigger: "cli" });
-      await writes.finishUpdateRunAsync(run.runId, {
-        status: "succeeded",
-        after: { version: VERSION },
-      });
-      if (warned) {
-        await writes.reportPluginsNotLoaded(["repaired", "example"], run.runId);
-        const [warning] = updateRunWarningMessages((await getUpdateRunAsync(run.runId))!.steps);
-        expect(warning).toContain("repaired, example");
-      }
-      vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
-        stdout: JSON.stringify(createPostCorePluginUpdateResult({ status: "ok", changed: false })),
-        stderr: "",
-        code: 0,
-        signal: null,
-        killed: false,
-        termination: "exit",
-      });
-      await bootReady();
-      await Promise.all(backgroundWork);
-      expect(updateRunWarningMessages((await getUpdateRunAsync(run.runId))!.steps)).toEqual(
-        warned && broken
-          ? [
-              "Run `openclaw plugins doctor` to see why these plugins did not load after the update: example",
-            ]
-          : [],
-      );
-    } finally {
-      resetPluginRuntimeStateForTest();
-    }
-  },
-);
-
-it.each([
-  { broken: true, activated: true },
-  { broken: true, activated: false },
-  { broken: false, activated: true },
-])(
-  "keeps plugin convergence owed while an enabled plugin is not loaded ($broken, $activated)",
-  async ({ broken, activated }) => {
+  "settles plugin convergence only once enabled plugins load ($broken, $activated, $maintained)",
+  async ({ broken, activated, maintained }) => {
     await useState("openclaw-trial-plugin-owed-");
     openOpenClawStateDatabase({ env: process.env });
     const registry = createEmptyPluginRegistry();
@@ -1760,6 +1770,9 @@ it.each([
         after: { version: VERSION },
       });
       recordUpdateRunOwedStep(run.runId, "plugin-convergence", "plugin update failed");
+      if (maintained) {
+        await writes.recordUpdateRunStepAsync(run.runId, { step: "plugins", status: "completed" });
+      }
       vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
         stdout: JSON.stringify(createPostCorePluginUpdateResult({ status: "ok", changed: false })),
         stderr: "",

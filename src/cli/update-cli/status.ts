@@ -569,7 +569,7 @@ async function inspectUpdateStatus(
     printWarning(`Update run status unavailable: ${runStatus.runStatusError}`);
     defaultRuntime.log("");
   } else {
-    const { lastRun, staleRun, abandonedRun, advisories, owedSteps } = runStatus;
+    const { lastRun, staleRun, abandonedRun, advisories, owedSteps, pluginWarnings } = runStatus;
     const run = activeRun ?? lastRun;
     for (const advisory of advisories ?? []) {
       defaultRuntime.log(advisory.message);
@@ -625,6 +625,9 @@ async function inspectUpdateStatus(
         defaultRuntime.log(line);
       }
       defaultRuntime.log("");
+    }
+    for (const warning of pluginWarnings ?? []) {
+      printWarning(safeMessage(`Warning: ${warning}`));
     }
     for (const step of owedSteps ?? []) {
       printWarning(safeMessage(`Warning: ${formatUpdateOwedStep(step)}`));

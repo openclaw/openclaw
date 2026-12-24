@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { formatCliCommand } from "../cli/command-format.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
@@ -184,36 +183,4 @@ export async function reportReleaseCleanup(
     },
     { env },
   ).catch((error: unknown) => log.warn(`Could not record cleanup warning: ${String(error)}`));
-}
-
-export async function reportPluginsNotLoaded(
-  pluginIds: readonly string[],
-  runId: string,
-): Promise<void> {
-  await recordUpdateRunStepAsync(runId, {
-    step: "warning:plugins-not-loaded",
-    ...(pluginIds.length > 0
-      ? {
-          status: "completed",
-          detail: `Run \`${formatCliCommand("openclaw plugins doctor")}\` to see why these plugins did not load after the update: ${pluginIds.join(", ")}`,
-        }
-      : { status: "skipped", detail: "Every enabled plugin is loaded." }),
-  }).catch((error: unknown) =>
-    createSubsystemLogger("gateway/update-run").warn(
-      `Could not record plugin warning: ${String(error)}`,
-    ),
-  );
-}
-
-export async function refreshPluginsNotLoaded(
-  pluginIds: readonly string[],
-  run: UpdateRunRecord | undefined,
-): Promise<void> {
-  if (
-    run?.steps.some(
-      (step) => step.step === "warning:plugins-not-loaded" && step.status === "completed",
-    )
-  ) {
-    await reportPluginsNotLoaded(pluginIds, run.runId);
-  }
 }

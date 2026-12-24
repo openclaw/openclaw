@@ -95,14 +95,15 @@ export function applyUpdateRunStep(
       (step.step === "plugins" && step.status === "failed") ||
       (step.status === "skipped" &&
         (step.step === "warning:recovery-artifact-cleanup" ||
-          step.step === "warning:plugins-not-loaded"))) &&
+          step.step.startsWith("warning:plugin-not-loaded:")))) &&
     [
       "recovery-artifact-cleanup",
       "warning:recovery-artifact-cleanup",
       "warning:release-cleanup",
-      "warning:plugins-not-loaded",
+      "warning:plugin-not-loaded",
       "diagnostic:recovery-artifact-cleanup",
       "finalize:owed:service-definition",
+      "finalize:owed:plugin-convergence",
       "plugins",
     ].some((name) => step.step === name || step.step.startsWith(`${name}:`))
   ) {
