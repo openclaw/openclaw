@@ -313,24 +313,41 @@ export async function handleBuzzInbound(params: {
           noVisibleReplyFallbackDelivered?: boolean;
           deliberateSilentTerminalReply?: boolean;
           deferredToActiveRun?: string;
-          settledReceipt?: { anyVisibleDelivered?: boolean };
+          settledReceipt?: {
+            anyVisibleDelivered?: boolean;
+            counts?: {
+              final?: { delivered?: number };
+              block?: { delivered?: number };
+              tool?: { delivered?: number };
+            };
+          };
           sessionMetadataChanges?: unknown[];
           counts?: { final?: number; block?: number; tool?: number };
         }
       | undefined;
+    const receipt = dispatchResult?.settledReceipt;
+    const deliveredVisible = receipt
+      ? Boolean(
+          receipt.anyVisibleDelivered ||
+          (receipt.counts?.final?.delivered ?? 0) > 0 ||
+          (receipt.counts?.block?.delivered ?? 0) > 0 ||
+          (receipt.counts?.tool?.delivered ?? 0) > 0,
+        )
+      : Boolean(
+          dispatchResult?.queuedFinal ||
+          (dispatchResult?.counts &&
+            ((dispatchResult.counts.final ?? 0) > 0 ||
+              (dispatchResult.counts.block ?? 0) > 0 ||
+              (dispatchResult.counts.tool ?? 0) > 0)),
+        );
     const hasEffect = Boolean(
-      dispatchResult?.queuedFinal ||
+      deliveredVisible ||
       dispatchResult?.commandReply ||
       dispatchResult?.observedReplyDelivery ||
       dispatchResult?.noVisibleReplyFallbackDelivered ||
       dispatchResult?.deliberateSilentTerminalReply ||
       dispatchResult?.deferredToActiveRun ||
-      dispatchResult?.settledReceipt?.anyVisibleDelivered ||
-      (dispatchResult?.sessionMetadataChanges?.length ?? 0) > 0 ||
-      (dispatchResult?.counts &&
-        ((dispatchResult.counts.final ?? 0) > 0 ||
-          (dispatchResult.counts.block ?? 0) > 0 ||
-          (dispatchResult.counts.tool ?? 0) > 0)),
+      (dispatchResult?.sessionMetadataChanges?.length ?? 0) > 0,
     );
     if (signal.aborted && !hasEffect) {
       signal.throwIfAborted();

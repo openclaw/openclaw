@@ -89,4 +89,32 @@ describe("Buzz relay subscriptions", () => {
       await Promise.allSettled([...active, aborted, queued]);
     }
   });
+
+  it("retires an aborted snapshot query at timeout without calling onTimeout or closing the relay", async () => {
+    vi.useFakeTimers();
+    const { relay, sub } = relayFixture();
+    const closeRelay = vi.fn();
+    (relay as unknown as { close: () => void }).close = closeRelay;
+    const onTimeout = vi.fn();
+    const abort = new AbortController();
+    const reason = new Error("Buzz room archived");
+    const pending = queryBuzzRelaySnapshot({
+      relay,
+      filters: [{ kinds: [39002] }],
+      signal: abort.signal,
+      timeoutMessage: "snapshot timeout",
+      abortMessage: "snapshot aborted",
+      closeReason: "snapshot complete",
+      closeMessage: (r) => r,
+      onEvent: () => {},
+      onTimeout,
+      result: () => "ok",
+    });
+    abort.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(closeRelay).not.toHaveBeenCalled();
+    expect(sub.close).toHaveBeenCalledWith("snapshot complete");
+  });
 });

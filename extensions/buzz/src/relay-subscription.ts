@@ -109,6 +109,13 @@ async function queryBuzzRelaySnapshotNow<TResult>(
     },
   });
   const timeout = setTimeout(() => {
+    if (params.signal?.aborted) {
+      if (!subscription.closed) {
+        subscription.close(params.closeReason);
+      }
+      completed.resolve();
+      return;
+    }
     const error = new Error(params.timeoutMessage);
     completed.reject(error);
     params.onTimeout?.(error);

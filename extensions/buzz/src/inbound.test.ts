@@ -585,6 +585,34 @@ it("rethrows room archive cancellation when dispatch returned without reply or s
   ).rejects.toBe(archivedError);
 });
 
+it("rethrows room archive cancellation when a queued reply had zero delivered receipt", async () => {
+  const abort = new AbortController();
+  const archivedError = new Error("Buzz room archived");
+  vi.mocked(runtime.channel.inbound.dispatch).mockImplementationOnce(async () => {
+    abort.abort(archivedError);
+    return {
+      admission: { kind: "dispatch" },
+      dispatched: true,
+      ctxPayload: {} as never,
+      routeSessionKey: "agent:main:buzz:group:buzz:room",
+      dispatchResult: {
+        queuedFinal: true,
+        counts: { tool: 0, block: 0, final: 1 },
+        settledReceipt: {
+          anyVisibleDelivered: false,
+          counts: { final: { delivered: 0, cancelled: 1 } },
+        },
+      } as never,
+    };
+  });
+  await expect(
+    receive(
+      { id: "event-queued-unsent-question", mentionedPubkeys: [BOT_PUBLIC_KEY] },
+      { signal: abort.signal },
+    ),
+  ).rejects.toBe(archivedError);
+});
+
 it("settles normally when room archive happens after a command or reply already took effect", async () => {
   const abort = new AbortController();
   const archivedError = new Error("Buzz room archived");
