@@ -37,17 +37,10 @@ function activeSource(
   entry: PluginWebFetchProviderEntry,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  wasFetch: boolean,
   sharedSearch: readonly PluginWebSearchProviderEntry[],
 ) {
   const classify = (value: unknown, path: string) => {
-    const searchScoped =
-      path.startsWith("tools.web.search.") ||
-      path.startsWith(`plugins.entries.${entry.pluginId}.config.webSearch.`);
-    if (
-      !wasFetch &&
-      (searchScoped || sharedSearch.some((search) => search.credentialPath === path))
-    ) {
+    if (sharedSearch.some((search) => search.credentialPath === path)) {
       return undefined;
     }
     const ref = coerceSecretRef(value, config.secrets?.defaults);
@@ -161,10 +154,12 @@ async function planFetchRepair(
         entry,
         config,
         env,
-        previous.fetch.has(entry.id),
-        search.filter(
-          (s) => s.pluginId === entry.pluginId && previous.searchOnly.get(entry.id)?.includes(s.id),
-        ),
+        previous.fetch.has(entry.id)
+          ? []
+          : search.filter(
+              (s) =>
+                s.pluginId === entry.pluginId && previous.searchOnly.get(entry.id)?.includes(s.id),
+            ),
       );
       if (source) {
         current = entry.id;

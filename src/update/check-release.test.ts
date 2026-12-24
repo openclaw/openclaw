@@ -188,7 +188,7 @@ it.each([false, true])(
   },
 );
 
-it("does not make a search-only key a blocking fetch source for a newly registered reader", async () => {
+it("holds a search-scoped fetch credential when there is no prior search-only declaration", async () => {
   const raw = JSON.stringify({
     meta: { lastTouchedVersion: "2026.12.18" },
     gateway: { mode: "local" },
@@ -204,10 +204,12 @@ it("does not make a search-only key a blocking fetch source for a newly register
   ]);
   onTestFinished(() => p.mockRestore());
   const result = await checkRelease();
-  expect(result.ok).toBe(true);
-  expect(result.warnings).toContainEqual(
-    expect.objectContaining({ code: "web-fetch-provider-unverified" }),
-  );
+  expect(result).toMatchObject({
+    ok: false,
+    reason: expect.stringMatching(
+      /config set tools.web.fetch.provider future-reader.*updated CLI/is,
+    ),
+  });
   expect(await fs.readFile(configPath, "utf8")).toBe(raw);
 });
 
