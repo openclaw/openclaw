@@ -27,7 +27,7 @@ import { assertionSucceeds } from "../../shared/assertion.js";
 import { recordAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.js";
 import { runBeforeToolCallHookForRun } from "../agent-tools.before-tool-call.policy.js";
 import type { CliTerminalInterruption } from "../cli-output-contracts.js";
-import { FailoverError, isSignalTimeoutReason } from "../failover-error.js";
+import { FailoverError, hasModelFallbackStop, isSignalTimeoutReason } from "../failover-error.js";
 import { withAgentQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
 import { buildHarnessHostRequester } from "../harness/host-requester.js";
 import { runStructuredInput } from "../harness/structured-input-execution.js";
@@ -468,7 +468,11 @@ export async function executePluginOwnedProcess(params: {
       },
       onOverallTimeout: () => {
         termination.reason = "overall-timeout";
-        controller.abort(new Error("CLI plugin runtime exceeded its execution timeout."));
+        controller.abort(
+          waitingForSlot
+            ? createSessionLimitError(params.context)
+            : new Error("CLI plugin runtime exceeded its execution timeout."),
+        );
       },
     });
     params.setOnActiveLoopbackAskUserDeadlineChange?.(() => watchdog?.reset());
@@ -640,7 +644,7 @@ export async function executePluginOwnedProcess(params: {
       termination.reason = "manual-cancel";
     }
     if (termination.reason === "overall-timeout" && waitingForSlot) {
-      throw createSessionLimitError(params.context);
+      throw hasModelFallbackStop(error) ? error : createSessionLimitError(params.context);
     }
     if (termination.reason === "exit" && terminalResult !== "error") {
       if (

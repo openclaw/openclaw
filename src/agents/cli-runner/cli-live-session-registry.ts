@@ -17,8 +17,9 @@ import {
 import { AGENT_LANE_SUBAGENT } from "../lanes.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
+import { recordAgentCleanupFailure } from "../run-cleanup-timeout.js";
 import { resolveModelCallUrgency } from "../run-trigger.js";
-import { runCliCleanup } from "./cleanup.js";
+import { preserveCliRequiredCleanupStop, runCliCleanup } from "./cleanup.js";
 import { createCliFailoverError } from "./exit-error.js";
 import { cliBackendLog } from "./log.js";
 import type { PreparedCliRunContext } from "./types.js";
@@ -54,6 +55,7 @@ type CliLiveSessionRecord = {
 const liveSessions = new Map<string, CliLiveSessionRecord>();
 const retiringSessions = new Map<string, CliLiveSessionRecord>();
 const unconfirmedExits = new Set<CliLiveSessionRecord>();
+let exitRecheck: NodeJS.Timeout | undefined;
 const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
 
 const starting = new Set<AbortSignal>();
@@ -116,20 +118,32 @@ function makeRoomForWaiters(eligible: typeof waiters): void {
     idle.handle.close("idle");
     return;
   }
+  checkDetachedExitsWhileWaiting();
   const uncertain = retiring.filter(([, record]) => record.exitUnconfirmed);
-  if (uncertain.length === 0 && unconfirmedExits.size === 0) {
+  if (uncertain.length === 0) {
     return;
   }
   const demand = eligible.find((entry) => !entry.recheckedExit);
   if (demand) {
     demand.recheckedExit = true;
-    void recheckUnconfirmedExits().catch((error: unknown) => {
-      cliBackendLog.warn(`cli live session cleanup failed: ${String(error)}`);
-    });
     for (const [key, record] of uncertain) {
       void settleRetirement(key, record);
     }
   }
+}
+
+function checkDetachedExitsWhileWaiting(): void {
+  if (exitRecheck || !unconfirmedExits.size || !waiters.length) {
+    return;
+  }
+  exitRecheck = setTimeout(() => {
+    exitRecheck = undefined;
+    checkDetachedExitsWhileWaiting();
+  }, IDLE_RETIREMENT_GRACE_MS);
+  exitRecheck.unref();
+  void recheckUnconfirmedExits().catch((error: unknown) => {
+    cliBackendLog.warn(`cli live session cleanup failed: ${String(error)}`);
+  });
 }
 
 function admitWaitingStarts(): void {
@@ -148,6 +162,8 @@ function admitWaitingStarts(): void {
     waiters.splice(waiters.indexOf(next), 1);
     next.ready.resolve();
   }
+  clearTimeout(exitRecheck);
+  exitRecheck = undefined;
 }
 
 async function waitForAdmission(
@@ -215,12 +231,17 @@ export async function prepareCliLiveSessionStart(
     }
   }
   const entry = { key, signal, foreground, ready: createDeferredCore() };
+  let cleanupPending = live || Boolean(retiring);
   try {
     await waitForAdmission(
       context,
       signal,
       () => {
-        const cleanup = live || retiring ? restartCliLiveSession(context, signal) : undefined;
+        const cleanup = cleanupPending
+          ? restartCliLiveSession(context, signal).then(() => {
+              cleanupPending = false;
+            })
+          : undefined;
         waiters.push(entry);
         admitWaitingStarts();
         return cleanup ? Promise.all([entry.ready.promise, cleanup]) : entry.ready.promise;
@@ -229,6 +250,15 @@ export async function prepareCliLiveSessionStart(
     );
   } catch (error) {
     starting.delete(signal);
+    const reason = signal.aborted ? signal.reason : error;
+    if (
+      cleanupPending &&
+      reason instanceof FailoverError &&
+      reason.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE
+    ) {
+      recordAgentCleanupFailure();
+      throw preserveCliRequiredCleanupStop(reason);
+    }
     if (!signal.aborted && isRecordedModelFallbackStop(error)) {
       slotDeadlines.delete(context.params.admittedRunContext.operationalRunInstance);
     }
@@ -393,6 +423,8 @@ async function closeRecord(
 }
 
 export async function disposeAllCliLiveSessions(): Promise<void> {
+  clearTimeout(exitRecheck);
+  exitRecheck = undefined;
   for (const entry of waiters.splice(0)) {
     entry.ready.reject(new Error("CLI live sessions are shutting down."));
   }

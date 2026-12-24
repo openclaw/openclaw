@@ -384,10 +384,10 @@ describe("generic plugin-owned live session registry", () => {
       next.context.params.trigger = "event";
       vi.useFakeTimers();
       const settled = vi.fn();
-      const waiting = (state === "warm" ? next.capability.restart() : next.reserve()).then(
-        () => settled("started"),
-        settled,
-      );
+      const scope = createAgentCleanupScope();
+      const waiting = scope
+        .run(() => (state === "warm" ? next.capability.restart() : next.reserve()))
+        .then(() => settled("started"), settled);
       try {
         await vi.advanceTimersByTimeAsync(9_999);
         expect(settled).not.toHaveBeenCalled();
@@ -395,6 +395,8 @@ describe("generic plugin-owned live session registry", () => {
         expect(settled).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ code: "cli_live_session_limit" }),
         );
+        expect(hasModelFallbackStop(settled.mock.calls[0]?.[0])).toBe(true);
+        expect(scope.outcome).toBe("uncertain");
       } finally {
         original.exited.resolve();
         await closeCliLiveSession(original.context, "restart");
@@ -502,6 +504,37 @@ describe("generic plugin-owned live session registry", () => {
       await disposeAllCliLiveSessions();
     }
     expect(cleanup).toHaveBeenCalledOnce();
+  });
+
+  it("wakes the existing waiter on late owner confirmation without new demand", async () => {
+    const original = await registeredOwner({ deferExit: true });
+    for (let index = 1; index < 16; index++) {
+      await registeredOwner();
+    }
+    original.session.close("idle");
+    const lost = new OwnedStdioCleanupError("relay lost");
+    original.exited.reject(lost);
+    await expect(closeCliLiveSession(original.context, "restart")).rejects.toBe(lost);
+    const next = await createOwner();
+    vi.useFakeTimers();
+    try {
+      const started = vi.fn();
+      const pending = next.reserve().then(started, started);
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(started).not.toHaveBeenCalled();
+      expect(() => next.register()).toThrow("requires a reserved slot");
+      original.waitForExit.mockResolvedValue(undefined);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(started).toHaveBeenCalledExactlyOnceWith(undefined);
+      await pending;
+      next.register();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      next.controller.abort();
+      original.waitForExit.mockResolvedValue(undefined);
+      await disposeAllCliLiveSessions();
+      vi.useRealTimers();
+    }
   });
 
   it("requires fresh exit confirmation for a replacement after process ownership is lost", async () => {

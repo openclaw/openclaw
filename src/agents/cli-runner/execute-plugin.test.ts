@@ -11,6 +11,7 @@ import type {
   CliBackendToolPermissionResult,
 } from "../../plugins/cli-backend.types.js";
 import { createSessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
+import { hasModelFallbackStop } from "../failover-error.js";
 import { CLI_LIVE_SESSION_LIMIT_ERROR_CODE } from "../failover/error.js";
 import { resolveReplyFailoverFacts } from "../failover/request-error-facts.js";
 import { callGatewayTool } from "../tools/gateway.js";
@@ -440,6 +441,31 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(starts).toEqual(["first", "second", "internal"]);
   });
 
+  it("stops fallback when the overall deadline interrupts required predecessor cleanup", async () => {
+    vi.useFakeTimers();
+    const { context } = await createExecution({ timeoutMs: 250 });
+    const owner = await registerOwnerSession(context, "retiring");
+    const exit = createDeferred();
+    vi.spyOn(owner.handle, "waitForExit").mockReturnValue(exit.promise);
+    owner.handle.close("idle");
+    const execute = vi.fn(async function* () {
+      yield SUCCESS_RESULT;
+    });
+    try {
+      const pending = runPlugin(context, execute, { liveSession: true, useResume: true }).catch(
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      const failure = await pending;
+      expect(failure).toMatchObject({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE });
+      expect(hasModelFallbackStop(failure)).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      exit.resolve();
+      await closeCliLiveSession(context, "restart");
+    }
+  });
+
   it("reports host capacity if the turn deadline expires before launch", async () => {
     vi.useFakeTimers();
     const { context: owner } = await createExecution();
@@ -549,6 +575,7 @@ describe("plugin-owned CLI execution host boundary", () => {
     };
     for (const result of await Promise.all(joins)) {
       expect(result).toMatchObject(refusal);
+      expect(hasModelFallbackStop(result)).toBe(false);
     }
     const [retry] = children;
     assert(retry);
