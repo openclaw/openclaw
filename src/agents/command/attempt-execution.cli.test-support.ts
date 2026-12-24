@@ -115,7 +115,12 @@ export function makeRunAgentAttemptParams(
         provider,
         model,
         agentId: "main",
-        authProfileId: resolveCommandAuthProfileSelection(overrides)?.id,
+        authProfileId: resolveCommandAuthProfileSelection({
+          ...overrides,
+          cfg: overrides.cfg ?? {},
+          providerOverride: provider,
+          authProfileProvider: overrides.authProfileProvider ?? provider,
+        })?.id,
         sessionRuntimeOverride: overrides.agentHarnessRuntimeOverride,
         pinnedHarnessId: resolveSessionPinnedHarnessId(overrides.sessionEntry),
       }),

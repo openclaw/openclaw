@@ -36,6 +36,8 @@ These flags work with both `openclaw automations add` and `openclaw automations 
 
 **Control UI hours:** **Hourly → Between hours** includes the last hour: 08:00–22:00 runs at 22:00. **Run now** works outside that range unless you enable **Only run during set hours**, which can use its own time zone.
 
+**Missed runs:** After a restart, sleep, or delayed wake, up to five overdue jobs run immediately. The rest wait for that batch, then start 5 seconds apart, so a long run can push them past their shown next-run times. Pacing happens before condition checks. At startup, missed agent turns and main-session events wait about two minutes. `openclaw automations run <job-id> --due` runs only if the job is due; both `--due` and forced runs check the condition first.
+
 ### Heartbeat task migration
 
 Run `openclaw doctor --fix` to convert heartbeat configuration, monitor jobs, and structured scratch tasks into ordinary editable `agentTurn` jobs. Converted jobs keep their IDs, history, scratch, schedules, and disabled state. If an import is ambiguous, Doctor keeps the source and reports it. For older versions, see [Heartbeat migration](/gateway/heartbeat).

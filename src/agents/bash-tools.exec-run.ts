@@ -1,5 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
+import {
+  holdUserInterruption,
+  ToolInterruptedByUser,
+} from "../../packages/agent-core/src/tool-interruption.js";
 import type { ShellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
@@ -177,6 +180,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     finalizeBeforeToolCallParams: requestPreparation.finalizeBeforeToolCallParams,
     execute: async (toolCallId, args, signal, onUpdate) => {
       signal?.throwIfAborted();
+      const releaseUserInterruption = holdUserInterruption();
       const approvalTransport = defaults?.createApprovalTransport?.(toolCallId, signal);
       assertSupportedExecParams(args);
       const { safeBins, safeBinProfiles, trustedSafeBinDirs } = await (safeBinPolicy ??=
@@ -240,7 +244,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       const startedAt = Date.now();
       let execCommandOverride: string | undefined;
       let gatewayApproval: GatewayApprovalResult | undefined;
-      const approvalDetails: Pick<ExecToolDetails, "approvalNote"> = {};
       let approvalReview: ExecToolApprovalReview | undefined;
       const yieldWindow = launchesBackground
         ? params.background === true
@@ -419,28 +422,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       const finish = (
         result: Parameters<typeof attachExecApprovalReview>[0],
         session?: ExecProcessHandle["session"],
-      ) => {
-        const { approvalNote } = approvalDetails;
-        if (approvalNote) {
-          result.details.approvalNote = approvalNote;
-          if (approvalNote.decision === "deny") {
-            result.content.push({
-              type: "text",
-              text: `User feedback on the denied command: ${approvalNote.text}`,
-            });
-          } else {
-            result.content.unshift({
-              type: "text",
-              text: `User note sent with approval: ${approvalNote.text}\n\nCommand result:\n`,
-            });
-          }
-        }
-        return markShellCallResult(
-          attachExecApprovalReview(result, approvalReview),
-          receipt,
-          session,
-        );
-      };
+      ) => markShellCallResult(attachExecApprovalReview(result, approvalReview), receipt, session);
       let run: ExecProcessHandle;
       let subagentSession: boolean | undefined;
       let returnAfterMs: number | undefined;
@@ -485,6 +467,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,
           ...preparedRunEnvironment,
           scratchEnv: await requestPreparation.prepareScratchEnv(host),
+          skillEnv: defaults?.skillEnv,
           warnings,
         });
 
@@ -495,8 +478,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           command: params.command,
           runId: defaults?.runId,
           toolCallId,
-          approvalDetails:
-            defaults?.approvalFollowupMode === undefined ? approvalDetails : undefined,
           onApprovalReview: (review: ExecToolApprovalReview) => (approvalReview = review),
           env,
           requestedEnv,
@@ -807,6 +788,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         signal.addEventListener("abort", onAbortSignal, { once: true });
         registeredAbortSignal = signal;
       }
+      releaseUserInterruption();
 
       try {
         if (required && subagentSession) {

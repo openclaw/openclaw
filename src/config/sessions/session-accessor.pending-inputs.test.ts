@@ -50,6 +50,7 @@ import {
   replaceTranscriptEvents,
 } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
+import { captureSessionQueuedInputsForRestart } from "./session-pending-input-history.js";
 import { readSessionPendingInputReceiptsInWorker as listSessionPendingInputReceipts } from "./session-pending-input-receipts.js";
 import { dismissRetiredSessionPendingInputs } from "./session-pending-input-withdrawal.js";
 import {
@@ -762,6 +763,23 @@ it("binds lazy recorder collection to approved sources and reports consumed sour
   }
 });
 
+it.each(["reset", "failed"] as const)(
+  "settles a preserved shutdown input after %s",
+  async (cause) => {
+    const receipt = await stage("preserved-input");
+    const captured = await captureSessionQueuedInputsForRestart(scope(), [scope()]);
+    expect(captured.queuedInputIds).toEqual([receipt.inputId]);
+    captured.preserve();
+    receipt.finish(cause === "reset" ? "cancelled" : "interrupted", cause);
+    await receipt.settled?.();
+    await closeOpenClawAgentDatabasesAsync();
+    closeOpenClawAgentDatabasesForTest();
+    expect(await readPending(receipt.inputId)).toMatchObject(
+      cause === "reset" ? { state: "cancelled", endCause: "reset" } : { state: "queued" },
+    );
+  },
+);
+
 it.each(["cancelled", "interrupted"] as const)(
   "preserves %s input without permitting the old run to execute",
   async (disposition) => {
@@ -847,6 +865,19 @@ it("fences authority loss after an await without overriding the owner's terminal
   expect(database().db.prepare("SELECT state FROM session_pending_inputs").get()).toEqual({
     state: "cancelled",
   });
+});
+
+it("keeps a restart-preserved input queued when its live owner retires", async () => {
+  const receipt = await stage("restart-preserved");
+  const captured = await captureSessionQueuedInputsForRestart(scope(), [scope()]);
+  expect(captured.queuedInputIds).toEqual([receipt.inputId]);
+  captured.preserve();
+  rotateAgentEventLifecycleGeneration();
+  await receipt.settled?.();
+  await closeOpenClawAgentDatabasesAsync();
+  closeOpenClawAgentDatabasesForTest();
+  expect(() => receipt.run(() => {})).toThrow(SessionPendingInputCustodyError);
+  expect(await readPending(receipt.inputId)).toMatchObject({ state: "queued" });
 });
 
 it.each(["receipt-entry", "persistence-only"] as const)(

@@ -88,7 +88,7 @@ extension OpenClawChatComposer {
     /// The level, stop (keep the words) and send. Send stops first and goes once the final words arrive.
     private func dictationTrailingControls(_ control: OpenClawChatDictationControl) -> some View {
         HStack(spacing: 0) {
-            ChatDictationWaveform(control: control)
+            ChatDictationWaveform(phase: control.phase) { control.resolvedLevel }
                 .frame(maxWidth: .infinity)
                 .padding(.trailing, ChatDictationFooterMetrics.waveformTrailingGap)
             ChatDictationFinishButton(phase: control.phase) {

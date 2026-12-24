@@ -61,7 +61,10 @@ for await (const line of createInterface({ input: process.stdin })) {
 
 async function captureClaudeTurn(
   root: string,
-  turn: Awaited<ReturnType<typeof prepareCliTurnPromptContext>>,
+  turn: Pick<
+    Awaited<ReturnType<typeof prepareCliTurnPromptContext>>,
+    "prompt" | "systemPrompt" | "promptContext"
+  >,
   modelId: string,
   openClaw: string[],
   live?: {
@@ -225,7 +228,7 @@ it.each([false, true])(
           wireModelId: params.modelOverride,
           runtime: "claude-cli",
           previous: common.preparedModelProfile,
-        }),
+        }).promptContribution,
         preparedRepoRoot: null,
         tools: [],
         contextFiles: [],
@@ -285,7 +288,7 @@ it("restarts a warm Claude process on model change and retires a failed replacem
           modelId,
           wireModelId: modelId,
           runtime: "claude-cli",
-        }),
+        }).promptContribution,
         "Caller instructions stay.",
       );
     const turn = { systemPrompt: instructions(first), prompt: "Current user turn." };

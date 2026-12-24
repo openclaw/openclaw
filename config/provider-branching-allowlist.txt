@@ -32,7 +32,7 @@ packages/ai/src/providers/openai-responses-stream-compat.ts	1
 packages/ai/src/providers/openai-responses.ts	2
 packages/ai/src/transcript-transform.ts	1
 packages/ai/src/transports/anthropic-messages.ts	11
-packages/ai/src/transports/anthropic-payload-policy.ts	12
+packages/ai/src/transports/anthropic-payload-policy.ts	11
 packages/ai/src/transports/anthropic-stream-lifecycle.ts	4
 packages/ai/src/transports/anthropic-transport-options.ts	5
 packages/ai/src/transports/anthropic-transport-stream.ts	8

@@ -371,7 +371,11 @@ async function postCronWebhookStrict(params: {
   try {
     if (!result.response.ok) {
       const error = new Error(`Webhook request failed with HTTP ${result.response.status}`);
-      params.onDeliveryState?.({ status: "not-delivered", error: error.message });
+      params.onDeliveryState?.({
+        status: "not-delivered",
+        error: error.message,
+        rejected: true,
+      });
       throw error;
     }
     accepted = true;

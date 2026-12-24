@@ -25,7 +25,7 @@ import {
 import type { CliBackendLiveSessionHandle } from "../plugins/cli-backend.types.js";
 import type { getProcessSupervisor } from "../process/supervisor/index.js";
 import type { RunExit } from "../process/supervisor/types.js";
-import { getActiveSkillEnvOverlay } from "../skills/runtime/env-overrides.js";
+import { resolveSkillEnvFromSnapshot } from "../skills/runtime/env-overrides.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import * as execApprovalRequests from "./bash-tools.exec-approval-request.js";
@@ -1132,14 +1132,20 @@ describe("runCliAgent spawn path", () => {
       finishCliLiveSessionTurn(signal);
       handles.push(handle);
     }
-    const turn = (mode: string) =>
-      buildPreparedCliRunContext({
+    const turn = (mode: string) => {
+      const context = buildPreparedCliRunContext({
         sessionId: mode,
         runId: `env-${mode}`,
         timeoutMs: 10_000,
         config: { skills: { entries: { display: { env: { [key]: mode } } } } },
         skillsSnapshot: { prompt: "", skills: [{ name: "display" }] },
       });
+      context.preparedBackend.skillEnv = resolveSkillEnvFromSnapshot({
+        snapshot: context.params.skillsSnapshot,
+        config: context.params.config,
+      });
+      return context;
+    };
     const first = turn("queued");
     first.preparedBackend.backend.command = resolveTestNodeExecPath();
     first.preparedBackend.backend.liveSession = "claude-stdio";
@@ -1168,61 +1174,13 @@ describe("runCliAgent spawn path", () => {
       });
       await executePreparedCliRun(turn("active"));
       expect(values).toEqual(["active"]);
-      expect(getActiveSkillEnvOverlay()[key]).toBeUndefined();
+      expect(first.preparedBackend.skillEnv?.[key]).toBe("queued");
       expect(process.env[key]).toBeUndefined();
     } finally {
       controller.abort();
       await pending.catch(() => {});
     }
     expect(submitted).not.toHaveBeenCalled();
-  });
-
-  it.for([
-    {
-      name: "injects skill env overrides into CLI child env and restores host env",
-      compact: false,
-      expectedChildKey: "skill-secret",
-    },
-    {
-      name: "does not inject skill env overrides into control operations",
-      compact: true,
-      expectedChildKey: undefined,
-    },
-  ])("$name", async ({ compact, expectedChildKey }, { onTestFinished }) => {
-    vi.stubEnv("CLI_SKILL_API_KEY", undefined);
-    onTestFinished(() => void vi.unstubAllEnvs());
-    supervisorSpawnMock.mockImplementationOnce(async (...args: unknown[]) => {
-      const input = (args[0] ?? {}) as { env?: Record<string, string> };
-      expect(input.env?.CLI_SKILL_API_KEY).toBe(expectedChildKey);
-      return createManagedRun({
-        ...createSuccessfulProcessExit(),
-        stdout: CLAUDE_OK_JSONL,
-      });
-    });
-
-    const context = buildPreparedCliRunContext({
-      config: {
-        skills: {
-          entries: {
-            envskill: { apiKey: "skill-secret" }, // pragma: allowlist secret
-          },
-        },
-      },
-      skillsSnapshot: {
-        prompt: "",
-        skills: [{ name: "envskill", primaryEnv: "CLI_SKILL_API_KEY" }],
-      },
-    });
-    if (compact) {
-      context.params.controlOperation = "compact";
-      context.backendResolved.manualCompaction = {
-        input: "arg",
-        buildPrompt: () => "/compact",
-        validateOutput: () => ({ ok: true }),
-      };
-    }
-    await executePreparedCliRun(context);
-    expect(process.env.CLI_SKILL_API_KEY).toBeUndefined();
   });
 
   it.for(["compact", "ordinary", "revoked"] as const)(

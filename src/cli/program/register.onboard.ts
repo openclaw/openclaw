@@ -180,6 +180,15 @@ export async function runOnboardCommand(
     rejectOnboardingOption({ json: opts.json === true }, runtime, message);
     return;
   }
+  const { parseOnboardingGatewayBindDisplay } = await import("../../commands/onboard-options.js");
+  const gatewayBindDisplay = parseOnboardingGatewayBindDisplay(
+    opts.gatewayBindDisplay,
+    { json: Boolean(opts.json) },
+    runtime,
+  );
+  if (gatewayBindDisplay === false) {
+    return;
+  }
   const onboardingOptions: OnboardOptions = {
     workspace: readStringValue(opts.workspace),
     agentName: readStringValue(opts.agentName),
@@ -209,6 +218,7 @@ export async function runOnboardCommand(
       opts.customTextInput === true ? false : opts.customImageInput === true ? true : undefined,
     gatewayPort: parseGatewayPortOption(opts.gatewayPort, "--gateway-port"),
     gatewayBind: opts.gatewayBind as OnboardOptions["gatewayBind"],
+    gatewayBindDisplay,
     gatewayAuth: opts.gatewayAuth as OnboardOptions["gatewayAuth"],
     gatewayToken: readStringValue(opts.gatewayToken),
     gatewayTokenRefEnv: readStringValue(opts.gatewayTokenRefEnv),
@@ -278,7 +288,10 @@ export function registerOnboardCommand(program: Command): void {
   registerOnboardFlowOptions(command);
 
   registerOnboardAuthOptions(command);
-  registerOnboardGatewayOptions(command);
+  registerOnboardGatewayOptions(command).option(
+    "--gateway-bind-display <mode>",
+    "Override only the QuickStart bind display, not saved settings",
+  );
   registerOnboardRemoteOptions(command);
   registerOnboardRuntimeOptions(command, "onboard");
   command.option("--json", "Output JSON summary", false);

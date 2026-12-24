@@ -328,7 +328,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
     const closesRelay = event.type === "close";
     try {
       const lifecycleType = event.talkEvent?.type;
-      if (lifecycleType === "session.ready" || lifecycleType === "session.closed") {
+      if (lifecycleType === "session.ready") {
         this.ctx.callbacks.onTalkEvent?.({ type: lifecycleType });
       }
       switch (event.type) {
@@ -402,11 +402,20 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
           this.ctx.callbacks.onStatus?.("error", this.lastRelayError);
           return;
         case "close":
-          this.abortConsults();
-          this.ctx.callbacks.onStatus?.(
-            event.reason === "error" ? "error" : "idle",
-            event.reason === "error" ? (this.lastRelayError ?? "Realtime relay closed") : undefined,
-          );
+          this.stopLocal();
+          try {
+            this.ctx.callbacks.onStatus?.(
+              event.reason === "error" ? "error" : "idle",
+              event.reason === "error"
+                ? (this.lastRelayError ?? "Realtime relay closed")
+                : undefined,
+            );
+          } finally {
+            this.ctx.callbacks.onTalkEvent?.({
+              type: "session.closed",
+              ...(event.reason === "error" ? {} : { outcome: "completed" }),
+            });
+          }
         default:
       }
     } catch (error) {

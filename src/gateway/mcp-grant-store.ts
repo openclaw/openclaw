@@ -44,6 +44,7 @@ import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { ReplyTurnParticipants } from "../sessions/session-controller.contracts.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
+import type { SkillEnv } from "../skills/runtime/env-overrides.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import type { CronCreatorAuthorityGrant } from "./cron-creator-authority-grant.types.js";
 
@@ -80,6 +81,7 @@ export type McpLoopbackRequestContext = {
   pinnedWidgetAuthoring?: boolean;
   progressCardVisibleInChat?: boolean;
   currentChannelId?: string;
+  currentMessagingTarget?: string;
   nativeChannelId?: string;
   currentThreadTs?: string;
   currentMessageId?: string;
@@ -164,7 +166,6 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   admittedRunContext?: AdmittedRunContext;
   personalToolParticipants?: ReplyTurnParticipants;
   withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
-  withSkillEnv?: <T>(run: () => T) => T;
   requestScope?: PluginRuntimeGatewayRequestScope;
   messageActionTurnCapability?: string;
   memoryAudience?: MemoryAudience;
@@ -180,6 +181,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   bindQuestionAnswerAuthority?: (assertActive: () => void) => PreparedQuestionAnswerAuthority;
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
   skillsSnapshot?: SkillSnapshot;
+  skillEnv?: SkillEnv;
   bundledTools?: readonly AnyAgentTool[];
   preparedSandbox?: SandboxContext;
   activeCaptureKey?: string;
@@ -284,8 +286,8 @@ export function mintMcpLoopbackClientGrant(
     | "admissionClosed"
     | "toolPolicyConfig"
     | "withExecRequestTurn"
-    | "withSkillEnv"
     | "skillsSnapshot"
+    | "skillEnv"
   > & { toolPolicyConfig?: OpenClawConfig },
 ): McpLoopbackClientGrant {
   const sessionKey = params.context.sessionKey.trim();
@@ -358,6 +360,7 @@ export function bindMcpLoopbackClientGrantAdmission(params: {
   runtimeOwnerToken: string;
   admittedRunContext: AdmittedRunContext;
   skillsSnapshot?: SkillSnapshot;
+  skillEnv?: SkillEnv;
 }): boolean {
   const grant = clientGrantsByToken.get(params.token);
   if (
@@ -371,6 +374,7 @@ export function bindMcpLoopbackClientGrantAdmission(params: {
     ...grant,
     admittedRunContext: params.admittedRunContext,
     skillsSnapshot: params.skillsSnapshot,
+    skillEnv: params.skillEnv,
   });
   return true;
 }
@@ -378,7 +382,6 @@ export function bindMcpLoopbackClientGrantAdmission(params: {
 export function activateMcpLoopbackClientGrantCapture(params: {
   token: string;
   runtimeOwnerToken: string;
-  withSkillEnv?: StoredMcpLoopbackClientGrant["withSkillEnv"];
   captureKey: string;
   userTurnEntryId?: string;
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
@@ -401,7 +404,6 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   let activeGrant = {
     ...grant,
     activeCaptureKey: captureKey,
-    withSkillEnv: params.withSkillEnv,
     workspaceBindings: new Map<string, McpWorkspaceBinding>(),
     userTurnEntryId: params.userTurnEntryId,
     getCurrentUserMessages: params.getCurrentUserMessages,
@@ -474,7 +476,6 @@ export function deactivateMcpLoopbackClientGrantCapture(params: {
   }
   const {
     activeCaptureKey: _activeCaptureKey,
-    withSkillEnv: _withSkillEnv,
     workspaceBindings: _workspaceBindings,
     userTurnEntryId: _userTurnEntryId,
     getCurrentUserMessages: _getCurrentUserMessages,
@@ -505,7 +506,6 @@ export function transferMcpLoopbackClientGrant(params: {
   }
   const {
     activeCaptureKey: _activeCaptureKey,
-    withSkillEnv: _withSkillEnv,
     workspaceBindings: _workspaceBindings,
     assertCaptureCurrent: _assertCaptureCurrent,
     admissionClosed: _admissionClosed,
@@ -547,6 +547,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       questionAnswerAuthority?: PreparedQuestionAnswerAuthority;
       skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
       skillsSnapshot?: SkillSnapshot;
+      skillEnv?: SkillEnv;
       bundledTools?: readonly AnyAgentTool[];
       preparedSandbox?: SandboxContext;
       isCurrent: () => boolean;
@@ -584,7 +585,6 @@ export function resolveMcpLoopbackClientGrant(params: {
       throw new Error("question creator MCP grant is no longer active");
     }
   });
-  const { withExecRequestTurn, withSkillEnv } = grant;
   const issueCronRequesterGrant = grant.cronRequesterGrantIssuer;
   const withCronManagementToolConstruction = grant.withCronManagementToolConstruction;
   return {
@@ -600,16 +600,14 @@ export function resolveMcpLoopbackClientGrant(params: {
     admittedRunContext,
     personalToolParticipants: grant.personalToolParticipants,
     requestScope: grant.requestScope,
-    withExecRequestTurn:
-      withExecRequestTurn || withSkillEnv
-        ? <T>(run: () => Promise<T>): Promise<T> => {
-            if (!isCurrent()) {
-              throw new Error("MCP exec request grant ended");
-            }
-            const invoke = () => (withExecRequestTurn ? withExecRequestTurn(run) : run());
-            return withSkillEnv ? withSkillEnv(invoke) : invoke();
+    withExecRequestTurn: grant.withExecRequestTurn
+      ? <T>(run: () => Promise<T>): Promise<T> => {
+          if (!isCurrent()) {
+            throw new Error("MCP exec request grant ended");
           }
-        : undefined,
+          return grant.withExecRequestTurn!(run);
+        }
+      : undefined,
     messageActionTurnCapability: grant.messageActionTurnCapability || undefined,
     memoryAudience: grant.memoryAudience,
     observeMemoryImport: grant.observeMemoryImport,
@@ -633,6 +631,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     questionAnswerAuthority,
     skillLibraryAuthoring: grant.skillLibraryAuthoring,
     skillsSnapshot: grant.skillsSnapshot,
+    skillEnv: grant.skillEnv,
     ...(grant.bundledTools ? { bundledTools: grant.bundledTools } : {}),
     isCurrent,
     resolveWorkspace: (binding) => {

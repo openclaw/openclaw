@@ -9,9 +9,16 @@ import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 import type { ScheduledWorkImpact } from "../../cron/service/openclaw-id-impact.js";
 import type { OpenClawIdNodePairingProvenance } from "../../infra/device-pairing.types.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
-import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
+import { isOpenClawIdEnabled, offeredOpenClawIdProtocol } from "../../shared/openclaw-id-policy.js";
 import type { OperatorStopResult } from "../chat-abort-stop-work.js";
-import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
+import {
+  DISCOVERY_V2_UNSUPPORTED,
+  OpenClawIdStartError,
+  SIGN_IN_CLIENT_MISSING,
+  UPGRADE_REQUIRES_HTTPS,
+  type AuthorityAccepted,
+  type AuthorityRefusal,
+} from "./authority-result.js";
 import type { LinkCommit, LinkPreparation, OpenClawIdAuthority } from "./authority.js";
 import type { ClawNameRequest } from "./claw-name-check.js";
 import type { OpenClawIdAccount, StoredClaw } from "./claw-store.js";
@@ -43,6 +50,7 @@ import { createTokenBindingPublisher } from "./service-token-bindings.js";
 import { createTunnelPrincipalPublisher } from "./service-tunnel-principals.js";
 import { createServiceUnlink } from "./service-unlink.js";
 import type { DeviceTokenRef } from "./token-binding-operations.js";
+import { KeyFileRefusedError } from "./tunnel-child/keyfile.js";
 import {
   isOpenClawIdTunnelPrincipalAdmitted,
   notifyOpenClawIdTunnelPrincipalsChanged,
@@ -83,6 +91,13 @@ type OpenClawIdLogger = {
 
 const refusal = (code: string, detail: string): AuthorityRefusal => ({ ok: false, code, detail });
 
+const V2_SETTING_NAMES = {
+  issuerUrl: "issuer URL",
+  discoveryUrl: "discovery URL",
+  loaderDomain: "loader domain",
+  relayUrl: "relay URL",
+};
+
 function unconfiguredProductionStatus(config: GatewayOpenClawIdConfig | undefined) {
   const missing = (["issuerUrl", "discoveryUrl", "loaderDomain", "relayUrl"] as const).filter(
     (key) => !(key === "relayUrl" ? (config?.relayUrls?.[0] ?? config?.relayUrl) : config?.[key]),
@@ -91,7 +106,12 @@ function unconfiguredProductionStatus(config: GatewayOpenClawIdConfig | undefine
 }
 
 function authorityFailureStatus(error: unknown) {
-  const reason = error instanceof Error ? error.message : "OpenClaw ID authority unavailable";
+  const reason =
+    error instanceof OpenClawIdStartError
+      ? error.message
+      : error instanceof KeyFileRefusedError
+        ? error.guidance
+        : "OpenClaw ID couldn't start on the Gateway. Check the Gateway log for the cause, fix it, then restart the Gateway.";
   return { state: "failed" as const, reason };
 }
 
@@ -109,12 +129,13 @@ export function createOpenClawIdService(params: {
 }) {
   let v2: LiveAuthorityInputs | "production" | undefined = params.v2;
   let selection: Promise<void> | undefined;
+  let transportProblem: Promise<string | undefined> | undefined;
   let initialRead: (() => Promise<StoredClaw | undefined>) | undefined;
   const readyForSetup = (record: StoredClaw | undefined) => {
     const config = params.getConfig();
     return (
-      config?.protocol === "v2" &&
-      config.enabled &&
+      config?.enabled &&
+      offeredOpenClawIdProtocol(config) === "v2" &&
       !record?.pending_unlinks?.length &&
       !record?.token_bindings?.length &&
       !record?.authority &&
@@ -662,6 +683,7 @@ export function createOpenClawIdService(params: {
       authority = undefined;
       loadingAuthority = undefined;
       localOnly = undefined;
+      transportProblem = undefined;
       initialRead = undefined;
       selection = undefined;
       if (!closed && retiring === policyGeneration) {
@@ -706,7 +728,7 @@ export function createOpenClawIdService(params: {
         throw error;
       }
       status = authorityFailureStatus(error);
-      params.log.warn(`openclaw-id: could not start remote access: ${status.reason}`);
+      params.log.warn(`openclaw-id: could not start remote access: ${String(error)}`);
       return null;
     });
     if (!owner || lifetime.aborted) {
@@ -1248,6 +1270,24 @@ export function createOpenClawIdService(params: {
     return await check({ channel, request, config, signal, gatewayKey });
   };
 
+  const unavailableV2Status = async () => {
+    if (!enabled()) {
+      return undefined;
+    }
+    await selectProtocol();
+    if (v2 !== "production" || authority) {
+      return undefined;
+    }
+    try {
+      await createdAuthority();
+      return undefined;
+    } catch (error) {
+      return memberRolePresets.status(
+        unconfiguredProductionStatus(params.getConfig()) ?? authorityFailureStatus(error),
+      );
+    }
+  };
+
   const accountUnlinkUrl = (channel: Channel | undefined, clawId: string) => {
     const domain = params.getConfig()?.loaderDomain;
     if (channel !== "local_operator" || !domain) {
@@ -1291,18 +1331,55 @@ export function createOpenClawIdService(params: {
 
   return {
     refreshBrowserChannels,
-    async protocolStatus(includeMembers = false, checkDiscovery = false) {
-      const { describeProtocol } = await import("./service-upgrade.js");
+    async protocolStatus(includeMembers = false, checkSetup = false) {
+      const { describeProtocol, discoveryLacksV2 } = await import("./service-upgrade.js");
       const owner = enabled() ? await startupAuthority() : undefined;
       const record = await owner?.load();
       const config = params.getConfig();
       return describeProtocol(
         record,
-        config?.protocol ?? "v1",
+        offeredOpenClawIdProtocol(config),
         params.resetScheduler?.(),
         includeMembers ? owner : undefined,
         upgradeHold,
-        checkDiscovery ? config?.discoveryUrl : undefined,
+        checkSetup && enabled()
+          ? async () => {
+              if (!config?.clientId) {
+                return SIGN_IN_CLIENT_MISSING;
+              }
+              const missing = unconfiguredProductionStatus(config)?.missing;
+              if (missing) {
+                const names = missing.map((key) => V2_SETTING_NAMES[key]).join(", ");
+                return `An admin needs to add these OpenClaw ID settings first: ${names}.`;
+              }
+              const discovery = new URL(config.discoveryUrl ?? "");
+              const saved = pendingInitialSetup(record?.client_trust);
+              if (saved && saved.request.audience !== discovery.origin) {
+                return "This setup was started with a different Discovery server. Restore its address in Settings to finish.";
+              }
+              if (record?.authority) {
+                if (discovery.protocol !== "https:") {
+                  return UPGRADE_REQUIRES_HTTPS;
+                }
+                const [label, ...domain] = (record.hostname ?? "").split(".");
+                if (!label || domain.join(".") !== config.loaderDomain) {
+                  return "This claw's address doesn't match the OpenClaw ID loader domain in Settings. Restore the original domain to upgrade.";
+                }
+              }
+              transportProblem ??= import("./tunnel-runtime.js").then((runtimeModule) =>
+                runtimeModule.tunnelTransportProblem(params.log.warn),
+              );
+              const problem = await transportProblem;
+              if (problem) {
+                transportProblem = undefined;
+              }
+              const url = config?.discoveryUrl;
+              return (
+                problem ??
+                (url && (await discoveryLacksV2(url)) ? DISCOVERY_V2_UNSUPPORTED : undefined)
+              );
+            }
+          : undefined,
       );
     },
     async formerPeople(dismiss: boolean, guard: () => void) {
@@ -1319,18 +1396,29 @@ export function createOpenClawIdService(params: {
         ? formerPeopleProgress(record.formerPeople, record.client_trust)
         : null;
     },
-    async localSetup() {
+    async localSetup(firstSetupOnly = false) {
       const lifetime = authorityLifetime.signal;
       if (!enabled()) {
         return null;
       }
       await selectProtocol();
       if (v2 === "production") {
+        if (await unavailableV2Status()) {
+          return null;
+        }
         await getAuthority();
         return !lifetime.aborted && enabled() ? production?.setup : null;
       }
+      if (firstSetupOnly) {
+        return null;
+      }
       const config = params.getConfig();
-      if (v2 || config?.protocol !== "v2" || unconfiguredProductionStatus(config)) {
+      if (
+        v2 ||
+        !config ||
+        offeredOpenClawIdProtocol(config) !== "v2" ||
+        unconfiguredProductionStatus(config)
+      ) {
         return null;
       }
       const owner = await getAuthority();
@@ -1400,7 +1488,12 @@ export function createOpenClawIdService(params: {
     },
     onPeopleChanged: (listener: () => void) => registerListener(peopleListeners, listener),
     ...connectionAccess,
+    /** V1 shows its owner's verified profile to connected devices. V2 keeps it in the browser. */
     async recordVerifiedAccount(account: OpenClawIdAccount): Promise<void> {
+      await selectProtocol();
+      if (v2 === "production") {
+        return;
+      }
       await (await getAuthority()).recordVerifiedAccount(account);
     },
     bindEffects(load: () => Promise<OpenClawIdEffects>): void {
@@ -1445,23 +1538,7 @@ export function createOpenClawIdService(params: {
     },
     observeConfigApplication: memberRolePresets.observeConfigApplication,
     status: () => memberRolePresets.status(status),
-    async unavailableV2Status() {
-      if (!enabled()) {
-        return undefined;
-      }
-      await selectProtocol();
-      if (v2 !== "production" || authority) {
-        return undefined;
-      }
-      try {
-        await createdAuthority();
-        return undefined;
-      } catch (error) {
-        return memberRolePresets.status(
-          unconfiguredProductionStatus(params.getConfig()) ?? authorityFailureStatus(error),
-        );
-      }
-    },
+    unavailableV2Status,
 
     pendingSetup() {
       const pending = pendingInitialSetup(authority?.current()?.client_trust);
@@ -1500,7 +1577,7 @@ export function createOpenClawIdService(params: {
       request: ClawNameRequest & { guard?: () => void },
     ): Promise<LinkPreparation | AuthorityRefusal> {
       await selectProtocol();
-      if (v2 || paused()) {
+      if (v2 || paused() || offeredOpenClawIdProtocol(params.getConfig()) === "v2") {
         return refusal("not_available", "Use OpenClaw ID v2 setup");
       }
       const checked = await checkClawName(channel, request);
@@ -1529,7 +1606,7 @@ export function createOpenClawIdService(params: {
       guard?: () => void,
     ): Promise<(AuthorityAccepted & { publication?: PublishOutcome }) | AuthorityRefusal> {
       await selectProtocol();
-      if (v2 || paused()) {
+      if (v2 || paused() || offeredOpenClawIdProtocol(params.getConfig()) === "v2") {
         return refusal("not_available", "Use OpenClaw ID v2 setup");
       }
       const kSrv = runningServerKey();

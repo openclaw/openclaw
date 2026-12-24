@@ -84,6 +84,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       keyVersion = message.params.apiKey === "synthetic-rotated-key" ? "rotated" : "original";
       account = { type: message.params.type === "apiKey" ? "apiKey" : "chatgpt" };
       result = { type: message.params.type };
+    } else if (message.method === "config/read") {
+      result = { config: {}, origins: {}, layers: [] };
     } else if (message.method === "model/list") {
       if (process.argv.includes("--change-during-list")) {
         account = { type: "chatgpt" };

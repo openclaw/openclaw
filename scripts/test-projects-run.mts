@@ -41,7 +41,7 @@ import {
   resolveVitestRuntimeCliSelections,
   shouldPrepareVitestCoreWorkers,
   selectVitestWorkerPreset,
-  shouldUseRuntimeOnlyVitestWorkers,
+  canUseRuntimeVitestWorkers,
   shouldUseToolingOnlyVitestWorkers,
 } from "./lib/vitest-runtime-selection.mts";
 import {
@@ -596,7 +596,7 @@ export async function runTestProjects(
       return;
     }
     if (compiled.length) {
-      const supportsPreset = (selection: typeof shouldUseRuntimeOnlyVitestWorkers) =>
+      const supportsPreset = (selection: typeof canUseRuntimeVitestWorkers) =>
         compiled.every(
           ({ spec, cliArgs, execution }) =>
             execution &&
@@ -616,7 +616,7 @@ export async function runTestProjects(
         baseEnv,
         getVitestWorkerDescriptor(),
         selectVitestWorkerPreset(
-          supportsPreset(shouldUseRuntimeOnlyVitestWorkers),
+          supportsPreset(canUseRuntimeVitestWorkers),
           supportsPreset(shouldUseToolingOnlyVitestWorkers),
           getVitestWorkerDescriptor()?.preset,
         ),

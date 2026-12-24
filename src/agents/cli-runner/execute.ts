@@ -12,10 +12,6 @@ import { compareValidSemver } from "../../infra/semver.js";
 import type { ImageContent } from "../../llm/types.js";
 import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
-import {
-  applySkillEnvOverridesFromSnapshot,
-  withIsolatedSkillEnv,
-} from "../../skills/runtime/env-overrides.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import {
   readRunOperatorAuthority,
@@ -410,13 +406,6 @@ export async function executePreparedCliRun(
       });
     }
     const cliTurnStartedAt = Date.now();
-    const restoreSkillEnv =
-      params.skillsSnapshot && !params.controlOperation
-        ? applySkillEnvOverridesFromSnapshot({
-            snapshot: params.skillsSnapshot,
-            config: params.config,
-          })
-        : undefined;
     let cleanupMcpCaptureAttempt: (() => Promise<void>) | undefined;
     let runOutput: CliOutput | undefined;
     let replySessionId: string | undefined;
@@ -757,9 +746,6 @@ export async function executePreparedCliRun(
       await runCliCleanup(params, "cli-mcp-capture", async () => {
         await cleanupMcpCaptureAttempt?.();
       }).catch(recordRunError);
-      await runCliCleanup(params, "cli-skill-env", async () => {
-        restoreSkillEnv?.();
-      }).catch(recordRunError);
     }
     const toolSummary = events.getToolSummary();
     if (runFailed) {
@@ -844,7 +830,7 @@ export async function executePreparedCliRun(
           if (openingFork || sentImages) {
             openingCliForks.set(run, { opening: openingFork, sentImages });
           }
-          return await withIsolatedSkillEnv(() => executeAttempt(systemPromptArg));
+          return await executeAttempt(systemPromptArg);
         };
         const consumer = context.pluginExecutionConsumer;
         return consumer ? consumer.run(runQueuedAttempt) : runQueuedAttempt();

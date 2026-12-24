@@ -57,7 +57,7 @@ import {
   attachCliMessagingDeliveryEvidence,
   getCliMessagingDeliveryEvidence,
 } from "./cli-runner/delivery-evidence.js";
-import { resolvePreparedChildEnv } from "./cli-runner/execution-env.js";
+import { resolveCliChildEnv } from "./cli-runner/execution-env.js";
 import {
   createCliFailoverError,
   readCliStreamRefusalOutput,
@@ -291,6 +291,7 @@ async function runPreparedCliAgentOwned(
   const hasBeforeAgentRunHooks = hookRunner?.hasHooks("before_agent_run") === true;
   const needsHookHistory = hasLlmInputHooks || hasAgentEndHooks || hasBeforeAgentRunHooks;
   context.submittedUserTurns = hasAgentEndHooks ? [] : undefined;
+  const turnTaint = (context.turnTaint = { observed: false });
   let historyMessages: unknown[] = [];
   let promptImages: ImageContent[] | undefined;
   const forkImages = context.historyImages ?? context.forkImages;
@@ -671,7 +672,7 @@ async function runPreparedCliAgentOwned(
           context.backendResolved.pluginId === "anthropic" &&
           context.backendResolved.id === "claude-cli"
         ) {
-          const env = resolvePreparedChildEnv(params, context.preparedBackend);
+          const { env } = resolveCliChildEnv(context.preparedBackend);
           childUsage = await readClaudeChildUsage(output.childRuns, {
             workspaceDir: context.cwd ?? context.workspaceDir,
             homeDir: env.HOME,
@@ -718,6 +719,7 @@ async function runPreparedCliAgentOwned(
           yielded: output.yielded,
           // Only a request that sent the reseed records its view; a resumed session saw none.
           contextHandoff: usedHistoryPrompt ? context.contextHandoff : undefined,
+          tainted: turnTaint.observed,
         });
         if (assistantTranscript.cliUsageWrite) {
           preparedContextAgentMeta.cliUsageWrite = assistantTranscript.cliUsageWrite;
@@ -739,6 +741,18 @@ async function runPreparedCliAgentOwned(
           usedHistoryPrompt,
           userTurnHandled,
         });
+        const { status: costStatus, total: costTotal } = pricedUsage.usage.cost;
+        if (
+          runResult.meta.agentMeta?.usage &&
+          (costStatus === "partial" || costStatus === "unavailable")
+        ) {
+          // Raw usage would be priced again later, without the child calls or their missing prices.
+          runResult.meta.agentMeta.usage = {
+            ...runResult.meta.agentMeta.usage,
+            cost: costTotal > 0 ? { total: costTotal } : undefined,
+            costStatus: costTotal > 0 ? "partial" : "unavailable",
+          };
+        }
         if (childUsage && runResult.meta.agentMeta) {
           const { totalTokens: _pricedTotal, ...buckets } = pricedUsage.usage;
           const parent = output.diagnosticUsage;

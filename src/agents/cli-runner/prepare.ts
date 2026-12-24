@@ -40,7 +40,7 @@ import {
   normalizeAgentId,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
-import { bindIsolatedSkillEnv } from "../../skills/runtime/env-overrides.js";
+import { resolveSkillEnvFromSnapshot, type SkillEnv } from "../../skills/runtime/env-overrides.js";
 import { resolveUserPath } from "../../utils.js";
 import { readRunOperatorAuthority } from "../admitted-run-context.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
@@ -608,7 +608,7 @@ async function prepareCliRunContextWithinReadFence(
   }
   const selectedModel = params.requesterModel ?? boundModel;
   const includeTurnContext = !skipsTurnPreparation && !params.isolatedCompletion;
-  const promptContribution = includeTurnContext
+  const profile = includeTurnContext
     ? resolveCliModelProfilePrompt({
         config: runConfig,
         agentId: sessionAgentId,
@@ -619,6 +619,7 @@ async function prepareCliRunContextWithinReadFence(
         previous: params.preparedModelProfile,
       })
     : undefined;
+  const promptContribution = profile?.promptContribution;
   const modelDisplay = `${selectedModel.provider}/${selectedModel.model}`;
   const requestedContextModelId = params.nativeModelId ?? modelId;
   const { contextWindowInfo, providerThinkingLevel, modelHasVision } = resolveCliModelCapabilities({
@@ -1048,6 +1049,7 @@ async function prepareCliRunContextWithinReadFence(
     const bindMcpClientGrantAdmission = (
       admittedRunContext: NonNullable<RunCliAgentParams["admittedRunContext"]>,
       skillsSnapshot: RunCliAgentParams["skillsSnapshot"],
+      skillEnv: SkillEnv | undefined,
     ) => {
       if (
         !bindMcpLoopbackClientGrantAdmission({
@@ -1057,6 +1059,7 @@ async function prepareCliRunContextWithinReadFence(
           ...(skillsSnapshot?.resolvedSkills?.length || skillsSnapshot?.discoverySkills?.length
             ? { skillsSnapshot }
             : {}),
+          skillEnv,
         })
       ) {
         throw new Error("CLI MCP client grant is no longer valid for this admitted run");
@@ -1102,7 +1105,6 @@ async function prepareCliRunContextWithinReadFence(
           token: activeToken,
           runtimeOwnerToken: runtime.ownerToken,
           captureKey,
-          withSkillEnv: bindIsolatedSkillEnv(),
           userTurnEntryId: params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
           getCurrentUserMessages,
           assertCurrent,
@@ -1362,6 +1364,14 @@ async function prepareCliRunContextWithinReadFence(
         : {}),
       backend,
       ...(preparedExecution?.clearEnv ? { resetEnv: preparedExecution.clearEnv } : {}),
+      ...(params.skillsSnapshot && !params.controlOperation
+        ? {
+            skillEnv: resolveSkillEnvFromSnapshot({
+              snapshot: params.skillsSnapshot,
+              config: runConfig,
+            }),
+          }
+        : {}),
       backendPreparedEnv: preparedExecution?.env,
       claimLiveSessionResources: nativeSkills.claim,
       secretInput: preparedExecution?.secretInput,
@@ -1516,7 +1526,12 @@ async function prepareCliRunContextWithinReadFence(
             promptContribution,
             preparedTtsPreferences: params.preparedTtsPreferences,
             preparedSessionEntry: params.sessionEntry,
-            requester: { operatorAuthority, senderIsOwner: params.senderIsOwner },
+            requester: {
+              operatorAuthority,
+              senderIsOwner: params.senderIsOwner,
+              operationalRunInstance: (params.admittedRunContext ?? params.preparedRunAdmission)
+                ?.operationalRunInstance,
+            },
             workspaceDir,
             cwd,
             config: params.config,
@@ -1646,6 +1661,7 @@ async function prepareCliRunContextWithinReadFence(
         ? params.prompt
         : params.transcriptPrompt;
     let promptContext: CliBackendPromptContext | undefined;
+    let admitsModelProfile = false;
     let promptForHooks: string | undefined;
     let preparedPrompt = prepareCliToolResolvedPrompt(params, messageToolAvailable, preparedSkills);
     let historyPromptCurrentTurn = preparedPrompt;
@@ -1663,6 +1679,7 @@ async function prepareCliRunContextWithinReadFence(
       ({
         prompt: preparedPrompt,
         systemPrompt,
+        admitsModelProfile,
         promptContext,
         promptForHooks,
       } = await prepareCliTurnPromptContext({
@@ -1737,6 +1754,7 @@ async function prepareCliRunContextWithinReadFence(
     }
     const systemPromptReport = buildSystemPromptReport({
       source: "run",
+      modelProfile: admitsModelProfile ? profile?.modelProfile : undefined,
       generatedAt: Date.now(),
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,
@@ -1800,6 +1818,7 @@ async function prepareCliRunContextWithinReadFence(
     grant?.bindMcpClientGrantAdmission(
       preparedParams.admittedRunContext,
       preparedSkills.skillsSnapshot,
+      preparedBackendFinal.skillEnv,
     );
     if (!isControlOperation) {
       recordAdmittedModelRoutingDecision({
@@ -1862,6 +1881,7 @@ async function prepareCliRunContextWithinReadFence(
                 replacement.bindMcpClientGrantAdmission(
                   preparedParams.admittedRunContext,
                   preparedSkills.skillsSnapshot,
+                  preparedBackendFinal.skillEnv,
                 );
                 const capture = replacement.mcpClientGrantCapture;
                 const overlay = await preparedBackend.renderRecoveryOverlay(capture.transportToken);

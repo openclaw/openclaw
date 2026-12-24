@@ -33,8 +33,11 @@ import {
   WorkerSendSchema,
 } from "./sessions-send-tool.schema.js";
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
+import { jsonResult } from "./tool-results.js";
 
 const SESSIONS_SEND_ADMISSION_TIMEOUT_MS = 30_000;
+const SESSIONS_SEND_UNREAD_NOTE =
+  "Sent, but not confirmed as read yet. Do not send it again while that run is active. sessions_history may not show it yet, so a missing entry does not mean it was lost. If that run fails or is stopped first, it may not be delivered.";
 
 export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgentTool {
   const ownerMode =
@@ -49,7 +52,7 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
     description: opts?.workerPlacement
       ? PLACED_SESSIONS_SEND_DESCRIPTION
       : ownerMode
-        ? `Send as the owner to an existing independent worker by sessionKey or label. Use followup for a separate turn or steer for an active turn. Set timeoutSeconds above zero to wait for a reply. ${SESSIONS_SEND_RESULT_GUIDANCE}`
+        ? `Send as the owner to an existing independent worker by sessionKey. Use followup for a separate turn or steer for an active turn. ${SESSIONS_SEND_RESULT_GUIDANCE}`
         : describeSessionsSendTool({
             allowThreadTargets:
               (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,
@@ -93,10 +96,21 @@ async function executeSessionsSendWithDeadline(
     },
   };
   const admissionComplete = createDeferredCore();
+  let unreadSteerKey: string | undefined;
   const timeout = () => {
     const error =
       "sessions_send timed out; the message may have been accepted. Inspect the target before retrying.";
     controller.abort(new Error(error));
+    if (unreadSteerKey !== undefined) {
+      return jsonResult({
+        runId,
+        status: "accepted",
+        sessionKey: unreadSteerKey,
+        targetDisposition: "steered",
+        delivery: { status: "skipped" },
+        note: SESSIONS_SEND_UNREAD_NOTE,
+      });
+    }
     const target = readSessionsSendTarget(params);
     return sendFailure("error", error, target.ok ? target.sessionKeyParam : undefined, runId);
   };
@@ -112,7 +126,15 @@ async function executeSessionsSendWithDeadline(
               executeSessionsSend(
                 boundedOptions,
                 toolCallId,
-                { params, mode, timeoutSeconds, onAdmissionComplete: admissionComplete.resolve },
+                {
+                  params,
+                  mode,
+                  timeoutSeconds,
+                  onAdmissionComplete: admissionComplete.resolve,
+                  onSteerPending: (sessionKey) => {
+                    unreadSteerKey = sessionKey;
+                  },
+                },
                 retain,
               ),
           ),
