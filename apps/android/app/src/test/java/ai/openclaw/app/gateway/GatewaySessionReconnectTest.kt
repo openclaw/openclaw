@@ -308,6 +308,74 @@ class GatewaySessionReconnectTest {
     }
 
   @Test
+  fun foregroundCheckWaitsLessAfterTwoMissedTicksAndSkipsUnfinishedUploads() =
+    runBlocking {
+      val cases =
+        listOf(
+          Triple("operator", 20_001L, 2_000L) to false,
+          Triple("operator", 20_001L, 2_000L) to true,
+          Triple("operator", 20_000L, 15_000L) to false,
+          Triple("node", 20_001L, 15_000L) to false,
+        )
+      for ((case, networkCheckRunning) in cases) {
+        val (role, silentMs, limitMs) = case
+        val dispatcher = ReconnectTestDispatcher()
+        val connected = Channel<WebSocket>(Channel.UNLIMITED)
+        val ready = Channel<Unit>(Channel.UNLIMITED)
+        val events = Channel<String>(Channel.UNLIMITED)
+        val server =
+          startGatewayServer(json = Json) { socket, id, method ->
+            if (method == "connect") {
+              socket.send(connectResponseFrame(id, tickIntervalMs = 10_000))
+              connected.trySend(socket)
+            }
+          }
+        val harness =
+          createReconnectHarness(
+            lifecycleDispatcher = dispatcher,
+            onConnected = { ready.trySend(Unit) },
+            onEvent = { event, _ -> events.trySend(event) },
+          )
+        try {
+          connectSession(harness.session, server.port, role = role, scopes = emptyList())
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { ready.receive() }
+          ShadowSystemClock.advanceBy(Duration.ofMillis(15_000))
+          connected.receive().send("""{"type":"event","event":"last-frame","payload":{}}""")
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) {
+            do {
+              val event = events.receive()
+            } while (event != "last-frame")
+          }
+          ShadowSystemClock.advanceBy(Duration.ofMillis(silentMs))
+          val connection = readField<Any>(harness.session, "currentConnection")
+          val socketField = connection.javaClass.getDeclaredField("socket").apply { isAccessible = true }
+          val socket = socketField.get(connection) as WebSocket
+          var unsentBytes = 1_000_000L
+          socketField.set(
+            connection,
+            object : WebSocket by socket {
+              override fun queueSize(): Long = unsentBytes
+            },
+          )
+          harness.session.checkConnectionOnForeground()
+          assertNull("An unfinished upload must not be timed out", readField<Any?>(connection, "networkRestoreProbe"))
+          unsentBytes = 1_000
+          if (networkCheckRunning) {
+            harness.session.retryAfterNetworkRestore()
+            assertEquals(15_000L, withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }.delayMs)
+          }
+          harness.session.checkConnectionOnForeground()
+          val timeout = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }
+          assertEquals("$role silent for $silentMs ms", limitMs, timeout.delayMs)
+          assertTrue(harness.session.isReady())
+          assertEquals(1, server.requestCount)
+        } finally {
+          shutdownReconnectHarness(harness, server)
+        }
+      }
+    }
+
+  @Test
   fun networkAttachmentKeepsTransportAfterAnyPeerResponse() =
     runBlocking {
       for (response in listOf("success", "error", "event")) {
@@ -3282,16 +3350,18 @@ class GatewaySessionReconnectTest {
     mainSessionKey: String = "main",
     mainKey: String = "main",
     auth: JsonObject? = null,
+    tickIntervalMs: Long? = null,
   ): String {
     val encodedMainSessionKey = JsonPrimitive(mainSessionKey)
     val encodedMainKey = JsonPrimitive(mainKey)
     val encodedAuth = auth?.let { ",\"auth\":$it" }.orEmpty()
+    val encodedPolicy = tickIntervalMs?.let { ",\"policy\":{\"tickIntervalMs\":$it}" }.orEmpty()
     if (methods == null) {
       return """{"type":"res","id":"$id","ok":true,"payload":{"snapshot":{"sessionDefaults":{"mainSessionKey":$encodedMainSessionKey,"mainKey":$encodedMainKey}}$encodedAuth}}"""
     }
     val encodedMethods = methods.joinToString(",") { JsonPrimitive(it).toString() }
     val encodedCapabilities = capabilities.joinToString(",") { JsonPrimitive(it).toString() }
-    return """{"type":"res","id":"$id","ok":true,"payload":{"features":{"methods":[$encodedMethods],"capabilities":[$encodedCapabilities]},"snapshot":{"sessionDefaults":{"mainSessionKey":$encodedMainSessionKey,"mainKey":$encodedMainKey}}$encodedAuth}}"""
+    return """{"type":"res","id":"$id","ok":true,"payload":{"features":{"methods":[$encodedMethods],"capabilities":[$encodedCapabilities]},"snapshot":{"sessionDefaults":{"mainSessionKey":$encodedMainSessionKey,"mainKey":$encodedMainKey}}$encodedAuth$encodedPolicy}}"""
   }
 
   private fun startGatewayServer(
