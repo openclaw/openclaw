@@ -160,6 +160,22 @@ it("auto-enables selected web search provider plugins under restrictive allowlis
   expectEnabled(result, "brave");
 });
 
+it("auto-enables a bundled web fetch provider as the only selection", () => {
+  const config = { tools: { web: { fetch: { provider: "firecrawl" } } } };
+  expectEnabled(restricted(config), "firecrawl");
+  expect(autoEnable(config).config.plugins?.entries?.firecrawl?.enabled).toBe(true);
+});
+
+it("ignores a disabled web fetch provider when a model triggers auto-enable", () => {
+  const result = restricted({
+    tools: { web: { fetch: { enabled: false, provider: "firecrawl" } } },
+    agents: { defaults: { model: "codex/gpt-5.4" } },
+  });
+
+  expectEnabled(result, "codex");
+  expect(result.config.plugins?.entries?.firecrawl).toBeUndefined();
+});
+
 it.each([
   { origin: "global" as const, plugins: {} },
   { origin: "bundled" as const, plugins: { enabled: false } },
