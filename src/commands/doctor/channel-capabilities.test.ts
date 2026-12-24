@@ -27,6 +27,7 @@ function expectCapabilities(
     groupModel: string,
     groupAllowFromFallbackToAllowFrom: boolean,
     warnOnEmptyGroupSenderAllowlist: boolean,
+    dmSupportsPairing?: boolean,
   ],
 ) {
   const [
@@ -34,12 +35,14 @@ function expectCapabilities(
     groupModel,
     groupAllowFromFallbackToAllowFrom,
     warnOnEmptyGroupSenderAllowlist,
+    dmSupportsPairing,
   ] = expected;
   expect(getDoctorChannelCapabilities(channelId)).toEqual({
     dmAllowFromMode,
     groupModel,
     groupAllowFromFallbackToAllowFrom,
     warnOnEmptyGroupSenderAllowlist,
+    dmSupportsPairing,
   });
 }
 
@@ -156,7 +159,7 @@ describe("doctor channel capabilities", () => {
   it.each(["telegram"])(
     "returns %s sender semantics without loading its channel plugin",
     (channelId) => {
-      expectCapabilities(channelId, ["topOnly", "sender", true, true]);
+      expectCapabilities(channelId, ["topOnly", "sender", true, true, true]);
       expect(channelPluginMocks.getChannelPlugin).not.toHaveBeenCalled();
       expect(channelPluginMocks.getBundledChannelPlugin).not.toHaveBeenCalled();
     },

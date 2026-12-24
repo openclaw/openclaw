@@ -1,6 +1,13 @@
+import { resolveChannelGroupPolicy } from "openclaw/plugin-sdk/channel-policy";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../runtime-api.js";
 import type { ResolvedTelegramAccount } from "./accounts.js";
+import { resolveTelegramGroupAllowFromContext } from "./bot/helpers.js";
+import {
+  evaluateTelegramGroupBaseAccess,
+  evaluateTelegramGroupPolicyAccess,
+} from "./group-access.js";
+import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { collectTelegramSecurityAuditFindings } from "./security-audit.js";
 
 const { readChannelAllowFromStoreMock } = vi.hoisted(() => ({
@@ -72,30 +79,13 @@ describe("Telegram security audit findings", () => {
       {
         checkId: "channels.telegram.groups.allowFrom.missing",
         severity: "critical",
+        title: "Telegram group has no effective sender allowlist",
+        detail:
+          "At least one Telegram group or topic has no sender allowlist in effect; any member there can send messages to the agent.",
         remediation:
-          "Set channels.telegram.groupAllowFrom or per-group groups.<id>.allowFrom to explicit numeric Telegram user IDs. Pairing authorizes DM senders only.",
+          'Set channels.telegram.groupAllowFrom or per-group groups.<id>.allowFrom to explicit numeric Telegram user IDs. When the effective groupPolicy is "open", account-level lists do not limit messages: give the group or topic its own allowFrom, or use groupPolicy "allowlist" together with a numeric sender list. Pairing authorizes DM senders only.',
       },
     ]);
-  });
-
-  it("uses numeric account allowFrom when groupAllowFrom is unset", async () => {
-    const findings = await audit({ groups: { "-100123": {} }, allowFrom: [123456789] });
-    expect(findings).not.toContainEqual(
-      expect.objectContaining({ checkId: "channels.telegram.groups.allowFrom.missing" }),
-    );
-  });
-
-  it.each<[string, ResolvedTelegramAccount["config"]]>([
-    ["all senders", { dmPolicy: "open", allowFrom: ["*"] }],
-    ["only whitespace", { allowFrom: [" "] }],
-  ])("reports a missing group allowlist when account allowFrom has %s", async (_, config) => {
-    const findings = await audit({ groups: { "-100123": {} }, ...config });
-    expect(findings).toContainEqual(
-      expect.objectContaining({
-        checkId: "channels.telegram.groups.allowFrom.missing",
-        severity: "critical",
-      }),
-    );
   });
 
   it("accepts a static access group with numeric Telegram senders in DM allowFrom", async () => {
@@ -123,61 +113,6 @@ describe("Telegram security audit findings", () => {
     ]);
   });
 
-  it.each([["*"], [" "]])(
-    "reports a group sender wildcard for an access group with members %j",
-    async (member) => {
-      const findings = await audit(
-        { groups: { "-100123": {} }, groupAllowFrom: ["accessGroup:ops"] },
-        undefined,
-        { ops: { type: "message.senders", members: { telegram: [member] } } },
-      );
-      expect(findings).toMatchObject([
-        { checkId: "channels.telegram.groups.allowFrom.wildcard", severity: "critical" },
-      ]);
-    },
-  );
-
-  it.each<[string, ResolvedTelegramAccount["config"]["groups"]]>([
-    ["every group has its own allowFrom", { "-100123": { allowFrom: ["123456789"] } }],
-    [
-      "the other group is disabled",
-      { "-100123": { allowFrom: ["123456789"] }, "-100456": { enabled: false } },
-    ],
-    ["the only group has a disabled policy", { "-100123": { groupPolicy: "disabled" } }],
-    [
-      "every topic that reopens a disabled group has its own allowFrom",
-      {
-        "-100123": {
-          groupPolicy: "disabled",
-          topics: { "*": { allowFrom: ["123456789"] }, "42": { groupPolicy: "allowlist" } },
-        },
-      },
-    ],
-  ])("ignores a wildcard access group when %s", async (_, groups) => {
-    const findings = await audit({ groups, groupAllowFrom: ["accessGroup:ops"] }, undefined, {
-      ops: { type: "message.senders", members: { telegram: ["*"] } },
-    });
-    expect(findings).toEqual([]);
-  });
-
-  it.each<[string, ResolvedTelegramAccount["config"]["groups"]]>([
-    [
-      "another group inherits groupAllowFrom",
-      { "-100123": { allowFrom: ["123456789"] }, "-100456": {} },
-    ],
-    [
-      "a topic reopens a disabled group",
-      { "-100123": { groupPolicy: "disabled", topics: { "42": { groupPolicy: "allowlist" } } } },
-    ],
-  ])("reports a wildcard access group when %s", async (_, groups) => {
-    const findings = await audit({ groups, groupAllowFrom: ["accessGroup:ops"] }, undefined, {
-      ops: { type: "message.senders", members: { telegram: ["*"] } },
-    });
-    expect(findings).toMatchObject([
-      { checkId: "channels.telegram.groups.allowFrom.wildcard", severity: "critical" },
-    ]);
-  });
-
   it.each<[string, OpenClawConfig["accessGroups"]]>([
     ["missing", undefined],
     ["aud", { aud: { type: "discord.channelAudience", guildId: "1", channelId: "2" } }],
@@ -194,5 +129,193 @@ describe("Telegram security audit findings", () => {
         detail: expect.stringContaining(reference),
       }),
     );
+  });
+});
+
+const accessGroups: OpenClawConfig["accessGroups"] = {
+  everyone: { type: "message.senders", members: { telegram: ["*"] } },
+  blank: { type: "message.senders", members: { telegram: [" "] } },
+};
+
+async function strangerIsAdmitted(config: ResolvedTelegramAccount["config"], pairedIds: string[]) {
+  const telegramCfg = { groupPolicy: "allowlist" as const, ...config };
+  const cfg: OpenClawConfig = { channels: { telegram: telegramCfg }, accessGroups };
+  // One id per listed group, plus an unlisted group; each with no topic, an unlisted topic and listed topics.
+  const groups = Object.entries(config.groups ?? {});
+  for (const chatId of ["-100999", ...groups.map(([id]) => id).filter((id) => id !== "*")]) {
+    const topicIds = groups.flatMap(([, group]) => Object.keys(group?.topics ?? {}));
+    for (const messageThreadId of [undefined, 99, ...topicIds.map(Number).filter(Boolean)]) {
+      const access = {
+        ...(await resolveTelegramGroupAllowFromContext({
+          cfg,
+          chatId,
+          isGroup: true,
+          isForum: messageThreadId !== undefined,
+          messageThreadId,
+          senderId: "777",
+          allowFrom: config.allowFrom,
+          groupAllowFrom: config.groupAllowFrom ?? config.allowFrom,
+          readChannelAllowFromStore: async () => pairedIds,
+          resolveTelegramGroupConfig: (id, topicId) =>
+            resolveTelegramScopedGroupConfig(telegramCfg, id, topicId),
+        })),
+        cfg,
+        telegramCfg,
+        chatId,
+        isGroup: true,
+        senderId: "777",
+        enforceAllowOverride: true,
+        requireSenderForAllowOverride: true,
+        enforceAllowlistAuthorization: true,
+        allowEmptyAllowlistEntries: false,
+        resolveGroupPolicy: () =>
+          resolveChannelGroupPolicy({ cfg, channel: "telegram", groupId: chatId }),
+      };
+      if (
+        evaluateTelegramGroupBaseAccess(access).allowed &&
+        evaluateTelegramGroupPolicyAccess(access).allowed
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+describe("Telegram group findings match runtime admission", () => {
+  const everyone = ["accessGroup:everyone"];
+  const own = { allowFrom: ["111"] };
+  type Case = [string, ResolvedTelegramAccount["config"], string[], string[]?];
+
+  it.each<Case>([
+    [
+      "a disabled group after DM pairing",
+      { groups: { "-1": { groupPolicy: "disabled" } } },
+      [],
+      ["9"],
+    ],
+    ["a group with enabled: false", { groups: { "-1": { enabled: false } } }, []],
+    [
+      "a disabled account with a group override",
+      { groupPolicy: "disabled", groupAllowFrom: ["*"], groups: { "-1": { groupPolicy: "open" } } },
+      [],
+    ],
+    [
+      "a disabled group that inherits a wildcard access group",
+      { groupAllowFrom: everyone, groups: { "-1": { groupPolicy: "disabled" } } },
+      [],
+    ],
+    [
+      "a topic that reopens a disabled group",
+      {
+        groupAllowFrom: everyone,
+        groups: {
+          "-1": { groupPolicy: "disabled", topics: { "42": { groupPolicy: "allowlist" } } },
+        },
+      },
+      ["wildcard"],
+    ],
+    [
+      "a reopened topic with a list from the default topic",
+      {
+        groupAllowFrom: everyone,
+        groups: {
+          "-1": {
+            groupPolicy: "disabled",
+            topics: { "*": own, "42": { groupPolicy: "allowlist" } },
+          },
+        },
+      },
+      [],
+    ],
+    ["a root wildcard no group uses", { groupAllowFrom: ["*"], groups: { "-1": own } }, []],
+    ["a root access group no group uses", { groupAllowFrom: everyone, groups: { "-1": own } }, []],
+    [
+      "an inherited root wildcard",
+      { groupAllowFrom: ["*"], groups: { "-1": own, "-2": {} } },
+      ["wildcard"],
+    ],
+    ["an inherited access group", { groupAllowFrom: everyone, groups: { "-1": {} } }, ["wildcard"]],
+    [
+      "an access group with blank members",
+      { groupAllowFrom: ["accessGroup:blank"], groups: { "-1": {} } },
+      ["wildcard"],
+    ],
+    [
+      "a topic wildcard under a numeric root list",
+      { groupAllowFrom: ["111"], groups: { "-1": { topics: { "7": { allowFrom: ["*"] } } } } },
+      ["wildcard"],
+    ],
+    [
+      "a default-topic wildcard access group",
+      { groupAllowFrom: ["111"], groups: { "-1": { topics: { "*": { allowFrom: everyone } } } } },
+      ["wildcard"],
+    ],
+    [
+      "a group wildcard under a numeric root list",
+      { groupAllowFrom: ["111"], groups: { "-1": { allowFrom: ["*"] } } },
+      ["wildcard"],
+    ],
+    ["a group without a list", { groups: { "-1": {} } }, ["missing"]],
+    ["a sibling without a list", { groups: { "-1": own, "-2": {} } }, ["missing"]],
+    [
+      "a wildcard group and a sibling without a list",
+      { groups: { "-1": { allowFrom: ["*"] }, "-2": {} } },
+      ["wildcard", "missing"],
+    ],
+    ["a group with an empty list", { groups: { "-1": { allowFrom: [] } } }, []],
+    ["only a default group without a list", { groups: { "*": {} } }, []],
+    [
+      "an open default group without a list",
+      { groups: { "*": { groupPolicy: "open" } } },
+      ["missing"],
+    ],
+    [
+      "a wildcard in the pairing store",
+      { groupAllowFrom: ["111"], groups: { "-1": {} } },
+      [],
+      ["*"],
+    ],
+    ["open groups without a list", { groupPolicy: "open" }, ["missing"]],
+    ["a wildcard list without groups", { groupAllowFrom: ["*"] }, []],
+    ["a numeric account fallback", { allowFrom: [111], groups: { "-1": {} } }, []],
+    ["a wildcard account fallback", { allowFrom: ["*"], groups: { "-1": {} } }, ["missing"]],
+    ["a blank account fallback", { allowFrom: [" "], groups: { "-1": {} } }, ["missing"]],
+    [
+      "an open group that ignores the numeric root list",
+      { groupAllowFrom: ["111"], groups: { "-1": { groupPolicy: "open" } } },
+      ["missing"],
+    ],
+    [
+      "an open topic that ignores the numeric root list",
+      { groupAllowFrom: ["111"], groups: { "-1": { topics: { "42": { groupPolicy: "open" } } } } },
+      ["missing"],
+    ],
+    [
+      "an open default group that ignores the numeric account list",
+      { allowFrom: ["111"], groups: { "*": { groupPolicy: "open" } } },
+      ["missing"],
+    ],
+    [
+      "an open group with its own list",
+      { groupAllowFrom: ["111"], groups: { "-1": { groupPolicy: "open", ...own } } },
+      [],
+    ],
+    [
+      "an allowlist group with a numeric root list",
+      { groupAllowFrom: ["111"], groups: { "-1": { groupPolicy: "allowlist" } } },
+      [],
+    ],
+  ])("for %s", async (_, config, expected, pairedIds = []) => {
+    readChannelAllowFromStoreMock.mockReset().mockResolvedValue(pairedIds);
+    const findings = await audit(config, undefined, accessGroups);
+    expect(findings.map(({ checkId }) => checkId.split(".").at(-1))).toEqual(expected);
+    expect(await strangerIsAdmitted(config, pairedIds)).toBe(expected.length > 0);
+  });
+
+  it("leaves an open account with a numeric list to the groups.open warning", async () => {
+    const config = { groupPolicy: "open" as const, groupAllowFrom: ["111"], groups: { "-1": {} } };
+    expect(await audit(config)).toEqual([]);
+    expect(await strangerIsAdmitted(config, [])).toBe(true);
   });
 });

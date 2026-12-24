@@ -75,6 +75,7 @@
       "markdownCapable": true,
       "doctorCapabilities": {
         "dmAllowFromMode": "topOnly",
+        "dmSupportsPairing": true,
         "groupModel": "sender",
         "groupAllowFromFallbackToAllowFrom": true,
         "warnOnEmptyGroupSenderAllowlist": true

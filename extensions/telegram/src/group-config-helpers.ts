@@ -21,6 +21,18 @@ export type TelegramGroupConfigResolver = (
   topicConfig?: TelegramTopicConfig;
 };
 
+export function resolveTelegramTopicConfig(
+  groupConfig: TelegramGroupConfig | TelegramDirectConfig | undefined,
+  topicId: string | number | undefined,
+): TelegramTopicConfig | undefined {
+  const topics = topicId == null ? undefined : groupConfig?.topics;
+  const defaultConfig = topics?.["*"];
+  const exactConfig = topics?.[String(topicId)];
+  return defaultConfig && exactConfig
+    ? { ...defaultConfig, ...exactConfig }
+    : (exactConfig ?? defaultConfig);
+}
+
 export function resolveTelegramScopedGroupConfig(
   telegramCfg: TelegramAccountConfig,
   chatId: string | number,
@@ -30,14 +42,7 @@ export function resolveTelegramScopedGroupConfig(
   const scopedConfigs = chatIdStr.startsWith("-") ? telegramCfg.groups : telegramCfg.direct;
   const groupKey = [chatIdStr, "*"].find((key) => Object.hasOwn(scopedConfigs ?? {}, key));
   const groupConfig = groupKey ? scopedConfigs?.[groupKey] : undefined;
-  const topics = messageThreadId == null ? undefined : groupConfig?.topics;
-  const defaultConfig = topics?.["*"];
-  const exactConfig = topics?.[String(messageThreadId)];
-  const topicConfig =
-    defaultConfig && exactConfig
-      ? { ...defaultConfig, ...exactConfig }
-      : (exactConfig ?? defaultConfig);
-  return { groupConfig, topicConfig };
+  return { groupConfig, topicConfig: resolveTelegramTopicConfig(groupConfig, messageThreadId) };
 }
 
 export function resolveTelegramGroupIngestEnabled(params: {

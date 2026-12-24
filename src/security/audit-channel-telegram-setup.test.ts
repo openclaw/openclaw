@@ -37,4 +37,19 @@ describe("security audit for Telegram setup", () => {
     );
     expect(findings).toContainEqual(expect.objectContaining({ checkId, severity: "critical" }));
   });
+
+  it.each([
+    ["pairing", "can request a pairing code"],
+    ["allowlist", "are blocked"],
+  ] as const)("describes locked DMs under dmPolicy %s", async (dmPolicy, outcome) => {
+    const findings = await withOpenClawTestState({}, () =>
+      collectChannelSecurityFindingsCore({
+        cfg: { channels: { telegram: { enabled: true, botToken: "123456:TEST-TOKEN", dmPolicy } } },
+        plugins: [telegramSetupPlugin],
+      }),
+    );
+    expect(
+      findings.find(({ checkId }) => checkId === "channels.telegram.dm.locked")?.detail,
+    ).toContain(`unknown senders ${outcome}.`);
+  });
 });
