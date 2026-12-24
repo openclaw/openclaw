@@ -143,7 +143,8 @@ export function createCodexSteeringQueue(params: {
     message: AgentMessage;
   }>;
   onConsumed?: (items: readonly CodexSteeringCommitItem[]) => void;
-  beforeSubmit?: (items: readonly CodexSteeringCommitItem[]) => Promise<void>;
+  beforeSubmit?: (items: readonly CodexSteeringCommitItem[], steerId: string) => Promise<void>;
+  onNotSubmitted?: (steerId: string) => void;
 }) {
   type PendingSteerMessage = CodexSteeringQueueOptions & {
     assertCurrent: () => void;
@@ -284,6 +285,12 @@ export function createCodexSteeringQueue(params: {
     }
     let clientUserMessageId: string | undefined;
     let skippedRevokedBatch = false;
+    let steerId: string | undefined;
+    const settleNotSubmitted = () => {
+      if (steerId) {
+        params.onNotSubmitted?.(steerId);
+      }
+    };
     try {
       assertActive();
       const prepared: PreparedSteerMessage[] = [];
@@ -330,11 +337,13 @@ export function createCodexSteeringQueue(params: {
       if (liveItems.length === 0) {
         return;
       }
+      steerId = `openclaw:${params.turnId}:steer:${++batchSequence}`;
       if (params.beforeSubmit) {
-        await params.beforeSubmit(liveItems);
+        await params.beforeSubmit(liveItems, steerId);
         assertActive();
         liveItems = liveItems.filter(isCurrent);
         if (liveItems.length === 0) {
+          settleNotSubmitted();
           return;
         }
       }
@@ -358,7 +367,7 @@ export function createCodexSteeringQueue(params: {
                 ),
               )
           : params.withCurrent;
-      clientUserMessageId = `openclaw:${params.turnId}:steer:${++batchSequence}`;
+      clientUserMessageId = steerId;
       if (!withCurrent) {
         dispatchedBatches.set(clientUserMessageId, liveItems);
       }
@@ -439,12 +448,16 @@ export function createCodexSteeringQueue(params: {
         removeDispatchedBatch(clientUserMessageId);
       }
       if (skippedRevokedBatch) {
+        settleNotSubmitted();
         return;
       }
       const acceptedUnconfirmed =
         clientUserMessageId !== undefined &&
         (isCodexAppServerIndeterminateRequestCancellationError(error) ||
           isCodexAppServerIndeterminateTransportError(error));
+      if (!acceptedUnconfirmed) {
+        settleNotSubmitted();
+      }
       if (acceptedUnconfirmed) {
         for (const item of liveItems) {
           acceptItem(item);

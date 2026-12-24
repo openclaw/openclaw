@@ -124,13 +124,12 @@ export class CodexAssistantProjection {
     }
     const consumedDelta = prepared.accumulator.consume(delta, { final })?.text ?? "";
     prepared.text += consumedDelta;
-    const passed = this.steeringSegments.passStream(itemId, consumedDelta);
+    const passed = this.steeringSegments.passStream(itemId, consumedDelta, delta);
     if (passed === undefined) {
       return;
     }
     const preparedDelta = passed.delta;
     const resend = replacement || passed.resend;
-    // Released held bytes are part of this delta, so the append base precedes them.
     const appendBase = prepared.text.slice(0, prepared.text.length - preparedDelta.length);
     if (phase === "final_answer") {
       this.emitAnswerCandidate(itemId, "candidate", preparedDelta || delta);
@@ -166,7 +165,7 @@ export class CodexAssistantProjection {
       return;
     }
     if (item?.type === "userMessage") {
-      this.recordSteerConsumed();
+      this.recordSteerConsumed(item.clientId);
     }
     this.noteNativeWorkBarrier(item);
     this.rememberAssistantPhase(item);
@@ -374,6 +373,7 @@ export class CodexAssistantProjection {
   collectSteeringAssistantMessages(
     completedItemIds: ReadonlySet<string>,
     options: AssistantMessageOptions,
+    steerId: string,
   ): Array<{ itemId: string; message: AssistantMessage }> {
     this.steeringSegments.beginSnapshot();
     return this.assistantItemOrder.flatMap((itemId) => {
@@ -388,7 +388,7 @@ export class CodexAssistantProjection {
       ) {
         return [];
       }
-      const segment = this.steeringSegments.capture(itemId, sourceText, completed);
+      const segment = this.steeringSegments.capture(itemId, sourceText, completed, steerId);
       if (!segment) {
         return [];
       }
@@ -403,8 +403,8 @@ export class CodexAssistantProjection {
     });
   }
 
-  private recordSteerConsumed(): void {
-    this.steeringSegments.recordSteerConsumed();
+  private recordSteerConsumed(steerId: unknown): void {
+    this.steeringSegments.settleHolds(typeof steerId === "string" ? steerId : undefined);
     for (const itemId of this.assistantItemOrder) {
       if (this.isNonTerminalAssistantItem(itemId)) {
         continue;
@@ -418,6 +418,10 @@ export class CodexAssistantProjection {
       }
       this.emitAgentEvent({ stream: "assistant", data: retraction });
     }
+  }
+
+  settleSteeringHolds(steerId: string): void {
+    this.steeringSegments.settleHolds(steerId);
   }
 
   markSteeringMessagePersisted(mirrorItemId: string): void {

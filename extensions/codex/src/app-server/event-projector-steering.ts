@@ -27,10 +27,10 @@ export class CodexSteeringAssistantSegments {
   private readonly pending = new Map<string, SteeringAssistantPrefix>();
   private readonly occurrences = new Map<string, AssistantOccurrences>();
   private readonly receiptIds = new Map<string, readonly string[]>();
-  // Bytes of a cut answer streamed while its steer is being submitted. Codex may
-  // abandon that answer for the steer, so they stay off the live stream until
-  // Codex consumes the steer and continues the same answer, or completes it.
-  private readonly heldAfterCut = new Map<string, { text: string; released: boolean }>();
+  private readonly heldAfterCut = new Map<
+    string,
+    { text: string; raw: string; awaiting: Set<string> }
+  >();
   private readonly retracted = new Set<string>();
 
   beginSnapshot(): void {
@@ -91,12 +91,11 @@ export class CodexSteeringAssistantSegments {
     return this.visible.has(itemId);
   }
 
-  /**
-   * Decides what a delta may stream. Undefined while held: bytes of a cut answer
-   * streamed while its steer was being submitted wait until Codex consumes the steer
-   * and continues the same answer. A retracted answer that streams on is re-sent whole.
-   */
-  passStream(itemId: string, delta: string): { delta: string; resend: boolean } | undefined {
+  passStream(
+    itemId: string,
+    delta: string,
+    rawDelta = delta,
+  ): { delta: string; resend: boolean } | undefined {
     if (this.retracted.delete(itemId)) {
       this.heldAfterCut.delete(itemId);
       return { delta, resend: true };
@@ -105,26 +104,28 @@ export class CodexSteeringAssistantSegments {
     if (!held) {
       return { delta, resend: false };
     }
-    if (!held.released) {
+    if (held.awaiting.size > 0) {
       held.text += delta;
+      held.raw += rawDelta;
       return undefined;
     }
     this.heldAfterCut.delete(itemId);
     return { delta: held.text + delta, resend: false };
   }
 
-  /** Codex consumed steering input: a cut answer that streams on is continuing. */
-  recordSteerConsumed(): void {
-    for (const held of this.heldAfterCut.values()) {
-      held.released = true;
+  settleHolds(steerId: string | undefined): void {
+    for (const [itemId, held] of this.heldAfterCut) {
+      if (steerId === undefined) {
+        held.awaiting.clear();
+      } else {
+        held.awaiting.delete(steerId);
+      }
+      if (held.awaiting.size === 0 && !held.raw) {
+        this.heldAfterCut.delete(itemId);
+      }
     }
   }
 
-  /**
-   * Codex abandons an answer it was streaming when it consumes a steer. A visible,
-   * incomplete answer with no committed prefix was never persisted, so it leaves
-   * the live stream instead of lingering beside the next answer.
-   */
   retractAbandoned(itemId: string) {
     if (
       !this.visible.has(itemId) ||
@@ -147,7 +148,6 @@ export class CodexSteeringAssistantSegments {
   }
 
   recordCompletion(itemId: string): void {
-    // A completion owns the whole answer; held bytes reach the transcript through it.
     this.heldAfterCut.delete(itemId);
     this.retracted.delete(itemId);
     if (!this.completed.has(itemId)) {
@@ -187,13 +187,23 @@ export class CodexSteeringAssistantSegments {
     itemId: string,
     text: string | undefined,
     completed: boolean,
+    steerId: string,
   ):
     | { itemId: string; text: string; split: boolean; occurrenceIds: readonly string[] }
     | undefined {
     if (text === undefined) {
       return undefined;
     }
-    const remainder = this.remainingText(itemId, text);
+    let shown = text;
+    if (!completed) {
+      const held = this.heldAfterCut.get(itemId) ?? { text: "", raw: "", awaiting: new Set() };
+      held.awaiting.add(steerId);
+      this.heldAfterCut.set(itemId, held);
+      if (held.raw && text.endsWith(held.raw)) {
+        shown = text.slice(0, -held.raw.length);
+      }
+    }
+    const remainder = this.remainingText(itemId, shown);
     if (
       prepareAgentRunTerminalReply({ rawText: remainder }).terminalReply.disposition !== "visible"
     ) {
@@ -211,7 +221,7 @@ export class CodexSteeringAssistantSegments {
     this.receiptIds.set(mirrorItemId, occurrenceIds);
     this.pending.set(mirrorItemId, {
       itemId,
-      text,
+      text: shown,
       completed,
       split,
       segment,
@@ -219,9 +229,6 @@ export class CodexSteeringAssistantSegments {
     });
     if (occurrence) {
       delete occurrence.current;
-    }
-    if (!completed && !this.heldAfterCut.has(itemId)) {
-      this.heldAfterCut.set(itemId, { text: "", released: false });
     }
     return { itemId: mirrorItemId, text: remainder, split, occurrenceIds };
   }

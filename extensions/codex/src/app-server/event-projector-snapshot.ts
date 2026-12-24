@@ -62,6 +62,7 @@ export function buildCodexMessagesSnapshot(params: {
 }
 
 export function buildCodexSteeringMessagesSnapshot(params: {
+  steerId: string;
   runParams: CodexRunAttemptParams;
   turnId: string;
   upstreamUserText: string | undefined;
@@ -79,6 +80,7 @@ export function buildCodexSteeringMessagesSnapshot(params: {
   const assistantMessages = params.assistantProjection.collectSteeringAssistantMessages(
     params.completedItemIds,
     { tokenUsage: undefined, aborted: false, promptError: undefined },
+    params.steerId,
   );
   return buildCodexMessagesSnapshot({
     runParams: params.runParams,

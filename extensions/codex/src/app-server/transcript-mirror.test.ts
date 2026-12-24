@@ -729,7 +729,7 @@ describe("mirrorTranscript", () => {
         };
         await fixture.start(projector, item);
         await delta("A");
-        let captured = projector.buildSteeringTranscriptPrefix();
+        let captured = projector.buildSteeringTranscriptPrefix("steer-1");
         if (retry) {
           await expect(
             mirrorTranscript({
@@ -741,13 +741,15 @@ describe("mirrorTranscript", () => {
             }),
           ).rejects.toThrow("write owner unavailable");
         }
+        projector.settleSteeringHolds("steer-1");
         await delta("B");
         const [first, second] = events().map((event) => event.occurrenceId);
         expect(first).toEqual(expect.any(String));
         expect(second).toEqual(expect.any(String));
         expect(second).not.toBe(first);
         if (retry) {
-          captured = projector.buildSteeringTranscriptPrefix();
+          captured = projector.buildSteeringTranscriptPrefix("steer-2");
+          projector.settleSteeringHolds("steer-2");
         }
         const capturedIds = retry ? [first, second] : [first];
         await mirrorTranscript({ ...mirrorParams, messages: captured });
@@ -810,7 +812,7 @@ describe("mirrorTranscript", () => {
       const item = fixture.finalMessage("answer");
       await fixture.start(projector, item);
       await fixture.delta(projector, "Before failed mirror.", item.id);
-      const firstPrefix = projector.buildSteeringTranscriptPrefix();
+      const firstPrefix = projector.buildSteeringTranscriptPrefix("steer-1");
       const owned: string[] = [];
       let failed = false;
       const mirrorOptions = {
@@ -835,8 +837,9 @@ describe("mirrorTranscript", () => {
       ).rejects.toThrow("owner changed after first commit");
       expect(await readMirrorMessages(target)).toEqual([row("assistant", "Before failed mirror.")]);
 
+      projector.settleSteeringHolds("steer-1");
       await fixture.delta(projector, " After failed mirror.", item.id);
-      const secondPrefix = projector.buildSteeringTranscriptPrefix();
+      const secondPrefix = projector.buildSteeringTranscriptPrefix("steer-2");
       await mirrorTranscript({
         ...mirrorOptions,
         messages: [...firstPrefix, ...secondPrefix, mirroredUser("Steer", "steer:user", 3)],

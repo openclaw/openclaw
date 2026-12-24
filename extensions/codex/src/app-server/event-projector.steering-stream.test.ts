@@ -17,16 +17,20 @@ type Observed = Awaited<ReturnType<typeof fixture.observe>>;
 // A steer commits the visible prefix before turn/steer reaches Codex. Bytes
 // Codex streams in that window are not durable until the steer's outcome is known.
 async function steerMidAnswer(observed: Observed, itemId: string) {
-  const { projector } = observed;
-  await fixture.start(projector, finalItem(itemId, ""));
-  await fixture.delta(projector, "Committed before the steer.", itemId);
-  const prefix = projector.buildSteeringTranscriptPrefix() as AgentMessage[];
+  await fixture.start(observed.projector, finalItem(itemId, ""));
+  await fixture.delta(observed.projector, "Committed before the steer.", itemId);
+  capture(observed, "steer-1");
+}
+
+function capture({ projector }: Observed, steerId: string) {
+  const prefix = projector.buildSteeringTranscriptPrefix(steerId) as AgentMessage[];
   for (const message of prefix) {
     const identity = readMirrorIdentity(message);
     if (identity) {
       projector.markSteeringTranscriptMessagePersisted(identity);
     }
   }
+  return prefix.filter((message) => message.role === "assistant");
 }
 
 const streamedText = (observed: Observed) =>
@@ -38,6 +42,7 @@ const streamedText = (observed: Observed) =>
 const userMessage = (id: string) => ({
   type: "userMessage",
   id,
+  clientId: id,
   content: [{ type: "text", text: "steer" }],
 });
 
@@ -91,6 +96,68 @@ describe("Codex steering: bytes streamed while a steer is being submitted", () =
   });
 });
 
+describe("Codex steering: holds follow each steer", () => {
+  it("streams the held bytes when Codex never took the steer", async () => {
+    const observed = await fixture.observe();
+    await steerMidAnswer(observed, "answer");
+    await fixture.delta(observed.projector, " held", "answer");
+    observed.projector.settleSteeringHolds("steer-1");
+    await fixture.delta(observed.projector, " and continued.", "answer");
+
+    expect(streamedText(observed)).toBe("Committed before the steer. held and continued.");
+  });
+
+  it("holds again for a second steer on the same unfinished answer", async () => {
+    const observed = await fixture.observe();
+    await steerMidAnswer(observed, "answer");
+    await fixture.delta(observed.projector, " held", "answer");
+    await fixture.start(observed.projector, userMessage("steer-1"));
+    // A second steer captures the answer before its next delta.
+    capture(observed, "steer-2");
+    await fixture.delta(observed.projector, " after the second cut", "answer");
+    expect(streamedText(observed)).toBe("Committed before the steer.");
+
+    await fixture.start(observed.projector, userMessage("steer-2"));
+    await fixture.delta(observed.projector, " and on.", "answer");
+    expect(streamedText(observed)).toBe(
+      "Committed before the steer. held after the second cut and on.",
+    );
+  });
+
+  it.each([
+    [
+      "the first is consumed",
+      async ({ projector }: Observed) => {
+        await fixture.start(projector, userMessage("steer-1"));
+      },
+    ],
+    [
+      "the second is refused",
+      async ({ projector }: Observed) => {
+        projector.settleSteeringHolds("steer-2");
+      },
+    ],
+  ])("keeps holding for the other of two steers in flight when %s", async (_name, settleOne) => {
+    const observed = await fixture.observe();
+    await steerMidAnswer(observed, "answer");
+    capture(observed, "steer-2");
+    await settleOne(observed);
+    await fixture.delta(observed.projector, " in-flight tail", "answer");
+
+    expect(streamedText(observed)).toBe("Committed before the steer.");
+  });
+
+  it("never commits held bytes the live view did not show", async () => {
+    const observed = await fixture.observe();
+    await steerMidAnswer(observed, "answer");
+    await fixture.delta(observed.projector, " abandoned tail", "answer");
+    await fixture.start(observed.projector, userMessage("steer-1"));
+    await fixture.complete(observed.projector, userMessage("steer-1"));
+
+    expect(capture(observed, "steer-2")).toEqual([]);
+  });
+});
+
 describe("Codex steering: an answer abandoned for steering guidance", () => {
   it("leaves the live stream when Codex consumes the steer", async () => {
     const observed = await fixture.observe();
@@ -117,6 +184,21 @@ describe("Codex steering: an answer abandoned for steering guidance", () => {
       { itemId: "reply", text: "New answer.", delta: "New answer.", replace: undefined },
     ]);
     expect(fixture.result(observed.projector).assistantTexts).toEqual(["New answer."]);
+  });
+
+  it("retires the abandoned answer's candidate before the next answer starts", async () => {
+    const observed = await fixture.observe();
+    await fixture.start(observed.projector, finalItem("answer", ""));
+    await fixture.delta(observed.projector, "Partial answer Codex abandons", "answer");
+    await fixture.start(observed.projector, userMessage("guidance"));
+
+    expect(
+      observed
+        .events("item")
+        .filter((data) => data.kind === "answer_candidate" && data.itemId === "answer")
+        .map((data) => data.status)
+        .at(-1),
+    ).toBe("superseded");
   });
 
   it("re-sends the whole answer if Codex continues it after the steer", async () => {

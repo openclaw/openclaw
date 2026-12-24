@@ -413,7 +413,7 @@ export function activateCodexAttemptTurn(
         }
       }
     },
-    beforeSubmit: async (items) => {
+    beforeSubmit: async (items, steerId) => {
       const transcriptItems = items.filter(
         (item) =>
           (item.isInboundUserReply ?? item.isInboundUserMessage) === true ||
@@ -425,7 +425,7 @@ export function activateCodexAttemptTurn(
       await projectionReady;
       await notifications.drainNotificationQueue();
       assertSteeringActive();
-      const messages = activeProjector.buildSteeringTranscriptPrefix();
+      const messages = activeProjector.buildSteeringTranscriptPrefix(steerId);
       if (params.sessionTarget && messages.length > 0) {
         await codexTranscriptMirrorRuntime.mirror({
           assertCurrent: composeSessionTranscriptWriteAssertion([
@@ -462,6 +462,7 @@ export function activateCodexAttemptTurn(
         }
       }
     },
+    onNotSubmitted: (steerId) => activeProjector.settleSteeringHolds(steerId),
   });
   steeringQueueRef.current = activeSteeringQueue;
   const { claimPendingUserInputAnswer, cancelPendingUserInput } = createCodexQuestionInputHandlers(
