@@ -294,6 +294,11 @@ extension ChatTranscriptRow {
                 }
             }
         }
+        // Failed attempts stay inline beside their partial reply, even under a later answer.
+        let failedRunIDs = Set(turn.compactMap { row -> String? in
+            guard let message = row.workMessage, message.endsRunInFailure else { return nil }
+            return message.workRunID
+        })
         // Each visible answer bounds its own work. Keep later runs' tools below earlier answers.
         var projected = Array(turn[..<start])
         var lowerBound = start
@@ -303,6 +308,7 @@ extension ChatTranscriptRow {
                 range: lowerBound...reply,
                 finalIndex: reply,
                 continuationID: nil,
+                failedRunIDs: failedRunIDs,
                 runDurations: runDurations)
             lowerBound = reply + 1
         }
@@ -311,6 +317,7 @@ extension ChatTranscriptRow {
             range: lowerBound...end,
             finalIndex: finalIndex,
             continuationID: continuationID,
+            failedRunIDs: failedRunIDs,
             runDurations: runDurations)
         return projected + Array(turn[(end + 1)...])
     }
@@ -320,6 +327,7 @@ extension ChatTranscriptRow {
         range: ClosedRange<Int>,
         finalIndex: Int?,
         continuationID: UUID?,
+        failedRunIDs: Set<String>,
         runDurations: [String: Double]) -> [Self]
     {
         var work: [OpenClawChatMessage] = []
@@ -334,9 +342,11 @@ extension ChatTranscriptRow {
             {
                 continue
             }
+            let failedRun = source.workRunID.map(failedRunIDs.contains) ?? false
             // Only a later answer can put a failed result inside completed work (web :420-428).
-            let canFold = (finalIndex.map { cursor < $0 } ?? true) ||
-                (!source.hasUnresolvedWork && !source.endsRunInFailure)
+            let canFold = !failedRun &&
+                ((finalIndex.map { cursor < $0 } ?? true) ||
+                    (!source.hasUnresolvedWork && !source.endsRunInFailure))
             // Launches, permission refusals and approval reviews stay beside the answers: a reader must see what
             // started, is blocked or was reviewed.
             if canFold, cursor != finalIndex, source.foldsAsWork,
@@ -739,10 +749,17 @@ extension OpenClawChatMessage {
         return !self.hasWorkReplyContent || phase == "commentary"
     }
 
-    /// A tool call or result, or a reasoning step: what makes a fold worth showing.
+    /// A tool call or result, or reasoning with display text: what makes a fold worth showing.
     fileprivate var recordsWork: Bool {
         ["tool", "toolresult", "tool_result"].contains(self.role.lowercased()) ||
-            self.content.contains(where: \.isWorkContent)
+            self.content.contains(where: \.isToolCall) ||
+            self.content.contains(where: \.isToolResult) ||
+            self.content.contains { block in
+                let type = block.type?.lowercased() ?? ""
+                guard type == "thinking" || type == "redacted_thinking" else { return false }
+                if type == "redacted_thinking" { return true }
+                return !(block.thinking ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
     }
 
     /// A row that shows only tool operations: no narration, media, final answer, or the
