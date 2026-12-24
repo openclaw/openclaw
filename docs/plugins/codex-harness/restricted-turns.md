@@ -25,7 +25,7 @@ This applies to every policy source: global, provider, agent, group, sender, san
 
 In a restricted turn:
 
-- Codex has no native shell, file tools, Code Mode, MCP servers, native hooks, or subagents.
+- OpenClaw disables the native shell, file tools, MCP servers, hooks, and subagents. Some models still use JavaScript to find and call [allowed tools](/plugins/codex-harness/dynamic-tools).
 - OpenClaw supplies the tools your policy allows, including configured MCP tools.
 - The workspace `AGENTS.md` still applies.
 - A restriction on the whole conversation keeps the same thread. A temporary one uses a temporary thread, and the conversation resumes its normal thread afterward.

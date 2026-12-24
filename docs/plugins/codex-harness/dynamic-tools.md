@@ -21,7 +21,9 @@ By default (`codexDynamicToolsLoading: "searchable"`), Codex finds most OpenClaw
 | Tools marked `catalogMode: "direct-only"`, such as `computer` and `openclaw`                                                                                           | Always direct, under `openclaw_direct`, so image results and approvals stay with the model call |
 | `read`, `write`, `edit`, `apply_patch`, `exec`, `process`, `update_plan`, `tool_call`, `dispatch_action`, `tool_describe`, `tool_search`                               | Not offered; Codex has its own                                                                  |
 
-OpenClaw loads every tool directly when the native tools are disabled, on a remote app-server, and for `gpt-5.4-nano`. Set `codexDynamicToolsLoading: "direct"` yourself only for a custom app-server that can't search deferred tools, or to debug the full tool list.
+When native tools are disabled, OpenClaw loads small MCP catalogs directly. If the allowed MCP tool names, descriptions, and input schemas together exceed 8 KiB, Codex can look up definitions as needed. Lookup requires a local, managed Codex app-server, an OpenAI API key, and a model that supports tool search in JavaScript-only mode. The first use of each unfamiliar MCP tool takes longer because the model needs an extra lookup. Other OpenClaw tools stay direct.
+
+If OpenClaw can't confirm support when starting a chat, it loads the allowed tools directly. Remote app-servers and `gpt-5.4-nano` also load tools directly. Set `codexDynamicToolsLoading: "direct"` yourself only for a custom app-server that can't search deferred tools, or to debug the full tool list.
 
 When a finite allowlist disables native Code Mode, OpenClaw offers its own `exec` and `process` instead, within that allowlist. See [Restricted turns](/plugins/codex-harness/restricted-turns).
 

@@ -30,6 +30,7 @@ const mcpMocks = vi.hoisted(() => ({
   requesterDispose: vi.fn(async () => undefined),
   requesterParams: [] as Array<Record<string, unknown>>,
   useRealStaticMcp: false,
+  staticToolDescription: undefined as string | undefined,
   staticDiagnosticNotice: undefined as string | undefined,
   staticFailure: undefined as Error | undefined,
   staticFailureGate: undefined as Promise<void> | undefined,
@@ -134,7 +135,8 @@ vi.mock("openclaw/plugin-sdk/codex-mcp-projection", async (importOriginal) => {
           : [
               {
                 name: "fake__show",
-                description: "Show the configured MCP fixture result.",
+                description:
+                  mcpMocks.staticToolDescription ?? "Show the configured MCP fixture result.",
                 parameters: { type: "object", properties: {} },
                 execute,
               },
@@ -193,6 +195,7 @@ export function setupConfiguredMcpTestHooks() {
     mcpMocks.requesterCollisionTool = false;
     mcpMocks.requesterParams.length = 0;
     mcpMocks.useRealStaticMcp = false;
+    mcpMocks.staticToolDescription = undefined;
     mcpMocks.staticDiagnosticNotice = undefined;
     mcpMocks.staticFailure = undefined;
     mcpMocks.staticFailureGate = undefined;

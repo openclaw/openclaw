@@ -9,6 +9,7 @@ import {
 import { applyEmbeddedToolGrant } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
   captureFinalCodexCronCreatorToolAllowlist,
+  exceedsDirectMcpSchemaBudget,
   formatMcpCodexApprovalRemedy,
   materializeStaticMcpToolsForHarnessRun,
 } from "openclaw/plugin-sdk/codex-mcp-projection";
@@ -42,7 +43,10 @@ import {
 import { CodexCompactionPlanState } from "./plan-compaction-state.js";
 import { requestPluginApprovalOutcome } from "./plugin-approval-roundtrip.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
-import { usesCodexDirectToolEndpoint } from "./provider-capabilities.js";
+import {
+  supportsCodexCodeModeDiscovery,
+  usesCodexDirectToolEndpoint,
+} from "./provider-capabilities.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
 import { isCodexResponsesOAuth } from "./responses-oauth.js";
 import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
@@ -549,16 +553,36 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         ? { turnSourceThreadId: params.currentThreadTs }
         : {}),
     };
+    const previouslyDeferred =
+      Boolean(mutable.startupBinding?.restrictedThreadConfigFingerprint) &&
+      mutable.startupBinding?.model === effectiveRuntimeModelId &&
+      mutable.startupBinding?.dynamicToolsContainDeferred === true;
+    const deferMcp =
+      !nativeToolSurfaceEnabled &&
+      nativeSpecs === undefined &&
+      !connection.usesSupervisionConnection &&
+      !mutable.startupBinding?.preserveNativeModel &&
+      params.provider === "openai" &&
+      codexPreparedInferenceAuthKind(connection.startupPreparedAuth) === "apiKey" &&
+      pluginConfig.codexDynamicToolsLoading !== "direct" &&
+      exceedsDirectMcpSchemaBudget(scopedAdvertised) &&
+      ((await supportsCodexCodeModeDiscovery({
+        appServer: connection.appServer,
+        agentDir,
+        model: effectiveRuntimeModelId,
+        signal: runAbortController.signal,
+      })) ??
+        previouslyDeferred);
     const endpoints = pluginConfig.appServer?.directToolEndpoints;
     let directToolEndpoint = false;
     if (
       endpoints?.length &&
-      nativeToolSurfaceEnabled &&
-      !connection.appServer.codeModeOnly &&
+      (deferMcp || (nativeToolSurfaceEnabled && !connection.appServer.codeModeOnly)) &&
       !connection.usesSupervisionConnection &&
       !isCodexResponsesOAuth(connection.startupPreparedAuth) &&
       !flattenCodexDynamicToolFunctions(nativeSpecs).some((tool) => tool.deferLoading)
     ) {
+      directToolEndpoint = deferMcp && !previouslyDeferred;
       const { modelProvider } = await resolveCodexAppServerThreadModelSelection({
         ...runtimeParams,
         model: effectiveRuntimeModelId,
@@ -599,7 +623,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
             environment:
               inSandboxEnvironment && sandbox ? { cwd: sandbox.containerWorkdir } : undefined,
           });
-          directToolEndpoint = await usesCodexDirectToolEndpoint({
+          const matched = await usesCodexDirectToolEndpoint({
             endpoints,
             modelProvider,
             preparedAuthKind: codexPreparedInferenceAuthKind(connection.startupPreparedAuth),
@@ -610,6 +634,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
                 signal: runAbortController.signal,
               }),
           });
+          directToolEndpoint = matched ?? directToolEndpoint;
         } finally {
           await releaseCodexProbeClient(
             client,
@@ -635,6 +660,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           : resolveCodexDynamicToolsLoadingForRuntime(pluginConfig, effectiveRuntimeModelId, {
               connectionClass: connection.appServer.connectionClass,
               nativeToolSurfaceEnabled,
+              searchableMcpTools: deferMcp ? scopedAdvertised : undefined,
             }),
       directToolNames: resolveCodexDynamicToolDirectNames(
         params,
@@ -750,7 +776,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       computerContextEpoch,
       toolBridge,
       toolState,
-      directToolEndpoint,
+      directToolEndpoint: nativeToolSurfaceEnabled && directToolEndpoint,
       toolOutcomeOrdinals,
       suppressedDynamicToolOutcomeOrdinals,
       allocateCodexToolOutcomeOrdinal,

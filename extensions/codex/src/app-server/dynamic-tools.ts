@@ -55,7 +55,6 @@ import {
   invalidateCodexComputerFrame,
   type CodexComputerContextEpoch,
 } from "./computer-context.js";
-import type { CodexDynamicToolsLoading } from "./config.js";
 import { createCodexAutomationsToolsAllowResolver } from "./dynamic-tool-automations-allowlist.js";
 import {
   finalizeCodexToolAvailability,
@@ -75,6 +74,7 @@ import {
   type CodexDynamicToolHookContextBase,
   projectCodexExecutableDynamicToolSurface,
 } from "./dynamic-tool-executable-projection.js";
+import type { CodexDynamicToolPlacement } from "./dynamic-tool-profile.js";
 import {
   createFailedDynamicToolResponse,
   failedToolResult,
@@ -157,7 +157,7 @@ export function createCodexDynamicToolBridge(params: {
   assertCurrentAsync?: () => Promise<void>;
   computerContextEpoch?: CodexComputerContextEpoch;
   hookContext?: CodexDynamicToolHookContext;
-  loading?: CodexDynamicToolsLoading;
+  loading?: CodexDynamicToolPlacement;
   functionToolsOnly?: boolean;
   directToolNames?: Iterable<string>;
 }): CodexDynamicToolBridge {

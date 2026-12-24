@@ -316,15 +316,15 @@ describe("usesCodexDirectToolEndpoint", () => {
       }),
     ).resolves.toBe(false);
   });
-  it("keeps the default without an opt-in or an available endpoint snapshot", async () => {
+  it("distinguishes no direct endpoint from an unavailable endpoint snapshot", async () => {
     const rpc = vi.fn().mockRejectedValue(new Error("offline"));
     const params = { cwd: "/fixture", modelProvider: "strict", request: rpc };
     await expect(usesCodexDirectToolEndpoint({ ...params, endpoints: undefined })).resolves.toBe(
       false,
     );
     expect(rpc).not.toHaveBeenCalled();
-    await expect(usesCodexDirectToolEndpoint({ ...params, endpoints: [strict] })).resolves.toBe(
-      false,
-    );
+    await expect(
+      usesCodexDirectToolEndpoint({ ...params, endpoints: [strict] }),
+    ).resolves.toBeUndefined();
   });
 });

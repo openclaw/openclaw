@@ -11,7 +11,7 @@ import {
 import { normalizeOpenAIStrictCompatSchema } from "openclaw/plugin-sdk/provider-tools";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { CodexDynamicToolsLoading } from "./config.js";
+import type { CodexDynamicToolPlacement } from "./dynamic-tool-profile.js";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   isJsonObject,
@@ -51,7 +51,7 @@ const ALWAYS_DIRECT_DYNAMIC_TOOL_NAMES = new Set([
 ]);
 export function createCodexDynamicToolSpecs(params: {
   entries: readonly ProjectedCodexDynamicTool<CodexToolDescriptor>[];
-  loading: CodexDynamicToolsLoading;
+  loading: CodexDynamicToolPlacement;
   directToolNames?: Iterable<string>;
   functionToolsOnly?: boolean;
 }): CodexDynamicToolSpec[] {
@@ -63,9 +63,9 @@ export function createCodexDynamicToolSpecs(params: {
   const namespaceTools: CodexDynamicToolFunctionSpec[] = [];
   const directOnlyNamespaceTools: CodexDynamicToolFunctionSpec[] = [];
   const entries =
-    params.loading === "direct"
-      ? params.entries
-      : params.entries.toSorted((left, right) => left.name.localeCompare(right.name));
+    params.loading === "searchable"
+      ? params.entries.toSorted((left, right) => left.name.localeCompare(right.name))
+      : params.entries;
   for (const entry of entries) {
     const functionSpec: CodexDynamicToolFunctionSpec = {
       type: "function",
@@ -81,7 +81,11 @@ export function createCodexDynamicToolSpecs(params: {
       directOnlyNamespaceTools.push(functionSpec);
       continue;
     }
-    if (params.loading === "direct" || directToolNames.has(entry.name)) {
+    if (
+      params.loading === "direct" ||
+      directToolNames.has(entry.name) ||
+      (typeof params.loading === "object" && !params.loading.deferredNames.has(entry.name))
+    ) {
       specs.push(functionSpec);
       continue;
     }
