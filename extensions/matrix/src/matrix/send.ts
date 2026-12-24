@@ -1,5 +1,6 @@
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
 import { loadOutboundMediaFromUrl, readMediaDurationMs } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
@@ -58,10 +59,32 @@ export { resolveMatrixRoomId } from "./send/targets.js";
 
 type MatrixClientResolveOpts = Parameters<typeof withResolvedMatrixControlClient>[0];
 
+const loadMatrixReadPolicy = createLazyRuntimeModule(() => import("./read-policy.js"));
+
+async function readMatrixThreadRoot(
+  client: MatrixClient,
+  roomId: string,
+  threadId: string,
+  { cfg, accountId }: MatrixSendOpts,
+): Promise<string | undefined> {
+  const { withAuthorizedMatrixReadTarget } = await loadMatrixReadPolicy();
+  const event = await withAuthorizedMatrixReadTarget({
+    cfg,
+    accountId,
+    roomId,
+    opts: { cfg, accountId, client },
+    run: (target) => target.client.getEvent(target.roomId, threadId),
+  });
+  return event.event_id === threadId && (!event.room_id || event.room_id === roomId)
+    ? resolveMatrixThreadRootId(event.content)
+    : undefined;
+}
+
 async function sendToMatrixThread<T>(
   client: MatrixClient,
   roomId: string,
   threadId: string | null,
+  opts: MatrixSendOpts,
   send: () => Promise<T>,
 ): Promise<T> {
   try {
@@ -69,14 +92,7 @@ async function sendToMatrixThread<T>(
   } catch (error) {
     const rootId =
       threadId && asOptionalObjectRecord(error)?.httpStatus === 400
-        ? await client
-            .getEvent(roomId, threadId)
-            .then((event) =>
-              event.event_id === threadId && (!event.room_id || event.room_id === roomId)
-                ? resolveMatrixThreadRootId(event.content)
-                : undefined,
-            )
-            .catch(() => undefined)
+        ? await readMatrixThreadRoot(client, roomId, threadId, opts).catch(() => undefined)
         : undefined;
     if (!rootId || !/^\$\S+$/u.test(rootId) || rootId === threadId) {
       throw error;
@@ -280,7 +296,7 @@ export async function sendMessageMatrix(
       const acceptedContents: string[] = [];
       let lastMessageId = "";
       for (const planned of plannedEvents) {
-        const eventId = await sendToMatrixThread(client, roomId, threadId, () =>
+        const eventId = await sendToMatrixThread(client, roomId, threadId, opts, () =>
           client.sendMessage(
             roomId,
             planned.content,
@@ -374,7 +390,7 @@ export async function sendPollMatrix(
         ? { ...pollContent, "m.relates_to": buildMatrixMessageRelation({ threadId }) }
         : { ...pollContent };
       pollPayload["m.mentions"] = mentions;
-      const eventId = await sendToMatrixThread(client, roomId, threadId, () =>
+      const eventId = await sendToMatrixThread(client, roomId, threadId, opts, () =>
         client.sendEvent(roomId, ORG_POLL_START, pollPayload),
       );
 

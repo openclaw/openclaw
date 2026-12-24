@@ -665,14 +665,17 @@ describe("sendMessageMatrix threads", () => {
         { errcode: "M_UNKNOWN", error: "Cannot start threads from an event with a relation" },
         400,
       );
-      const sendIn = (threadId: string) =>
-        kind === "message"
-          ? send("follow-up", { threadId })
+      const readable = { "!room:example": {} };
+      const sendIn = (threadId: string, groups: Record<string, object> = readable) => {
+        const cfg = { channels: { matrix: { groupPolicy: "allowlist" as const, groups } } };
+        return kind === "message"
+          ? send("follow-up", { threadId, cfg })
           : sendPollMatrix(
               "room:!room:example",
               { question: "Lunch?", options: ["Yes", "No"] },
-              { client, cfg: {}, threadId },
+              { client, cfg, threadId },
             );
+      };
       const target = (rootId: string, fields = {}) => ({
         event_id: "$inside",
         room_id: "!room:example",
@@ -692,6 +695,7 @@ describe("sendMessageMatrix threads", () => {
         ),
         cause: refused,
       });
+      await expect(sendIn("$inside", { "!other:example": {} })).rejects.toBe(refused);
       expect(getEvent.mock.calls).toEqual([["!room:example", "$inside"]]);
 
       for (const event of [
