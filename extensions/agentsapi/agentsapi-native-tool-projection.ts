@@ -130,7 +130,11 @@ export class AgentsApiNativeToolProjection {
     }
     state.item = item;
     state.tool = tool;
-    if (terminal && item.type === "web_search_call" && !state.networkReported) {
+    if (
+      terminal &&
+      (item.type === "web_search_call" || item.type === "mcp_call") &&
+      !state.networkReported
+    ) {
       state.networkReported = true;
       const toolCallOrdinal = this.params.allocateToolOutcomeOrdinal?.(id);
       this.params.onToolOutcome?.({
