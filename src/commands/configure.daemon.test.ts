@@ -231,6 +231,19 @@ it.each([true, false])("offers the service menu only with a definition: %s", asy
   }
 });
 
+it("explains the port change while keeping Restart as the default", async () => {
+  service.hasInstalledDefinition.mockResolvedValue(true);
+  select.mockResolvedValueOnce("skip");
+
+  expect(await maybeInstallDaemon({ port: 19001, portChanged: true })).toBe("skipped");
+
+  expect(note).toHaveBeenCalledWith(expect.stringContaining("19001"), "Gateway");
+  const menu = select.mock.calls[0]?.[0];
+  expect(menu).not.toHaveProperty("initialValue");
+  expect(menu?.options.map(({ value }) => value)).toEqual(["restart", "reinstall", "skip"]);
+  expectUncalled(service.restart, service.install, service.readCommand);
+});
+
 it("shows restart scheduled when a loaded service defers restart handoff", async () => {
   service.isLoaded.mockResolvedValue(true);
   select.mockResolvedValueOnce("restart");

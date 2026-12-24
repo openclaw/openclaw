@@ -16,7 +16,10 @@ import { ensureSystemdUserLingerInteractive } from "./systemd-linger.js";
 
 export type DaemonSetupOutcome = "succeeded" | "failed" | "skipped";
 
-export async function maybeInstallDaemon(params: { port: number }): Promise<DaemonSetupOutcome> {
+export async function maybeInstallDaemon(params: {
+  port: number;
+  portChanged?: boolean;
+}): Promise<DaemonSetupOutcome> {
   const service = resolveGatewayService();
   let installed;
   try {
@@ -26,6 +29,16 @@ export async function maybeInstallDaemon(params: { port: number }): Promise<Daem
       throw error;
     }
     installed = false;
+  }
+  if (installed && params.portChanged) {
+    note(
+      [
+        "Restart keeps the port the service is already set up with.",
+        `Choose Reinstall to update the service definition for port ${params.port}.`,
+        "Restart is enough if the service already starts on that port.",
+      ].join(" "),
+      "Gateway",
+    );
   }
   const action = installed
     ? await prompts.select({

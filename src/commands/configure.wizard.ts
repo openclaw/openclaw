@@ -8,7 +8,7 @@ import {
   tryResolveLegacyCompatibilityAgentId,
 } from "../agents/agent-scope-config.js";
 import { describeCodexNativeWebSearch } from "../agents/codex-native-web-search.shared.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { readConfigFileSnapshotForWrite, resolveGatewayPort } from "../config/config.js";
 import { logConfigUpdated } from "../config/logging.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -398,6 +398,8 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       return resolveOnboardingAgentTarget(nextConfig, setupAgentId);
     };
     let gatewayPort = resolveGatewayPort(baseConfig);
+    const initialPort = gatewayPort;
+    const configuredPort = baseConfig.gateway?.port ?? initialPort;
     let didPersistConfig = false;
     let daemonSetupOutcome: DaemonSetupOutcome | undefined;
     let healthCheckOutcome: GatewayHealthCheckOutcome | undefined;
@@ -550,9 +552,25 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
             initialValue: String(gatewayPort),
             validate: validateGatewayPortInput,
           });
-          gatewayPort = parseTcpPort(portInput) ?? gatewayPort;
+          const port = parseTcpPort(portInput) ?? gatewayPort;
+          if (port !== initialPort && port !== nextConfig.gateway?.port) {
+            note(
+              [
+                `The Gateway service was not changed. To use port ${port}, exit configure and run:`,
+                formatRecoveryCommand(`openclaw config set gateway.port ${port}`),
+                "Then follow the reinstall command it prints.",
+              ].join("\n"),
+              "Gateway",
+            );
+            daemonSetupOutcome = "skipped";
+            return;
+          }
+          gatewayPort = port;
         }
-        daemonSetupOutcome = await maybeInstallDaemon({ port: gatewayPort });
+        daemonSetupOutcome = await maybeInstallDaemon({
+          port: gatewayPort,
+          portChanged: didConfigureGateway && gatewayPort !== configuredPort,
+        });
       },
       health: async () => {
         healthCheckOutcome = await runGatewayHealthCheck({

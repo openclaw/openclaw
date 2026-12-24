@@ -121,6 +121,61 @@ it.each([
   },
 );
 
+it("skips Daemon setup when the requested port is neither initial nor saved", async () => {
+  localGateway();
+  vi.stubEnv("OPENCLAW_PROFILE", "default");
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+  queueWizardPrompts({ select: ["local"], confirm: [], text: "19001" });
+
+  await configure(["daemon"]);
+
+  expect(maybeInstallDaemon).not.toHaveBeenCalled();
+  expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+  expect(noted("Gateway")).toContain("openclaw --profile default config set gateway.port 19001");
+  expect(noted("Gateway")).toContain("Then follow the reinstall command it prints.");
+  expect(mocks.clackOutro).toHaveBeenCalledWith("Daemon setup skipped.");
+  expectRequest(mocks.resolveAdvertisedControlUiLinks, { port: 18789 });
+});
+
+it("accepts the saved and initial ports after rejecting a third port", async () => {
+  setupBaseWizardState({ gateway: { mode: "local", port: 19001 } });
+  mocks.resolveGatewayPort.mockReturnValue(18789);
+  queue("local", "daemon", "daemon", "daemon", "__continue");
+  mocks.clackText
+    .mockResolvedValueOnce("19002")
+    .mockResolvedValueOnce("19001")
+    .mockResolvedValueOnce("18789");
+  maybeInstallDaemon.mockResolvedValue("skipped");
+
+  await configure();
+
+  expect(
+    maybeInstallDaemon.mock.calls.map(([request]) => [request.port, request.portChanged]),
+  ).toEqual([
+    [19001, false],
+    [18789, false],
+  ]);
+});
+
+it.each([
+  { port: 18991, portChanged: true },
+  { port: 18789, portChanged: false },
+])(
+  "passes portChanged=$portChanged to Daemon after setting Gateway port $port",
+  async ({ port, portChanged }) => {
+    setupBaseWizardState({ gateway: { mode: "local", port: 18789 } });
+    queue("local");
+    mocks.promptGatewayConfig.mockImplementationOnce(async (cfg: OpenClawConfig) => ({
+      config: { ...cfg, gateway: { ...cfg.gateway, port } },
+      port,
+    }));
+
+    await configure(["gateway", "daemon"]);
+
+    expectRequest(maybeInstallDaemon, { port, portChanged });
+  },
+);
+
 it("observes fresh startup after an interactive health check followed by daemon setup", async () => {
   localGateway();
   queue("local", "health", "daemon", "__continue");
