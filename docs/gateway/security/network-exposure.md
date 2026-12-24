@@ -113,9 +113,9 @@ Use a strong secret, for example from `openssl rand -hex 32`. Startup rejects bl
 
 Changing the token or password does not stop work that is already running, even if someone else started it with the old secret. In the Control UI:
 
-1. In each chat you don't recognize, select **Stop**. Then open **Processes** from the **Panels** menu and stop anything still running.
-2. On the **Automations** page, disable each automation you don't recognize.
-3. Restart the computer that runs the Gateway. Commands that an automation already started keep running and are not listed in **Processes**. Restarting only the Gateway can leave [background services](/gateway/background-process#durable-processes) running.
+1. Check your chats, including ones you know. Where a reply you didn't start is running, select **Stop**. Then open **Processes** from the **Panels** menu and stop anything you don't recognize.
+2. On the **Automations** page, disable each automation you don't recognize. This stops its current run.
+3. If one of those automations runs an agent, restart the computer that runs the Gateway. Commands the agent already started keep running and are not listed in **Processes**. Restarting only the Gateway can leave [background services](/gateway/background-process#durable-processes) running.
 
 ### Tailscale Serve identity headers
 
