@@ -434,7 +434,9 @@ describe("getApiKeyForModelCore", () => {
         await expect(resolveModelAuth(request)).rejects.toThrow(
           /choose another model or account/iu,
         );
-        store.order = { openai: ["openai:chatgpt", "openai:api-key"] };
+        const order = ["openai:chatgpt", "openai:api-key"];
+        store.order = { openai: order };
+        store.orderSource = { openai: JSON.stringify(order) };
       }
       await expect(resolveModelAuth(request)).resolves.toMatchObject({ apiKey, mode, profileId });
     });

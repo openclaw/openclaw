@@ -123,6 +123,8 @@ OpenClaw uses the first source that applies:
 
 With a saved sign-in and no explicit order, chats, automations and background model requests use sign-ins only. Saving an API key or setting one in the environment doesn't make it a backup. If all sign-ins fail or reach their limits, sign in again, wait for the limit to reset, or choose another account.
 
+Older versions sometimes added a paid key to your account order automatically. If OpenClaw can't tell who chose a saved order that mixes sign-ins and keys, it keeps the list and uses only sign-ins. To allow the key, save the order once with `openclaw models auth order set`. Put the key last to use it only as a backup. A hand-written order in your config and a list containing only keys need no confirmation.
+
 OpenClaw tries OAuth before static tokens. Within a type, the least recently used account goes first. Accounts in cooldown go last. A provider set up with only an API key keeps using it.
 
 Signing in or saving an API key does not change an order you set, so add each new profile yourself. `openclaw models status --probe` reports one you left out as `excluded_by_auth_order`.

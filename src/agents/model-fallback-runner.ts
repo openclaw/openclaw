@@ -527,7 +527,13 @@ async function runWithModelFallbackInternal<T>(
     ) {
       exhaustionResult = attemptRun.exhaustionResult;
     }
-    const failoverContext = { ...candidateRef, ...runAttribution, confirmation };
+    const mode = onlyProfile && authStore?.profiles[onlyProfile]?.type;
+    const failoverContext = {
+      ...candidateRef,
+      ...runAttribution,
+      ...(mode === "oauth" || mode === "token" ? { profileId: onlyProfile, authMode: mode } : {}),
+      confirmation,
+    };
     if (err instanceof TranscriptContinuationUnsupportedError) {
       err.cause ??= lastError;
       transcriptRejection ??= { ...candidateRef, error: err };

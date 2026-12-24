@@ -4,11 +4,11 @@ import { updateAuthProfileStoreWithLock } from "../../../agents/auth-profiles/st
 import { readRecentConfigAuditRecords, type ConfigAuditRecord } from "../../../config/io.audit.js";
 import type { ConfigFileSnapshot } from "../../../config/types.openclaw.js";
 
-export function wasSavedWithKey(
+function wasSavedWithKey(
   snapshot: Pick<ConfigFileSnapshot, "hash" | "path">,
   records: readonly ConfigAuditRecord[],
   provider: string,
-  first: string,
+  first: string | undefined,
 ): boolean {
   let hash: string | null | undefined = snapshot.hash;
   for (const record of records) {
@@ -35,6 +35,7 @@ export function wasSavedWithKey(
       )
     ) {
       return (
+        first !== undefined &&
         paths.includes("auth.profiles." + first) &&
         (record.argv.includes("gateway") ||
           record.argv.includes("paste-api-key") ||
@@ -54,6 +55,7 @@ export async function rememberGeneratedAuthOrders(snapshot: ConfigFileSnapshot) 
   }
   const mixed = Object.entries(order).filter(
     ([, ids]) =>
+      ids[0] !== undefined &&
       profiles[ids[0]]?.mode === "api_key" &&
       ids.some((id) => profiles[id]?.mode === "oauth" || profiles[id]?.mode === "token"),
   );
