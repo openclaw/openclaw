@@ -11,6 +11,7 @@ import { isFastTestRuntimeEnv } from "../../../infra/env.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { retainGatewayRootWorkAdmissionContinuation } from "../../../process/gateway-work-admission.js";
+import { findSessionControllerOperationByRunId } from "../../../sessions/session-controller.queries.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
@@ -307,7 +308,11 @@ export abstract class SubagentWaitManager {
           );
           return;
         }
-        if (isTerminalWaitTimeout || hardRunTimeoutEndedAt !== undefined) {
+        if (
+          isTerminalWaitTimeout ||
+          (hardRunTimeoutEndedAt !== undefined &&
+            findSessionControllerOperationByRunId(runId)?.key !== entry.childSessionKey)
+        ) {
           const timeoutEndedAt =
             typeof wait.endedAt === "number" ? wait.endedAt : hardRunTimeoutEndedAt;
           await completeWithDeadline(observedStartedAt, timeoutEndedAt, now, () =>

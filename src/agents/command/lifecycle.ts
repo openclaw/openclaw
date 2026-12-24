@@ -1,4 +1,7 @@
-import { resolveReplyFailureSummary } from "../../auto-reply/reply/agent-runner-failure-reply.js";
+import {
+  buildTerminalAgentRunFailureReplyPayload,
+  resolveReplyFailureSummary,
+} from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { classifyGatewayStaleInstall } from "../../gateway/stale-install.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
@@ -41,6 +44,22 @@ export function resolveAgentRunFailureNotice(error: unknown, config?: OpenClawCo
     config,
   });
   return summary ? { errorNotice: summary.text } : {};
+}
+
+export function buildPreStartFailureResult(startedAt: number): AgentAttemptResult {
+  return {
+    payloads: [
+      buildTerminalAgentRunFailureReplyPayload({
+        replyExpectation: "required",
+        visibleReplyDelivered: false,
+      }),
+    ],
+    meta: {
+      durationMs: Date.now() - startedAt,
+      stopReason: "error",
+      providerStarted: false,
+    },
+  };
 }
 
 function resolveTerminalLogLevel(

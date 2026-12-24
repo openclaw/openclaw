@@ -1,9 +1,11 @@
 import path from "node:path";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { expect, it, vi, type Mock } from "vitest";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { listOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.test-support.js";
@@ -17,6 +19,7 @@ import { saveAuthProfileStore } from "../auth-profiles/store-runtime.js";
 import { buildCliMcpGrantContext } from "../cli-runner/mcp-grant-context.js";
 import type { RunCliAgentParams } from "../cli-runner/types.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
+import { FailoverError } from "../failover-error.js";
 import { createAgentAttemptLifecycleCallbacks } from "./attempt-callbacks.js";
 import { createCompletionHandoff } from "./attempt-execution.announce.test-support.js";
 import type { runAgentAttempt } from "./attempt-execution.js";
@@ -243,20 +246,40 @@ export async function runTrustedClaudeCompletionForTest({
   return { context, childSessionKey: trustedChildSessionKey, childEntry: trustedChildEntry };
 }
 
+export type OuterCliFallbackParams = {
+  suppression?: "preserved-state";
+  sessionKey: string;
+  sessionEntry: SessionEntry;
+  sessionStore: Record<string, SessionEntry>;
+  runId: string;
+  childTimeoutMs?: number;
+  parentSignal?: AbortSignal;
+  configuredSelection?: {
+    cfg: OpenClawConfig;
+    opts: RunAgentAttemptParams["opts"];
+    metadataSnapshot: PluginMetadataSnapshot;
+  };
+};
+
 export function registerCommandCliAdmissionTests({
+  runOuterCliFallback,
   runStoredAttempt,
   seedSessionStore,
   runCliAgentMock,
   createCliSession,
   firstRunCliAgentArg,
 }: {
+  runOuterCliFallback: (params: OuterCliFallbackParams) => Promise<unknown>;
   runStoredAttempt: RunStoredAttempt;
   seedSessionStore: (key: string, entry: SessionEntry) => Promise<Record<string, SessionEntry>>;
   runCliAgentMock: Mock<(params: RunCliAgentParams) => ReturnType<typeof runAgentAttempt>>;
   createCliSession: (
     key: string,
-    entry: SessionEntry,
+    entry?: SessionEntry,
   ) => Promise<{
+    sessionKey: string;
+    sessionEntry: SessionEntry;
+    sessionStore: Record<string, SessionEntry>;
     runCli: (params: {
       onExecutionStarted?: () => void;
       onAgentEvent?: RunAgentAttemptParams["onAgentEvent"];
@@ -264,6 +287,70 @@ export function registerCommandCliAdmissionTests({
   }>;
   firstRunCliAgentArg: () => Record<string, unknown>;
 }) {
+  it.each([
+    "overall timeout",
+    "late fallback",
+    "early fallback",
+    "cancel",
+    "ordinary",
+    "unlimited",
+  ])("bounds a spawned CLI child across %s", async (scenario) => {
+    const ordinary = scenario === "ordinary";
+    const renewable = ordinary || scenario === "unlimited";
+    const timeout = scenario === "unlimited" ? MAX_TIMER_TIMEOUT_MS : 60_000;
+    const parent = new AbortController();
+    const session = await createCliSession(
+      ordinary ? "agent:main:deadline" : "agent:main:subagent:deadline",
+    );
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const budgets: number[] = [];
+    let aborted = false;
+    runCliAgentMock
+      .mockImplementationOnce(async (run: RunCliAgentParams) => {
+        await run.onExecutionStarted?.();
+        budgets.push(run.timeoutMs);
+        const overall = scenario === "overall timeout";
+        await vi.advanceTimersByTimeAsync(overall ? 60_000 : 45_000);
+        if (scenario === "cancel") {
+          parent.abort(new DOMException("parent canceled", "AbortError"));
+        }
+        aborted = run.abortSignal?.aborted === true;
+        throw new FailoverError("primary failed", {
+          reason: overall ? "timeout" : "rate_limit",
+          code: overall ? "cli_overall_timeout" : undefined,
+          provider: "claude-cli",
+          model: "sonnet",
+        });
+      })
+      .mockImplementationOnce(async (run: RunCliAgentParams) => {
+        budgets.push(run.timeoutMs);
+        await vi.advanceTimersByTimeAsync(scenario === "early fallback" ? 10_000 : 15_000);
+        aborted = run.abortSignal?.aborted === true;
+        return makeCliResult("fallback result");
+      });
+    const result = await runOuterCliFallback({
+      ...session,
+      runId: "deadline-run",
+      childTimeoutMs: timeout,
+      parentSignal: parent.signal,
+    }).catch((error: unknown) => error);
+    if (scenario === "cancel") {
+      expect(budgets).toEqual([60_000]);
+      expect(aborted).toBe(true);
+      expect(result).toBe(parent.signal.reason);
+      return;
+    }
+    expect
+      .soft(budgets)
+      .toEqual(scenario === "overall timeout" ? [60_000] : [timeout, renewable ? timeout : 15_000]);
+    expect.soft(aborted).toBe(!renewable && scenario !== "early fallback");
+    if (renewable || scenario === "early fallback") {
+      expect(result).toMatchObject({ result: { payloads: [{ text: "fallback result" }] } });
+    } else {
+      expect(result).toMatchObject({ name: "TimeoutError" });
+    }
+  });
+
   it("carries command-origin Git credit into a nonowner CLI grant", async () => {
     const sessionKey = "agent:main:main";
     const sessionEntry = makeSessionEntry("command-cli-git-credit");

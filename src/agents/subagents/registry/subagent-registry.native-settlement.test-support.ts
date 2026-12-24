@@ -319,7 +319,7 @@ export function registerPendingAbortSettlementTests({
   mockAgentWait,
   mockPendingAgentWait,
   holdChildExecution,
-}: RegistryTestContext<"entries" | "runSubagentAnnounceFlow"> &
+}: RegistryTestContext<"entries" | "runSubagentAnnounceFlow" | "persistRegistryRows"> &
   RequesterLookup & {
     getLifecycleHandler: () => (
       event: Pick<AgentEventPayload, "runId" | "stream" | "data">,
@@ -332,6 +332,65 @@ export function registerPendingAbortSettlementTests({
       sessionId: string,
     ) => { operation: ReturnType<typeof createReplyOperation>; releaseExecution: () => void };
   }): void {
+  it("waits for active child termination before announcing one deadline timeout", async () => {
+    const mod = getRegistry();
+    mocks.persistRegistryRows.mockImplementation(saveSubagentRegistryChangesToSqlite);
+    const runId = "active-child-deadline";
+    const startedAt = Date.now();
+    const { operation, releaseExecution } = holdChildExecution(
+      runId,
+      "agent:main:subagent:child",
+      "sess-child",
+    );
+    mockAgentWait(Promise.resolve({ status: "timeout" }));
+    const settleRootWork = observeRootWork();
+    try {
+      await mod.registerSubagentRun({
+        runId,
+        runTimeoutSeconds: 1,
+        expectsCompletionMessage: true,
+      });
+      await vi.advanceTimersByTimeAsync(1_100);
+      const run = findRequesterRun(runId);
+      expect(run).toBeDefined();
+      expect(run?.execution.endedAt).toBeUndefined();
+      expect(run?.execution.outcome).toBeUndefined();
+      expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalled();
+      operation.complete();
+      releaseExecution();
+      await operation.ownerSettlement;
+      const terminal = {
+        phase: "error",
+        startedAt,
+        endedAt: Date.now(),
+        aborted: true,
+        stopReason: "timeout",
+        error: "deadline",
+      };
+      getLifecycleHandler()({ runId, stream: "lifecycle", data: terminal });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await waitForFast(() => expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledOnce());
+      getLifecycleHandler()({
+        runId,
+        stream: "lifecycle",
+        data: { phase: "end", startedAt, endedAt: Date.now() },
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledOnce();
+      expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledWith(
+        expect.objectContaining({
+          childRunId: runId,
+          outcome: expect.objectContaining({ status: "timeout", endedAt: startedAt + 1_000 }),
+        }),
+      );
+    } finally {
+      releaseExecution();
+      operation.complete();
+      await operation.ownerSettlement;
+      await settleRootWork();
+    }
+  });
+
   it.each(["lifecycle yield", "wait yield", "explicit kill"] as const)(
     "reconciles a pending abort after %s while execution settles (#92448)",
     async (source) => {

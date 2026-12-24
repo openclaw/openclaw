@@ -30,7 +30,6 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
-import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
@@ -75,6 +74,7 @@ import {
   CLI_BINDING_SETTLEMENT_OUTCOMES,
   createCliBindingSettlementCase,
   registerCommandCliAdmissionTests,
+  type OuterCliFallbackParams,
   createCliImageCapabilityPlugins,
   makeCliResult,
   makeRunAgentAttemptParams,
@@ -472,6 +472,7 @@ describe("CLI attempt execution", () => {
   }
 
   registerCommandCliAdmissionTests({
+    runOuterCliFallback,
     runStoredAttempt,
     seedSessionStore,
     runCliAgentMock,
@@ -551,18 +552,7 @@ describe("CLI attempt execution", () => {
     );
   }
 
-  async function runOuterCliFallback(params: {
-    suppression?: "preserved-state";
-    sessionKey: string;
-    sessionEntry: SessionEntry;
-    sessionStore: Record<string, SessionEntry>;
-    runId: string;
-    configuredSelection?: {
-      cfg: OpenClawConfig;
-      opts: RunAgentAttemptParams["opts"];
-      metadataSnapshot: PluginMetadataSnapshot;
-    };
-  }) {
+  async function runOuterCliFallback(params: OuterCliFallbackParams) {
     const [
       { getAcpSessionManager },
       { prepareAgentCommandExecutionIdentity },
@@ -581,6 +571,7 @@ describe("CLI attempt execution", () => {
       params.configuredSelection?.opts ??
       ({
         message: "outer fallback",
+        abortSignal: params.parentSignal,
         modelFallbacksOverride: ["claude-cli/opus"],
       } satisfies RunAgentAttemptParams["opts"]);
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
@@ -601,8 +592,8 @@ describe("CLI attempt execution", () => {
       thinkOverride: undefined,
       thinkOnce: undefined,
       verboseOverride: undefined,
-      timeoutMs: 10_000,
-      runTimeoutOverrideMs: undefined,
+      timeoutMs: params.childTimeoutMs ?? 10_000,
+      runTimeoutOverrideMs: params.childTimeoutMs,
       sessionId: params.sessionEntry.sessionId,
       storePath,
       isNewSession: false,

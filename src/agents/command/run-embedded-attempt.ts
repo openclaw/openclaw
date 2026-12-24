@@ -1,5 +1,4 @@
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
-import { buildTerminalAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { applyModelRuntimeDirective } from "../../auto-reply/reply/directive-handling.model-runtime.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
@@ -63,7 +62,11 @@ import {
 } from "./attempt-callbacks.js";
 import { persistAgentSession } from "./attempt-execution.shared.js";
 import { createCommandCompactionAccounting } from "./compaction-accounting.js";
-import { createAgentCommandLifecycle, resolveAgentRunFailureNotice } from "./lifecycle.js";
+import {
+  buildPreStartFailureResult,
+  createAgentCommandLifecycle,
+  resolveAgentRunFailureNotice,
+} from "./lifecycle.js";
 import { withCommandThinkingClamp } from "./model-selection.js";
 import type { RunEmbeddedAgentAttemptParams } from "./run-embedded-attempt.types.js";
 import { loadAttemptExecutionRuntime, type AgentAttemptResult } from "./runtime-loaders.js";
@@ -71,10 +74,15 @@ import {
   prepareCommandUserTurnTranscript,
   resolveInternalSessionEffectsSource,
 } from "./session-helpers.js";
+import { withSubagentDeadline, type SubagentDeadline } from "./subagent-deadline.js";
 const log = createSubsystemLogger("agents/agent-command");
 const MAX_LIVE_SWITCH_RETRIES = 5;
 
-export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptParams) {
+export function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptParams) {
+  return withSubagentDeadline(params, runAttempts);
+}
+
+async function runAttempts(params: RunEmbeddedAgentAttemptParams, deadline?: SubagentDeadline) {
   const {
     cfg,
     body,
@@ -141,7 +149,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
   let attemptSessionTarget = internalSessionTarget ?? sessionEffectsSource;
   const attemptSessionFile = internalSessionTarget?.sessionFile ?? sessionFile;
 
-  const startedAt = Date.now();
+  const startedAt = deadline?.startedAt ?? Date.now();
   const attemptLifecycleState: AgentAttemptLifecycleState = {
     lifecycleFinishing: false,
     lifecycleEnded: false,
@@ -356,6 +364,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           fallbackTrajectoryRecorder?.recordEvent("model.fallback_step", step);
         },
         runCandidate: async (providerOverride, modelOverride, runOptions) => {
+          deadline?.remaining();
           candidateAttempts += 1;
           clearAgentRunTerminalWriteContext(params.preparedRunAdmission.operationalRunInstance);
           const candidateAccounting = compactionAccounting.beginCandidate(deferredLifecycle.signal);
@@ -457,6 +466,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           effectiveTurnThinkLevel = candidateThinkLevel;
           effectiveTurnThinkingCatalog = candidateThinkingCatalog;
           try {
+            const budget = deadline?.remaining();
             const candidateResult = await attemptExecutionRuntime.runAgentAttempt({
               ...runOptions,
               preparedRunAdmission: params.preparedRunAdmission,
@@ -489,8 +499,8 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
                 fastMode === "auto"
                   ? (params.opts.fastModeAutoOnSeconds ?? fastModeState.fastAutoOnSeconds)
                   : fastModeState.fastAutoOnSeconds,
-              timeoutMs,
-              runTimeoutOverrideMs,
+              timeoutMs: budget ?? timeoutMs,
+              runTimeoutOverrideMs: budget ?? runTimeoutOverrideMs,
               runId,
               lifecycleGeneration,
               opts: logicalTurnOpts,
@@ -534,6 +544,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               deferTerminalLifecycle: true,
               deferredLifecycle,
             });
+            deadline?.remaining();
             return withCommandThinkingClamp(candidateResult, {
               requestedLevel,
               candidateThinkLevel,
@@ -545,6 +556,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           }
         },
       });
+      deadline?.remaining();
       result = fallbackResult.result;
       terminal = fallbackResult.terminal;
       if (isAgentRunRestartAbortReason(params.opts.abortSignal?.reason)) {
@@ -566,7 +578,8 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
       }
       break;
     } catch (caught) {
-      let err = caught;
+      let err =
+        deadline && params.opts.abortSignal?.aborted ? params.opts.abortSignal.reason : caught;
       if (
         !executionStarted &&
         !(err instanceof LiveSessionModelSwitchError) &&
@@ -583,19 +596,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           // visible failure notice and receipt before the recovery claim is retired.
           const message = err instanceof Error ? err.message : "Agent run failed";
           attemptLifecycleState.lifecycleError = message;
-          result = {
-            payloads: [
-              buildTerminalAgentRunFailureReplyPayload({
-                replyExpectation: "required",
-                visibleReplyDelivered: false,
-              }),
-            ],
-            meta: {
-              durationMs: Date.now() - startedAt,
-              stopReason: "error",
-              providerStarted: false,
-            },
-          };
+          result = buildPreStartFailureResult(startedAt);
           terminal = buildRunEntryTerminal({
             result,
             outcome: buildAgentRunTerminalOutcomeFromLifecycleEvent({
