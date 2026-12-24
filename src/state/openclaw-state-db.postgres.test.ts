@@ -194,9 +194,10 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       const directory = tempDirs.make("state-worker-reconnect-postgres-");
       const pathname = path.join(directory, "state.sqlite");
       const options = { path: pathname, env: { ...process.env, OPENCLAW_STATE_DIR: directory } };
-      const applicationName = path.basename(directory);
+      const label = path.basename(directory);
+      const applicationName = `${label}:state:${process.pid}`;
       const workerConnection = new URL(connection!);
-      workerConnection.searchParams.set("application_name", applicationName);
+      workerConnection.searchParams.set("application_name", label);
       installPostgresStateFixture(workerConnection.href, "state_worker_reconnect");
       const client = new pg.Client({ connectionString: connection });
       await client.connect();

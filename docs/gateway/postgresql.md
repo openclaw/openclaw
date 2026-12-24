@@ -579,7 +579,9 @@ channel("openclaw.database.statement").subscribe((event) => {
 
 Statement and request events include `engine`, `threadId`, `outcome` (`"ok"` or `"error"`) and `durationMs`. Statement events add `sql` without its values.
 
-During setup, the Gateway labels unnamed store sessions `openclaw:<family>:<pid>` in `pg_stat_activity` and logs that include `%a`. Older ported stores without a family in their schema name show `other`. Names from the connection string, `PGAPPNAME`, PostgreSQL or a session pooler take precedence.
+In `pg_stat_activity` and logs with `%a`, store sessions use `<schemaPrefix>:<family>:<pid>`, for example `openclaw:state:1` or `installation_a:agent:1`. Older ported stores can show `openclaw:other:1`. Inherited and pooler-assigned names are preserved.
+
+Set a short, non-secret ASCII label in each DSN to override the prefix. With `application_name=west`, expect `west:state:1`. Update monitoring filters from `application_name = 'west'` to `application_name LIKE 'west:%'`. Only the label is shortened to fit 63 bytes.
 
 ## Roll back to SQLite
 
