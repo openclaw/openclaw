@@ -54,7 +54,7 @@ export function RealtimeTalkConversation(props: {
                 />
               </Show>
               <div class="chat-group-messages">
-                <div class="chat-bubble">
+                <div class="chat-bubble chat-bubble--first">
                   <span class="sr-only agent-chat__voice-turn-speaker">
                     {entry().role === "user"
                       ? props.userName?.trim() || t("chat.reactions.you")
