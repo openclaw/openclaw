@@ -3072,6 +3072,123 @@ it.each(["enable", "instructions", "authorize historical enabled job"] as const)
   },
 );
 
+it.each(["owner only", "form echo"] as const)(
+  "lets an administrator retire a former owner's pinned account during a paused handoff (%s)",
+  async (mode) => {
+    await withSharedOwner(async ({ cron, context, stateDir, source, admin, rpc, readJobs }) => {
+      const original = expectDefined(profileWriter("former").authenticatedUserProfile, "former");
+      const recipient = expectDefined(
+        profileWriter("recipient").authenticatedUserProfile,
+        "recipient",
+      );
+      const { snapshot } = await recoveryFixture(stateDir, original.profileId, {
+        context,
+        config: context.getRuntimeConfig(),
+      });
+      const pin = `personal:${original.profileId}:11111111-1111-1111-1111-111111111111`;
+      const job = await cron.add(
+        {
+          ...jobInput,
+          payload: {
+            kind: "agentTurn",
+            message: "Read notes",
+            model: `fixture/model@${pin}`,
+            fallbacks: [`fixture/fallback@${pin}`],
+          },
+        },
+        ownedBy(original.profileId, { ...source, snapshot }),
+      );
+      const request = { id: job.id, expectedConfigRevision: resolveCronJobConfigRevision(job) };
+      await expect(
+        rpc(admin, {
+          ...request,
+          patch: {
+            ownerProfileId: recipient.profileId,
+            payload: { kind: "agentTurn", message: "Replacement instructions" },
+          },
+        }),
+      ).rejects.toThrow(/original requester/);
+      await rpc(admin, {
+        ...request,
+        patch: {
+          ...(mode === "form echo" ? { name: job.name, enabled: false, payload: job.payload } : {}),
+          ownerProfileId: recipient.profileId,
+        },
+      });
+      const assigned = expectDefined((await readJobs()).jobs[0], "assigned job");
+      expect(assigned).toMatchObject({
+        ownerProfileId: recipient.profileId,
+        ownerTransferPending: true,
+        enabled: false,
+        payload: { model: "fixture/model", fallbacks: ["fixture/fallback"], message: "Read notes" },
+      });
+      expect(assigned.operatorSource).toBeUndefined();
+    });
+  },
+);
+
+it.each(["script", "command"] as const)(
+  "authorizes a paused %s transfer through the receiving owner's permitted Gateway account",
+  async (kind) => {
+    await withSharedOwner(async ({ cron, context, stateDir, source, admin, rpc, readJobs }) => {
+      const ownerProfileId = expectDefined(
+        profileWriter("recipient").authenticatedUserProfile,
+        "recipient",
+      ).profileId;
+      const job = await cron.add(
+        {
+          ...jobInput,
+          payload:
+            kind === "script" ? { kind, script: "return {}" } : { kind, argv: ["fixture-command"] },
+        },
+        ownedBy("gateway-owner", source),
+      );
+      await rpc(admin, { id: job.id, patch: { ownerProfileId } });
+      const pending = expectDefined((await readJobs()).jobs[0], "pending job");
+      const authorize = {
+        id: job.id,
+        patch: {},
+        expectedConfigRevision: resolveCronJobConfigRevision(pending),
+        authorizeOwnerExecution: true,
+      };
+      const makeClient = async (scopes: string[]) => {
+        const { client } = await recoveryFixture(stateDir, ownerProfileId, {
+          context,
+          config: context.getRuntimeConfig(),
+          scopes,
+        });
+        client.internal = {
+          ...client.internal,
+          authenticatedControlUi: true,
+          operatorAccessAuthority: null,
+        };
+        client.connect = {
+          ...client.connect,
+          caps: [...(client.connect.caps ?? []), GATEWAY_CLIENT_CAPS.CRON_ACCOUNT_ELIGIBILITY],
+        };
+        return client;
+      };
+      const writer = await makeClient(["operator.write"]);
+      await expect(rpc(writer, { id: job.id }, "cron.get")).resolves.toMatchObject({
+        pendingOwnerAuthorization: { canAuthorize: kind === "script" },
+      });
+      if (kind === "command") {
+        await expect(rpc(writer, authorize)).rejects.toThrow(/admin/i);
+      }
+      const recipient = kind === "script" ? writer : await makeClient(["operator.admin"]);
+      await rpc(recipient, authorize);
+      const saved = expectDefined((await readJobs()).jobs[0], "authorized job");
+      expect(saved).toMatchObject({
+        enabled: false,
+        ownerProfileId,
+        useTransferredOwnerAccount: true,
+        operatorSource: { source: { snapshot: { profileId: ownerProfileId } } },
+      });
+      expect(saved.ownerTransferPending).toBeUndefined();
+    });
+  },
+);
+
 it("assigns paused system events to a personal profile and requires its execution authorization", async () => {
   await withSharedOwner(
     async ({ admin, tokenAdmin, context, stateDir, cron, call, rpc, readJobs }) => {

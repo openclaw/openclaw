@@ -129,9 +129,12 @@ export function buildCodexPluginThreadConfigTimeoutFallback(params: {
     policyContext: buildPluginAppPolicyContext(
       {},
       {},
-      params.policy.pluginPolicies.some((plugin) => plugin.enabled)
-        ? { plugins: [], incomplete: true }
-        : undefined,
+      {
+        plugins: [],
+        ...(params.policy.pluginPolicies.some((plugin) => plugin.enabled)
+          ? { incomplete: true }
+          : {}),
+      },
     ),
     diagnostics: [{ code: "plugin_config_timeout", message: params.message }],
   });
@@ -410,16 +413,14 @@ export async function buildCodexPluginThreadConfig(
   }
 
   const enabledNativePlugins = policy.pluginPolicies.filter((plugin) => plugin.enabled);
-  const nativeMcp: PluginAppPolicyContext["nativeMcp"] = enabledNativePlugins.length
-    ? {
-        plugins: nativeMcpPlugins,
-        ...(enabledNativePlugins.some(
-          (plugin) => !nativeMcpPlugins.some((entry) => entry.configKey === plugin.configKey),
-        )
-          ? { incomplete: true }
-          : {}),
-      }
-    : undefined;
+  const nativeMcp: PluginAppPolicyContext["nativeMcp"] = {
+    plugins: nativeMcpPlugins,
+    ...(enabledNativePlugins.some(
+      (plugin) => !nativeMcpPlugins.some((entry) => entry.configKey === plugin.configKey),
+    )
+      ? { incomplete: true }
+      : {}),
+  };
   if (params.hostedAppsEnabled === false) {
     return finishPluginThreadConfig({
       enabled: true,

@@ -8,7 +8,7 @@ import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.j
 import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveScheduledRequester } from "../execution-context.js";
-import { isCronScriptClonerSource } from "../human-owner.js";
+import { cronJobRequiresHostAdmin, isCronScriptClonerSource } from "../human-owner.js";
 import {
   cronOperatorSourcesHaveSameRequester,
   retainCronOperatorSource,
@@ -156,6 +156,8 @@ export function canRetainCronRecipientSource(
 export function isCronReceivingOwnerSource(
   source: NonNullable<CronStoredJob["operatorSource"]>["source"] | undefined,
   recipient: string | undefined,
+  job: CronStoredJob,
+  patch?: CronJobPatch,
 ): boolean {
   const principal = source?.snapshot.openclawIdPrincipal;
   return Boolean(
@@ -163,6 +165,8 @@ export function isCronReceivingOwnerSource(
     source?.kind === "gateway" &&
     source.snapshot.profileId === recipient &&
     operatorScopeSatisfied("operator.write", source.snapshot.scopes) &&
+    (!cronJobRequiresHostAdmin(job, patch) ||
+      operatorScopeSatisfied("operator.admin", source.snapshot.scopes)) &&
     (recipient !== GATEWAY_OWNER_PROFILE_ID ||
       (principal?.kind === "owner" &&
         principal.authority &&

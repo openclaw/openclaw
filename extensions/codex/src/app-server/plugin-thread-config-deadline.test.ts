@@ -17,6 +17,23 @@ import { preparePluginThreadConfigForTest } from "./plugin-thread-config.test-he
 import { CodexAppServerLocalRequestCancellationError } from "./rpc-error.js";
 
 describe("Codex plugin thread config deadline", () => {
+  it("keeps an empty native policy when no plugins are admitted", async () => {
+    const provider = preparePluginThreadConfigForTest(
+      codexPluginConfig({ plugins: {} }),
+      "empty-native-policy",
+      undefined,
+      false,
+    )({
+      requestTimeoutMs: 4_000,
+      signal: new AbortController().signal,
+      appCache: new CodexAppInventoryCache(),
+      metadataCache: new CodexPluginMetadataCache(),
+      client: { request: vi.fn() },
+    });
+    const result = await provider.build();
+    expect(result.policyContext.nativeMcp).toEqual({ plugins: [] });
+  });
+
   it("keeps grantless native plugin policy stable when hosted tools are absent", async () => {
     const request = vi.fn(async (method: string, params?: unknown) => {
       if (method === "plugin/installed") {

@@ -8,7 +8,7 @@ import {
 } from "../state/user-profile-list.js";
 import { prepareCurrentUserProfileIdentity } from "../state/user-profile-reads.js";
 import { createTrustedCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
-import type { CronStoredJob } from "./types.js";
+import type { CronJobPatch, CronStoredJob } from "./types.js";
 
 export class CronHumanOwnerUnavailableError extends Error {
   constructor(
@@ -86,19 +86,32 @@ export function resolveCronOwnerTransferRecoveryError(
     | "useTransferredOwnerAccount"
     | "operatorSource"
     | "ownerProfileId"
-    | "payload"
+    | "requiresOperatorSource"
   >,
 ): string | undefined {
   if (
-    (job.ownerTransferPending ||
-      (job.useTransferredOwnerAccount &&
-        (!job.ownerProfileId ||
-          job.operatorSource?.source.snapshot.profileId !== job.ownerProfileId))) &&
-    (job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent")
+    !job.ownerTransferPending &&
+    (!job.useTransferredOwnerAccount ||
+      (job.ownerProfileId && job.operatorSource?.source.snapshot.profileId === job.ownerProfileId))
   ) {
-    return "This automation needs fresh execution authority. Its owner must authorize future runs from their signed-in account.";
+    return undefined;
   }
-  return undefined;
+  return job.requiresOperatorSource
+    ? operatorRefusalText("automation-script-source-required", "authorize this script")
+    : "This automation needs fresh execution authority. Its owner must authorize future runs from their signed-in account.";
+}
+
+export function cronJobRequiresHostAdmin(
+  job: Pick<CronStoredJob, "payload" | "schedule" | "streamSandbox">,
+  patch?: CronJobPatch,
+): boolean {
+  return (
+    job.payload.kind === "command" ||
+    job.schedule.kind === "on-exit" ||
+    patch?.payload?.kind === "command" ||
+    patch?.schedule?.kind === "on-exit" ||
+    ((job.schedule.kind === "stream" || patch?.schedule?.kind === "stream") && !job.streamSandbox)
+  );
 }
 
 export function clearCronOwnerAccountPins(job: CronStoredJob, ownerProfileId?: string): void {

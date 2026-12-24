@@ -223,6 +223,35 @@ describe("ordinary session agent turns", () => {
     },
   );
 
+  it.each(["script", "command"] as const)(
+    "blocks forced %s execution until its new owner authorizes future runs",
+    async (kind) => {
+      const profiles = await createOpenClawTestState({
+        scenario: "minimal",
+        prepareProfileCatalog: true,
+      });
+      cleanups.push(() => profiles.cleanup());
+      const alice = ensureProfileForEmail("script-owner@example.test").id;
+      const bob = ensureProfileForEmail("script-recipient@example.test").id;
+      const execute = vi.fn(async () => ({ status: "ok" as const }));
+      const { cron } = await service({ runScriptJob: execute, runCommandJob: execute });
+      await cron.start();
+      const job = await cron.add(
+        jobInput({
+          sessionTarget: "isolated",
+          enabled: false,
+          payload:
+            kind === "script" ? { kind, script: "return {}" } : { kind, argv: ["fixture-command"] },
+        }),
+        { createdActor: { type: "human", source: "profile", id: alice } },
+      );
+      await cron.update(job.id, { ownerProfileId: bob });
+      await cron.run(job.id, "force");
+      expect(execute).not.toHaveBeenCalled();
+      expect(cron.getJob(job.id)?.state.lastError).toContain("fresh execution authority");
+    },
+  );
+
   it.each(
     (["ok", "error"] as const).flatMap((status) =>
       (["main", "session:agent:main:project:inbox"] as const).map((sessionTarget) => ({

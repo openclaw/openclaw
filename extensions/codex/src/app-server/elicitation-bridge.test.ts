@@ -291,6 +291,41 @@ describe("Codex app-server elicitation bridge", () => {
     expectApprovalRoundtrip();
   });
 
+  it.each([false, true])(
+    "declines unadmitted native plugin approval and preserves Computer Use consent (incomplete: %s)",
+    async (incomplete) => {
+      const context = createPluginAppPolicyContext({ apps: [] });
+      const policy = {
+        ...context,
+        nativeMcp: { plugins: [], ...(incomplete ? { incomplete: true as const } : {}) },
+      };
+      const item = { id: "active", server: "computer-use", tool: "show", arguments: {} };
+      for (const serverName of ["other", "computer-use"]) {
+        const result = await handleCodexAppServerElicitationRequest({
+          requestParams: buildCurrentCodexApprovalElicitation({ serverName }, {}),
+          pluginAppPolicyContext: policy,
+          computerUseMcpServerName: "computer-use",
+          computerUsePluginName: "computer-use",
+          autoApproveMcpTools: true,
+          getActiveMcpToolCall: () => ({ ...item, server: serverName, pluginId: "other@fixture" }),
+        });
+        expect(result?.action).toBe("decline");
+        expectNoApproval();
+      }
+      mockApprovalDecision("plugin:approved-computer-use", "allow-once");
+      const consent = await handleCodexAppServerElicitationRequest({
+        requestParams: buildComputerUseApprovalElicitation(),
+        pluginAppPolicyContext: policy,
+        computerUseMcpServerName: "computer-use",
+        computerUsePluginName: "computer-use",
+        autoApproveMcpTools: true,
+        getActiveMcpToolCall: () => ({ ...item, pluginId: "computer-use@fixture" }),
+      });
+      expect(consent?.action).toBe("accept");
+      expectApprovalRoundtrip();
+    },
+  );
+
   it.each(["unknown", "projected", "active", "legacy-active", "unresolved-overlap"] as const)(
     "requires verified ownership for %s MCP approvals during incomplete plugin inventory",
     async (kind) => {

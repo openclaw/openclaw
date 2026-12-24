@@ -197,6 +197,58 @@ describe("scheduled tool policy provenance", () => {
     expect(saved?.ownerTransferPending).toBeUndefined();
   });
 
+  it.each(["script", "command"] as const)(
+    "requires the receiving owner before enabling a transferred %s",
+    async (kind) => {
+      const { storePath } = await makeStorePath();
+      const state = createOkIsolatedCronState({ storePath, now: Date.now() });
+      const created = await add(state, {
+        ...jobInput,
+        enabled: false,
+        agentId: "main",
+        ownerProfileId: "previous",
+        payload:
+          kind === "script" ? { kind, script: "return {}" } : { kind, argv: ["fixture-command"] },
+      });
+      await update(state, created.id, { ownerProfileId: "recipient" });
+      const pending = (await loadCronStore(storePath)).jobs[0]!;
+      expect(pending).toMatchObject({ enabled: false, ownerTransferPending: true });
+      await expect(update(state, created.id, { enabled: true })).rejects.toThrow(
+        "fresh execution authority",
+      );
+      const source = (scopes: string[]): NonNullable<CronAddOptions["operatorSource"]> => ({
+        version: 1,
+        kind: "gateway",
+        agentId: "main",
+        sourceRunId: "recipient",
+        snapshot: operatorRecoverySnapshotFixture("recipient", "fixture", { scopes }),
+      });
+      const options = (scopes: string[]): CronUpdateOptions => ({
+        operatorSource: source(scopes),
+        operatorSourceCaptured: true,
+        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(pending),
+      });
+      if (kind === "command") {
+        await expect(
+          update(state, created.id, { enabled: true }, options(["operator.write"])),
+        ).rejects.toThrow("fresh execution authority");
+      }
+      await update(
+        state,
+        created.id,
+        { enabled: true },
+        options([kind === "command" ? "operator.admin" : "operator.write"]),
+      );
+      const saved = (await loadCronStore(storePath)).jobs[0]!;
+      expect(saved).toMatchObject({
+        enabled: true,
+        useTransferredOwnerAccount: true,
+        operatorSource: { source: { snapshot: { profileId: "recipient" } } },
+      });
+      expect(saved.ownerTransferPending).toBeUndefined();
+    },
+  );
+
   it.each(["agentTurn", "script"] as const)(
     "retains a %s continuation source and refuses executable edits without its requester",
     async (kind) => {

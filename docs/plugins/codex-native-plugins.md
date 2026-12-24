@@ -384,6 +384,11 @@ when `appServer.approvalPolicy` is `"never"`. This does not enable shell approva
 Requests with a missing or ambiguous plugin identity, a missing or mismatched turn
 id, or an unsafe schema are declined under every value.
 
+For native MCP approval requests, OpenClaw checks the active tool call's plugin
+identity. An unlisted plugin is declined. An explicitly configured MCP server
+keeps its own approval policy, including when a plugin advertises the same server
+name. Computer Use keeps its separate consent flow for its configured plugin.
+
 Set `read_only: true` on a plugin entry to limit its connected apps to actions
 that both `app/read` and the hosted MCP server mark read-only. Missing or
 inconsistent metadata leaves the tool disabled. If several enabled plugins own the

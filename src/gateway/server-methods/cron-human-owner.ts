@@ -12,8 +12,8 @@ import {
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
 import {
+  cronJobRequiresHostAdmin,
   resolveCronOwnerAccountReplacementRefusal,
-  resolveCronOwnerTransferRecoveryError,
 } from "../../cron/human-owner.js";
 import { cronJobNameEntersPrompt } from "../../cron/service/jobs-tool-policy.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
@@ -135,8 +135,9 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
         job.ownerProfileId === owner.profileId &&
         (owner.profileId !== GATEWAY_OWNER_PROFILE_ID || admin) &&
         job.ownerTransferPending &&
-        !job.openClawIdSuspension &&
-        resolveCronOwnerTransferRecoveryError(job),
+        !job.requiresOperatorSource &&
+        (!cronJobRequiresHostAdmin(job) || admin) &&
+        !job.openClawIdSuspension,
       ),
     canManageAny,
     owns,
@@ -171,8 +172,8 @@ export function cronViewerAccess(
         ...(current &&
         currentRevision &&
         current.ownerTransferPending &&
-        !current.openClawIdSuspension &&
-        resolveCronOwnerTransferRecoveryError(current)
+        !current.requiresOperatorSource &&
+        !current.openClawIdSuspension
           ? {
               pendingOwnerAuthorization: {
                 canAuthorize: human.canAuthorizeOwnerExecution(current),
@@ -301,16 +302,6 @@ export async function prepareCronOwnerChange(
   };
 }
 
-function isHostCommand(job: CronStoredJob, patch?: CronJobPatch) {
-  return (
-    job.payload.kind === "command" ||
-    job.schedule.kind === "on-exit" ||
-    patch?.payload?.kind === "command" ||
-    patch?.schedule?.kind === "on-exit" ||
-    ((job.schedule.kind === "stream" || patch?.schedule?.kind === "stream") && !job.streamSandbox)
-  );
-}
-
 function isPassiveControl([key, value]: [string, unknown]) {
   return (
     key === "name" ||
@@ -326,7 +317,7 @@ export function humanCronUpdatePatch(
   job: CronStoredJob,
   submitted: CronJobPatch,
 ): { patch: CronJobPatch; passiveHost: boolean } {
-  const passiveHost = !human.canManageAny && isHostCommand(job, submitted);
+  const passiveHost = !human.canManageAny && cronJobRequiresHostAdmin(job, submitted);
   if (!passiveHost) {
     return { patch: submitted, passiveHost };
   }
@@ -349,7 +340,7 @@ export function assertHumanCronExecutionAccess(
   patch?: CronJobPatch,
   applied?: CronJobPatch,
 ): void {
-  if (human.canManageAny || !isHostCommand(job, patch)) {
+  if (human.canManageAny || !cronJobRequiresHostAdmin(job, patch)) {
     return;
   }
   const currentFields = new Map(Object.entries(job));

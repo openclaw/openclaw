@@ -30,6 +30,7 @@ import {
 } from "../../cron/human-owner.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
+import { cloneCronJobForMutation } from "../../cron/service/jobs-mutation.js";
 import {
   canRetainCronRecipientSource,
   clearCronInferenceBinding,
@@ -437,11 +438,6 @@ export const cronHandlers: GatewayRequestHandlers = {
     let acceptingPendingOwner = false;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(human, jobToUpdate, acceptingOwner);
-      if (authorizeOwnerExecution && !human.canAuthorizeOwnerExecution(jobToUpdate)) {
-        throw new TypeError(
-          "Only the automation’s assigned owner can authorize its pending execution.",
-        );
-      }
       if (
         !useOwnAccount &&
         changingOwner &&
@@ -459,9 +455,14 @@ export const cronHandlers: GatewayRequestHandlers = {
       assertHumanCronExecutionAccess(
         human,
         jobToUpdate,
-        takingOwnership ? undefined : normalizedPatch,
+        takingOwnership || authorizeOwnerExecution ? undefined : normalizedPatch,
         definitionPatch,
       );
+      if (authorizeOwnerExecution && !human.canAuthorizeOwnerExecution(jobToUpdate)) {
+        throw new TypeError(
+          "Only the automation’s assigned owner can authorize its pending execution.",
+        );
+      }
       assertOwnerSelectionCurrent?.();
       assertCronModelJobAllowed(client, cfg, jobToUpdate, patch);
       const nextJob = await assertValidCronUpdatePatch({
@@ -605,6 +606,30 @@ export const cronHandlers: GatewayRequestHandlers = {
         nextJob,
         context.cron.getDefaultAgentId(),
       );
+      const retiresOwnerAuthority =
+        !takingOwnership &&
+        !nextJob.enabled &&
+        currentJob.ownerProfileId !== nextJob.ownerProfileId &&
+        !canRetainCronRecipientSource(currentJob, nextJob.ownerProfileId, nextJob);
+      if (retiresOwnerAuthority && !capture) {
+        const assignment = cloneCronJobForMutation(currentJob);
+        assignment.ownerProfileId = nextJob.ownerProfileId;
+        clearCronOwnerAccountPins(assignment);
+        reconcileRuntimeAuthority({
+          job: assignment,
+          previousJob: currentJob,
+          captured: false,
+          explicitlyMutatesToolsAllow: false,
+          defaultAgentId: context.cron.getDefaultAgentId(),
+        });
+        if (
+          !resolveCronExecutionChanges(assignment, nextJob, context.cron.getDefaultAgentId())
+            .executionChanged
+        ) {
+          keepExecutionSource = true;
+          expectedRevision ??= resolveCronJobConfigRevision(currentJob);
+        }
+      }
       acceptingPendingOwner =
         currentJob.ownerTransferPending === true &&
         !changingOwner &&
@@ -795,6 +820,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             !isCronReceivingOwnerSource(
               operatorCapture.operatorSource,
               takingOwnership ? transferTo : currentJob.ownerProfileId,
+              nextJob,
             )
           ) {
             throw new TypeError("Accept the transfer from the new owner’s signed-in account.");
@@ -821,7 +847,9 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
         { client, context, signal },
-        patch.payload,
+        retiresOwnerAuthority && patch.payload?.kind === "agentTurn"
+          ? nextJob.payload
+          : patch.payload,
       );
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();

@@ -390,14 +390,17 @@ export async function runCodexAppServerSideQuestion(
     }
     let childThreadId: string | undefined;
     let pluginAppPolicyContext = binding.pluginAppPolicyContext;
-    if (
-      !pluginAppPolicyContext?.nativeMcp &&
-      resolveCodexPluginsPolicy(pluginConfig).pluginPolicies.some((plugin) => plugin.enabled)
-    ) {
+    const nativePluginPolicy = resolveCodexPluginsPolicy(pluginConfig);
+    if (!pluginAppPolicyContext?.nativeMcp && nativePluginPolicy.enabled) {
       pluginAppPolicyContext = buildPluginAppPolicyContext(
         pluginAppPolicyContext?.apps ?? {},
         pluginAppPolicyContext?.pluginAppIds ?? {},
-        { plugins: [], incomplete: true },
+        {
+          plugins: [],
+          ...(nativePluginPolicy.pluginPolicies.some((plugin) => plugin.enabled)
+            ? { incomplete: true }
+            : {}),
+        },
       );
     }
     let childClient: CodexAppServerClient | undefined;

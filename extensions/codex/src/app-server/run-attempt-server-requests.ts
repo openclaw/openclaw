@@ -135,7 +135,11 @@ export function createCodexAttemptServerRequestController(
             projector?.getActiveMcpToolCall(serverName, lookupScope),
           pluginAppPolicyContext: resourceState.thread.pluginAppPolicyContext,
           ...(computerUseConfig.enabled
-            ? { computerUseMcpServerName: computerUseConfig.mcpServerName }
+            ? {
+                computerUseMcpServerName: computerUseConfig.mcpServerName,
+                computerUsePluginName: computerUseConfig.pluginName,
+                computerUseMarketplaceName: computerUseConfig.marketplaceName,
+              }
             : {}),
           signal,
         });
