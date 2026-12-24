@@ -17,96 +17,68 @@ import {
   type History,
   type RecordDetail,
 } from "./page-dom.js";
-import { compareLines, dialogFrame, show as openDialog } from "./scribe-dialog.js";
+import { changedLine, changedLines, dialogFrame, show as openDialog } from "./scribe-dialog.js";
 import { foldTimeline } from "./timeline-fold.js";
 import { icon } from "./ui-icons.js";
 
 type Revision = FeatureOutput<FullOutputContract, "revision">;
 type Version = History["entries"][number] & { title: string; raw: string; body: string };
 
-const lines = ({ title, body }: Version) => [
-  `# ${title}`,
-  ...withoutTitleHeading(body, title)
-    .split("\n")
-    .map((line) => line.trimEnd())
-    .filter(Boolean),
-];
-const FENCE = /^\s*(?:```|~~~)/;
-function outline(version: Version) {
-  let above: { level: number; path: string }[] = [],
-    fenced = false;
-  return lines(version).map((line, at) => {
-    const fence = FENCE.test(line),
-      heading = fenced || fence ? null : /^(#{1,6})\s/.exec(line),
-      level = heading ? heading[1]!.length : fenced && !fence ? 100 : 10 + line.search(/\S/);
-    fenced = fenced !== fence;
-    above = above.filter((parent) => parent.level < level);
-    const path = [...above.slice(-1).map((parent) => parent.path), line].join("\n");
-    if (at > 1 || level > 1) {
-      above.push({ level, path });
+const HEADING = /^(#{1,6})\s/;
+const SOFT_BREAK = /^(?![#`~|])(.*\S)[ \t]*\r?\n(?!\s*(?:[-*+]\s|\d+[.)]\s|[#>|<`~]|$))/gm;
+function outline({ title, body }: Version) {
+  let path: { level: number; line: string }[] = [];
+  const lines = withoutTitleHeading(body, title).replace(SOFT_BREAK, "$1 ").split("\n");
+  return [
+    title,
+    ...lines
+      .map((line) => line.trimEnd())
+      .filter(Boolean)
+      .map((line) => {
+        const level = HEADING.exec(line)?.[1]!.length ?? 10 + line.search(/\S/);
+        path = [...path.filter((parent) => parent.level < level), { level, line }];
+        return path.map((row) => row.line).join("\n");
+      }),
+  ];
+}
+
+const plain = (path: string[]) =>
+  path.map((line) => line.trim().replace(/^(?:#+|[-*+])\s+|\*\*/g, "")).join(" › ");
+function changes(current: Version, saved: Version) {
+  const groups = new Map<string, Record<"heading" | "removed" | "added", HTMLElement[]>>();
+  for (const { kind, text } of changedLines(outline(current), outline(saved))) {
+    const path = text.split("\n"),
+      headings = path.filter((line) => HEADING.test(line)),
+      items = path.slice(headings.length),
+      key = headings.join("\n"),
+      group = groups.get(key) ?? {
+        heading: key ? [el("strong", plain(headings))] : [],
+        removed: [],
+        added: [],
+      };
+    groups.set(key, group);
+    if (!items.length) {
+      group.heading = [];
     }
-    return path;
+    group[kind].push(changedLine(kind, plain(items.length ? items : headings)));
+  }
+  return [...groups.values()].map(({ heading, removed, added }) => {
+    const group = el("div");
+    group.append(...heading, ...removed, ...added);
+    return group;
   });
 }
 
-function folded(rows: HTMLElement[]) {
-  if (rows.length < 2) {
-    return rows;
-  }
-  const fold = el("details");
-  fold.append(
-    el("summary", t("knowledge.record.restore.unchanged", { count: String(rows.length) })),
-    ...rows,
-  );
-  return [fold];
-}
-
-function restoreDiff(current: Version, saved: Version) {
-  const parents = new Set<string>(),
-    spellings = new Map<string, Set<string>>();
-  const rows = compareLines(outline(current), outline(saved)).map(({ kind, text: path }) => {
-    const above = path.split("\n"),
-      line = above.pop()!,
-      text = line.trim(),
-      view = markdownView(FENCE.test(above.at(-1) ?? "") ? "" : text, () => {});
-    view.querySelectorAll("a").forEach((link) => link.replaceWith(...link.childNodes));
-    view.style.paddingInlineStart = `${line.search(/\S/)}ch`;
-    const look = view.textContent?.trim() && view.innerHTML;
-    if (kind !== "same") {
-      above.forEach((_, at) => parents.add(above.slice(0, at + 1).join("\n")));
-      spellings.set(look, (spellings.get(look) ?? new Set()).add(text));
-    }
-    return { kind, path, text, view, look };
-  });
-  const diff = el("div", undefined, "knowledge-version-diff knowledge-summary");
-  let unchanged: HTMLElement[] = [];
-  for (const { kind, path, text, view, look } of rows.slice(rows[0]!.kind === "same" ? 1 : 0)) {
-    if (!look || (spellings.get(look)?.size ?? 0) > 1) {
-      view.replaceChildren(text);
-    }
-    const row = el(kind === "removed" ? "del" : kind === "added" ? "ins" : "div");
-    row.append(view);
-    if (kind === "same" && !parents.has(path)) {
-      unchanged.push(row);
-    } else {
-      diff.append(...folded(unchanged), row);
-      unchanged = [];
-    }
-  }
-  diff.append(...folded(unchanged));
-  return diff;
-}
-
-function restoreDialog({ s, feature, load }: Page, at: string, current: Version, saved: Version) {
+function restoreDialog(
+  { s, feature, load, errorText }: Page,
+  at: string,
+  current: Version,
+  saved: Version,
+) {
   const { dialog, body, feedback, footer, close } = dialogFrame(
     t("knowledge.record.restore.title", { date: versionDate(at) }),
   );
-  const legend = el("p", undefined, "knowledge-version-diff knowledge-version-legend");
-  legend.append(
-    el("del", t("knowledge.record.restore.removed")),
-    el("ins", t("knowledge.record.restore.returned")),
-  );
-  body.append(legend, restoreDiff(current, saved));
+  body.append(...changes(current, saved));
   const request = {
     requestId: crypto.randomUUID(),
     expectedVaultId: s.expectedVault,
@@ -124,23 +96,27 @@ function restoreDialog({ s, feature, load }: Page, at: string, current: Version,
   async function run() {
     dialog.inert = true;
     feedback.replaceChildren();
-    const state = await feature.invoke("save_page", request).then(
-      (receipt) => receipt.state,
-      () => "failed",
-    );
+    const result = await feature.invoke("save_page", request).catch(errorText);
     if (!dialog.isConnected) {
       return;
     }
-    if (state === "published") {
+    if (typeof result === "object" && result.state === "published") {
       close();
       void load();
       return;
     }
     dialog.inert = false;
     submit.focus();
-    feedback.textContent = t(
-      `knowledge.record.restore.${state === "rejected" ? "tooLong" : "failed"}`,
-    );
+    const reason = typeof result === "string" ? result : result.message,
+      page = typeof result === "object" && result.budget?.pages[0];
+    feedback.textContent = page
+      ? t("knowledge.record.restore.tooLong", {
+          size: page.attemptedChars.toLocaleString(),
+          limit: page.budgetChars.toLocaleString(),
+        })
+      : reason.startsWith("Edit conflict")
+        ? t("knowledge.record.restore.changed")
+        : t("knowledge.record.restore.failed", { reason });
     feedback.classList.add("knowledge-error");
   }
   footer.append(button(t("knowledge.common.cancel"), close, "knowledge-quiet"), submit);
@@ -293,7 +269,7 @@ export function versionMenu(
     );
     if (current && body.length <= BODY_INPUT_MAX_CHARS) {
       versions = { current, saved };
-      restore.hidden = lines(saved).join("\n") === lines(current).join("\n");
+      restore.hidden = outline(saved).join("\n") === outline(current).join("\n");
     }
   }
   const control = el("span", undefined, "knowledge-version-control");

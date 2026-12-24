@@ -216,11 +216,11 @@ export default {
     restore: {
       action: "Restore",
       title: "Restore the {date} version?",
-      removed: "Will be removed",
-      returned: "Will come back",
-      unchanged: "{count} unchanged lines",
-      failed: "Couldn’t restore this version. Close this and try again.",
-      tooLong: "Couldn’t restore this version. It’s longer than a page can be now.",
+      changed:
+        "Nothing was restored because this page just changed. Close this, then restore again to see what’s different now.",
+      failed: "Couldn’t restore this version. {reason}",
+      tooLong:
+        "Nothing was restored because this version is too long: {size} characters, and this page can have {limit}. Ask your agent to bring back only the parts you need.",
     },
     correctionReason: "Correction reason: {reason}",
     notesChanged: "This record changed. Reopen it before reading more notes.",

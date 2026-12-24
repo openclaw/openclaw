@@ -898,9 +898,17 @@ it.each([
 ])("offers earlier versions of a %s (%s) with %i saved", async (kind, lifecycle, count) => {
   const saved = { id: "fictional_garden", path: "fictional-garden.md", provenance: "agent" };
   const current =
-    "<!-- Dec\n-->\n## State\nTwelve beds.\n## No\n## Yes\n- Ada\n## Allergies\n- None\n## Likes\n- Peanuts\n## Guests\n- Confirmed\n  - Bob\n## Tools\nRake\nBroom\n[Shed](old.md)\n";
+    "<!-- Dec\n-->\n## State\nTwelve beds.\n## No\n## Yes\n- Ada\n## Allergies\n- None\n## Likes\n- Peanuts\n## Guests\n- Confirmed\n  - Bob\n## Tools\n- [Shed](old.md)\n## Care\nSow.\nWater.\n";
   const older =
-    "<!-- Nov\n-->\n## State\nEight beds.\n## No\n- Ada\n## Yes\n## Allergies\n- Peanuts\n## Guests\n- Declined\n  - Bob\n## Tools\nRake\nBroom\n[Shed](new.md)\n";
+    "<!-- Nov\n-->\n## State\nEight beds.\n## No\n- Ada\n## Yes\n## Allergies\n- Peanuts\n## Guests\n- Declined\n  - Bob\n## Tools\n- [Shed](new.md)\n## Care\nSow.\n\nWater.\n";
+  const pages = [{ attemptedChars: 30000, budgetChars: 24000 }];
+  const saves = [
+    () => {
+      throw new Error("Edit conflict: record changed.");
+    },
+    () => ({ state: "rejected", message: "Nothing was saved.", budget: { pages } }),
+    () => ({ state: "published" }),
+  ];
   const failing = ["history"];
   const { calls, request, host, update } = mount(
     [],
@@ -940,7 +948,7 @@ it.each([
           raw: sequence === count ? current : `---\naliases: [Old name]\n---\n${older}`,
           content: { nextOffset: null },
         }),
-        save_page: { state: "published" },
+        save_page: () => saves.shift()!(),
       },
     },
   );
@@ -996,37 +1004,38 @@ it.each([
       HTMLDialogElement.prototype.close = () => {};
       restore.click();
       expect(
-        [...document.querySelectorAll("div.knowledge-version-diff > *")].map((node) => {
-          const sign = { DEL: "-", INS: "+", DETAILS: ">" }[node.tagName] ?? " ";
-          return sign + node.textContent!.replaceAll("\n", "|").replace(/\|$/, "");
-        }),
+        [...document.querySelectorAll("dialog strong, dialog del, dialog ins")].map(
+          (node) => node.textContent,
+        ),
       ).toEqual([
-        "-Fictional garden",
-        "-<!-- Dec",
-        "+Old garden",
-        "+<!-- Nov",
-        " -->",
-        " State",
-        "-Twelve beds.",
-        "+Eight beds.",
-        " No",
-        "+|Ada|",
-        " Yes",
-        "-|Ada|",
-        " Allergies",
-        "-|None|",
-        "-Likes",
-        "-|Peanuts|",
-        "+|Peanuts|",
-        " Guests",
-        "-|Confirmed|",
-        "-|Bob|",
-        "+|Declined|",
-        "+|Bob|",
-        " Tools",
-        ">2 unchanged linesRake|Broom",
-        "-[Shed](old.md)",
-        "+[Shed](new.md)",
+        "− Fictional garden",
+        "− <!-- Dec -->",
+        "+ Old garden",
+        "+ <!-- Nov -->",
+        "State",
+        "− Twelve beds.",
+        "+ Eight beds.",
+        "No",
+        "+ Ada",
+        "Yes",
+        "− Ada",
+        "Allergies",
+        "− None",
+        "+ Peanuts",
+        "− Likes",
+        "− Peanuts",
+        "Guests",
+        "− Confirmed",
+        "− Confirmed › Bob",
+        "+ Declined",
+        "+ Declined › Bob",
+        "Tools",
+        "− [Shed](old.md)",
+        "+ [Shed](new.md)",
+        "Care",
+        "− Sow. Water.",
+        "+ Sow.",
+        "+ Water.",
       ]);
       update({ record: "" });
       expect($("dialog")).toBeNull();
@@ -1038,6 +1047,10 @@ it.each([
       document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[1]!.click();
       await vi.waitFor(() => expect(restoreButton()).toBeDefined());
       restoreButton()!.click();
+      for (const reason of ["page just changed", "30,000 characters"]) {
+        $("dialog .knowledge-primary")!.click();
+        await vi.waitFor(() => expect($("dialog")!.textContent).toContain(reason));
+      }
       $("dialog .knowledge-primary")!.click();
       await vi.waitFor(() =>
         expect(request).toHaveBeenCalledWith(
