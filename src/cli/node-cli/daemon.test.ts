@@ -478,33 +478,52 @@ describe("runNodeDaemonInstall", () => {
   it.each([
     { name: "stops when only the shell has a home", shell: "shell-home", stops: true },
     { name: "stops when only the service has a home", service: "node-home", stops: true },
+    {
+      name: "stops when a shared state directory has a config in each home",
+      shell: "shell-home",
+      state: "state",
+      config: "~/node.json",
+      stops: true,
+    },
     { name: "accepts the default home written out", shell: "account", stops: false },
     { name: "accepts a shared state directory", shell: "shell-home", state: "state", stops: false },
     { name: "without --force leaves a loaded service alone", shell: "shell-home", force: false },
-  ])("on reinstall $name", async ({ shell, service, state, stops, force = true }) => {
-    const env = (home?: string) => ({
-      HOME: path.resolve("account"),
-      OPENCLAW_HOME: home && path.resolve(home),
-      OPENCLAW_STATE_DIR: state && path.resolve(state),
-    });
+  ])("on reinstall $name", async ({ shell, service, state, config, stops, force = true }) => {
+    const env = (home?: string) => {
+      const values: Record<string, string> = { HOME: path.resolve("account") };
+      if (home) {
+        values.OPENCLAW_HOME = path.resolve(home);
+      }
+      if (state) {
+        values.OPENCLAW_STATE_DIR = path.resolve(state);
+      }
+      if (config) {
+        values.OPENCLAW_CONFIG_PATH = config;
+      }
+      return values;
+    };
+    const unset = {
+      OPENCLAW_HOME: undefined,
+      OPENCLAW_STATE_DIR: undefined,
+      OPENCLAW_CONFIG_PATH: undefined,
+    };
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
       programArguments: [NODE_RUNTIME_PATH, "node", "run"],
       environment: env(service),
     });
 
-    await withEnvAsync(env(shell), () => runNodeDaemonInstall({ force }));
+    await withEnvAsync({ ...unset, ...env(shell) }, () => runNodeDaemonInstall({ force }));
 
     expect(mocks.service.install).toHaveBeenCalledTimes(stops === false ? 1 : 0);
     expect(mocks.runtime.exit).toHaveBeenCalledTimes(stops ? 1 : 0);
     if (stops) {
-      const output = [mocks.runtime.error, mocks.runtime.log]
-        .flatMap((fn) => fn.mock.calls)
-        .join("\n");
-      expect(output).toContain(path.resolve(service ?? "account"));
-      expect(output).toContain(path.resolve(shell ?? "account"));
-      expect(output).toContain("openclaw node install --force");
-      expect(output).toContain("openclaw node uninstall; openclaw node install");
+      const tips = mocks.runtime.log.mock.calls.map(([line]) => line);
+      const move = tips.find((line) => line.includes("openclaw node uninstall")) ?? "";
+      const [uninstall, install] = move.split("openclaw node uninstall; ");
+      expect(uninstall).toContain(path.resolve(service ?? "account"));
+      expect(install).toContain(path.resolve(shell ?? "account"));
+      expect(tips.join("\n")).toContain("openclaw node install --force");
     }
   });
 

@@ -9,7 +9,7 @@ import {
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
 import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
-import { resolveStateDir } from "../../config/paths.js";
+import { resolveConfigPath, resolveStateDir } from "../../config/paths.js";
 import {
   resolveNodeLaunchAgentLabel,
   resolveNodeSystemdServiceName,
@@ -96,12 +96,6 @@ function renderNodeServiceStartHints(): string[] {
     systemdServiceName: resolveNodeSystemdServiceName(process.env.OPENCLAW_PROFILE),
     windowsTaskName: resolveNodeWindowsTaskName(process.env.OPENCLAW_PROFILE),
   });
-}
-
-function formatSetEnvCommand(name: string, value: string): string {
-  return process.platform === "win32"
-    ? `$env:${name} = ${quotePowerShellArg(value)}`
-    : `export ${name}=${quoteCliArg(value)}`;
 }
 
 export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
@@ -240,27 +234,40 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
   const serviceEnv = mergeGatewayServiceEnv(process.env, existingServiceCommand);
-  const serviceHome = resolveRequiredHomeDir(serviceEnv);
-  const shellHome = resolveRequiredHomeDir(process.env);
-  const serviceStateDir = resolveStateDir(serviceEnv);
+  const select = (env: NodeJS.ProcessEnv) => ({
+    OPENCLAW_HOME: resolveRequiredHomeDir(env),
+    OPENCLAW_STATE_DIR: resolveStateDir(env),
+    OPENCLAW_CONFIG_PATH: resolveConfigPath(env),
+  });
+  const installed = select(serviceEnv);
+  const shell = select(process.env);
   if (
     existingManagedCommand &&
-    serviceHome !== shellHome &&
-    serviceStateDir !== resolveStateDir(process.env)
+    installed.OPENCLAW_HOME !== shell.OPENCLAW_HOME &&
+    (installed.OPENCLAW_STATE_DIR !== shell.OPENCLAW_STATE_DIR ||
+      installed.OPENCLAW_CONFIG_PATH !== shell.OPENCLAW_CONFIG_PATH)
   ) {
-    const keep = [
-      formatSetEnvCommand("OPENCLAW_HOME", serviceHome),
-      ...(serviceEnv.OPENCLAW_STATE_DIR || process.env.OPENCLAW_STATE_DIR
-        ? [formatSetEnvCommand("OPENCLAW_STATE_DIR", serviceStateDir)]
-        : []),
-      formatCliCommand("openclaw node install --force"),
+    const use = (target: typeof shell) =>
+      Object.entries(target)
+        .filter(([name]) => name === "OPENCLAW_HOME" || serviceEnv[name] || process.env[name])
+        .map(([name, value]) =>
+          process.platform === "win32"
+            ? `$env:${name} = ${quotePowerShellArg(value)}`
+            : `export ${name}=${quoteCliArg(value)}`,
+        );
+    const keep = [...use(installed), formatCliCommand("openclaw node install --force")];
+    const move = [
+      ...use(installed),
+      formatCliCommand("openclaw node uninstall"),
+      ...use(shell),
+      formatCliCommand("openclaw node install"),
     ];
     fail(
-      `The node service uses the OpenClaw home ${serviceHome}, but this shell uses ${shellHome}. The service was not changed.`,
+      `The node service uses the OpenClaw home ${installed.OPENCLAW_HOME}, but this shell uses ${shell.OPENCLAW_HOME}. The service was not changed.`,
       [
-        `To keep the node in ${serviceHome}, run: ${keep.join("; ")}`,
-        `To move the node to ${shellHome}, run: ${formatCliCommand("openclaw node uninstall")}; ${formatCliCommand("openclaw node install")}`,
-        "Moving removes credentials saved in the service. Set any that the node still needs in this shell first.",
+        `To keep the node in ${installed.OPENCLAW_HOME}, run: ${keep.join("; ")}`,
+        `To move the node to ${shell.OPENCLAW_HOME}, run: ${move.join("; ")}`,
+        "Add options such as --auth-from-env or --runtime-path again if the service needs them. Moving also removes credentials saved in the service, so set those in this shell first.",
       ],
     );
     return;
