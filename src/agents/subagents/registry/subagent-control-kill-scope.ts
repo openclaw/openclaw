@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import pLimit from "p-limit";
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
@@ -82,9 +84,32 @@ export type KillSelection = {
   selectPublishedRoot?: (entry: SubagentRunRecord) => boolean;
   controller?: Pick<ResolvedSubagentController, "controllerSessionKey" | "controllerAgentId">;
   deferInertRoots?: boolean;
+  afterCapture?: (sealRootSelection: () => void) => Promise<void>;
 };
 
 type PendingKillTree = { tree: KillTree; prepare: () => Promise<void> };
+
+const KILL_BATCH_SIZE = 16;
+
+async function settleKillBatches<T>(
+  items: readonly T[],
+  visit: (item: T) => Promise<void>,
+): Promise<unknown[]> {
+  const failures: unknown[] = [];
+  for (let start = 0; start < items.length; start += KILL_BATCH_SIZE) {
+    if (start) {
+      await yieldToEventLoop();
+    }
+    const batch = items.slice(start, start + KILL_BATCH_SIZE);
+    const results = await Promise.allSettled(batch.map(visit));
+    for (const result of results) {
+      if (result.status === "rejected") {
+        failures.push(result.reason);
+      }
+    }
+  }
+  return failures;
+}
 
 function hasClaimedKill(entry: SubagentRunRecord | undefined): boolean {
   return (
@@ -341,6 +366,11 @@ export async function withSubagentKillScope<T>(
     if (preparation) {
       await preparation;
     }
+    if (!parent && params.afterCapture) {
+      assertCurrent();
+      admitted = true;
+      await params.afterCapture(sealRootSelection);
+    }
     const hasRetainedWork =
       params.deferInertRoots && !parent ? captureSubagentRetainedWork() : undefined;
     for (const item of pending) {
@@ -513,6 +543,8 @@ export async function withSubagentKillScope<T>(
     }
     await select(params.runs, trees, params.controller, undefined, params.ownsRoot);
     const scope: KillScope = {
+      limitClaim: pLimit(KILL_BATCH_SIZE),
+      limitSettlement: pLimit(KILL_BATCH_SIZE),
       cancellationControl,
       stateContext,
       refresh,
@@ -645,12 +677,9 @@ export async function withSubagentKillScope<T>(
       assertQueuedPublicationCurrent();
     }
   };
-  const selectedSettlements = (selectedTrees: KillTree[]): Array<Promise<void>> =>
-    selectedTrees.flatMap((tree) => [settleQueued(tree), ...selectedSettlements(tree.children)]);
-  const settlements = await Promise.allSettled(selectedSettlements(trees));
-  const settlementErrors = settlements.flatMap((result) =>
-    result.status === "rejected" ? [result.reason] : [],
-  );
+  const selectedSettlements = (selectedTrees: KillTree[]): KillTree[] =>
+    selectedTrees.flatMap((tree) => [tree, ...selectedSettlements(tree.children)]);
+  const settlementErrors = await settleKillBatches(selectedSettlements(trees), settleQueued);
   if (settlementErrors.length > 0) {
     const errors = outcome.ok ? settlementErrors : [outcome.error, ...settlementErrors];
     outcome = {
@@ -677,18 +706,17 @@ export async function withSubagentKillScope<T>(
       outcome = { ok: false, error };
     }
   }
-  const released = await Promise.allSettled(holds.map((reservation) => reservation.release()));
-  const retired = await Promise.allSettled(retirements.map(async ({ release }) => release()));
-  const releasedSessions = await Promise.allSettled(
-    releaseSessions.map(async (release) => release()),
-  );
+  const released = await settleKillBatches(holds, async (reservation) => {
+    await reservation.release();
+  });
+  const retired = await settleKillBatches(retirements, async ({ release }) => release());
+  const releasedSessions = await settleKillBatches(releaseSessions, async (release) => release());
   if (!outcome.ok) {
     throw outcome.error;
   }
-  for (const result of [...released, ...retired, ...releasedSessions]) {
-    if (result.status === "rejected") {
-      throw result.reason;
-    }
+  const releaseErrors = [...released, ...retired, ...releasedSessions];
+  if (releaseErrors.length) {
+    throw releaseErrors[0];
   }
   return outcome.value;
 }
