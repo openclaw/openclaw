@@ -12,6 +12,13 @@ import {
   createChatGatewayInstance,
 } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  PROOF_LARGE_MODEL,
+  PROOF_SMALL_MODEL,
+  startUsageCostProofProvider,
+  usageCostProofModels,
+  type UsageCostProofProvider,
+} from "./usage-cost-proof-provider.test-support.ts";
 
 const viewport = { width: 1280, height: 900 };
 const foundationSessionKey = "agent:main:usage-cost-proof";
@@ -19,7 +26,6 @@ const convergeSessionKey = "agent:main:usage-converge-proof";
 const SAME_THREAD_MESSAGE = "same-thread-probe-seven";
 
 const AGENT_COST = 5;
-const ALL_AGENTS_COST = 71;
 const AGENT_TOKENS = 5_000;
 const PARTIAL_CACHE = { status: "partial", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 };
 const FRESH_CACHE = { status: "fresh", cachedFiles: 3, pendingFiles: 0, staleFiles: 0 };
@@ -28,31 +34,39 @@ const CACHE_NOTE = "Usage totals may be incomplete (partial)";
 function cardSnapshotFacts(text: string): Record<string, unknown> {
   const cardIndex = text.indexOf("Usage cost");
   const messageIndex = text.indexOf(SAME_THREAD_MESSAGE);
+  const costMatch = /Last 30 days: \$([\d.]+)/.exec(text);
   return {
     cardVisible: cardIndex >= 0,
     cacheNoteVisible: text.includes(CACHE_NOTE),
-    agentCostVisible: text.includes(`$${AGENT_COST.toFixed(2)}`),
-    allAgentsCostVisible: text.includes(`$${ALL_AGENTS_COST.toFixed(2)}`),
+    cardCost: costMatch ? Number(costMatch[1]) : null,
     messageVisible: messageIndex >= 0,
     cardAboveMessage: cardIndex >= 0 && messageIndex >= 0 ? cardIndex < messageIndex : undefined,
   };
 }
 
 let instance: OpenClawTestInstance;
+let proofProvider: UsageCostProofProvider | undefined;
 const { resources, getClient } = createChatGatewayFixture(() => instance);
 const suite = createControlUiE2eSuite({
   name: "Usage cost card live proof",
   startServerBeforeBrowser: true,
   resources,
   async startServer() {
+    proofProvider = await startUsageCostProofProvider();
     instance = await createChatGatewayInstance({
       name: "usage-cost-proof",
       provider: "proof-model",
       identity: "Proof assistant",
-      model: "proof",
-      baseUrl: "http://127.0.0.1:9/v1",
+      model: PROOF_LARGE_MODEL,
+      baseUrl: `${proofProvider.origin}/v1`,
       apiKey: "synthetic-unused-key",
-      models: [{ id: "proof", name: "Proof model" }],
+      models: usageCostProofModels,
+      agents: {
+        entries: {
+          main: { identity: { name: "Proof assistant" } },
+          "proof-other": { model: { primary: `proof-model/${PROOF_SMALL_MODEL}` } },
+        },
+      },
       entrypoint: ["dist/index.js"],
       config: { update: { checkOnStart: false }, browser: { enabled: false } },
     });
@@ -60,9 +74,13 @@ const suite = createControlUiE2eSuite({
       await instance.startGateway();
       return {
         baseUrl: `http://127.0.0.1:${instance.port}/`,
-        close: () => instance.cleanup(),
+        close: async () => {
+          await proofProvider?.stop();
+          return instance.cleanup();
+        },
       };
     } catch (error) {
+      await proofProvider?.stop();
       return runQaGatewayFixture(
         async () => {
           throw error;
@@ -100,6 +118,37 @@ function tryParseFrame(message: string | Buffer): Record<string, unknown> | null
   } catch {
     return null;
   }
+}
+
+async function seedAgentUsage(sessionKey: string, idempotencyKey: string): Promise<void> {
+  const client = getClient();
+  const sent = await client.request<{ runId?: string }>("chat.send", {
+    sessionKey,
+    message: "usage seed turn",
+    deliver: false,
+    idempotencyKey,
+  });
+  if (sent?.runId) {
+    await client.request(
+      "agent.wait",
+      { runId: sent.runId, timeoutMs: 60_000 },
+      { timeoutMs: 65_000 },
+    );
+  }
+}
+
+async function readUsagePayload(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const client = getClient();
+  const response = await client.request<Record<string, unknown>>("sessions.usage", {
+    range: "30d",
+    groupBy: "instance",
+    mode: "specific",
+    timeZone: "UTC",
+    utcOffset: "UTC+0",
+    projection: "overview",
+    ...params,
+  });
+  return asRecord(response);
 }
 
 suite.define(() => {
@@ -149,7 +198,7 @@ suite.define(() => {
       const usageRequests: Array<{ method: string; atMs: number; projection?: unknown }> = [];
       const held: Array<{
         id: string;
-        frame: Record<string, unknown>;
+        raw: string | Buffer;
         params: Record<string, unknown>;
       }> = [];
       const chatSendDeliveries: Array<{ atMs: number; stillHeld: boolean; ok: boolean }> = [];
@@ -164,7 +213,7 @@ suite.define(() => {
       let windowReadCount = 0;
       let released = false;
       let releasedAtMs: number | null = null;
-      let releaseHeld: ((payload: Record<string, unknown>) => void) | null = null;
+      let releaseHeld: (() => void) | null = null;
       const note = (line: string) => {
         log.push(`[+${elapsed()}ms] ${line}`);
         console.log(`[ws-proof] ${line}`);
@@ -178,7 +227,6 @@ suite.define(() => {
             page.on("pageerror", (error) => {
               note(`page error: ${String(error).slice(0, 400)}`);
             });
-
             await page.routeWebSocket(
               (url) => String(url.port) === String(instance.port),
               (ws) => {
@@ -214,6 +262,41 @@ suite.define(() => {
                       note(
                         `req sessions.usage id=${String(id).slice(0, 8)} range=${String(params.range)} projection=${String(params.projection)} agentId=${String(params.agentId)} agentScope=${String(params.agentScope)}`,
                       );
+                      if (params.projection === "overview" && commandSent && id !== undefined) {
+                        windowReadCount += 1;
+                        const role =
+                          windowReadCount === 1
+                            ? "command"
+                            : windowReadCount === 2
+                              ? "refresh"
+                              : "extra";
+                        windowReads.push({
+                          role,
+                          atMs: elapsed(),
+                          agentId: params.agentId,
+                          range: params.range,
+                          projection: params.projection,
+                          agentScope: params.agentScope,
+                        });
+                        if (role === "refresh") {
+                          held.push({ id, raw: message, params });
+                          note(`HELD refresh window read request id=${String(id).slice(0, 8)}`);
+                          trace.push({
+                            atMs: elapsed(),
+                            dir: "page>gw",
+                            kind: "req-held",
+                            method,
+                            id,
+                          });
+                          releaseHeld = () => {
+                            released = true;
+                            releasedAtMs = elapsed();
+                            note("releasing held refresh window read request");
+                            server.send(message);
+                          };
+                          return;
+                        }
+                      }
                     } else if (method === "chat.send") {
                       const paramKeys = Object.keys(params).toSorted();
                       chatSendRequests.push({
@@ -246,50 +329,6 @@ suite.define(() => {
                       note(
                         `res sessions.usage id=${String(frame.id).slice(0, 8)} ${isWindow ? "WINDOW" : "lifetime"} ok=${String(frame.ok)}`,
                       );
-                    }
-                    if (isWindow && commandSent) {
-                      windowReadCount += 1;
-                      const role =
-                        windowReadCount === 1
-                          ? "command"
-                          : windowReadCount === 2
-                            ? "refresh"
-                            : "extra";
-                      windowReads.push({
-                        role,
-                        atMs: elapsed(),
-                        agentId: meta.params.agentId,
-                        range: meta.params.range,
-                        projection: meta.params.projection,
-                        agentScope: meta.params.agentScope,
-                      });
-                      if (role === "command") {
-                        const payload = asRecord(frame.payload);
-                        note("rewriting command window read to partial cache");
-                        ws.send(
-                          JSON.stringify({
-                            ...frame,
-                            payload: { ...payload, cacheStatus: { ...PARTIAL_CACHE } },
-                          }),
-                        );
-                        return;
-                      }
-                      held.push({ id: String(frame.id), frame, params: meta.params });
-                      note(`HELD refresh window read id=${String(frame.id).slice(0, 8)}`);
-                      trace.push({
-                        atMs: elapsed(),
-                        dir: "gw>page",
-                        kind: "res-held",
-                        method: meta.method,
-                        id: frame.id,
-                      });
-                      releaseHeld = (payload) => {
-                        released = true;
-                        releasedAtMs = elapsed();
-                        note("releasing held refresh window read");
-                        ws.send(JSON.stringify({ ...frame, payload }));
-                      };
-                      return;
                     }
                     if (meta.method === "chat.history") {
                       const payload = asRecord(frame.payload);
@@ -337,6 +376,9 @@ suite.define(() => {
             const controls = chatControls(page);
             const paneText = async () => (await controls.pane.textContent()) ?? "";
 
+            await seedAgentUsage("agent:main:usage-seed", "usage-seed-main");
+            await seedAgentUsage("agent:proof-other:usage-seed", "usage-seed-other");
+            await seedAgentUsage("agent:main:usage-seed-2", "usage-seed-main-2");
             commandSent = true;
             await controls.composer.fill("/usage cost");
             await controls.composer.press("Control+Enter");
@@ -402,26 +444,48 @@ suite.define(() => {
             });
             note("card survived same-thread history reload after send");
 
-            const todayKey = new Date().toISOString().slice(0, 10);
-            const heldParams = held[0]?.params ?? {};
-            const cost = heldParams.agentId === "main" ? AGENT_COST : ALL_AGENTS_COST;
-            const heldPayload = asRecord(held[0]?.frame.payload);
-            releaseHeld?.({
-              ...heldPayload,
-              cacheStatus: { ...FRESH_CACHE },
-              totals: { totalTokens: AGENT_TOKENS, totalCost: cost, missingCostEntries: 0 },
-              aggregates: {
-                ...asRecord(heldPayload.aggregates),
-                costDaily: [
-                  {
-                    date: todayKey,
-                    totalTokens: AGENT_TOKENS,
-                    totalCost: cost,
-                    missingCostEntries: 0,
-                  },
-                ],
-              },
-            });
+            await expect
+              .poll(
+                async () => {
+                  await readUsagePayload({ agentId: "proof-other" });
+                  const mainPayload = await readUsagePayload({ agentId: "main" });
+                  const mainSessions = Array.isArray(mainPayload.sessions)
+                    ? mainPayload.sessions
+                    : [];
+                  const converge = mainSessions.find(
+                    (entry) => asRecord(entry).key === convergeSessionKey,
+                  );
+                  const convergeUsageRecord = converge
+                    ? asRecord(asRecord(converge).usage)
+                    : undefined;
+                  const convergeCost =
+                    convergeUsageRecord && typeof convergeUsageRecord.totalCost === "number"
+                      ? convergeUsageRecord.totalCost
+                      : 0;
+                  const totals = asRecord(mainPayload.totals);
+                  const totalCost = typeof totals.totalCost === "number" ? totals.totalCost : 0;
+                  let sumSessionCost = 0;
+                  for (const entry of mainSessions) {
+                    const entryUsage = asRecord(asRecord(entry).usage);
+                    if (typeof entryUsage.totalCost === "number") {
+                      sumSessionCost += entryUsage.totalCost;
+                    }
+                  }
+                  const allPayload = await readUsagePayload({ agentScope: "all" });
+                  const allCacheStatus = asRecord(allPayload.cacheStatus).status;
+                  return (
+                    convergeCost > 0 &&
+                    allCacheStatus === "fresh" &&
+                    mainSessions.length > 0 &&
+                    Math.abs(totalCost - sumSessionCost) < 0.005
+                  );
+                },
+                { timeout: 20_000, interval: 400 },
+              )
+              .toBe(true);
+            note("real usage settled: message run + second agent summarised");
+
+            releaseHeld?.();
 
             await expect
               .poll(
@@ -429,27 +493,41 @@ suite.define(() => {
                   const text = await paneText();
                   return (
                     !text.includes("Usage totals may be incomplete") &&
-                    text.includes(`Last 30 days: $${cost.toFixed(2)}`)
+                    text.includes("Last 30 days: $")
                   );
                 },
-                { timeout: 30_000, interval: 250 },
+                { timeout: 60_000, interval: 250 },
               )
               .toBe(true);
             const finalText = await paneText();
+            const cardCostMatch = /Last 30 days: \$([\d.]+)/.exec(finalText);
+            const cardCost = cardCostMatch ? Number(cardCostMatch[1]) : Number.NaN;
+            const finalMainPayload = await readUsagePayload({ agentId: "main" });
+            const finalMainTotals = asRecord(finalMainPayload.totals);
+            const finalMainCost =
+              typeof finalMainTotals.totalCost === "number" ? finalMainTotals.totalCost : 0;
+            const finalAllPayload = await readUsagePayload({ agentScope: "all" });
+            const finalAllTotals = asRecord(finalAllPayload.totals);
+            const finalAllCost =
+              typeof finalAllTotals.totalCost === "number" ? finalAllTotals.totalCost : 0;
             expect(finalText.match(/Last 30 days:/g)?.length ?? 0).toBe(1);
-            expect(finalText.includes(`$${ALL_AGENTS_COST.toFixed(2)}`)).toBe(false);
+            expect(cardCost).toBeCloseTo(finalMainCost, 2);
+            expect(finalAllCost).toBeGreaterThan(finalMainCost);
+            expect(finalText.includes(`$${finalAllCost.toFixed(2)}`)).toBe(false);
             expect(finalText.includes(SAME_THREAD_MESSAGE)).toBe(true);
             cardSnapshots.push({
               atMs: elapsed(),
               phase: "converged-in-place",
               facts: cardSnapshotFacts(finalText),
             });
-            note(`card converged in place with agent-scoped cost $${cost.toFixed(2)}`);
+            note(`card converged in place with real agent-scoped cost ${cardCost}`);
             trace.push({
               atMs: elapsed(),
               phase: "card-converged",
               releasedAtMs,
-              agentScopedCost: cost,
+              cardCost,
+              agentScopedCost: finalMainCost,
+              allAgentsCost: finalAllCost,
             });
           },
         );
@@ -467,8 +545,7 @@ suite.define(() => {
               startedAt: new Date(startedAt).toISOString(),
               conditions: {
                 cacheNote: CACHE_NOTE,
-                agentScopedCost: AGENT_COST,
-                allAgentsCost: ALL_AGENTS_COST,
+                usageSource: "real Gateway-computed totals from scripted priced completions",
               },
               state: { commandSent, windowReadCount, released, releasedAtMs },
               log,
