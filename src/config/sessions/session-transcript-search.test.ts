@@ -924,6 +924,11 @@ describe("searchSessionTranscripts", () => {
         content: [{ type: "text", text: "abandoned branch" }],
       }),
     ] as unknown as TranscriptEvent[]);
+    // A large transcript marked for a deferred rebuild must still stream bounded
+    // projections that exclude abandoned branches until the reconcile finishes.
+    agentDatabase().exec(
+      "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 'session-1'",
+    );
     await appendTranscriptEvent(scope, {
       type: "leaf",
       id: "leaf-large",

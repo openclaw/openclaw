@@ -25,6 +25,7 @@ import {
 } from "../../config/sessions/session-transcript-index.js";
 import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
+import { searchSessionTranscripts } from "../../config/sessions/session-transcript-search.js";
 import { buildSessionTranscriptTurnExpectedState } from "../../config/sessions/session-transcript-turn-state.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -738,6 +739,49 @@ it("invalidates raw and visible cursors while keeping the projection available",
     readSessionTranscriptVisibleMessageDeltaCore(scope, { cursor: visible.cursor }),
   ).toMatchObject({ kind: "reset", reason: "generation_mismatch" });
   expect(() => openWindow(4)).not.toThrow();
+});
+
+it("keeps a long transcript readable when a revision takes back the newest answer", async () => {
+  const { dir, scope, openDatabase, openWindow } = await createSessionScope("revision-rewind");
+  const manager = await SessionManager.openAsync(scope, dir);
+  const prompt = await manager.appendMessageAsync(
+    makeUserMessage(`retained prompt ${"x".repeat(SYNC_REBUILD_MAX_BYTES + 1)}`, 1),
+  );
+  if (!prompt) {
+    throw new Error("Missing prompt id");
+  }
+  await manager.appendMessageAsync(buildAssistantMessage("rejected answer"));
+  await manager.appendLeafControlAsync({ targetId: prompt, appendParentId: prompt });
+
+  const dirty = () =>
+    openDatabase()
+      .db.prepare(
+        "SELECT needs_rebuild, active_event_count, active_message_count, leaf_event_id FROM session_transcript_index_state WHERE session_id = ?",
+      )
+      .get(scope.sessionId) as
+      | {
+          needs_rebuild: number;
+          active_event_count: number;
+          active_message_count: number;
+          leaf_event_id: string;
+        }
+      | undefined;
+  expect(dirty()).toMatchObject({
+    needs_rebuild: 0,
+    active_event_count: 1,
+    active_message_count: 1,
+    leaf_event_id: prompt,
+  });
+  expect(() => openWindow(4)).not.toThrow();
+  const reopened = await SessionManager.openAsync(scope, dir);
+  expect(reopened.buildSessionContext().messages).toMatchObject([
+    { role: "user", content: expect.stringContaining("retained prompt") },
+  ]);
+  expect(reopened.getLeafId()).toBe(prompt);
+  expect((await searchSessionTranscripts({ ...scope, query: "rejected" })).hits).toEqual([]);
+  expect((await searchSessionTranscripts({ ...scope, query: "retained" })).hits).toMatchObject([
+    { messageId: prompt },
+  ]);
 });
 
 it("keeps a long transcript projection available when removing a trailing entry", async () => {

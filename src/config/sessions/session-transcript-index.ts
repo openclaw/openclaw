@@ -37,7 +37,8 @@ import {
   type PreparedSessionTranscriptProjection,
 } from "./session-transcript-projection-rebuild.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
-import { TRANSCRIPT_INSERT_BATCH_SIZE } from "./transcript-payload.js";
+import { TRANSCRIPT_INSERT_BATCH_SIZE, transcriptPredicateSql } from "./transcript-payload.js";
+import { isSessionTranscriptLeafControl } from "./transcript-tree.js";
 type TranscriptIndexDatabase = Pick<
   OpenClawAgentKyselyDatabase,
   | "session_windows"
@@ -45,6 +46,7 @@ type TranscriptIndexDatabase = Pick<
   | "session_transcript_cold_archives"
   | "session_transcript_fts_rows"
   | "session_transcript_index_state"
+  | "transcript_event_identities"
   | "transcript_events"
 >;
 
@@ -378,6 +380,130 @@ export function createTranscriptIndexAppenderInTransaction(
       };
     }
   };
+  // A leaf control that takes back only the newest assistant answer is a suffix
+  // removal: keep the clean projection readable by trimming the trailing active and
+  // search rows instead of marking the whole long transcript for rebuild.
+  const tryApplyTrailingAssistantRewind = (params: TranscriptIndexAppend): boolean => {
+    const state = watermark;
+    if (
+      !state ||
+      state.needsRebuild ||
+      hasUnclassifiedEvents ||
+      isPostgresSqlConnection(db) ||
+      params.seq !== state.indexedSeq + 1 ||
+      !isSessionTranscriptLeafControl(params.event) ||
+      !state.leafEventId
+    ) {
+      return false;
+    }
+    const targetId = params.event.targetId;
+    if (typeof targetId !== "string" || targetId.length === 0) {
+      return false;
+    }
+    if (pendingActiveRows.length > 0 || pendingFtsRows.length > 0) {
+      flushRows();
+    }
+    const indexDb = getIndexKysely(db);
+    const leafParentId = executeSqliteQueryTakeFirstSync(
+      db,
+      indexDb
+        .selectFrom("transcript_event_identities")
+        .select("parent_id")
+        .where("session_id", "=", sessionId)
+        .where("event_id", "=", state.leafEventId),
+    )?.parent_id;
+    if (leafParentId !== targetId) {
+      return false;
+    }
+    const targetPosition = executeSqliteQueryTakeFirstSync(
+      db,
+      indexDb
+        .selectFrom("session_transcript_active_events as active")
+        .innerJoin("transcript_event_identities as identity", (join) =>
+          join
+            .onRef("identity.session_id", "=", "active.session_id")
+            .onRef("identity.seq", "=", "active.event_seq"),
+        )
+        .select("active.active_position")
+        .where("active.session_id", "=", sessionId)
+        .where("identity.event_id", "=", targetId),
+    )?.active_position;
+    if (targetPosition === undefined) {
+      return false;
+    }
+    const retainedActiveCount = targetPosition + 1;
+    if (state.activeEventCount - retainedActiveCount !== 1) {
+      return false;
+    }
+    const removed = executeSqliteQueryTakeFirstSync(
+      db,
+      indexDb
+        .selectFrom("session_transcript_active_events")
+        .select(["event_seq", "message_position"])
+        .where("session_id", "=", sessionId)
+        .where("active_position", "=", targetPosition + 1),
+    );
+    if (!removed || removed.message_position === null) {
+      return false;
+    }
+    const removedRole = executeSqliteQueryTakeFirstSync(
+      db,
+      indexDb
+        .selectFrom("transcript_events")
+        .select(transcriptPredicateSql(db, "message_role").as("message_role"))
+        .where("session_id", "=", sessionId)
+        .where("seq", "=", removed.event_seq),
+    )?.message_role;
+    if (removedRole !== "assistant") {
+      return false;
+    }
+    const retainedMessageCount =
+      executeSqliteQueryTakeFirstSync(
+        db,
+        indexDb
+          .selectFrom("session_transcript_active_events")
+          .select((eb) => eb.fn.countAll<number>().as("messages"))
+          .where("session_id", "=", sessionId)
+          .where("active_position", "<", retainedActiveCount)
+          .where("message_position", "is not", null),
+      )?.messages ?? 0;
+    if (state.activeMessageCount - retainedMessageCount !== 1) {
+      return false;
+    }
+    deleteSessionTranscriptFtsRowsInTransaction(db, sessionId, {
+      messageIds: [state.leafEventId],
+    });
+    withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () =>
+      executeSqliteQuerySync(
+        db,
+        indexDb
+          .deleteFrom("session_transcript_active_events")
+          .where("session_id", "=", sessionId)
+          .where("active_position", ">=", retainedActiveCount),
+      ),
+    );
+    const nextWatermark = {
+      activeEventCount: retainedActiveCount,
+      activeMessageCount: retainedMessageCount,
+      indexedSeq: params.seq,
+      leafEventId: targetId,
+      needsRebuild: false,
+      updatedAt: params.createdAt,
+    };
+    watermark = nextWatermark;
+    pendingUpdatedAt = params.createdAt;
+    if (actor) {
+      const active = writableSessionActorMap(actor.transcript.active);
+      for (const [key, row] of active) {
+        if (row.active_position >= retainedActiveCount) {
+          active.delete(key);
+        }
+      }
+      actor.transcript.contextStats = undefined;
+      actor.transcript.projection = { ...nextWatermark, hasUnclassifiedEvents: false };
+    }
+    return true;
+  };
   const appendEvent = (params: TranscriptIndexAppend) => {
     if ((!watermark && params.seq !== 0) || watermark?.needsRebuild) {
       return true;
@@ -396,6 +522,9 @@ export function createTranscriptIndexAppenderInTransaction(
       },
     });
     if (!append) {
+      if (tryApplyTrailingAssistantRewind(params)) {
+        return false;
+      }
       if (watermark) {
         markDirty(watermark);
       }
