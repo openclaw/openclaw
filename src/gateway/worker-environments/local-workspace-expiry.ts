@@ -1,10 +1,10 @@
 import { assertLocalWorkspaceDirectory } from "./local-workspace-checkout.js";
 import {
+  createRetiredBunCacheFilter,
   localWorkspaceManifestDocument,
   localWorkspaceManifestFromNodes,
   prepareLocalWorkspaceBuildInputs,
   readLocalWorkspaceGitExclusions,
-  readRetiredBunCacheExclusions,
   selectLocalWorkspaceCanonicalPaths,
 } from "./local-workspace-inventory.js";
 import type { LocalWorkspaceManifestRecord } from "./local-workspace-manifest-tree.js";
@@ -69,6 +69,7 @@ export async function checkLocalWorkspaceExpiry(
   };
   const capture = async (
     directories: readonly string[],
+    isSaved: (entryPath: string) => boolean,
     gitIgnore?: Awaited<ReturnType<typeof readLocalWorkspaceGitExclusions>>,
     inspectFile?: Parameters<typeof readActualWorkspaceManifestImpl>[1],
     retired?: RetiredChecks,
@@ -81,6 +82,10 @@ export async function checkLocalWorkspaceExpiry(
         preserveDirectories: new Set(directories),
         buildCacheInputs: new Set(retained),
         gitIgnore,
+        skipFile:
+          action.worktree.removedAt === undefined
+            ? undefined
+            : createRetiredBunCacheFilter(action.worktree.repoRoot, row.projection_path, isSaved),
         checkDiscoveredCount: retired?.checkDiscoveredCount,
         checkFileDigest:
           retired &&
@@ -116,11 +121,8 @@ export async function checkLocalWorkspaceExpiry(
     let includedPaths: Set<string> | undefined;
     const actual = await capture(
       entries.filter((entry) => entry.type === "directory").map((entry) => entry.path),
-      await readRetiredBunCacheExclusions(
-        action.worktree.repoRoot,
-        row.projection_path,
-        (entryPath) => records.has(entryPath),
-      ),
+      (entryPath) => records.has(entryPath),
+      undefined,
       (path, stats) => {
         const node = records.get(path)?.node;
         if (!node) {
@@ -219,12 +221,14 @@ export async function checkLocalWorkspaceExpiry(
               assertCurrent: () => {},
             }),
           )
-        : await readRetiredBunCacheExclusions(
-            action.worktree.repoRoot,
-            row.projection_path,
-            (entryPath) => savedPaths.has(entryPath),
-          );
-    const actual = await capture(directories, gitIgnore, inspectReceiptFile, receiptChecks);
+        : undefined;
+    const actual = await capture(
+      directories,
+      (entryPath) => savedPaths.has(entryPath),
+      gitIgnore,
+      inspectReceiptFile,
+      receiptChecks,
+    );
     assertUnchanged(
       actual.rawManifest === accepted.rawManifest ||
         actual.rawManifest === serializeWorkerWorkspaceManifest(manifest),

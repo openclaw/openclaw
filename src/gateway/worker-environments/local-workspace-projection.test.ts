@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import bunPin from "../../../scripts/lib/openclaw-bun.json" with { type: "json" };
 import { createFixtureLifetime } from "../../../test/helpers/fixture-lifetime.js";
 import {
   awaitGateBeforeSettlement,
@@ -976,12 +977,15 @@ it("waits between failed scheduled expiry checks but allows immediate manual rec
   expect(await readProjection()).toBeUndefined();
 });
 
+const bunCache = `.cache/openclaw-bun/${bunPin.tag}`;
+
 it.each([
   { left: "the Bun cache", pruned: true },
   { left: "an edited file", file: "source.txt" },
   { left: "an ignored file", file: ".env.local" },
   { left: "a file in ignored dist", file: "dist/notes.md" },
-  { left: "a file in the Bun cache", file: ".cache/openclaw-bun/openclaw-v1/manifest.json.backup" },
+  { left: "a backup in the Bun cache", file: `${bunCache}/manifest.json.backup` },
+  { left: "another Bun cache folder", file: ".cache/openclaw-bun/openclaw-v1-notes/manifest.json" },
   { left: "a Bun cache Git does not ignore", rules: "" },
   { left: "the Bun cache beside a saved ignored file", accepted: true, pruned: true },
 ])(
@@ -1000,8 +1004,11 @@ it.each([
     await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
       removedAt: Date.now() - retentionMs - 1,
     });
-    const cache = ".cache/openclaw-bun/openclaw-v1";
-    for (const name of [`${cache}/SHA256SUMS`, `${cache}/bun-linux-x64.zip`, file ?? ""]) {
+    for (const name of [
+      `${bunCache}/SHA256SUMS`,
+      `${bunCache}/${bunPin.artifacts["linux-x64"].asset}`,
+      file ?? "",
+    ]) {
       if (name) {
         await fs.mkdir(path.dirname(path.join(projection, name)), { recursive: true });
         await writeText(projection, name, "unsaved\n");
@@ -1020,7 +1027,7 @@ it.each([
       snapshotsPruned: 0,
       issues: [expect.objectContaining({ reason: expect.stringContaining("unaccepted edits") })],
     });
-    await expectText(projection, file ?? `${cache}/SHA256SUMS`, "unsaved\n");
+    await expectText(projection, file ?? `${bunCache}/SHA256SUMS`, "unsaved\n");
   },
 );
 

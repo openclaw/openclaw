@@ -107,7 +107,7 @@ function derivedWorkspaceSegmentPattern(includeLegacyAgp: boolean, includeLegacy
 export const BUN_CACHE_ROOT = ".cache/openclaw-bun";
 export const IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS = ["dist", BUN_CACHE_ROOT] as const;
 const BUN_CACHE_FILE =
-  /^openclaw-v\d[^/]*\/(?:SHA256SUMS|manifest\.json|bun-(?:darwin|linux)-(?:aarch64|x64)\.zip)$/u;
+  /^openclaw-v\d+\.\d+\.\d+-\d{8}-[0-9a-f]{10}-webkit-[0-9a-f]{10}(?:-r\d+)?\/(?:SHA256SUMS|manifest\.json|bun-(?:darwin|linux)-(?:aarch64|x64)\.zip)$/u;
 
 export function isBunCacheFile(relative: string): boolean {
   return (
