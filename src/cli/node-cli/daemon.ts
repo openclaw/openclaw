@@ -9,6 +9,7 @@ import {
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
 import { warnIfSystemdUserLingerDisabled } from "../../commands/systemd-linger.js";
+import { resolveStateDir } from "../../config/paths.js";
 import {
   resolveNodeLaunchAgentLabel,
   resolveNodeSystemdServiceName,
@@ -31,12 +32,14 @@ import {
   withDaemonRuntimePinMigration,
   readDaemonRuntimePinForInstall,
 } from "../../daemon/runtime-pin-state.js";
+import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { buildNodeServiceEnvironment } from "../../daemon/service-env.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { loadNodeHostConfig, type NodeHostConfig } from "../../node-host/config.js";
+import { resolveRequiredHomeDir } from "../../infra/home-dir.js";
+import { loadNodeHostConfig } from "../../node-host/config.js";
 import { canReuseNodeHostDeviceToken } from "../../node-host/gateway-auth.js";
 import { retainNodeHostCloudflareAccessEnv } from "../../node-host/gateway-cloudflare-access.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -63,7 +66,7 @@ import {
 } from "../daemon-cli/shared.js";
 import { inspectServiceRuntimeIntent } from "../daemon-cli/status.runtime-intent.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
-import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
+import { formatServiceCommand, quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 import { resolveNodeGatewayOptions } from "./gateway-options.js";
 
 type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] & {
@@ -95,24 +98,10 @@ function renderNodeServiceStartHints(): string[] {
   });
 }
 
-async function canUseSavedPairing(
-  config: NodeHostConfig | null,
-  { host, port, contextPath, tls, gatewayTarget }: ReturnType<typeof resolveNodeGatewayOptions>,
-  env: NodeJS.ProcessEnv,
-): Promise<boolean> {
-  if (!config?.gateway || gatewayTarget || port === null) {
-    return false;
-  }
-  const identity = await loadDeviceIdentityIfPresentAsync({ env });
-  return Boolean(
-    identity &&
-    (await canReuseNodeHostDeviceToken({
-      savedGateway: config.gateway,
-      gatewayCandidates: [{ host, port, contextPath, tls: Boolean(tls) }],
-      deviceId: identity.deviceId,
-      env,
-    })),
-  );
+function formatSetEnvCommand(name: string, value: string): string {
+  return process.platform === "win32"
+    ? `$env:${name} = ${quotePowerShellArg(value)}`
+    : `export ${name}=${quoteCliArg(value)}`;
 }
 
 export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
@@ -124,35 +113,10 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
 
-  const service = resolveNodeService();
-  let existingServiceCommand;
-  try {
-    existingServiceCommand = await service.readCommand(process.env);
-  } catch (error) {
-    fail(`Node service inspection failed: ${formatErrorMessage(error)}`);
-    return;
-  }
-  const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
-  const installEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    OPENCLAW_HOME: process.env.OPENCLAW_HOME,
-    OPENCLAW_WRAPPER:
-      process.env.OPENCLAW_WRAPPER ?? existingManagedCommand?.environment?.OPENCLAW_WRAPPER,
-  };
-  const installedHome = existingManagedCommand?.environment?.OPENCLAW_HOME;
-  let config = await loadNodeHostConfig();
+  const config = await loadNodeHostConfig();
   let gatewayOptions;
   try {
     gatewayOptions = resolveNodeGatewayOptions(opts, config);
-    if (
-      existingManagedCommand &&
-      installedHome !== installEnv.OPENCLAW_HOME &&
-      !(await canUseSavedPairing(config, gatewayOptions, installEnv))
-    ) {
-      installEnv.OPENCLAW_HOME = installedHome;
-      config = await loadNodeHostConfig(installEnv);
-      gatewayOptions = resolveNodeGatewayOptions(opts, config);
-    }
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
     return;
@@ -176,6 +140,21 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
 
+  const service = resolveNodeService();
+  let existingServiceCommand;
+  try {
+    existingServiceCommand = await service.readCommand(process.env);
+  } catch (error) {
+    fail(`Node service inspection failed: ${formatErrorMessage(error)}`);
+    return;
+  }
+  const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
+  const installEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    OPENCLAW_HOME: process.env.OPENCLAW_HOME,
+    OPENCLAW_WRAPPER:
+      process.env.OPENCLAW_WRAPPER ?? existingManagedCommand?.environment?.OPENCLAW_WRAPPER,
+  };
   const containerBlock = existingManagedCommand
     ? undefined
     : await resolveContainerHostServiceBlock({
@@ -260,6 +239,32 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     }
     return;
   }
+  const serviceEnv = mergeGatewayServiceEnv(process.env, existingServiceCommand);
+  const serviceHome = resolveRequiredHomeDir(serviceEnv);
+  const shellHome = resolveRequiredHomeDir(process.env);
+  const serviceStateDir = resolveStateDir(serviceEnv);
+  if (
+    existingManagedCommand &&
+    serviceHome !== shellHome &&
+    serviceStateDir !== resolveStateDir(process.env)
+  ) {
+    const keep = [
+      formatSetEnvCommand("OPENCLAW_HOME", serviceHome),
+      ...(serviceEnv.OPENCLAW_STATE_DIR || process.env.OPENCLAW_STATE_DIR
+        ? [formatSetEnvCommand("OPENCLAW_STATE_DIR", serviceStateDir)]
+        : []),
+      formatCliCommand("openclaw node install --force"),
+    ];
+    fail(
+      `The node service uses the OpenClaw home ${serviceHome}, but this shell uses ${shellHome}. The service was not changed.`,
+      [
+        `To keep the node in ${serviceHome}, run: ${keep.join("; ")}`,
+        `To move the node to ${shellHome}, run: ${formatCliCommand("openclaw node uninstall")}; ${formatCliCommand("openclaw node install")}`,
+        "Moving removes credentials saved in the service. Set any that the node still needs in this shell first.",
+      ],
+    );
+    return;
+  }
 
   const recordedRuntime =
     opts.runtime === undefined && !pinnedRuntimePath && !installEnv.OPENCLAW_WRAPPER?.trim()
@@ -324,9 +329,23 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     delete environment.OPENCLAW_GATEWAY_PASSWORD;
     delete environment.CF_ACCESS_CLIENT_ID;
     delete environment.CF_ACCESS_CLIENT_SECRET;
-  } else if (!opts.authFromEnv && (await canUseSavedPairing(config, gatewayOptions, installEnv))) {
-    delete environment.OPENCLAW_GATEWAY_TOKEN;
-    delete environment.OPENCLAW_GATEWAY_PASSWORD;
+  } else if (!opts.authFromEnv) {
+    const savedGateway = (await loadNodeHostConfig(installEnv))?.gateway;
+    const identity = savedGateway
+      ? await loadDeviceIdentityIfPresentAsync({ env: installEnv })
+      : null;
+    if (
+      identity &&
+      (await canReuseNodeHostDeviceToken({
+        savedGateway,
+        gatewayCandidates: [{ host, port, contextPath, tls: Boolean(tls) }],
+        deviceId: identity.deviceId,
+        env: installEnv,
+      }))
+    ) {
+      delete environment.OPENCLAW_GATEWAY_TOKEN;
+      delete environment.OPENCLAW_GATEWAY_PASSWORD;
+    }
   }
   if (cloudflareAccess && existingManagedCommand) {
     retainNodeHostCloudflareAccessEnv({

@@ -56,8 +56,6 @@ const mocks = vi.hoisted(() => {
         typeof import("../../commands/daemon-install-runtime-warning.js").emitNodeRuntimeWarning
       >(),
     loadNodeHostConfig: vi.fn(),
-    loadDeviceAuthToken:
-      vi.fn<typeof import("../../infra/device-auth-store.js").loadDeviceAuthTokenReadOnly>(),
     isSystemdUserServiceAvailable: vi.fn<() => Promise<boolean>>(),
     resolveSystemdUserServiceAccount:
       vi.fn<typeof import("../../daemon/systemd.js").resolveSystemdUserServiceAccount>(),
@@ -111,11 +109,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 vi.mock("../../infra/device-identity-async.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/device-identity-async.js")>()),
-  loadDeviceIdentityIfPresentAsync: async () => ({ deviceId: "node-device" }),
-}));
-vi.mock("../../infra/device-auth-store.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../infra/device-auth-store.js")>()),
-  loadDeviceAuthTokenReadOnly: mocks.loadDeviceAuthToken,
+  loadDeviceIdentityIfPresentAsync: async () => null,
 }));
 vi.mock("../../node-host/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../node-host/config.js")>()),
@@ -482,30 +476,36 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
-    { name: "keeps the paired default home", shell: "shell-home", paired: undefined },
-    { name: "keeps a paired custom home", installed: "node-home", paired: "node-home" },
-    { name: "moves to a paired home", shell: "shell-home", paired: "shell-home" },
-  ])("on reinstall $name", async ({ shell, installed, paired }) => {
-    const home = (name?: string) => name && path.resolve(name);
-    const host = (value?: string) => (value ? `${path.basename(value)}.local` : "default.local");
+    { name: "stops when only the shell has a home", shell: "shell-home", stops: true },
+    { name: "stops when only the service has a home", service: "node-home", stops: true },
+    { name: "accepts the default home written out", shell: "account", stops: false },
+    { name: "accepts a shared state directory", shell: "shell-home", state: "state", stops: false },
+    { name: "without --force leaves a loaded service alone", shell: "shell-home", force: false },
+  ])("on reinstall $name", async ({ shell, service, state, stops, force = true }) => {
+    const env = (home?: string) => ({
+      HOME: path.resolve("account"),
+      OPENCLAW_HOME: home && path.resolve(home),
+      OPENCLAW_STATE_DIR: state && path.resolve(state),
+    });
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
       programArguments: [NODE_RUNTIME_PATH, "node", "run"],
-      environment: installed ? { OPENCLAW_HOME: path.resolve(installed) } : {},
+      environment: env(service),
     });
-    mocks.loadNodeHostConfig.mockImplementation(async (env = process.env) => ({
-      gateway: { host: host(env.OPENCLAW_HOME), port: 18789 },
-    }));
-    mocks.loadDeviceAuthToken.mockImplementation(async ({ deviceId, role, env }) =>
-      env?.OPENCLAW_HOME === home(paired)
-        ? { token: `${deviceId}-token`, role, scopes: [], updatedAtMs: 1 }
-        : null,
-    );
 
-    await withEnvAsync({ OPENCLAW_HOME: home(shell) }, () => runNodeDaemonInstall({ force: true }));
+    await withEnvAsync(env(shell), () => runNodeDaemonInstall({ force }));
 
-    expect(installedPlan().environment?.OPENCLAW_HOME).toBe(home(paired));
-    expect(installedCommand()).toContain(host(home(paired)));
+    expect(mocks.service.install).toHaveBeenCalledTimes(stops === false ? 1 : 0);
+    expect(mocks.runtime.exit).toHaveBeenCalledTimes(stops ? 1 : 0);
+    if (stops) {
+      const output = [mocks.runtime.error, mocks.runtime.log]
+        .flatMap((fn) => fn.mock.calls)
+        .join("\n");
+      expect(output).toContain(path.resolve(service ?? "account"));
+      expect(output).toContain(path.resolve(shell ?? "account"));
+      expect(output).toContain("openclaw node install --force");
+      expect(output).toContain("openclaw node uninstall; openclaw node install");
+    }
   });
 
   it.each([
