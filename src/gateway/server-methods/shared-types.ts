@@ -627,6 +627,12 @@ export type NotificationRunFacts = Readonly<{
   replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
 }>;
 
+export type CronNotificationFacts = Readonly<{
+  runNotStarted?: true;
+  summary?: string;
+  replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
+}>;
+
 export type GatewayBroadcastOpts = {
   agentId?: string;
   dropIfSlow?: boolean;
@@ -643,6 +649,7 @@ export type GatewayBroadcastOpts = {
   participationApprovalRecipient?: (client: GatewayClient) => boolean;
   stateVersion?: GatewayBroadcastStateVersion;
   notificationRun?: NotificationRunFacts;
+  cronNotification?: CronNotificationFacts;
   liveText?: {
     group: AbortSignal;
     sourceEpoch?: object;

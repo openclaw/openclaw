@@ -56,7 +56,7 @@ import { registerGatewayCronSystemJobTests } from "./server-cron.system-jobs.tes
 
 type RunCronIsolatedAgentTurnMock = (params: {
   abortSignal?: AbortSignal;
-}) => Promise<{ status: "ok"; summary: string }>;
+}) => Promise<import("../cron/isolated-agent/run.types.js").RunCronAgentTurnResult>;
 
 const mocks = vi.hoisted(() => {
   const changed = vi.fn(async (_event: unknown, _context?: unknown) => {});
@@ -2409,5 +2409,73 @@ describe("buildGatewayCronService", () => {
       state.cron.stop();
       vi.useRealTimers();
     }
+  });
+
+  it("forwards cronNotification summary, replyOrigin, and runNotStarted on finished broadcasts", async () => {
+    const broadcasts: Array<{ event: string; payload: unknown; opts: unknown }> = [];
+    const cfg = createCronConfig("server-cron-notification-facts");
+    await withCronService(
+      cfg,
+      async (state) => {
+        await state.cron.start();
+        const deliveredJob = await addAgentTurnJob(state, "daily-briefing", "briefing", {
+          agentId: "main",
+          delivery: { mode: "none" },
+        });
+        mocks.runAgent.mockResolvedValueOnce({
+          status: "ok",
+          summary: "Daily briefing ready.",
+          delivered: true,
+          delivery: {
+            resolved: {
+              channel: "telegram",
+              accountId: "default",
+              to: "42",
+              source: "explicit",
+              ok: true,
+            },
+          },
+        });
+        await state.cron.run(deliveredJob.id, "force");
+
+        const scratchSkipped = await addAgentTurnJob(state, "empty-scratch", "check", {
+          agentId: "main",
+          delivery: { mode: "none" },
+        });
+        mocks.runAgent.mockResolvedValueOnce({
+          status: "ok",
+          summary: "Automation scratch is explicitly empty",
+          executionStarted: false,
+          delivered: false,
+          deliveryAttempted: false,
+          deliverySuppressionReason: "empty",
+        });
+        await state.cron.run(scratchSkipped.id, "force");
+      },
+      {
+        broadcast: (event, payload, opts) => {
+          broadcasts.push({ event, payload, opts });
+        },
+      },
+    );
+
+    const finished = broadcasts.filter(
+      (entry) =>
+        entry.event === "cron" &&
+        typeof entry.payload === "object" &&
+        entry.payload !== null &&
+        (entry.payload as { action?: string }).action === "finished",
+    );
+    expect(finished).toHaveLength(2);
+    expect(finished[0]?.payload).not.toHaveProperty("summary");
+    expect(finished[0]?.opts).toMatchObject({
+      cronNotification: {
+        summary: "Daily briefing ready.",
+        replyOrigin: { channel: "telegram", accountId: "default", to: "42" },
+      },
+    });
+    expect(finished[1]?.opts).toMatchObject({
+      cronNotification: { runNotStarted: true },
+    });
   });
 });

@@ -1,3 +1,4 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { captureSessionMcpRuntimeRetirement } from "../agents/agent-bundle-mcp-manager-api.js";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import { listAgentIds, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
@@ -18,7 +19,7 @@ import { cronScriptFailureMetadata, formatCronScriptFailure } from "../cron/scri
 import { CronService } from "../cron/service.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import { createCronScriptRuntime } from "../cron/trigger-script.js";
-import type { CronJob, CronStoredJob } from "../cron/types.js";
+import type { CronEvent, CronJob, CronStoredJob } from "../cron/types.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -57,6 +58,7 @@ import {
   createScheduledGatewayRunner,
   fenceScheduledGatewayContextResolver,
 } from "./scheduled-run-gateway-context.js";
+import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 import { createGatewayCronAgentDeps } from "./server-cron-agent-run.js";
 import { finalizeCronCompletionAnnouncement } from "./server-cron-completion.js";
 import type { GatewayCronState } from "./server-cron-contract.js";
@@ -85,19 +87,51 @@ import {
 import { toCronBroadcastEvent, toPluginCronChangedEvent } from "./server-cron-plugin-job.js";
 import { createGatewayCronPublisher } from "./server-cron-publication.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
-import type { GatewayRequestContext } from "./server-methods/types.js";
+import type { CronNotificationFacts, GatewayRequestContext } from "./server-methods/types.js";
 import {
   createSessionAutomationSource,
   registerSessionAutomationSource,
   unregisterSessionAutomationSource,
 } from "./session-automation-index.js";
 
+function buildCronNotificationFacts(
+  evt: CronEvent,
+  job: CronJob | undefined,
+  eventContext?: { runNotStarted?: boolean; quietTrigger?: boolean },
+): CronNotificationFacts | undefined {
+  if (evt.action !== "finished" || evt.status !== "ok") {
+    return undefined;
+  }
+  if (eventContext?.runNotStarted || eventContext?.quietTrigger) {
+    return { runNotStarted: true };
+  }
+  const rawSummary =
+    job?.payload.kind === "command"
+      ? redactCronCommandSummaryForExternalDelivery(evt.summary)
+      : evt.summary;
+  const summary = normalizeOptionalString(rawSummary);
+  const resolved = evt.delivery?.resolved?.ok ? evt.delivery.resolved : undefined;
+  const replyOrigin = resolved?.channel
+    ? {
+        channel: resolved.channel,
+        ...(resolved.accountId ? { accountId: resolved.accountId } : {}),
+        ...(resolved.to ? { to: resolved.to } : {}),
+      }
+    : undefined;
+  return summary || replyOrigin
+    ? {
+        ...(summary ? { summary } : {}),
+        ...(replyOrigin ? { replyOrigin } : {}),
+      }
+    : undefined;
+}
+
 export function buildGatewayCronService(params: {
   scheduler: GatewayScheduler;
   storePath: string;
   cfg: OpenClawConfig;
   deps: CliDeps;
-  broadcast: (event: string, payload: unknown, opts?: { dropIfSlow?: boolean }) => void;
+  broadcast: GatewayBroadcastFn;
   env?: NodeJS.ProcessEnv;
   resolveGatewayContext?: () => GatewayRequestContext | undefined;
   resolvePluginRegistry?: () => PluginRegistry | undefined;
@@ -575,6 +609,7 @@ export function buildGatewayCronService(params: {
         evt.sessionKey;
       const scopedAgentId = jobSnapshot?.owner?.agentId ?? jobSnapshot?.agentId;
       const payload = toCronBroadcastEvent(evt);
+      const cronNotification = buildCronNotificationFacts(evt, jobSnapshot, eventContext);
       params.broadcast("cron", payload, {
         dropIfSlow: true,
         ...(scopedSessionKey
@@ -583,6 +618,7 @@ export function buildGatewayCronService(params: {
               ...(scopedAgentId ? { agentId: scopedAgentId } : {}),
             }
           : {}),
+        ...(cronNotification ? { cronNotification } : {}),
       });
       runCronChangedHook(toPluginCronChangedEvent(evt, jobSnapshot));
       if (evt.action === "added" || evt.action === "updated" || evt.action === "removed") {

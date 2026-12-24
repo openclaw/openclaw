@@ -126,6 +126,29 @@ describe("notification summaries", () => {
     expect(JSON.parse(String(params.prompt))).toEqual({ request: "Fix login.", reply: "Done." });
   });
 
+  it("summarizes scheduled-task-finished outcomes with the automation name", async () => {
+    mocks.run.mockClear();
+    mocks.run.mockResolvedValueOnce({ text: "Daily digest ready; no action needed." });
+    const summarize = createNotificationSummarizer({
+      getRuntimeConfig: () => cfg,
+      timeoutMs: 60_000,
+    });
+
+    await expect(
+      summarize({
+        kind: "scheduled-task-finished",
+        sessionKey: "agent:research:main",
+        agentId: "research",
+        jobName: "Daily Digest",
+        reply: "Checked 4 feeds and posted today's summary.",
+      }),
+    ).resolves.toBe("Daily digest ready; no action needed.");
+    expect(JSON.parse(String(mocks.run.mock.calls[0]?.[0]?.prompt))).toEqual({
+      automation: "Daily Digest",
+      reply: "Checked 4 feeds and posted today's summary.",
+    });
+  });
+
   it("redacts secrets the model echoes", async () => {
     const summarize = createNotificationSummarizer({
       getRuntimeConfig: () => cfg,

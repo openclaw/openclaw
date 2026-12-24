@@ -227,6 +227,7 @@ export function createGatewayConnectionState(params: {
               agentId: opts.agentId,
               sessionKeys: opts.sessionKeys,
               notificationRun: opts.notificationRun,
+              cronNotification: opts.cronNotification,
               questionPending: opts.questionPending,
               ordinaryQuestionNotice: opts.ordinaryQuestionNotice,
             }

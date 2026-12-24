@@ -24,6 +24,8 @@ const TASKS: Record<NotificationSummarySource["kind"], string> = {
     "The agent just finished replying. In one or two short sentences (at most 200 characters), say what the agent did and whether anything is needed from the person.",
   "agent-question":
     "The agent is waiting for an answer. In one short line (at most 120 characters), give the gist of what it is asking.",
+  "scheduled-task-finished":
+    "A scheduled automation just finished. In one or two short sentences (at most 200 characters), say what happened and whether anything is needed from the person.",
 };
 
 export type GenerateNotificationSummary = (params: {
@@ -108,7 +110,9 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
       prompt: JSON.stringify(
         source.kind === "agent-finished"
           ? { request: request?.slice(-REQUEST_MAX_LENGTH), reply: source.reply }
-          : { question: source.question },
+          : source.kind === "scheduled-task-finished"
+            ? { ...(source.jobName ? { automation: source.jobName } : {}), reply: source.reply }
+            : { question: source.question },
       ),
       timeoutMs,
       abortSignal: signal,

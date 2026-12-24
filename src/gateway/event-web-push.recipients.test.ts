@@ -298,6 +298,69 @@ it("sends only failed cron terminal events", async () => {
   });
 });
 
+it("delivers scheduled-task-finished only to opted-in browsers with per-run tags", async () => {
+  const defaultOff = browser("laptop", "identified");
+  const optedIn = makeSubscription("phone", "member-1", {
+    enabled: true,
+    label: "",
+    detailLevel: "detailed",
+    categories: { scheduledTaskFinished: true },
+  });
+  setBrowsers(defaultOff, optedIn);
+  const summarize = vi.fn(async () => "Daily briefing posted; no action needed.");
+  const delivery = createNotificationDelivery(
+    [createWebPushNotificationDestination(() => ({}) as OpenClawConfig)],
+    summarize,
+  );
+
+  delivery.handleEvent(
+    "cron",
+    {
+      action: "finished",
+      status: "ok",
+      deliveryStatus: "not-requested",
+      jobId: "daily",
+      runId: "run-1",
+      job: { name: "Daily Briefing" },
+    },
+    {
+      agentId: "research",
+      sessionKeys: ["agent:research:main"],
+      cronNotification: { summary: "Here is today's briefing." },
+    },
+  );
+  await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  expect(mocks.send.mock.calls[0]?.[0]).toMatchObject({
+    subscriptions: [expect.objectContaining({ deviceId: "phone" })],
+    payload: {
+      title: "research",
+      body: "Daily briefing posted; no action needed.",
+      tag: "openclaw-cron-finished-daily-run-1",
+      url: "automations?job=daily&run=run-1",
+    },
+    deliveryOptions: { urgency: "normal" },
+  });
+
+  delivery.handleEvent(
+    "cron",
+    {
+      action: "finished",
+      status: "ok",
+      deliveryStatus: "not-requested",
+      jobId: "daily",
+      runId: "run-2",
+      job: { name: "Daily Briefing" },
+    },
+    {
+      agentId: "research",
+      sessionKeys: ["agent:research:main"],
+      cronNotification: { summary: "Here is tomorrow's briefing." },
+    },
+  );
+  await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2));
+  expect(mocks.send.mock.calls[1]?.[0].payload.tag).toBe("openclaw-cron-finished-daily-run-2");
+});
+
 it("waits for final completion after a parent yields to its children", async () => {
   setBrowsers(browser("laptop", "identified"));
   const delivery = createNotificationDelivery([

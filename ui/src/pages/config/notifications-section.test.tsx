@@ -286,6 +286,25 @@ it("saves account mentions with pending gating and a per-browser override", asyn
     label: "phone",
     categories: { humanMentioned: false },
   });
+
+  const finishedToggle = view.getByRole("switch", { name: "Scheduled task finished" });
+  if (!(finishedToggle instanceof HTMLInputElement)) {
+    throw new Error("Expected the scheduled task finished account preference switch");
+  }
+  expect(finishedToggle.checked).toBe(false);
+  finishedToggle.click();
+  expect(onUserPreferences).toHaveBeenLastCalledWith({
+    ...userPreferences,
+    categories: { ...userPreferences.categories, scheduledTaskFinished: true },
+  });
+  const finishedOverride = select(container, "Scheduled task finished");
+  expect(finishedOverride.value).toBe("inherit");
+  change(finishedOverride, "on");
+  expect(onDevicePreferences).toHaveBeenLastCalledWith({
+    enabled: true,
+    label: "phone",
+    categories: { scheduledTaskFinished: true },
+  });
 });
 
 it("shows a confirmed agent selection before an overlapping refresh finishes", () => {

@@ -283,7 +283,9 @@ export function createChannelNotificationDestination(params: {
             return undefined;
           }
           const origin =
-            intent.category === "agent-finished" ? undefined : sessionOrigin(intent, snapshot);
+            intent.category === "agent-finished" || intent.category === "scheduled-task-finished"
+              ? undefined
+              : sessionOrigin(intent, snapshot);
           const viewedSessionKey =
             intent.sessionKeys.length === 1 ? intent.sessionKeys[0] : undefined;
           let sessionLabel: { value: string | undefined } | undefined;

@@ -483,6 +483,7 @@ describe("bound Web Push handlers", () => {
         categories: {
           ...preferences.categories,
           humanMentioned: humanMentioned ?? false,
+          scheduledTaskFinished: false,
           accountSecurity: true,
         },
         sessionScope: "involving-me",
@@ -495,6 +496,53 @@ describe("bound Web Push handlers", () => {
       expectSuccess(respond, { scope: "user", preferences: normalized });
     },
   );
+
+  it("accepts scheduledTaskFinished overrides on user and device preference updates", async () => {
+    vi.mocked(findBoundWebPushSubscriptionByEndpoint).mockResolvedValue(
+      boundSubscription("profile-owner"),
+    );
+    const userPreferences = {
+      categories: {
+        approvalRequested: true,
+        agentFinished: false,
+        agentQuestion: false,
+        scheduledTaskFinished: true,
+        scheduledTaskFailed: false,
+      },
+      detailLevel: "identified",
+      quietHours: { enabled: false, startMinute: 1320, endMinute: 420, timeZone: "UTC" },
+      agentIds: [],
+    };
+    const userRespond = await boundRequest(
+      "push.web.preferences.set",
+      { scope: "user", preferences: userPreferences },
+      { userProfileId: "profile-owner" },
+    );
+    expectSuccess(userRespond, {
+      scope: "user",
+      preferences: {
+        ...userPreferences,
+        categories: {
+          ...userPreferences.categories,
+          humanMentioned: false,
+          accountSecurity: true,
+        },
+        sessionScope: "involving-me",
+      },
+    });
+
+    const devicePreferences = {
+      enabled: true,
+      label: "watch",
+      categories: { scheduledTaskFinished: true },
+    };
+    const deviceRespond = await boundRequest(
+      "push.web.preferences.set",
+      { scope: "device", preferences: devicePreferences },
+      { userProfileId: "profile-owner" },
+    );
+    expectSuccess(deviceRespond, { scope: "device", preferences: devicePreferences });
+  });
 
   it("fails closed when the subscription binding changes during the update", async () => {
     vi.mocked(setWebPushSubscriptionPreferences).mockResolvedValue(false);

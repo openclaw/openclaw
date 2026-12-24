@@ -7,6 +7,8 @@ import type {
   WebPushDetailLevel,
   WebPushNotificationCategory,
 } from "../../packages/gateway-protocol/src/schema/push.js";
+import { stripHeartbeatToken } from "../auto-reply/heartbeat.js";
+import { isSilentReplyText } from "../auto-reply/tokens.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
@@ -71,7 +73,14 @@ export type NotificationIntent = {
 
 export type NotificationSummarySource =
   | { kind: "agent-finished"; sessionKey: string; agentId?: string; reply: string }
-  | { kind: "agent-question"; sessionKey: string; agentId?: string; question: string };
+  | { kind: "agent-question"; sessionKey: string; agentId?: string; question: string }
+  | {
+      kind: "scheduled-task-finished";
+      sessionKey: string;
+      agentId?: string;
+      jobName?: string;
+      reply: string;
+    };
 
 const NOTIFICATION_DETAIL_MAX_LENGTH = 240;
 const NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH = 4_000;
@@ -111,6 +120,83 @@ function readChatMessageText(message: unknown): string | undefined {
   return text.length > NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH
     ? text.slice(-NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH)
     : text || undefined;
+}
+
+function normalizeCronCompletionText(value: unknown): string | undefined {
+  const text = normalizeOptionalString(value);
+  if (!text) {
+    return undefined;
+  }
+  const plain = flattenMarkdownToPlainText(text).trim();
+  if (!plain || isSilentReplyText(text) || isSilentReplyText(plain)) {
+    return undefined;
+  }
+  const plainStripped = stripHeartbeatToken(plain, { mode: "message" });
+  if (plainStripped.shouldSkip) {
+    return undefined;
+  }
+  const stripped = stripHeartbeatToken(text, { mode: "message" });
+  if (stripped.shouldSkip) {
+    return undefined;
+  }
+  return (
+    (stripped.didStrip ? stripped.text : plainStripped.didStrip ? plainStripped.text : text) ||
+    undefined
+  );
+}
+
+function buildCronAutomationIntentBase(params: {
+  event: string;
+  payload: unknown;
+  value: Record<string, unknown>;
+  outcome: "failed" | "finished";
+  agentId: string | undefined;
+  sessionKeys: readonly string[];
+}) {
+  const { event, payload, value, outcome, sessionKeys } = params;
+  const job = isRecord(value.job) ? value.job : null;
+  const jobId = normalizeOptionalString(value.jobId);
+  const jobTag = normalizeWebPushDisplayLabel(jobId) ?? outcome;
+  const jobName = normalizeWebPushDisplayLabel(job?.name);
+  const agentId = params.agentId ?? normalizeOptionalString(job?.agentId);
+  const query = new URLSearchParams();
+  let runId: string | undefined;
+  if (jobId) {
+    query.set("job", jobId);
+    runId =
+      normalizeOptionalString(value.runId) ??
+      (typeof value.runAtMs === "number" &&
+      Number.isSafeInteger(value.runAtMs) &&
+      value.runAtMs >= 0
+        ? createCronExecutionId(jobId, value.runAtMs)
+        : undefined);
+    if (runId) {
+      query.set("run", runId);
+    }
+  }
+  const body = "Check Automations in OpenClaw.";
+  return {
+    agentId,
+    jobTag,
+    jobName,
+    runId,
+    base: {
+      title: outcome === "failed" ? "Automation failed" : "Automation finished",
+      ...(!agentId && jobName ? { identifiedTitle: jobName } : {}),
+      body,
+      identifiedBody:
+        agentId && jobName
+          ? `${jobName} ${outcome}. ${body}`
+          : agentId || jobName
+            ? `An automation run ${outcome}. ${body}`
+            : body,
+      path: `automations${query.size ? `?${query}` : ""}`,
+      requiredScopes: [READ_SCOPE],
+      ...(agentId ? { agentId } : {}),
+      sessionKeys,
+      canReceive: sessionEventVisibility({ event, payload, agentId, sessionKeys }),
+    },
+  };
 }
 
 function sessionEventVisibility(params: {
@@ -233,41 +319,84 @@ export function resolveEventNotificationIntent(
     };
   }
   if (event === "cron" && value.action === "finished" && value.status === "error") {
-    const job = isRecord(value.job) ? value.job : null;
-    const jobId = normalizeOptionalString(value.jobId);
-    const jobTag = normalizeWebPushDisplayLabel(jobId) ?? "failed";
-    const jobName = normalizeWebPushDisplayLabel(job?.name);
-    const query = new URLSearchParams();
-    if (jobId) {
-      query.set("job", jobId);
-      const runId =
-        normalizeOptionalString(value.runId) ??
-        (typeof value.runAtMs === "number" &&
-        Number.isSafeInteger(value.runAtMs) &&
-        value.runAtMs >= 0
-          ? createCronExecutionId(jobId, value.runAtMs)
-          : undefined);
-      if (runId) {
-        query.set("run", runId);
-      }
-    }
-    const body = "Check Automations in OpenClaw.";
+    const meta = buildCronAutomationIntentBase({
+      event,
+      payload,
+      value,
+      outcome: "failed",
+      agentId,
+      sessionKeys,
+    });
     return {
       category: "scheduled-task-failed",
-      title: "Automation failed",
-      ...(!agentId && jobName ? { identifiedTitle: jobName } : {}),
-      body,
-      identifiedBody:
-        agentId && jobName
-          ? `${jobName} failed. ${body}`
-          : agentId || jobName
-            ? `An automation run failed. ${body}`
-            : body,
-      tag: `openclaw-cron-failed-${jobTag}`,
-      path: `automations${query.size ? `?${query}` : ""}`,
-      requiredScopes: [READ_SCOPE],
+      tag: `openclaw-cron-failed-${meta.jobTag}`,
       urgency: "high",
-      ...routing,
+      ...meta.base,
+    };
+  }
+  if (event === "cron" && value.action === "finished" && value.status === "ok") {
+    if (
+      opts?.cronNotification?.runNotStarted === true ||
+      value.triggerFired === false ||
+      value.completionStatus === "failed" ||
+      value.completionStatus === "unknown" ||
+      value.deliveryStatus === "not-delivered" ||
+      value.deliveryStatus === "unknown" ||
+      value.deliverySuppressionReason !== undefined
+    ) {
+      return null;
+    }
+    const result = isRecord(value.result) ? value.result : null;
+    if (result?.outcome === "no_change") {
+      return null;
+    }
+    const resultSummary = normalizeCronCompletionText(result?.summary);
+    const runSummary = normalizeCronCompletionText(opts?.cronNotification?.summary);
+    const completionText = resultSummary ?? runSummary;
+    const hasDeliveredOutput =
+      value.delivered === true ||
+      value.deliveryStatus === "delivered" ||
+      completionText !== undefined;
+    if (!hasDeliveredOutput) {
+      return null;
+    }
+    const meta = buildCronAutomationIntentBase({
+      event,
+      payload,
+      value,
+      outcome: "finished",
+      agentId,
+      sessionKeys,
+    });
+    const runTag = normalizeWebPushDisplayLabel(meta.runId);
+    const summarySessionKey = sessionKeys[0] ?? normalizeOptionalString(value.sessionKey);
+    const summaryReply =
+      completionText && completionText.length > NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH
+        ? completionText.slice(-NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH)
+        : completionText;
+    return {
+      category: "scheduled-task-finished",
+      tag: runTag
+        ? `openclaw-cron-finished-${meta.jobTag}-${runTag}`
+        : `openclaw-cron-finished-${meta.jobTag}`,
+      urgency: "normal",
+      ...meta.base,
+      ...(opts?.cronNotification?.replyOrigin
+        ? { replyOrigin: opts.cronNotification.replyOrigin }
+        : {}),
+      ...(summarySessionKey && summaryReply
+        ? {
+            summarySource: {
+              kind: "scheduled-task-finished",
+              sessionKey: summarySessionKey,
+              ...(meta.agentId ? { agentId: meta.agentId } : {}),
+              ...(meta.jobName ? { jobName: meta.jobName } : {}),
+              reply: summaryReply,
+            },
+          }
+        : resultSummary
+          ? { detail: sanitizeNotificationDetail(resultSummary) }
+          : {}),
     };
   }
   return null;

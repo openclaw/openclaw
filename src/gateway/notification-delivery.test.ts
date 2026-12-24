@@ -129,6 +129,196 @@ describe("notification intents", () => {
     });
   });
 
+  it("emits scheduled-task-finished with per-run tags, copy levels, and summary sources", () => {
+    const first = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        completionStatus: "succeeded",
+        delivered: true,
+        deliveryStatus: "delivered",
+        jobId: "briefing",
+        runId: "run-1",
+        job: { name: "Morning Briefing", agentId: "ops" },
+      },
+      {
+        agentId: "ops",
+        sessionKeys: ["agent:ops:main"],
+        cronNotification: {
+          summary: "HEARTBEAT_OK Portfolio up 1.8% today.",
+          replyOrigin: { channel: "telegram", accountId: "default", to: "42" },
+        },
+      },
+    )!;
+    const second = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "briefing",
+        runAtMs: 1_700_000_000_000,
+        job: { name: "Morning Briefing" },
+      },
+      {
+        cronNotification: { summary: "Reminder: Dentist at 3 PM." },
+      },
+    )!;
+    const structured = resolveEventNotificationIntent("cron", {
+      action: "finished",
+      status: "ok",
+      deliveryStatus: "not-requested",
+      jobId: "digest",
+      job: { name: "Daily Digest" },
+      result: { outcome: "done", summary: "Published 3 items." },
+    })!;
+
+    expect(first).toMatchObject({
+      category: "scheduled-task-finished",
+      tag: "openclaw-cron-finished-briefing-run-1",
+      path: "automations?job=briefing&run=run-1",
+      agentId: "ops",
+      urgency: "normal",
+      requiredScopes: ["operator.read"],
+      replyOrigin: { channel: "telegram", accountId: "default", to: "42" },
+      summarySource: {
+        kind: "scheduled-task-finished",
+        sessionKey: "agent:ops:main",
+        agentId: "ops",
+        jobName: "Morning Briefing",
+        reply: "Portfolio up 1.8% today.",
+      },
+    });
+    expect(first.detail).toBeUndefined();
+    expect(first.sessionScoped).toBeUndefined();
+    expect(second.tag).toBe("openclaw-cron-finished-briefing-cron:briefing:1700000000000");
+    expect(second.tag).not.toBe(first.tag);
+    expect(second.path).toBe("automations?job=briefing&run=cron%3Abriefing%3A1700000000000");
+
+    expect(renderNotificationCopy(first, "private")).toEqual({
+      title: "Automation finished",
+      body: "Check Automations in OpenClaw.",
+    });
+    expect(renderNotificationCopy(first, "identified", { agentName: "Ops" })).toEqual({
+      title: "Ops",
+      body: "Morning Briefing finished. Check Automations in OpenClaw.",
+    });
+    expect(
+      renderNotificationCopy(first, "detailed", { agentName: "Ops" }, "Portfolio gained 1.8%."),
+    ).toEqual({
+      title: "Ops",
+      body: "Portfolio gained 1.8%.",
+    });
+    expect(renderNotificationCopy(first, "detailed", { agentName: "Ops" })).toEqual({
+      title: "Ops",
+      body: "Morning Briefing finished. Check Automations in OpenClaw.",
+    });
+    expect(renderNotificationCopy(second, "identified")).toEqual({
+      title: "Morning Briefing",
+      body: "An automation run finished. Check Automations in OpenClaw.",
+    });
+    expect(structured.summarySource).toBeUndefined();
+    expect(renderNotificationCopy(structured, "detailed")).toEqual({
+      title: "Daily Digest",
+      body: "An automation run finished. Check Automations in OpenClaw.\nPublished 3 items.",
+    });
+  });
+
+  it.each([
+    ["skipped run", { action: "finished", status: "skipped", jobId: "j1" }, undefined],
+    [
+      "quiet trigger",
+      { action: "finished", status: "ok", jobId: "j1", triggerFired: false, delivered: true },
+      undefined,
+    ],
+    [
+      "run not started (empty scratch)",
+      { action: "finished", status: "ok", deliveryStatus: "not-requested", jobId: "j1" },
+      {
+        cronNotification: {
+          runNotStarted: true as const,
+          summary: "Automation scratch is explicitly empty",
+        },
+      },
+    ],
+    [
+      "delivery-only failure",
+      {
+        action: "finished",
+        status: "ok",
+        completionStatus: "failed",
+        deliveryStatus: "not-delivered",
+        jobId: "j1",
+      },
+      { cronNotification: { summary: "Failed to deliver" } },
+    ],
+    [
+      "unknown delivery outcome",
+      {
+        action: "finished",
+        status: "ok",
+        completionStatus: "unknown",
+        deliveryStatus: "unknown",
+        jobId: "j1",
+      },
+      { cronNotification: { summary: "Uncertain delivery" } },
+    ],
+    [
+      "heartbeat suppression reason",
+      { action: "finished", status: "ok", deliverySuppressionReason: "heartbeat", jobId: "j1" },
+      { cronNotification: { summary: "HEARTBEAT_OK" } },
+    ],
+    [
+      "silent suppression reason",
+      { action: "finished", status: "ok", deliverySuppressionReason: "silent", jobId: "j1" },
+      undefined,
+    ],
+    [
+      "empty suppression reason",
+      { action: "finished", status: "ok", deliverySuppressionReason: "empty", jobId: "j1" },
+      undefined,
+    ],
+    [
+      "channel transform suppression reason",
+      {
+        action: "finished",
+        status: "ok",
+        deliverySuppressionReason: "channel_transform",
+        jobId: "j1",
+      },
+      undefined,
+    ],
+    [
+      "structured no_change result",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "j1",
+        result: { outcome: "no_change" },
+      },
+      { cronNotification: { summary: "Nothing changed" } },
+    ],
+    [
+      "HEARTBEAT_OK summary without delivery",
+      { action: "finished", status: "ok", deliveryStatus: "not-requested", jobId: "j1" },
+      { cronNotification: { summary: "**HEARTBEAT_OK**" } },
+    ],
+    [
+      "NO_REPLY summary without delivery",
+      { action: "finished", status: "ok", deliveryStatus: "not-requested", jobId: "j1" },
+      { cronNotification: { summary: "NO_REPLY" } },
+    ],
+    [
+      "bare ok event without delivered output or summary",
+      { action: "finished", status: "ok", jobId: "j1" },
+      undefined,
+    ],
+  ] as const)("suppresses scheduled-task-finished for %s", (_label, payload, opts) => {
+    expect(resolveEventNotificationIntent("cron", payload, opts)).toBeNull();
+  });
+
   it("targets mentions at their recipient with admin visibility", () => {
     const { intents, destination } = recordingDestination();
     const isCurrent = () => true;

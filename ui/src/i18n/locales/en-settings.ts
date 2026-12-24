@@ -2111,6 +2111,7 @@ const enSettings = {
       agentFinished: "Agent finished",
       agentQuestion: "Agent question",
       humanMentioned: "Someone mentions me",
+      scheduledTaskFinished: "Scheduled task finished",
       scheduledTaskFailed: "Scheduled task failed",
       accountSecurity: "Account security",
       lockScreenDetail: "Lock-screen detail",
