@@ -56,12 +56,8 @@ function createCall(
   const transcripts: RealtimeTalkTranscript[] = [];
   let nextVoiceSession = 0;
   const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
-  let transcriptResult = (_params: Record<string, unknown>): unknown => ({ ok: true });
   const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
     requests.push({ method, params });
-    if (method === "talk.client.transcript") {
-      return transcriptResult(params);
-    }
     if (method === "talk.client.toolCall") {
       return consultRunResult();
     }
@@ -121,9 +117,6 @@ function createCall(
     onStatus,
     transcripts,
     dispatch,
-    answerTranscripts: (answer: typeof transcriptResult) => {
-      transcriptResult = answer;
-    },
     finishConsult: (text: string) =>
       dispatch({
         event: "chat",
@@ -205,9 +198,8 @@ describe("browser Talk provider item ordering", () => {
     },
   );
 
-  it("tags only the reply that speaks a tool consult result", async () => {
+  it("preserves speech combining a consult result and a camera error", async () => {
     const call = await start();
-    const runId = consultRunResult().runId;
     const turn = (id: string, transcript: string) =>
       emit(call.peer, { type: "turn.done", turn: { id, role: "assistant", transcript } });
     const response = (id: string, phase: "created" | "done") =>
@@ -233,11 +225,20 @@ describe("browser Talk provider item ordering", () => {
       ),
     );
     turn("t-1", "Let me check.");
-    response("filler", "done");
+    dispatchCompletedToolCall(call.peer, {
+      callId: "camera-1",
+      responseId: "filler",
+      itemId: "camera-item",
+      name: "describe_view",
+      arguments: "{}",
+    });
+    expect(
+      sentRealtimeEvents(call.peer).filter(({ type }) => type === "conversation.item.create"),
+    ).toHaveLength(2);
     response("delivery", "created");
     emit(call.peer, { type: "output_transcript.added", item: { text: "I found five" } });
-    expect(call.transcripts.at(-1)?.consultDelivery).toEqual({ runId });
-    turn("t-2", "I found five files: AGENTS and USER, both Markdown.");
+    expect(call.transcripts.at(-1)?.consultDelivery).toBeUndefined();
+    turn("t-2", "I found five files. The camera is off.");
     response("delivery", "done");
     turn("t-3", "Anything else?");
 
@@ -245,7 +246,7 @@ describe("browser Talk provider item ordering", () => {
     expect(call.writes().map(({ params }) => [params.text, params.consultDelivery])).toEqual([
       ["Sure, I'll take a look in the workspace folder.", undefined],
       ["Let me check.", undefined],
-      ["I found five files: AGENTS and USER, both Markdown.", { runId }],
+      ["I found five files. The camera is off.", undefined],
       ["Anything else?", undefined],
     ]);
   });
@@ -256,7 +257,7 @@ describe("browser Talk provider item ordering", () => {
   ])(
     "tags the GPT Live turn after a delegation result when the acknowledgement $name",
     async ({ ackDoneBeforeAppend }) => {
-      const call = await start(undefined, "gpt-live-1.2");
+      const call = await start(undefined, "gpt-live-1.1-codex");
       const runId = "consult-run-for-delegation";
       const turn = (
         phase: "created" | "done",
