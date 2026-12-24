@@ -193,6 +193,196 @@ it.each([
   expect((await fs.readdir(scratch)).toSorted()).toEqual(keep.toSorted());
 });
 
+async function writeExpiredProof(file: string, now: number) {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, "proof");
+  const expired = new Date(now - SCRATCH_TTL_MS - 1_000);
+  await fs.utimes(file, expired, expired);
+}
+
+it.each(["state is scratch", "nested state", "nested host temp"] as const)(
+  "retains owned trees for %s while expiring unrelated scratch",
+  async (overlap) => {
+    const tempDirs = createTrackedTempDirs();
+    onTestFinished(() => tempDirs.cleanup());
+    const home = await fs.realpath(await tempDirs.make("scratch-contained-state-"));
+    const scratch = path.join(home, ".openclaw", "tmp");
+    const now = Date.now();
+    let state = overlap === "state is scratch" ? scratch : path.join(home, "state");
+    let hostTmp = path.join(home, "host-tmp");
+    let owned: string;
+    if (overlap === "nested host temp") {
+      hostTmp = path.join(scratch, "nested-temp", "host");
+      owned = path.join(hostTmp, "other-owner", "proof");
+    } else {
+      if (overlap.startsWith("nested state")) {
+        state = path.join(scratch, "nested-state", "state");
+      }
+      owned = path.join(state, "persistent", "proof");
+    }
+    await writeExpiredProof(owned, now);
+    const ordinary = path.join(scratch, "ordinary", "proof");
+    await writeExpiredProof(ordinary, now);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("OPENCLAW_HOME", undefined);
+    vi.stubEnv("OPENCLAW_PROFILE", undefined);
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+      vi.stubEnv(key, hostTmp);
+    }
+    const prepared = await prepareScratchMaintenanceTargets({
+      agents: { entries: { main: { workspace: home } } },
+    });
+    onTestFinished(prepared.release);
+    const cursor: ScratchCleanupCursor = {};
+    onTestFinished(() => closeScratchCleanupCursor(cursor));
+    const result = await cleanScratch({
+      targets: prepared.targets.filter((target) => target.root === home),
+      now,
+      cursor,
+      assertCurrent() {},
+      pause: async () => {},
+    });
+    expect(result.errors).toEqual([]);
+    expect(await fs.readFile(owned, "utf8")).toBe("proof");
+    if (overlap === "state is scratch") {
+      expect(await fs.readFile(ordinary, "utf8")).toBe("proof");
+    } else {
+      await expect(fs.stat(ordinary)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect((await fs.readdir(scratch)).some((name) => name.startsWith(".reclaim-"))).toBe(false);
+  },
+);
+
+it.each([
+  { owner: "state", direction: "into" },
+  { owner: "state", direction: "out of" },
+  { owner: "host temp", direction: "into" },
+  { owner: "host temp", direction: "out of" },
+])("retains a $owner alias pointing $direction scratch", async ({ owner, direction }) => {
+  const tempDirs = createTrackedTempDirs();
+  onTestFinished(() => tempDirs.cleanup());
+  const home = await fs.realpath(await tempDirs.make("scratch-owned-alias-"));
+  const scratch = path.join(home, ".openclaw", "tmp");
+  const inside = path.join(scratch, "owned");
+  const outside = path.join(home, "external-owner");
+  const alias = direction === "into" ? outside : inside;
+  const destination = direction === "into" ? inside : outside;
+  const now = Date.now();
+  const owned = path.join(destination, "persistent", "proof");
+  await writeExpiredProof(owned, now);
+  const ordinary = path.join(scratch, "ordinary", "proof");
+  await writeExpiredProof(ordinary, now);
+  await fs.symlink(destination, alias, "junction");
+  const expired = new Date(now - SCRATCH_TTL_MS - 1_000);
+  await fs.lutimes(alias, expired, expired);
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("OPENCLAW_HOME", undefined);
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  vi.stubEnv("OPENCLAW_STATE_DIR", owner === "state" ? alias : path.join(home, "state"));
+  for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+    vi.stubEnv(key, owner === "host temp" ? alias : path.join(home, "host-tmp"));
+  }
+  const prepared = await prepareScratchMaintenanceTargets({
+    agents: { entries: { main: { workspace: home } } },
+  });
+  onTestFinished(prepared.release);
+  const cursor: ScratchCleanupCursor = {};
+  onTestFinished(() => closeScratchCleanupCursor(cursor));
+  const result = await cleanScratch({
+    targets: prepared.targets.filter((target) => target.root === home),
+    now,
+    cursor,
+    assertCurrent() {},
+    pause: async () => {},
+  });
+  expect(result.errors).toEqual([]);
+  expect((await fs.lstat(alias)).isSymbolicLink()).toBe(true);
+  expect(await fs.readlink(alias)).toBe(destination);
+  expect(await fs.readFile(owned, "utf8")).toBe("proof");
+  await expect(fs.stat(ordinary)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("protects both the captured physical state and its retargeted declared alias", async () => {
+  const tempDirs = createTrackedTempDirs();
+  onTestFinished(() => tempDirs.cleanup());
+  const home = await fs.realpath(await tempDirs.make("scratch-state-alias-"));
+  const scratch = path.join(home, ".openclaw", "tmp");
+  const now = Date.now();
+  const original = path.join(scratch, "original", "state");
+  const replacement = path.join(scratch, "replacement", "state");
+  const alias = path.join(home, "state-alias");
+  await writeExpiredProof(path.join(original, "proof"), now);
+  await writeExpiredProof(path.join(replacement, "proof"), now);
+  const ordinary = path.join(scratch, "ordinary", "proof");
+  await writeExpiredProof(ordinary, now);
+  await fs.symlink(original, alias, "junction");
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("OPENCLAW_HOME", undefined);
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  vi.stubEnv("OPENCLAW_STATE_DIR", alias);
+  for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+    vi.stubEnv(key, path.join(home, "host-tmp"));
+  }
+  const prepared = await prepareScratchMaintenanceTargets({
+    agents: { entries: { main: { workspace: home } } },
+  });
+  onTestFinished(prepared.release);
+  await fs.unlink(alias);
+  await fs.symlink(replacement, alias, "junction");
+  const cursor: ScratchCleanupCursor = {};
+  onTestFinished(() => closeScratchCleanupCursor(cursor));
+  const result = await cleanScratch({
+    targets: prepared.targets.filter((target) => target.root === home),
+    now,
+    cursor,
+    assertCurrent() {},
+    pause: async () => {},
+  });
+  expect(result.errors.some((error) => error.includes("denied"))).toBe(true);
+  for (const state of [original, replacement]) {
+    expect(await fs.readFile(path.join(state, "proof"), "utf8")).toBe("proof");
+  }
+  await expect(fs.stat(ordinary)).rejects.toMatchObject({ code: "ENOENT" });
+  expect((await fs.readdir(scratch)).some((name) => name.startsWith(".reclaim-"))).toBe(false);
+});
+
+it("retains state below a coverage directory and expires an unrelated coverage tree", async () => {
+  const tempDirs = createTrackedTempDirs();
+  onTestFinished(() => tempDirs.cleanup());
+  const home = await fs.realpath(await tempDirs.make("scratch-coverage-state-"));
+  const hostTmp = path.join(home, "host-tmp");
+  const state = path.join(hostTmp, "node-coverage-owned", "state");
+  const now = Date.now();
+  const owned = path.join(state, "persistent", "proof");
+  const ordinary = path.join(hostTmp, "node-coverage-expired", "proof");
+  await writeExpiredProof(owned, now);
+  await writeExpiredProof(ordinary, now);
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("OPENCLAW_HOME", undefined);
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  vi.stubEnv("OPENCLAW_STATE_DIR", state);
+  for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+    vi.stubEnv(key, hostTmp);
+  }
+  const prepared = await prepareScratchMaintenanceTargets({
+    agents: { entries: { main: { workspace: home } } },
+  });
+  onTestFinished(prepared.release);
+  const cursor: ScratchCleanupCursor = {};
+  onTestFinished(() => closeScratchCleanupCursor(cursor));
+  const result = await cleanScratch({
+    targets: prepared.targets.filter((target) => target.kind === "coverage"),
+    now,
+    cursor,
+    assertCurrent() {},
+    pause: async () => {},
+  });
+  expect(result.errors).toEqual([]);
+  expect(await fs.readFile(owned, "utf8")).toBe("proof");
+  await expect(fs.stat(ordinary)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it.each(["shared", "attachment", "library"])(
   "expires %s sandbox scratch only after queued work settles",
   async (isolation) => {

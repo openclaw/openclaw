@@ -31,7 +31,7 @@ import { onGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-event
 import { resolveUserPath } from "../infra/home-dir.js";
 import { GATEWAY_AGENT_SHIM_DIR_NAMES } from "../infra/openclaw-cli-shim.js";
 import { resolveIdentityPathViaExistingAncestor } from "../infra/path-existence.js";
-import { normalizeWindowsPathForComparison } from "../infra/path-guards.js";
+import { isPathInside, normalizeWindowsPathForComparison } from "../infra/path-guards.js";
 import type { ScratchCleanupTarget } from "../infra/scratch-cleanup.js";
 import {
   isLegacyPluginSourceCaptureName,
@@ -116,40 +116,108 @@ function normalizeScratchPath(value: string): string {
   return process.platform === "darwin" ? value.toLowerCase() : value;
 }
 
-async function scratchDirectoryIdentity(directory: string): Promise<string> {
-  return normalizeScratchPath(await resolveIdentityPathViaExistingAncestor(directory));
+type ScratchDirectory = {
+  paths: readonly string[];
+  comparisons: readonly string[];
+};
+
+async function captureScratchDirectory(directory: string): Promise<ScratchDirectory> {
+  const declared = path.resolve(directory);
+  const physical = await resolveIdentityPathViaExistingAncestor(declared);
+  // Keep original spellings for mutation policy. Comparison keys must never
+  // replace either the declared alias or the physical tree captured this pass.
+  return {
+    paths: [declared, physical],
+    comparisons: [declared, physical].map(normalizeScratchPath),
+  };
+}
+
+function containsScratchDirectory(parent: ScratchDirectory, child: ScratchDirectory): boolean {
+  return parent.comparisons.some((outer) =>
+    child.comparisons.some((inner) => isPathInside(outer, inner)),
+  );
+}
+
+function sameScratchDirectory(left: ScratchDirectory, right: ScratchDirectory): boolean {
+  return left.comparisons.some((entry) => right.comparisons.includes(entry));
 }
 
 async function protectRuntimeScratchEntries(targets: ScratchCleanupTarget[], hostTmp: string) {
   const stateDir = resolveStateDir();
-  const [stateTmpReal, hostTmpReal, fallbackPrefix] = await Promise.all([
-    scratchDirectoryIdentity(path.join(stateDir, "tmp")),
-    scratchDirectoryIdentity(hostTmp),
+  const [state, stateTmp, host, fallbackPrefix, runtimeRoots] = await Promise.all([
+    captureScratchDirectory(stateDir),
+    captureScratchDirectory(path.join(stateDir, "tmp")),
+    captureScratchDirectory(hostTmp),
     resolvePluginSourceCaptureFallbackPrefixAsync(stateDir),
+    Promise.all([
+      resolvePluginSourceCapturesDirectory(stateDir),
+      ...GATEWAY_AGENT_SHIM_DIR_NAMES.map((name) => path.join(stateDir, "tmp", name)),
+      resolveGatewayLockDir(stateDir),
+      ...["openclaw", "node-workspace-transfer", "skill-uploads"].map((name) =>
+        path.join(stateDir, "tmp", name),
+      ),
+    ].map(captureScratchDirectory)),
   ]);
-  const stateEntries = new Set([
-    path.basename(resolvePluginSourceCapturesDirectory(stateDir)),
-    ...GATEWAY_AGENT_SHIM_DIR_NAMES,
-    path.basename(resolveGatewayLockDir(stateDir)),
-    "openclaw",
-    "node-workspace-transfer",
-    "skill-uploads",
-  ]);
+  const retained: ScratchCleanupTarget[] = [];
   for (const target of targets) {
-    const scratch = await scratchDirectoryIdentity(path.join(target.root, ".openclaw", "tmp"));
-    if (scratch !== stateTmpReal && scratch !== hostTmpReal) {
+    const scratch = await captureScratchDirectory(
+      target.kind === "checkout" ? path.join(target.root, ".openclaw", "tmp") : target.root,
+    );
+    // Persistent state is never workspace scratch. Its tmp subtree still has
+    // unrelated disposable entries, so only runtime-owned children are excluded there.
+    if (containsScratchDirectory(state, scratch) && !containsScratchDirectory(stateTmp, scratch)) {
       continue;
     }
-    target.isProtectedEntry = (entry) => {
-      const name = normalizeScratchPath(entry);
-      return (
-        (scratch === stateTmpReal && stateEntries.has(name)) ||
-        name.startsWith(fallbackPrefix) ||
-        /^openclaw-plugin-captures-[a-f0-9]{32}-/iu.test(name) ||
-        isLegacyPluginSourceCaptureName(name)
-      );
-    };
+    const protectedRoots = [...runtimeRoots];
+    if (containsScratchDirectory(scratch, state)) {
+      protectedRoots.push(state);
+    }
+    if (
+      target.kind === "checkout" &&
+      !sameScratchDirectory(scratch, host) &&
+      containsScratchDirectory(scratch, host)
+    ) {
+      protectedRoots.push(host);
+    }
+    const overlapping = protectedRoots.filter((entry) =>
+      containsScratchDirectory(scratch, entry) || containsScratchDirectory(entry, scratch),
+    );
+    if (overlapping.some((entry) => containsScratchDirectory(entry, scratch))) {
+      continue;
+    }
+    // An alias declared inside scratch is owned even when its target lies outside.
+    // Plan names from both spellings; fs-safe remains the mutation authority.
+    const names = new Set<string>();
+    for (const entry of overlapping) {
+      for (const outer of scratch.comparisons) {
+        for (const inner of entry.comparisons) {
+          if (isPathInside(outer, inner)) {
+            names.add(path.relative(outer, inner).split(path.sep)[0]!);
+          }
+        }
+      }
+    }
+    const captures = sameScratchDirectory(scratch, stateTmp) || sameScratchDirectory(scratch, host);
+    if (names.size || captures) {
+      target.isProtectedEntry = (entry) => {
+        const name = normalizeScratchPath(entry);
+        return (
+          names.has(name) ||
+          (captures &&
+            (name.startsWith(fallbackPrefix) ||
+              /^openclaw-plugin-captures-[a-f0-9]{32}-/iu.test(name) ||
+              isLegacyPluginSourceCaptureName(name)))
+        );
+      };
+    }
+    if (overlapping.length) {
+      target.denyMutations = {
+        prefixes: [...new Set(overlapping.flatMap((entry) => entry.paths))],
+      };
+    }
+    retained.push(target);
   }
+  return retained;
 }
 
 export async function prepareScratchMaintenanceTargets(
@@ -428,9 +496,8 @@ export async function prepareScratchMaintenanceTargets(
       isLive: () => isLive(root, ids),
     }));
     const hostTmp = os.tmpdir();
-    await protectRuntimeScratchEntries(targets, hostTmp);
     targets.push({ root: hostTmp, kind: "coverage", isLive: () => false });
-    return { targets, release };
+    return { targets: await protectRuntimeScratchEntries(targets, hostTmp), release };
   } catch (error) {
     release();
     throw error;
