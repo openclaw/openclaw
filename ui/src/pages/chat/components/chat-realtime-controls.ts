@@ -24,15 +24,14 @@ export function projectRealtimeTalkConversation(
   },
 ) {
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
+  const indexes = () =>
+    persistedMessageIndexes(
+      props.messages,
+      [],
+      () => new Map(props.messages.map(persistedMessageEntryId).map((id, index) => [id, index])),
+    );
   const entries = createParkedProjection(
     () => {
-      const indexes = () =>
-        persistedMessageIndexes(
-          props.messages,
-          [],
-          () =>
-            new Map(props.messages.map(persistedMessageEntryId).map((id, index) => [id, index])),
-        );
       // A live caption sits after the later of its own anchor and any earlier caption's
       // saved message, so a saved turn never lands under captions spoken after it.
       const replies = () =>
@@ -81,11 +80,11 @@ export function projectRealtimeTalkConversation(
     hasEntries: createMemo(() => entries().length > 0),
     // Includes captions already replaced by their saved messages.
     hasConversation: createMemo(() => (props.readRealtimeTalkConversation?.() ?? []).length > 0),
-    captionIds: createMemo(
+    replacedCaptionIds: createMemo(
       () =>
         new Set(
           (props.readRealtimeTalkConversation?.() ?? []).flatMap((entry) =>
-            entry.transcriptId ? [entry.transcriptId] : [],
+            entry.transcriptId && indexes().has(entry.transcriptId) ? [entry.transcriptId] : [],
           ),
         ),
       {
