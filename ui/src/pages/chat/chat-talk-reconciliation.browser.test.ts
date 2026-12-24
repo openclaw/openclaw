@@ -227,7 +227,9 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
   setEntries(conversation.entries);
   await expect.poll(() => speech()[0]?.textContent).toContain("The trail opens");
   const live = speech()[0]!;
+  const initial = live.getBoundingClientRect();
   expect(live.textContent).toContain("Spoken response");
+  expect(getComputedStyle(live).borderTopStyle).toBe("dashed");
   await expect.poll(() => fixture!.querySelectorAll(".chat-text a").length).toBe(2);
   const written = () =>
     fixture!.querySelector(".chat-text a")!.closest<HTMLElement>(".chat-bubble")!;
@@ -242,6 +244,8 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
   setEntries(conversation.entries);
   await expect.poll(() => speech()[0]?.textContent).toContain("The trail opens again");
   expect(speech()[0]).toBe(live);
+  expect(live.getBoundingClientRect().width).toBe(initial.width);
+  expect(live.getBoundingClientRect().top).toBe(initial.top);
   props.messages = [
     { role: "user", content: "An earlier question.", __openclaw: { id: "older" } },
     ...props.messages,
@@ -274,6 +278,8 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
   const bubble = written();
   expect(speech()).toHaveLength(1);
   const saved = speech()[0]!;
+  expect(getComputedStyle(saved).borderTopStyle).toBe("dashed");
+  expect(getComputedStyle(bubble).borderTopStyle).not.toBe("dashed");
   expect(saved.getBoundingClientRect().top - bubble.getBoundingClientRect().bottom).toBe(liveGap);
   expect(saved.getBoundingClientRect().top).toBeGreaterThanOrEqual(
     bubble.getBoundingClientRect().bottom,

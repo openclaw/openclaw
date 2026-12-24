@@ -129,21 +129,28 @@ function applyRealtimeTalkTranscript(
   }
   if (update.itemId !== undefined) {
     const id = `item-${update.itemId}`;
-    const previous = state.entries.find((entry) => entry.id === id);
+    const index = state.entries.findIndex((entry) => entry.id === id);
+    const previous = state.entries[index];
     const entry = {
       id,
       role: update.role,
-      order: update.order,
+      order: update.order ?? previous?.order,
       text: boundRealtimeConversationText(
         update.final || update.textMode === "snapshot" ? text : (previous?.text ?? "") + text,
       ),
       isStreaming: !update.final,
       afterMessageId: previous?.afterMessageId,
     };
-    return orderRealtimeTalkConversation({
-      ...state,
-      entries: [...state.entries.filter((candidate) => candidate.id !== id), entry],
-    });
+    // Only place new captions. Moving an existing item to the tail on each
+    // delta lets an unfinished reply and an interruption swap positions.
+    if (previous) {
+      return { ...state, entries: state.entries.with(index, entry) };
+    }
+    const order = entry.order ?? Infinity;
+    const before = state.entries.findIndex((candidate) => (candidate.order ?? Infinity) > order);
+    const entries = state.entries.slice();
+    entries.splice(before < 0 ? entries.length : before, 0, entry);
+    return { ...state, entries: entries.slice(-MAX_CONVERSATION_ENTRIES) };
   }
   const nowMs = update.nowMs ?? Date.now();
   if (update.textMode === "verbatim" || update.textMode === "snapshot") {
@@ -196,13 +203,10 @@ export function orderRealtimeTalkConversation(
   const byId = new Map(orders.map(({ itemId, ...update }) => [`item-${itemId}`, update]));
   return {
     ...state,
-    entries: state.entries
-      .map((entry) => {
-        const update = byId.get(entry.id);
-        return update ? { ...entry, ...update } : entry;
-      })
-      .toSorted((left, right) => (left.order ?? Infinity) - (right.order ?? Infinity))
-      .slice(-MAX_CONVERSATION_ENTRIES),
+    entries: state.entries.map((entry) => {
+      const update = byId.get(entry.id);
+      return update ? { ...entry, ...update } : entry;
+    }),
   };
 }
 
