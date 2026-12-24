@@ -451,6 +451,16 @@ it("rejects missing-cache installation and leaves an empty home untouched by rem
 portableIt.skipIf(process.platform === "win32").for([
   [
     "bash",
+    '[ -f "$HOME/.openclaw/completions/openclaw.bash" ] && . "$HOME/.openclaw/completions/openclaw.bash"',
+    true,
+  ],
+  [
+    "bash",
+    '[[ -f "${HOME}/.openclaw/completions/openclaw.bash" ]] && . "${HOME}/.openclaw/completions/openclaw.bash"',
+    true,
+  ],
+  [
+    "bash",
     '# User text 合法 � 😀\n# OpenClaw Completion\n[[ -f "${HOME}/.openclaw/completions/openclaw.bash" ]] && source "${HOME}/.openclaw/completions/openclaw.bash"',
     true,
   ],
