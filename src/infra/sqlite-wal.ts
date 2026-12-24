@@ -5,7 +5,6 @@ import type { DatabaseSync } from "node:sqlite";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
-import { hasErrnoCode } from "./errno.js";
 import { GatewayScheduler, type GatewayScheduledJob } from "./gateway-scheduler.js";
 import { readProcessMemoryLimitBytes } from "./host-memory.js";
 import { registerNodeSqliteDisposeGuard } from "./kysely-sync-cache-state.js";
@@ -43,6 +42,7 @@ import {
 import {
   detectSqliteWalSplitBrain,
   detectSqliteWalSplitBrainSync,
+  isSqliteWalProcfsRestricted,
   terminateForSqliteWalSplitBrain,
   type SqliteWalSplitBrainEvent,
 } from "./sqlite-wal-split-brain.js";
@@ -382,9 +382,9 @@ export function guardSqliteWalWriteback(
         try {
           event = await detectSqliteWalSplitBrain(databasePath);
         } catch (error) {
-          // A synchronous lookup follows descriptor links. Its permission failures
-          // do not establish that the periodic fstat path is unavailable.
-          enabled = !hasErrnoCode(error, "EACCES") && !hasErrnoCode(error, "EPERM");
+          if (isSqliteWalProcfsRestricted(error)) {
+            enabled = false;
+          }
           reportScanFailure(error);
         }
         if (db.isOpen) {

@@ -951,6 +951,37 @@ describe("sqlite WAL maintenance", () => {
     },
   );
 
+  it.runIf(process.platform === "linux").each([
+    { operation: "readlink", code: "EPERM", initialMs: 10_000, nextMs: 5_000 },
+    { operation: "stat", code: "EACCES", initialMs: 100, nextMs: 100 },
+  ] as const)(
+    "keeps scheduled and close checks after a denied $operation",
+    async ({ operation, code, initialMs, nextMs }) => {
+      const clock = sqliteSchedulerClock();
+      const { writer, maintenance } = resources.wal({
+        checkpointIntervalMs: operation === "readlink" ? 15_000 : initialMs,
+      });
+      writer.exec("CREATE TABLE events (value TEXT NOT NULL);");
+      const scans = vi.spyOn(directoryFs, "readdir");
+      const deny = async (pathname: fs.PathLike): Promise<never> => {
+        throw Object.assign(new Error("access denied"), { code, path: pathname });
+      };
+      const probe =
+        operation === "readlink"
+          ? vi.spyOn(fs.promises, "readlink").mockImplementationOnce(deny)
+          : vi.spyOn(fs.promises, "stat").mockImplementationOnce(deny);
+
+      await clock.advanceBy(initialMs);
+      expect(probe).toHaveBeenCalled();
+      scans.mockClear();
+      await clock.advanceBy(nextMs);
+      expect(scans).toHaveBeenCalledWith("/proc/self/fd");
+      const close = vi.spyOn(fs, "readdirSync");
+      expect(maintenance.close()).toBe(true);
+      expect(close).toHaveBeenCalledWith("/proc/self/fd");
+    },
+  );
+
   it.runIf(process.platform === "linux")(
     "disables split-brain detection after a restricted procfs scan error",
     async () => {
@@ -958,9 +989,10 @@ describe("sqlite WAL maintenance", () => {
       const { writer, databasePath } = resources.wal({ checkpointIntervalMs: 100 });
       const prepare = vi.spyOn(writer, "prepare");
       const readdir = vi.spyOn(fs.promises, "readdir").mockImplementationOnce(async () => {
-        const error = new Error("restricted procfs");
-        (error as NodeJS.ErrnoException).code = "EACCES";
-        throw error;
+        throw Object.assign(new Error("restricted procfs"), {
+          code: "EACCES",
+          path: "/proc/self/fd",
+        });
       });
       writer.exec("CREATE TABLE events (value TEXT NOT NULL);");
 

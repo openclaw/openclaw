@@ -718,10 +718,18 @@ describe("idle WAL checkpoint ticks", () => {
     expect(modes).toEqual(["PASSIVE", "TRUNCATE"]);
   });
 
-  it("retains the full page budget when a periodic pass joins a short scan", async () => {
+  it("inspects again before a full pass joining a short scan", async () => {
     const inspected = createDeferredCore();
+    const fullStarted = createDeferredCore();
+    const fullDone = createDeferredCore();
     const budgets: number[] = [];
-    const scan = vi.fn(() => inspected.promise);
+    const scan = vi.fn((full: boolean) => {
+      if (!full) {
+        return inspected.promise;
+      }
+      fullStarted.resolve();
+      return fullDone.promise;
+    });
     const { maintain: run } = createSqliteWalMaintenanceScheduler(
       resources.open(),
       (request) => {
@@ -741,9 +749,15 @@ describe("idle WAL checkpoint ticks", () => {
     const periodic = run(512);
     expect(budgets).toEqual([]);
     inspected.resolve();
-    await Promise.all([short, periodic]);
+    await Promise.race([fullStarted.promise, periodic]);
+    try {
+      expect(scan.mock.calls).toEqual([[false], [true]]);
+      expect(budgets).toEqual([]);
+    } finally {
+      fullDone.resolve();
+      await Promise.all([short, periodic]);
+    }
     expect(budgets).toEqual([512]);
-    expect(scan).toHaveBeenCalledOnce();
   });
 
   it("defers a full pass to the next lease after a queued short tick", async () => {

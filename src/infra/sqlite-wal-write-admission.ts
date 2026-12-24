@@ -84,7 +84,16 @@ export function createSqliteWalMaintenanceScheduler(
     // when the next write lease flushes the operation.
     const scan = admissions.get(database)?.admit ? undefined : inspect;
     if (scan) {
-      await scan(requestedPages > 0);
+      const full = requestedPages > 0;
+      await scan(full);
+      // A full pass that joined mid-scan needs its own exclusive inspection.
+      // Leave its budget for the next iteration unless the owner has retired.
+      if (!full && requestedPages > 0) {
+        if (!prepare(requestedPages)) {
+          requestedPages = 0;
+        }
+        return;
+      }
     }
     let remaining = requestedPages;
     requestedPages = 0;

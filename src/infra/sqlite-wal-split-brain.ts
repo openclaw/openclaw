@@ -1,7 +1,7 @@
 import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { hasErrnoCode } from "./errno.js";
+import { hasErrnoCode, isErrno } from "./errno.js";
 
 const PROC_SELF_FD_PATH = "/proc/self/fd";
 const SQLITE_WAL_SPLIT_BRAIN_FATAL_MESSAGE =
@@ -16,6 +16,16 @@ export type SqliteWalSplitBrainEvent = {
   targetDevice?: string;
   targetInode?: string;
 };
+
+// Only a denial on the descriptor directory itself establishes restricted procfs.
+// A descriptor or sidecar can become readable again before the next checkpoint.
+export function isSqliteWalProcfsRestricted(error: unknown): boolean {
+  return (
+    isErrno(error) &&
+    error.path === PROC_SELF_FD_PATH &&
+    (error.code === "EACCES" || error.code === "EPERM")
+  );
+}
 
 async function readUnlessMissing<T>(
   read: () => Promise<T>,
