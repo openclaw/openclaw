@@ -32,7 +32,7 @@ import {
   crabboxWarmImageCaptureStatus,
   isCrabboxWarmImageHeld as held,
   crabboxWarmImageRecoveryHint,
-  CRABBOX_WARM_IMAGE_WAIT_HINT,
+  crabboxWarmImageWaitHint,
   WARM_IMAGE_MAX_ENTRIES,
   type WarmImageRecord,
   type WarmProfileRecord,
@@ -230,7 +230,7 @@ export function createCrabboxWarmImageManager(dependencies: {
         } else if (capture.stale) {
           warnOnce(
             `capture ${capture.selector} still pending`,
-            CRABBOX_WARM_IMAGE_WAIT_HINT,
+            crabboxWarmImageWaitHint(capture, value.allocations),
             false,
           );
         }

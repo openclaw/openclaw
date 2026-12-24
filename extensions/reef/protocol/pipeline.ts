@@ -364,7 +364,7 @@ async function classifyWithReview(
   return classify(true);
 }
 
-function computeApprovalDigest(
+export function computeApprovalDigest(
   id: string,
   from: string,
   to: string,

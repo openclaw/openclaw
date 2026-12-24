@@ -950,15 +950,6 @@ class NodeRuntime internal constructor(
     val bootstrapHandoff: ai.openclaw.app.gateway.GatewayBootstrapHandoff? = null,
   )
 
-  /** Gateway page route and a short-lived signer owned by its native operator connection. */
-  data class GatewayControlPage(
-    val baseUrl: String,
-    val tlsFingerprintSha256: String?,
-    val connectAuth: ((nonce: String, signedAt: Long) -> JsonObject)? = null,
-    val browserFocusAvailable: Boolean = false,
-    val legacyAuth: (() -> JsonObject)? = null,
-  )
-
   private val appContext = context.applicationContext
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val tlsProbeRunner = GatewayTlsProbeRunner(scope, tlsFingerprintProbe)
@@ -1155,19 +1146,6 @@ class NodeRuntime internal constructor(
   data class VoiceE2eResult(
     val normal: VoiceE2eSliceResult?,
     val realtime: VoiceE2eSliceResult?,
-  )
-
-  data class DesktopCommandPresentation(
-    val id: String =
-      java.util.UUID
-        .randomUUID()
-        .toString(),
-    val sourceID: String?,
-    val open: Boolean,
-    val sessionKey: String,
-    val agentId: String,
-    val page: GatewayControlPage,
-    val selectionGeneration: Long,
   )
 
   private val _desktopCommands =

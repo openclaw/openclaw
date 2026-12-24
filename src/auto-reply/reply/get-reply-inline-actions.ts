@@ -419,6 +419,7 @@ export async function handleInlineActions(
       const rewrittenBody = expandBundleCommandPromptTemplate(
         skillInvocation.command.promptTemplate,
         skillInvocation.args,
+        skillInvocation.command.bundleFormat,
       );
       updateAgentBody(rewrittenBody);
     }

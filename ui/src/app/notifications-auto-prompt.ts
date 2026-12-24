@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import type { ApplicationContext } from "./context.ts";
 
@@ -69,11 +70,14 @@ export function promptComposerNotifications(
         if (event.event !== "chat") {
           return;
         }
-        const chat = event.payload as Partial<SubmittedRun & { state: string }> | undefined;
+        const chat = asOptionalRecord(event.payload);
         if (chat?.state !== "final" && chat?.state !== "aborted" && chat?.state !== "error") {
           return;
         }
         const { sessionKey, runId } = chat;
+        if (typeof sessionKey !== "string" || typeof runId !== "string") {
+          return;
+        }
         void submitted.then(
           (run) => {
             if (

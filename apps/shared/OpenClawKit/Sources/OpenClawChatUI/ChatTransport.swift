@@ -19,10 +19,12 @@ public enum OpenClawChatTransportEvent: Sendable {
     case tick
     case chatMetadataChanged(modelCatalogChanged: Bool = true, agentID: String? = nil)
     case personalPinsChanged
+    case modelFavoritesChanged
     case modelSelectionChanged
     case sessionsChanged(OpenClawChatSessionsChangedEvent)
     case sessionObserver(SessionObserverDigest)
     case chat(OpenClawChatEventPayload)
+    case sideResult(OpenClawChatSideResultEvent)
     case sessionMessage(OpenClawSessionMessageEventPayload)
     case sessionReaction(OpenClawChatReactionEvent)
     case agent(OpenClawAgentEventPayload)
@@ -52,6 +54,14 @@ public enum OpenClawChatTransportEvent: Sendable {
             return false
         }
     }
+}
+
+/// The answer or refusal to a `/btw` question (`chat.side_result`).
+public struct OpenClawChatSideResultEvent: Codable, Sendable {
+    public let runId: String
+    public let sessionKey: String
+    public let agentId: String?
+    public let text: String
 }
 
 public struct OpenClawQuestionResolvedEvent: Codable, Sendable {
@@ -673,6 +683,8 @@ public enum OpenClawChatRunTerminalState: Sendable, Equatable {
 
 public enum OpenClawChatRunObservation: Sendable, Equatable {
     case terminal(OpenClawChatRunTerminalState)
+    /// The run answered a `/btw` question; the text is never saved to history.
+    case sideReply(String)
     case checkAgain
     case unavailable
 
@@ -971,6 +983,10 @@ public protocol OpenClawChatTransport: Sendable {
     func watchSessionPullRequests(sessionKeys: [String]) async throws -> Bool?
     func acquireSwarmRouteLease() async -> OpenClawChatSwarmRouteLease?
     func loadAgents(onUpdate: @escaping OpenClawChatAgentCatalogUpdate) async throws
+    func loadModelFavorites(agentID: String?) async throws -> [String]?
+    func updateModelFavorites(
+        agentID: String?,
+        change: @escaping ChatModelFavorites.Change) async throws -> [String]?
     func acquireNewSessionRouteLease() async -> OpenClawChatNewSessionRouteLease?
     func listSessionGroups() async throws -> OpenClawChatSessionGroupsResponse?
     func putSessionGroups(names: [String]) async throws -> OpenClawChatSessionGroupsMutationResponse

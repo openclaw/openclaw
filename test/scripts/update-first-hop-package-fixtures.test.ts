@@ -134,8 +134,11 @@ it("selects recorded baselines and verifies their bytes before choosing restart 
     "first-hop sources are not recorded in the candidate: 2026.9.9",
   );
   const inspect = ({ version, tarball }: ReturnType<typeof makeSource>) =>
-    inspectSource(root, tarball, { version });
+    inspectSource(root, tarball, { version, metadataDir: path.join(root, version) });
   const contracts = [restart, cleanup, empty].map(inspect);
+  expect(readJson(path.join(root, restart.version, "package/dist/build-info.json"))).toEqual({
+    version: restart.version,
+  });
   expect(contracts.map((row) => row.bridgeFreeFirstHop)).toEqual([false, false, true]);
   const missingChunks = contracts.map((row) => row.expectedMissingChunk);
   expect(missingChunks).toEqual(["shared-DFJEouXv.js", null, null]);
@@ -357,10 +360,15 @@ it.skipIf(process.platform === "win32")("routes recorded sources", () => {
     bin,
     {
       tar: `#!/bin/sh
-if [ "$1" = -xOf ] && [ "$2" = "$OPENCLAW_UPDATE_FIRST_HOP_CANDIDATE_PACKAGE_TGZ" ]; then
-  echo "redundant candidate metadata scan" >&2
-  exit 1
+if [ "$2" = "$OPENCLAW_UPDATE_FIRST_HOP_CANDIDATE_PACKAGE_TGZ" ]; then
+  if [ "$1" != -xzf ] || ! mkdir "$2.extracted"; then
+    echo "redundant candidate metadata scan" >&2
+    exit 1
+  fi
 fi
+case "$1:$2" in
+  -xOf:*/first-hop.tgz|-xOf:*/future.tgz) echo "redundant fixture scan" >&2; exit 1 ;;
+esac
 exec "${execFileSync("sh", ["-c", "command -v tar"], { encoding: "utf8" }).trim()}" "$@"
 `,
       docker: `#!${process.execPath}
@@ -437,6 +445,9 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
   const summary = readJson(path.join(root, "artifacts/summary.json"));
   for (const artifact of summary.sources) {
     const fixtureDirectory = path.join(root, "artifacts", artifact.source.version);
+    expect(fs.readFileSync(path.join(fixtureDirectory, "inputs.txt"), "utf8")).toContain(
+      `source_build_info=${JSON.stringify({ version: artifact.source.version }, null, 2)}`,
+    );
     if (artifact.source.version === "2026.9.4") {
       expect(artifact.negative.sha256).toBe(firstFixture.targetSha256);
       expect(fs.existsSync(path.join(fixtureDirectory, "negative-fixture.json"))).toBe(false);
@@ -453,6 +464,11 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
     });
     const roles = ["candidate", "negative", "future", "original"];
     const inputs = fs.readFileSync(path.join(fixtureDirectory, "inputs.txt"), "utf8");
+    const [candidateInfo, futureInfo] = inputs
+      .split("\ncandidate_build_info=")[1]!
+      .split("\nfuture_build_info=");
+    expect(JSON.parse(candidateInfo!).version).toBe(firstFixture.targetVersion);
+    expect(JSON.parse(futureInfo!).version).toBe(secondFixture.targetVersion);
     for (const role of roles) {
       expect(inputs).toContain(`${artifact[role].sha256}  `);
     }
@@ -485,6 +501,7 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
         `${tarball}:/tmp/openclaw-update-first-hop-original.tgz:ro`,
         "OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION=2026.8.1",
         "OPENCLAW_UPDATE_FIRST_HOP_SCENARIO=all",
+        "OPENCLAW_UPDATE_FIRST_HOP_ORIGINAL_VERSION=2026.8.1",
         "bash",
         "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
       ]),
@@ -800,5 +817,38 @@ it.skipIf(process.platform === "win32")(
     );
     fs.rmSync(snapshot, { recursive: true });
     assert.equal(check(undefined, [], "1").status, 0);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "reuses the second hop expectation but rechecks the installed build after refusal",
+  () => {
+    const root = tempDirs.make("openclaw-first-hop-refusal-");
+    const source = fs.readFileSync(
+      "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
+      "utf8",
+    );
+    const check = source.slice(
+      source.indexOf("assert_installed_build()"),
+      source.indexOf("setup_lane()"),
+    );
+    execFileSync(
+      "bash",
+      [
+        "-ec",
+        `${check}
+      package_root() { echo "$ROOT/package"; }
+      mkdir -p "$ROOT/package/dist"
+      echo future >"$ROOT/package/dist/build-info.json"
+      tar -czf "$ROOT/future.tgz" -C "$ROOT" package
+      assert_installed_build "$ROOT/future.tgz" "$ROOT/second"
+      tar() { exit 2; }
+      assert_installed_build "$ROOT/future.tgz" "$ROOT/refused" "$ROOT/second.expected"
+      echo changed >"$ROOT/package/dist/build-info.json"
+      if assert_installed_build "$ROOT/future.tgz" "$ROOT/changed" "$ROOT/second.expected" 2>/dev/null; then exit 3; fi
+    `,
+      ],
+      { env: { ...process.env, ROOT: root } },
+    );
   },
 );

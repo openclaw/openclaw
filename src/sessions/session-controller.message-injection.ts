@@ -389,6 +389,7 @@ async function beginPreparedReplyMessageInjectionTarget(
   }
   const {
     canAdmit,
+    waitForAutomation,
     toolAuthorityOverlay: incomingOverlay,
     allowCollaborativeSteering,
     requesterToolAuthority,
@@ -498,8 +499,9 @@ async function beginPreparedReplyMessageInjectionTarget(
           : {}),
       }
     : undefined;
-  const resolved: ReplyMessageInjectionResolution =
-    canAdmit?.() === false
+  const resolved: ReplyMessageInjectionResolution = waitForAutomation
+    ? { reason: "input_visibility_mismatch" }
+    : canAdmit?.() === false
       ? { reason: "injection_unavailable" }
       : owner.resolve({
           options: queueOptions,

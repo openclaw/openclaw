@@ -88,5 +88,5 @@ The [rc.17 and rc.18 changelogs](https://github.com/solidjs/solid/tree/225014bf8
 
 - **Keep ports reviewable.** Split shared foundations from the changes that adopt them.
 - **Review port complexity.** Check expanded JSX and remove wrappers and defensive branches that have no distinct behavior.
-- **Attribute, don't stop.** Read PR CI failure classification before attribution. Matching-signature pre-existing: record + continue under landing rule. Job-name-only: compare failed tests with main run. New/unknown: investigate; `pnpm test:ci-failed <pr>` selects failed local proof, never whole merge-base suite.
+- **Attribute, don't stop.** Read PR CI failure classification before attribution. Matching-signature pre-existing: record + continue under landing rule. Job-name-only: compare failed tests with main run. New/unknown: investigate; follow [CI failure handling](../../openclaw-testing/SKILL.md#ci-failures) for targeted reruns.
 - **Startup bytes vary by machine.** Compare the merge base and the head on the same host before blaming a change.

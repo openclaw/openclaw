@@ -1,6 +1,6 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
@@ -21,6 +21,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -150,10 +151,11 @@ internal fun ControlUiUnavailable(
 @Suppress("DEPRECATION")
 @Composable
 internal fun ControlUiWebView(
-  page: NodeRuntime.GatewayControlPage,
+  page: GatewayControlPage,
   url: String,
   modifier: Modifier = Modifier,
   interactive: Boolean = true,
+  onUnhandledBack: (() -> Unit)? = null,
   onLeaveRoute: (() -> Unit)? = null,
   onExternalLink: ((String) -> Unit)? = null,
 ) {
@@ -170,6 +172,15 @@ internal fun ControlUiWebView(
   // The reload is safe because both Control UI surfaces reattach to server-side state: the shell
   // outlives the page, and the desktop session lingers on the Gateway long enough to re-observe.
   key(page, currentUrl, darkAppearance, rendererGeneration) {
+    var activeView by remember { mutableStateOf<WebView?>(null) }
+    if (onUnhandledBack != null) {
+      BackHandler {
+        val view = activeView ?: return@BackHandler onUnhandledBack()
+        view.evaluateJavascript("window.dispatchEvent(new Event('openclaw:native-file-back', { cancelable: true }))") { result ->
+          if (result != "false" && view.isAttachedToWindow) onUnhandledBack()
+        }
+      }
+    }
     AndroidView(
       modifier = modifier,
       factory = {
@@ -218,6 +229,7 @@ internal fun ControlUiWebView(
           )
         webView.webViewClient = client
         if (client.installAuth(webView) && client.isGatewayPage(currentUrl)) {
+          if (onUnhandledBack != null) activeView = webView
           webView.loadUrl(client.authenticatedUrl(currentUrl))
         } else {
           // Never silently create a separately paired browser identity for an invalid route.
@@ -315,7 +327,7 @@ private fun sameControlUiOrigin(
 }
 
 /** Released UIs consume the accepted shared fields; current UI selects native signing. */
-internal fun controlUiStartupAuth(page: NodeRuntime.GatewayControlPage): JsonObject =
+internal fun controlUiStartupAuth(page: GatewayControlPage): JsonObject =
   buildJsonObject {
     put("gatewayUrl", page.baseUrl.replaceFirst("http", "ws"))
     put("nativeConnectAuth", true)
@@ -328,7 +340,7 @@ internal fun controlUiStartupAuth(page: NodeRuntime.GatewayControlPage): JsonObj
   }
 
 private class ControlUiWebViewClient(
-  private val page: NodeRuntime.GatewayControlPage,
+  private val page: GatewayControlPage,
   private val navigationUrl: String? = null,
   private val onExternalLink: (String) -> Unit = {},
   private val onNavigate: (String) -> Unit,

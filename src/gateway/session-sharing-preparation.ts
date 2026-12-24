@@ -593,9 +593,12 @@ export async function prepareSessionMutationFacts(
       describeUnavailable = retained && retained.describeUnavailable.bind(retained, readScope);
       expectedPlaceholder = retained?.readCurrent(readScope)?.placeholder;
       adoptCreatedEntry = (entry, change) => {
-        retained ??= acquisition.adoptCreatedEntry(change, canonicalKey, entry);
-        describeUnavailable = retained.describeUnavailable.bind(retained, readScope);
-        retained.adoptCreatedEntry(entry);
+        if (retained) {
+          retained.adoptCreatedEntry(entry);
+        } else {
+          retained = acquisition.adoptCreatedEntry(change, canonicalKey, entry);
+          describeUnavailable = retained.describeUnavailable.bind(retained, readScope);
+        }
         facts = {
           ...facts!,
           target: {

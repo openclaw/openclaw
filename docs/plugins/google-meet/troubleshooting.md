@@ -39,9 +39,7 @@ openclaw nodes invoke \
   --params '{"action":"setup"}'
 ```
 
-That proves the Gateway plugin is loaded, the VM node is connected with the current token, and the Meet audio bridge is available before an agent opens a real meeting tab.
-
-For a Twilio smoke, use a meeting that exposes phone dial-in details:
+To test Twilio, use a meeting that exposes phone dial-in details:
 
 ```bash
 openclaw googlemeet setup
@@ -56,7 +54,6 @@ Expected Twilio state:
 - `googlemeet setup` includes green `twilio-voice-call-plugin`, `twilio-voice-call-credentials`, and `twilio-voice-call-webhook` checks.
 - `voicecall` is available in the CLI after the Voice Call plugin is installed and enabled.
 - The returned session has `transport: "twilio"` and a `twilio.voiceCallId`.
-- `openclaw logs --follow` shows DTMF TwiML served before realtime TwiML, then a realtime bridge with the initial greeting queued.
 - `googlemeet leave <sessionId>` hangs up the delegated voice call.
 
 ## Troubleshooting
@@ -127,17 +124,17 @@ Run `googlemeet test-listen` for observe-only joins or `googlemeet test-speech` 
 
 Common manual actions: sign in to the Chrome profile; admit the guest from the Meet host account; grant Chrome microphone/camera permissions when the native prompt appears; close or repair a stuck Meet permission dialog.
 
-Do not report "not signed in" just because Meet asks "Do you want people to hear you in the meeting?"; that is Meet's audio-choice interstitial. OpenClaw clicks **Use microphone** through browser automation when available and keeps waiting for the real meeting state; for create-only browser fallback it may click **Continue without microphone** instead, since minting the URL does not need the realtime audio path.
+If Meet asks "Do you want people to hear you in the meeting?", you are signed in. OpenClaw answers this prompt itself; leave the tab open.
 
 ### Meeting creation fails
 
 `googlemeet create` uses the Meet API `spaces.create` when OAuth is configured, otherwise the pinned Chrome node browser. Confirm:
 
-- **API creation**: `oauth.clientId` and `oauth.refreshToken` (or matching `OPENCLAW_GOOGLE_MEET_*` env vars) are present, and the refresh token was minted after create support was added; older tokens may lack `meetings.space.created`, so rerun `openclaw googlemeet auth login --json`.
+- **API creation**: `oauth.clientId` and `oauth.refreshToken` (or matching `OPENCLAW_GOOGLE_MEET_*` env vars) are present. If the token lacks the `meetings.space.created` scope, rerun `openclaw googlemeet auth login --json`.
 - **Browser fallback**: `defaultTransport: "chrome-node"` and `chromeNode.node` point at a connected node with `browser.proxy` and `googlemeet.chrome`; the OpenClaw Chrome profile on that node is signed in and can open `https://meet.google.com/new`.
-- **Browser fallback retries**: reuse an existing `.../new` or Google account prompt tab before opening a new one; retry the tool call rather than manually opening another tab.
+- **Retries**: retry the tool call. Do not open another tab by hand.
 - **Manual action**: if the tool returns `manualAction`, use `browser.nodeId`, `browser.targetId`, `browserUrl`, and `manualAction.message` to guide the operator; do not retry in a loop.
-- **Audio-choice interstitial**: if Meet shows "Do you want people to hear you in the meeting?", leave the tab open. OpenClaw should click **Use microphone** or (create-only) **Continue without microphone** and keep waiting for the generated URL; if it cannot, the error should mention `meet-audio-choice-required`, not `google-login-required`.
+- **`meet-audio-choice-required`**: OpenClaw could not answer Meet's microphone prompt. Answer it in the browser, then retry.
 
 ### Agent joins but does not talk
 
@@ -148,11 +145,9 @@ openclaw googlemeet doctor
 
 Use `mode: "agent"` for the STT -> OpenClaw agent -> TTS path, or `mode: "bidi"` for realtime voice, including GPT-Live. `mode: "transcribe"` intentionally starts no talk-back bridge. For observe-only debugging, run `openclaw googlemeet status --json <session-id>` after participants speak and check `captioning`, `transcriptLines`, `lastCaptionText`. If `inCall` is true but `transcriptLines` stays `0`, Meet captions may be disabled, no one has spoken since the observer was installed, the Meet UI changed, or live captions are unavailable for the meeting language/account.
 
-`googlemeet test-speech` checks the selected talk-back path and requires a fresh assistant-output waveform on the virtual microphone capture path. If `speechOutputVerified` is false and `speechOutputTimedOut` is true, inspect both provider output and the native injection/loopback fields; accepted output bytes alone do not prove speech reached Meet's microphone.
+Run `googlemeet test-speech`. If `speechOutputVerified` is false and `speechOutputTimedOut` is true, the speech did not reach Meet's microphone.
 
-Also verify provider authentication on the Gateway host, the native audio backend on the Chrome host, and both audio routes in `doctor`. With generated input commands, browser sessions use the virtual microphone for assistant injection and report `Isolated browser playback` for participant input. Explicit input commands retain their configured capture path. GPT-Live with Cove uses the configured OpenAI account; see the [Live configuration](/plugins/google-meet/config#gpt-live-with-cove).
-
-Status recognizes native device selectors and Meet's selected `Microphone:` and `Speaker:` menus. Select the supported virtual device in both menus; an available device alone does not confirm that Meet is using it.
+Check provider authentication on the Gateway host, the virtual audio device on the Chrome host, and both audio routes in `doctor`. In Meet's **Microphone** and **Speaker** menus, select the virtual audio device.
 
 `googlemeet doctor [session-id]` prints session, node, in-call state, manual action reason, realtime provider connection, `realtimeReady`, audio input/output activity, last audio timestamps, byte counters, and browser URL. Use `googlemeet status [session-id] --json` for raw JSON, and `googlemeet doctor --oauth` (add `--meeting` or `--create-space`) to verify OAuth refresh without exposing tokens.
 
@@ -163,29 +158,15 @@ openclaw googlemeet recover-tab
 openclaw googlemeet recover-tab https://meet.google.com/abc-defg-hij
 ```
 
-The equivalent tool action is `recover_current_tab`: it focuses and inspects an existing Meet tab for the selected transport (local browser control for `chrome`, the configured node for `chrome-node`) without opening a new tab or session, and reports the current blocker (login, admission, permissions, audio-choice state). The CLI command talks to the configured Gateway, which must be running; `chrome-node` also requires the node to be connected.
+This focuses the tab and reports what is blocking it. The tool action is `recover_current_tab`. The Gateway must be running, and for `chrome-node` the node must be connected.
 
 ### Live cannot hear interruptions or browser capture fails
 
-Use `bidi` mode with an explicit Live model. Setting a voice model while keeping
-`agent` mode still uses regular TTS. GPT-Live handles interruptions itself, so
-`chrome.bargeInInputCommand` is not required and is not started for Live.
+- Use `bidi` mode with an explicit Live model. `agent` mode always speaks with regular TTS.
+- Remove `chrome.audioInputCommand`. Live does not work with a custom input command. It also does not use `chrome.bargeInInputCommand`.
+- If the error says that Live requires isolated meeting audio or cannot capture browser playback, check the Meet tab and its reported error. With `chrome-node`, update both the Gateway and the node, then retry.
 
-For Live, participant input must come from isolated browser playback. Remove
-an explicit `chrome.audioInputCommand` to select that managed path; custom
-commands remain provider input for other models and are not silently replaced.
-If the bridge
-reports that it requires isolated meeting audio or cannot capture browser
-playback, inspect the tracked Meet tab and its reported browser error. Update
-both Gateway and paired node when using `chrome-node`, then retry after browser
-playback is available. The bridge stops on capture failure instead of feeding
-assistant output back into Live. An empty room with no remote media yet can
-remain connected and idle.
-
-Do not route participant playback back into the virtual microphone to work
-around a capture error. To verify duplex behavior, use a controlled second
-participant to confirm the response is audible and speak during it; local
-`test-speech` verification alone cannot prove that round trip.
+Do not route participant audio back into the virtual microphone to work around a capture error. To test interruptions, have a second participant confirm that the reply is audible and speak during it.
 
 ### Twilio setup checks fail
 
@@ -274,10 +255,9 @@ If the call is created but the Meet roster never shows the dial-in participant:
 - `openclaw googlemeet doctor <session-id>`: confirm the delegated Twilio call ID, whether DTMF was queued, and whether the intro greeting was requested.
 - `openclaw voicecall status --call-id <id>`: confirm the call is still active.
 - `openclaw voicecall tail`: confirm Twilio webhooks are arriving at the Gateway.
-- `openclaw logs --follow`: look for the Twilio Meet sequence: Google Meet delegates the join, Voice Call stores and serves pre-connect DTMF TwiML, Voice Call serves realtime TwiML for the Twilio call, then Google Meet requests intro speech with `voicecall.speak`.
 - Re-run `openclaw googlemeet setup --transport twilio`; a green setup check is required but does not prove the meeting PIN sequence is correct.
 - Confirm the dial-in number belongs to the same Meet invitation and region as the PIN.
 - Increase `voiceCall.dtmfDelayMs` from the 12-second default if Meet answers slowly or the call transcript still shows the PIN prompt after pre-connect DTMF was sent.
-- If the participant joins but you do not hear the greeting, check `openclaw logs --follow` for the post-DTMF `voicecall.speak` request and either media-stream TTS playback or the Twilio `<Say>` fallback. If the transcript still shows "enter the meeting PIN", the phone leg has not joined the Meet room yet, so participants will not hear speech.
+- If the participant joins but you do not hear the greeting, check `openclaw logs --follow` for the `voicecall.speak` request. If the transcript still shows "enter the meeting PIN", the phone leg has not joined the Meet room yet, so participants will not hear speech.
 
 If webhooks do not arrive, debug the Voice Call plugin first: the provider must reach `plugins.entries.voice-call.config.publicUrl` or the configured tunnel. See [Voice call troubleshooting](/plugins/voice-call#troubleshooting).

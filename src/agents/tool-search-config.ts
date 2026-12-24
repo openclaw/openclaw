@@ -2,6 +2,7 @@ import type { AgentToolSurfacePresentation } from "../../packages/gateway-protoc
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ToolSearchConfig as AuthoredToolSearchConfig } from "../config/types.tools.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
+import { readAgentConfigEntry } from "./agent-scope-config.js";
 import type { ModelProfileToolSearchDefaults } from "./model-profile.types.js";
 import { BASE_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generated.js";
 import { MAX_TOOL_SEARCH_RESULTS, type ToolSearchConfig } from "./tool-search-protocol.js";
@@ -90,10 +91,18 @@ export function boundPreparedToolSearchConfig(config: ToolSearchConfig): ToolSea
   return freezeToolSearchConfig(snapshot);
 }
 
+export function resolveAgentToolSearchOverride(
+  config: OpenClawConfig | undefined,
+  agentId?: string,
+) {
+  return config && agentId ? readAgentConfigEntry(config, agentId)?.tools?.toolSearch : undefined;
+}
+
 export function resolveToolSearchConfig(
   config?: OpenClawConfig,
   profileDefaults: Readonly<Partial<ModelProfileToolSearchDefaults>> = BASE_TOOL_SEARCH_DEFAULTS,
   recordLimitAdjustment?: (adjustment: ToolSearchLimitAdjustment) => void,
+  enabledOverride?: boolean,
 ): ToolSearchConfig {
   const setting = config?.tools?.toolSearch;
   const raw: Exclude<AuthoredToolSearchConfig, boolean> =
@@ -111,7 +120,7 @@ export function resolveToolSearchConfig(
     BASE_TOOL_SEARCH_DEFAULTS.searchDefaultLimit;
   return freezeToolSearchConfig(
     copyToolSearchConfig({
-      enabled: raw.enabled ?? configured,
+      enabled: enabledOverride ?? raw.enabled ?? configured,
       mode: raw.mode ?? profileDefaults.mode ?? BASE_TOOL_SEARCH_DEFAULTS.mode,
       ...clampToolSearchLimits(
         requestedMaxSearchLimit,

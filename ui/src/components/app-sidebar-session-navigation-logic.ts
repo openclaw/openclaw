@@ -32,7 +32,6 @@ import {
 } from "../lib/sessions/navigation.ts";
 import {
   buildAgentMainSessionKey,
-  isAcpSessionKey,
   isSubagentSessionKey,
   isPinnableUiSessionRow,
   isUiGlobalScopeConfigured,
@@ -268,7 +267,6 @@ export function buildSidebarSessionNavigationState(input: {
           channelSession: channelInfo.channelSession,
           channelPresentation: resolveSessionChannelPresentation(row),
           workSession,
-          acpSession: isAcpSessionKey(row.key),
           worktreeId: row.worktree?.id,
           workspaceKind: row.worktree ? "worktree" : row.repository ? "checkout" : undefined,
           execNode: row.execNode,

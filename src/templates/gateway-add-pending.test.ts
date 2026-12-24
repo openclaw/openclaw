@@ -2,8 +2,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { isAgentDeletionBlocked } from "../agents/agent-lifecycle-registry.js";
 import { readConfigFileSnapshot } from "../config/config.js";
-import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import {
+  registerRuntimeConfigWriteListener,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   deleteSessionEntryLifecycle,
@@ -21,6 +25,7 @@ import { completeAgentOnboarding } from "../gateway/server-methods/agents-onboar
 import type { GatewayRequestHandlerOptions } from "../gateway/server-methods/types.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "../gateway/server-reload-agent-databases.js";
 import { createGatewaySession } from "../gateway/session-create-service.js";
+import { prepareSessionMutationFacts } from "../gateway/session-sharing-preparation.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
@@ -192,7 +197,7 @@ it.each([
         );
       const review = outcome.startsWith("admitted-") ? await reviewPlan() : undefined;
       const outsideCreation = AsyncLocalStorage.snapshot();
-      let recreating = false;
+      let previousSessionId: string | undefined;
       let admittedSessionId: string | undefined;
       let current = true;
       let publicationReached = false;
@@ -218,7 +223,7 @@ it.each([
           if (prepared.status !== "completed" || !prepared.rollback) {
             throw new Error(prepared.status === "error" ? prepared.error : "Missing rollback");
           }
-          if (outcome === "admitted-recreated" && recreating) {
+          if (previousSessionId) {
             const database = {
               agentId,
               path: resolveOpenClawAgentSqlitePath({ agentId, env: state.env }),
@@ -283,17 +288,20 @@ it.each([
         assertCurrent,
         prepareAgentChat,
         waitForAgentRuntime: async () => {
-          if (outcome === "admitted-recreated" && recreating) {
+          if (previousSessionId) {
             const committed = (await readConfigFileSnapshot()).config;
             expect(committed.agents?.entries).toHaveProperty("fixture-first");
             expect(await readAgentDeletionJournalAsync("fixture-first")).toBeUndefined();
             setRuntimeConfigSnapshot(committed);
-            await reviveAgentDatabasesAfterConfigCommit(["fixture-first"], (message) => {
-              throw new Error(message);
-            });
+            if (outcome === "admitted-recreated") {
+              await reviveAgentDatabasesAfterConfigCommit(["fixture-first"], (message) => {
+                throw new Error(message);
+              });
+            }
           }
           const entry = loadSessionEntryReadOnly({ agentId: "fixture-first", sessionKey });
           expect(entry?.sessionId).toBeTruthy();
+          expect(entry?.sessionId).not.toBe(previousSessionId);
           const events = await loadTranscriptEvents({
             agentId: "fixture-first",
             sessionKey,
@@ -326,9 +334,12 @@ it.each([
         onAgentReady,
       } satisfies Parameters<typeof applyTemplateAddForGateway>[0];
       let result = await applyTemplateAddForGateway(applyInput);
-      if (outcome === "admitted-recreated") {
+      if (outcome === "applied" || outcome === "admitted-recreated") {
         expect(result).toMatchObject({ status: "complete", sessionKey });
-        const previousSessionId = admittedSessionId;
+        previousSessionId = loadSessionEntryReadOnly({
+          agentId: "fixture-first",
+          sessionKey,
+        })!.sessionId;
         const deletion = createDeletionCron(state);
         try {
           await expect(
@@ -359,10 +370,38 @@ it.each([
         admittedSessionId = undefined;
         prepareAgentChat.mockClear();
         onAgentReady.mockClear();
+        const other = await createGatewaySession({
+          cfg: config,
+          agentId: "main",
+          commandSource: "webchat",
+        });
+        if (!other.ok) {
+          throw new Error(other.error.message);
+        }
+        const turn = cleanup.adopt(
+          await prepareSessionMutationFacts({
+            cfg: config,
+            agentId: "main",
+            sessionKey: other.key,
+          }),
+          (facts) => facts.release(),
+        );
+        let blockedAtPublication: boolean | undefined;
+        if (outcome === "applied") {
+          cleanup.defer(
+            registerRuntimeConfigWriteListener(({ sourceConfig }) => {
+              if (sourceConfig.agents?.entries?.["fixture-first"]) {
+                blockedAtPublication ??= isAgentDeletionBlocked("fixture-first");
+              }
+            }),
+          );
+        }
         applyInput.planIntegrity = (await reviewPlan()).planIntegrity;
-        recreating = true;
         result = await applyTemplateAddForGateway(applyInput);
-        expect(admittedSessionId).not.toBe(previousSessionId);
+        if (outcome === "applied") {
+          expect(blockedAtPublication).toBe(false);
+        }
+        expect(turn.readCurrent(config).target.entry.sessionId).toBe(other.entry.sessionId);
         expect(await readAgentDeletionJournalAsync("fixture-first")).toBeUndefined();
       }
       if (outcome === "admitted-reviewed-chat-retry") {

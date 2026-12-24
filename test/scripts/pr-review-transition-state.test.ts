@@ -64,16 +64,46 @@ function injectForeignUndo(root: string, pathname = "conflict.txt") {
   git(root, "add", pathname);
 }
 
-function validate(root: string, target: string) {
+function validate(root: string, target: string, env = process.env) {
   const source = git(root, "rev-parse", "HEAD");
   const before = readFileSync(join(root, ".git/index"));
   const result = spawnSync(process.execPath, [validator, source, target], {
     cwd: root,
     encoding: "utf8",
+    env,
   });
   expect(readFileSync(join(root, ".git/index"))).toEqual(before);
   return result;
 }
+
+it("reads the shared tree and staged flags once and still rejects working tree edits", () => {
+  const { root, pathname } = resolvedFixture("merge");
+  const head = git(root, "rev-parse", "HEAD");
+  const trace = join(root, ".git", "transition.trace");
+  const result = validate(root, head, { ...process.env, GIT_TRACE2_EVENT: trace });
+  expect(result.status, result.stderr).toBe(0);
+  const calls = readFileSync(trace, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { event: string; argv?: string[] })
+    .flatMap((event) => (event.event === "start" && event.argv ? [event.argv] : []));
+  expect(calls.filter((args) => args.includes("ls-tree") && args.includes("-r"))).toHaveLength(1);
+  const indexReads = calls.filter(
+    (args) => args.includes("ls-files") && (args.includes("--stage") || args.includes("-v")),
+  );
+  expect(indexReads).toEqual([expect.arrayContaining(["--stage", "-v"])]);
+
+  git(root, "update-index", "--skip-worktree", pathname);
+  const hidden = validate(root, head);
+  expect(hidden.status).toBe(1);
+  expect(hidden.stderr).toContain("hidden or unsupported entries");
+  git(root, "update-index", "--no-skip-worktree", pathname);
+
+  writeFileSync(join(root, pathname), "uncommitted user work\n");
+  const dirty = validate(root, head);
+  expect(dirty.status).toBe(1);
+  expect(dirty.stderr).toContain("Working-tree entry");
+});
 
 type Case = {
   operation: "merge" | "rebase";
@@ -116,6 +146,9 @@ it.each<Case>([
   expect(result.status, result.stdout + result.stderr).toBe(fault ? 1 : 0);
   if (fault && (renamed || operation === "rebase")) {
     expect(result.stderr).toContain(`Unowned transition resolve-undo entry "${pathname}"`);
+  }
+  if (fault === "assume unchanged") {
+    expect(result.stderr).toContain("hidden or unsupported entries");
   }
   if (fault && !renamed) {
     const dirty = ["working tree", "staged", "assume unchanged"].includes(fault);

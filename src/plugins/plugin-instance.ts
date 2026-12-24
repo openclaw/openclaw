@@ -46,9 +46,10 @@ import type {
 import { createPluginReplacementReservation } from "./plugin-replacement-operation.js";
 import { PluginReferenceDiagnostics } from "./plugin-retention-diagnostics.js";
 import { mapPluginReturnPromise, resolvePluginReturnPromise } from "./plugin-return-value.js";
-import { releasePluginInstanceRegistry } from "./registry-lifecycle.js";
+import { isPluginRegistryRetired, releasePluginInstanceRegistry } from "./registry-lifecycle.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
+import { runOutsidePluginRuntimeGenerationScope } from "./runtime/generation-scope.js";
 import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-state.js";
 
 const { values: valueInstances } = pluginInstanceState;
@@ -483,15 +484,29 @@ export class PluginInstance {
     }
     const { record } = this.owner;
     const generation = getPluginRuntimeGenerationRegistry();
+    const lease = this.calls.get(token);
+    const prepared =
+      lease?.registry ?? (generation?.plugins.includes(record) ? generation : undefined);
+    const descendant = lease !== undefined && this.activeCall(current) !== undefined;
+    const fresh =
+      call !== current && !descendant && !this.consumers.has(token) && lease?.cleanup !== true;
+    const redirected = fresh && prepared !== undefined && isPluginRegistryRetired(prepared);
     const registry =
       this.consumers.get(token)?.registry ??
-      this.calls.get(token)?.registry ??
-      (generation?.plugins.includes(record) ? generation : this.owner.registry);
+      (prepared && !redirected ? prepared : this.owner.registry);
     if (!registry) {
       throw new PluginInstanceUnavailableError(record.id);
     }
+    if (redirected && lease) {
+      lease.registry = registry;
+    }
     if (held) {
       held.registry = registry;
+    }
+    if (generation && fresh && isPluginRegistryRetired(generation)) {
+      return runOutsidePluginRuntimeGenerationScope(() =>
+        withPluginRuntimePluginScope(this.runtimeScope, run, registry, call),
+      );
     }
     return withPluginRuntimePluginScope(this.runtimeScope, run, registry, call);
   }

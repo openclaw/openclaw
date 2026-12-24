@@ -88,9 +88,8 @@ then read the session at its `/chat` link, so enable it only for an agent whose
 work is meant to be public.
 
 Publication requires an app-only `bearerToken` to verify that every post in the
-thread context is public. Protected, withheld, edited, unavailable, or
-unverifiable posts block it, as does an exhausted X API budget or a change to
-the account configuration or allowlist while publication is pending. Guest
+thread context is public. Protected, edited, or unavailable posts block it, as
+does an exhausted X API budget. Guest
 mentions and forked, private, draft, incognito, and existing sessions are never
 published automatically. You can still publish with the normal sharing controls.
 
@@ -112,10 +111,7 @@ visible work sessions. Guest turns never see them.
 The agent starts each reply with `[[x_success]]` or `[[x_failure]]`; the tag is
 removed before posting. Only `[[x_success]]` replies are posted. Failure-tagged,
 untagged, and host error replies are withheld; `NO_REPLY` and empty replies are
-dropped. Queued and helper replies are also withheld if the author's access tier
-changed; these are logged with `delivery=routed` and never send a notice. Queue
-acknowledgments and steering refusal notices post without a tag. A message-tool
-draft tagged `[[x_failure]]` is refused.
+dropped. A queued reply is also withheld if the author's access changed meanwhile.
 
 Withheld replies are logged as
 `reply withheld post=<id> reason=<failure|error|unclassified> route=none`. Set
@@ -317,9 +313,6 @@ In `auto` mode, subscription failures switch to polling. In `stream` mode, a
 subscription `403` switches to polling and other setup errors stop the event
 source. A stream `401` or `403` switches either mode to polling. The channel
 status `message` names the endpoint, HTTP status, and X error.
-
-Completed post IDs are kept for up to 30 days (2,000 per account) to prevent
-duplicate turns.
 
 ## Thread context and replies
 

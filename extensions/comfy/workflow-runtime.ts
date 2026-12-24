@@ -193,7 +193,7 @@ async function loadComfyWorkflow(config: ComfyProviderConfig): Promise<ComfyWork
 
   const resolvedPath = resolveUserPath(workflowPath);
   const raw = await fs.readFile(resolvedPath, "utf8");
-  const parsed = JSON.parse(raw) as unknown;
+  const parsed = JSON.parse(raw.replace(/^\uFEFF/u, "")) as unknown;
   if (!isRecord(parsed)) {
     throw new Error(`Comfy workflow at ${resolvedPath} must be a JSON object`);
   }

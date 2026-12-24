@@ -1,6 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { emitResetCommandHooks } from "../auto-reply/reply/commands-reset-hooks.js";
+import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
+import { prepareFollowupRunOperatorAuthority } from "../auto-reply/reply/queue/lifecycle.js";
+import type { FollowupRun } from "../auto-reply/reply/queue/types.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { assignSessionOwner } from "../config/sessions/session-accessor.sqlite-owner.js";
@@ -10,12 +14,28 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { registerInternalHook, unregisterInternalHook } from "../hooks/internal-hooks.js";
-import { linkOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.worker.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import {
+  retireSessionControllerInput,
+  submitSessionControllerInput,
+} from "../sessions/session-controller.mailbox.js";
+import {
+  linkUserChannelIdentity,
+  unlinkUserChannelIdentity,
+} from "../state/user-channel-identities.js";
+import {
+  ensureOpenClawIdUserProfile,
+  linkOpenClawIdUserProfile,
+} from "../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
-import { ensureProfileForEmail } from "../state/user-profiles.js";
+import {
+  ensureProfileForEmail,
+  ensureProfileForTailscaleIdentity,
+} from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureAgentTurnPrincipal } from "./agent-turn/principal.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { setOpenClawIdOwnerAccountResolver } from "./openclaw-id/owner-account.js";
 import {
   guardBrowserChannel,
   setOpenClawIdMemberAccountLookup,
@@ -25,12 +45,17 @@ import {
 import { authorizeGatewaySessionCreation } from "./operator-role-policy.js";
 import { gatewayWithRole } from "./operator-role.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
-import { restoreScheduledAutomationOperator } from "./operator-run-recovery.js";
+import { retainGatewayOperatorRun } from "./operator-run-cancellation.js";
+import {
+  captureGatewayOperatorContinuation,
+  restoreScheduledAutomationOperator,
+} from "./operator-run-recovery.js";
 import {
   pairedOperator,
   persistDevices,
   recoveryFixture,
 } from "./operator-run-recovery.test-support.js";
+import { cronWakeHandler } from "./server-methods/cron-wake.js";
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import { recordSessionOperatorSource } from "./session-operator-sources.js";
 import { triggerSessionPatchHook } from "./session-patch-hooks.js";
@@ -381,6 +406,281 @@ it.each([
       }
     }),
 );
+
+async function roleOnlyTurn(
+  stateDir: string,
+  profileId: string,
+  auth?: NonNullable<OpenClawConfig["gateway"]>["auth"],
+  channels?: OpenClawConfig["channels"],
+  trustedProxyUser?: string,
+) {
+  const config: OpenClawConfig = {
+    channels,
+    gateway: {
+      auth,
+      openclawId: { enabled: true },
+      roles: {
+        default: "worker",
+        definitions: {
+          worker: { agents: "*", scopes: ["operator.write"], sessions: { others: "none" } },
+        },
+      },
+    },
+  };
+  setRuntimeConfigSnapshot(config);
+  setUserProfileRole(profileId, "worker");
+  const { context, target, sourceAuthority, setConfig } = await recoveryFixture(
+    stateDir,
+    profileId,
+    {
+      config: { ...config, gateway: { ...config.gateway, auth: undefined } },
+      scopes: ["operator.write"],
+      trustedProxyUser,
+    },
+  );
+  setConfig(config);
+  if (trustedProxyUser) {
+    await recordSessionOperatorSource({ ...target, authority: sourceAuthority, log });
+  }
+  return async () => {
+    const admitted = await prepareSessionPrincipalRunAuthority({
+      context,
+      profileId,
+      ...target,
+      sessionPrincipal: true,
+    });
+    admitted.release();
+    return admitted.authority.scopes;
+  };
+}
+
+it("stops role-only session turns once a person's only sign-in has ended", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const { id } = ensureOpenClawIdUserProfile(
+      { accountId: "acct", email: "person@id.example.test" },
+      {},
+    );
+    const turn = await roleOnlyTurn(stateDir, id);
+    try {
+      // OpenClaw ID is still starting, so membership is unknown rather than ended.
+      await expect(turn()).rejects.toBeInstanceOf(GatewayOperatorAccessUnavailableError);
+      setOpenClawIdMemberAccountLookup((account) => account === "acct");
+      expect(await turn()).toEqual(["operator.write"]);
+      setOpenClawIdMemberAccountLookup(() => false);
+      await expect(turn()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+      setOpenClawIdOwnerAccountResolver(() => "acct");
+      expect(await turn()).toEqual(["operator.write"]);
+      setOpenClawIdOwnerAccountResolver(undefined);
+
+      const channel = { channelId: "telegram", accountId: "default", senderId: "42" };
+      linkUserChannelIdentity(id, channel);
+      expect(await turn()).toEqual(["operator.write"]);
+      unlinkUserChannelIdentity(id, channel);
+      await expect(turn()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+    } finally {
+      setOpenClawIdMemberAccountLookup(undefined);
+      setOpenClawIdOwnerAccountResolver(undefined);
+    }
+  }));
+
+it.each([
+  ["email", () => ensureProfileForEmail("person@example.test")],
+  ["Tailscale passkey", () => ensureProfileForTailscaleIdentity({ login: "person@passkey" })],
+])("keeps role-only session turns for a former member who still has %s sign-in", (_, create) =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const { id } = create();
+    linkOpenClawIdUserProfile({ profileId: id, accountId: "acct", email: null }, {});
+    const turn = await roleOnlyTurn(stateDir, id);
+    setOpenClawIdMemberAccountLookup(() => false);
+    // A failed OpenClaw ID load must not affect another way in.
+    setOpenClawIdTunnelPrincipalLookup(
+      () => undefined,
+      () => Promise.reject(new Error("membership storage is unavailable")),
+    );
+    try {
+      expect(await turn()).toEqual(["operator.write"]);
+    } finally {
+      setOpenClawIdMemberAccountLookup(undefined);
+      setOpenClawIdTunnelPrincipalLookup(undefined);
+    }
+  }),
+);
+
+it("stops role-only session turns for a person removed from the proxy's allowed users", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const { id } = ensureProfileForEmail("Alice");
+    const allow = (
+      allowUsers: string[],
+      channels?: OpenClawConfig["channels"],
+      signedInAs?: string,
+    ) =>
+      roleOnlyTurn(
+        stateDir,
+        id,
+        {
+          mode: "trusted-proxy",
+          trustedProxy: { userHeader: "x-forwarded-user", allowUsers },
+        },
+        channels,
+        signedInAs,
+      );
+    expect(await (await allow(["Alice", "bob"]))()).toEqual(["operator.write"]);
+    expect(await (await allow([]))()).toEqual(["operator.write"]);
+    expect(await (await allow(["Alice"], undefined, "Alice"))()).toEqual(["operator.write"]);
+    const respelled = await allow(["alice"], undefined, "Alice");
+    await expect(respelled()).rejects.toMatchObject({ refusal: "requester-access-ended" });
+    const removed = await allow(["bob"]);
+    await expect(removed()).rejects.toMatchObject({ refusal: "requester-access-ended" });
+    linkUserChannelIdentity(id, { channelId: "telegram", accountId: "default", senderId: "42" });
+    expect(await removed()).toEqual(["operator.write"]);
+    for (const telegram of [{ enabled: false }, { accounts: { default: { enabled: false } } }]) {
+      const disabled = await allow(["bob"], { telegram });
+      await expect(disabled()).rejects.toMatchObject({ refusal: "requester-access-ended" });
+    }
+  }));
+
+it("starts no new work from a role-only turn after its person is removed from sign-in", () =>
+  withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async ({ stateDir }) => {
+      const { id } = ensureProfileForEmail("Alice");
+      const config = (...allowUsers: string[]): OpenClawConfig => ({
+        gateway: {
+          auth: {
+            mode: "trusted-proxy",
+            trustedProxy: { userHeader: "x-forwarded-user", allowUsers },
+          },
+          roles: {
+            default: "administrator",
+            definitions: {
+              administrator: {
+                agents: "*",
+                scopes: ["operator.admin"],
+                sessions: { others: "write" },
+              },
+            },
+          },
+        },
+      });
+      setRuntimeConfigSnapshot(config("Alice"));
+      const { context, target, sourceAuthority, setConfig } = await recoveryFixture(stateDir, id, {
+        config: config("Alice"),
+        scopes: ["operator.admin"],
+        trustedProxyUser: "Alice",
+      });
+      await recordSessionOperatorSource({ ...target, authority: sourceAuthority, log });
+      const start = async (authority: AdmittedRunOperatorAuthority, sourceTool?: string) => {
+        const client = createOperatorClient({ profileId: id, scopes: [...authority.scopes] });
+        client.internal = { operatorRunAuthority: authority };
+        const started = await retainGatewayOperatorRun({
+          client,
+          context,
+          runId: "started",
+          inputProvenance: sourceTool ? { kind: "inter_session", sourceTool } : undefined,
+        });
+        started.release();
+        return expectDefined(started.authority, "started run");
+      };
+      const wakeChat = async (authority: AdmittedRunOperatorAuthority, sessionKey: string) => {
+        const client = createOperatorClient({ profileId: id, scopes: [...authority.scopes] });
+        const operationalRunInstance = { instanceId: "waking", runId: "waking" };
+        client.internal = {
+          operatorRunAuthority: authority,
+          agentRuntimeIdentity: {
+            kind: "agentRuntime",
+            agentId: target.agentId,
+            sessionKey: target.sessionKey,
+            operationalRunInstance,
+            delegatedAuthority: {
+              kind: "local",
+              operationalRunInstance,
+              lifecycleGeneration: "waking",
+              claimId: "waking",
+            },
+          },
+        };
+        Object.assign(context, {
+          cron: {
+            getDefaultAgentId: () => target.agentId,
+            wake: async ({ captureWakeTarget }: Parameters<typeof context.cron.wake>[0]) => {
+              await captureWakeTarget?.(target.agentId, sessionKey);
+              return { ok: true };
+            },
+          },
+        });
+        const params = { mode: "now" as const, text: "wake up", sessionKey };
+        await cronWakeHandler({
+          client,
+          context,
+          params,
+          req: { type: "req", id: "wake", method: "wake", params },
+          respond: vi.fn(),
+          isWebchatConnect: () => false,
+        });
+      };
+      const wakeAgain = async (authority: AdmittedRunOperatorAuthority, sourceTool = "exec") => {
+        const run: FollowupRun = createQueueTestRun(
+          { prompt: "carry on" },
+          {
+            ...target,
+            inputProvenance: { kind: "internal_system", sourceTool },
+          },
+        );
+        run.operatorAuthority = authority;
+        run.controllerInput = submitSessionControllerInput(target.sessionKey, run, {
+          mode: "followup",
+        });
+        try {
+          await prepareFollowupRunOperatorAuthority(run, context);
+        } finally {
+          retireSessionControllerInput(run.controllerInput);
+        }
+      };
+      const useNodeOrAsk = async (authority: AdmittedRunOperatorAuthority) => {
+        const client = createOperatorClient({ profileId: id, scopes: [...authority.scopes] });
+        client.internal = { operatorRunAuthority: authority };
+        (await captureGatewayOperatorContinuation({ client, context }))?.release();
+      };
+      const turn = await prepareSessionPrincipalRunAuthority({
+        context,
+        profileId: id,
+        ...target,
+        sessionPrincipal: true,
+      });
+      turn.release();
+      const worker = await start(turn.authority);
+
+      const typed = expectDefined(sourceAuthority, "typed turn");
+      await wakeAgain(turn.authority);
+      await wakeAgain(typed);
+      setConfig(config("bob"));
+      await expect(wakeAgain(typed)).rejects.toMatchObject({ refusal: "requester-access-ended" });
+      for (const sourceTool of ["exec", "session_goal_continue", "tool_handoff"]) {
+        await expect(wakeAgain(turn.authority, sourceTool)).rejects.toMatchObject({
+          refusal: "requester-access-ended",
+        });
+      }
+      for (const sourceTool of ["cron", "task"]) {
+        await wakeAgain(turn.authority, sourceTool);
+      }
+      for (const running of [turn.authority, worker]) {
+        for (const newWork of [undefined, "sessions_send", "exec_approval_followup"]) {
+          await expect(start(running, newWork)).rejects.toMatchObject({
+            refusal: "requester-access-ended",
+          });
+        }
+        expect((await start(running, "subagent_announce")).grant.owner).toBe(true);
+        for (const chat of ["agent:main:other", target.sessionKey]) {
+          await expect(wakeChat(running, chat)).rejects.toMatchObject({
+            refusal: "requester-access-ended",
+          });
+        }
+        await useNodeOrAsk(running);
+      }
+      setConfig(config("Alice", "bob"));
+      expect((await start(worker)).grant.owner).toBe(true);
+    },
+  ));
 
 it("saves a v2 member's automation source without scopes and keeps their own", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {

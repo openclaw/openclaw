@@ -1,5 +1,9 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import {
+  isPendingChatRecovery,
+  markPendingChatRecovery,
+} from "../infra/operator-authority-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
@@ -8,10 +12,9 @@ import {
   assertAgentDatabaseAdmitted,
   readAgentDatabaseAdmissionRefusal,
 } from "./agent-database-admission.js";
-import {
-  isExecResultHandoff,
-  type AgentDatabasePreparation,
-  type AgentInputRecoveryAdmission,
+import type {
+  AgentDatabasePreparation,
+  AgentInputRecoveryAdmission,
 } from "./agent-database-preparation-context.js";
 import type { PendingAgentDatabaseRecovery } from "./agent-database-startup.types.js";
 
@@ -51,7 +54,7 @@ export function createAgentDatabaseStartupObservation(
         return undefined;
       }
       const signal = options.signal ? AbortSignal.any([lifetime, options.signal]) : lifetime;
-      const waitForInputs = () => {
+      const waitForInputs = (): Promise<void> | undefined => {
         const recovery = options.forInput ? inputs.get(key) : undefined;
         const sessionKey = options.sessionKey
           ? normalizeSessionKeyPreservingOpaquePeerIds(options.sessionKey)
@@ -68,19 +71,24 @@ export function createAgentDatabaseStartupObservation(
               signal,
             ).then(async () => {
               const resume = sessionKey ? recovery.deferred?.get(sessionKey) : undefined;
-              if (resume) {
-                const replay = resume().then(() => retireWhenComplete(key, recovery));
-                await racePromiseWithAbortSignal(replay, signal);
-              }
-              // A saved message behind a command cannot be admitted until that handoff finishes.
-              const waiting =
-                sessionKey && !isExecResultHandoff(sessionKey)
-                  ? recovery.deferred?.waiting?.get(sessionKey)
-                  : undefined;
-              if (waiting) {
-                const failure = await racePromiseWithAbortSignal(waiting, signal);
-                if (failure) {
-                  throw failure.error;
+              if (sessionKey && resume) {
+                const replay = resume().then(
+                  () => retireWhenComplete(key, recovery),
+                  (error: unknown) => {
+                    if (resume.settled && recovery.deferred?.get(sessionKey) === resume) {
+                      markPendingChatRecovery(error);
+                    }
+                    throw error;
+                  },
+                );
+                try {
+                  await racePromiseWithAbortSignal(replay, signal);
+                } catch (error) {
+                  if (!resume.settled || !options.waitForAccess || !isPendingChatRecovery(error)) {
+                    throw error;
+                  }
+                  await racePromiseWithAbortSignal(resume.settled, signal);
+                  await waitForInputs();
                 }
               }
             })

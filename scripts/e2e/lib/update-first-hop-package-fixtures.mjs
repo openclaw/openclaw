@@ -78,9 +78,23 @@ export function inspectFirstHopSource(packageRoot, tarball, options = {}) {
   if (options.version && (!release || release.integrity !== integrity)) {
     throw new Error(`first-hop source integrity mismatch for ${options.version}`);
   }
-  const manifest = JSON.parse(
-    execFileSync("tar", ["-xOf", tarball, "package/package.json"], { encoding: "utf8" }),
-  );
+  let manifest;
+  if (options.version && options.metadataDir) {
+    fs.mkdirSync(options.metadataDir);
+    execFileSync("tar", [
+      "-xzf",
+      tarball,
+      "-C",
+      options.metadataDir,
+      "package/package.json",
+      "package/dist/build-info.json",
+    ]);
+    manifest = readJson(path.join(options.metadataDir, "package/package.json"));
+  } else {
+    manifest = JSON.parse(
+      execFileSync("tar", ["-xOf", tarball, "package/package.json"], { encoding: "utf8" }),
+    );
+  }
   if (releases.some((entry) => entry.version === manifest.version) && !release) {
     throw new Error(`first-hop source integrity mismatch for ${manifest.version}`);
   }
@@ -343,10 +357,24 @@ export function packFirstHopUpdateFixture(
   outputTarball,
   sequence = 0,
   targetVersion = "",
+  originalMetadataDir = "",
 ) {
   return {
     method: "candidate-same-schema-first-hop-fixture",
     ...packTransformedFixture(candidateTarball, outputTarball, (root, sourceVersion) => {
+      if (originalMetadataDir) {
+        fs.mkdirSync(path.join(originalMetadataDir, "dist"), { recursive: true });
+        for (const file of [
+          "package.json",
+          "dist/build-info.json",
+          PACKED_UPDATE_COMPAT_INVENTORY,
+        ]) {
+          const source = path.join(root, file);
+          if (file !== PACKED_UPDATE_COMPAT_INVENTORY || fs.existsSync(source)) {
+            fs.copyFileSync(source, path.join(originalMetadataDir, file));
+          }
+        }
+      }
       stampFixtureVersion(root, targetVersion || futureFixtureVersion(sourceVersion, sequence));
     }),
   };
@@ -361,12 +389,25 @@ function packNegativeUpdateFixture(candidateTarball, outputTarball, expectedMiss
   };
 }
 
-export function packFutureUpdateFixture(candidateTarball, outputTarball, sequence = 0) {
+export function packFutureUpdateFixture(
+  candidateTarball,
+  outputTarball,
+  sequence = 0,
+  diagnosticsDir = "",
+) {
   return {
     method: "candidate-same-schema-self-update-fixture",
-    ...packTransformedFixture(candidateTarball, outputTarball, (root) =>
-      markFutureUpdateFixture(root, sequence),
-    ),
+    ...packTransformedFixture(candidateTarball, outputTarball, (root) => {
+      const buildInfo = path.join(root, "dist/build-info.json");
+      if (diagnosticsDir) {
+        fs.copyFileSync(buildInfo, path.join(diagnosticsDir, "candidate-build-info.json"));
+      }
+      const details = markFutureUpdateFixture(root, sequence);
+      if (diagnosticsDir) {
+        fs.copyFileSync(buildInfo, path.join(diagnosticsDir, "future-build-info.json"));
+      }
+      return details;
+    }),
   };
 }
 
@@ -446,7 +487,7 @@ export function packFuturePluginFixture(
 }
 
 function main() {
-  const [mode, packageRoot, outputTarball, sequence] = process.argv.slice(2);
+  const [mode, packageRoot, outputTarball, sequence, originalMetadataDir] = process.argv.slice(2);
   if (mode === "pack-filename" && packageRoot) {
     const entries = resolveNpmJsonEntries(readJson(packageRoot));
     const entry = entries[0];
@@ -474,6 +515,7 @@ function main() {
       `${JSON.stringify(
         inspectFirstHopSource(packageRoot, outputTarball, {
           version: sequence || undefined,
+          metadataDir: process.argv[6],
           expectedMissingChunk: sequence
             ? undefined
             : process.env.OPENCLAW_UPDATE_FIRST_HOP_EXPECTED_MISSING_CHUNK,
@@ -485,9 +527,11 @@ function main() {
     return;
   }
   const packers = {
-    "first-hop-tarball": packFirstHopUpdateFixture,
+    "first-hop-tarball": (source, output, fixtureSequence) =>
+      packFirstHopUpdateFixture(source, output, fixtureSequence, "", originalMetadataDir),
     "negative-tarball": packNegativeUpdateFixture,
-    "future-tarball": packFutureUpdateFixture,
+    "future-tarball": (source, output, fixtureSequence) =>
+      packFutureUpdateFixture(source, output, fixtureSequence, process.argv[6]),
     "unsupported-admission-tarball": packUnsupportedAdmissionFixture,
     "future-plugin-tarball": packFuturePluginFixture,
     "future-runtime-tarball": (source, output, fixtureSequence) =>

@@ -8,7 +8,10 @@ import {
 export type DeferredShellOutcome =
   | { kind: "not-dispatched" }
   | { kind: "exited"; exitCode: number };
-export type RecordDeferredShellOutcome = (outcome: DeferredShellOutcome) => Promise<void>;
+export type RecordDeferredShellOutcome = (
+  outcome: DeferredShellOutcome,
+  options?: { requireAdmittingWriter: true },
+) => Promise<void>;
 export type ShellCallReceipt = {
   runId: string;
   callId: string;

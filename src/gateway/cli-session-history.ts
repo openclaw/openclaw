@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readClaudeReplyContent } from "../agents/cli-output-claude-content.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -20,7 +22,10 @@ import {
   isPreSessionStartAssistantMessage,
 } from "./chat-display-projection.history.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
-import type { CliHistoryIndex } from "./cli-session-history-index-policy.js";
+import {
+  resolveImportedExternalIdentityKey,
+  type CliHistoryIndex,
+} from "./cli-session-history-index-policy.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import {
   resolveClaudeCliHistorySource,
@@ -71,6 +76,91 @@ function retire(identity: string): void {
   indexes.delete(identity);
   cached.release();
   cached.index.close();
+}
+
+function nativeAnswerCoverage() {
+  const groups = new Map<string, { indices: number[]; whole: string; tail?: string }>();
+  const covered = new Map<number, number>();
+  const hash = (text: string) => createHash("sha256").update(text, "utf16le");
+  let current:
+    | {
+        responseId: string;
+        key: string;
+        indices: number[];
+        text: string;
+        thinking: boolean;
+        prefix?: ReturnType<typeof hash>;
+      }
+    | undefined;
+  const flush = (end: number) => {
+    if (current && current.indices.length && current.indices[0]! < end) {
+      const { indices, text, prefix } = current;
+      const tail = hash(text.trimEnd()).digest("hex");
+      groups.set(current.key, {
+        indices,
+        whole: prefix ? prefix.update(text.trimEnd(), "utf16le").digest("hex") : tail,
+        tail: current.thinking ? undefined : tail,
+      });
+    }
+    current = undefined;
+  };
+  return {
+    covered,
+    flush,
+    observe(message: Record<string, unknown>, responseId: string | undefined, index: number) {
+      const key = resolveImportedExternalIdentityKey(asOptionalRecord(message["__openclaw"]));
+      if (!responseId || !key || message.role !== "assistant") {
+        flush(index - 1);
+        return;
+      }
+      const { text, thinking, supported } = readClaudeReplyContent(message.content);
+      if (current?.responseId !== responseId) {
+        flush(index - 1);
+      }
+      if (!supported || !text) {
+        if (current && supported && thinking) {
+          current.key = key;
+        } else {
+          flush(index - 1);
+        }
+        return;
+      }
+      if (current) {
+        current.prefix = current.prefix?.update(current.text, "utf16le") ?? hash(current.text);
+        current.key = key;
+        current.text = text;
+        current.thinking = thinking;
+      } else {
+        current = { responseId, key, indices: [], text, thinking };
+      }
+      if (!thinking) {
+        current.indices.push(index);
+      }
+    },
+    match(message: unknown, localId: number) {
+      if (!groups.size) {
+        return;
+      }
+      const row = asOptionalRecord(message);
+      if (row?.role !== "assistant") {
+        return;
+      }
+      const key = resolveImportedExternalIdentityKey(asOptionalRecord(row["__openclaw"]));
+      const group = key ? groups.get(key) : undefined;
+      const source = group && readClaudeReplyContent(row.content);
+      if (!group || !source?.text || !source.supported || source.thinking) {
+        return;
+      }
+      const digest = hash(source.text.trimEnd()).digest("hex");
+      if (digest === group.whole) {
+        for (const index of group.indices) {
+          covered.set(index, localId);
+        }
+      } else if (digest === group.tail) {
+        covered.set(group.indices.at(-1)!, localId);
+      }
+    },
+  };
 }
 
 export async function prepareCliSessionHistoryReader(
@@ -149,16 +239,21 @@ export async function prepareCliSessionHistoryReader(
         ? new MemoryCliSessionHistoryIndex()
         : new CliSessionHistoryIndex();
     try {
+      const coverage = nativeAnswerCoverage();
       const complete = await visitClaudeCliSessionMessages(
         source[0],
         native,
-        (message) => index.appendImported(message),
+        (message, responseId) => {
+          coverage.observe(message, responseId, index.importedCount);
+          index.appendImported(message);
+        },
         source[2],
       );
       if (!complete || !index.importedCount) {
         index.close();
         return undefined;
       }
+      coverage.flush(index.importedCount - 1);
       let beforeSeq: number | undefined;
       let readWindow: TranscriptReadWindow | undefined;
       let displaySource: string | undefined;
@@ -170,6 +265,7 @@ export async function prepareCliSessionHistoryReader(
         if (seq === undefined) {
           throw new Error("Indexed CLI history requires a canonical source sequence");
         }
+        coverage.match(message, seq - 1);
         return { message, seq };
       };
       for (;;) {
@@ -221,7 +317,7 @@ export async function prepareCliSessionHistoryReader(
       }
       const currentSource = await resolveClaudeCliHistorySource(native);
       await assertCurrent();
-      index.finish();
+      index.finish(coverage.covered);
       if (activeSource && revision?.database && currentSource?.[1] === source[1]) {
         cached = {
           database: revision?.database,
