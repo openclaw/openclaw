@@ -1622,6 +1622,14 @@ it.skipIf(!connection)("requires sync on retry even after removing the staged di
       const saved = await withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded));
       expect(saved.cleanupWarnings).toEqual([expect.stringContaining("ENOTSUP")]);
       expect(saved.changes).not.toContainEqual(expect.stringContaining("Removed pre-migration"));
+      expect(
+        (
+          await seeded.client.query(
+            "SELECT obj_description(to_regnamespace($1), 'pg_namespace')::json #>> '{openclawCapture,storeId}' AS owner",
+            [old.schema],
+          )
+        ).rows,
+      ).toEqual([{ owner: seeded.storeId }]);
       await expect(
         pruneOrphanedPostgresCaptures(seeded.client, {
           namespace: seeded.namespace,
@@ -1719,6 +1727,32 @@ it.skipIf(!connection)(
       expect(await present(staged)).toBe(false);
       expect(await schemaExists(seeded.client, old.schema)).toBe(false);
     }),
+);
+
+it.skipIf(!connection)("keeps an unverified staged capture unmarked until the anchor matches", () =>
+  withSeededWorkboard(async (seeded) => {
+    const old = await captureDoctorServer(seeded);
+    const staged = expectedRetirementPath(old.directory, old.schema);
+    await fs.rename(old.directory, staged);
+    const anchor = path.join(staged, "anchor.sqlite");
+    const original = await fs.readFile(anchor);
+    await fs.appendFile(anchor, "changed");
+    const saved = await captureDoctorServer(seeded);
+    expect(await schemaExists(seeded.client, old.schema)).toBe(true);
+    expect(saved.cleanupWarnings).toEqual([expect.stringContaining(staged)]);
+    expect(
+      (
+        await seeded.client.query(
+          "SELECT obj_description(to_regnamespace($1), 'pg_namespace')::json #>> '{openclawCapture,retiring}' AS retiring",
+          [old.schema],
+        )
+      ).rows,
+    ).toEqual([{ retiring: null }]);
+    expect((await fs.readdir(staged)).toSorted()).toEqual(["anchor.sqlite", "manifest.json"]);
+    await fs.writeFile(anchor, original);
+    expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
+    expect(await schemaExists(seeded.client, old.schema)).toBe(false);
+  }),
 );
 
 it.skipIf(!connection)("finishes a partially removed retired capture on retry", () =>
@@ -1966,7 +2000,14 @@ it.skipIf(!connection)(
       "openclaw.sqlite.pre-startup-migration-",
     );
     const stagedId = randomUUID();
+    const markedId = randomUUID();
     const predecessorId = randomUUID();
+    const predecessorStore = randomUUID();
+    const ids: Record<string, string> = {
+      staged: stagedId,
+      marked: markedId,
+      predecessor: predecessorId,
+    };
     const staged = expectedRetirementPath(`${prefix}${stagedId}.postgres.bak`, schemas.staged);
     const storeId = randomUUID();
     await admin.connect();
@@ -1983,15 +2024,16 @@ it.skipIf(!connection)(
         const marker = JSON.stringify({
           openclawCapture: {
             prefixHash: createHash("sha256").update(prefix).digest("hex"),
-            captureId:
-              kind === "staged" ? stagedId : kind === "predecessor" ? predecessorId : randomUUID(),
-            ...(kind === "marked" || kind === "predecessor" ? { retiring: true } : {}),
+            captureId: ids[kind] ?? randomUUID(),
+            ...(["staged", "marked", "predecessor"].includes(kind)
+              ? { retiring: true, storeId: kind === "predecessor" ? predecessorStore : storeId }
+              : {}),
           },
         });
         await admin.query(`CREATE SCHEMA "${schema}" AUTHORIZATION "${owner}";
         CREATE TABLE "${schema}".openclaw_schema_meta (store_id text);
         ALTER TABLE "${schema}".openclaw_schema_meta OWNER TO "${owner}";
-        INSERT INTO "${schema}".openclaw_schema_meta VALUES ('${kind === "predecessor" ? randomUUID() : storeId}');
+        INSERT INTO "${schema}".openclaw_schema_meta VALUES ('${kind === "predecessor" ? predecessorStore : storeId}');
         COMMENT ON SCHEMA "${schema}" IS '${marker}'`);
       }
       await fs.mkdir(staged);
@@ -2054,6 +2096,18 @@ it.skipIf(!connection)(
       expect(await fs.readFile(manifest, "utf8")).toBe("retained");
       expect(await schemaExists(admin, schemas.staged)).toBe(true);
       expect(await schemaExists(admin, schemas.marked)).toBe(true);
+      await admin.query(
+        `BEGIN; LOCK TABLE "${schemas.marked}".openclaw_schema_meta, "${schemas.predecessor}".openclaw_schema_meta IN ACCESS EXCLUSIVE MODE`,
+      );
+      try {
+        warn.mockClear();
+        await expect(reclaim()).resolves.toEqual([]);
+        expect(warn).toHaveBeenCalledOnce();
+        expect(warn.mock.calls[0]?.[0]).toContain(markedId);
+        expect(warn.mock.calls[0]?.[0]).not.toContain(predecessorId);
+      } finally {
+        await admin.query("ROLLBACK");
+      }
       await admin.query(`ALTER ROLE "${runtime}" CONNECTION LIMIT 2`);
       warn.mockClear();
       expect((await reclaim(new AbortController().signal)).toSorted()).toEqual(

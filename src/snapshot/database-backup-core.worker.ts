@@ -322,11 +322,29 @@ export class PostgresRetirementDeferredError extends Error {
   }
 }
 
-async function shouldReportDeferredCapture(
+async function matchesCaptureFiles(
+  capturePath: string,
+  directory: string,
+  schema: string,
+  storeId: string,
+) {
+  const envelope = await readSnapshotExportEnvelope(capturePath, path.basename(directory));
+  return (
+    envelope.engine === "postgres" &&
+    envelope.manifest.schema === schema &&
+    envelope.manifest.source.storeId === storeId &&
+    isDeepStrictEqual(
+      envelope.manifest.artifacts["anchor.sqlite"],
+      await artifact(path.join(capturePath, "anchor.sqlite")),
+    )
+  );
+}
+
+async function matchesDeferredStore(
   client: Client,
   schema: string,
   storeId: string,
-  reportIfLocked: boolean,
+  markedStoreId: unknown,
   capturePath: string | undefined,
   directory: string,
 ) {
@@ -344,23 +362,12 @@ async function shouldReportDeferredCapture(
   } finally {
     await client.query("ROLLBACK");
   }
-  if (!capturePath) {
-    return reportIfLocked;
+  if (typeof markedStoreId === "string") {
+    return markedStoreId === storeId;
   }
-  try {
-    const envelope = await readSnapshotExportEnvelope(capturePath, path.basename(directory));
-    return (
-      envelope.engine === "postgres" &&
-      envelope.manifest.schema === schema &&
-      envelope.manifest.source.storeId === storeId &&
-      isDeepStrictEqual(
-        envelope.manifest.artifacts["anchor.sqlite"],
-        await artifact(path.join(capturePath, "anchor.sqlite")),
-      )
-    );
-  } catch {
-    return reportIfLocked;
-  }
+  return capturePath
+    ? matchesCaptureFiles(capturePath, directory, schema, storeId).catch(() => undefined)
+    : undefined;
 }
 
 async function assertCaptureHasNoExternalDependents(client: Client, schema: string) {
@@ -538,18 +545,18 @@ export async function pruneOrphanedPostgresCaptures(
       }
       const automatic = Boolean(params.selected || pending) || capture.retiring === true;
       if (manualOnly && (existing || automatic)) {
-        const reportIfLocked = manualOnly === "update" && !singleConnection;
-        if (
-          await shouldReportDeferredCapture(
-            client,
-            schema,
-            params.storeId,
-            reportIfLocked,
-            (existing ?? pending)?.isDirectory() ? cleanupTarget : undefined,
-            directory,
-          )
-        ) {
+        const matches = await matchesDeferredStore(
+          client,
+          schema,
+          params.storeId,
+          capture.retiring === true ? capture.storeId : undefined,
+          (existing ?? pending)?.isDirectory() ? cleanupTarget : undefined,
+          directory,
+        );
+        if (matches) {
           deferred.add(existing && params.retained ? path.dirname(directory) : cleanupTarget);
+        } else if (matches === undefined && manualOnly === "update" && !singleConnection) {
+          deferred.add(`${cleanupTarget} (store identity unavailable)`);
         }
         continue;
       }
@@ -578,11 +585,19 @@ export async function pruneOrphanedPostgresCaptures(
           if (pending && !pending.isDirectory()) {
             throw new Error(`Unexpected PostgreSQL retirement path: ${retired}`);
           }
+          if (
+            pending &&
+            capture.retiring !== true &&
+            ((await fs.readdir(retired)).includes(".pending") ||
+              !(await matchesCaptureFiles(retired, directory, schema, params.storeId)))
+          ) {
+            throw new Error("Staged PostgreSQL recovery files do not match the marked capture");
+          }
           await syncPostgresCaptureParent(parent);
           if (capture.retiring !== true) {
             const retirementNote = JSON.stringify({
               ...marker,
-              openclawCapture: { ...capture, retiring: true },
+              openclawCapture: { ...capture, retiring: true, storeId: params.storeId },
             });
             await commit(automatic, () =>
               client.query(
