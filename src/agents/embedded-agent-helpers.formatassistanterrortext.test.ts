@@ -1,3 +1,5 @@
+import { projectProviderError } from "@openclaw/ai/internal/shared";
+import { APIError } from "openai/core/error";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
@@ -191,6 +193,24 @@ describe("formatAssistantErrorText", () => {
     });
     expect(result).not.toContain("/think minimal");
   });
+
+  it.each([
+    [400, "reasoning.summary", 0, false],
+    [503, "reasoning.effort", 0, false],
+    [400, "reasoning.effort", 5_000, true],
+  ] as const)(
+    "uses the final proxy failure for visible effort advice (%i, %s, %i trace characters)",
+    (status, param, length, expected) => {
+      const error = {
+        trace: "x".repeat(length),
+        attempts: [{ status, details: { error: { message: "Reasoning is required.", param } } }],
+      };
+      const failure = projectProviderError(new APIError(400, error, undefined, new Headers()));
+      const text = formatUserFacingAssistantErrorText(makeAssistantMessageFixture(failure));
+      expect(text.trim()).not.toBe("");
+      expect(text.includes("/think minimal")).toBe(expected);
+    },
+  );
 
   it("returns a reasoning-required message for mandatory reasoning endpoint errors", () => {
     const msg = makeAssistantError(
