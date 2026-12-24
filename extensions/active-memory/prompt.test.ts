@@ -4,7 +4,9 @@ import { normalizeActiveSummary } from "./prompt.js";
 describe("normalizeActiveSummary", () => {
   it.each([
     "The search returned unrelated notes. NONE",
-    "I found only an old preference\r\n  NONE.  ",
+    "I found only an old preference.\r\n  NONE.  ",
+    'The only note says "prefers aisle seats."\n\nNONE',
+    "搜索结果与问题无关。\nNONE",
     "The notes do not help. **NONE**",
     "The notes do not help.\n\n`NONE`",
     "The notes do not help.\n*NONE*.",
@@ -22,8 +24,12 @@ describe("normalizeActiveSummary", () => {
     "Fallback values: NONE",
     "The file is named profile.NONE",
     "Remaining allergies: none.",
+    "The user is allergic to peanuts.\n\nKnown medication allergies:\nNONE",
+    "User prefers window seats. Dietary restrictions? NONE.",
+    "The user is allergic to peanuts.\n\n## Medication allergies\n\nNONE",
+    "Medication allergies on file:\n1. NONE",
   ])("preserves a memory that mentions none: %s", (summary) => {
-    expect(normalizeActiveSummary(summary)).toBe(summary);
+    expect(normalizeActiveSummary(summary)).toBe(summary.replace(/\s+/g, " "));
   });
 
   it.each([

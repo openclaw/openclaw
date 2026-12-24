@@ -259,12 +259,15 @@ const ASSISTANT_CHITCHAT_PATTERNS = [
   /^(?:当前模型|当前日期|当前时间|今天).{0,100}(?:帮助|请|如果)/u,
 ];
 
+const EXPLAINED_DECLINE_PATTERN =
+  /(?:^|(?<!(?:^|\n)\s*\d+)[.!。！]["'”’)\]]*\s+)([*_`]*)NONE[.!:]?\1[.!]?$/u;
+
 export function normalizeActiveSummary(rawReply: string): string | null {
   const trimmed = rawReply.trim();
   const singleLine = trimmed.replace(/\s+/g, " ");
   if (
     NO_RECALL_VALUES.has(singleLine.toLowerCase()) ||
-    /(?:^|\n[ \t]*|[.!?]\s+)([*_`]*)NONE[.!:]?\1[.!]?$/u.test(trimmed) ||
+    EXPLAINED_DECLINE_PATTERN.test(trimmed) ||
     TIMEOUT_BOILERPLATE_PATTERNS.some((pattern) => pattern.test(singleLine)) ||
     ASSISTANT_CHITCHAT_PATTERNS.some((pattern) => pattern.test(singleLine))
   ) {
