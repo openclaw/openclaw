@@ -27,7 +27,6 @@ import {
   checkGatewayInstallationReplacement,
   registerGatewayInstallationReplacementHandler,
 } from "../gateway/stale-install.js";
-import type * as UpdateNotices from "../gateway/update-run-notice.runtime.js";
 import * as watcherModule from "../gateway/update-run-watcher.js";
 import * as windowsBoot from "../gateway/windows-boot-plugin-command.js";
 import * as resourceProfile from "../infra/gateway-resource-profile.js";
@@ -105,8 +104,7 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
     },
   };
 });
-vi.mock("../gateway/update-run-notice.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof UpdateNotices>()),
+vi.mock("../gateway/update-run-notice.runtime.js", () => ({
   notifyUpdateRunPhase: async (run: { runId: string; phase: string; status: string }) => {
     notices.push({ runId: run.runId, kind: run.phase, status: run.status });
   },
