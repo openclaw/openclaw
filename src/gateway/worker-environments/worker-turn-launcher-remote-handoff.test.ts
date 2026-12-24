@@ -14,7 +14,6 @@ import {
 } from "../../agents/test-helpers/agent-message-fixtures.js";
 import {
   getReplyPayloadMetadata,
-  isHostNoticePayload,
   setReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
@@ -241,7 +240,10 @@ describe("worker turn launcher remote handoff", () => {
     ]);
     const [deliveredReply, notice] = result.payloads ?? [];
     expect(getReplyPayloadMetadata(deliveredReply!)).toEqual({ assistantMessageIndex: 0 });
-    expect(isHostNoticePayload(notice!)).toBe(true);
+    expect(getReplyPayloadMetadata(notice!)).toEqual({
+      hostNotice: true,
+      workspaceConflictNotice: true,
+    });
     await waitForSessionRunEnd(SESSION_ID, null);
     expect((await SessionManager.openAsync(parentTarget)).getPersistedEntries()).toEqual(
       parentEntries,

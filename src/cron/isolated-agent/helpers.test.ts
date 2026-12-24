@@ -39,6 +39,35 @@ describe("cron delivery outcomes", () => {
     });
   });
 
+  it("reports the reply or failure ahead of a trailing workspace conflict notice", () => {
+    const notice = setReplyPayloadMetadata(
+      { text: "Workspace conflict" },
+      { hostNotice: true, workspaceConflictNotice: true },
+    );
+    const reply = { text: "Scheduled result" };
+    const completed = resolveCronPayloadOutcome({ payloads: [reply, notice] });
+    expect(completed.summary).toBe("Scheduled result");
+    expect(completed.outputText).toBe("Scheduled result");
+    expect(completed.deliveryPayloads).toEqual([reply, notice]);
+
+    const failed = resolveCronPayloadOutcome({
+      payloads: [{ text: "Scheduled job failed", isError: true }, notice],
+    });
+    expect(failed.hasFatalErrorPayload).toBe(true);
+    expect(failed.outputText).toBe("Scheduled job failed");
+
+    const warning = setReplyPayloadMetadata(
+      { text: "Step failed", isError: true },
+      { nonTerminalToolErrorWarning: true },
+    );
+    const recovered = resolveCronPayloadOutcome({
+      payloads: [warning, notice],
+      finalAssistantVisibleText: "Scheduled result",
+    });
+    expect(recovered.deliveryPayloads).toEqual([warning, notice]);
+    expect(resolveCronPayloadOutcome({ payloads: [notice] }).deliveryPayloads).toEqual([notice]);
+  });
+
   it("keeps media visible even when its text is a silent acknowledgement", () => {
     const payload = { text: "NO_REPLY", mediaUrl: "https://example.com/update.png" };
     const outcome = resolveCronPayloadOutcome({ payloads: [payload] });

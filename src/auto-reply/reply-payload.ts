@@ -322,6 +322,7 @@ export type ReplyPayloadMetadata = {
   toolErrorWarning?: { toolName: string };
   nonTerminalToolErrorWarning?: boolean;
   hostNotice?: true;
+  workspaceConflictNotice?: true;
   modelFallbackNotice?: true;
   queueAdmissionNotice?: true | "queued" | "stuck";
 };
@@ -546,6 +547,10 @@ export function isHostNoticePayload(payload: ReplyPayload): boolean {
     isReplyPayloadStatusNotice(payload) ||
     getReplyPayloadMetadata(payload)?.hostNotice === true
   );
+}
+
+export function isWorkspaceConflictNotice(payload: object | null | undefined): boolean {
+  return Boolean(payload && getReplyPayloadMetadata(payload)?.workspaceConflictNotice);
 }
 
 export const isReplyPayloadTerminalContent = (payload: ReplyPayload): boolean => {

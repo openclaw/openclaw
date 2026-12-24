@@ -678,6 +678,9 @@ export async function executeRemoteExecTurn(params: {
       },
     }),
   ).catch(() => undefined);
-  const notice = setReplyPayloadMetadata({ text: workspaceConflict.summary }, { hostNotice: true });
+  const notice = setReplyPayloadMetadata(
+    { text: workspaceConflict.summary },
+    { hostNotice: true, workspaceConflictNotice: true },
+  );
   return { ...result, payloads: [...(result.payloads ?? []), notice] };
 }

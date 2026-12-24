@@ -1,7 +1,11 @@
 import type { McpConnectAction } from "../../agents/mcp-connect-action.js";
 import type { McpAppChannelView } from "../../agents/mcp-ui-resource.js";
 import { materializeMcpAppChannelPresentation } from "../../gateway/mcp-app-channel-action.js";
-import { copyReplyPayloadMetadata, isReplyPayloadTerminalContent } from "../reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  isReplyPayloadTerminalContent,
+  isWorkspaceConflictNotice,
+} from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 
 function attachChannelPresentation(
@@ -12,6 +16,7 @@ function attachChannelPresentation(
     (payload) =>
       Boolean(payload.text?.trim()) &&
       payload.isError !== true &&
+      !isWorkspaceConflictNotice(payload) &&
       isReplyPayloadTerminalContent(payload),
   );
   if (index < 0) {

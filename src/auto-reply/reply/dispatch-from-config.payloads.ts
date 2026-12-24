@@ -11,6 +11,7 @@ import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   isReplyPayloadStatusNotice,
+  isWorkspaceConflictNotice,
   type ReplyPayload,
 } from "../reply-payload.js";
 import { prepareReplyPayloadForDispatcher } from "./reply-dispatcher.js";
@@ -117,7 +118,7 @@ export async function maybeApplyTtsToReplyPayload(
     Awaited<ReturnType<typeof ttsRuntimeLoader.load>>["maybeApplyTtsToPayload"]
   >[0] & { preparedTtsPreferences: PreparedTtsPreferences },
 ) {
-  if (isReplyPayloadStatusNotice(params.payload)) {
+  if (isReplyPayloadStatusNotice(params.payload) || isWorkspaceConflictNotice(params.payload)) {
     return params.payload;
   }
   if (

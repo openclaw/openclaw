@@ -57,6 +57,7 @@ it.each([
       { text: "progress", isStatusNotice: true },
       { text: "First answer" },
       finalReply,
+      setReplyPayloadMetadata({ text: "Workspace conflict" }, { workspaceConflictNotice: true }),
     ];
     const payloads =
       kind === "app" ? attachApp(input, "telegram") : attachConnect({ payloads: input, action });

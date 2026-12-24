@@ -10,6 +10,7 @@ import {
 import { isExecLikeToolName } from "../../agents/tool-error-summary.js";
 import {
   getReplyPayloadMetadata,
+  isWorkspaceConflictNotice,
   setReplyPayloadMetadata,
   shouldSuppressReasoningPayload,
   type ReplyPayload,
@@ -167,12 +168,14 @@ export function resolveCronPayloadOutcome(params: {
   preferFinalAssistantVisibleText?: boolean;
   terminalReplyDisposition?: "visible" | "silent" | "empty";
 }): CronPayloadOutcome {
-  const fallbackOutputText = pickLastNonEmptyTextFromPayloads(params.payloads);
+  const agentPayloads = params.payloads.filter((payload) => !isWorkspaceConflictNotice(payload));
+  const outcomePayloads = agentPayloads.length > 0 ? agentPayloads : params.payloads;
+  const fallbackOutputText = pickLastNonEmptyTextFromPayloads(outcomePayloads);
   const fallbackSummary = pickSummaryFromOutput(fallbackOutputText);
   const deliveryPayload =
-    params.payloads.findLast((payload) => !payload?.isError && isDeliverablePayload(payload)) ??
-    params.payloads.findLast(isDeliverablePayload);
-  const successfulDeliveryPayloads = params.payloads.filter(
+    outcomePayloads.findLast((payload) => !payload?.isError && isDeliverablePayload(payload)) ??
+    outcomePayloads.findLast(isDeliverablePayload);
+  const successfulDeliveryPayloads = outcomePayloads.filter(
     (payload) => payload != null && payload.isError !== true && isDeliverablePayload(payload),
   );
   const selectedDeliveryPayloads = successfulDeliveryPayloads.length
@@ -180,26 +183,29 @@ export function resolveCronPayloadOutcome(params: {
     : deliveryPayload
       ? [deliveryPayload]
       : [];
+  selectedDeliveryPayloads.push(
+    ...params.payloads.filter((payload) => !outcomePayloads.includes(payload)),
+  );
   const deliveryPayloadHasStructuredContent = payloadHasStructuredDeliveryContent(deliveryPayload);
-  const lastErrorPayloadIndex = params.payloads.findLastIndex(
+  const lastErrorPayloadIndex = outcomePayloads.findLastIndex(
     (payload) => payload?.isError === true,
   );
-  const lastTextErrorPayload = pickLastCronTextErrorPayload(params.payloads);
+  const lastTextErrorPayload = pickLastCronTextErrorPayload(outcomePayloads);
   const lastErrorPayloadText = lastTextErrorPayload?.text?.trim();
-  const errorPayloads = params.payloads.filter((payload) => payload?.isError === true);
+  const errorPayloads = outcomePayloads.filter((payload) => payload?.isError === true);
   const normalizedFinalAssistantVisibleText = params.finalAssistantVisibleText?.trim()
     ? params.finalAssistantVisibleText
     : undefined;
   const hasSuccessfulPayloadAfterLastError =
     !params.runLevelError &&
     lastErrorPayloadIndex >= 0 &&
-    params.payloads.slice(lastErrorPayloadIndex + 1).some(isSuccessfulCronPayload);
+    outcomePayloads.slice(lastErrorPayloadIndex + 1).some(isSuccessfulCronPayload);
   const hasSuccessfulPayloadBeforeLastError =
     !params.runLevelError &&
     lastErrorPayloadIndex > 0 &&
-    params.payloads.slice(0, lastErrorPayloadIndex).some(isSuccessfulCronPayload);
+    outcomePayloads.slice(0, lastErrorPayloadIndex).some(isSuccessfulCronPayload);
   const lastErrorPayload =
-    lastErrorPayloadIndex >= 0 ? params.payloads[lastErrorPayloadIndex] : undefined;
+    lastErrorPayloadIndex >= 0 ? outcomePayloads[lastErrorPayloadIndex] : undefined;
   const hasRecoveringTerminalOutput =
     normalizedFinalAssistantVisibleText !== undefined ||
     hasSuccessfulPayloadAfterLastError ||
