@@ -631,7 +631,7 @@ The complete native Windows launcher → PowerShell → downloaded Node handoff 
 | `-DryRun`                   | Print actions only                                         |
 | `-NodeOnly`                 | Install only a private Node runtime; leave PATH unchanged  |
 | `-NodePrefix <path>`        | Required absolute private directory for `-NodeOnly`        |
-| `-Help`                     | Show usage for downloaded scriptblock invocation           |
+| `-Help`                     | Show usage                                                 |
 
   </Accordion>
 
@@ -649,7 +649,7 @@ The complete native Windows launcher → PowerShell → downloaded Node handoff 
 </AccordionGroup>
 
 <Note>
-Pass installer options by name. Unknown options and positional arguments are rejected before downloads, PATH changes, or installation begin. Use `-?` with a saved `install.ps1` file, or `-Help` with the downloaded scriptblock form.
+Pass installer options by name. Unknown options and positional arguments are rejected before downloads, PATH changes, or installation begin. Use `-Help` with either a saved `install.ps1` file or the downloaded scriptblock form.
 </Note>
 
 <Note>
