@@ -335,6 +335,7 @@ describe("runSetupModelAuthStep", () => {
     const result = await runStep({ config });
     expectCall(promptAuthChoiceGrouped, { includeFreeStart: true });
     expectCall(applyAuthChoice, { setDefaultModel: false });
+    expect(result.freeStart).toEqual({ authChoice: "openrouter-free", pluginId: "openrouter" });
     // The person already chose the free model; the picker would offer paid ones.
     expect(promptDefaultModel).not.toHaveBeenCalled();
     expect(resolveAgentEffectiveModelPrimary(result.config, "ops")).toBe("openrouter/free");

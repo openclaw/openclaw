@@ -201,6 +201,7 @@ export async function offerLiveModelVerification(params: {
           sourceConfig: params.sourceConfig,
           agentDir: params.agentDir ?? resolveAgentDir(config, agentId),
           persistAuthProfiles: candidate.persistAuthProfiles,
+          ...candidate.freeStart,
         });
         candidate.config = projectSetupInferenceConfig({
           base: saved.config,

@@ -738,6 +738,18 @@ describe("setup activation credentials and configuration", () => {
     });
   });
 
+  it("saves no free sign-in that would leave another model selected", async () => {
+    const setup = await fixture({ onboardingFree: true, authMethod: "api_key" });
+    for (const kind of ["provider-auth", "api-key"] as const) {
+      expect(
+        await setup.activate(kind, undefined, { apiKey: credential.key, selectModel: false }),
+      ).toMatchObject({ ok: false, error: expect.stringContaining("must select its free model") });
+    }
+    expectCalls(setup, 0, 0);
+    expect(setup.readProfile()).toBeUndefined();
+    expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
+  });
+
   it("checks a saved free sign-in only with its free model", async () => {
     const setup = await fixture({ onboardingFree: true });
     setup.run.mockRejectedValueOnce(new Error("Fixture verification failed"));

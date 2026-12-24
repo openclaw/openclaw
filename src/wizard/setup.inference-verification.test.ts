@@ -6,7 +6,13 @@ import { resolveRunWorkspaceDir } from "../agents/workspace-run.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SetupInferenceConfigTarget } from "../system-agent/setup-inference-transition.js";
 import { verifySetupInferenceConfig } from "../system-agent/setup-inference-turn.js";
-import { authCandidate, createEmptyWizardPrompter } from "./setup.credentials.test-support.js";
+import {
+  authCandidate,
+  createEmptyWizardPrompter,
+  modelConfigWithApiKey,
+  openAiAuthProfile,
+} from "./setup.credentials.test-support.js";
+import type { SetupModelAuthCandidate } from "./setup.model-auth.js";
 
 const mocks = vi.hoisted(() => ({
   repair: vi.fn(),
@@ -155,6 +161,32 @@ describe("offerLiveModelVerification", () => {
       expect(config).toEqual(before);
     },
   );
+
+  it("remembers that a saved sign-in came from a free start", async () => {
+    const agentDir = tempRoots.make("openclaw-free-start-");
+    const config = modelConfigWithApiKey("fixture-key", agentDir);
+    const freeStart = { authChoice: "openai-free", pluginId: "openai" };
+    const persistAuthProfiles = vi.fn<SetupModelAuthCandidate["persistAuthProfiles"]>(async () => {
+      throw new Error("saved");
+    });
+    const { run } = verificationFixture(config, {
+      initialCandidate: {
+        config,
+        authProfiles: [openAiAuthProfile("fixture-key")],
+        persistAuthProfiles,
+        freeStart,
+      },
+      opts: { nonInteractive: true },
+      agentDir,
+      required: true,
+    });
+    await expect(run()).rejects.toThrow("saved");
+    expect(persistAuthProfiles).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({
+        credential: expect.objectContaining({ setup: expect.objectContaining(freeStart) }),
+      }),
+    ]);
+  });
 
   it("stops verification progress when the provider check rejects", async () => {
     const verificationError = new Error("provider network dropped");

@@ -25,6 +25,8 @@ export type SetupModelAuthCandidate = {
   config: OpenClawConfig;
   authProfiles: PreparedAuthChoiceResult["authProfiles"];
   persistAuthProfiles: PreparedAuthChoiceResult["persistAuthProfiles"];
+  /** The free start behind this sign-in, saved with it so a later setup keeps its free model. */
+  freeStart?: { authChoice: string; pluginId: string };
 };
 
 async function resolveExpiredSignInProviderIds(params: {
@@ -172,6 +174,7 @@ export async function runSetupModelAuthStep(params: {
     params.stagedCandidate?.authProfiles ?? [];
   let persistAuthProfiles: PreparedAuthChoiceResult["persistAuthProfiles"] =
     params.stagedCandidate?.persistAuthProfiles ?? (async () => {});
+  let freeStart = params.stagedCandidate?.freeStart;
   const authChoiceFromPrompt = opts.authChoice === undefined;
   let authChoice: AuthChoice | undefined = opts.authChoice;
   let promptAuthChoiceGrouped:
@@ -260,6 +263,7 @@ export async function runSetupModelAuthStep(params: {
       const custom = prepareCustomSetupCredentials(outcome.value);
       nextConfig = custom.config;
       authProfiles = custom.profiles;
+      freeStart = undefined;
       persistAuthProfiles = async (profiles = custom.profiles) => {
         await persistProviderAuthProfileBatch({
           profiles,
@@ -272,9 +276,10 @@ export async function runSetupModelAuthStep(params: {
       break;
     }
 
-    const previous = { nextConfig, authProfiles, persistAuthProfiles };
+    const previous = { nextConfig, authProfiles, persistAuthProfiles, freeStart };
     nextConfig = replacementBaseConfig;
     authProfiles = [];
+    freeStart = undefined;
     persistAuthProfiles = async () => {};
 
     if (authChoice === "skip") {
@@ -325,18 +330,19 @@ export async function runSetupModelAuthStep(params: {
     prompter.disableBackNavigation?.();
     const agentScopedModels = nextConfig.agents?.ownership === "explicit";
     let authResult: PreparedAuthChoiceResult;
-    let startsFree = false;
     try {
       assertCurrent?.();
       const selectedAuthChoice = authChoice;
       // Keeping the current model would check a possibly paid model with the free sign-in, so a
       // free choice returns its model to be selected for this agent below.
-      startsFree =
-        resolveManifestProviderAuthChoice(selectedAuthChoice, {
-          config: nextConfig,
-          workspaceDir: target.workspaceDir,
-          includeUntrustedWorkspacePlugins: false,
-        })?.onboardingFree === true;
+      const manifestChoice = resolveManifestProviderAuthChoice(selectedAuthChoice, {
+        config: nextConfig,
+        workspaceDir: target.workspaceDir,
+        includeUntrustedWorkspacePlugins: false,
+      });
+      freeStart = manifestChoice?.onboardingFree
+        ? { authChoice: manifestChoice.choiceId, pluginId: manifestChoice.pluginId }
+        : undefined;
       const prepare = async (
         authPrompter: WizardPrompter,
         beforePersistentEffect?: () => Promise<void>,
@@ -349,7 +355,7 @@ export async function runSetupModelAuthStep(params: {
           agentId: target.agentId,
           agentDir: params.agentDir ?? target.agentDir,
           workspaceDir: target.workspaceDir,
-          setDefaultModel: !startsFree,
+          setDefaultModel: !freeStart,
           preserveExistingDefaultModel: true,
           env,
           assertCurrent,
@@ -365,7 +371,7 @@ export async function runSetupModelAuthStep(params: {
           async (authPrompter, lockBack) => await prepare(authPrompter, async () => lockBack()),
         );
         if (outcome.status === "back") {
-          ({ nextConfig, authProfiles, persistAuthProfiles } = previous);
+          ({ nextConfig, authProfiles, persistAuthProfiles, freeStart } = previous);
           continue;
         }
         authResult = outcome.value;
@@ -419,7 +425,7 @@ export async function runSetupModelAuthStep(params: {
       resolvePreferredProviderForAuthChoice,
     });
     const shouldPromptModelSelection =
-      !startsFree &&
+      !freeStart &&
       (authChoiceFromPrompt ||
         (authChoiceModelSelectionPolicy.promptWhenAuthChoiceProvided &&
           (!params.preserveExistingModelSelection ||
@@ -454,7 +460,7 @@ export async function runSetupModelAuthStep(params: {
     break;
   }
   if (!utilityStage) {
-    return { config: nextConfig, authProfiles, persistAuthProfiles };
+    return { config: nextConfig, authProfiles, persistAuthProfiles, freeStart };
   }
   const staged = utilityStage;
   const agentPersist = persistAuthProfiles;
@@ -465,5 +471,6 @@ export async function runSetupModelAuthStep(params: {
       await staged.persistAuthProfiles();
       await agentPersist(profiles);
     },
+    freeStart,
   };
 }
