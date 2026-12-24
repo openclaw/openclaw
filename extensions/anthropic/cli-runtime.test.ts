@@ -255,6 +255,29 @@ describe("Claude native stdio boundary", () => {
       gate.resolve();
     }
   });
+  it("pauses native idle expiry while selected and rearms it after a failed handoff", async () => {
+    const context = await createContext();
+    let handle: ReturnType<typeof context.liveSession.current>;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await runDetail(context);
+      handle = context.liveSession.current();
+      if (!handle?.holdIdleTimeout) {
+        throw new Error("Expected an idle Claude process with an expiry timer");
+      }
+      const release = handle.holdIdleTimeout();
+      vi.advanceTimersByTime(600_001);
+      expect(context.liveSession.current()).toBe(handle);
+      release();
+      vi.advanceTimersByTime(600_001);
+      expect(context.liveSession.current()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      handle?.close("abort");
+      await handle?.waitForExit();
+    }
+  });
+
   it("reports startup readiness only after initialize succeeds and not on warm reuse", async () => {
     const context = await createContext("revoked-initialize");
     const markReady = vi.fn();

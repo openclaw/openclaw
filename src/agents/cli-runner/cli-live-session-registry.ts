@@ -42,6 +42,7 @@ type CliLiveSessionOwner = {
 
 type CliLiveSessionRecord = {
   beforeEncoding?: string;
+  warmHold?: { turns: number; resumeTimer?: () => void };
   handle: CliBackendLiveSessionHandle;
   owner: PreparedCliRunContext["preparedBackend"];
   cleanup?: () => Promise<void>;
@@ -216,7 +217,7 @@ function evictIdleSession(record: CliLiveSessionRecord): boolean {
 
 function isIdleCandidate(record: CliLiveSessionRecord): boolean {
   try {
-    return !record.cleanupPromise && record.handle.isIdle();
+    return !record.warmHold && !record.cleanupPromise && record.handle.isIdle();
   } catch (error) {
     logCleanupFailure(error);
     return false;
@@ -680,6 +681,26 @@ export function acceptsCliLiveSession(context: {
     context.preparedBackend.backend.output === "jsonl" &&
     context.preparedBackend.backend.input === "stdin"
   );
+}
+
+export function holdWarmCliSession(context: PreparedCliRunContext) {
+  const record = liveSessions.get(buildCliLiveSessionKey(context));
+  if (!record) {
+    return undefined;
+  }
+  const hold = (record.warmHold ??= { turns: 0, resumeTimer: record.handle.holdIdleTimeout?.() });
+  hold.turns++;
+  return () => {
+    if (--hold.turns > 0) {
+      return;
+    }
+    record.warmHold = undefined;
+    try {
+      hold.resumeTimer?.();
+    } catch (error) {
+      logCleanupFailure(error);
+    }
+  };
 }
 
 export function getCliLiveSessionBeforeEncoding(context: PreparedCliRunContext) {

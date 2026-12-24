@@ -688,6 +688,70 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  it.each(["notice", "command", "rejected command"] as const)(
+    "protects a selected warm process across a pending %s handoff",
+    async (phase) => {
+      vi.useFakeTimers();
+      setCapacity(8, 4);
+      const { context: busy } = await createExecution();
+      await fillLiveSessions(busy, 15);
+      const { context } = await createExecution();
+      const owner = await registerOwnerSession(context, "selected");
+      const releaseTimer = vi.fn();
+      owner.handle.holdIdleTimeout = vi.fn(() => releaseTimer);
+      const gate = createDeferred();
+      const hold = vi.fn(() => gate.promise);
+      const activated = vi.fn();
+      const waiting = vi.fn();
+      const { context: other } = await createExecution();
+      other.params.sessionId = "competing";
+      if (phase !== "notice") {
+        context.params.onCommandStart = hold;
+      }
+      const resumed = withScheduledNoticePrompt(
+        context.params.runId,
+        phase === "notice" ? hold : undefined,
+        () =>
+          runTurn(
+            context,
+            ({ liveSession }) => {
+              assert(liveSession);
+              expect(liveSession.current()).toBe(owner.handle);
+              liveSession.activate(owner.handle);
+              activated();
+            },
+            { liveSession: true, useResume: true },
+          ),
+      ).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(hold).toHaveBeenCalledOnce();
+      const competitor = runTurn(other, waiting, { liveSession: true });
+      try {
+        await vi.advanceTimersByTimeAsync(1_100);
+        expect(owner.close).not.toHaveBeenCalled();
+        expect(waiting).not.toHaveBeenCalled();
+        expect(releaseTimer).not.toHaveBeenCalled();
+      } finally {
+        if (phase === "rejected command") {
+          gate.reject(new Error("start rejected"));
+        } else {
+          gate.resolve();
+        }
+        await vi.advanceTimersByTimeAsync(1);
+        await Promise.all([resumed, competitor]);
+      }
+      if (phase === "rejected command") {
+        expect(await resumed).toMatchObject({ message: "start rejected" });
+        expect(activated).not.toHaveBeenCalled();
+      } else {
+        expect(await resumed).toBeUndefined();
+        expect(activated).toHaveBeenCalledBefore(waiting);
+      }
+      expect(releaseTimer).toHaveBeenCalledOnce();
+      expect(waiting).toHaveBeenCalledOnce();
+    },
+  );
+
   it("awaits command admission before a synchronous live backend can submit input", async () => {
     const { context } = await createExecution();
     const { handle } = await registerOwnerSession(context, "warm");

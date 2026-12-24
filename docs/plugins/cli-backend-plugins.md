@@ -271,13 +271,12 @@ paired-node commands and manual compaction directly.
   `CliBackendWorktreeRefusalError` from `openclaw/plugin-sdk/cli-backend`; its
   `message` is safe to return. Use a generic fallback for other errors, and do not
   forward raw Git output.
-- **Reusable sessions:** OpenClaw can wait for capacity before calling `executeV2`.
-  Reuse a compatible process. Otherwise, await `liveSession.restart()` before
-  spawning. It can wait for cleanup and a slot. If it rejects or `ctx.abortSignal`
-  is aborted, do not spawn or register. `register()` rejects replacements during
-  cleanup, even after child exit. After the process confirms initialization,
-  call `liveSession.markReady?.(handle)` to release startup headroom. Without
-  confirmation, OpenClaw keeps that allowance through the first turn.
+- **Reusable sessions:** `executeV2` can wait for capacity. Reuse compatible
+  processes. Otherwise await `liveSession.restart()` for cleanup and capacity;
+  never spawn or register after rejection or cancellation. After confirmed
+  initialization, `liveSession.markReady?.(handle)` releases startup headroom
+  early. `handle.holdIdleTimeout()` pauses idle expiry during reuse and returns
+  a function to restore it if still idle.
 
 For a bundled or official plugin's bidirectional process, use the shared
 [`createOwnedStdioProcess` owner](/plugins/sdk-overview/infrastructure#owned-stdio-processes)

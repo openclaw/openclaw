@@ -37,6 +37,7 @@ import {
   createSessionLimitError,
   finishCliLiveSessionTurn,
   getCliLiveSessionBeforeEncoding,
+  holdWarmCliSession,
   prepareCliLiveSessionStart,
 } from "./cli-live-session-registry.js";
 import { createCliAbortError } from "./execute-node-claude.js";
@@ -444,6 +445,7 @@ export async function executePluginOwnedProcess(params: {
   let iterator: AsyncIterator<Record<string, unknown>> | undefined;
   let worktreeOwner: ReturnType<typeof prepareCliWorktreeCapability> | undefined;
   let liveSession: ReturnType<typeof createCliLiveSessionCapability> | undefined;
+  let releaseWarmSession: (() => void) | undefined;
   let terminalResult: "none" | "success" | "error" = "none";
   try {
     const requestToolPermission = createPluginToolPermissionHandler({
@@ -487,6 +489,9 @@ export async function executePluginOwnedProcess(params: {
       const forceNewSession =
         params.forceNewSession ||
         (Boolean(params.context.preparedBackend.backend.resumeArgs?.length) && !params.useResume);
+      if (!forceNewSession) {
+        releaseWarmSession = holdWarmCliSession(params.context);
+      }
       if (params.liveSession.requiredGeneration) {
         if (forceNewSession) {
           throw new Error("The required CLI live session cannot be replaced by a fresh process.");
@@ -706,6 +711,7 @@ export async function executePluginOwnedProcess(params: {
       await closePluginIterator(iterator);
     } finally {
       if (params.liveSession) {
+        releaseWarmSession?.();
         finishCliLiveSessionTurn(signal);
       }
       await worktreeOwner?.settle();

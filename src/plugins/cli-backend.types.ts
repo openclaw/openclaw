@@ -148,6 +148,7 @@ export type CliBackendLiveSessionHandle = {
   generation: string;
   fingerprint: string;
   isIdle(): boolean;
+  holdIdleTimeout?(): () => void;
   close(reason: CliBackendLiveSessionCloseReason, error?: unknown): void;
   waitForExit(): Promise<void>;
 };
