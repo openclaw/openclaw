@@ -40,7 +40,11 @@ import {
 import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
 import { captureSharedWorkspaceProgress } from "./shared-workspace-progress.js";
 import { markRetainedSharedWorkspaceReplaced } from "./shared-workspace-retirement.js";
-import { resolveSandboxAgentId, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
+import {
+  resolveSandboxAgentId,
+  resolveSandboxWorkspaceDir,
+  resolveSandboxWorkspaceLayoutPaths,
+} from "./shared.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 import type { SandboxConfig } from "./types.js";
 
@@ -171,14 +175,26 @@ async function settleSandboxWorkspaceReplacement(
     if (!prepared.has(root)) {
       continue;
     }
-    const ready = await markRetainedSharedWorkspaceReplaced(
-      root,
-      params.guard,
-      params.assertCurrent ?? (() => {}),
-      params.config,
-    );
-    if (ready) {
-      await captureSharedWorkspaceProgress().complete(root);
+    const progress = captureSharedWorkspaceProgress();
+    const finish = await progress.begin(root, "Checking existing sandboxes", {
+      preserveWarning: true,
+    });
+    try {
+      const ready = await markRetainedSharedWorkspaceReplaced(
+        root,
+        params.guard,
+        params.assertCurrent ?? (() => {}),
+        params.config,
+      );
+      if (ready) {
+        const recovery = await sharedWorkspaceFilesRecoveryWarning({
+          rootDir: root,
+          workspaceDir: resolveSandboxWorkspaceDir(root, "shared"),
+        });
+        await progress.complete(root, recovery);
+      }
+    } finally {
+      await finish();
     }
   }
 }
@@ -290,10 +306,13 @@ async function prepareSharedWorkspaceRepairs(
         (workspaceDir) =>
           isPathInside(canonicalRoot, workspaceDir) || isPathInside(workspaceDir, canonicalRoot),
       );
-      if (legacy || !(await sharedWorkspaceFilesReady(repair))) {
+      const filesReady = await sharedWorkspaceFilesReady(repair);
+      if (legacy || !filesReady) {
         repairs.push(repair);
       } else {
         completedRoots.push(canonicalRoot);
+      }
+      if (filesReady) {
         const warning = await sharedWorkspaceFilesRecoveryWarning(repair);
         if (warning) {
           recoveryWarnings.set(canonicalRoot, warning);

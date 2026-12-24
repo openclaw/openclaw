@@ -46,6 +46,14 @@ describe("shared workspace preparation progress", () => {
       remaining: 1,
       warnings: ["b: restore original engine"],
     });
+    const settle = await progress.begin("b", "Checking existing sandboxes", {
+      preserveWarning: true,
+    });
+    await settle();
+    expect(progress.snapshot()).toMatchObject({
+      state: "blocked",
+      warnings: ["b: restore original engine"],
+    });
     const retry = await progress.begin("b", "Checking existing sandboxes");
     await retry({ completed: true });
     expect(progress.snapshot()).toEqual({

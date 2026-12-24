@@ -105,16 +105,20 @@ function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressReporter)
         entry.recovery = recovery.get(key);
       }
       for (const key of pending) {
-        root(key).ready = false;
+        const entry = root(key);
+        entry.ready = false;
+        entry.recovery = recovery.get(key) ?? entry.recovery;
       }
       discovered = true;
       await emit();
     },
-    async begin(key: string, operation: string) {
+    async begin(key: string, operation: string, options?: { preserveWarning?: boolean }) {
       const entry = root(key);
       const token = Symbol(operation);
       entry.active.set(token, operation);
-      entry.warning = undefined;
+      if (!options?.preserveWarning) {
+        entry.warning = undefined;
+      }
       await emit();
       return async (result: { completed?: boolean; error?: unknown } = {}) => {
         entry.active.delete(token);
