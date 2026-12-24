@@ -308,6 +308,7 @@ export async function dispatchDiscordComponentEvent(params: {
             const replyToId = replyReference.use();
             const result = await deliverDiscordReply({
               cfg: ctx.cfg,
+              sessionKey,
               replies: [payload],
               target: deliverTarget,
               token,

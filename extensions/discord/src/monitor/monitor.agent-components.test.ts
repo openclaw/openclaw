@@ -227,6 +227,13 @@ it("routes the unrouted member's callback to the same bound subagent as text", a
       update,
       editReply,
     });
+  const outbound = await import("openclaw/plugin-sdk/channel-outbound");
+  const results = [{ channel: "discord", messageId: "button-reply" }];
+  const send = vi.spyOn(outbound, "sendDurableMessageBatch").mockResolvedValue({
+    status: "sent",
+    results,
+    receipt: outbound.createMessageReceiptFromOutboundResults({ results }),
+  });
   registerSessionBindingAdapter(adapter);
   try {
     const { interaction } = createComponentButtonInteraction();
@@ -240,13 +247,24 @@ it("routes the unrouted member's callback to the same bound subagent as text", a
       earlyThreadParentId: thread.parentId,
     });
     expect(typed.baseSessionKey).toBe(bound);
+    dispatchReplyMock.mockImplementationOnce(async ({ dispatcherOptions }) => {
+      await dispatcherOptions.deliver({ text: "Picked B" }, { kind: "final" });
+      return { queuedFinal: true, counts: { block: 0, final: 1, tool: 0 } };
+    });
     await click();
     expect(dispatchReplyMock.mock.calls[0]?.[0].ctx).toMatchObject({
       SessionKey: bound,
       BodyForAgent: "callback_data: pick:b",
     });
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      to: `channel:${thread.id}`,
+      payloads: [{ text: "Picked B" }],
+      session: { key: bound, agentId: "worker" },
+    });
     expect(JSON.stringify(update.mock.calls)).toContain('"disabled":true');
   } finally {
+    send.mockRestore();
     unregisterSessionBindingAdapter({ ...scope, adapter });
   }
   update.mockClear();
