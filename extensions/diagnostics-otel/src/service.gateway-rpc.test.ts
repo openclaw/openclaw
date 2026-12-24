@@ -950,7 +950,7 @@ test("nests request phases and SQLite worker requests under the live Gateway RPC
   ).toEqual([undefined, undefined, undefined, "true", undefined]);
 });
 
-test("links fast PostgreSQL statements to the RPC without exporting SQL or error text", async () => {
+async function startPostgresRpc() {
   let resolve:
     | ((context: DiagnosticTraceContext) => DiagnosticTraceContext | undefined)
     | undefined;
@@ -985,6 +985,53 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
   if (!traceparent) {
     throw new Error("Dispatch must be ready before the first worker request");
   }
+  return { rpc, worker, traceparent };
+}
+
+test("counts PostgreSQL overflow on the RPC without exporting history or broker requests early", async () => {
+  const { rpc, worker, traceparent } = await startPostgresRpc();
+  const statement = {
+    operation: "SELECT",
+    store: "agent",
+    outcome: "ok",
+    startedAt: Date.now(),
+    durationMs: 0.2,
+  } as const;
+  const statements = Array.from({ length: 1024 }, () => statement);
+  for (let i = 0; i < 8; i++) {
+    emitTrustedDiagnosticEventWithPrivateData(worker, {
+      postgres: { traceparent, statements, dropped: 0 },
+    });
+  }
+  await waitForDiagnosticEventsDrained();
+  const postgres = { traceparent, statements: [statement], dropped: 2 };
+  emitTrustedDiagnosticEventWithPrivateData(worker, { postgres });
+  emitTrustedDiagnosticEventWithPrivateData(
+    {
+      type: "diagnostic.phase.completed",
+      name: "session.history.read",
+      trace: rpc.trace,
+      startedAt: statement.startedAt,
+      durationMs: 1,
+      details: { interval: true, read: "rpc" },
+    },
+    { postgres },
+  );
+  await waitForDiagnosticEventsDrained();
+  expect(spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.postgresql.request")).toBeUndefined();
+  emit({ ...rpc, ...dispatched(5) });
+  await waitForDiagnosticEventsDrained();
+  const spans = sdk.exporter.getFinishedSpans();
+  const dispatch = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!;
+  expect(dispatch.attributes["openclaw.postgresql.statements_dropped"]).toBe(6);
+  expect(spans.indexOf(dispatch)).toBeLessThan(
+    spans.indexOf(spanNamed(spans, "openclaw.postgresql.request")!),
+  );
+  expect(spans.filter((span) => span.name === "SELECT agent")).toHaveLength(8192);
+});
+
+test("links fast PostgreSQL statements to the RPC without exporting SQL or error text", async () => {
+  const { rpc, worker, traceparent } = await startPostgresRpc();
   const postgres: NonNullable<DiagnosticEventPrivateData["postgres"]> = {
     traceparent,
     dropped: 2,

@@ -16,7 +16,13 @@ const MAX_RETAINED_RPC_DISPATCH_CONTEXTS = 1024;
 const MAX_PENDING_POSTGRES_STATEMENTS = 8192;
 
 type PostgresBatch = NonNullable<DiagnosticEventPrivateData["postgres"]>;
-type LiveDispatch = { span: Span; startedAt: number; postgres?: Array<() => void> };
+type LiveDispatch = {
+  span: Span;
+  startedAt: number;
+  postgres?: Array<() => void>;
+  pending?: number;
+  dropped?: number;
+};
 
 export type RpcDispatchSpans = ReturnType<typeof createRpcDispatchSpans>;
 
@@ -24,6 +30,10 @@ export function createRpcDispatchSpans() {
   const live = new Map<string, LiveDispatch>();
   let pendingStatements = 0;
   const end = (entry: LiveDispatch, ts: number) => {
+    pendingStatements -= entry.pending ?? 0;
+    if (entry.dropped) {
+      entry.span.setAttribute("openclaw.postgresql.statements_dropped", entry.dropped);
+    }
     entry.span.end(ts);
     entry.postgres?.forEach((record) => record());
   };
@@ -39,20 +49,18 @@ export function createRpcDispatchSpans() {
     ): void {
       const key = keyOf(traceContext);
       const entry = key && live.get(key);
-      const count = batch.statements.length;
-      if (!entry || !count) {
+      if (!entry) {
         record(batch);
         return;
       }
-      if (pendingStatements + count > MAX_PENDING_POSTGRES_STATEMENTS) {
-        record({ ...batch, statements: [], dropped: batch.dropped + count });
+      const slots = Math.max(1, batch.statements.length);
+      if (pendingStatements + slots > MAX_PENDING_POSTGRES_STATEMENTS) {
+        entry.dropped = (entry.dropped ?? 0) + batch.dropped + batch.statements.length;
         return;
       }
-      pendingStatements += count;
-      (entry.postgres ??= []).push(() => {
-        pendingStatements -= count;
-        record(batch);
-      });
+      pendingStatements += slots;
+      entry.pending = (entry.pending ?? 0) + slots;
+      (entry.postgres ??= []).push(() => record(batch));
     },
     has(traceContext: DiagnosticTraceContext | undefined): boolean {
       const key = keyOf(traceContext);
