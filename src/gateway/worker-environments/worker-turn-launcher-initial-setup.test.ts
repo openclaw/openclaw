@@ -8,6 +8,7 @@ import {
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { coordinateWorkerPlacementDispatch } from "./placement-dispatch-coordinator.js";
@@ -175,6 +176,28 @@ describe("initial worker setup admission", () => {
     expect(runLocal).toHaveBeenCalledOnce();
     expect(admitted).toHaveBeenCalledOnce();
     expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
+  });
+
+  it("does not treat a long setup wait as a stalled turn", async ({ signal }) => {
+    const fixture = await setup();
+    await withSessionTurn(sessionTarget, async (operation, abortSignal) => {
+      if (!operation) {
+        throw new Error("Expected an admitted turn operation");
+      }
+      await using held = startHeldTurn(fixture, {
+        ...turn("initial-long-wait"),
+        replyOperation: operation,
+        abortSignal,
+      });
+      await fixture.wait(held.run, signal);
+      const { semanticDeadlineAtMs } = operation.watchdog.snapshot();
+      await expect(operation.watchdog.tick(semanticDeadlineAtMs)).resolves.toMatchObject({
+        action: "observe",
+        reason: "runtime_owned",
+      });
+      fixture.finish.resolve();
+      await expect(held.run).resolves.toMatchObject({ meta: { durationMs: 1 } });
+    });
   });
 
   it.for(["ready", "stopped"] as const)(

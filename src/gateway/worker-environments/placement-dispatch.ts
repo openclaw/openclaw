@@ -24,6 +24,7 @@ import { createPlacementRecoveryActions } from "./placement-dispatch-recovery.js
 import {
   createWorkerPlacementDispatchStartup,
   type WorkerDevicePlacementRequirementResolver,
+  type WorkerDeviceReconnectWait,
 } from "./placement-dispatch-startup.js";
 import { createWorkerPlacementMoveAbandonment } from "./placement-move-abandon.js";
 import {
@@ -129,6 +130,7 @@ type WorkerPlacementDispatchOptions = WorkerPlacementReclaimBarriers &
     resolveGitAuthor?: (agentId: string) => { name?: string; email?: string } | undefined;
     resolveDevicePlacementRequirement?: WorkerDevicePlacementRequirementResolver;
     isCurrentNodePlacement?: WorkerNodePlacementAuthority;
+    waitForDevice?: WorkerDeviceReconnectWait;
   };
 
 export function createWorkerPlacementDispatchService(options: WorkerPlacementDispatchOptions) {

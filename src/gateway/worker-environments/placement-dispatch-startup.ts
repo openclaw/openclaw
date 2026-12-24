@@ -36,6 +36,7 @@ import type {
 import { requireWorkerProfile } from "./service-validation.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import type { WorkerSessionWorkspace } from "./session-workspace.js";
+import type { WorkerWorkspaceSyncRequest } from "./tunnel-contract.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 
@@ -45,6 +46,11 @@ export type WorkerDevicePlacementRequirementResolver = (
     "sessionId" | "sessionKey" | "agentId" | "executionMode"
   >,
 ) => Promise<WorkerDevicePlacementRequirement>;
+
+export type WorkerDeviceReconnectWait = (
+  deviceId: string,
+  options: { signal?: AbortSignal; assertCurrent: () => void },
+) => Promise<void>;
 
 type WorkerNodePlacementAdmission = {
   node: NodeWorkerSupervisorNodeProof;
@@ -62,6 +68,7 @@ export function createWorkerPlacementDispatchStartup(options: {
   resolveGitAuthor?: (agentId: string) => { name?: string; email?: string } | undefined;
   resolveDevicePlacementRequirement?: WorkerDevicePlacementRequirementResolver;
   isCurrentNodePlacement?: WorkerNodePlacementAuthority;
+  waitForDevice?: WorkerDeviceReconnectWait;
 }) {
   const { environments, placements } = options;
 
@@ -92,14 +99,7 @@ export function createWorkerPlacementDispatchStartup(options: {
       );
     }
   };
-  const requireNodePlacementEligibility = async (
-    request: WorkerPlacementDispatchRequest,
-    environment: Awaited<ReturnType<WorkerEnvironmentService["createWithRequest"]>>,
-  ): Promise<WorkerNodePlacementAdmission | undefined> => {
-    const deviceId = environment.nodeDeviceId;
-    if (!deviceId) {
-      return undefined;
-    }
+  const readNodePlacement = async (request: WorkerPlacementDispatchRequest, deviceId: string) => {
     const requirement = await resolvePlacementRequirement(request);
     if (!requirement) {
       throw new Error("Node-backed cloud placement has no authoritative runtime requirement");
@@ -110,13 +110,62 @@ export function createWorkerPlacementDispatchStartup(options: {
       requirement,
       config: getRuntimeConfig(),
     });
+    return { eligibility, requirement: { ...requirement, consumesWorkerSlot: false } };
+  };
+  const requireNodePlacementEligibility = async (
+    request: WorkerPlacementDispatchRequest,
+    environment: Awaited<ReturnType<WorkerEnvironmentService["createWithRequest"]>>,
+  ): Promise<WorkerNodePlacementAdmission | undefined> => {
+    const deviceId = environment.nodeDeviceId;
+    if (!deviceId) {
+      return undefined;
+    }
+    const { eligibility, requirement } = await readNodePlacement(request, deviceId);
     if (!eligibility.ok) {
       throw new DevicePlacementUnavailableError(deviceId, eligibility.error);
     }
-    return {
-      node: eligibility.node,
-      requirement: { ...requirement, consumesWorkerSlot: false },
-    };
+    return { node: eligibility.node, requirement };
+  };
+  const readmitReconnectedDevice = async (params: {
+    request: WorkerPlacementDispatchRequest;
+    lost: WorkerNodePlacementAdmission;
+    signal?: AbortSignal;
+    assertCurrent: () => void;
+    error: unknown;
+  }): Promise<WorkerNodePlacementAdmission> => {
+    const { request, lost, error } = params;
+    const deviceId = lost.node.nodeId;
+    if (
+      !options.waitForDevice ||
+      request.deviceId !== deviceId ||
+      options.isCurrentNodePlacement?.(lost.node, lost.requirement)
+    ) {
+      throw error;
+    }
+    params.assertCurrent();
+    sessionLog.info(
+      `Workspace copy interrupted; waiting for the device to reconnect sessionId=${request.sessionId}`,
+    );
+    for (;;) {
+      await options.waitForDevice(deviceId, params);
+      const { eligibility, requirement } = await readNodePlacement(request, deviceId);
+      params.assertCurrent();
+      if (!eligibility.ok) {
+        if (eligibility.offline) {
+          continue;
+        }
+        throw new DevicePlacementUnavailableError(deviceId, eligibility.error);
+      }
+      const { node } = eligibility;
+      if (
+        node.connId === lost.node.connId ||
+        node.pairingGeneration !== lost.node.pairingGeneration
+      ) {
+        throw error;
+      }
+      sessionLog.info(`Device reconnected; copying again sessionId=${request.sessionId}`);
+      return { node, requirement };
+    }
   };
 
   const bindPreparedPlacement = async (params: {
@@ -322,7 +371,7 @@ export function createWorkerPlacementDispatchStartup(options: {
       request.executionMode,
       environments,
     );
-    const admittedNode =
+    let admittedNode =
       params.admittedNode ?? (await requireNodePlacementEligibility(request, params.environment));
     params.signal?.throwIfAborted();
     params.authorize?.();
@@ -346,9 +395,8 @@ export function createWorkerPlacementDispatchStartup(options: {
     reportPlacementTransition(params.onTransition, placement);
     params.signal?.throwIfAborted();
     const syncingPlacement = placement;
-    const assertAttachmentCurrent = () => {
-      params.signal?.throwIfAborted();
-      params.authorize?.();
+    const assertSyncingPlacement = () => {
+      assertRequestCurrent();
       const current = placements.get(request.sessionId);
       if (
         current?.state !== "syncing" ||
@@ -358,6 +406,9 @@ export function createWorkerPlacementDispatchStartup(options: {
       ) {
         throw new Error("Worker workspace preparation lost its exact placement owner");
       }
+    };
+    const assertAttachmentCurrent = () => {
+      assertSyncingPlacement();
       if (
         admittedNode &&
         !options.isCurrentNodePlacement?.(admittedNode.node, admittedNode.requirement)
@@ -398,11 +449,13 @@ export function createWorkerPlacementDispatchStartup(options: {
     params.signal?.addEventListener("abort", stopAttemptTunnel, { once: true });
     try {
       params.markPhase?.("tunnel");
-      const tunnel = await environments.startTunnel({
-        environmentId: provisioned.environmentId,
-        ownerEpoch,
-        authorize: assertAttachmentCurrent,
-      });
+      const startTunnel = () =>
+        environments.startTunnel({
+          environmentId: provisioned.environmentId,
+          ownerEpoch,
+          authorize: assertAttachmentCurrent,
+        });
+      let tunnel = await startTunnel();
       params.signal?.throwIfAborted();
       params.authorize?.();
       const gitAuthor = options.resolveGitAuthor?.(request.agentId);
@@ -482,16 +535,45 @@ export function createWorkerPlacementDispatchStartup(options: {
         assertSyncOwner();
         assertPreparedBindingCurrent?.();
       };
+      const syncWorkspace = async (
+        source: WorkerWorkspaceSyncRequest["source"],
+        author?: typeof gitAuthor,
+      ) => {
+        let reconnected = false;
+        for (;;) {
+          try {
+            if (reconnected) {
+              tunnel = await startTunnel();
+            }
+            const result = await tunnel.syncWorkspace({
+              source,
+              sessionId: request.sessionId,
+              sessionKey: request.sessionKey,
+              generation: syncingPlacement.generation,
+              ...(author ? { gitAuthor: author } : {}),
+              authorize: assertWorkspaceCurrent,
+            });
+            assertWorkspaceCurrent();
+            return result;
+          } catch (error) {
+            if (!admittedNode) {
+              throw error;
+            }
+            admittedNode = await readmitReconnectedDevice({
+              request,
+              lost: admittedNode,
+              signal: params.signal,
+              assertCurrent: assertSyncingPlacement,
+              error,
+            });
+            reconnected = true;
+          }
+        }
+      };
       params.markPhase?.("repositoryStartup");
       const synced =
         params.workspace.kind === "device-folder"
-          ? await tunnel.syncWorkspace({
-              source: params.workspace,
-              sessionId: request.sessionId,
-              sessionKey: request.sessionKey,
-              generation: placement.generation,
-              authorize: assertWorkspaceCurrent,
-            })
+          ? await syncWorkspace(params.workspace)
           : params.workspace.kind === "repository"
             ? await syncSessionRepositoryWorkspace({
                 markPhase: params.markPhase,
@@ -509,18 +591,14 @@ export function createWorkerPlacementDispatchStartup(options: {
                 setupDisabled: !profileAllowsSetup,
                 assertCurrent: assertWorkspaceCurrent,
               })
-            : await tunnel.syncWorkspace({
-                source: {
+            : await syncWorkspace(
+                {
                   kind: "local",
                   path: params.workspace.path,
                   ...(project ? { projectKey: project.key } : {}),
                 },
-                sessionId: request.sessionId,
-                sessionKey: request.sessionKey,
-                generation: placement.generation,
-                ...(gitAuthor ? { gitAuthor } : {}),
-                authorize: assertWorkspaceCurrent,
-              });
+                gitAuthor,
+              );
       if (
         (params.workspace.kind === "device-folder") !==
         (synced.manifestRef === DEVICE_FOLDER_MANIFEST_REF)

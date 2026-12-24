@@ -122,6 +122,7 @@ export type ChatProps = Omit<
     historyState?: ChatState;
     canDismissPendingInputs?: boolean;
     environmentStartStatus?: import("../../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus;
+    waitingForDevice?: boolean;
     providerPolicyNotice?: ProviderPolicyNotice | null;
     readProviderReview?: () => ChatProviderReviewOwner | undefined;
     error: string | null;
@@ -278,13 +279,16 @@ export function createChatViewFrame(
     queue = cached.queue;
   }
   const runWorking = Boolean(placementStartup) || isChatRunWorking(props);
-  const startupLabel = createMemo(() =>
-    props.startupStatus?.state === "status" &&
-    props.startupStatus.phase === "preparing_workspace" &&
-    props.selectedSession?.worktreeState?.startsWith("removed-")
+  const startupLabel = createMemo(() => {
+    if (props.waitingForDevice) {
+      return t("chat.startupStatus.waitingForDevice");
+    }
+    return props.startupStatus?.state === "status" &&
+      props.startupStatus.phase === "preparing_workspace" &&
+      props.selectedSession?.worktreeState?.startsWith("removed-")
       ? t("chat.composer.workspaceRestoring")
-      : chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
-  );
+      : chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus);
+  });
   const retiredFailures = createMemo(() => projectChatFailureRetirements(props, queue));
   const threadMessages = createMemo(() => {
     const { messages, workspaceConflict } = presentation?.() ?? props;

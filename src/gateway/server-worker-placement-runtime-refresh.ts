@@ -1,5 +1,6 @@
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import type { waitForNodeWorkerSupervisor } from "./node-registry-private.js";
+import type { WorkerDeviceReconnectWait } from "./worker-environments/placement-dispatch-startup.js";
 import type { WorkerEnvironmentService } from "./worker-environments/service.js";
 import type { createWorkerSessionTurnPlacementProvider } from "./worker-environments/worker-turn-launcher.js";
 
@@ -57,8 +58,19 @@ export function createWorkerRuntimeRefreshWaiter(params: {
     });
     assertWaitingCurrent();
   };
+  const waitForDevice: WorkerDeviceReconnectWait = async (deviceId, { signal, assertCurrent }) => {
+    if (!waitForNode) {
+      throw new Error("Worker node availability runtime is unavailable");
+    }
+    const drain = getGatewayRestartDrainSignal();
+    await waitForNode(deviceId, {
+      signal: signal ? AbortSignal.any([signal, drain]) : drain,
+      assertCurrent,
+    });
+  };
   return {
     wait,
+    waitForDevice,
     bind: (bound: NodeAvailabilityWait) => {
       waitForNode = bound;
     },

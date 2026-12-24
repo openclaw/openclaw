@@ -227,6 +227,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
       runnerAvailability,
       resolveDevicePlacementRequirement,
       isCurrentNodePlacement: createDevicePlacementAuthority(() => nodeWorkerSupervisorTransport),
+      waitForDevice: runtimeRefresh.waitForDevice,
       withPreparedRecovery,
       ...reclaimBarriers,
       runLocalBarrier: createGatewayWorkerPlacementLocalDispatchBarrier({

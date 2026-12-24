@@ -82,7 +82,9 @@ export function subscribeGatewayWorkerPlacementMetadataChanges(params: {
             if (changedNodes.size) {
               const identities = await params.placements.readChangeSnapshot();
               const projection = await params.placements.readProjection(
-                identities.filter((row) => row.state === "active").map((row) => row.sessionId),
+                identities
+                  .filter((row) => row.state === "active" || row.state === "syncing")
+                  .map((row) => row.sessionId),
                 { current: true },
               );
               for (const placement of projection.placements.values()) {

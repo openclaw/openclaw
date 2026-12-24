@@ -166,6 +166,18 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               sessionKey: identity.sessionKey,
               agentId: identity.agentId,
             });
+          const waitForSetup = async <T>(setup: () => Promise<T>): Promise<T> => {
+            const wait = inputTurn.replyOperation?.watchdog.beginWait({
+              kind: "runtime_owned",
+              releaseStartsSemanticWindow: true,
+              isCurrent: () => inputTurn.abortSignal?.aborted !== true,
+            });
+            try {
+              return await setup();
+            } finally {
+              wait?.close();
+            }
+          };
           let initialSetup: Awaited<ReturnType<typeof waitForInitialWorkerPlacement>> | undefined;
           await using _ = { [Symbol.asyncDispose]: async () => initialSetup?.release() };
           const initialSetupSource = createDynamicSessionSourceAssertion(
@@ -214,13 +226,17 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               }
               reportProvisioning();
               preparedResultPending = undefined;
-              const ready = await waitForInitialWorkerPlacement({
-                placements: options.placements,
-                placement: routablePlacement,
-                turn,
-                wait: options.waitForInitialPlacement,
-                assertRunCurrent,
-              });
+              const waitForInitialPlacement = options.waitForInitialPlacement;
+              const setupPlacement = routablePlacement;
+              const ready = await waitForSetup(() =>
+                waitForInitialWorkerPlacement({
+                  placements: options.placements,
+                  placement: setupPlacement,
+                  turn,
+                  wait: waitForInitialPlacement,
+                  assertRunCurrent,
+                }),
+              );
               routablePlacement = ready.placement;
               const previousSetup = initialSetup;
               initialSetup = ready;
@@ -246,10 +262,13 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               assertMigratedPlacement(routablePlacement);
               reportProvisioning();
               preparedResultPending = undefined;
-              routablePlacement = await options.redispatchPlacement(routablePlacement, {
-                assertCurrent: assertAdmissionCurrent,
-                signal: inputTurn.abortSignal,
-              });
+              const stoppedPlacement = routablePlacement;
+              routablePlacement = await waitForSetup(() =>
+                options.redispatchPlacement(stoppedPlacement, {
+                  assertCurrent: assertAdmissionCurrent,
+                  signal: inputTurn.abortSignal,
+                }),
+              );
               assertAdmissionCurrent();
               identity = resolvePlacementIdentity(
                 { ...claim, agentId: identity.agentId, sessionKey: identity.sessionKey },
