@@ -6,6 +6,7 @@ import { assert, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { RUNTIME_EVENT_USER_PROMPT } from "../agents/internal-runtime-context.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { loadSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -762,7 +763,12 @@ it("skips automatic subagent settlement for async follow-ups to independent sess
         return { text: "Followup settlement" };
       }
       const { modelInput, prompt, result } = request;
-      if (modelInput.includes("[Subagent Context]")) {
+      if (
+        modelInput.includes(RUNTIME_EVENT_USER_PROMPT) ||
+        modelInput.includes("[Subagent Context]") ||
+        modelInput.includes("sourceTool=subagent_announce") ||
+        modelInput.includes("sourceTool=subagent_settle")
+      ) {
         settlementPrompts.push(modelInput);
         return { text: `${marker}_SETTLED` };
       }
