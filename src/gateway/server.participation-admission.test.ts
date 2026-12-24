@@ -1,6 +1,6 @@
+import fs from "node:fs/promises";
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
-import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
@@ -14,6 +14,7 @@ import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-
 import { loadCronJobsStore } from "../cron/store.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
+import { gatewayOperatorSnapshot } from "./operator-run-recovery-source.codec.js";
 import * as chatDispatch from "./server-methods/chat-send-agent-dispatch.js";
 import {
   chatEvents,
@@ -290,7 +291,9 @@ it("readmits pending native child and scheduled work under current invitation bo
       );
       await wait("native-schedule");
       const [job] = (await loadCronJobsStore()).jobs;
-      expect(job?.operatorSource?.source.snapshot.participationCeiling).toMatchObject({
+      expect(
+        gatewayOperatorSnapshot(job?.operatorSource?.source)?.participationCeiling,
+      ).toMatchObject({
         profileId: carol.id,
         sessionKey: parent.key,
         permission: "workspace",

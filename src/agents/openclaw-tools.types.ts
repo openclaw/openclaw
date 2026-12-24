@@ -151,6 +151,8 @@ export type OpenClawToolsOptions = {
   pluginToolAllowlist?: string[];
   pluginToolDenylist?: string[];
   gatewayManagementActionsAllowed?: boolean;
+  /** Effective caller tool surface to persist on isolated cron agentTurn jobs. */
+  personalReminder?: import("../gateway/cron-creator-authority-grant.js").PersonalReminderOrigin;
   cronCreatorToolAllowlist?: CronToolOptions["creatorToolAllowlist"];
   cronCreatorToolAllowlistCaptureRef?: CronToolOptions["creatorToolAllowlistCaptureRef"];
   resolveCronCreatorToolAuthority?: CronToolOptions["resolveCreatorToolAuthority"];

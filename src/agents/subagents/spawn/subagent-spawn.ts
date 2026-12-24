@@ -79,7 +79,6 @@ export async function spawnSubagentDirect(
   });
   const promptedAt = Date.now();
   const label = params.label?.trim() || "";
-  const requestThreadBinding = params.thread === true;
   const sandboxMode = params.sandbox === "require" ? "require" : "inherit";
   const requestResolution = await resolveSubagentSpawnRequest(params, ctx);
   if (!requestResolution.ok) {
@@ -249,6 +248,7 @@ export async function spawnSubagentDirect(
         operatorAuthority,
         worktree: params.worktree ? params : undefined,
         admissionPatch: admission.childSessionPatch,
+        personalReminderSurface: requester?.personalReminder !== undefined,
         inheritedToolAllowlist: ctx.inheritedToolAllowlist,
         inheritedToolDenylist: delegation.inheritedToolDenylist,
         inheritedToolPolicySource: ctx.inheritedToolPolicySource,
@@ -282,7 +282,7 @@ export async function spawnSubagentDirect(
     if (childEntry) {
       provisionalSessionIdentity = captureSubagentSessionCleanupIdentity(childEntry);
     }
-    if (requestThreadBinding) {
+    if (params.thread === true) {
       const bindResult = await runWithAgentToolSourceExecutionScope(assertActive, () =>
         bindThreadForSubagentSpawn({
           assertActive,
@@ -310,7 +310,7 @@ export async function spawnSubagentDirect(
     }
     const completionMode = params.collect
       ? "collector"
-      : requestThreadBinding && spawnMode === "session" && hasBoundThreadDeliveryOrigin
+      : params.thread === true && spawnMode === "session" && hasBoundThreadDeliveryOrigin
         ? "thread-direct"
         : expectsCompletionMessage
           ? "announce"
@@ -443,7 +443,7 @@ export async function spawnSubagentDirect(
       targetAgentId,
       label: label || undefined,
       requesterOrigin,
-      requestThreadBinding,
+      requestThreadBinding: params.thread === true,
       spawnMode,
       resolvedModelMetadata,
     });

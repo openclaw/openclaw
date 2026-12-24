@@ -1,6 +1,6 @@
+import { expect, it, vi } from "vitest";
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
-import { expect, it, vi } from "vitest";
 import { observeCronJobCommits } from "../../test/helpers/cron/runtime-mutation.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
@@ -14,6 +14,7 @@ import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js"
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
+import { gatewayOperatorSnapshot } from "./operator-run-recovery-source.codec.js";
 import { readClosedDatabase } from "./server-close.lifecycle.test-support.js";
 import * as restartResume from "./session-restart-resume.js";
 
@@ -110,7 +111,9 @@ it("readmits persisted participant work after restart without substituting the c
       const jobs = (await loadCronJobsStore()).jobs;
       expect(jobs, JSON.stringify(outputs)).toHaveLength(1);
       const job = jobs[0]!;
-      expect(job.operatorSource?.source.snapshot.participationCeiling).toMatchObject({
+      expect(
+        gatewayOperatorSnapshot(job.operatorSource?.source)?.participationCeiling,
+      ).toMatchObject({
         profileId: carol.id,
         sessionKey: key,
         source: { agentId: "main" },

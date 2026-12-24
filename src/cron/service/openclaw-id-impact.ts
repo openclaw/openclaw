@@ -4,6 +4,7 @@ import {
 } from "../../gateway/openclaw-id/schedule-lineage.js";
 import {
   decodeGatewayOperatorRecoverySource,
+  gatewayOperatorSnapshot,
   type OperatorRunRecoverySnapshot,
 } from "../../gateway/operator-run-recovery-source.codec.js";
 import type { CronStoredJob } from "../types.js";
@@ -55,7 +56,10 @@ export function matchesOpenClawIdJob(job: CronStoredJob, lineage: OpenClawIdSche
       return job.requiresOperatorSource ? null : false;
     }
     try {
-      return matches(decodeGatewayOperatorRecoverySource(job.operatorSource.source).snapshot);
+      const snapshot = gatewayOperatorSnapshot(
+        decodeGatewayOperatorRecoverySource(job.operatorSource.source),
+      );
+      return snapshot ? matches(snapshot) : false;
     } catch {
       return null;
     }

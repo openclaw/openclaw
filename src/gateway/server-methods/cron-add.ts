@@ -31,6 +31,7 @@ import {
   cronCreateMatchesCallerScope,
   cronJobMatchesDeclarationScope,
   readCronCallerScope,
+  assertCallerAutomationJobAllowed,
   resolveCronCreatorAuthorityCapture,
   resolveCronStreamExecPolicy,
   resolveCronMutationCommitGuard,
@@ -95,6 +96,16 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
   // SAFETY: cron.add validates this shape; createJob normalizes its nullable selectors.
   const jobCreate = applyCronCreateCallerScopeDefault(candidate as CronJobCreate, callerScope);
   const cfg = context.getRuntimeConfig();
+  if (callerScope?.personalReminder && jobCreate.failureAlert === undefined) {
+    // Omission normally inherits configured routes, which may leave the caller's topic.
+    jobCreate.failureAlert = false;
+  }
+  try {
+    assertCallerAutomationJobAllowed(jobCreate, callerScope);
+  } catch (error) {
+    respondInvalidCronParams(respond, "cron.add", formatErrorMessage(error));
+    return;
+  }
   const creator = await prepareCronCreatorSession({
     context,
     client,
@@ -205,6 +216,16 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
       },
       cfg,
     );
+    if (
+      callerScope?.personalReminder &&
+      (!callerScope.creatorProfileId ||
+        creatorOptions.operatorSource?.kind !== "channel" ||
+        creatorOptions.operatorSource.snapshot.profileId !== callerScope.creatorProfileId)
+    ) {
+      throw new TypeError(
+        "This personal reminder requires a retained source for its authenticated requester.",
+      );
+    }
     await assertValidCronSessionTarget(jobCreate, cfg);
     await assertValidCronCreateDelivery(
       cfg,

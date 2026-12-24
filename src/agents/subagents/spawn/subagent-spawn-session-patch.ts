@@ -99,6 +99,8 @@ export async function createInitialSubagentSession(input: {
     ReturnType<typeof resolveSpawnAdmission>,
     { ok: true }
   >["childSessionPatch"];
+  /** Captured at spawn; this surface fact is not an execution grant. */
+  personalReminderSurface?: boolean;
   inheritedToolAllowlist?: string[];
   inheritedToolDenylist?: string[];
   inheritedToolPolicySource?: SessionEntry["inheritedToolPolicySource"];
@@ -129,6 +131,7 @@ export async function createInitialSubagentSession(input: {
     ...(subagentRole ? { subagentRole } : {}),
     blindPrompt: params.blind ? true : undefined,
     inheritedToolPolicyVersion: 1,
+    ...(params.personalReminderSurface ? { personalReminderSurface: true } : {}),
     ...(params.delegatedToolPolicy ? { delegatedToolPolicy: params.delegatedToolPolicy } : {}),
     ...(params.inheritedToolPolicySource
       ? { inheritedToolPolicySource: params.inheritedToolPolicySource }

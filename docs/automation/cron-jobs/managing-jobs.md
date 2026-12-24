@@ -101,6 +101,25 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 - An agent-turn job needs `operator.write` authority to run. If it is missing, save or enable the job while signed in as its owner with that scope.
 - Owner status is checked again before each change. If access is denied or expires, ask again as an owner or administrator, or use the **Automations** page.
 
+### Linked Telegram callers
+
+A linked Telegram user with `operator.cron` (also included in `operator.write` and
+`operator.admin`) can create one-time or recurring
+Agent-turn automations in the conversation where they asked. The job captures
+only tools available to that user's admitted turn. An explicit tool cap is
+checked against that surface; scheduling never grants owner or administrator
+authority.
+
+The same person can list, inspect, update, run, and remove their jobs in later
+turns in that conversation. Another participant in a shared topic cannot manage
+them. Delivery stays in the originating chat/topic and bot account, or can be
+disabled. Host-command jobs, script/event triggers, and unrelated destinations
+still require their existing separate authority.
+
+`tools.gatewayPolicy.automations.scope: "caller"` is a restriction, not an
+enable switch. Ordinary tool allow/deny policies and the agent's restrictions
+still apply; adding a person to `commands.ownerAllowFrom` is not needed.
+
 ### CLI management
 
 An automation created with the CLI for a conversation can be listed, enabled, disabled, rescheduled, run, or removed from that chat. Other chats cannot manage it, but its owner or creator can edit it anywhere. Changing what it runs from a chat can narrow its permissions to that chat's account.

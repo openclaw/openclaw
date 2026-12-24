@@ -3,6 +3,7 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { gatewayOperatorSnapshot } from "../../gateway/operator-run-recovery-source.codec.js";
 import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -147,7 +148,7 @@ export function canRetainCronRecipientSource(
 }
 
 export function cronOwnerDeviceSource(job: CronStoredJob) {
-  const snapshot = job.operatorSource?.source.snapshot;
+  const snapshot = gatewayOperatorSnapshot(job.operatorSource?.source);
   return snapshot?.openclawIdPrincipal?.authority &&
     snapshot.sourceIngress === "control-ui" &&
     !snapshot.participationCeiling &&
@@ -256,21 +257,22 @@ export function reconcileCronOperatorSource(params: {
     source &&
     (captured || previous?.executionRevision === executionRevision) &&
     (job.payload.kind === "agentTurn" ||
-      (source.snapshot.openclawIdPrincipal !== undefined &&
+      (gatewayOperatorSnapshot(source)?.openclawIdPrincipal !== undefined &&
         (job.payload.kind === "script" || job.schedule.kind === "stream"))) &&
     job.owner?.sessionKey === source.sessionKey &&
     ((job.scheduledToolPolicy?.mode === "account" &&
       job.scheduledToolPolicy.ownerSessionKey === source.sessionKey) ||
-      (source.snapshot.openclawIdPrincipal !== undefined &&
+      (gatewayOperatorSnapshot(source)?.openclawIdPrincipal !== undefined &&
         job.schedule.kind === "stream" &&
         job.payload.kind === "command")) &&
     tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) === source.agentId &&
     isCronOperatorSourceParent(job, source.sessionKey)
   ) {
     job.operatorSource = { source, executionRevision };
-  } else if (source?.snapshot.participationCeiling) {
+  } else if (previous || params.captured || gatewayOperatorSnapshot(source)?.participationCeiling) {
+    // Never drop an existing authenticated source into the legacy sourceless path.
     throw new TypeError(
-      "Participant automation edits must retain authenticated execution authority.",
+      "This automation cannot retain its authenticated source for the requested definition.",
     );
   } else {
     delete job.operatorSource;

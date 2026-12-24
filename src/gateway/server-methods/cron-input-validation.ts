@@ -62,6 +62,7 @@ import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import { operatorRefusalText } from "../operator-refusal.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { gatewayOperatorSnapshot } from "../operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
@@ -348,14 +349,21 @@ export async function captureCronCreatorSession(
     : resolveOperatorSessionCreation(caller.client).actor;
   const actorId = normalizeOptionalString(actor?.id);
   const legacyActor = actor ? { ...actor, ...(actorId ? { id: actorId } : {}) } : undefined;
-  const createdActor = callerScope
-    ? attributeDelegatedSessionCreator(
-        legacyActor ??
-          (callerScope.creatorProfileId ? { type: "agent", id: callerScope.agentId } : undefined),
-        callerScope.creatorProfileId,
-        callerScope.agentId,
-      )
-    : legacyActor;
+  const createdActor = callerScope?.personalReminder
+    ? callerScope.creatorProfileId
+      ? { type: "human" as const, source: "profile" as const, id: callerScope.creatorProfileId }
+      : undefined
+    : callerScope
+      ? attributeDelegatedSessionCreator(
+          legacyActor ??
+            (callerScope.creatorProfileId ? { type: "agent", id: callerScope.agentId } : undefined),
+          callerScope.creatorProfileId,
+          callerScope.agentId,
+        )
+      : legacyActor;
+  if (callerScope?.personalReminder && !createdActor) {
+    throw new TypeError("A verified requester profile is required for personal reminders.");
+  }
   const directGatewayRequester =
     !caller.client?.internal?.syntheticClient &&
     !caller.client?.internal?.agentRuntimeIdentity &&
@@ -379,7 +387,7 @@ export async function captureCronCreatorSession(
       inheritedAuthority?.openclawIdPrincipal ||
       caller.client?.internal?.openclawIdPrincipal ||
       job.operatorSource?.source.kind === "gateway" ||
-      job.operatorSource?.source.snapshot.openclawIdPrincipal,
+      gatewayOperatorSnapshot(job.operatorSource?.source)?.openclawIdPrincipal,
     );
   let captured: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
   try {

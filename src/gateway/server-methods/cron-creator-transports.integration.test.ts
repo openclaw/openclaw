@@ -43,6 +43,7 @@ import {
 } from "../openclaw-id/tunnel-principal.js";
 import { decideTurnGrant } from "../operator-admission.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { gatewayOperatorSnapshot } from "../operator-run-recovery-source.codec.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
@@ -773,10 +774,37 @@ it.each([
                 expect(converted.sourceConversation?.sessionKey).toBe(SESSION);
                 expect(converted.operatorSource?.source.snapshot.scopes).toEqual([scope]);
               }
+              // A timing edit cannot attach the current caller's authority to a legacy row.
+              const legacy = await cronService.add(
+                {
+                  name: "Sourceless historical task",
+                  enabled: false,
+                  schedule: { kind: "every", everyMs: 60_000 },
+                  sessionTarget: "current",
+                  wakeMode: "next-heartbeat",
+                  payload: { ...timedPayload, kind: "agentTurn", toolsAllow: [] },
+                  delivery: { mode: "none" },
+                  owner: ownedJob.owner,
+                  createdActor: ownedJob.createdActor,
+                },
+                {
+                  sourceConversation: { sessionKey: SESSION, sessionId: "requester-session" },
+                  scheduledToolPolicy: { version: 1, ...ownedJob.scheduledToolPolicy },
+                },
+              );
+              expect(legacy.operatorSource).toBeUndefined();
+              await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+                action: "update",
+                jobId: legacy.id,
+                job: { schedule: { kind: "every", everyMs: 120_000 } },
+              });
+              const updated = (await fixture.read()).find((entry) => entry.id === legacy.id);
+              expect(updated?.schedule).toMatchObject({ kind: "every", everyMs: 120_000 });
+              expect(updated?.operatorSource).toBeUndefined();
               if (ocid) {
-                expect(jobs[0]?.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(
-                  principal,
-                );
+                expect(
+                  gatewayOperatorSnapshot(jobs[0]?.operatorSource?.source)?.openclawIdPrincipal,
+                ).toEqual(principal);
               }
             }),
             original.authority,

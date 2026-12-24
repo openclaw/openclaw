@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   ErrorCodes,
   errorShape,
@@ -40,7 +41,9 @@ import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-e
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import {
+  assertCallerAutomationMethodAllowed,
   getCronManagementAuthority,
+  resolveCronCreatorAuthorityGrantProvenance,
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import { cronDeviceSignInEnded, retainCronControlSource } from "../cron-operator-source.js";
@@ -53,6 +56,7 @@ import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
 import {
+  assertCallerAutomationJobAllowed,
   assertCronModelJobAllowed,
   cronCreateMatchesCallerScope,
   cronJobMatchesCallerScope,
@@ -222,6 +226,15 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
       return;
     }
+    const sameRoutePersonalPause =
+      callerScope?.personalReminder === true &&
+      patch.enabled === false &&
+      Object.keys(patch).length === 1 &&
+      cronJobMatchesCallerScope({
+        job: currentJob,
+        callerScope,
+        defaultAgentId: context.cron.getDefaultAgentId(),
+      });
     const accountModel =
       currentJob.payload.kind === "systemEvent" &&
       patch.payload?.kind === "agentTurn" &&
@@ -245,7 +258,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.ownerProfileId && currentJob.ownerProfileId !== callerScope?.personalProfileId,
       );
     let needsOwnerConsent = false;
-    let keepExecutionSource = passiveHost;
+    let keepExecutionSource = passiveHost || sameRoutePersonalPause;
     let editorProfileId =
       callerScope?.personalProfileId ??
       client?.internal?.operatorRunAuthority?.recoverySnapshot?.profileId ??
@@ -253,7 +266,9 @@ export const cronHandlers: GatewayRequestHandlers = {
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
     let expectedRevision =
       candidate.expectedConfigRevision ??
-      (personalEdit || accountOnly ? resolveCronJobConfigRevision(currentJob) : undefined);
+      (personalEdit || accountOnly || sameRoutePersonalPause
+        ? resolveCronJobConfigRevision(currentJob)
+        : undefined);
     let assertOwnerSelectionCurrent: (() => void) | undefined;
     try {
       assertOwnerSelectionCurrent = await prepareCronOwnerChange(client, patch);
@@ -399,6 +414,57 @@ export const cronHandlers: GatewayRequestHandlers = {
       ) {
         clearCronOwnerAccountPins(nextJob);
       }
+      const otherPersonalRoute =
+        callerScope?.personalReminder &&
+        cronPersonalJobMatches(jobToUpdate, callerScope) &&
+        !cronJobMatchesCallerScope({
+          job: jobToUpdate,
+          callerScope,
+          defaultAgentId: context.cron.getDefaultAgentId(),
+        });
+      if (otherPersonalRoute) {
+        // Personal management may edit an existing job in another conversation,
+        // but this turn cannot change that job's route or failure destinations.
+        if (
+          nextJob.payload.kind !== jobToUpdate.payload.kind ||
+          (nextJob.schedule.kind !== jobToUpdate.schedule.kind &&
+            !["at", "every", "cron"].includes(nextJob.schedule.kind)) ||
+          (nextJob.payload.kind === "agentTurn" &&
+            jobToUpdate.payload.kind === "agentTurn" &&
+            (!isDeepStrictEqual(nextJob.payload.toolsAllow, jobToUpdate.payload.toolsAllow) ||
+              nextJob.payload.toolsAllowIsDefault !== jobToUpdate.payload.toolsAllowIsDefault))
+        ) {
+          throw new TypeError("Personal automation edits cannot expand execution authority.");
+        }
+        for (const key of [
+          "agentId",
+          "sessionKey",
+          "sessionTarget",
+          "owner",
+          "ownerProfileId",
+          "sourceConversation",
+          "delivery",
+          "failureAlert",
+          "trigger",
+          "declarationKey",
+          "scheduledToolPolicy",
+        ] as const) {
+          if (!isDeepStrictEqual(jobToUpdate[key], nextJob[key])) {
+            throw new TypeError(
+              "Personal automation edits cannot change another conversation's route or authority.",
+            );
+          }
+        }
+      } else if (
+        !sameRoutePersonalPause ||
+        !cronJobMatchesCallerScope({
+          job: jobToUpdate,
+          callerScope,
+          defaultAgentId: context.cron.getDefaultAgentId(),
+        })
+      ) {
+        assertCallerAutomationJobAllowed(nextJob, callerScope);
+      }
       await assertHumanCronTargetAccess(
         client,
         human,
@@ -476,9 +542,10 @@ export const cronHandlers: GatewayRequestHandlers = {
         );
       }
       streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec);
-      capture = currentJob.requiresOperatorSource
-        ? undefined
-        : resolveCronCreatorAuthorityCapture(creatorScope);
+      capture =
+        currentJob.requiresOperatorSource || sameRoutePersonalPause
+          ? undefined
+          : resolveCronCreatorAuthorityCapture(creatorScope);
       const runtimeAuthority = capture?.captureRuntimeAuthority();
       capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
       if (!sharedOffer && ((touchesToolRuntime && !accountOnly) || narrowsTrustedJob)) {
@@ -500,7 +567,19 @@ export const cronHandlers: GatewayRequestHandlers = {
       const scriptExecutionChanged = () =>
         resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
         resolveCronOperatorExecutionRevision(currentJob);
-      if (transferredCreator || callerScope?.personalEditsOnly) {
+      if (
+        transferredCreator ||
+        callerScope?.personalEditsOnly ||
+        (callerScope?.personalReminder &&
+          personalEdit &&
+          !cronJobMatchesCallerScope({
+            job: currentJob,
+            callerScope,
+            defaultAgentId: context.cron.getDefaultAgentId(),
+          }))
+      ) {
+        // Editing a schedule from a guest or private chat must not replace the authority
+        // already running it. A creator changing a transferee’s executable still needs consent.
         const changesExecution =
           accountOnly ||
           (currentJob.ownerTransferPending === true && patch.enabled === true) ||
@@ -541,8 +620,12 @@ export const cronHandlers: GatewayRequestHandlers = {
         }
         expectedRevision = revision;
       }
-      const ownerDevice = !changingOwner && cronOwnerDeviceSource(currentJob);
-      if (ownerDevice && !agentTurnRenamed && !scriptExecutionChanged()) {
+      const ownerDevice = changingOwner ? undefined : cronOwnerDeviceSource(currentJob);
+      if (
+        ownerDevice?.source.kind === "gateway" &&
+        !agentTurnRenamed &&
+        !scriptExecutionChanged()
+      ) {
         ownerDeviceAction = "control";
         if (ownerDevice.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) {
           if (!singleField || patch.enabled !== false) {
@@ -582,11 +665,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         }
       }
       const sourceBound = Boolean(
-        client?.internal?.openclawIdPrincipal ||
-        sealed?.source.kind === "gateway" ||
-        sealed?.source.snapshot.openclawIdPrincipal ||
-        sealed?.source.snapshot.participationCeiling ||
-        currentJob.streamOperatorSource,
+        client?.internal?.openclawIdPrincipal || sealed || currentJob.streamOperatorSource,
       );
       const ownerSaving =
         !sealed &&
@@ -666,12 +745,18 @@ export const cronHandlers: GatewayRequestHandlers = {
             ownerDeviceAction,
             capture: operatorCapture,
             context,
+            allowControlBootstrap:
+              ownerSaving ||
+              (!sealed &&
+                patch.enabled === true &&
+                client?.internal?.authenticatedControlUi === true),
           });
         }
         if (
           !ownerDeviceAction &&
           (operatorCapture.operatorSource || creatorScope) &&
-          operatorCapture.sourceConversation
+          operatorCapture.sourceConversation &&
+          (!sealed || operatorCapture.operatorSource !== sealed.source)
         ) {
           sourceConversation = operatorCapture.sourceConversation;
           nextJob.sourceConversation = sourceConversation;
@@ -956,6 +1041,21 @@ for (const [method, handler] of Object.entries(cronHandlers)) {
     const grant = identity.cronManagementGrant;
     let succeeded = false;
     const run = async () => {
+      const requesterGrant = identity.cronCreatorAuthorityGrant;
+      const provenance =
+        requesterGrant &&
+        resolveCronCreatorAuthorityGrantProvenance(
+          requesterGrant,
+          identity.operationalRunInstance.runId,
+        );
+      if (requesterGrant && !provenance) {
+        throw new TypeError(
+          "This run's MCP cron access has ended. Retry from a fresh authenticated turn.",
+        );
+      }
+      if (provenance?.personalReminder) {
+        assertCallerAutomationMethodAllowed(method);
+      }
       await handler({
         ...args,
         respond: (...response) => {
@@ -965,6 +1065,18 @@ for (const [method, handler] of Object.entries(cronHandlers)) {
             method === "cron.runs" ||
             method === "cron.history"
           ) {
+            assertCronReadCurrent(args);
+            if (
+              requesterGrant &&
+              !resolveCronCreatorAuthorityGrantProvenance(
+                requesterGrant,
+                identity.operationalRunInstance.runId,
+              )
+            ) {
+              throw new TypeError(
+                "This run's MCP cron access has ended. Retry from a fresh authenticated turn.",
+              );
+            }
             getCronManagementAuthority(identity)?.();
           }
           succeeded = response[0];

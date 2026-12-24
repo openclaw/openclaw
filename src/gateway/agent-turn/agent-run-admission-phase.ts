@@ -777,6 +777,7 @@ export async function prepareAgentRunDispatch(
         ...params,
         sessionId: params.getAdmittedSessionId(),
         spawnedBy: params.sessionEntry?.spawnedBy,
+        hasRestoredCronContinuation: params.sessionEntry?.cronRunContinuation !== undefined,
         inputProvenance: userTurn.inputProvenance,
         grant: capturedOperator.authority?.grant,
         operatorAuthority: capturedOperator.authority,

@@ -4,6 +4,7 @@ import {
   sessionCreatorProfileId,
   sessionIsolationProfileId,
 } from "../../config/sessions/session-entry-provenance.js";
+import { gatewayOperatorSnapshot } from "../../gateway/operator-run-recovery-source.codec.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -633,8 +634,8 @@ export function planCronJobMutation(
       nextJob.schedule.kind === "stream" &&
       !nextJob.streamSandbox &&
       !nextJob.streamOperatorSource &&
-      previousJob?.operatorSource?.source.snapshot.openclawIdPrincipal &&
-      !nextJob.operatorSource?.source.snapshot.openclawIdPrincipal
+      gatewayOperatorSnapshot(previousJob?.operatorSource?.source)?.openclawIdPrincipal &&
+      !gatewayOperatorSnapshot(nextJob.operatorSource?.source)?.openclawIdPrincipal
     ) {
       throw new TypeError(
         "Re-enable this stream from an authenticated turn before editing its source.",

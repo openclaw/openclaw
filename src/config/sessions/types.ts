@@ -313,6 +313,8 @@ type SessionEntryCore = SessionEntryProvenance &
     subagentRole?: "orchestrator" | "leaf";
     subagentControlScope?: "children" | "none";
     blindPrompt?: true;
+    /** Host-created child surface fact; never conveys live reminder authority. */
+    personalReminderSurface?: true;
     inheritedToolPolicyVersion?: 1;
     inheritedToolPolicySource?: "sender";
     delegatedOperatorSource?: QueuedOperatorRecoverySource;

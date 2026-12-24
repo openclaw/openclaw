@@ -38,6 +38,7 @@ type PersistedSessionCapabilityEntry = Pick<
   | "spawnedBy"
   | "forkSource"
   | "completionOwnerSessionKey"
+  | "personalReminderSurface"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
   | "inheritedToolAllow"
@@ -179,6 +180,7 @@ const capabilityFields = [
   "spawnedBy",
   "forkSource",
   "completionOwnerSessionKey",
+  "personalReminderSurface",
   "inheritedToolPolicyVersion",
   "inheritedToolPolicySource",
   "inheritedToolAllow",

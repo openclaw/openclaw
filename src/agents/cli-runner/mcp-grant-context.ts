@@ -55,6 +55,9 @@ export function finalizeCliMcpGrant(
   return {
     context: {
       ...context,
+      ...(cronRequesterGrantIssuer?.personalReminder
+        ? { personalReminder: cronRequesterGrantIssuer.personalReminder }
+        : {}),
       ...(toolsAllow !== undefined ? { toolsAllow: [...toolsAllow] } : {}),
       ...(nativeAuthorityPending ? { nativeCronCreatorToolAllowlist: null } : {}),
     },

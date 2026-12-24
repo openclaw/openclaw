@@ -9,7 +9,11 @@ import { isRecord } from "../../utils.js";
 import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
 import { CronPermissionRefusal } from "../operator-refusal.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
-import { assertCronModelJobAllowed, resolveCronMutationCommitGuard } from "./cron-caller-scope.js";
+import {
+  assertCallerAutomationFailureAlertAllowed,
+  assertCronModelJobAllowed,
+  resolveCronMutationCommitGuard,
+} from "./cron-caller-scope.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
 import { assertHumanCronExecutionAccess } from "./cron-human-owner.js";
 import { cronRunQueuesBehindCaller } from "./cron-input-validation.js";
@@ -37,11 +41,23 @@ export const cronRunHandler = scopedCronJobHandler(
     try {
       assertHumanCronExecutionAccess(human, job);
       assertCronModelJobAllowed(client, cfg, job);
+      assertCallerAutomationFailureAlertAllowed(job, callerScope);
       const commitGuard = resolveCronMutationCommitGuard(
         options,
         { human, callerScope, jobId, allowPersonalRun: true },
         {
           modelJobPolicy: { config: cfg, jobId },
+          ...(callerScope?.personalReminder
+            ? {
+                assertCurrent: () => {
+                  const current = context.cron.getJob(jobId);
+                  if (!current) {
+                    throw new TypeError("Automation no longer exists.");
+                  }
+                  assertCallerAutomationFailureAlertAllowed(current, callerScope);
+                },
+              }
+            : {}),
         },
       );
       result = await context.cron.enqueueRun(jobId, p.mode ?? "force", { commitGuard });

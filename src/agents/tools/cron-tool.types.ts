@@ -44,6 +44,8 @@ export type CronToolOptions = {
   modelContextWindowTokens?: number;
   getToolResultMaxBytes?: () => number | Promise<number>;
   requireCreationPlan?: boolean;
+  /** Host-admitted restricted reminder surface. */
+  personalReminder?: import("../../gateway/cron-creator-authority-grant.js").PersonalReminderOrigin;
   agentSessionKey?: string;
   agentId?: string;
   agentAccountId?: string;

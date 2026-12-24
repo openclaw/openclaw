@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { gatewayOperatorSnapshot } from "../gateway/operator-run-recovery-source.codec.js";
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { resolveCronJobConfigRevision } from "./config-revision.js";
 import { resolveCronSession } from "./isolated-agent/session.js";
@@ -272,7 +273,9 @@ it("ignores a new Gateway request ID but persists a changed grant on redeclarati
   expect((await storedJob(storePath, id)).operatorSource?.source.sourceRunId).toBe("first");
   expectUpdate(await declare("third", "renewed"), id);
   const renewed = await storedJob(storePath, id);
-  expect(renewed.operatorSource?.source.snapshot.authPolicy?.grantGeneration).toBe("renewed");
+  expect(gatewayOperatorSnapshot(renewed.operatorSource?.source)?.authPolicy?.grantGeneration).toBe(
+    "renewed",
+  );
 });
 
 it("keeps the first creator across declaration convergence and restart", async () => {

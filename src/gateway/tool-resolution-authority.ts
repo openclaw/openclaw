@@ -57,6 +57,8 @@ export async function resolveGatewayRequesterToolPolicies(
     runtimePolicySessionKey: string;
     policyAgentId: string;
     embeddedRunPolicy: boolean;
+    /** Live personal reminder admission on the loopback surface. */
+    livePersonalReminder?: boolean;
     accountId?: string;
   },
 ) {
@@ -84,6 +86,7 @@ export async function resolveGatewayRequesterToolPolicies(
       inputProvenance: params.inputProvenance,
       trustedInternalHandoff: params.trustedInternalHandoff,
       runId: params.runId,
+      livePersonalReminder: options.livePersonalReminder,
       sessionId: params.sessionId,
       modelProvider: params.modelProvider,
       modelId: params.modelId,

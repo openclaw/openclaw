@@ -512,6 +512,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/synology-chat/src/outbound-media.test.ts",
   "extensions/telegram/src/approval-handler.runtime.test.ts",
   "extensions/telegram/src/action-runtime.test.ts",
+  "extensions/telegram/src/bot-handlers.inbound-authorization.test.ts",
   "extensions/telegram/src/bot-handlers.message-context.runtime.test.ts",
   "extensions/telegram/src/bot-message-context.body.test.ts",
   "extensions/telegram/src/bot-message-context.bot-threads.test.ts",
