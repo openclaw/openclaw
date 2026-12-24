@@ -176,9 +176,12 @@ export async function migrateSessionColdNavigation(
               if (!backedUp) {
                 const postgres = agentEngineInput();
                 if (postgres) {
-                  const backup = await backupDoctorPostgresMigration(target.path, postgres, {
-                    assertAdmission: assertCurrent,
-                  });
+                  const backup = await backupDoctorPostgresMigration(
+                    target.path,
+                    postgres,
+                    { assertAdmission: assertCurrent },
+                    env,
+                  );
                   changes.push(...backup.changes);
                   warnings.push(...backup.cleanupWarnings);
                 } else {

@@ -155,6 +155,7 @@ export async function backupDoctorPostgresMigration(
   sourcePath: string,
   input: NonNullable<DatabaseEngineInput>,
   maintenance: { assertAdmission(): void },
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ changes: string[]; cleanupWarnings: string[]; generation?: string }> {
   const signal = resolveSqliteInspectionSignal(getAsyncWorkSignal());
   signal?.throwIfAborted();
@@ -184,7 +185,9 @@ export async function backupDoctorPostgresMigration(
   const directory = doctorMigrationBackupPath(sourcePath, captureId, "postgres");
   const config = { database: { engine: "postgres" as const, postgres: input } };
   const capturedUpdate = hasUpdateDoctorMigrationCapture();
-  const update = capturedUpdate || isUpdateDoctorLintPass(process.env);
+  const update = capturedUpdate || isUpdateDoctorLintPass(env);
+  const retention =
+    input.serverRecoveryCaptures || update ? ensureDoctorPostgresRetention() : undefined;
   const cleanupWarnings: string[] = [];
   const pruned: string[] = [];
   let deferred = false;
@@ -196,12 +199,17 @@ export async function backupDoctorPostgresMigration(
     }
     const deferral = retirementDeferral(error);
     deferred ||= deferral !== undefined;
+    if (update && retention && error instanceof PostgresRetirementDeferredError) {
+      if (retention.reportedUpdateDeferrals.has(anchor.storeId)) {
+        return;
+      }
+      retention.reportedUpdateDeferrals.add(anchor.storeId);
+    }
     const retry = update ? "standalone Doctor" : "Doctor";
     cleanupWarnings.push(
       `PostgreSQL recovery cleanup pending for ${target}: ${deferral ?? formatErrorMessage(error)}. The next ${retry} capture of this store retries it.`,
     );
   };
-  const retention = input.serverRecoveryCaptures ? ensureDoctorPostgresRetention() : undefined;
   const retained =
     !update &&
     retention &&

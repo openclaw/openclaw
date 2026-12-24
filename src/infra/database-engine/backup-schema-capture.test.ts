@@ -14,7 +14,10 @@ import {
   updateFinishCommand,
   updateMigrateCommand,
 } from "../../cli/update-cli/update-command-migrate.js";
-import { captureFreshDoctorMigrationTables } from "../../commands/doctor-migration-backup.js";
+import {
+  backupDoctorMigrationDatabases,
+  captureFreshDoctorMigrationTables,
+} from "../../commands/doctor-migration-backup.js";
 import { backupDoctorPostgresMigration } from "../../commands/doctor-postgres-migration.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as doctor from "../../flows/doctor-health.js";
@@ -33,6 +36,7 @@ import {
 } from "../../snapshot/database-backup.js";
 import * as databaseBackup from "../../snapshot/database-backup.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
+import { createOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -60,6 +64,8 @@ import {
 import { agentPortProvider } from "./agent-port.js";
 import { createUpdateDatabaseBackupWithFixtureTransport } from "./backup-capture.test-support.js";
 import { crashCaptureAtCommit } from "./backup-schema-capture-crash.test-support.js";
+import { resolveDatabaseEngineSelection } from "./config.js";
+import { withDatabaseEngineSelection } from "./context.js";
 import { workboardPortFixture, writePortAnchor } from "./port-backup.test-support.js";
 import { admitDatabasePortDescriptor } from "./port-descriptor.js";
 import { inspectDatabasePort, materializeDatabasePort } from "./port.worker.js";
@@ -1246,10 +1252,20 @@ it.skipIf(!connection).each(["supervised", "environment"])(
         },
       );
       assert(update);
+      const captureTwice = () =>
+        runWithDoctorMigrationBackup(captureFreshDoctorMigrationTables, async () => {
+          const first = await capture();
+          const second = await capture();
+          expect(second.cleanupWarnings).toEqual([]);
+          expect(second.changes).toEqual([
+            expect.stringContaining("Saved pre-migration PostgreSQL backup"),
+          ]);
+          return first;
+        });
       const saved =
         mode === "supervised"
-          ? await update.run(capture)
-          : await withEnvAsync({ OPENCLAW_UPDATE_IN_PROGRESS: "1" }, capture);
+          ? await update.run(captureTwice)
+          : await withEnvAsync({ OPENCLAW_UPDATE_IN_PROGRESS: "1" }, captureTwice);
       expect(await fs.readdir(staged).then((files) => files.toSorted())).toEqual([
         "anchor.sqlite",
         "manifest.json",
@@ -1873,6 +1889,50 @@ it.skipIf(!connection)(
           (await client.query(`SELECT main_key FROM "${manifest.schema}".session_key_contract`))
             .rows,
         ).toEqual([{ main_key: "main" }]);
+        const previous = await captureDoctorServer({ anchorPath: agentPath, namespaces });
+        const staged = databaseBackup.retiringPostgresCapturePath(
+          previous.directory,
+          previous.schema,
+        );
+        await fs.rename(previous.directory, staged);
+        const env = { ...state.env, OPENCLAW_UPDATE_IN_PROGRESS: "1" };
+        const selection = await resolveDatabaseEngineSelection(
+          {
+            database: {
+              ...config.database,
+              postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
+            },
+          },
+          env,
+        );
+        const maintenance = createOpenClawDatabaseMaintenanceScope({
+          schemaMaintenance: true,
+          assertOwnerCurrent() {},
+        });
+        try {
+          const warnings: string[] = [];
+          const saved = await withEnvAsync({ OPENCLAW_UPDATE_IN_PROGRESS: undefined }, () =>
+            withDatabaseEngineSelection(selection, () =>
+              maintenance.run(() =>
+                backupDoctorMigrationDatabases({
+                  env,
+                  pendingDatabasePaths: [agentPath],
+                  databasePaths: [agentPath],
+                  onPostgresCleanupWarning: (warning) => warnings.push(warning),
+                }),
+              ),
+            ),
+          );
+          const next = await verifyMatchedPostgresBackup(savedDirectory(saved.changes), "exact");
+          assert(next.schema);
+          namespaces.add(next.schema);
+          expect(await present(staged)).toBe(true);
+          expect(warnings).toEqual([expect.stringContaining(staged)]);
+          expect(saved.warnings).toEqual([]);
+          expect(await schemaExists(client, previous.schema)).toBe(true);
+        } finally {
+          await maintenance.close();
+        }
       } finally {
         await closeOpenClawStateDatabaseAsync();
         for (const owned of namespaces) {

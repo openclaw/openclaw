@@ -258,7 +258,7 @@ export async function backupDoctorMigrationDatabases(params: {
     const warnings: string[] = [];
     const postgresGenerations: Record<string, string> = {};
     for (const [pathname, input] of postgresPaths) {
-      const backup = await backupDoctorPostgresMigration(pathname, input, maintenance);
+      const backup = await backupDoctorPostgresMigration(pathname, input, maintenance, params.env);
       changes.push(...backup.changes);
       if (params.onPostgresCleanupWarning) {
         backup.cleanupWarnings.forEach(params.onPostgresCleanupWarning);
