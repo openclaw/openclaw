@@ -45,9 +45,8 @@ Selecting a person does not mean that they asked for or approved the action.
 
 ## Creating an independent session
 
-`sessions_create` starts a visible session for a new task. Like a chat that you start
-with **New session**, it has no parent, does not report back, and stays when its creator
-is archived or deleted.
+`sessions_create` starts a visible session with no parent. It does not report back, and
+stays when its creator is archived or deleted.
 
 | Parameter   | Meaning                                                                   |
 | ----------- | ------------------------------------------------------------------------- |
@@ -61,8 +60,8 @@ is archived or deleted.
 | `user`      | Person to act for. Ignored for a channel sender without a linked profile. |
 
 The result has `sessionKey`, `sessionId`, and `runStarted`, plus `runId` when a turn
-started. If the turn failed to start, `runError` explains why and the session remains.
-Check it before retrying.
+started. If `runError` says the turn failed to start, the session remains. Check it
+before retrying.
 
 The new session inherits the requester's sandbox requirement, permission mode, and tool
 limits. The `subagents` limits on agents, depth, and children apply. To give a different
