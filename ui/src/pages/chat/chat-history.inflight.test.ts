@@ -28,7 +28,6 @@ import {
 } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeRequestMock } from "./chat-host.test-support.ts";
-import { resolveWorkingProgress } from "./chat-progress.ts";
 import {
   admitChatSubmission,
   readChatSessionProjectionScope,
@@ -734,60 +733,6 @@ it("does not resurrect delayed history after a newer intervening run completes",
   expect(state).toMatchObject({ chatRunId: null, chatStream: null });
 });
 
-it.each(["live", "other"])("uses only a matching prompt timestamp on delta (%s)", (runId) => {
-  const state = createState(activeHistory("live"));
-  state.chatMessages = [
-    message("user", "Check", { runId }, 95_000),
-    message("assistant", "Received"),
-  ];
-  assistant(state, "live", "Checking");
-  expect(state.chatStreamStartedAt).toBe(runId === "live" ? 95_000 : null);
-});
-
-it.each([
-  [95_000, 95_000],
-  [100_100, 100_000],
-])(
-  "replaces the prompt estimate with server start %i after an untimed snapshot",
-  async (start, expected) => {
-    using clock = vi.spyOn(Date, "now");
-    clock.mockReturnValue(100_000);
-    const runId = `queued-${start}`;
-    const history = activeHistory(runId);
-    history.messages = [message("user", "Check", { runId }, 25_000)];
-    const state = createState(history);
-    const elapsed = () =>
-      Date.now() -
-      resolveWorkingProgress(state.sessionKey, runId, state.chatStreamStartedAt, [], [], [])
-        .startedAt;
-    await loadChatHistory(state);
-    const error = { runId: "other", summary: "Other run failed" };
-    state.chatRunError = error;
-    assistant(state, runId, "Checking");
-    expect(state.chatRunError).toBe(error);
-    expect(elapsed()).toBe(75_000);
-    history.inFlightRun!.startedAt = start;
-    await loadChatHistory(state);
-    expect([state.chatStreamStartedAt, elapsed()]).toEqual([expected, Date.now() - expected]);
-  },
-);
-
-it("keeps the recovered run start through tool persistence and untimed refresh", async () => {
-  const history = activeHistory("live");
-  history.inFlightRun!.startedAt = 25_000;
-  const state = createState(history);
-  await loadChatHistory(state);
-  expect(state.chatStreamStartedAt).toBe(25_000);
-  assistant(state, "live", "Checking");
-  const preamble = message("assistant", "Checking", { id: "p", seq: 1, runId: "live" });
-  publish(state, "live", { runId: "live", message: { ...preamble, stopReason: "toolUse" } });
-  expect(state.chatStream).toBeNull();
-  expect(state.chatStreamStartedAt).toBe(25_000);
-  delete history.inFlightRun!.startedAt;
-  await loadChatHistory(state);
-  expect(state.chatStreamStartedAt).toBe(25_000);
-});
-
 it("retains newer live startup progress through delayed history", async () => {
   const history = activeHistory("run-live");
   history.inFlightRun!.events = [event(2, "run_status", { phase: "naming_worktree" })];
@@ -861,23 +806,19 @@ describe("chat history run ownership recovery", () => {
     });
   });
 
-  it.each(["running", "queued"] as const)(
-    "follows the only replacement run before it has a stream snapshot (%s)",
-    async (status) => {
-      const next = activeHistory("resumed");
-      next.sessionInfo!.sessionId = "same-session";
-      next.sessionInfo!.status = status;
-      delete next.inFlightRun;
-      const { state } = await loadMissedTerminal(next);
+  it("follows the only replacement run before it has a stream snapshot", async () => {
+    const next = activeHistory("resumed");
+    next.sessionInfo!.sessionId = "same-session";
+    delete next.inFlightRun;
+    const { state } = await loadMissedTerminal(next);
 
-      await loadChatHistory(state);
+    await loadChatHistory(state);
 
-      expect(state.chatRunId).toBe("resumed");
-      expect(renderedText(state)).not.toContain("The old response.");
-      assistant(state, "resumed", "Continuing the review.");
-      expect(state.chatStream).toBe("Continuing the review.");
-    },
-  );
+    expect(state.chatRunId).toBe("resumed");
+    expect(renderedText(state)).not.toContain("The old response.");
+    assistant(state, "resumed", "Continuing the review.");
+    expect(state.chatStream).toBe("Continuing the review.");
+  });
 
   it("does not guess the replacement from concurrent runs without a snapshot", async () => {
     const next = activeHistory("resumed");

@@ -18,6 +18,8 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { admitInitialChatTurn } from "./initial-turn-handoff-admission.ts";
+import { adoptStartedChatRun } from "./run-lifecycle.ts";
 
 function sessionsResult(rows: GatewaySessionRow[]): SessionsListResult {
   return sessionListResult(1, rows);
@@ -108,76 +110,52 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
   });
 });
 
-it("shows the active roster time on reload without a snapshot start", async () => {
-  vi.spyOn(Date, "now").mockReturnValue(100_000);
-  const { pane, state, context } = createRefreshChatPane();
-  state.sessionKey = "agent:main:reload";
-  state.chatMessages = [{ role: "user", content: "Check the build", timestamp: 25_000 }];
-  state.sessionsResult = sessionsResult([
-    {
-      key: state.sessionKey,
-      kind: "direct",
-      updatedAt: 25_000,
-      status: "running",
-      hasActiveRun: true,
-      activeRunIds: ["live"],
-      startedAt: 25_000,
-    },
-  ]);
-  pane.render();
-  const container = createApplicationContextProvider(context);
-  renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
-  await waitForSolid(() =>
-    expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe("1m 15s"),
-  );
-  expect(state.chatRunId).toBeNull();
-  const followUp = {
-    id: "followup",
-    text: "Add a summary",
-    createdAt: 100_000,
-    sendRunId: "next",
-    sendSubmittedAtMs: 1,
-  };
-  state.chatQueue = [{ ...followUp, sendState: "submitting" }];
-  pane.render();
-  expect.soft(pane.chatProps).toMatchObject({ runId: "live", streamStartedAt: 25_000 });
-  const sending = { ...followUp, sendState: "sending" as const, sendAttempts: 1 };
-  state.chatQueue = [{ ...sending, displayTargetRunId: "live", waitingForInjection: true }];
-  pane.render();
-  expect.soft(pane.chatProps).toMatchObject({ runId: "live", streamStartedAt: 25_000 });
-});
-
-it("keeps the prompt estimate when persistence retires the active stream", async () => {
-  const clock = vi.spyOn(Date, "now").mockReturnValue(95_000);
-  const runId = "persisting";
+function timerPane(runId: string, rowStart?: number) {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
   const history = activeHistory(runId);
   history.messages = [message("user", "Check", { runId, id: "prompt", seq: 1 }, 25_000)];
   const client = createGatewayBrowserClientFixture({
     request: (method) => (method === "chat.history" ? history : {}),
   });
   const { pane, state, context } = createRefreshChatPane(client);
-  state.sessionKey = "main";
+  const sessionKey = "main";
+  state.sessionKey = sessionKey;
+  state.chatMessages = history.messages;
+  if (rowStart) {
+    state.sessionsResult = sessionsResult([{ ...history.sessionInfo!, startedAt: rowStart }]);
+  }
   const container = createApplicationContextProvider(context);
-  const showTime = async (expected: string) => {
+  const elapsed = async (expected?: string) => {
     pane.render();
     renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
-    await waitForSolid(() =>
-      expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe(
-        expected,
-      ),
-    );
+    const selector = ".chat-working-indicator__elapsed";
+    await waitForSolid(() => expect(container.querySelector(selector)).not.toBeNull());
+    if (expected) {
+      await waitForSolid(() =>
+        expect(container.querySelector(selector)?.textContent).toBe(expected),
+      );
+    }
+    return container.querySelector(selector)?.textContent;
   };
-  await loadChatHistory(state);
-  await showTime("1s");
-  clock.mockReturnValue(100_000);
+  const delta = () =>
+    emitGatewayEvent(state, "chat", {
+      sessionKey,
+      runId,
+      seq: 1,
+      state: "delta",
+      message: message("assistant", ""),
+    });
+  return { state, pane, clock, history, elapsed, delta };
+}
+
+it("times an untimed snapshot from the row through a delta and a saved step", async () => {
+  const runId = "persisting";
+  const { state, elapsed, delta } = timerPane(runId, 95_000);
   const sessionKey = state.sessionKey;
-  emitGatewayEvent(state, "chat", {
-    sessionKey,
-    runId,
-    seq: 1,
-    state: "delta",
-    message: message("assistant", "Checking"),
-  });
+  await loadChatHistory(state);
+  const times = [await elapsed()];
+  delta();
+  times.push(await elapsed());
   emitGatewayEvent(state, "agent", {
     sessionKey,
     runId,
@@ -186,68 +164,80 @@ it("keeps the prompt estimate when persistence retires the active stream", async
     stream: "item",
     data: { kind: "preamble", phase: "end", itemId: "step", progressText: "Reading" },
   });
-  await showTime("1m 15s");
   emitGatewayEvent(state, "session.message", {
     sessionKey,
     runId,
     hasActiveRun: true,
     message: message("assistant", "Checking", { runId, id: "saved", seq: 2 }),
   });
-  expect(state).toMatchObject({ chatRunId: runId, chatStreamStartedAt: null });
-  await showTime("1m 15s");
+  expect([...times, await elapsed()]).toEqual(["5s", "5s", "5s"]);
 });
 
-it("does not show the previous turn's age before acknowledgement (missing row)", async () => {
-  vi.spyOn(Date, "now").mockReturnValue(100_000);
-  const sessionKey = "agent:main:pending-missing-row";
-  const sessionInfo: GatewaySessionRow = {
-    key: sessionKey,
-    sessionId: "session",
-    kind: "direct",
-    updatedAt: 25_000,
-    status: "running",
-    hasActiveRun: true,
-    activeRunIds: ["old"],
-    startedAt: 25_000,
+it("keeps the row clock through a pending interrupt until acknowledgement", async () => {
+  const { state, pane, elapsed, clock } = timerPane("interrupted", 25_000);
+  expect(await elapsed()).toBe("1m 15s");
+  const item = {
+    id: "next",
+    text: "Replace",
+    createdAt: 100_000,
+    sendRunId: "next",
+    sendSubmittedAtMs: 1,
+    queueMode: "interrupt" as const,
   };
-  const client = createGatewayBrowserClientFixture({
-    request: (method) =>
-      method === "chat.history"
-        ? {
-            sessionInfo,
-            sessionId: "session",
-            messages: [{ role: "user", content: "Previous", timestamp: 25_000 }],
-          }
-        : {},
-  });
-  const { pane, state, context } = createRefreshChatPane(client);
-  state.sessionKey = sessionKey;
-  await loadChatHistory(state);
-  expect(state.currentSessionId).toBe("session");
-  const container = createApplicationContextProvider(context);
   for (const sendState of ["submitting", "sending"] as const) {
     state.chatQueue = [
       {
-        id: "fresh",
-        text: "New prompt",
-        createdAt: 100_000,
-        sendRunId: "fresh",
-        sendSubmittedAtMs: 1,
+        ...item,
         sendState,
-        ...(sendState === "sending"
-          ? { sendAttempts: 1, sendRequestStartedAtMs: 100_000, displayTargetRunId: null }
-          : {}),
+        ...(sendState === "sending" ? { sendAttempts: 1, displayTargetRunId: null } : {}),
       },
     ];
-    pane.render();
-    renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
-    await waitForSolid(() =>
-      expect(container.querySelector(".chat-working-indicator__elapsed")).not.toBeNull(),
-    );
-    expect
-      .soft(container.querySelector(".chat-working-indicator__elapsed")?.textContent, sendState)
-      .toBe("1s");
+    expect.soft(await elapsed(), sendState).toBe("1m 15s");
+    expect.soft(pane.chatProps?.runId, sendState).toBe("interrupted");
   }
+  clock.mockReturnValue(105_000);
+  adoptStartedChatRun(state, "next", 100_000);
+  state.chatQueue = [];
+  await elapsed("5s");
+  expect(pane.chatProps?.runId).toBe("next");
+});
+
+it.each([
+  [95_000, "5s"],
+  [100_100, "1s"],
+] as const)("keeps server start %i across untimed refresh", async (start, expected) => {
+  const { state, history, elapsed } = timerPane("reload-" + start, 25_000);
+  await elapsed("1m 15s");
+  history.inFlightRun!.startedAt = start;
+  await loadChatHistory(state);
+  await elapsed(expected);
+  delete history.inFlightRun!.startedAt;
+  await loadChatHistory(state);
+  await elapsed(expected);
+});
+
+it("uses the snapshot after reloading a follow-up queued 47 minutes earlier", async () => {
+  const { state, clock, history, elapsed } = timerPane("queued");
+  clock.mockReturnValue(2_850_000);
+  history.inFlightRun!.startedAt = 2_845_000;
+  state.chatQueue = [
+    {
+      id: "queued",
+      text: "Check",
+      createdAt: 25_000,
+      sendRunId: "queued",
+      sendState: "sending",
+      sendAttempts: 1,
+    },
+  ];
+  await loadChatHistory(state);
+  await elapsed("5s");
+});
+
+it("keeps the initial chat submission ahead of a later row start", async () => {
+  const { state, elapsed } = timerPane("initial", 95_000);
+  admitInitialChatTurn(state, { id: "initial", startedAt: 25_000, sessionId: undefined });
+  await elapsed("1m 15s");
 });
 
 describe("composer run status", () => {

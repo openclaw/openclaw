@@ -102,11 +102,13 @@ export function applyHistoryRun(
     state.chatQueue.some(
       (item) => item.sendState === "sending" && item.sendRunId && item.sendRunId !== runId,
     );
-  const activeRunIds = sessionInfo?.activeRunIds;
-  const soleRunId = activeRunIds?.length === 1 ? activeRunIds[0] : undefined;
+  const activeRunIds = Array.isArray(sessionInfo?.activeRunIds)
+    ? sessionInfo.activeRunIds
+    : undefined;
+  const soleActiveRunId = activeRunIds?.length === 1 ? activeRunIds[0] : undefined;
   const inFlightRunId =
     run?.runId?.trim() ??
-    (state.chatRunId && soleRunId !== state.chatRunId ? soleRunId : undefined);
+    (state.chatRunId && soleActiveRunId !== state.chatRunId ? soleActiveRunId : undefined);
   if (!inFlightRunId) {
     if (
       !sessionInfo ||
@@ -231,7 +233,7 @@ export function applyHistoryRun(
       projectedInFlightRun?.status === "streaming" &&
       runProjectionsUnchanged(previousRunProjections, currentRunProjections, inFlightRunId))
   ) {
-    adoptStartedChatRun(state, inFlightRunId, run?.startedAt ?? 0);
+    adoptStartedChatRun(state, inFlightRunId, Date.now());
   }
   if (!run || state.chatRunId !== inFlightRunId) {
     return;

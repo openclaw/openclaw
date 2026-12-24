@@ -21,7 +21,6 @@ import {
 } from "../../lib/chat/commands.ts";
 import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
-import { normalizeStoredQueueItem } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { outboxStorageScope, storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import {
@@ -90,7 +89,7 @@ import {
   idleChatHistory,
   row,
 } from "./chat-outbox-recovery.test-support.ts";
-import { resolveWorkingProgress } from "./chat-progress.ts";
+import { readRunStart, resetWorkingProgress, resolveWorkingProgress } from "./chat-progress.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import {
   keepVolatileQueuedMessage,
@@ -2023,7 +2022,7 @@ describe("handleSendChat", () => {
 
   it("times a fresh send from dispatch after the performance clock slept for an hour", async () => {
     const now = Math.floor(performance.timeOrigin) + 3_601_000;
-    const wall = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(Date, "now").mockReturnValue(now);
     vi.spyOn(performance, "now").mockReturnValue(1_000);
     const ack = createDeferred<unknown>();
     const host = makeChatHost({
@@ -2034,18 +2033,22 @@ describe("handleSendChat", () => {
     const sending = handleSendChat(host);
     await waitForFast(() => expectRpc(host.request, "chat.send"));
     const { sendRunId: runId, createdAt } = host.chatQueue[0]!;
-    const start = () =>
-      resolveWorkingProgress(host.sessionKey, runId!, null, host.chatQueue, [], []).startedAt;
-    const first = start();
-    wall.mockReturnValue(now + 500);
-    const second = start();
+    const start = resolveWorkingProgress(
+      host.sessionKey,
+      runId!,
+      null,
+      host.chatQueue,
+      [],
+      [],
+    ).startedAt;
     ack.resolve({ runId, status: "started", messageSeq: 1 });
     await sending;
-    expect([createdAt, first, second, host.chatStreamStartedAt]).toEqual([now, now, now, now]);
+    expect([createdAt, start, host.chatStreamStartedAt]).toEqual([now, now, now]);
   });
 
   it("starts a new turn after the pane missed the last terminal event", async () => {
     const sessionKey = "agent:main:missed-terminal";
+    vi.spyOn(Date, "now").mockReturnValue(100_000);
     const ack = createDeferred<unknown>();
     const host = makeChatHost({
       sessionKey,
@@ -2068,7 +2071,7 @@ describe("handleSendChat", () => {
       null,
       null,
       item.sendRunId,
-      item.sendRequestStartedAtMs,
+      100_000,
     ]);
   });
 
@@ -2096,8 +2099,77 @@ describe("handleSendChat", () => {
     await sending;
     expect(item.queueMode).toBeUndefined();
     expect(item.displayTargetRunId).toBe("live");
+    expect(readRunStart(item.sendRunId)).toBeUndefined();
     expect(host.chatRunId).toBeNull();
     expect(host.chatStreamStartedAt).toBeNull();
+  });
+
+  it("excludes the server wait from a follow-up sent behind a live turn", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    const host = makeChatHost({
+      sessionKey: "main",
+      chatRunId: "live",
+      chatMessage: "Next",
+      sessionsResult: createSessionsResult([activeHistory("live").sessionInfo!]),
+      requestHandlers: {
+        "chat.send": (params: unknown) => sendAck(params, "follow-up", "in_flight", 1),
+      },
+    });
+    await handleSendChat(host, undefined, { followUpMode: "followup" });
+    const { idempotencyKey } = findRequestPayload(host.request, "chat.send", "follow-up");
+    expect(host.chatRunId).toBe("live");
+    emit(host, "live", { state: "final" });
+    clock.mockReturnValue(170_000);
+    emit(host, String(idempotencyKey), {
+      state: "delta",
+      message: { role: "assistant", content: "" },
+    });
+    expect(host.chatRunId).toBe(idempotencyKey);
+    const progress = resolveWorkingProgress(
+      host.sessionKey,
+      host.chatRunId,
+      host.chatStreamStartedAt,
+      host.chatQueue,
+      [],
+      [],
+    );
+    expect(progress.startedAt).toBe(170_000);
+  });
+
+  it("keeps the first send or its server snapshot across a reconnect resend", async () => {
+    const clock = vi.spyOn(Date, "now");
+    for (const reload of [false, true]) {
+      clock.mockReturnValue(100_000);
+      const send = vi
+        .fn((params: unknown) => sendAck(params, "resend", "in_flight", 1))
+        .mockRejectedValueOnce(new Error("gateway closed (1006)"));
+      const history: ChatHistoryResult = { ...idleChatHistory("main"), sessionId: "same-id" };
+      const host = makeChatHost({
+        sessionKey: "main",
+        currentSessionId: "same-id",
+        chatMessage: "Try again",
+        requestHandlers: { "chat.send": send, "chat.history": history },
+      });
+      onTestFinished(chatOutboxOwner(host).subscribe(host));
+      await handleSendChat(host);
+      const runId = host.chatQueue[0]!.sendRunId!;
+      expect(readRunStart(runId)).toBe(100_000);
+      clock.mockReturnValue(140_000);
+      if (reload) {
+        resetWorkingProgress();
+      }
+      host.connectionEpoch++;
+      await loadChatHistory(host);
+      await resumeStoredChatOutboxes(host);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1]?.[0]).toMatchObject({ idempotencyKey: runId });
+      if (reload) {
+        Object.assign(history, activeHistory(runId));
+        history.inFlightRun!.startedAt = 100_000;
+        await loadChatHistory(host);
+      }
+      expect.soft(readRunStart(runId), reload ? "snapshot" : "first attempt").toBe(100_000);
+    }
   });
 
   it("times a queued follow-up from delivery, not its 47 minutes waiting", async () => {
@@ -2117,12 +2189,6 @@ describe("handleSendChat", () => {
     expectItems(host.chatQueue, { sendState: "waiting-idle" });
     const runId = host.chatQueue[0]!.sendRunId!;
     const queuedAt = host.chatQueue[0]!.createdAt;
-    const waiting = {
-      ...host.chatQueue[0]!,
-      sendState: "waiting-model" as const,
-      sendSubmittedAtMs: 1,
-    };
-    resolveWorkingProgress(sessionKey, runId, null, [waiting], [], []);
     const now = Math.ceil(queuedAt) + 2_825_000;
     vi.spyOn(Date, "now").mockReturnValue(now);
     vi.spyOn(performance, "now").mockReturnValue(now - performance.timeOrigin);
@@ -2134,37 +2200,6 @@ describe("handleSendChat", () => {
     await draining;
     expect(host.chatRunId).toBe(runId);
     expect([start, host.chatStreamStartedAt]).toEqual([now, now]);
-  });
-
-  it("uses the server start after reloading a dispatched 47-minute queued follow-up", () => {
-    vi.spyOn(Date, "now").mockReturnValue(2_826_000);
-    const item = expectDefined(
-      normalizeStoredQueueItem({
-        id: "followup",
-        text: "Next",
-        createdAt: 1_000,
-        sessionId: "session",
-        sendRunId: "live",
-        sendState: "sending",
-        sendAttempts: 1,
-        displayTargetRunId: null,
-        sendRequestStartedAtMs: 2_821_000,
-      }),
-      "restored follow-up",
-    );
-    expect(item.sendRequestStartedAtMs).toBeUndefined();
-    const host = makeChatHost({ chatQueue: [item] });
-    adoptStartedChatRun(host, "live", 2_821_000);
-    expect(host.chatStreamStartedAt).toBe(2_821_000);
-    const progress = resolveWorkingProgress(
-      "reload",
-      "live",
-      host.chatStreamStartedAt,
-      [item],
-      [],
-      [],
-    );
-    expect(progress.startedAt).toBe(2_821_000);
   });
 
   it("skips the full-history reconcile for a never-attempted head behind a known active run", async () => {

@@ -42,7 +42,6 @@ import {
   type PendingChatAbort,
 } from "./chat-abort-request.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { queueItemRunId, queuedRunStart, validRunStart } from "./chat-progress.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
@@ -185,19 +184,6 @@ export function isChatBusy(host: { chatSending?: boolean; chatRunId?: string | n
   return Boolean(host.chatSending || host.chatRunId);
 }
 
-export function soleActiveRunId(row?: GatewaySessionRow | null) {
-  return row?.status === "running" &&
-    row.endedAt == null &&
-    row.hasActiveRun !== false &&
-    row.activeRunIds?.length === 1
-    ? row.activeRunIds[0]
-    : undefined;
-}
-
-export function submittedRunStart(host: Pick<RunLifecycleHost, "chatQueue">, runId: string) {
-  return queuedRunStart(host.chatQueue?.find((item) => queueItemRunId(item) === runId));
-}
-
 export function adoptStartedChatRun(
   host: RunLifecycleHost & Parameters<typeof reduceChatSessionProjection>[0],
   runId: string,
@@ -229,10 +215,7 @@ export function adoptStartedChatRun(
   setChatRunOwner(host, runId);
   if (!adoptedStream) {
     host.chatStream = "";
-  }
-  const start = submittedRunStart(host, runId) ?? startedAt;
-  if (!adopted || host.chatStreamStartedAt == null) {
-    host.chatStreamStartedAt = validRunStart(start) ? start : null;
+    host.chatStreamStartedAt = startedAt;
   }
 }
 

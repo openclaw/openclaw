@@ -34,11 +34,7 @@ import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { isChatBubbleMode } from "./chat-bubble-mode.ts";
 import { bindChatGoalActions, chatGoalPending, submitChatGoalDraft } from "./chat-goals.ts";
 import { chatHistoryOlderSelector } from "./chat-history-request.ts";
-import {
-  chatHistoryRequests,
-  getAcceptedChatHistorySession,
-  isInitialChatHistoryUnavailable,
-} from "./chat-history-state.ts";
+import { chatHistoryRequests, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { resolveChatModelSetup } from "./chat-model-setup.ts";
 import { ChatPaneLayoutRender } from "./chat-pane-layout-render.ts";
 import { synchronizeChatPanePublication, syncPublicationTasks } from "./chat-pane-publication.ts";
@@ -60,7 +56,7 @@ import {
   dismissChatError,
   resolveChatPaneFollowUpMode,
 } from "./chat-pane-state.ts";
-import { isSubmitting, queueItemRunId, rosterStart } from "./chat-progress.ts";
+import { readRunStart, recordRunStart, soleRunningRun } from "./chat-progress.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { createChatQuestionActions } from "./chat-question-actions.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
@@ -80,7 +76,6 @@ import {
   dismissChatRunError,
   hasAbortableSessionRun,
   hasDirectSessionRun,
-  soleActiveRunId,
 } from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
@@ -213,19 +208,16 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       userAvatar: selfUser?.avatarUrl ?? state.userAvatar,
       channelAvatar: selectedSession ?? undefined,
     };
-    const sending = state.chatQueue.find(isSubmitting);
-    const timingRow =
-      selectedSession ?? (state.chatRunId ? getAcceptedChatHistorySession(state) : undefined);
-    const soleRun = soleActiveRunId(timingRow);
-    const sendTarget =
-      sending?.displayTargetRunId ?? (sending?.sendState === "submitting" ? soleRun : undefined);
     const projectionRunId = resolveChatProjectionRunId({
-      localRunId: state.chatRunId ?? sendTarget ?? queueItemRunId(sending),
+      localRunId: state.chatRunId,
       activeRunIds: selectedSession?.activeRunIds,
       queue: state.chatQueue,
     });
-    const runId = projectionRunId ?? (timingRow?.startedAt ? soleRun : null) ?? null;
-    const rowStart = runId === soleRun ? timingRow?.startedAt : undefined;
+    const rowRun = soleRunningRun(selectedSession);
+    const runId = projectionRunId ?? rowRun?.runId ?? null;
+    if (rowRun && runId === rowRun.runId) {
+      recordRunStart(runId, rowRun.startedAt, "row");
+    }
     const historyHasMore = catalogKey
       ? Boolean(this.history.catalogCursor)
       : chatHistoryOlderSelector(state) !== null;
@@ -533,10 +525,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         return catalog ? null : state.chatStream;
       },
       reasoning: catalog ? null : state.chatReasoning,
-      streamStartedAt: catalog
-        ? null
-        : ((state.chatRunId ? state.chatStreamStartedAt : null) ??
-          rosterStart(state.sessionKey, runId, rowStart)),
+      streamStartedAt: catalog ? null : (readRunStart(runId) ?? state.chatStreamStartedAt),
       runId: catalog ? null : runId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,

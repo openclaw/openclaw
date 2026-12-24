@@ -4,6 +4,7 @@ import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
+import { recordRunStart } from "./chat-progress.ts";
 import {
   keepVolatileQueuedMessage,
   readChatQueueForScope,
@@ -101,6 +102,7 @@ export function admitInitialChatTurn(
     !host.chatRunId &&
     (!run.sessionId || !host.currentSessionId || run.sessionId === host.currentSessionId)
   ) {
+    recordRunStart(run.id, run.startedAt, "sent");
     adoptStartedChatRun(host, run.id, run.startedAt);
     return admitted || host.chatRunId === run.id;
   }

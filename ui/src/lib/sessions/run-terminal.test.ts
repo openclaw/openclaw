@@ -94,9 +94,9 @@ describe("reconcileSessionRunTerminal yielded parent", () => {
         {
           ...result.sessions[0],
           activeRunIds: ["run-2"],
-          startedAt: undefined,
           hasActiveRun: true,
           status: "running",
+          startedAt: undefined,
         },
       ],
     });

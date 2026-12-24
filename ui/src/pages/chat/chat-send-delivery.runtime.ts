@@ -36,6 +36,7 @@ import {
   type QueuedChatSendResult,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { recordRunStart } from "./chat-progress.ts";
 import { excludeComposerAttachments, readQueuedMessageById } from "./chat-queue.ts";
 import { formatTerminalChatSendAckError, isTerminalFailureChatSendAck } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
@@ -328,7 +329,7 @@ export async function sendPreparedChatQueueItem(
         retryAbortedAttempt: options?.retryAbortedAttempt,
         sendRunId: runId,
         sendState: "sending",
-        sendRequestStartedAtMs: startedAt,
+        sendRequestStartedAtMs: requestStartedAtMs,
         sessionKey,
         sessionId:
           item.sessionId ?? (isVisible() ? (host.currentSessionId ?? undefined) : undefined),
@@ -420,6 +421,12 @@ export async function sendPreparedChatQueueItem(
           }
         }
         const request = routingSessionKey === undefined ? requestStoredChatSend : requestChatSend;
+        if (
+          !prepared.sendAttempts &&
+          (prepared.queueMode === "interrupt" || !hasDirectSessionRun(host))
+        ) {
+          recordRunStart(runId, startedAt, "sent");
+        }
         const ack = await request(host, {
           message,
           workContext: prepared.workContext,
