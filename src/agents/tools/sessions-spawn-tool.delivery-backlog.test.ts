@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolvePhysicalSessionStorePath } from "../../config/sessions/session-store-path.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
@@ -26,7 +27,9 @@ describe("sessions_spawn with retained completion deliveries", () => {
       const entry = createSubagentRunRecord({
         runId: `suspended-${index}`,
         childSessionKey: `agent:main:subagent:suspended-${index}`,
-        requesterSessionKey: `agent:main:dashboard:requester-${index}`,
+        requesterSessionKey:
+          index === 0 ? "agent:main:main" : `agent:main:dashboard:requester-${index}`,
+        expectsCompletionMessage: true,
         endedAt: Date.now() - 60_000,
         outcome: { status: "ok" },
         delivery: { status: "suspended", suspendedAt: Date.now(), suspendedReason: "expiry" },
@@ -40,8 +43,17 @@ describe("sessions_spawn with retained completion deliveries", () => {
   });
 
   it("starts visible work without changing suspended results", async () => {
-    const backlog = structuredClone([...subagentRuns.values()]);
     await withTestDir({ prefix: "openclaw-spawn-delivery-backlog-" }, async (dir) => {
+      const config = withSpawnTestModel({
+        session: { store: path.join(dir, "sessions.json") },
+        agents: { entries: { main: { workspace: dir } } },
+      });
+      const first = subagentRuns.get("suspended-0")!;
+      first.requesterStorePath = resolvePhysicalSessionStorePath(
+        { sessionKey: "agent:main:main", agentId: "main" },
+        config,
+      );
+      const backlog = structuredClone([...subagentRuns.values()]);
       const gateway = { call: callInProcessGatewayTool };
       const callGateway = vi.spyOn(gateway, "call").mockResolvedValue({
         key: "agent:main:dashboard:new-child",
@@ -52,17 +64,21 @@ describe("sessions_spawn with retained completion deliveries", () => {
       const registerRun = vi.fn();
       const tool = createSessionsSpawnTool({
         agentSessionKey: "agent:main:main",
-        config: withSpawnTestModel({
-          session: { store: path.join(dir, "sessions.json") },
-          agents: { entries: { main: { workspace: dir } } },
-        }),
+        config,
         callGateway: gateway.call,
         registerRun,
       });
 
       const result = await tool.execute("start-visible", { task: "investigate", visible: true });
 
-      expect(result.details).toMatchObject({ status: "accepted", runId: "run-visible" });
+      expect(result.details).toMatchObject({
+        status: "accepted",
+        runId: "run-visible",
+        pendingResultCount: 1,
+        queuedResultCount: 0,
+        stalledResultCount: 1,
+        note: expect.stringContaining("1 failed or suspended"),
+      });
       expect(callGateway).toHaveBeenCalledExactlyOnceWith(
         "sessions.create",
         expect.objectContaining({ parentSessionKey: "agent:main:main" }),
