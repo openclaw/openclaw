@@ -683,7 +683,8 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
     });
     setRuntimeConfigSnapshot(context.getRuntimeConfig());
     const key = await seed("main", "faucet", owner, "How do I fix a slow leak?", {
-      label: "Leaking faucet",
+      displayName: undefined,
+      autoLabel: "Leaking faucet",
     });
     await seed("main", "private", "other", "Faucet repair", { visibility: "draft" });
     const searchEmbeddings = localEmbeddings.search.bind(localEmbeddings);

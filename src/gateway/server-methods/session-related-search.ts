@@ -2,6 +2,11 @@ import { localEmbeddings, type EmbeddingFailure } from "../../embeddings/local.j
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import type { SelectionRow } from "../session-row-selection-facts.js";
 import { deriveSessionTitle } from "../session-utils-core.js";
+import { resolveGatewaySessionDisplayName } from "../session-utils-display.js";
+
+export function sessionSearchTitle({ key, entry }: SelectionRow) {
+  return deriveSessionTitle(entry, undefined, resolveGatewaySessionDisplayName(key, entry));
+}
 
 export class RelatedSearchError extends Error {
   constructor(readonly reason: EmbeddingFailure) {
@@ -31,7 +36,7 @@ export async function findRelatedChats(
       active.throwIfAborted();
       eligible = candidates.filter((row) => openings.has(row));
       return eligible.map((row) => ({
-        title: deriveSessionTitle(row.entry)?.slice(0, 256),
+        title: sessionSearchTitle(row)?.slice(0, 256),
         text: openings.get(row)!,
       }));
     },

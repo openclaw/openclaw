@@ -200,6 +200,9 @@ function createHost() {
     const signal = caller ? AbortSignal.any([epoch, caller]) : epoch;
     const release = await queue.acquire({ signal });
     if (!release) {
+      if (!caller?.aborted && cooldown) {
+        onUnavailable?.(cooldown.reason);
+      }
       return null;
     }
     async function execute() {

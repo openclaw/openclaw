@@ -21,13 +21,11 @@ import {
   requireSessionRowProjection,
 } from "../session-row-projection-access.js";
 import type { SelectionRow } from "../session-row-selection-facts.js";
-import { deriveSessionTitle } from "../session-utils-core.js";
-import { resolveGatewaySessionDisplayName } from "../session-utils-display.js";
 import {
   prepareProjectedSessionList,
   prepareSessionSearchIdentityNames,
 } from "../session-utils-list.js";
-import { findRelatedChats } from "./session-related-search.js";
+import { findRelatedChats, sessionSearchTitle } from "./session-related-search.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 export async function searchProjectedSessionTranscripts(params: {
@@ -105,7 +103,7 @@ export async function searchProjectedSessionTranscripts(params: {
             (!relatedChats ||
               currentRow.entry === row.entry ||
               (currentRow.entry.incognito === row.entry.incognito &&
-                deriveSessionTitle(currentRow.entry) === deriveSessionTitle(row.entry)))
+                sessionSearchTitle(currentRow) === sessionSearchTitle(row)))
           );
         })
       );
@@ -226,14 +224,7 @@ export async function searchProjectedSessionTranscripts(params: {
           .map(({ row }) => row),
       );
       for (const row of rowsWithCurrentHits) {
-        if (
-          isIncognitoSessionKey(row.key) ||
-          deriveSessionTitle(
-            row.entry,
-            undefined,
-            resolveGatewaySessionDisplayName(row.key, row.entry),
-          )
-        ) {
+        if (isIncognitoSessionKey(row.key) || sessionSearchTitle(row)) {
           continue;
         }
         untitled.push(row);
