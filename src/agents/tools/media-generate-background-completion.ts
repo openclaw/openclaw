@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { getRuntimeConfig } from "../../config/config.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -27,9 +28,13 @@ import type {
   SessionDeliveryCandidateMedia,
   SessionDeliveryRequesterBinding,
 } from "../../infra/session-delivery-queue.records.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveGeneratedMediaMaxBytes } from "../../media/configured-max-bytes.js";
+import { resolveLocalMediaPath } from "../../media/local-media-path.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
+import { getMediaDir } from "../../media/store-path.js";
+import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { RequiredCompletionTerminalResult } from "../completion-result.js";
@@ -123,6 +128,50 @@ export async function readCurrentMediaGenerationRequester(handle: MediaGeneratio
   return isMediaGenerationSourceCurrent(handle) ? entry : undefined;
 }
 
+async function readSentMediaReferences(
+  target: SessionTranscriptTargetBinding,
+): Promise<Set<string>> {
+  const sent = new Set<string>();
+  const events = await prepareSessionTranscriptHydration(target)
+    .readRecentActiveEvents(MESSAGE_TOOL_MEDIA_SCAN_EVENTS)
+    .catch(() => []);
+  for (const event of events) {
+    const message = asOptionalRecord(asOptionalRecord(event)?.message);
+    const mirror = asOptionalRecord(message?.openclawDeliveryMirror);
+    if (mirror?.kind !== "message-tool-source-reply" || mirror.final !== true) {
+      continue;
+    }
+    const urls = asOptionalRecord(message?.openclawDelivery)?.mediaUrls;
+    for (const url of Array.isArray(urls) ? urls : []) {
+      if (typeof url === "string") {
+        sent.add(normalizeMediaReferenceForComparison(url));
+      }
+    }
+  }
+  return sent;
+}
+
+export async function selectUnsentGeneratedMedia(params: {
+  target: SessionTranscriptTargetBinding;
+  mediaUrls?: readonly string[];
+  attachments?: readonly AgentGeneratedAttachment[];
+}): Promise<{ mediaUrls: string[]; attachments: AgentGeneratedAttachment[] | undefined }> {
+  const mediaUrls = [...(params.mediaUrls ?? [])];
+  const attachments = params.attachments ? [...params.attachments] : undefined;
+  const sent = await readSentMediaReferences(params.target);
+  if (sent.size === 0) {
+    return { mediaUrls, attachments };
+  }
+  const unsent = (url: string) => !sent.has(normalizeMediaReferenceForComparison(url));
+  return {
+    mediaUrls: mediaUrls.filter(unsent),
+    attachments: attachments?.filter((attachment) => {
+      const url = generatedAttachmentReference(attachment);
+      return !url || unsent(url);
+    }),
+  };
+}
+
 export async function retainBlockedMediaCompletion(params: {
   handle: MediaGenerationTaskHandle | null;
   terminalResult: RequiredCompletionTerminalResult | undefined;
@@ -145,7 +194,27 @@ export async function retainBlockedMediaCompletion(params: {
     }
   };
   assertCurrent();
-  const result = await appendAssistantMessageToSessionTranscript({
+  const pendingMediaUrls = normalizeUniqueTrimmedStringList([
+    ...(params.mediaUrls ?? []),
+    ...mediaUrlsFromGeneratedAttachments(params.attachments),
+  ]);
+  const unsent = pendingMediaUrls.length
+    ? await selectUnsentGeneratedMedia({
+        target,
+        mediaUrls: pendingMediaUrls,
+        attachments: params.attachments,
+      })
+    : { mediaUrls: pendingMediaUrls, attachments: params.attachments };
+  const mediaUrls = normalizeUniqueTrimmedStringList([
+    ...unsent.mediaUrls,
+    ...mediaUrlsFromGeneratedAttachments(unsent.attachments),
+  ]);
+  const retainedText =
+    "Generated media is ready, but completion delivery was not confirmed. The saved media is retained here.";
+  const isStageable = (url: string) =>
+    /^data:/i.test(url.trim()) || resolveLocalMediaPath(url) !== undefined;
+  const stageableMediaUrls = mediaUrls.filter(isStageable);
+  const appendParams = {
     agentId: target.agentId,
     sessionKey: target.sessionKey,
     storePath: target.storePath,
@@ -153,14 +222,76 @@ export async function retainBlockedMediaCompletion(params: {
     expectedLifecycleRevision: target.lifecycleRevision,
     idempotencyKey: `media-completion-retained:${handle.runId}`,
     assertCurrent,
-    text: "Generated media is ready, but completion delivery was not confirmed. The saved media is retained here.",
-    mediaUrls: Array.from(
-      new Set([
-        ...(params.mediaUrls ?? []),
-        ...mediaUrlsFromGeneratedAttachments(params.attachments),
-      ]),
-    ),
-  });
+    text: retainedText,
+    mediaUrls,
+  };
+  let result;
+  if (!stageableMediaUrls.length) {
+    result = await appendAssistantMessageToSessionTranscript({
+      ...appendParams,
+      content: [{ type: "text" as const, text: appendParams.text }],
+    });
+  } else {
+    const stateDir = target.env?.OPENCLAW_STATE_DIR;
+    const warn = (message: string) => (error: unknown) =>
+      log.warn(message, { runId: handle.runId, error });
+    const [managedMedia, { hasManagedOutgoingAssistantContent }] = await Promise.all([
+      import("../../gateway/managed-image-attachments.js"),
+      import("../../gateway/server-methods/chat-assistant-content.js"),
+    ]);
+    let preparedBlocks: Record<string, unknown>[] = [];
+    let committed = false;
+    try {
+      result = await appendAssistantMessageToSessionTranscript({
+        ...appendParams,
+        prepareDisplayContent: async () => {
+          const localAttachments = unsent.attachments?.filter((attachment) => {
+            const url = generatedAttachmentReference(attachment);
+            return !url || isStageable(url);
+          });
+          const payload = {
+            mediaUrls: stageableMediaUrls,
+            attachments: localAttachments,
+            trustedLocalMedia: true,
+          };
+          preparedBlocks = await managedMedia.createManagedOutgoingMediaBlocks({
+            sessionKey: target.sessionKey,
+            agentId: target.agentId,
+            items: managedMedia.prepareOutgoingMediaFromReplyPayload(payload),
+            stateDir,
+            localRoots: [getMediaDir()],
+            continueOnPrepareError: true,
+            onPrepareError: warn("Retained generated media staging skipped"),
+            assertCurrent,
+          });
+          return hasManagedOutgoingAssistantContent(preparedBlocks)
+            ? [{ type: "text", text: appendParams.text }, ...preparedBlocks]
+            : undefined;
+        },
+        onMessageCommitted: (message, acceptCompletion) => {
+          committed = message.appended;
+          const blocks = readAssistantDisplayContent(message.message);
+          if (hasManagedOutgoingAssistantContent(blocks)) {
+            acceptCompletion(async () => {
+              const attach = { messageId: message.messageId, blocks, stateDir };
+              if (!(await managedMedia.attachManagedOutgoingMediaToMessage(attach))) {
+                throw new Error("Retained generated media ownership could not be persisted");
+              }
+            });
+          }
+        },
+      });
+    } catch (error) {
+      committed ||= hasSqliteWorkerOutcomeUnknown(error);
+      throw error;
+    } finally {
+      if (!committed && preparedBlocks.length) {
+        await managedMedia
+          .removeManagedOutgoingMediaBlocks({ blocks: preparedBlocks, messageId: null, stateDir })
+          .catch(warn("Retained media cleanup pending"));
+      }
+    }
+  }
   if (!result.ok) {
     throw new Error(`Could not retain generated media in the original session: ${result.reason}`);
   }
@@ -433,34 +564,12 @@ async function wakeMediaGenerationTaskCompletionOnce(
   }
   let attachments = params.attachments;
   if (!reviewCandidate && params.status === "ok" && mediaUrls.length > 0) {
-    const sent = new Set<string>();
-    const events = await prepareSessionTranscriptHydration(target)
-      .readRecentActiveEvents(MESSAGE_TOOL_MEDIA_SCAN_EVENTS)
-      .catch(() => []);
-    for (const event of events) {
-      const message = asOptionalRecord(asOptionalRecord(event)?.message);
-      const mirror = asOptionalRecord(message?.openclawDeliveryMirror);
-      if (mirror?.kind !== "message-tool-source-reply" || mirror.final !== true) {
-        continue;
-      }
-      const urls = asOptionalRecord(message?.openclawDelivery)?.mediaUrls;
-      for (const url of Array.isArray(urls) ? urls : []) {
-        if (typeof url === "string") {
-          sent.add(normalizeMediaReferenceForComparison(url));
-        }
-      }
+    const unsent = await selectUnsentGeneratedMedia({ target, mediaUrls, attachments });
+    if (unsent.mediaUrls.length === 0) {
+      return { status: "delivered" };
     }
-    if (sent.size > 0) {
-      const unsent = (url: string) => !sent.has(normalizeMediaReferenceForComparison(url));
-      mediaUrls = mediaUrls.filter(unsent);
-      if (mediaUrls.length === 0) {
-        return { status: "delivered" };
-      }
-      attachments = attachments?.filter((attachment) => {
-        const url = generatedAttachmentReference(attachment);
-        return !url || unsent(url);
-      });
-    }
+    mediaUrls = unsent.mediaUrls;
+    attachments = unsent.attachments;
   }
   const requesterBinding: SessionDeliveryRequesterBinding = {
     agentId: target.agentId,
