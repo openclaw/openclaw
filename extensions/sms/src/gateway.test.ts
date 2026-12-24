@@ -133,6 +133,20 @@ describe("startSmsGatewayAccount", () => {
     );
   }
 
+  it("does not start a webhook route or ingress spool for SignalWire", async () => {
+    const statusSink = vi.fn();
+    await startRoute({
+      account: createSmsTestAccount({ provider: "signalwire" }),
+      statusSink,
+    });
+
+    expect(statusSink).toHaveBeenLastCalledWith(
+      expect.objectContaining({ lifecycle: "blocked", connected: false }),
+    );
+    expect(createSmsIngressSpool).not.toHaveBeenCalled();
+    expect(registerPluginHttpRoute).not.toHaveBeenCalled();
+  });
+
   it("publishes ready and stopped around an active webhook route", async () => {
     const statusSink = vi.fn();
     await startRoute({ account: createAccount("default"), statusSink });

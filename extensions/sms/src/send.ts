@@ -17,6 +17,7 @@ import {
 import { assertSmsCredentialOwnerAvailable } from "./credential-availability.js";
 import { recordInitialSmsDeliveryResult } from "./delivery-observations.js";
 import { getSmsRuntime } from "./runtime.js";
+import { sendSmsViaSignalWire, SIGNALWIRE_MESSAGE_BODY_MAX_LENGTH } from "./signalwire.js";
 import { sendSmsViaTwilio, TWILIO_MESSAGE_BODY_MAX_LENGTH } from "./twilio.js";
 import type { ResolvedSmsAccount, SmsSendResult } from "./types.js";
 
@@ -67,7 +68,7 @@ export function createSmsSendResult(params: {
 }): SmsDeliveryProgressResult {
   const first = params.results[0];
   if (!first) {
-    throw new Error("SMS send did not return a Twilio Message SID.");
+    throw new Error("SMS send did not return a message ID.");
   }
   return {
     channel: "sms",
@@ -104,15 +105,19 @@ export function toSmsPlainText(text: string): string {
     .trim();
 }
 
-function prepareSmsTextChunks(params: { text: string; configuredLimit: number }): string[] {
+function prepareSmsTextChunks(params: { text: string; account: ResolvedSmsAccount }): string[] {
   const text = toSmsPlainText(params.text);
   if (!text) {
     return [];
   }
   const ir: MarkdownIR = { text, styles: [], links: [] };
+  const providerLimit =
+    params.account.provider === "signalwire"
+      ? SIGNALWIRE_MESSAGE_BODY_MAX_LENGTH
+      : TWILIO_MESSAGE_BODY_MAX_LENGTH;
   return renderMarkdownIRChunksWithinLimit({
     ir,
-    limit: Math.min(params.configuredLimit, TWILIO_MESSAGE_BODY_MAX_LENGTH),
+    limit: Math.min(params.account.textChunkLimit, providerLimit),
     assistantTranscriptRoleMessageBoundaries: true,
     renderChunk: (chunk) =>
       chunk.annotations?.some((annotation) => annotation.type === "assistant_transcript_role")
@@ -127,18 +132,32 @@ function prepareSmsTextChunks(params: { text: string; configuredLimit: number })
 type SmsSendContext = {
   account: ResolvedSmsAccount;
   to: string;
+  signal?: AbortSignal;
   onPlatformSendDispatch?: () => Promise<void>;
+  assertDirectAdapterHandoff?: () => void;
   onDeliveryResult?: SmsDeliveryProgress;
 };
+
+function requireTwilioHostedMms(account: ResolvedSmsAccount): void {
+  if (account.provider !== "twilio") {
+    throw new PlatformMessageNotDispatchedError("SignalWire MMS is not available in this build.", {
+      cause: undefined,
+      retryable: false,
+    });
+  }
+}
 
 export async function sendSmsTextChunks(
   params: SmsSendContext & { text: string },
 ): Promise<SmsSendResult[]> {
-  const chunks = prepareSmsTextChunks({
-    text: params.text,
-    configuredLimit: params.account.textChunkLimit,
-  });
+  const chunks = prepareSmsTextChunks(params);
   if (chunks.length === 0) {
+    if (params.account.provider === "signalwire") {
+      throw new PlatformMessageNotDispatchedError("SignalWire SMS requires non-empty text.", {
+        cause: undefined,
+        retryable: false,
+      });
+    }
     throw new Error("SMS send requires non-empty text.");
   }
   return await sendSmsMessages(
@@ -148,22 +167,30 @@ export async function sendSmsTextChunks(
   );
 }
 
-async function sendSmsMessages(
+type SmsMessageInput = { text?: string; mediaUrls?: readonly string[] };
+
+async function dispatchSmsMessage(
   params: SmsSendContext,
-  messages: Array<{ text?: string; mediaUrls?: readonly string[] }>,
-  kind: SmsMessageKind,
-): Promise<SmsSendResult[]> {
-  const results: SmsSendResult[] = [];
-  try {
-    for (const [index, message] of messages.entries()) {
+  message: SmsMessageInput,
+): Promise<SmsSendResult> {
+  const { account, to } = params;
+  switch (account.provider) {
+    case "signalwire":
+      return await sendSmsViaSignalWire({
+        account,
+        to,
+        ...message,
+        signal: params.signal,
+        onPlatformSendDispatch: params.onPlatformSendDispatch,
+        assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
+      });
+    case "twilio": {
       let platformDispatchStarted = false;
-      let result: SmsSendResult;
       try {
-        result = await sendSmsViaTwilio({
-          account: params.account,
-          to: params.to,
-          ...(message.text !== undefined ? { text: message.text } : {}),
-          ...(message.mediaUrls !== undefined ? { mediaUrls: message.mediaUrls } : {}),
+        return await sendSmsViaTwilio({
+          account,
+          to,
+          ...message,
           onPlatformSendDispatch: async () => {
             await params.onPlatformSendDispatch?.();
             platformDispatchStarted = true;
@@ -178,17 +205,38 @@ async function sendSmsMessages(
           { cause: error },
         );
       }
-      try {
-        await recordInitialSmsDeliveryResult({ account: params.account, result });
-      } catch (error) {
+    }
+    default:
+      void (account.provider satisfies never);
+      throw new PlatformMessageNotDispatchedError("SMS requires a supported provider.", {
+        cause: undefined,
+        retryable: false,
+      });
+  }
+}
+
+async function sendSmsMessages(
+  params: SmsSendContext,
+  messages: SmsMessageInput[],
+  kind: SmsMessageKind,
+): Promise<SmsSendResult[]> {
+  const results: SmsSendResult[] = [];
+  try {
+    for (const [index, message] of messages.entries()) {
+      const result = await dispatchSmsMessage(params, message);
+      if (params.account.provider === "twilio") {
         try {
-          getSmsRuntime()
-            .logging.getChildLogger({ plugin: "sms", feature: "delivery-status" })
-            .warn("SMS delivery initial state could not be persisted.", {
-              messageSid: result.sid,
-              errorType: error instanceof Error ? error.name : typeof error,
-            });
-        } catch {}
+          await recordInitialSmsDeliveryResult({ account: params.account, result });
+        } catch (error) {
+          try {
+            getSmsRuntime()
+              .logging.getChildLogger({ plugin: "sms", feature: "delivery-status" })
+              .warn("SMS delivery initial state could not be persisted.", {
+                messageSid: result.sid,
+                errorType: error instanceof Error ? error.name : typeof error,
+              });
+          } catch {}
+        }
       }
       results.push(result);
       await params.onDeliveryResult?.(
@@ -209,13 +257,11 @@ export async function prepareSmsMediaAttempt(params: {
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
 }): Promise<PreparedSmsMediaAttempt> {
+  requireTwilioHostedMms(params.account);
   if (!params.mediaUrl) {
     throw new Error("MMS send requires mediaUrl.");
   }
-  const chunks = prepareSmsTextChunks({
-    text: params.text,
-    configuredLimit: params.account.textChunkLimit,
-  });
+  const chunks = prepareSmsTextChunks(params);
   const [caption, ...remainingChunks] = chunks;
   let hostedMedia: Pick<PreparedSmsMediaAttempt, "hostedMediaUrl" | "cleanupHostedMedia">;
   try {
@@ -252,6 +298,7 @@ export async function prepareSmsMediaAttempt(params: {
 export async function sendPreparedSmsMediaAttempt(
   params: SmsSendContext & { attempt: PreparedSmsMediaAttempt },
 ): Promise<SmsSendResult[]> {
+  requireTwilioHostedMms(params.account);
   return await sendSmsMessages(
     params,
     [

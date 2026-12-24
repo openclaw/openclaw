@@ -86,7 +86,9 @@ The lists are generated from the source registry. Do not edit them by hand.
 - `channels.slack.signingSecret`
 - `channels.slack.userToken`
 - `channels.sms.accounts.*.authToken`
+- `channels.sms.accounts.*.webhookSigningKey`
 - `channels.sms.authToken`
+- `channels.sms.webhookSigningKey`
 - `channels.telegram.accounts.*.botToken`
 - `channels.telegram.accounts.*.webhookSecret`
 - `channels.telegram.botToken`

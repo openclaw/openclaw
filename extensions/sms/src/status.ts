@@ -193,6 +193,15 @@ export async function probeSmsAccount(params: {
   timeoutMs: number;
   options?: ProbeOptions;
 }): Promise<SmsProbe> {
+  if (params.account.provider !== "twilio") {
+    const reason = "This build does not check SignalWire API credentials or webhook configuration.";
+    return {
+      ok: false,
+      error: reason,
+      webhook: { status: "skipped", reason },
+      hints: [],
+    };
+  }
   const hints: string[] = [];
   addTailscaleHint(params.account, hints);
   const recentOutbound = recentOutboundSummary(params.options?.deliveryRecords ?? []);

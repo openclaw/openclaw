@@ -1,16 +1,46 @@
 ---
-summary: "Twilio SMS/MMS setup, access controls, webhooks, and delivery status"
+summary: "Twilio SMS/MMS setup, SignalWire outbound SMS, and webhook and delivery settings"
 read_when:
   - You want to connect OpenClaw to SMS or MMS through Twilio
+  - You want to send SMS through SignalWire
   - You need SMS/MMS webhook or allowlist setup
 title: "SMS"
 ---
 
 The official SMS plugin receives and sends SMS text and MMS attachments through a Twilio phone number or Messaging Service. It supports direct messages only.
 
+Twilio remains the default. Set `provider: "signalwire"` on an SMS account to
+send text messages through SignalWire. This build does not receive SignalWire
+messages or support SignalWire MMS, pairing, or delivery callbacks. An outbound
+message ID means SignalWire accepted the request, not that the recipient received
+the message.
+
+For Twilio's service policies, see its [privacy notice](https://www.twilio.com/en-us/legal/privacy)
+and [terms of service](https://www.twilio.com/en-us/legal/tos).
+
+## Send SMS through SignalWire
+
+Set `accountSid` to your Project ID, `authToken` to an API token with the
+Messaging scope, `signalwireSpaceUrl` to the Space hostname (for example
+`my-space.signalwire.com`), and `fromNumber` to your E.164 sender. Use an E.164
+recipient or set `defaultTo`. If you also use Twilio, configure separate named
+accounts and use a distinct `webhookPath` for each one.
+
+The account still requires a separate `webhookSigningKey` and an HTTPS
+`publicWebhookUrl` without credentials or a fragment. Do not point SignalWire's
+messaging webhooks at this build. Use [SecretRefs](/gateway/secrets) for the API
+token and Signing Key. If a send times out after dispatch, check SignalWire
+before resending to avoid duplicates.
+
+To send from a named account such as `wire`, select it with `--account`:
+
+```bash
+openclaw message send --channel sms --account wire --target +12505550124 --message "hello"
+```
+
 ## Before you begin
 
-You need:
+For Twilio, you need:
 
 - A Twilio account with an SMS-capable phone number, or a Messaging Service. MMS needs an MMS-capable sender and a supported destination country and carrier.
 - The Twilio Account SID and Auth Token.
@@ -111,8 +141,11 @@ All keys live under `channels.sms` (and per account under `channels.sms.accounts
 | Key                                     | Default         | Purpose                                                                                |
 | --------------------------------------- | --------------- | -------------------------------------------------------------------------------------- |
 | `enabled`                               | `true`          | Enable or disable the channel/account.                                                 |
-| `accountSid`                            | —               | Twilio Account SID (`AC...`).                                                          |
-| `authToken`                             | —               | Twilio Auth Token; plaintext string or [SecretRef](/gateway/secrets).                  |
+| `provider`                              | `"twilio"`      | `"twilio"` or `"signalwire"`.                                                          |
+| `accountSid`                            | —               | Twilio Account SID (`AC...`) or SignalWire Project ID (UUID).                          |
+| `authToken`                             | —               | Twilio Auth Token or SignalWire API token; string or [SecretRef](/gateway/secrets).    |
+| `signalwireSpaceUrl`                    | —               | SignalWire Space hostname, without `https://` or a path.                               |
+| `webhookSigningKey`                     | —               | SignalWire Signing Key; string or [SecretRef](/gateway/secrets).                       |
 | `fromNumber`                            | —               | E.164 sender number. Wins over `messagingServiceSid`.                                  |
 | `messagingServiceSid`                   | —               | Messaging Service SID (`MG...`) used when no `fromNumber` resolves.                    |
 | `defaultTo`                             | —               | Default destination for automation and agent-initiated sends without a target.         |
@@ -121,7 +154,7 @@ All keys live under `channels.sms` (and per account under `channels.sms.accounts
 | `dangerouslyDisableSignatureValidation` | `false`         | Skip `X-Twilio-Signature` checks; local tunnel testing only.                           |
 | `dmPolicy`                              | `"pairing"`     | `pairing`, `allowlist`, `open`, or `disabled`.                                         |
 | `allowFrom`                             | `[]`            | Allowed sender numbers in E.164, or `"*"` with `dmPolicy: "open"`.                     |
-| `textChunkLimit`                        | `1500`          | Maximum characters per outbound SMS chunk.                                             |
+| `textChunkLimit`                        | `1500`          | Maximum characters per outbound SMS chunk, capped at 1600.                             |
 | `mediaMaxMb`                            | —               | Per-attachment limit in MiB; falls back to `agents.defaults.mediaMaxMb`.               |
 | `accounts`, `defaultAccount`            | —               | Multi-account map and default account id.                                              |
 
@@ -142,6 +175,11 @@ These apply to the default account only. Config values win.
 | `SMS_DANGEROUSLY_DISABLE_SIGNATURE_VALIDATION`  | `dangerouslyDisableSignatureValidation` (`"true"`) |
 
 You still need `channels.sms.enabled: true` in config. Restart a managed Gateway after changing its environment.
+
+With `provider: "signalwire"`, the default account reads `SIGNALWIRE_PROJECT_ID`,
+`SIGNALWIRE_API_TOKEN`, `SIGNALWIRE_SPACE_URL`, `SIGNALWIRE_SIGNING_KEY`, and
+`SIGNALWIRE_PHONE_NUMBER` for the corresponding settings instead of `TWILIO_*`
+variables. Signature bypass is not allowed for SignalWire.
 
 <a id="default-outbound-target" />
 <a id="messaging-service-sender" />

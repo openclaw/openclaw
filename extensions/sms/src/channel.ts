@@ -17,12 +17,14 @@ import { createConditionalWarningCollector } from "openclaw/plugin-sdk/channel-p
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
 import { createEmptyChannelDirectoryAdapter } from "openclaw/plugin-sdk/directory-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import { isValidSecretRef } from "openclaw/plugin-sdk/secret-input";
 import {
   createComputedAccountStatusAdapter,
   createDefaultChannelRuntimeState,
 } from "openclaw/plugin-sdk/status-helpers";
 import { isRecord, normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { chunkTextForOutbound } from "openclaw/plugin-sdk/text-chunking";
+import { SMS_PROVIDERS } from "./account-config.js";
 import {
   inspectSmsAccount,
   isSmsAccountConfigured,
@@ -59,8 +61,11 @@ const smsConfigAdapter = createHybridChannelConfigAdapter<ResolvedSmsAccount>({
   resolveAccount: resolveSmsAccount,
   defaultAccountId: resolveDefaultSmsAccountId,
   clearBaseFields: [
+    "provider",
     "accountSid",
     "authToken",
+    "signalwireSpaceUrl",
+    "webhookSigningKey",
     "fromNumber",
     "messagingServiceSid",
     "defaultTo",
@@ -107,19 +112,39 @@ const collectSmsOpenDmFindings = createConditionalWarningCollector.findings({
 
 const smsSetupContract = defineChannelSetupContract({
   fields: {
+    provider: {
+      kind: "choice",
+      choices: SMS_PROVIDERS,
+      cli: { flags: "--provider <provider>", description: "SMS provider (Twilio by default)" },
+    },
     accountSid: {
       kind: "string",
       sensitive: true,
-      cli: { flags: "--account-sid <sid>", description: "Twilio account SID" },
+      cli: {
+        flags: "--account-sid <sid>",
+        description: "Twilio Account SID or SignalWire Project ID",
+      },
     },
     authToken: {
       kind: "string",
       sensitive: true,
-      cli: { flags: "--auth-token <token>", description: "Twilio auth token" },
+      cli: { flags: "--auth-token <token>", description: "SMS API token" },
+    },
+    signalwireSpaceUrl: {
+      kind: "string",
+      cli: { flags: "--signalwire-space-url <hostname>", description: "SignalWire Space hostname" },
+    },
+    webhookSigningKey: {
+      kind: "string",
+      sensitive: true,
+      cli: {
+        flags: "--webhook-signing-key <env-var>",
+        description: "Environment variable holding the SignalWire Signing Key",
+      },
     },
     fromNumber: {
       kind: "string",
-      cli: { flags: "--from-number <e164>", description: "Twilio sender phone number" },
+      cli: { flags: "--from-number <e164>", description: "SMS sender phone number" },
     },
     messagingServiceSid: {
       kind: "string",
@@ -151,8 +176,10 @@ const smsSetupContract = defineChannelSetupContract({
     applyAccountConfig: (params) => {
       const patch: Record<string, unknown> = {};
       for (const key of [
+        "provider",
         "accountSid",
         "authToken",
+        "signalwireSpaceUrl",
         "fromNumber",
         "messagingServiceSid",
         "defaultTo",
@@ -164,6 +191,17 @@ const smsSetupContract = defineChannelSetupContract({
         if (params.input[key] !== undefined) {
           patch[key] = params.input[key];
         }
+      }
+      if (params.input.webhookSigningKey !== undefined) {
+        const ref = {
+          source: "env",
+          provider: "default",
+          id: params.input.webhookSigningKey,
+        } as const;
+        if (!isValidSecretRef(ref)) {
+          throw new Error("--webhook-signing-key requires an environment variable name.");
+        }
+        patch.webhookSigningKey = ref;
       }
       const channels = { ...params.cfg.channels };
       const current = { ...(channels[CHANNEL_ID] as Record<string, unknown> | undefined) };
@@ -187,19 +225,29 @@ async function sendSmsText(ctx: {
   accountId?: string | null;
   to: string;
   text: string;
+  signal?: AbortSignal;
   onPlatformSendDispatch?: Parameters<typeof sendSmsTextChunks>[0]["onPlatformSendDispatch"];
+  assertDirectAdapterHandoff?: () => void;
   onDeliveryResult?: Parameters<typeof sendSmsTextChunks>[0]["onDeliveryResult"];
 }) {
   const account = resolveSmsAccount(ctx.cfg, ctx.accountId);
   const to = normalizeSmsPhoneNumber(ctx.to) || account.defaultTo;
   if (!looksLikeSmsPhoneNumber(to)) {
+    if (account.provider === "signalwire") {
+      throw new PlatformMessageNotDispatchedError("SignalWire SMS requires an E.164 recipient.", {
+        cause: undefined,
+        retryable: false,
+      });
+    }
     throw new Error(`Invalid SMS target: ${ctx.to}`);
   }
   const results = await sendSmsTextChunks({
     account,
     to,
     text: ctx.text,
+    signal: ctx.signal,
     onPlatformSendDispatch: ctx.onPlatformSendDispatch,
+    assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
     onDeliveryResult: ctx.onDeliveryResult,
   });
   return createSmsSendResult({ results, kind: "text" });
@@ -335,11 +383,11 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
     meta: {
       id: CHANNEL_ID,
       label: "SMS",
-      selectionLabel: "SMS (Twilio)",
-      detailLabel: "Twilio SMS/MMS",
+      selectionLabel: "SMS",
+      detailLabel: "SMS/MMS",
       docsPath: "/channels/sms",
       docsLabel: "sms",
-      blurb: "Twilio-backed SMS/MMS with inbound webhooks and outbound replies.",
+      blurb: "Send and receive SMS and MMS through Twilio, or send SMS through SignalWire.",
       order: 88,
     },
     capabilities: {
@@ -360,10 +408,13 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
       ...smsConfigAdapter,
       inspectAccount: inspectSmsAccount,
       isConfigured: isSmsAccountConfigured,
-      unconfiguredReason: () =>
-        "SMS requires accountSid, authToken, and fromNumber or messagingServiceSid.",
+      unconfiguredReason: (account) =>
+        account.provider === "signalwire"
+          ? "SignalWire requires a Project ID, API token, Space hostname, Signing Key, sender number, and HTTPS webhook URL."
+          : "SMS requires accountSid, authToken, and fromNumber or messagingServiceSid.",
       describeAccount: (account) => ({
         accountId: account.accountId,
+        provider: account.provider,
         name: account.fromNumber || account.messagingServiceSid || "SMS",
         configured: isSmsAccountConfigured(account),
         enabled: account.enabled,
@@ -422,6 +473,7 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
         const configured = isSmsAccountConfigured(account);
         return {
           accountId: account.accountId,
+          provider: account.provider,
           name: account.fromNumber || account.messagingServiceSid || "SMS",
           enabled: account.enabled,
           configured,
@@ -431,6 +483,9 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
         };
       },
       probeAccount: async ({ account, timeoutMs }) => {
+        if (account.provider !== "twilio") {
+          return await probeSmsAccount({ account, timeoutMs });
+        }
         const startedAt = Date.now();
         const deliveryRecords = await listRecentSmsDeliveryRecords(account);
         const elapsedMs = Math.max(0, Date.now() - startedAt);
@@ -465,6 +520,15 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
       normalizeAllowEntry: normalizeSmsAllowFrom,
       notify: async ({ cfg, id, message, accountId }) => {
         const account = resolveSmsAccount(cfg, accountId);
+        if (account.provider === "signalwire") {
+          throw new PlatformMessageNotDispatchedError(
+            "SignalWire SMS pairing is not available in this build.",
+            {
+              cause: undefined,
+              retryable: false,
+            },
+          );
+        }
         await sendSmsTextChunks({
           account,
           to: normalizeSmsPhoneNumber(id),

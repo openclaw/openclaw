@@ -8,6 +8,12 @@ import {
 import { requireChannelOpenAllowFrom } from "openclaw/plugin-sdk/extension-shared";
 import { buildSecretInputSchema } from "openclaw/plugin-sdk/secret-input";
 import { z } from "zod";
+import {
+  getSmsProviderConfigIssues,
+  mergeSmsAccountConfig,
+  SMS_PROVIDERS,
+} from "./account-config.js";
+import type { SmsAccountConfig } from "./types.js";
 
 const SecretInputSchema = buildSecretInputSchema();
 
@@ -17,8 +23,11 @@ export const SmsAccountConfigSchema = z
     enabled: z.boolean().optional(),
     configWrites: z.boolean().optional(),
     mediaMaxMb: z.number().positive().optional(),
+    provider: z.enum(SMS_PROVIDERS).optional(),
     accountSid: z.string().optional(),
     authToken: SecretInputSchema.optional(),
+    signalwireSpaceUrl: z.string().optional(),
+    webhookSigningKey: SecretInputSchema.optional(),
     fromNumber: z.string().optional(),
     messagingServiceSid: z.string().optional(),
     defaultTo: z.string().optional(),
@@ -42,25 +51,53 @@ export const SmsConfigSchema = buildMultiAccountChannelSchema(SmsAccountConfigSc
       requireOpenAllowFrom,
     });
   },
+}).superRefine((channel, ctx) => {
+  function check(account: SmsAccountConfig, path: string[]) {
+    for (const { field, message } of getSmsProviderConfigIssues(
+      account,
+      account.provider ?? "twilio",
+    )) {
+      ctx.addIssue({ code: "custom", path: [...path, field], message });
+    }
+  }
+  check(channel, []);
+  for (const [id, entry] of Object.entries(channel.accounts ?? {})) {
+    if (entry) {
+      check(mergeSmsAccountConfig(channel, entry), ["accounts", id]);
+    }
+  }
 });
 
 export const SmsChannelConfigSchema = buildChannelConfigSchema(SmsConfigSchema, {
   uiHints: {
     "": {
       label: "SMS",
-      help: "Twilio SMS/MMS channel configuration for inbound webhooks and outbound replies.",
+      help: "Configure SMS accounts and their webhooks.",
+    },
+    provider: {
+      label: "SMS provider",
+      help: "Choose Twilio (default) or SignalWire. This build accepts SignalWire configuration but cannot send or receive through it.",
     },
     accountSid: {
-      label: "Twilio Account SID",
-      help: "Twilio Account SID used for SMS outbound API calls.",
+      label: "SMS account ID",
+      help: "Twilio Account SID or SignalWire Project ID.",
     },
     authToken: {
-      label: "Twilio Auth Token",
-      help: "Twilio Auth Token used to sign webhook validation and SMS outbound API calls.",
+      label: "SMS API token",
+      help: "Use a Twilio Auth Token or a SignalWire API token with Messaging scope. Twilio also uses this token to verify webhooks.",
+    },
+    signalwireSpaceUrl: {
+      label: "SignalWire Space hostname",
+      help: "Enter the hostname only, such as my-space.signalwire.com.",
+    },
+    webhookSigningKey: {
+      label: "SignalWire Signing Key",
+      help: "Use the project's Signing Key, not its API token. A SecretRef keeps the value out of your config.",
+      sensitive: true,
     },
     fromNumber: {
       label: "SMS From Number",
-      help: "Twilio SMS-capable phone number in E.164 format; outbound attachments also require MMS capability.",
+      help: "Use an SMS-capable phone number in E.164 format. Twilio attachments also require MMS capability.",
       presentation: "phone-number",
     },
     messagingServiceSid: {
@@ -74,11 +111,11 @@ export const SmsChannelConfigSchema = buildChannelConfigSchema(SmsConfigSchema, 
     },
     publicWebhookUrl: {
       label: "SMS Public Webhook URL",
-      help: "Public URL configured in Twilio for incoming messages. Must match Twilio's signed URL exactly; outbound MMS also requires this same path to be reachable over HTTPS.",
+      help: "Use the exact public URL configured with your provider. SignalWire requires HTTPS without a fragment. Twilio attachments also require HTTPS.",
     },
     webhookPath: {
       label: "SMS Webhook Path",
-      help: "Gateway HTTP path that receives Twilio incoming-message webhooks. Use a distinct path per account.",
+      help: "Gateway HTTP path for incoming SMS webhooks. Use a distinct path per account.",
     },
     dmPolicy: {
       label: "SMS DM Policy",
@@ -92,6 +129,7 @@ export const SmsChannelConfigSchema = buildChannelConfigSchema(SmsConfigSchema, 
     "accounts.*.fromNumber": { presentation: "phone-number" },
     "accounts.*.defaultTo": { presentation: "phone-number" },
     "accounts.*.allowFrom.*": { presentation: "phone-number" },
+    "accounts.*.webhookSigningKey": { sensitive: true },
     textChunkLimit: {
       label: "SMS Text Chunk Limit",
       help: "Maximum characters per outbound SMS chunk before OpenClaw splits long replies.",

@@ -18,6 +18,7 @@ export const advanceSmsTestAccountId = (): string => `test-${++testAccountSequen
 export const createSmsTestAccount = (overrides: Partial<Account> = {}): Account => ({
   accountId: `test-${testAccountSequence}`,
   enabled: true,
+  provider: "twilio",
   accountSid: "AC123",
   authToken: "secret",
   fromNumber: SMS_TEST_FROM,

@@ -58,6 +58,9 @@ function stopSmsWebhookRoute(webhookPath: string, route: SmsActiveRoute): Promis
 }
 
 export function collectSmsStartupWarnings(account: ResolvedSmsAccount): string[] {
+  if (account.provider === "signalwire") {
+    return ["SignalWire inbound SMS and delivery callbacks are not available in this build."];
+  }
   const warnings: string[] = [];
   if (
     !account.accountSid ||
@@ -104,7 +107,10 @@ export async function startSmsGatewayAccount(params: {
     return waitUntilAbort(params.abortSignal);
   }
   const warnings = collectSmsStartupWarnings(params.account);
-  if (warnings.some((warning) => warning.includes("required"))) {
+  if (
+    params.account.provider !== "twilio" ||
+    warnings.some((warning) => warning.includes("required"))
+  ) {
     for (const warning of warnings) {
       params.log?.warn?.(warning);
     }

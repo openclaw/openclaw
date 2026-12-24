@@ -106,7 +106,7 @@ export const GENERATED_BUNDLED_CHANNEL_REGISTRATION: readonly {
   {
     channelId: "sms",
     label: "SMS",
-    description: "Twilio-backed SMS/MMS with inbound webhooks and outbound replies.",
+    description: "Send and receive SMS and MMS through Twilio, or send SMS through SignalWire.",
   },
   {
     channelId: "synology-chat",

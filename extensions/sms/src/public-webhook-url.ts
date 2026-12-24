@@ -75,6 +75,10 @@ export function parseSmsPublicWebhookUrl(value: string): URL | undefined {
   return url;
 }
 
+export function isSmsPublicHttpsUrl(value: string): boolean {
+  return !value.includes("#") && parseSmsPublicWebhookUrl(value)?.protocol === "https:";
+}
+
 function parseTwilioRetryPolicies(overrides: URLSearchParams): string[] {
   const policies = overrides
     .getAll("rp")

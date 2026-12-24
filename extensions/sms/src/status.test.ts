@@ -86,6 +86,21 @@ afterEach(() => {
 });
 
 describe("SMS status probe", () => {
+  it("reports that SignalWire checks are unavailable without contacting Twilio", async () => {
+    const result = await probe([], { provider: "signalwire" });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("SignalWire"),
+      webhook: { status: "skipped" },
+    });
+    expect(
+      formatSmsProbeLines(result)
+        .map(({ text }) => text)
+        .join("\n"),
+    ).not.toContain("Twilio");
+    expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+  });
+
   it("reports a healthy Twilio SMS webhook", async () => {
     const outbound = { messageSid: "SM-delivered", status: "delivered", lastObservedAt: 2 };
     const result = await probeDelivery(

@@ -1,22 +1,26 @@
 import type { z } from "zod";
+import type { SmsProvider } from "./account-config.js";
 import type { SmsAccountConfigSchema, SmsConfigSchema } from "./config-schema.js";
 
 type SmsAccountSchemaInput = z.input<typeof SmsAccountConfigSchema>;
-type SmsChannelConfigFields = Omit<SmsAccountSchemaInput, "allowFrom"> & {
+export type SmsAccountConfig = Omit<SmsAccountSchemaInput, "allowFrom"> & {
   allowFrom?: string | Array<string | number>;
 };
 
 export type SmsChannelConfig = Omit<z.input<typeof SmsConfigSchema>, "accounts" | "allowFrom"> &
-  SmsChannelConfigFields & {
-    accounts?: Record<string, SmsChannelConfigFields>;
+  SmsAccountConfig & {
+    accounts?: Record<string, SmsAccountConfig | undefined>;
     defaultAccount?: string;
   };
 
 export interface ResolvedSmsAccount {
   accountId: string;
   enabled: boolean;
+  provider: SmsProvider;
   accountSid: string;
   authToken: string;
+  signalwireSpaceUrl?: string;
+  webhookSigningKey?: string;
   fromNumber: string;
   messagingServiceSid: string;
   defaultTo: string;

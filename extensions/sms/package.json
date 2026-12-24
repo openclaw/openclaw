@@ -1,7 +1,7 @@
 {
   "name": "@openclaw/sms",
   "version": "2026.12.17",
-  "description": "OpenClaw SMS/MMS channel plugin for Twilio messages.",
+  "description": "OpenClaw SMS/MMS channel plugin.",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"
@@ -26,29 +26,43 @@
             "TWILIO_AUTH_TOKEN",
             "TWILIO_PHONE_NUMBER",
             "TWILIO_SMS_FROM",
-            "TWILIO_MESSAGING_SERVICE_SID"
+            "TWILIO_MESSAGING_SERVICE_SID",
+            "SIGNALWIRE_PROJECT_ID",
+            "SIGNALWIRE_API_TOKEN",
+            "SIGNALWIRE_PHONE_NUMBER",
+            "SIGNALWIRE_SPACE_URL",
+            "SIGNALWIRE_SIGNING_KEY"
           ]
         },
         "specifier": "./configured-state",
         "exportName": "hasConfiguredSmsChannelState"
       },
       "label": "SMS",
-      "selectionLabel": "SMS (Twilio)",
-      "detailLabel": "Twilio SMS/MMS",
+      "selectionLabel": "SMS",
+      "detailLabel": "SMS/MMS",
       "docsPath": "/channels/sms",
       "docsLabel": "sms",
-      "blurb": "Twilio-backed SMS/MMS with inbound webhooks and outbound replies.",
+      "blurb": "Send and receive SMS and MMS through Twilio, or send SMS through SignalWire.",
       "order": 88,
       "quickstartAllowFrom": true,
       "setup": {
         "fields": [
+          {
+            "key": "provider",
+            "kind": "choice",
+            "choices": ["twilio", "signalwire"],
+            "cli": {
+              "flags": "--provider <provider>",
+              "description": "SMS provider (Twilio by default)"
+            }
+          },
           {
             "key": "accountSid",
             "kind": "string",
             "sensitive": true,
             "cli": {
               "flags": "--account-sid <sid>",
-              "description": "Twilio account SID"
+              "description": "Twilio Account SID or SignalWire Project ID"
             }
           },
           {
@@ -57,7 +71,24 @@
             "sensitive": true,
             "cli": {
               "flags": "--auth-token <token>",
-              "description": "Twilio auth token"
+              "description": "SMS API token"
+            }
+          },
+          {
+            "key": "signalwireSpaceUrl",
+            "kind": "string",
+            "cli": {
+              "flags": "--signalwire-space-url <hostname>",
+              "description": "SignalWire Space hostname"
+            }
+          },
+          {
+            "key": "webhookSigningKey",
+            "kind": "string",
+            "sensitive": true,
+            "cli": {
+              "flags": "--webhook-signing-key <env-var>",
+              "description": "Environment variable holding the SignalWire Signing Key"
             }
           },
           {
@@ -65,7 +96,7 @@
             "kind": "string",
             "cli": {
               "flags": "--from-number <e164>",
-              "description": "Twilio sender phone number"
+              "description": "SMS sender phone number"
             }
           },
           {

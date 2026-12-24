@@ -12,8 +12,11 @@ export function normalizeSmsPhoneNumber(raw: string): string {
 }
 
 export function looksLikeSmsPhoneNumber(raw: string): boolean {
-  const normalized = normalizeSmsPhoneNumber(raw);
-  return /^\+[1-9]\d{6,14}$/.test(normalized);
+  return isSmsE164Number(normalizeSmsPhoneNumber(raw));
+}
+
+export function isSmsE164Number(value: unknown): value is string {
+  return typeof value === "string" && /^\+[1-9]\d{6,14}$/.test(value);
 }
 
 export function normalizeSmsAllowFrom(raw: string): string {

@@ -133,6 +133,23 @@ describe("sendSmsTextChunks", () => {
 });
 
 describe("sendSmsMedia", () => {
+  it("blocks SignalWire hosted MMS before preparation, dispatch, or delivery writes", async () => {
+    const account = createSmsTestAccount({ provider: "signalwire" });
+    const onPlatformSendDispatch = vi.fn();
+    await expect(
+      sendSmsMedia(mediaParams({ account, onPlatformSendDispatch })),
+    ).rejects.toMatchObject({
+      name: "PlatformMessageNotDispatchedError",
+      message: "SignalWire MMS is not available in this build.",
+      retryable: false,
+    });
+
+    expect(onPlatformSendDispatch).not.toHaveBeenCalled();
+    expect(sendSmsViaTwilio).not.toHaveBeenCalled();
+    expect(hostedMediaMocks.prepare).not.toHaveBeenCalled();
+    expect(recordInitialSmsDeliveryResult).not.toHaveBeenCalled();
+  });
+
   it("rejects a cold owner before hosted-media staging", async () => {
     assertSmsCredentialOwnerAvailable.mockImplementationOnce(() => {
       throw new Error("SMS credential owner unavailable");

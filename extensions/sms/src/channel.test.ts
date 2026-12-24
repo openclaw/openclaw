@@ -1,5 +1,6 @@
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import type { fetchWithSsrFGuard as guardedFetchType } from "openclaw/plugin-sdk/ssrf-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveSmsAccount } from "./accounts.js";
 import { smsPlugin } from "./channel.js";
@@ -12,8 +13,11 @@ import { createSmsTestAccount } from "./webhook.test-support.js";
 
 const TO = "+15551234567";
 const FROM = "+15557654321";
+const SIGNALWIRE_PROJECT = "11111111-2222-4333-8444-555555555555";
+const SIGNALWIRE_MESSAGE = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
 const sendSmsViaTwilio = vi.hoisted(() => vi.fn<typeof sendSmsViaTwilioType>());
+const signalWireFetch = vi.hoisted(() => vi.fn<typeof guardedFetchType>());
 const hostedMediaMocks = vi.hoisted(() => {
   const cleanup = vi.fn(async () => undefined);
   const url = "https://gateway.example.com/webhooks/sms/media/abc?token=token";
@@ -39,6 +43,10 @@ vi.mock("./twilio.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./twilio.js")>()),
   sendSmsViaTwilio,
 }));
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
+  fetchWithSsrFGuard: signalWireFetch,
+}));
 vi.mock("./media.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./media.js")>()),
   prepareHostedSmsMedia: hostedMediaMocks.prepare,
@@ -54,6 +62,7 @@ vi.mock("./status.js", async (importOriginal) => ({
 }));
 
 beforeEach(() => {
+  signalWireFetch.mockReset();
   sendSmsViaTwilio.mockReset();
   sendSmsViaTwilio.mockImplementation(async ({ to, onPlatformSendDispatch }) => {
     await onPlatformSendDispatch?.();
@@ -81,6 +90,39 @@ function createConfig(overrides: SmsChannelConfig = {}) {
   };
 }
 
+function signalWireConfig(textChunkLimit?: number) {
+  return createConfig({
+    accounts: {
+      wire: {
+        provider: "signalwire",
+        accountSid: SIGNALWIRE_PROJECT,
+        authToken: "api-token",
+        webhookSigningKey: "signing-key",
+        signalwireSpaceUrl: "sample.signalwire.com",
+        fromNumber: FROM,
+        defaultTo: TO,
+        publicWebhookUrl: "https://gateway.example.com/webhooks/sms/wire",
+        webhookPath: "/webhooks/sms/wire",
+        textChunkLimit,
+      },
+    },
+  });
+}
+
+function mockAcceptedSignalWireSend(sid = SIGNALWIRE_MESSAGE) {
+  signalWireFetch.mockImplementationOnce(async ({ url, beforeRequest }) => {
+    beforeRequest?.();
+    return {
+      response: Response.json(
+        { sid, account_sid: SIGNALWIRE_PROJECT, status: "queued" },
+        { status: 201 },
+      ),
+      finalUrl: url,
+      release: async () => {},
+    };
+  });
+}
+
 function mediaContext({
   config,
   ...overrides
@@ -102,6 +144,29 @@ function mediaContext({
 }
 
 describe("smsPlugin setup", () => {
+  it("writes the SignalWire signing environment reference to the selected account", () => {
+    const updated = smsPlugin.setupContract?.applyAccountConfig({
+      cfg: createConfig(),
+      accountId: "support",
+      input: {
+        provider: "signalwire",
+        signalwireSpaceUrl: "sample.signalwire.com",
+        webhookSigningKey: "SIGNALWIRE_SIGNING_KEY",
+      },
+    });
+    expect(updated?.channels?.sms).toMatchObject({
+      accountSid: "AC123",
+      accounts: {
+        support: {
+          provider: "signalwire",
+          signalwireSpaceUrl: "sample.signalwire.com",
+          webhookSigningKey: { source: "env", provider: "default", id: "SIGNALWIRE_SIGNING_KEY" },
+        },
+      },
+    });
+    expect(updated?.channels?.sms).not.toHaveProperty("webhookSigningKey");
+  });
+
   it.each([
     ["default", "AC-updated", "AC-support", [TO], [FROM]],
     ["support", "AC123", "AC-updated", [FROM], [TO]],
@@ -192,7 +257,9 @@ describe("smsPlugin outbound", () => {
     expect(smsPlugin.status?.formatCapabilitiesProbe).toBeDefined();
     expect(smsPlugin.secrets?.secretTargetRegistryEntries?.map((entry) => entry.id)).toEqual([
       "channels.sms.accounts.*.authToken",
+      "channels.sms.accounts.*.webhookSigningKey",
       "channels.sms.authToken",
+      "channels.sms.webhookSigningKey",
     ]);
     expect(smsPlugin.messaging?.targetPrefixes).toEqual(["twilio-sms"]);
     expect(smsPlugin.outbound?.chunker?.("alpha beta", 6)).toEqual(["alpha", "beta"]);
@@ -235,6 +302,88 @@ describe("smsPlugin outbound", () => {
       toJid: TO,
       meta: { from: FROM, status: "queued" },
     });
+  });
+
+  it.each([
+    { textChunkLimit: undefined, limit: 1500 },
+    { textChunkLimit: 2000, limit: 1600 },
+  ])(
+    "sends ordered SignalWire chunks with limit $limit in a mixed account config",
+    async ({ textChunkLimit, limit }) => {
+      mockAcceptedSignalWireSend();
+      mockAcceptedSignalWireSend("opaque-second");
+      const cfg = signalWireConfig(textChunkLimit);
+      const firstChunk = "a".repeat(limit);
+      const onPlatformSendDispatch = vi.fn(async () => {});
+      const assertDirectAdapterHandoff = vi.fn();
+      const { signal } = new AbortController();
+      const result = await smsPlugin.outbound?.sendText?.({
+        cfg,
+        accountId: "wire",
+        to: "",
+        text: `${firstChunk} hello + café 😀`,
+        signal,
+        onPlatformSendDispatch,
+        assertDirectAdapterHandoff,
+      });
+
+      expect(result?.receipt).toMatchObject({
+        platformMessageIds: [SIGNALWIRE_MESSAGE, "opaque-second"],
+      });
+      expect(result?.receipt?.raw?.[0]).toMatchObject({
+        chatId: TO,
+        meta: { from: FROM, status: "queued" },
+      });
+      expect(sendSmsViaTwilio).not.toHaveBeenCalled();
+      expect(recordInitialSmsDeliveryResult).not.toHaveBeenCalled();
+      expect(onPlatformSendDispatch).toHaveBeenCalledTimes(2);
+      expect(assertDirectAdapterHandoff).toHaveBeenCalledTimes(2);
+      expect(signalWireFetch).toHaveBeenCalledTimes(2);
+      const bodies = signalWireFetch.mock.calls.map(([request]) => {
+        expect(request.url).toBe(
+          `https://sample.signalwire.com/api/laml/2010-04-01/Accounts/${SIGNALWIRE_PROJECT}/Messages`,
+        );
+        expect(request.signal).toBe(signal);
+        const body = request.init?.body;
+        if (!(body instanceof URLSearchParams)) {
+          throw new Error("Expected a form-encoded SignalWire request.");
+        }
+        expect(body.get("To")).toBe(TO);
+        expect(body.has("StatusCallback")).toBe(false);
+        return body.get("Body");
+      });
+      expect(bodies).toEqual([firstChunk, " hello + café 😀"]);
+    },
+  );
+
+  it("preserves the first SignalWire receipt without retrying an uncertain second dispatch", async () => {
+    mockAcceptedSignalWireSend();
+    signalWireFetch.mockImplementationOnce(async ({ beforeRequest }) => {
+      beforeRequest?.();
+      throw Object.assign(new Error("provider timed out"), { name: "TimeoutError" });
+    });
+    const result = vi.fn();
+    const error: unknown = await smsPlugin.message?.send
+      ?.text?.({
+        cfg: signalWireConfig(5),
+        accountId: "wire",
+        to: TO,
+        text: "alpha beta gamma",
+        onDeliveryResult: result,
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(isChannelPartialDeliveryError(error)).toBe(true);
+    expect(error).toMatchObject({
+      message: expect.stringContaining("Delivery is unknown."),
+      deliveryResult: { messageIds: [SIGNALWIRE_MESSAGE], visibleReplySent: true },
+    });
+    expect(result).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ messageId: SIGNALWIRE_MESSAGE }),
+    );
+    expect(signalWireFetch).toHaveBeenCalledTimes(2);
+    expect(sendSmsViaTwilio).not.toHaveBeenCalled();
+    expect(recordInitialSmsDeliveryResult).not.toHaveBeenCalled();
   });
 
   it("reports no thread placement, so core keeps replies in the current conversation", async () => {
