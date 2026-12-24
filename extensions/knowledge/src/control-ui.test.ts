@@ -1003,6 +1003,7 @@ it.each([
       HTMLDialogElement.prototype.showModal = () => {};
       HTMLDialogElement.prototype.close = () => {};
       restore.click();
+      expect($("dialog details")!.hasAttribute("open")).toBe(false);
       expect($("dialog pre")!.textContent).toBe(
         "− title: Fictional garden\n+ title: Old garden\n  ## State\n− Twelve beds.\n+ Eight beds.\n  \n  ## Notes\n  - a\n…\n  - d\n  - e\n  - f\n− - [Shed](old.md)\n+ - [Shed](new.md)\n  \n",
       );

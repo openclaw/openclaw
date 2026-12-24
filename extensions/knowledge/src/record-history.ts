@@ -39,7 +39,9 @@ function restoreDialog(
     current.title === saved.title ? page : `title: ${title}\n${page}`;
   const diff = messageDiff(text(current), text(saved), 3);
   diff.style.maxHeight = "none";
-  body.append(diff);
+  const changes = el("details");
+  changes.append(el("summary", t("knowledge.settings.status.changes")), diff);
+  body.append(changes);
   const request = {
     requestId: newRequestId(),
     expectedVaultId: s.expectedVault,
