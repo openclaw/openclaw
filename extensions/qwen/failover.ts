@@ -6,10 +6,16 @@ import type {
 export const classifyQwenFailoverReason: NonNullable<ProviderPlugin["classifyFailoverReason"]> = (
   context: ProviderFailoverErrorContext,
 ) => {
+  const codes = [context.code, context.errorType].map((code) => code?.trim().toLowerCase());
+  if (
+    ((context.status === 400 || context.status === 403) && codes.includes("arrearage")) ||
+    (context.status === 403 && codes.includes("allocationquota.freetieronly"))
+  ) {
+    return "billing";
+  }
   if (context.status !== 429) {
     return undefined;
   }
-  const codes = [context.code, context.errorType].map((code) => code?.trim().toLowerCase());
   if (codes.some((code) => code === "prepaidbilloverdue" || code === "postpaidbilloverdue")) {
     return "billing";
   }
