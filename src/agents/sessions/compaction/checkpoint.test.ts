@@ -902,10 +902,12 @@ describe("checkpoint compaction", () => {
     },
   );
 
-  it.each(["bad name", "exec"])(
-    "replays a signed cold turn with %s only if intact",
+  it.each(["bad name", " exec", "exec"])(
+    "keeps thinking only in unchanged cold turns (%j)",
     async (name) => {
       const first = { role: "user", content: "Check status.", timestamp: 1 } as const;
+      const text = { type: "text", text: "Checking." } as const;
+      const read = { type: "toolCall", id: "call_2", name: "read", arguments: {} } as const;
       const history = [
         first,
         makeAgentAssistantMessage({
@@ -914,8 +916,9 @@ describe("checkpoint compaction", () => {
           stopReason: "toolUse",
           content: [
             { type: "thinking", thinking: "Plan", thinkingSignature: "sig" },
+            text,
             ...toolCall(name, 2).content,
-            { type: "toolCall", id: "call_2", name: "read", arguments: {} },
+            read,
           ],
         }),
         toolOutput(name, "STATUS", 3),
@@ -923,7 +926,14 @@ describe("checkpoint compaction", () => {
       ];
       const stored = structuredClone(history);
       const sent = await sendCold(history, { api: "anthropic-messages" });
-      expect(sent.slice(0, -1)).toEqual(name === "exec" ? stored : [first]);
+      const [, assistant, status, file] = stored;
+      const trimmed = name === " exec";
+      const content = trimmed ? [text, ...toolCall("exec", 2).content, read] : [text, read];
+      expect(sent.slice(0, -1)).toEqual(
+        name === "exec"
+          ? stored
+          : [first, { ...assistant, content }, ...(trimmed ? [status] : []), file],
+      );
       expect(history).toEqual(stored);
     },
   );

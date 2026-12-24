@@ -113,6 +113,7 @@
     "TCLLIBPATH",
     "HOSTALIASES"
   ],
+  "blockedRequestOnlyKeys": ["DOCKER_CONFIG"],
   "blockedOverrideOnlyKeys": [
     "OPENCLAW_NODE_WORKER_EXECUTION",
     "OPENCLAW_WORKER_TOOL_DATA",

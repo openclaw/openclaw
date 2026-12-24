@@ -9,6 +9,7 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
+import { commandArguments } from "./command-arguments.ts";
 import { SettingsPickerRow, SettingsSelectRow } from "./settings-select-row.tsx";
 import { talkProviderStatus, talkProviderStatusLabel } from "./talk-status.ts";
 import type { TalkCatalogState } from "./talk.tsx";
@@ -241,10 +242,8 @@ function CommandFields(props: FieldsProps) {
   const { runtimeConfig } = useApplication();
   const entry = () =>
     record(record(record(props.config?.talk)?.providers)?.[CUSTOM_COMMAND_PROVIDER]);
-  const args = createMemo(() => {
-    const value = entry()?.args;
-    return Array.isArray(value) ? value.join("\n") : "";
-  });
+  const args = createMemo(() => commandArguments(entry()?.args));
+  const argsText = createMemo(() => args().text);
   return (
     <>
       <TalkInput
@@ -255,16 +254,18 @@ function CommandFields(props: FieldsProps) {
       <SettingsRow
         setting={configSettingId(["talk", "providers", CUSTOM_COMMAND_PROVIDER, "args"])}
         title={t("talkPage.revamp.arguments")}
+        description={args().readOnly ? t("configForm.editInAdvancedRaw") : undefined}
         control={
           <textarea
             class="settings-input"
             aria-label={t("talkPage.revamp.arguments")}
             disabled={props.disabled}
             rows={3}
-            ref={liveValue(args)}
+            readonly={args().readOnly}
+            ref={liveValue(argsText)}
             onChange={(event) => {
               const value = event.currentTarget.value;
-              if (value === args().replace(/\r\n?/g, "\n")) {
+              if (args().readOnly || value === args().text) {
                 return;
               }
               runtimeConfig.patchForm(

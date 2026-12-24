@@ -48,12 +48,11 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import { isAnthropicApi } from "../../embedded-agent-helpers/anthropic-api.js";
 import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
+import { stripThinkingBlocksFromMessage } from "../../embedded-agent-runner/thinking-replay.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
 import { sanitizeToolCallInputs } from "../../session-transcript-repair.js";
-import { isThinkingLikeBlock } from "../../thinking-block.js";
 import {
   hasNonzeroUsage,
   hasRecordedUsageCost,
@@ -567,20 +566,14 @@ type NativeToolReplay = (
   assistant: Extract<AgentMessage, { role: "assistant" }>,
 ) => boolean;
 
-function omitMalformedToolCalls(history: HistoryEntry[], model: Model): HistoryEntry[] {
+function omitMalformedToolCalls(history: HistoryEntry[]): HistoryEntry[] {
   const sanitized = history.map((entry) => {
     const [message] = sanitizeToolCallInputs([entry.message]);
     if (message === entry.message) {
       return entry;
     }
-    if (
-      message?.role === "assistant" &&
-      isAnthropicApi(model.api) &&
-      message.content.some(isThinkingLikeBlock)
-    ) {
-      return undefined;
-    }
-    return message && { id: entry.id, message };
+    // Signed thinking is only valid in the turn it was produced for.
+    return message && { id: entry.id, message: stripThinkingBlocksFromMessage(message) };
   });
   if (sanitized.every((entry, index) => entry === history[index])) {
     return history;
@@ -748,7 +741,7 @@ export function createColdCheckpointRequest(params: {
         : [];
     },
   );
-  const history = omitMalformedToolCalls(projected, params.model);
+  const history = omitMalformedToolCalls(projected);
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
