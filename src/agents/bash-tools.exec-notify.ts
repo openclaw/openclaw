@@ -457,7 +457,7 @@ export function wakeOwedExec(
         contextKey: owed.id,
         sourceTurnId: owed.id,
       },
-      storedRetries === 0 ? "retry" : "shared",
+      options.recoverExecResult ? "individual" : storedRetries === 0 ? "retry" : "shared",
     );
   } catch (error) {
     const failure: SessionEventOutcome = {

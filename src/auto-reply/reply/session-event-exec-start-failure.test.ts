@@ -1,7 +1,7 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { assert, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
-import { wakeOwedExec } from "../../agents/bash-tools.exec-notify.js";
+import * as execNotify from "../../agents/bash-tools.exec-notify.js";
 import {
   admitModelTurn,
   completionConfig,
@@ -16,6 +16,12 @@ import {
   stageSessionPendingInput,
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
+import { captureQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
+import {
+  pairedOperator,
+  recoveryFixture,
+} from "../../gateway/operator-run-recovery.test-support.js";
+import { continueSessionQueuedInputs } from "../../gateway/queued-chat-inputs.js";
 import { resetSystemEventsForTest } from "../../infra/system-events.js";
 import {
   initializeGlobalHookRunner,
@@ -23,11 +29,15 @@ import {
 } from "../../plugins/hook-runner-global.js";
 import type { PluginHookBeforeMessageWriteEvent } from "../../plugins/hook-types.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
-import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
+import {
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../../process/gateway-work-admission.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import * as owedStore from "../../sessions/owed.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureSessionEventTargetForHost } from "./session-event-handoff.js";
 
@@ -47,6 +57,8 @@ it.for([
   { scenario: "block rewrite", attempts: 2, rewrite: "blocks" },
   { scenario: "block exhaustion", attempts: 2, rewrite: "blocks", endCause: "failed" },
   { scenario: "string rewrite", attempts: 2, rewrite: "string" },
+  { scenario: "restart after string rewrite", attempts: 2, rewrite: "string", restart: true },
+  { scenario: "restart after block rewrite", attempts: 2, rewrite: "blocks", restart: true },
   { scenario: "retry", attempts: 2 },
   { scenario: "success without a native phase", attempts: 1 },
   { scenario: "setup fails after start", attempts: 2 },
@@ -72,7 +84,16 @@ it.for([
       openOpenClawStateDatabase();
       const scope = { agentId: "main", sessionKey: "agent:main:owed-start" };
       const sessionId = "owed-start-session";
+      const restart = test.restart
+        ? await recoveryFixture(state.stateDir, ensureProfileForEmail("exec@example.test").id, {
+            ...scope,
+            sessionId,
+            config,
+            device: pairedOperator(),
+          })
+        : undefined;
       await replaceSessionEntry(scope, {
+        ...restart?.entry,
         sessionId,
         lifecycleRevision: "original",
         updatedAt: Date.now(),
@@ -128,6 +149,9 @@ it.for([
         if (scenario === "success without a native phase") {
           await params.userTurnTranscriptRecorder?.persistApproved();
         } else if (endCause || (calls === 1 && !lostFoldReply)) {
+          if (restart) {
+            markGatewayRestartDraining();
+          }
           throw new Error("Sandbox container mount inspection timed out.");
         } else {
           await admitModelTurn(params);
@@ -144,7 +168,11 @@ it.for([
           to,
           kind: "exec" as const,
           text,
-          originFacts: recovered ? { sourceRunId: "same-launch" } : undefined,
+          originFacts: restart
+            ? { operatorSource: captureQueuedOperatorRecoverySource(restart.sourceAuthority) }
+            : recovered
+              ? { sourceRunId: "same-launch" }
+              : undefined,
         }));
         for (const item of owed) {
           await owedStore.owe(item);
@@ -183,8 +211,20 @@ it.for([
           }
         };
         const completed = vi.fn();
-        const wakes = owed.map((item) => wakeOwedExec(item, options, onWake, 1, completed));
+        const wakes = owed.map((item) =>
+          execNotify.wakeOwedExec(item, options, onWake, 1, completed),
+        );
         await withinTest(Promise.all(wakes), signal);
+        if (restart) {
+          expect(calls).toBe(1);
+          resetGatewayWorkAdmission();
+          using wake = vi.spyOn(execNotify, "wakeOwedExec");
+          await continueSessionQueuedInputs(restart.context, restart.target, {
+            signal,
+            assertCurrent: restart.assertCurrent,
+          });
+          await withinTest(Promise.all(wake.mock.results.map((result) => result.value)), signal);
+        }
         if (scenario === "success without a native phase") {
           expect(completed).toHaveBeenCalledOnce();
         }
@@ -193,9 +233,10 @@ it.for([
           sessionId,
           storePath: target.storePath,
         });
-        const transcript = (await loadTranscriptEvents({ ...scope, sessionId }))
-          .map(readTranscriptEventMessage)
-          .map((message) => JSON.stringify(message ?? ""));
+        const messages = (await loadTranscriptEvents({ ...scope, sessionId })).map(
+          readTranscriptEventMessage,
+        );
+        const transcript = messages.map((message) => JSON.stringify(message ?? ""));
         expect({
           attempts: calls,
           delivered: transcript.flatMap((message) => message.match(/(?:hook:)*RESULT_[AB]/g) ?? []),
@@ -205,6 +246,15 @@ it.for([
           delivered: endCause ? [] : rewrite ? ["hook:RESULT_A", ...results.slice(1)] : results,
           rows: endCause ? [{ state: "cancelled", endCause }] : [],
         });
+        if (restart) {
+          expect(
+            messages
+              .filter((message) => message?.role === "user")
+              .map((message) => message?.content),
+          ).toEqual([
+            rewrite === "blocks" ? [{ type: "text", text: "hook:RESULT_A" }] : "hook:RESULT_A",
+          ]);
+        }
       } finally {
         await drainGlobalSingletonLifecycleState("restart");
         resetSystemEventsForTest();

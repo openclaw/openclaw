@@ -768,8 +768,9 @@ async function stagePreparedPendingInput(
           assertMessageCurrent();
           return options.prepareMessageAfterIdempotencyCheck!(message);
         };
+        const reuse = !owed || recovery !== undefined;
         const prepared =
-          existing && !owed
+          existing && reuse
             ? parseSessionPendingInputMessage(existing.message_json)
             : options.prepareMessageAfterIdempotencyCheck
               ? options.authority
@@ -780,7 +781,7 @@ async function stagePreparedPendingInput(
           return undefined;
         }
         const messageJson =
-          (owed ? undefined : existing?.message_json) ??
+          (reuse ? existing?.message_json : undefined) ??
           JSON.stringify(sanitizeTranscriptMessageForStorage(prepared));
         if (Buffer.byteLength(messageJson, "utf8") > MAX_PAYLOAD_BYTES) {
           throw new Error("Approved pending input exceeds the Gateway payload limit");

@@ -345,12 +345,19 @@ export async function continueSessionQueuedInputs(
     assertCurrent();
     const message = parseSessionPendingInputMessage(row.message_json);
     const owedKind = readOwedKind(row.message_json);
-    const owedText = message.content;
+    const stagedExec = owedKind && row.run_id !== row.idempotency_key;
+    const owedText =
+      stagedExec && Array.isArray(message.content)
+        ? extractTextFromChatContent(message.content, {
+            joinWith: "\n",
+            normalizeText: (text) => text,
+          })
+        : message.content;
     const originFacts = asOptionalRecord(asOptionalRecord(message)?.originFacts);
     const owedSource = originFacts?.operatorSource;
     if (
       isOwedExecOutputForRetirement(message) &&
-      typeof owedText === "string" &&
+      typeof message.content === "string" &&
       isMissingOwedExecRequester(owedSource) &&
       row.origin_source_json === null &&
       (options.endCause === undefined || options.endCause === "restart-unrecoverable")
@@ -396,7 +403,11 @@ export async function continueSessionQueuedInputs(
               assertCurrent();
               await wakeOwedExec(
                 owed,
-                { expectedTarget: requester.target, onAdopted: () => adopted.resolve() },
+                {
+                  expectedTarget: requester.target,
+                  recoverExecResult: stagedExec ? row : undefined,
+                  onAdopted: () => adopted.resolve(),
+                },
                 undefined,
                 1,
               );
