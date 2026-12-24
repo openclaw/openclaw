@@ -135,6 +135,10 @@ requalify_fork_prior_ci_dispatch() (
     "$MERGE_ADMIN_EVIDENCE" "$(jq -er .evidenceSha256 <<< "$MERGE_PRIOR_CI_PROOF")" >/dev/null || return 1
 )
 
+mainline_drift_recovery_message() {
+  echo "mainline drift is relevant to this PR. Integrate the latest origin/main into the PR branch, push it, then review and prepare the new head for PR #$1."
+}
+
 # Return 0 for relevant drift, 1 for unrelated drift, and 2 for failed evaluation.
 # The caller uses a conditional, so every fallible evidence operation is checked.
 mainline_drift_requires_sync() (
@@ -489,7 +493,7 @@ merge_verify() {
       # GitHub enforces required checks and conflicts. Relevant drift stays
       # advisory unless OPENCLAW_PR_STRICT_DRIFT=1.
       if [ "${OPENCLAW_PR_STRICT_DRIFT:-}" = "1" ]; then
-        echo "Merge verify failed: mainline drift is relevant to this PR; run scripts/pr prepare-sync-head $pr before merge."
+        echo "Merge verify failed: $(mainline_drift_recovery_message "$pr")"
         exit 1
       fi
       echo "Merge verify: WARNING — mainline drift is relevant to this PR; proceeding (OPENCLAW_PR_STRICT_DRIFT=1 restores the hard gate)."
@@ -1399,7 +1403,7 @@ merge_run() {
           "$PREP_HEAD_SHA" "$MERGE_OBSERVED_MAIN" || drift_result=$?
         [ "$drift_result" -lt 2 ] || return 1
         if [ "$drift_result" -eq 0 ] && [ "${OPENCLAW_PR_STRICT_DRIFT:-}" = 1 ]; then
-          merge_outcome_stop "mainline drift is relevant to this PR; run scripts/pr prepare-sync-head $pr before merge"
+          merge_outcome_stop "$(mainline_drift_recovery_message "$pr")"
           return 1
         fi
       fi
