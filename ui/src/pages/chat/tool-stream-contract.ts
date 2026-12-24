@@ -67,6 +67,10 @@ export type ProviderPolicyNotice = {
   fallbackModel?: string;
 };
 
+export function isProviderPolicyError(notice: ProviderPolicyNotice | null | undefined) {
+  return notice?.state === "blocked" || notice?.state === "unavailable";
+}
+
 export type CompactionStatus = {
   phase: "active" | "retrying" | "complete";
   runId: string | null;

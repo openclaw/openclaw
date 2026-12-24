@@ -24,6 +24,8 @@ import {
   resolveOpenAICompatibleEffortTiers,
   createToolStreamWrapper,
   defaultToolStreamExtraParams,
+  mapAssistantMessageStream,
+  transformProviderStreamMessages,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { fetchZaiUsage } from "openclaw/plugin-sdk/provider-usage";
 import {
@@ -49,6 +51,79 @@ const PROVIDER_ID = "zai";
 const PROVIDER_ALIASES = Object.entries(manifest.modelCatalog.aliases)
   .filter(([, target]) => target.provider === PROVIDER_ID)
   .map(([alias]) => alias);
+const RETRY_AFTER_SUFFIX = /; Retry-After: \S+ seconds$/;
+const PLAN_WINDOW_CODES = new Set([
+  "1308",
+  "1309",
+  "1310",
+  "1314",
+  "1316",
+  "1317",
+  "1318",
+  "1319",
+  "1320",
+  "1321",
+]);
+
+const EXPIRED_ENTERPRISE_PLAN_MESSAGES = new Set([
+  "Your enterprise package has expired. Please contact your enterprise administrator.",
+  "您的企业套餐已失效，请联系企业管理员。",
+]);
+
+function isPlanWindowDetail(detail: string, code: string): boolean {
+  const expiry = code === "1314" ? EXPIRED_ENTERPRISE_PLAN_MESSAGES : undefined;
+  if (!detail || detail === "status code (no body)" || expiry?.has(detail)) {
+    return true;
+  }
+  if (!detail.startsWith("{")) {
+    return false;
+  }
+  try {
+    const error: unknown = JSON.parse(detail);
+    return (
+      isRecord(error) &&
+      (error.code === code || error.code === Number(code)) &&
+      Object.entries(error).every(
+        ([key, value]) =>
+          key === "code" ||
+          value == null ||
+          (typeof value === "string" && !value.trim()) ||
+          (key === "message" && typeof value === "string" && expiry?.has(value)),
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+function withPlanWindowErrors(streamFn: StreamFn): StreamFn {
+  return (model, context, options) =>
+    mapAssistantMessageStream(streamFn(model, context, options), (stream) =>
+      transformProviderStreamMessages(
+        stream,
+        (message) => {
+          if (message.stopReason !== "error" || message.errorType?.trim()) {
+            return;
+          }
+          const code = message.errorCode?.trim();
+          if (!code || !PLAN_WINDOW_CODES.has(code)) {
+            return;
+          }
+          const text = message.errorMessage?.replace(RETRY_AFTER_SUFFIX, "");
+          const detail = /^429\b:?\s*(.*)$/s.exec(text ?? "")?.[1];
+          if (detail === undefined || !isPlanWindowDetail(detail, code)) {
+            return;
+          }
+          const body = message.errorBody?.trim();
+          if (!body || body === detail || isPlanWindowDetail(body, code)) {
+            message.errorType = "usage_limit_reached";
+          }
+        },
+        { includeError: true },
+      ),
+    );
+}
+
 const GLM5_TEMPLATE_MODEL_ID = "glm-4.7";
 const PROFILE_ID = "zai:default";
 
@@ -435,6 +510,15 @@ export default defineSingleProviderPluginEntry({
         preserveExisting: true,
         synthesize: true,
       }),
+    classifyFailoverReason: ({ code, status, errorMessage }) => {
+      if (code?.trim() !== "1113") {
+        return undefined;
+      }
+      return status === 429 ||
+        (status === undefined && errorMessage.replace(RETRY_AFTER_SUFFIX, "") === "429")
+        ? "billing"
+        : undefined;
+    },
     matchesPrimaryResponseContextOverflow: (code) => code === "1261",
     matchesContextOverflowError: ({ code, status, errorMessage, provider }) => {
       const route = normalizeLowercaseStringOrEmpty(provider);
@@ -453,8 +537,9 @@ export default defineSingleProviderPluginEntry({
     }),
     prepareExtraParams: (ctx) => defaultToolStreamExtraParams(ctx.extraParams),
     resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
-    wrapStreamFn: wrapZaiStreamFn,
-    wrapSimpleCompletionStreamFn: wrapZaiSimpleCompletionStreamFn,
+    wrapStreamFn: (ctx) => withPlanWindowErrors(wrapZaiStreamFn(ctx)),
+    wrapSimpleCompletionStreamFn: (ctx) =>
+      withPlanWindowErrors(wrapZaiSimpleCompletionStreamFn(ctx)),
     resolveThinkingProfile,
     isModernModelRef: ({ modelId }) => {
       const lower = normalizeLowercaseStringOrEmpty(modelId);

@@ -512,6 +512,16 @@ export function buildChatItems(
   if (mode === "history") {
     return group(items);
   }
+  const fallback = props.fallbackRunError;
+  if (fallback && !searchFiltering) {
+    items.push({
+      kind: "notice",
+      key: `fallback-run-error:${fallback.runId ?? "local"}`,
+      timestamp: timestampAfterVisibleItems(items, 0),
+      text: fallback.summary,
+      fallbackRunError: fallback,
+    });
+  }
   const currentRunId =
     props.runId ??
     (props.stream !== null || queuedSends.some(shouldRenderQueuedSendInThread)

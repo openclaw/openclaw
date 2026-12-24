@@ -61,13 +61,21 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
   const notice = saveWarning
     ? "Stopped, but a reply could not be saved to history. Copy any visible text before leaving this chat."
     : "The original Stop acknowledgement failed.";
+  const search = page.getByRole("textbox", { name: "Search loaded messages" });
+  if (scenario === "command") {
+    await composer.press("ControlOrMeta+f");
+    await search.fill(progress);
+  }
   if (saveWarning) {
     await gateway.resolveDeferred("sessions.abort", { status: "aborted", abortedRunId: runId });
     await gateway.emitGatewayEvent("chat", {
       sessionKey,
       runId,
       state: "error",
-      errorMessage: notice,
+      errorMessage:
+        scenario === "button"
+          ? `${notice}\n\nWorker cleanup failed. password=synthetic-stop-secret`
+          : notice,
       stopReason: "aborted-partial-persistence-failed",
     });
   } else {
@@ -84,6 +92,39 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
   } else {
     await page.getByText(notice, { exact: true }).waitFor();
   }
+  if (saveWarning) {
+    const row = page.locator(".chat-run-failure-row");
+    const details = row.locator("details");
+    const copy = row.getByRole("button", { name: "Copy error", exact: true });
+    expect(
+      await row.getByRole("button", { name: "Copy message text", includeHidden: true }).count(),
+    ).toBe(0);
+    expect(await copy.count()).toBe(0);
+    if (scenario === "button") {
+      await details.locator("summary").click();
+      const safe = notice + "\n\nWorker cleanup failed. password=[redacted]";
+      expect(await details.locator("code").textContent()).toBe(safe);
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+        origin: new URL(page.url()).origin,
+      });
+      await copy.click();
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(safe);
+      await details.locator("summary").click();
+      expect(await copy.count()).toBe(0);
+    } else {
+      expect(await details.count()).toBe(0);
+      expect(await page.locator(".chat-conversation-notices .chat-run-failure-row").count()).toBe(
+        1,
+      );
+      expect(await page.locator(".chat-thread .chat-run-failure-row").count()).toBe(0);
+      expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
+      await row.getByRole("button", { name: "Refresh", exact: true }).waitFor();
+      await search.press("Escape");
+      expect(
+        await row.getByRole("button", { name: "Copy error", includeHidden: true }).count(),
+      ).toBe(0);
+    }
+  }
   expect(await reply.isVisible()).toBe(true);
   expect(await composer.inputValue()).toBe("Keep this next-message draft.");
   await composer.fill("");
@@ -94,8 +135,13 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
 
 suite.define(() => {
   it.each(scenarios)("keeps a delayed Stop response with its original run (%s)", (scenario) =>
-    suite.withPage({ viewport: { width: 1200, height: 800 } }, ({ page }) =>
-      verifyStopResponse(page, scenario),
+    suite.withPage(
+      {
+        viewport: { width: scenario === "button" ? 390 : 1200, height: 800 },
+        isMobile: scenario === "button",
+        hasTouch: scenario === "button",
+      },
+      ({ page }) => verifyStopResponse(page, scenario),
     ),
   );
 });

@@ -477,6 +477,8 @@ final class ComputerWindowActionExecutor {
         do {
             return try await self.backgroundClick(
                 resolved, type: params.action.peekabooClickType, target: target)
+        } catch PeekabooError.permissionDeniedEventSynthesizing {
+            throw ComputerActionService.ComputerActionError.postEventAccessDenied
         } catch let failure as DesktopActionFailure {
             return Self.failureResult(failure, background: true)
         }

@@ -7,6 +7,7 @@ import type {
   SessionSuggestion,
   SessionSuggestionResolution,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { ExecApprovalDecision, ExecApprovalRequest } from "../../app/exec-approval.ts";
 import { openCommandPaletteWithAttachments } from "../../components/command-palette-contract.ts";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
@@ -49,7 +50,10 @@ import type { WidgetCommentEditorScope } from "./components/widget-comment-inten
 import { selectChatInputDisplay } from "./history-merge.ts";
 import { chatFailureRunId } from "./run-lifecycle.ts";
 import type { ProviderPolicyNotice } from "./tool-stream-contract.ts";
-import type { WorkspaceResultConflict } from "./workspace-conflict.ts";
+import {
+  workspaceResultConflictFromTranscript,
+  type WorkspaceResultConflict,
+} from "./workspace-conflict.ts";
 export type ChatProps = Omit<
   ChatThreadProps,
   | "pendingInputs"
@@ -63,6 +67,7 @@ export type ChatProps = Omit<
   | "fallbackWaiting"
   | "retryAt"
   | "failureActionsRunId"
+  | "readUsageLimitDetails"
   | "failureRetirement"
   | "questionPrompts"
   | "agents"
@@ -139,7 +144,6 @@ export type ChatProps = Omit<
     ) => void | Promise<void>;
     workspaceConflict?: WorkspaceResultConflict;
     onDismissWorkspaceConflict?: () => void;
-    onDismissRunError?: () => void;
     chatMessageMaxWidth?: string | null;
     showNewMessages?: boolean;
     onScrollToBottom?: (options?: { smooth?: boolean }) => void;
@@ -179,6 +183,7 @@ export function createChatViewFrame(
   focusComposer: (replacement?: boolean) => void,
   asyncQuestions: AsyncQuestionPresentation,
   presentation?: () => ChatProps,
+  readUsageLimitDetails?: ChatThreadProps["readUsageLimitDetails"],
 ) {
   const approvalSourceSessionKey = props.inlineApproval?.sourceSessionKey;
   const approvalSourceSession = approvalSourceSessionKey
@@ -281,7 +286,36 @@ export function createChatViewFrame(
       : chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
   );
   const retiredFailures = createMemo(() => projectChatFailureRetirements(props, queue));
+  const threadMessages = createMemo(() => {
+    const { messages, workspaceConflict } = presentation?.() ?? props;
+    const activeRef = workspaceConflict?.stagedResultRef;
+    // The live card exposes recovery for this receipt; restore its audit row on dismissal.
+    return activeRef
+      ? messages.filter(
+          (message) =>
+            workspaceResultConflictFromTranscript(message)?.stagedResultRef !== activeRef,
+        )
+      : messages;
+  });
+  const failureActionsRunId = props.runActive
+    ? undefined
+    : chatFailureRunId(props.runError, props.selectedSession);
+  const failureReceipt = createMemo(() => {
+    const runId = props.runError ? props.runError.runId : failureActionsRunId;
+    if (runId) {
+      for (const message of threadMessages()) {
+        const receipt = readRunFailureNotice(message, { audience: "desktop" });
+        if (receipt?.runId === runId) {
+          return receipt;
+        }
+      }
+    }
+    return undefined;
+  });
   const threadProps: ChatThreadProps = merge(presentation ?? props, {
+    get messages() {
+      return threadMessages();
+    },
     asyncQuestions,
     loading: props.loading && !placementStartup,
     streamStartedAt: placementStartup?.startedAt ?? props.streamStartedAt,
@@ -301,9 +335,11 @@ export function createChatViewFrame(
       props.startupStatus?.phase === "waiting_for_model" ||
       props.startupStatus?.phase === "starting_model",
     retryAt: props.startupStatus?.phase === "retrying" ? props.startupStatus.retryAt : undefined,
-    failureActionsRunId: props.runActive
-      ? undefined
-      : chatFailureRunId(props.runError, props.selectedSession),
+    get fallbackRunError() {
+      return failureReceipt() ? undefined : (props.runError ?? undefined);
+    },
+    readUsageLimitDetails,
+    failureActionsRunId,
     failureRetirement: (runId) => retiredFailures()(runId),
     questionPrompts: props.gatewayQuestionPrompts,
     agents: props.agentsList?.agents,
@@ -398,6 +434,7 @@ export function createChatViewFrame(
     historyLoadState?.phase === "failed" && historyLoadState.sessionKey === props.sessionKey;
   const transcriptEmpty = () =>
     !runWorking &&
+    !props.runError &&
     props.messages.length === 0 &&
     inputDisplay.pendingInputs.length === 0 &&
     inputDisplay.queuedInputs.length === 0 &&
@@ -413,6 +450,7 @@ export function createChatViewFrame(
     attachmentDropHandlers,
     commentSourceBubbles,
     threadProps,
+    failureReceipt,
     displayQueue,
     historyLoadState,
     historyFailed,
