@@ -275,7 +275,7 @@ assert_installed_build() {
     cp "$3" "$output.expected" 2>"$output.tar.stderr"
   else
     local reader=(tar)
-    if [[ "$OSTYPE" == linux* ]]; then
+    if [[ "$OSTYPE" == linux* && "$(od -An -N2 -tx1 "$expected_package")" == " 1f 8b" ]]; then
       reader+=(-I "node scripts/e2e/lib/update-fixture-gzip.mjs")
     fi
     "${reader[@]}" -xOf "$expected_package" package/dist/build-info.json \

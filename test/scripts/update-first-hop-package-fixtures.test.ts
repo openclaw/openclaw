@@ -700,7 +700,9 @@ it.runIf(process.platform === "linux")(
     fs.writeFileSync(path.join(root, "gzip"), "#!/bin/sh\nexit 42\n", { mode: 0o755 });
     const script = `${check}
       package_root() { echo "$ROOT/package"; }
-      assert_installed_build "$ROOT/source.tgz" "$ROOT/result"`;
+      assert_installed_build "$ROOT/source.tgz" "$ROOT/result"
+      tar -cf "$ROOT/plain.tgz" -C "$ROOT" package
+      assert_installed_build "$ROOT/plain.tgz" "$ROOT/plain"`;
     execFileSync("bash", ["-ec", script], {
       env: { ...process.env, ROOT: root, PATH: `${root}:${process.env.PATH}` },
     });
