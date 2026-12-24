@@ -5676,10 +5676,13 @@ struct ChatViewModelTests {
     }
 
     @Test func `side reply stays once under its question and out of other clients`() async throws {
-        let later = historyPayload(messages: [userText("next question", at: 9_000_000_000_000)])
-        let (transport, vm) = try await bootstrapped(makeViewModel(
+        let later = historyPayload(messages: [
+            chatTextMessage(role: "user", text: "next question", timestamp: 9_000_000_000_000),
+        ])
+        let (transport, vm) = await makeViewModel(
             historyResponses: [historyPayload(), historyPayload(), historyPayload(), later],
-            sendMessageStatus: "pending"))
+            sendMessageStatus: "pending")
+        try await loadAndWaitBootstrap(vm: vm)
         let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
         let runId = try await waitForLastSentRunId(transport)
 
@@ -5697,7 +5700,8 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == ["/btw what is left?"])
         await vm.handleTransportEvent(try sideResult(runId))
         await vm.handleTransportEvent(try sideResult(runId))
-        let refresh = await vm.handleTransportEvent(finalChatEvent(runId: runId, message: nil))
+        let refresh = await vm.handleTransportEvent(.chat(OpenClawChatEventPayload(
+            runId: runId, sessionKey: "main", state: "final", message: nil, errorMessage: nil)))
         await send.value
         await refresh?.value
         #expect(await MainActor.run { vm.pendingRunCount } == 0)
@@ -5718,12 +5722,13 @@ struct ChatViewModelTests {
     }
 
     @Test @MainActor func `side reply does not answer or complete the main turn`() async throws {
-        let question = userText("main question", at: 1000)
-        let answer = assistantText("Main answer.", at: 2000)
+        let question = chatTextMessage(role: "user", text: "main question", timestamp: 1000)
+        let answer = chatTextMessage(role: "assistant", text: "Main answer.", timestamp: 2000)
         let unanswered = historyPayload(messages: [question])
-        let (transport, vm) = try await bootstrapped(makeViewModel(
+        let (transport, vm) = await makeViewModel(
             historyResponses: [unanswered],
-            sendMessageStatus: "pending"))
+            sendMessageStatus: "pending")
+        try await loadAndWaitBootstrap(vm: vm)
         let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
         let runId = try await waitForLastSentRunId(transport)
         await send.value
@@ -5751,9 +5756,12 @@ struct ChatViewModelTests {
 
     @Test(arguments: [true, false])
     @MainActor func `side exchange does not split a main answer from its saved copy`(repliesFirst: Bool) async throws {
-        let (transport, vm) = try await bootstrapped(makeViewModel(
-            historyResponses: [historyPayload(messages: [userText("main question", at: 1000)])],
-            sendMessageStatus: "pending"))
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload(messages: [
+                chatTextMessage(role: "user", text: "main question", timestamp: 1000),
+            ])],
+            sendMessageStatus: "pending")
+        try await loadAndWaitBootstrap(vm: vm)
         let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
         let runId = try await waitForLastSentRunId(transport)
         await send.value
@@ -5762,9 +5770,17 @@ struct ChatViewModelTests {
         if repliesFirst { vm.handleTransportEvent(sideReply) }
 
         // The live answer and its saved copy carry different timestamps and only the first names its run.
-        let live = finalChatEvent(runId: "main-run", message: assistantText("Main answer.", at: 2000))
-        let saved = sessionMessageEvent(
-            role: "assistant", text: "Main answer.", timestamp: 3000, messageId: "saved-answer", messageSeq: 2)
+        let live = OpenClawChatTransportEvent.chat(OpenClawChatEventPayload(
+            runId: "main-run",
+            sessionKey: "main",
+            state: "final",
+            message: chatTextMessage(role: "assistant", text: "Main answer.", timestamp: 2000),
+            errorMessage: nil))
+        let saved = OpenClawChatTransportEvent.sessionMessage(OpenClawSessionMessageEventPayload(
+            sessionKey: "agent:main:main",
+            message: cacheMessage(role: "assistant", text: "Main answer.", timestamp: 3000),
+            messageId: "saved-answer",
+            messageSeq: 2))
         vm.handleTransportEvent(live)
         vm.handleTransportEvent(saved)
         if !repliesFirst { vm.handleTransportEvent(sideReply) }
