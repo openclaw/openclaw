@@ -7,7 +7,7 @@ import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { applyProcessEnvKeys } from "../infra/process-env.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
-import { withoutDefaultFileLogging } from "../logging/state.js";
+import { withoutFileLoggingToState } from "../logging/state.js";
 import {
   resolvePluginInstallRoots,
   withPluginInstallRoots,
@@ -130,7 +130,9 @@ async function prepareReadOnlyPluginStateSnapshot(
     OPENCLAW_STATE_DIR: privateStateDir,
   };
   const withPrivateState = <T>(run: () => Promise<T>) =>
-    withoutDefaultFileLogging(() => withDoctorLintStateEnv(privateEnv, run));
+    withoutFileLoggingToState(resolveStateDir(privateEnv), () =>
+      withDoctorLintStateEnv(privateEnv, run),
+    );
   const close = () =>
     withPrivateState(async () => {
       const retirementErrors: unknown[] = [];

@@ -4,6 +4,7 @@ import { isPathInside } from "@openclaw/fs-safe/path";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Logger as TsLogger } from "tslog";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { hasInternalDiagnosticEventInterest } from "../infra/diagnostic-event-listener-presence.js";
 import {
@@ -35,7 +36,7 @@ import { fileLogTransport } from "./logger-file-transport.js";
 import { redactSecrets, redactSensitiveText } from "./redact.js";
 import {
   APPLIED_LOGGING_CONFIG_UNOWNED,
-  isDefaultFileLoggingSuppressed,
+  isFileLoggingToStateSuppressed,
   isFileLoggingSuppressed,
   loggingState,
 } from "./state.js";
@@ -539,7 +540,11 @@ function buildLogger(): TsLogger<LogObj> {
         if (settings.level === "silent" || settings.fileRetired) {
           return;
         }
-        if (settings.defaultRoot && !settings.target && isDefaultFileLoggingSuppressed()) {
+        if (
+          settings.defaultRoot &&
+          !settings.target &&
+          isFileLoggingToStateSuppressed(resolveStateDir())
+        ) {
           return;
         }
         const targetPreparation = getRuntimeFileTarget(settings);

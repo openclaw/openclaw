@@ -8,7 +8,10 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { withReadOnlyPluginStateSnapshot } from "./doctor-lint-state-snapshot.js";
+import {
+  withDoctorLintStateEnv,
+  withReadOnlyPluginStateSnapshot,
+} from "./doctor-lint-state-snapshot.js";
 import { runDoctorLintCli } from "./doctor-lint.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -110,5 +113,26 @@ it("keeps inspection logs in a configured log file", async () => {
     );
     expect(fs.existsSync(copy)).toBe(false);
     expect(fs.readFileSync(file, "utf8")).toContain("inspection diagnostic");
+  });
+});
+
+it("keeps warnings from checks that return to the source state", async () => {
+  await withOpenClawTestState({ prefix: "doctor-lint-log-source-" }, async (state) => {
+    setLoggerOverride({ level: "info" });
+    await withReadOnlyPluginStateSnapshot(state.env, (inspect) =>
+      inspect(async () => {
+        getLogger().warn("private diagnostic");
+        await withDoctorLintStateEnv(
+          state.env,
+          async () => getLogger().warn("source diagnostic"),
+          "captured",
+        );
+        await flushLogger();
+      }),
+    );
+    const [file] = fs.readdirSync(state.statePath("logs"));
+    const log = fs.readFileSync(state.statePath("logs", file!), "utf8");
+    expect(log).toContain("source diagnostic");
+    expect(log).not.toContain("private diagnostic");
   });
 });
