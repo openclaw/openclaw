@@ -909,6 +909,35 @@ struct MacNodeRuntimeTests {
     }
 
     @MainActor
+    @Test func `Peekaboo viewer input keeps its acknowledgement when Computer Control is disabled`() async {
+        let enabled = Mutex(true)
+        let entered = AsyncTestGate()
+        let release = AsyncTestGate()
+        defer { release.open() }
+        let services = MainActorServicesProbe(performEnteredGate: entered, allowPerformGate: release)
+        let runtime = MacNodeRuntime(
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            computerControlEnabled: { enabled.withLock { $0 } },
+            computerControlProvider: { .peekaboo })
+        let parent = MacNodeDesktopParent(id: "viewer", processGeneration: UUID(), gatewayGeneration: 1)
+        let request = BridgeInvokeRequest(
+            id: "viewer-click", command: "computer.act",
+            paramsJSON: #"{"action":"left_click","x":2,"y":3,"refWidth":10}"#)
+        let pending = Task { await runtime.handleDesktopConsumerInvoke(request, parent: parent) }
+        await entered.wait()
+        enabled.withLock { $0 = false }
+        release.open()
+
+        let response = await pending.value
+        #expect(response.ok)
+        #expect(response.payloadJSON == #"{"ok":true}"#)
+        let denied = await runtime.handleDesktopConsumerInvoke(request, parent: parent)
+        #expect(denied.error?.code == .permissionMissing)
+        #expect(services.performCallCount == 1)
+    }
+
+    @MainActor
     @Test func `Peekaboo viewer snapshots require live Computer Control without changing standalone screenshots`() async {
         let enabled = Mutex(false)
         var revokeDuringCapture = false

@@ -291,7 +291,10 @@ actor MacNodeRuntime {
                 throw error
             }
             await desktop.finishInvocation(permit)
-            if desktopParent != nil { try checkControl() }
+            // Withhold pixels after revocation, but never report an acknowledged click as undelivered.
+            if desktopParent != nil, req.command == OpenClawScreenCommand.snapshot.rawValue {
+                try checkControl()
+            }
             return response
         } catch let error as OpenClawNodeError {
             return BridgeInvokeResponse(id: req.id, ok: false, error: error)
