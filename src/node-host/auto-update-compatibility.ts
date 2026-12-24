@@ -4,8 +4,10 @@ import { fileURLToPath } from "node:url";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
+import { listAgentIds } from "../agents/agent-roster.js";
+import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { tryReadJson } from "../infra/json-files.js";
-import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { statIfExists } from "../infra/path-existence.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeArgs } from "../infra/runtime-worker-url.js";
@@ -13,11 +15,10 @@ import {
   resolveSqliteInspectionBudget,
   runSqliteReadOnlyWorker,
 } from "../infra/sqlite-readonly-worker.js";
+import { inspectSqliteSchemaHeaderInProcess } from "../infra/sqlite-schema-header-inspection.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { prepareGitCandidateNodeRuntime } from "../infra/update-runner-git-node-preflight.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
-import { readAgentDatabasePreflightTargets } from "../state/openclaw-agent-db-registry.read.js";
 import { preflightOpenClawDatabaseSchemas } from "../state/openclaw-database-preflight.js";
 import {
   parsePackageOpenClawSchemaVersions,
@@ -26,25 +27,19 @@ import {
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 
-const MANUAL_UPDATE_GUIDANCE =
-  "Update OpenClaw manually with openclaw update, then restart the node.";
+const MANUAL_UPDATE_GUIDANCE = "Stop the node, run openclaw update, then start the node again.";
 
 export function assertNodeRuntimeSchemaVersions(
   schemaVersions: OpenClawSchemaVersions | undefined,
 ): asserts schemaVersions is OpenClawSchemaVersions {
-  // Binary rollback cannot undo a schema migration shared with another process.
-  // The normal updater owns the backup and exclusion needed to cross this boundary.
-  if (
-    schemaVersions?.state !== OPENCLAW_STATE_SCHEMA_VERSION ||
-    schemaVersions.agent !== OPENCLAW_AGENT_SCHEMA_VERSION
-  ) {
+  // Agent databases on this machine belong to its own OpenClaw install, not to the node.
+  if (schemaVersions?.state !== OPENCLAW_STATE_SCHEMA_VERSION) {
     throw new Error(
-      `Node auto-update deferred: the release changes database schemas. ${MANUAL_UPDATE_GUIDANCE}`,
+      `Node auto-update deferred: the release changes the state database schema. ${MANUAL_UPDATE_GUIDANCE}`,
     );
   }
 }
 
-/** Read the candidate's real startup contract without loading its execution graph. */
 export async function readNodeRuntimeUpdateManifest(packageRoot: string): Promise<{
   version: string;
   schemaVersions: OpenClawSchemaVersions;
@@ -78,17 +73,34 @@ export async function readNodeRuntimeUpdateManifest(packageRoot: string): Promis
   return { version, schemaVersions };
 }
 
-/** Recheck after waiting for idle; these observations do not authorize state migration. */
+async function assertLocalAgentSessionsReadable(
+  config: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  supportedVersion: number,
+): Promise<void> {
+  for (const agentId of listAgentIds(config)) {
+    const databasePath = await preparePhysicalSessionStorePath({ agentId, env }, config);
+    if (!(await statIfExists(databasePath))) {
+      continue;
+    }
+    const { userVersion } = await inspectSqliteSchemaHeaderInProcess(databasePath);
+    // Version 0 is a new, empty database, which every release can open.
+    if (userVersion > 0 && userVersion < supportedVersion) {
+      throw new Error(
+        `Node auto-update deferred: this node shares sessions from ${databasePath}, which the release cannot read until OpenClaw on this machine is updated. ${MANUAL_UPDATE_GUIDANCE}`,
+      );
+    }
+  }
+}
+
 export async function assertNodeRuntimeUpdateCompatible(params: {
   packageRoot: string;
   stateDir: string;
   signal?: AbortSignal;
+  agentSessionConfig?: OpenClawConfig;
 }): Promise<void> {
   params.signal?.throwIfAborted();
   const { schemaVersions } = await readNodeRuntimeUpdateManifest(params.packageRoot);
-  // A Bun host runs the candidate with the same Bun, so Node engines describe a
-  // runtime that is not involved; the candidate's runtime guard and the
-  // launcher's readiness fallback own that compatibility check.
   const nodeRuntimeFailure = process.versions.bun
     ? null
     : (await prepareGitCandidateNodeRuntime(params.packageRoot, undefined, "current-runtime")).step;
@@ -98,10 +110,14 @@ export async function assertNodeRuntimeUpdateCompatible(params: {
     );
   }
   const env = { ...process.env, OPENCLAW_STATE_DIR: params.stateDir };
+  if (params.agentSessionConfig) {
+    await assertLocalAgentSessionsReadable(params.agentSessionConfig, env, schemaVersions.agent);
+  }
   const current = await preflightOpenClawDatabaseSchemas({
     env,
     signal: params.signal,
     supportedVersions: schemaVersions,
+    scope: "state",
     verifyCurrentSchemaShape: true,
   });
   if (
@@ -109,107 +125,78 @@ export async function assertNodeRuntimeUpdateCompatible(params: {
     current.indeterminate.length ||
     current.pendingMigrations?.length
   ) {
-    throw new Error(
-      `Node auto-update deferred: existing databases require migration or repair. ${MANUAL_UPDATE_GUIDANCE}`,
-    );
+    const reason = current.indeterminate.length
+      ? `could not check existing databases. ${current.indeterminate.map((database) => database.reason).join(" ")}`
+      : "existing databases require migration or repair.";
+    throw new Error(`Node auto-update deferred: ${reason} ${MANUAL_UPDATE_GUIDANCE}`);
   }
   const statePath = resolveOpenClawStateSqlitePath(env);
   if (!(await statIfExists(statePath))) {
     return;
   }
 
-  const preflightCopy = async (sourcePath: string, agentId?: string) => {
-    const copy = await prepareSqliteReadOnlyLocation(await fs.realpath(sourcePath), {
-      preserveSourceArtifacts: true,
+  const copy = await prepareSqliteReadOnlyLocation(await fs.realpath(statePath), {
+    preserveSourceArtifacts: true,
+    signal: params.signal,
+  });
+  let failure: { error: unknown } | undefined;
+  try {
+    const consolidated = await runSqliteReadOnlyWorker(copy.location, {
+      mode: "consolidated",
+      stagingRoot: path.dirname(copy.location),
       signal: params.signal,
     });
-    let outcome:
-      | { agents: ReturnType<typeof readAgentDatabasePreflightTargets> }
-      | { error: unknown };
+    const { timeoutMs } = resolveSqliteInspectionBudget(
+      "node update compatibility",
+      statePath,
+      (await fs.stat(consolidated)).size,
+    );
+    const invocation = resolveOpenClawCliInvocation({
+      execArgv: resolveRuntimeArgs(),
+      entryPath: fileURLToPath(
+        resolveExternalPackageRuntimeEntrypointUrl("cliLauncher", params.packageRoot),
+      ),
+      args: ["database", "preflight", consolidated, "--json"],
+    });
+    const result = await runCommandWithTimeout([invocation.command, ...invocation.args], {
+      timeoutMs,
+      signal: params.signal,
+      killProcessTree: true,
+      env,
+    });
+    let report: Record<string, unknown> | null = null;
     try {
-      const consolidated = await runSqliteReadOnlyWorker(copy.location, {
-        mode: "consolidated",
-        stagingRoot: path.dirname(copy.location),
-        signal: params.signal,
-      });
-      const { timeoutMs } = resolveSqliteInspectionBudget(
-        "node update compatibility",
-        sourcePath,
-        (await fs.stat(consolidated)).size,
+      report = asNullableRecord(JSON.parse(result.stdout));
+    } catch {}
+    if (
+      result.code !== 0 ||
+      report?.schema !== "openclaw.state-schema-preflight.v1" ||
+      report.status !== "exact"
+    ) {
+      const detail = normalizeNullableString(report?.reason) ?? result.stderr.trim();
+      throw new Error(
+        `Node auto-update candidate rejected the copied database${detail ? `: ${detail}` : "."} ${MANUAL_UPDATE_GUIDANCE}`,
       );
-      const invocation = resolveOpenClawCliInvocation({
-        execArgv: resolveRuntimeArgs(),
-        entryPath: fileURLToPath(
-          resolveExternalPackageRuntimeEntrypointUrl("cliLauncher", params.packageRoot),
-        ),
-        args: [
-          "database",
-          agentId === undefined ? "preflight" : "preflight-agent",
-          consolidated,
-          ...(agentId === undefined ? [] : ["--agent-id", agentId]),
-          "--json",
-        ],
-      });
-      const result = await runCommandWithTimeout([invocation.command, ...invocation.args], {
-        timeoutMs,
-        signal: params.signal,
-        killProcessTree: true,
-        env,
-      });
-      let report: Record<string, unknown> | null = null;
-      try {
-        report = asNullableRecord(JSON.parse(result.stdout));
-      } catch {
-        // Command failures may provide only stderr rather than a JSON report.
-      }
-      const expectedSchema =
-        agentId === undefined
-          ? "openclaw.state-schema-preflight.v1"
-          : "openclaw.agent-schema-preflight.v1";
-      if (result.code !== 0 || report?.schema !== expectedSchema || report.status !== "exact") {
-        const detail = normalizeNullableString(report?.reason) ?? result.stderr.trim();
-        throw new Error(
-          `Node auto-update candidate rejected the copied database${detail ? `: ${detail}` : "."} ${MANUAL_UPDATE_GUIDANCE}`,
-        );
-      }
-      if (agentId !== undefined) {
-        outcome = { agents: [] };
-      } else {
-        const database = openNodeSqliteDatabase(consolidated, { readOnly: true });
-        try {
-          outcome = { agents: readAgentDatabasePreflightTargets(database, statePath) };
-        } finally {
-          database.close();
-        }
-      }
-    } catch (error) {
-      outcome = { error };
     }
-    try {
-      if (!(await copy.cleanupAsync())) {
-        throw new Error(
-          `Node auto-update database snapshot cleanup failed: ${copy.cleanupRoot ?? copy.location}`,
-        );
-      }
-    } catch (error) {
-      throw "error" in outcome
-        ? new AggregateError(
-            [outcome.error, error],
-            "Node auto-update compatibility and cleanup failed",
-          )
-        : error;
+  } catch (error) {
+    failure = { error };
+  }
+  try {
+    if (!(await copy.cleanupAsync())) {
+      throw new Error(
+        `Node auto-update database snapshot cleanup failed: ${copy.cleanupRoot ?? copy.location}`,
+      );
     }
-    if ("error" in outcome) {
-      throw outcome.error;
-    }
-    return outcome.agents;
-  };
-  const agents = await preflightCopy(statePath);
-  for (const agent of agents) {
-    if (!(await statIfExists(agent.path))) {
-      continue;
-    }
-    await preflightCopy(agent.path, agent.agentId);
+  } catch (error) {
+    throw failure
+      ? new AggregateError(
+          [failure.error, error],
+          "Node auto-update compatibility and cleanup failed",
+        )
+      : error;
+  }
+  if (failure) {
+    throw failure.error;
   }
   params.signal?.throwIfAborted();
 }

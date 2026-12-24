@@ -8,7 +8,8 @@ export function verifiedComment(
   existing?: boolean,
 ): boolean;
 export function labelsOf(item: unknown): string[];
-export function cheapProtection(item: unknown): string | null;
+export function hasMaintainerMetadata(item: unknown): boolean;
+export function cheapProtection(item: unknown, policy?: "response" | "stale"): string | null;
 export function admissionKey(item: unknown): string;
 export function freshTarget(
   github: unknown,
@@ -32,3 +33,7 @@ export function snapshotOf(
   kind?: "issue" | "pull-request",
   inspectChecks?: boolean,
 ): Promise<Record<string, unknown>>;
+export function snapshotAfterComment(
+  comment: unknown,
+  ...args: Parameters<typeof snapshotOf>
+): ReturnType<typeof snapshotOf>;

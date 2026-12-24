@@ -8,10 +8,10 @@ import { copyToClipboard } from "../clipboard.ts";
 import { showToast } from "../toast.ts";
 import {
   canSplitSessionView,
-  registerSessionSplitHost,
   runSessionNavigationAction,
   type SessionNavigationTarget,
 } from "./session-menu-navigation.ts";
+import { registerSessionSplitHost } from "./session-split-host.ts";
 
 vi.mock("../clipboard.ts", () => ({ copyToClipboard: vi.fn(async () => true) }));
 vi.mock("../toast.ts", () => ({ showToast: vi.fn() }));
@@ -120,8 +120,10 @@ it("keeps catalog preview targets without connection credentials", async () => {
 });
 
 it.each(["open-new-tab", "open-new-window"] as const)(
-  "opens %s with a detached opener",
+  "opens an off-page Dashboard in %s with a detached opener",
   async (kind) => {
+    params.session = { ...session, boardFace: "dashboard" };
+    params.context.sessions.state.result!.sessions = [];
     const opened = { opener: window, location: { replace: vi.fn() } };
     opened.location.replace.mockImplementation(() => expect(opened.opener).toBeNull());
     vi.spyOn(window, "open").mockReturnValue(opened as unknown as Window);
@@ -247,7 +249,7 @@ it.each(["view", "connection", "pending"])(
 
 it("denies transcript reads without a compatible read scope", async () => {
   params.context.gateway.snapshot.hello!.auth!.scopes = [];
-  await rejectCopy(t("sessionsView.actionRequiresScope", { scope: "operator.sessions.read" }));
+  await rejectCopy(t("sessionsView.actionPermissionDenied"));
   expect(request).not.toHaveBeenCalled();
 });
 

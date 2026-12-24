@@ -2,11 +2,10 @@ import { createSignal } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
-import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import type { UsageAggregates, UsageProps, UsageSessionEntry, UsageTotals } from "./types.ts";
-import { totals, dailyEntry } from "./usage-chart.test-support.ts";
-import { CostWindowComparison, renderFilterChips, UsageInsights } from "./view-overview.tsx";
+import { totals } from "./usage-chart.test-support.ts";
+import { renderFilterChips, UsageInsights } from "./view-overview.tsx";
 import { mountView, text, texts, usageState } from "./view-render.test-support.ts";
 import { SessionsCard } from "./view-sessions-card.tsx";
 import {
@@ -19,7 +18,11 @@ import {
 const aggregates = buildAggregatesFromSessions([]);
 Object.assign(aggregates.messages, { total: 4, user: 2, assistant: 2 });
 
-function mountInsights(currentTotals: () => UsageTotals, currentAggregates: () => UsageAggregates) {
+function mountInsights(
+  currentTotals: () => UsageTotals,
+  currentAggregates: () => UsageAggregates,
+  throughputCostPerMin?: number,
+) {
   return mountView(() =>
     UsageInsights({
       get totals() {
@@ -28,11 +31,8 @@ function mountInsights(currentTotals: () => UsageTotals, currentAggregates: () =
       get aggregates() {
         return currentAggregates();
       },
-      stats: { durationCount: 0, avgDurationMs: 0, errorRate: 0 },
-      showCostHint: false,
+      stats: { durationCount: 0, avgDurationMs: 0, errorRate: 0, throughputCostPerMin },
       errorHours: [],
-      sessionCount: 1,
-      totalSessions: 1,
     }),
   );
 }
@@ -58,10 +58,15 @@ describe("UsageInsights", () => {
       }
     }
   });
-  it("renders overview hints as focusable tooltip anchors and identifies agents in the breakdown", async () => {
+  it("identifies agents and model providers and keeps the active hint focused on refresh", async () => {
+    const used = { ...totals, totalTokens: 100, totalCost: 1 };
     const [currentTotals, setCurrentTotals] = createSignal(totals);
     const [currentAggregates, setCurrentAggregates] = createSignal({
       ...aggregates,
+      byModel: [
+        { provider: "anthropic", model: "claude-opus-5.5", count: 2, totals: used },
+        { provider: "github-copilot", model: "claude-opus-5.5", count: 1, totals: used },
+      ],
       byAgent: [
         { agentId: "main", totals },
         { agentId: "research", totals },
@@ -77,13 +82,20 @@ describe("UsageInsights", () => {
     expect(text(cacheCard, ".usage-summary-value")).toBe("30.0%");
     expect(text(cacheCard, ".usage-summary-sub")).toBe("300 cached · 1.0K prompt");
     const tooltips = [...container.querySelectorAll("openclaw-tooltip")];
-    expect(buttons).toHaveLength(5);
-    expect(tooltips).toHaveLength(5);
+    expect(buttons).toHaveLength(3);
+    expect(tooltips).toHaveLength(3);
     expect(
       [...container.querySelectorAll(".usage-list-item .agent-row-chip")].map((chip) =>
         chip.getAttribute("data-agent-id"),
       ),
     ).toEqual(["main", "research"]);
+    const subs = [...container.querySelectorAll(".usage-list-item")]
+      .filter((item) => item.querySelector(".usage-list-label")?.textContent === "claude-opus-5.5")
+      .map((item) => item.querySelector(".usage-list-sub")?.textContent ?? "");
+    expect(subs).toHaveLength(2);
+    expect(subs[0]).toMatch(/^Anthropic · /u);
+    expect(subs[1]).not.toMatch(/^Anthropic · /u);
+
     for (const button of buttons) {
       expect([
         button.type,
@@ -123,48 +135,44 @@ describe("UsageInsights", () => {
     );
     expect(text(messagesCard ?? null, ".usage-summary-value")).toBe("8");
   });
-  it("labels usage without a known price as unpriced, never free", () => {
+  it("labels unpriced and partly priced usage instead of showing a complete cost", () => {
     const unpriced = { ...totals, totalCost: 0, missingCostEntries: 3 };
     const { container } = mountInsights(
       () => unpriced,
-      () => ({ ...aggregates, byProvider: [{ provider: "ollama", count: 1, totals: unpriced }] }),
+      () => ({
+        ...aggregates,
+        byProvider: [{ provider: "ollama", count: 1, totals: unpriced }],
+        byModel: [{ model: "part-priced", count: 1, totals: { ...unpriced, totalCost: 0.111 } }],
+      }),
+      0,
     );
+    const model = [...container.querySelectorAll(".usage-list-item")].find((item) =>
+      item.textContent?.includes("part-priced"),
+    );
+    expect(text(model, ".usage-list-value")).toBe("$0.11 (Partial results)");
     const provider = [...container.querySelectorAll(".usage-list-item")].find((item) =>
       item.textContent?.toLowerCase().includes("ollama"),
     );
     expect(text(provider, ".usage-list-value")).toContain("Unpriced");
     expect(provider?.textContent).not.toContain("$0.00");
+    const throughput = container
+      .querySelector("#usage-summary-hint-throughput")
+      ?.closest(".usage-summary-card");
+    expect(text(throughput, ".usage-summary-sub")).toBe("Unpriced");
   });
-
-  it("names the provider of each top model so same-named models stay distinct", () => {
-    const container = document.createElement("div");
-    const used = { ...totals, totalTokens: 100, totalCost: 1 };
-    mountSolid(
-      () =>
-        UsageInsights({
-          totals: used,
-          aggregates: {
-            ...aggregates,
-            byModel: [
-              { provider: "anthropic", model: "claude-opus-5.5", count: 2, totals: used },
-              { provider: "github-copilot", model: "claude-opus-5.5", count: 1, totals: used },
-            ],
-          },
-          stats: { durationCount: 0, avgDurationMs: 0, errorRate: 0 },
-          showCostHint: false,
-          errorHours: [],
-          sessionCount: 1,
-          totalSessions: 1,
-        }),
-      { container },
+  it.each([
+    [0, "$0.11 / min"],
+    [1, "$0.11 / min (Partial results)"],
+  ])("labels the cost rate with %i missing costs", (missingCostEntries, label) => {
+    const { container } = mountInsights(
+      () => ({ ...totals, totalCost: 0.111, missingCostEntries }),
+      () => aggregates,
+      0.111,
     );
-    flush();
-    const subs = [...container.querySelectorAll(".usage-list-item")]
-      .filter((item) => item.querySelector(".usage-list-label")?.textContent === "claude-opus-5.5")
-      .map((item) => item.querySelector(".usage-list-sub")?.textContent ?? "");
-    expect(subs).toHaveLength(2);
-    expect(subs[0]).toMatch(/^Anthropic · /u);
-    expect(subs[1]).not.toMatch(/^Anthropic · /u);
+    const throughput = container
+      .querySelector("#usage-summary-hint-throughput")
+      ?.closest(".usage-summary-card");
+    expect(text(throughput, ".usage-summary-sub")).toBe(label);
   });
 });
 
@@ -197,35 +205,13 @@ it("preserves filter-chip order, session-only title, labels, and clear callbacks
   expect(onClearSessions).toHaveBeenCalledOnce();
 });
 
-it("cost windows preserve sub-cent totals and day columns across refreshes", () => {
-  const day = dailyEntry("2026-07-01", 300, 0.003);
-  const [daily, setDaily] = createSignal([day]);
-  const { container } = mountView(() =>
-    CostWindowComparison({
-      get daily() {
-        return daily();
-      },
-      rangeStartDate: "2026-06-02",
-      rangeEndDate: "2026-07-01",
-      timeZone: "local",
-    }),
-  );
+it("shows a count without exposing routing keys for a multiple-session filter", () => {
+  const props = usageFixture({}, { selectedSessions: ["agent:main:first", "agent:main:second"] });
+  const { container } = mountView(() => renderFilterChips([], props));
 
-  const range = container.querySelector(".cost-window--range");
-  expect(text(range, ".cost-window__value")?.trim()).toBe("$0.0030");
-  expect(text(range, ".cost-window__meta")).toContain("$0.0001 / day");
-  const column = range!.querySelector(".usage-bars__bar--current")!;
-  column.dispatchEvent(new MouseEvent("pointerenter"));
-  flush();
-  expect(text(range, ".usage-bars__tip")).toBe("Jul 1 · $0.0030");
-
-  setDaily([dailyEntry("2026-07-01", 600, 0.006)]);
-  flush();
-  expect(container.querySelector(".cost-window--range")).toBe(range);
-  expect(range!.querySelector(".usage-bars__bar--current")).toBe(column);
-  expect(text(range, ".cost-window__value")?.trim()).toBe("$0.0060");
-  expect(text(range, ".cost-window__meta")).toContain("$0.0002 / day");
-  expect(text(range, ".usage-bars__tip")).toBe("Jul 1 · $0.0060");
+  const chip = container.querySelector(".filter-chip");
+  expect(chip?.textContent).toContain("Session: 2 sessions");
+  expect(chip?.getAttribute("title")).toBeNull();
 });
 
 describe("SessionsCard", () => {
@@ -307,6 +293,19 @@ describe("SessionsCard", () => {
     expect(onSelectSession).toHaveBeenLastCalledWith("Alpha", true, ["Beta", "Alpha"]);
   });
 
+  it.each([
+    { cost: 0, missing: 1, expected: "Unpriced" },
+    { cost: 0.22, missing: 1, expected: "$0.22 (Partial results)" },
+    { cost: 0, missing: 0, expected: "$0.00" },
+  ])("labels a $cost session with $missing missing prices", ({ cost, missing, expected }) => {
+    const entry = session("Alpha");
+    entry.usage = { ...entry.usage!, totalCost: cost, missingCostEntries: missing };
+    const { base, usage, setDisplay } = usageState();
+    setDisplay({ ...base.display, chartMode: "cost" });
+    const { container } = mountSessions(() => [entry], usage);
+    expect(text(container, ".session-bar-value")).toBe(expected);
+  });
+
   it("keeps metadata and usage labels localized without replacing a row", async () => {
     const restoreI18n = captureI18nStateForTesting();
     const entry = session("Alpha");
@@ -329,7 +328,6 @@ describe("SessionsCard", () => {
       );
       const row = container.querySelector(".session-bar-row");
       const value = () => text(row, ".session-bar-value");
-      const average = () => text(container, ".sessions-card-stats > span");
       expect(text(row, ".session-bar-meta")).toContain("1m");
       const englishValue = value();
       await i18n.setLocale("de");
@@ -363,13 +361,12 @@ describe("SessionsCard", () => {
           maximumFractionDigits: 2,
         }).format(0),
       );
-      expect(average()).toBe("$0.00 avg");
     } finally {
       await restoreI18n();
     }
   });
 
-  it("renders a server page without changing its full-roster average", () => {
+  it("renders a server page in its server order", () => {
     const overview = createUsageOverview({
       total: 2,
       tableSessionCount: 100,
@@ -386,7 +383,6 @@ describe("SessionsCard", () => {
       }),
     );
     expect(texts(container, ".session-bar-title", false)).toEqual(["B", "A"]);
-    expect(text(container, ".sessions-card-stats")).toContain("500 avg");
   });
 
   it("leads with the top ten sessions and expands to the full page on request", () => {

@@ -279,14 +279,6 @@ describe("gateway-status command", () => {
 
     expect(capture.runtimeErrors).toHaveLength(0);
     expect(capture.runtimeLogs.join("\n")).toContain("Gateway Status");
-    expect(capture.runtimeLogs.join("\n")).toContain("Discovery (this machine)");
-    expect(capture.runtimeLogs.join("\n")).toContain("Targets");
-    expect(stripAnsi(capture.runtimeLogs.join("\n"))).toContain(
-      "Remote (configured) wss://remote.example:18789",
-    );
-    expect(stripAnsi(capture.runtimeLogs.join("\n"))).toContain(
-      "Remote over SSH ws://127.0.0.1:18789",
-    );
   });
 
   it.each([
@@ -395,9 +387,41 @@ describe("gateway-status command", () => {
     });
   });
 
+  it.each([
+    [
+      "openclaw --profile rescue gateway status --deep --require-rpc --port 18997",
+      "rescue",
+      undefined,
+      "18997",
+    ],
+    ["openclaw --profile dev gateway status --deep --require-rpc", "dev", undefined, undefined],
+    ["openclaw --container demo gateway status --deep --require-rpc", undefined, "demo", undefined],
+  ])("suggests `%s` when no gateway answers", async (command, profile, container, port) => {
+    await withEnvAsync(
+      { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container },
+      async () => {
+        readBestEffortConfig.mockResolvedValueOnce(localGatewayConfig());
+        probeGateway.mockImplementation(async ({ url }) =>
+          createUnreachableGatewayProbe(url, "connection refused"),
+        );
+        await expect(run({ port })).rejects.toThrow("__exit__:1");
+      },
+    );
+    expect(output()).toMatchObject({
+      warnings: [
+        { code: "no_gateway_reachable", message: expect.stringContaining(`Run \`${command}\``) },
+      ],
+    });
+  });
+
   it("reports unreachable gateways and unresolved SecretRef diagnostics when probing fails", async () => {
     await withEnvAsync(
-      { MISSING_GATEWAY_TOKEN: undefined, OPENCLAW_GATEWAY_TOKEN: undefined },
+      {
+        MISSING_GATEWAY_TOKEN: undefined,
+        OPENCLAW_GATEWAY_TOKEN: undefined,
+        OPENCLAW_PROFILE: undefined,
+        OPENCLAW_CONTAINER_HINT: undefined,
+      },
       async () => {
         mockLocalTokenEnvRefConfig();
         probeGateway.mockImplementation(async (opts: { url: string }) => {

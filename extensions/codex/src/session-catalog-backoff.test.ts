@@ -10,6 +10,7 @@ import {
 import { describeCodexSpawnError } from "./app-server/spawn-error.js";
 import { createClientHarness as createHarness } from "./app-server/test-support.js";
 import { observeCodexCatalogClient } from "./session-catalog-events.js";
+import { memoryCatalogState } from "./session-catalog-index.test-support.js";
 import {
   catalogFactory,
   catalogProvider,
@@ -80,14 +81,22 @@ it("shrinks oversized wire pages and retains the working limit for later refresh
     idleThread({ id: `large-${i}`, source: "cli", preview: "x".repeat(600_000) }),
   );
   const limits = wirePages((offset, limit) => nativePage(native, offset, limit));
-  const factory = catalogFactory();
+  const { state } = memoryCatalogState();
+  const factory = catalogFactory({ openResidentState: () => state });
   const control = factory.forRequest("main");
   await control.initialize();
   expect((await control.listPage({ limit: 64 })).sessions).toHaveLength(20);
   expect(limits).toEqual([16, 8, 8, 8]);
   limits.length = 0;
   native[19]!.name = "Refreshed";
-  // Unrelated shared startup must not gate this catalog's refresh assertions.
+  const refreshed = createDeferred<void>();
+  const register = state.register;
+  state.register = async (key, value) => {
+    await register(key, value);
+    if (value.kind === "complete") {
+      refreshed.resolve();
+    }
+  };
   const unrelatedStartup = createDeferred<void>();
   const startup = ownCodexStartup(
     getSharedCodexAppServerClientState().startup,
@@ -96,12 +105,11 @@ it("shrinks oversized wire pages and retains the working limit for later refresh
   try {
     await vi.advanceTimersByTimeAsync(15 * 60_000);
     await control.listPage({});
-    await vi.waitFor(async () => {
-      const { sessions } = await control.listPage({ limit: 64 });
-      expect(sessions.find((session) => session.threadId === "large-19")?.name).toBe("Refreshed");
-    });
+    await refreshed.promise;
+    const { sessions } = await control.listPage({ limit: 64 });
+    expect(sessions.find((session) => session.threadId === "large-19")?.name).toBe("Refreshed");
     expect(limits).toEqual([8, 8, 8]);
-    expect((await control.listPage({ limit: 64 })).sessions).toHaveLength(20);
+    expect(sessions).toHaveLength(20);
   } finally {
     unrelatedStartup.resolve();
     await startup;
@@ -132,6 +140,55 @@ it("defers an oversized single thread for 15 minutes without repeated background
   await control.initialize();
   expect(limits).toEqual([16, 8, 4, 2, 1, 1]);
   expect((await control.listPage({})).sessions[0]?.fallbackName).toBe("Recovered");
+});
+
+it.each(["agent", "node"])(
+  "refreshes a resident %s home after a config reload without foreground rediscovery",
+  async (kind) => {
+    fakeClock();
+    let runtimeConfig = { ...config };
+    const factory = remoteCatalogFactory("reload", { getRuntimeConfig: () => runtimeConfig });
+    const control =
+      kind === "node"
+        ? (await factory.forNode("main")).control
+        : factory.forRequest("main", (await factory.homesForAgent("main"))[0]);
+    rpc.mockResolvedValue({ data: [] });
+    await control.initialize();
+    await control.archiveThread("archived");
+    rpc.mockClear();
+
+    runtimeConfig = { ...config };
+    await advanceIdle(factory);
+    expectCalls(1);
+    expect(rpc.mock.calls[0]?.[1]).toBe("thread/list");
+    expect(rpc.mock.calls[0]?.[3].config).toBe(runtimeConfig);
+    await expect(control.listPage({})).rejects.toThrow("configuration changed");
+  },
+);
+
+it("retires a replaced endpoint rather than refreshing it with a new config", async () => {
+  fakeClock();
+  let runtimeConfig = { ...config };
+  let url = "wss://before.example.test/codex";
+  const factory = catalogFactory({
+    getRuntimeConfig: () => runtimeConfig,
+    getPluginConfig: () => ({
+      appServer: { transport: "websocket", url, authToken: "synthetic-catalog-token" },
+    }),
+  });
+  const control = factory.forRequest("main", (await factory.homesForAgent("main"))[0]);
+  rpc.mockResolvedValue({ data: [] });
+  await control.initialize();
+  await control.archiveThread("archived");
+  rpc.mockClear();
+
+  runtimeConfig = { ...config };
+  url = "wss://after.example.test/codex";
+  await advanceIdle(factory);
+  expectCalls(0);
+  await factory.forRequest("main", (await factory.homesForAgent("main"))[0]).initialize();
+  expectCalls(1);
+  expect(rpc.mock.calls[0]?.[3].startOptions.url).toBe(url);
 });
 
 it("settles a successful prefix recovery probe before the next activity check", async () => {

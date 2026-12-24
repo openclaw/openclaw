@@ -220,7 +220,7 @@ describe("Microsoft Teams SDK acknowledged stream fallback", () => {
       expect(stream.canceled).toBe(canceled);
       expect(scenarioRequests(scenario).map((request) => [request.type, request.status])).toEqual([
         ["typing", 201],
-        ["typing", 201],
+        ...(mode === "partial" ? [["typing", 201]] : []),
         ["message", canceled ? 403 : 201],
       ]);
     },
@@ -240,7 +240,6 @@ describe("Microsoft Teams SDK acknowledged stream fallback", () => {
       ...receipt("size-limit"),
       fallbackPayload: { text: "b".repeat(200) },
     });
-    // Finalization queues metadata as another provider operation, not a chunk retry.
     expect(rejectedChunks("size-limit")).toHaveLength(2);
   });
 

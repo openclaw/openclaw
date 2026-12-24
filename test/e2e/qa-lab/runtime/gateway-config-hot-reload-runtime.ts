@@ -1,4 +1,3 @@
-// Real Gateway config writes and observable HTTP/RPC behavior, with named local upstream fixtures.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -232,7 +231,6 @@ async function runProof(repoRoot: string, outputDir: string, appendLog: (text: s
           if (error instanceof GatewayContinuityError) {
             throw error;
           }
-          // Independent settings still get exercised, but any boot/socket loss ends the proof.
           await checkContinuity();
           const message = error instanceof Error ? error.message : String(error);
           failures.push({ prefix, message });
@@ -317,7 +315,6 @@ async function runProof(repoRoot: string, outputDir: string, appendLog: (text: s
       browser = await chromium.launch({ headless: true });
       await proveHotReloadTerminalLifecycle({ ...terminalProof, browser, outputDir });
 
-      // Node identities and relay grants are generated for this isolated fixture only.
       const nodeIdentity = loadOrCreateDeviceIdentity({
         env: { ...process.env, OPENCLAW_STATE_DIR: temporaryRoot },
         identityKey: "browser-node",
@@ -569,7 +566,6 @@ async function runProof(repoRoot: string, outputDir: string, appendLog: (text: s
       });
 
       await proveGroup("config file watcher and config.apply", async () => {
-        // The file watcher and full apply use the same owner, including section deletion.
         await patch({ gateway: { http: { endpoints: { responses: { enabled: true } } } } });
         assert.equal((await http("/v1/models")).status, 200);
         const authored = JSON.parse(
@@ -648,7 +644,6 @@ async function runProof(repoRoot: string, outputDir: string, appendLog: (text: s
         terminalDeferred.evidence.length +
         servicePolicy.evidence.length +
         otel.evidence.length;
-      // Positive control: startup-owned Control UI routing must replace the boot.
       const beforeControl = await rpc<ConfigResult>("config.get");
       const control = await rpc<{ sentinel: { payload: { stats: { requiresRestart: boolean } } } }>(
         "config.patch",
@@ -720,7 +715,6 @@ async function runProof(repoRoot: string, outputDir: string, appendLog: (text: s
     () => fixture.close(),
     () => mock.stop(),
     async () => {
-      // Child cleanup does not own this parent identity store or its live WAL.
       closeOpenClawStateDatabaseByPath(path.join(temporaryRoot, "state", "openclaw.sqlite"));
       await fs.rm(temporaryRoot, { recursive: true, force: true });
     },

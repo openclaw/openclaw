@@ -1,4 +1,3 @@
-// Vitest logging config wires the logging test shard.
 import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 

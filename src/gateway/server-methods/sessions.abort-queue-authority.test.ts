@@ -1,9 +1,8 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   createQueueSettings,
   createQueueTestRun,
@@ -14,6 +13,7 @@ import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { enqueueCommandInLane, getQueueSize } from "../../process/command-queue.js";
 import {
+  beginSessionControllerSourceInjection,
   retireSessionControllerInput,
   releaseSessionControllerClaim,
 } from "../../sessions/session-controller.mailbox.js";
@@ -45,7 +45,7 @@ afterEach(async () => {
   await Promise.allSettled(inputs.map((input) => input.settlement.promise));
 });
 
-async function setup() {
+async function setup(params: { clearQueued?: true } = { clearQueued: true }) {
   const client = roleClient("view", "queued-stop-owner");
   client.connId = "queued-stop-connection";
   client.connect.scopes = ["operator.sessions.write"];
@@ -76,7 +76,6 @@ async function setup() {
     return run;
   };
   const active = source("active");
-  // This fixture has no native producer: its synthetic turn returns on cancellation.
   active.input.abortSignal.addEventListener(
     "abort",
     () => {
@@ -93,7 +92,7 @@ async function setup() {
   const respond = vi.fn();
   const stop = () =>
     handleGatewayRequest({
-      req: gatewayRequest("ui-stop", "sessions.abort", { key, clearQueued: true }),
+      req: gatewayRequest("ui-stop", "sessions.abort", { key, ...params }),
       client,
       context,
       respond,
@@ -138,7 +137,7 @@ function followup(
   return { run, settled };
 }
 
-it("UI-style narrow Stop clears owned lane entries through their signals and preserves foreign work", async () => {
+it("Stop all (clearQueued) clears owned lane entries through their signals and preserves foreign work", async () => {
   const fixture = await setup();
   const foreign = createActiveRun(key, {
     runId: "foreign",
@@ -152,13 +151,9 @@ it("UI-style narrow Stop clears owned lane entries through their signals and pre
   const foreignFollowup = followup("foreign", "previous-incarnation");
   const queue = readQueue();
   const lane = "test:sessions-abort-queue-authority";
-  const entered = createDeferred();
-  const release = createDeferred();
-  const blocker = enqueueCommandInLane(lane, async () => {
-    entered.resolve();
-    await release.promise;
-  });
-  await entered.promise;
+  const enteredGate = createEnteredGate();
+  const blocker = enqueueCommandInLane(lane, enteredGate.wait);
+  await enteredGate.entered;
   const activeTask = vi.fn(async () => "active");
   const queuedTask = vi.fn(async () => "queued");
   const foreignTask = vi.fn(async () => "foreign");
@@ -187,7 +182,7 @@ it("UI-style narrow Stop clears owned lane entries through their signals and pre
     expect(getQueueSize(lane)).toBe(3);
     expect(activeTask).not.toHaveBeenCalled();
     expect(queuedTask).not.toHaveBeenCalled();
-    release.resolve();
+    enteredGate.release();
     await blocker;
     expect((await settled).map((result) => result.status)).toEqual([
       "rejected",
@@ -198,8 +193,41 @@ it("UI-style narrow Stop clears owned lane entries through their signals and pre
     expect(foreignTask).toHaveBeenCalledOnce();
     expect(maintenanceTask).toHaveBeenCalledOnce();
   } finally {
-    release.resolve();
+    enteredGate.release();
     await Promise.allSettled([blocker, ...queuedTasks]);
+  }
+});
+
+it("Stop without clearQueued ends the active turn and keeps queued input", async () => {
+  const fixture = await setup({});
+  const ownFollowup = followup("owned");
+  await fixture.stop();
+  expect(fixture.respond.mock.calls[0]?.slice(0, 2)).toEqual([
+    true,
+    { ok: true, abortedRunId: "active", status: "aborted" },
+  ]);
+  expect([fixture.active, fixture.queued].map(aborted)).toEqual([true, false]);
+  expect(getRpcSource("queued")).toBe(fixture.queued);
+  expect(ownFollowup.settled).not.toHaveBeenCalled();
+  expect(readQueue()?.items).toEqual([ownFollowup.run]);
+});
+
+it.each([false, true])("Stop during a pending steer honors clearQueued=%s", async (clearQueued) => {
+  const fixture = await setup(clearQueued ? { clearQueued } : {});
+  const injection = beginSessionControllerSourceInjection(fixture.queued.input);
+  try {
+    expect(await injection.admit()).toBe(true);
+    fixture.active.input.abortSignal.addEventListener("abort", () => injection.finish(false), {
+      once: true,
+    });
+    await fixture.stop();
+    expect(aborted(fixture.active)).toBe(true);
+    expect(aborted(fixture.queued)).toBe(clearQueued);
+    if (!clearQueued) {
+      expect(getRpcSource("queued")).toBe(fixture.queued);
+    }
+  } finally {
+    injection.finish(false);
   }
 });
 

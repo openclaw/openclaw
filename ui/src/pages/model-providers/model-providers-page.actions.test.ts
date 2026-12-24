@@ -1,8 +1,9 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { ModelsProbeResult } from "../../api/types.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   appendPage,
@@ -25,10 +26,7 @@ const keyButton = (page: ModelProvidersPageTestElement) =>
 const primaryButton = (page: ModelProvidersPageTestElement) =>
   modelPicker(page, "primary").querySelector<HTMLButtonElement>(".picker-select__trigger");
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 describe("ModelProvidersPage mutation presentation", () => {
   it("keeps a held API-key save visible, preserves its failed draft, and permits retry", async () => {
@@ -121,6 +119,11 @@ describe("ModelProvidersPage mutation presentation", () => {
     );
     const page = appendPage(context);
     await waitForProviders(page);
+    const moreSettings = page.querySelector<HTMLButtonElement>("[data-models-more-settings]")!;
+    if (moreSettings.getAttribute("aria-expanded") !== "true") {
+      moreSettings.click();
+      await page.updateComplete;
+    }
     const previous = page.view.props.defaultModels.primary;
     const pending = deferred<boolean>();
     runtimeConfig.patch.mockImplementationOnce(() => pending.promise);
@@ -154,6 +157,11 @@ describe("ModelProvidersPage mutation presentation", () => {
       const { context, runtimeConfig } = createHarness("main");
       const page = appendPage(context);
       await waitForProviders(page);
+      const moreSettings = page.querySelector<HTMLButtonElement>("[data-models-more-settings]")!;
+      if (moreSettings.getAttribute("aria-expanded") !== "true") {
+        moreSettings.click();
+        await page.updateComplete;
+      }
       const groups = page.querySelectorAll<HTMLElement>(
         '.model-providers__defaults [role="radiogroup"]',
       );

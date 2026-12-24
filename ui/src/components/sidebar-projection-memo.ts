@@ -1,18 +1,31 @@
-import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { personalSessionPinKeys } from "../app-navigation.ts";
 import { isSessionRouteId, type RouteId } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { i18n } from "../i18n/index.ts";
 import type { SidebarOutboxSummary } from "../lib/chat/outbox-store-projection.ts";
-import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
-import type { PersonalSessionGroup } from "../lib/sessions/personal-groups.ts";
+import type { SidebarSessionSection, SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
+import {
+  filterVisibleSessionRows,
+  resolveSessionNavigationRoute,
+} from "../lib/sessions/navigation.ts";
+import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import {
   projectSidebarHomeSession,
   type SidebarHomeSession,
 } from "./app-sidebar-agent-session-rows.ts";
+import {
+  NO_SIDEBAR_ROUTE_SELECTION,
+  resolveSidebarRouteSelection,
+  sameSidebarRouteSelection,
+  sidebarRouteOpensDraft,
+  trackSidebarRouteSelection,
+  type SidebarRouteRowFlags,
+  type SidebarRouteSelection,
+} from "./app-sidebar-route-selection.ts";
 import type { SidebarSessionCatalog } from "./app-sidebar-session-catalogs.ts";
 import { findActiveSidebarLineageRow } from "./app-sidebar-session-lookup.ts";
+import type { SidebarNarration } from "./app-sidebar-session-narration.ts";
 import {
   buildSidebarSessionNavigationState,
   type SidebarSessionNavigationState,
@@ -23,21 +36,27 @@ import type {
 } from "./app-sidebar-session-projection.ts";
 import { projectSidebarSnoozeCatalogs } from "./app-sidebar-session-snooze-visibility.ts";
 import {
+  canWriteSidebarGroups,
+  type SidebarSavedPinTime,
   isListedInPinnedSection,
+  sidebarPinnedSessionRows,
+  type SidebarPinZone,
   type SidebarEmptyGroupsMode,
   type SidebarRecentSession,
-  type SidebarPinZone,
   type SidebarSessionSortMode,
   type SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
-import type {
-  SidebarProjectionMemo,
-  SidebarSessionRowProjection,
+import {
+  sidebarInitialChildLoading,
+  type SidebarProjectionMemo,
+  type SidebarSessionRowProjection,
 } from "./sidebar-projection-cache.ts";
 
-export type SidebarProjectionHost = {
+export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] & {
   readonly sessionData: SessionDataOwner;
+  readonly gatewayPinTime?: number;
+  readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
   readonly sessionDataContext: ApplicationContext | undefined;
   readonly sessionProjection: SidebarSessionProjection;
   readonly sidebarAgentsMode: "chip" | "roster";
@@ -50,28 +69,29 @@ export type SidebarProjectionHost = {
   readonly sessionSortMode: SidebarSessionSortMode;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
   readonly sessionsEmptyGroupsMode: SidebarEmptyGroupsMode;
+  readonly sessionsNestProjectGroups: boolean;
   readonly sessionsShowCron: boolean;
   readonly sessionsShowSystem: boolean;
   readonly sessionsShowPreview: boolean;
   readonly sidebarEntries: readonly string[];
+  readonly narration: Pick<SidebarNarration, "read"> | null;
   readonly sidebarLiveActivity: boolean;
-  readonly sidebarNarrationLines: ReadonlyMap<string, string>;
-  readonly sidebarObserverDigests: ReadonlyMap<string, SessionObserverDigest>;
   readonly collapsedSessionSections: ReadonlySet<string>;
+  readonly sessionOwnershipVisibility: { readonly filters: boolean };
+  readonly sessionOrganizer: {
+    readonly draggingSession: SidebarRecentSession | null;
+    readonly draggingPinToOther: boolean;
+  };
   readonly hiddenSessionCatalogIds: ReadonlySet<string>;
   readonly sessionOwnerFilterId: string | null;
   readonly sessionOwnerFilterActive: boolean;
   readonly sessionInvolvingMeFilterActive: boolean;
   readonly storedOutboxes: SidebarOutboxSummary | undefined;
   resolveSessionAttention: Parameters<typeof projectSidebarHomeSession>[0]["resolveAttention"];
-  personalGroupSessionReferences(): readonly (GatewaySessionRow | undefined)[];
-  personalGroupSessionRows(
-    group: PersonalSessionGroup,
-    zone?: SidebarPinZone,
-  ): SidebarRecentSession[];
-  reconciledSidebarZone(rows?: SidebarRecentSession[]): SidebarPinZone;
   getRouteSessionKey(): string;
   getSessionNavigationState(): SidebarSessionNavigationState;
+  sidebarNavigationRoute(): SidebarNavigationRoute;
+  sidebarRouteSelection(): SidebarRouteSelection;
   effectiveSessionSortMode(): SidebarSessionSortMode;
   effectiveSessionsGrouping(): SidebarSessionsGrouping;
   expandedAgentId(): string;
@@ -80,32 +100,175 @@ export type SidebarProjectionHost = {
   knownSessionGroups(): string[];
   knownSectionOrder(): string[];
   visibleSessionCatalogs(): SessionDataOwner["sessionCatalogs"];
+  reconciledSidebarZone(rows: SidebarRecentSession[]): SidebarPinZone;
   catalogSessionRows(): ReadonlyMap<string, SidebarRecentSession>;
 };
 
+/** The route as the sidebar list sees it; see readSidebarNavigationRoute. */
+export type SidebarNavigationRoute = ReturnType<typeof resolveSessionNavigationRoute> & {
+  /** The key navigation resolves `currentSessionKey` from. */
+  sessionKey: string;
+  /** Whether the current session's row is highlighted (a session route, not mid-create). */
+  highlight: boolean;
+  /**
+   * A session route loading its destination (the shell clears its key meanwhile): the list
+   * stays as it was for the previous route, and no row is current.
+   */
+  loading: boolean;
+};
+
+function sidebarSessionDefaults(context: ApplicationContext | undefined) {
+  return {
+    agentsList: context?.agents.state.agentsList,
+    hello: context?.gateway.snapshot.hello,
+    assistantAgentId:
+      context?.agentSelection.state.selectedId ?? context?.gateway.snapshot.assistantAgentId,
+  };
+}
+
+function sidebarNavigationResult(host: SidebarProjectionHost) {
+  const roster = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
+  return roster?.result ?? host.sessionData.sessionsResult;
+}
+
+/**
+ * The current session as the sidebar treats it: the route's, or while a new chat is being
+ * created, the Gateway's. Resolved once per route or list change.
+ */
+export function readSidebarNavigationRoute(
+  host: SidebarProjectionHost,
+  memos: {
+    resolved: SidebarProjectionMemo<ReturnType<typeof resolveSessionNavigationRoute>>;
+    route: SidebarProjectionMemo<SidebarNavigationRoute>;
+  },
+): SidebarNavigationRoute {
+  const context = host.sessionDataContext;
+  const routeSessionKey = host.getRouteSessionKey();
+  const pending = context?.chatSubmissions?.readCreate();
+  const creating =
+    pending?.creation.admitted === false && pending.creation.sessionKey === routeSessionKey;
+  const routeKey = creating ? (context?.gateway.snapshot.sessionKey ?? "") : routeSessionKey;
+  const sessionRoute = isSessionRouteId(host.activeRouteId);
+  const result = sidebarNavigationResult(host);
+  const defaults = sidebarSessionDefaults(context);
+  const resolve = (sessionKey: string) =>
+    memos.resolved.read(
+      () => [
+        sessionKey,
+        result,
+        defaults.agentsList,
+        defaults.hello,
+        defaults.assistantAgentId,
+        host.sessionsShowCron,
+        host.sessionsShowSystem,
+        host.sessionsStatusFilter,
+      ],
+      () =>
+        resolveSessionNavigationRoute({
+          ...defaults,
+          result,
+          sessionKey,
+          showCron: host.sessionsShowCron,
+          showSystem: host.sessionsShowSystem,
+          archivedFilter: host.sessionsStatusFilter,
+        }),
+    );
+  // A session route without a key is loading its destination or shows a notice. While the
+  // previous session is still listed on its own (under the current filters), it is held, so
+  // the list stays put, and no row is current. Otherwise the empty key resolves as before, so
+  // nothing hidden stays listed for a notice that never settles.
+  const previous = memos.route.current;
+  const held = sessionRoute && !routeKey && previous ? resolve(previous.sessionKey) : undefined;
+  const loading = held?.listed === true;
+  const sessionKey = loading ? previous!.sessionKey : routeKey;
+  const resolved = loading ? held! : resolve(routeKey);
+  const highlight = sessionRoute && !creating && !loading;
+  return memos.route.read(
+    () => [resolved, sessionKey, highlight, loading],
+    () => ({ ...resolved, sessionKey, highlight, loading }),
+  );
+}
+
+/**
+ * Which rows the route marks, keeping its identity while the answer holds so readers keyed
+ * on it (sections, the row flag projection) stay put.
+ */
+export function readSidebarRouteSelection(
+  host: SidebarProjectionHost,
+  memo: SidebarProjectionMemo<SidebarRouteSelection>,
+): SidebarRouteSelection {
+  const route = host.sidebarNavigationRoute();
+  const navigation = host.getSessionNavigationState();
+  const context = host.sessionDataContext;
+  const defaults = sidebarSessionDefaults(context);
+  const previous = memo.current;
+  const next = memo.read(
+    () => [
+      route,
+      navigation.visibleSessionRows,
+      defaults.agentsList,
+      defaults.hello,
+      defaults.assistantAgentId,
+      host.sessionData.sessionsAgentId,
+    ],
+    () => {
+      const selection = route.loading
+        ? NO_SIDEBAR_ROUTE_SELECTION
+        : resolveSidebarRouteSelection({
+            currentSessionKey: route.currentSessionKey,
+            highlight: route.highlight,
+            visibleSessionRows: navigation.visibleSessionRows,
+            defaults,
+            sessionsAgentId: host.sessionData.sessionsAgentId,
+          });
+      return previous && sameSidebarRouteSelection(previous, selection) ? previous : selection;
+    },
+  );
+  return next;
+}
+
+/** Whether a row with a draft is the open conversation; tracks the routed rows. */
+export function readSidebarRouteOpensDraft(
+  host: SidebarProjectionHost & {
+    readonly routeFlags: Readonly<Record<string, SidebarRouteRowFlags | undefined>>;
+  },
+  row: Pick<GatewaySessionRow, "key" | "agentId">,
+): boolean {
+  return sidebarRouteOpensDraft(
+    trackSidebarRouteSelection(host),
+    row,
+    sidebarSessionDefaults(host.sessionDataContext),
+    host.sessionData.sessionsAgentId,
+  );
+}
+
+/**
+ * Inputs of the navigation state. A current session listed on its own merits leaves the list
+ * unchanged, so only its agent keys the state; an unlisted one (and the lineage rows that may
+ * stand in for it) enters the list and keys it too.
+ */
 export function sidebarNavigationInputs(
   host: SidebarProjectionHost,
   result: SessionsListResult | null,
-  navigation?: SidebarSessionNavigationState,
+  /** Rows only: the route's rows are listed members, so the rows hold for any route. */
+  stableSelection = false,
 ) {
   const data = host.sessionData;
   const context = host.sessionDataContext;
-  const pending = context?.chatSubmissions?.readCreate();
+  const route = host.sidebarNavigationRoute();
+  const listed = route.listed || stableSelection;
   return [
     context,
     result,
     Boolean(host.sidebarAgentsMode === "roster" && host.rosterSessionSource),
     data.sessionsAgentId,
     data.sessionResultsByAgent,
-    data.activeSessionLineageRoot,
-    navigation ? navigation.activeRowKey : data.activeSessionLineageSelectedRow,
+    route.selectedAgentId,
+    listed ? null : route.currentSessionKey,
+    listed ? null : data.activeSessionLineageRoot,
+    listed ? null : data.activeSessionLineageSelectedRow,
     data.childSessionRowsByParent,
-    data.loadingChildSessionKeys,
-    navigation ? navigation.routeSessionKey : host.getRouteSessionKey(),
-    pending?.creation,
-    pending?.creation.admitted,
-    navigation ? navigation.selectedAgentId : context?.gateway.snapshot.sessionKey,
-    isSessionRouteId(host.activeRouteId),
+    sidebarInitialChildLoading(data),
     context?.agentSelection.state.selectedId,
     context?.gateway.snapshot.assistantAgentId,
     context?.agents.state.agentsList,
@@ -114,6 +277,7 @@ export function sidebarNavigationInputs(
     context?.sessions,
     context?.sessions.revision,
     host.sessionSortMode,
+    host.effectiveSessionsGrouping() === "category",
     host.sessionProjection.createdOrderRevision,
     host.sessionsShowCron,
     host.sessionsShowSystem,
@@ -132,75 +296,123 @@ export function memoizedSidebarSections(
   rosterLimits: ReadonlyMap<string, number>,
 ): SidebarVisibleSections {
   const context = host.sessionDataContext;
+  const scopeAgentId = host.sidebarAgentsMode === "roster" ? "*" : host.expandedAgentId();
   const roster = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
-  const groups = context?.navigation.snapshot.personalSessionGroups;
-  const references = groups?.length ? host.personalGroupSessionReferences() : [];
   const catalogRows = host.catalogSessionRows();
+  const dragged = host.sessionOrganizer.draggingSession;
+  const draggingPinToOther = host.sessionOrganizer.draggingPinToOther;
+  const showEmptyOther =
+    host.sessionData.sessionsResult?.hasMore === true ||
+    host.sessionOwnershipVisibility.filters ||
+    host.sessionsStatusFilter !== "active" ||
+    (dragged !== null && dragged.kind !== "group" && canWriteSidebarGroups(host));
+  const route = host.sidebarRouteSelection();
+  const previous = memo.current;
+  // The route keeps a row past its section's limit and reveals the path to a child row. When
+  // every routed row is already a visible root and the previous route did not change the page
+  // window, neither changes the sections, so switching between such rows reuses them; the
+  // disclosure owner still records the switch. Leaving a row the route kept past the limit
+  // recomputes the window once.
+  const routeVisible =
+    previous !== undefined &&
+    previous.routeShapedWindow !== true &&
+    [...route.rows.keys()].every((key) => previous.visibleRows.some((row) => row.key === key));
+  if (routeVisible) {
+    host.sessionProjection.children.selectRoot(route.highlightedKey);
+  }
   return memo.read(
     () => [
       rows,
-      groups?.length ? host.getSessionNavigationState() : undefined,
-      groups?.length ? groups : undefined,
-      ...references,
+      routeVisible ? null : route,
       catalogs,
       catalogRows,
+      scopeAgentId,
       roster,
       host.collapsedSessionSections,
       host.effectiveSessionsGrouping(),
       host.sessionsEmptyGroupsMode,
+      host.sessionsNestProjectGroups,
+      showEmptyOther,
+      draggingPinToOther,
       rosterLimits,
       host.sessionData.visibleSessionLimits,
       host.sidebarEntries,
+      host.sessionOwnerFilterId,
+      host.sessionData.sessionsResult,
+      host.gatewayPinTime,
       context?.gateway.snapshot.phase,
       context?.gateway.snapshot.client,
       host.sidebarLiveActivity,
       host.sessionsShowPreview,
-      host.sidebarNarrationLines,
-      host.sidebarObserverDigests,
       host.sessionProjection.revision,
     ],
     () => {
       const grouping = host.effectiveSessionsGrouping();
       const pinnedKeys = personalSessionPinKeys(host.sidebarEntries);
-      const sections = roster?.agentIds.map((agentId) => ({
-        id: `agent:${agentId}:recent` as const,
-        rows: rows.filter(
-          (row) =>
-            !isListedInPinnedSection(row, pinnedKeys) &&
-            host.sessionNavigationAgentId(row) === agentId,
-        ),
-      }));
-      const collapsedSections = new Set(host.collapsedSessionSections);
-      for (const agentId of roster?.collapsedAgentIds ?? []) {
-        collapsedSections.add(`agent:${agentId}:recent`);
+      const pinTime = host.gatewayPinTime ?? Date.now();
+      const sections = roster?.agentIds.map<SidebarSessionSection<SidebarRecentSession>>(
+        (agentId) => ({
+          id: `agent:${agentId}:recent`,
+          rows: [],
+        }),
+      );
+      if (sections) {
+        const byId = new Map(sections.map((section) => [section.id, section.rows]));
+        const multiAgent: SidebarSessionSection<SidebarRecentSession> = {
+          id: "agent:multi",
+          rows: [],
+        };
+        for (const row of rows) {
+          if (isListedInPinnedSection(row, pinnedKeys, pinTime)) {
+            continue;
+          }
+          const agentId = host.sessionNavigationAgentId(row);
+          const shared = row.participants?.some(
+            ({ identity }) =>
+              identity.type === "agent" && normalizeAgentId(identity.id) !== agentId,
+          );
+          (shared ? multiAgent.rows : byId.get(`agent:${agentId}:recent`))?.push(row);
+        }
+        if (multiAgent.rows.length > 0) {
+          sections.push(multiAgent);
+        }
       }
-      const zone = groups?.length ? host.reconciledSidebarZone(rows) : undefined;
+      const personalPins = pinnedKeys.size
+        ? sidebarPinnedSessionRows(
+            host.reconciledSidebarZone(rows),
+            context?.sessions.archiveVisibility,
+            pinTime,
+          )
+        : [];
       return host.sessionProjection.project({
         rows,
-        selectedSessionKey: isSessionRouteId(host.activeRouteId) ? host.getRouteSessionKey() : null,
-        referencedRows: [
-          ...catalogRows.values(),
-          ...(groups?.flatMap((group) => host.personalGroupSessionRows(group, zone)) ?? []),
-        ],
+        route,
+        referencedRows: [...catalogRows.values(), ...personalPins],
+        personalPins,
         sections,
         pinnedKeys,
+        pinTime,
         grouping,
         knownGroups: grouping === "category" ? host.knownSessionGroups() : [],
         selfOwnerId: context?.gateway.snapshot.selfUser?.id ?? null,
-        // Normalize gateway order without dropping catalog-lagging categories.
         sectionOrder: host.knownSectionOrder(),
         catalogIds: catalogs.map((catalog) => catalog.id),
-        collapsedSections,
+        collapsedSections: host.collapsedSessionSections,
         emptyGroupsMode: host.sessionsEmptyGroupsMode,
+        nestProjectGroups: grouping === "project" && host.sessionsNestProjectGroups,
+        showEmptyOther,
+        draggingPinToOther,
         ownerFilter: host.sessionOwnerFilterActive
           ? "owner"
           : host.sessionInvolvingMeFilterActive
             ? "involvingMe"
             : null,
+        roster: roster ? roster.result : host.sessionData.sessionsResult,
+        ownerFilterId: host.sessionOwnerFilterId,
         visibleSessionLimits: roster ? rosterLimits : host.sessionData.visibleSessionLimits,
         sortMode: host.effectiveSessionSortMode(),
         statusFilter: host.sessionsStatusFilter,
-        agentId: roster ? "*" : host.expandedAgentId(),
+        agentId: scopeAgentId,
         connectionIdentity:
           context?.gateway.snapshot.phase === "connected"
             ? (context.gateway.snapshot.client ?? null)
@@ -210,8 +422,7 @@ export function memoizedSidebarSections(
         subtitle: {
           sidebarLiveActivity: host.sidebarLiveActivity,
           showPreview: host.sessionsShowPreview,
-          narrationLines: host.sidebarNarrationLines,
-          observerDigests: host.sidebarObserverDigests,
+          activity: host.narration?.read(),
         },
       });
     },
@@ -223,28 +434,39 @@ export function projectSidebarNavigation(
   compareSessions: (a: GatewaySessionRow, b: GatewaySessionRow) => number,
   rowProjection: SidebarSessionRowProjection,
   resolveAgentStatusNote: (row: GatewaySessionRow) => string | undefined,
+  filteredRows: SidebarProjectionMemo<GatewaySessionRow[]>,
 ) {
   const roster = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
-  const routeSessionKey = host.getRouteSessionKey();
-  const context = host.sessionDataContext;
-  const pending = context?.chatSubmissions?.readCreate();
-  const creating =
-    pending?.creation.admitted === false && pending.creation.sessionKey === routeSessionKey;
-  // The provisional row is rendered separately, without synthesizing an actionable session.
-  const admittedKey = creating ? (context?.gateway.snapshot.sessionKey ?? "") : routeSessionKey;
+  const route = host.sidebarNavigationRoute();
   const navigation = buildSidebarSessionNavigationState({
     context: host.sessionDataContext,
-    routeSessionKey: admittedKey,
-    sessionsResult: roster?.result ?? host.sessionData.sessionsResult,
-    activeSession: findActiveSidebarLineageRow(host.sessionData, admittedKey),
+    routeSessionKey: route.sessionKey,
+    sessionsResult: sidebarNavigationResult(host),
+    // A listed current session is its own row; the lineage only stands in for an unlisted one.
+    activeSession: route.listed
+      ? undefined
+      : findActiveSidebarLineageRow(host.sessionData, route.sessionKey),
     sessionsAgentId: host.sessionData.sessionsAgentId,
     showCron: host.sessionsShowCron,
     showSystem: host.sessionsShowSystem,
     statusFilter: host.sessionsStatusFilter,
     compareSessions,
-    highlightCurrentSession: isSessionRouteId(host.activeRouteId) && !creating,
+    projectRows: (rows, options) =>
+      filteredRows.read(
+        () => [
+          rows,
+          options.currentSessionKey,
+          options.agentId,
+          options.defaultAgentId,
+          options.filterByAgent,
+          options.showCron,
+          options.showSystem,
+          options.archivedFilter,
+        ],
+        () => filterVisibleSessionRows(rows, options),
+      ),
     rowProjection,
-    loadingChildSessionKeys: host.sessionData.loadingChildSessionKeys,
+    loadingChildSessionKeys: sidebarInitialChildLoading(host.sessionData),
     outboxAttentionCountForSessionKey: (key) =>
       host.storedOutboxes?.attentionCountForSession(key) ?? 0,
     hasSessionDraft: (key) => host.storedOutboxes?.hasSessionDraft(key) ?? false,
@@ -252,10 +474,14 @@ export function projectSidebarNavigation(
     resolveAgentStatusNote,
   });
   if (roster) {
+    // The roster lists every row; an unlisted current session keeps the row standing for it,
+    // a placeholder or its resolved lineage row.
     const rows = roster.result?.sessions ?? [];
-    const current = navigation.visibleSessionRows.find(
-      (row) => row.key === navigation.activeRowKey,
-    );
+    const current = route.listed
+      ? undefined
+      : navigation.visibleSessionRows.find(
+          (row) => row.key === (navigation.routeOnlyRow?.key ?? route.currentSessionKey),
+        );
     navigation.visibleSessionRows =
       current && !rows.some((row) => row.key === current.key) ? [...rows, current] : [...rows];
   }
@@ -276,6 +502,8 @@ export function memoizedSidebarCatalogs(
       host.sessionData.sessionCatalogs,
       host.sessionData.pendingCatalogArchives,
       host.hiddenSessionCatalogIds,
+      host.sidebarEntries,
+      host.gatewayPinTime,
       host.sessionsStatusFilter,
       ownerId,
       host.sessionInvolvingMeFilterActive,
@@ -286,15 +514,24 @@ export function memoizedSidebarCatalogs(
   );
 }
 
+/**
+ * Inputs of the projected sidebar rows: the navigation inputs plus their own. The route
+ * enters them only through the active row and the active lineage root; `stableSelection`
+ * says both are members the rows hold whatever the route (including saved system pins the
+ * list itself hides), so switching between them keeps the rows.
+ */
 export function sidebarRowsInputs(
   host: SidebarProjectionHost,
   navigationState: SidebarSessionNavigationState,
+  stableSelection: boolean,
 ) {
   const data = host.sessionData;
-  // Resolved selection and source facts matter here; a fresh navigation closure
-  // after Gateway selection acknowledgement does not change the row projection.
   return [
-    ...sidebarNavigationInputs(host, data.sessionsResult, navigationState),
+    ...sidebarNavigationInputs(host, data.sessionsResult, stableSelection),
+    ...sidebarRouteInputs(host, stableSelection),
+    stableSelection ? null : navigationState.visibleSessionRows[0],
+    stableSelection ? null : navigationState.visibleSessionRows.at(-1),
+    host.gatewayPinTime,
     host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null,
     host.expandedAgentId(),
     data.loadedChildSessionKeys,
@@ -305,10 +542,79 @@ export function sidebarRowsInputs(
     host.sessionOwnerFilterId,
     host.sessionInvolvingMeFilterActive,
     host.sessionDataContext?.gateway.snapshot.selfUser,
-    // Off-window selection is prepended, or appended in roster mode.
-    // Held rows are already covered by the source identities above.
-    navigationState.visibleSessionRows[0],
-    navigationState.visibleSessionRows.at(-1),
+  ];
+}
+
+function sidebarRouteInputs(host: SidebarProjectionHost, stableSelection: boolean) {
+  return stableSelection
+    ? [null, null, null]
+    : [
+        host.sidebarNavigationRoute().currentSessionKey,
+        host.sidebarRouteSelection().activeKey,
+        host.sessionData.activeSessionLineageRoot,
+      ];
+}
+
+/**
+ * Every global input of the sidebar structural pass (SidebarAgentRowsStructure): scope,
+ * filters, grouping, sort, main keys, saved pins, and the session owner's sidebar facts
+ * (archive, deletion, prepared work, pull requests, root moves). Rows and the snooze clocks
+ * stay out; the structure checks those itself. Child-window state (loaded, failed) is read
+ * by isChildSessionVisible during tree passes, so it keys the tree (sidebarTreeInputs).
+ */
+export function sidebarStructureInputs(
+  host: SidebarProjectionHost,
+  navigationState: SidebarSessionNavigationState,
+  selected: string,
+  agentIds: readonly string[] | undefined,
+  stableSelection: boolean,
+) {
+  const data = host.sessionData;
+  const context = host.sessionDataContext;
+  const sortMode = host.effectiveSessionSortMode();
+  const owners =
+    sortMode === "people"
+      ? (host.rosterSessionSource?.result ?? data.resultForAgent(selected))?.owners
+      : undefined;
+  return [
+    context,
+    context?.agents.state.agentsList,
+    context?.gateway.snapshot.hello,
+    host.sidebarAgentsMode === "roster" && host.rosterSessionSource !== null,
+    data.sessionsAgentId,
+    selected,
+    agentIds?.join("\n"),
+    navigationState.selectedAgentId,
+    ...sidebarRouteInputs(host, stableSelection),
+    host.sessionsStatusFilter,
+    host.sessionsShowCron,
+    host.sessionsShowSystem,
+    host.sessionInvolvingMeFilterActive,
+    host.effectiveSessionsGrouping(),
+    sortMode,
+    host.sessionProjection.createdOrderRevision,
+    owners?.map((owner) => `${owner.id}\0${owner.label ?? ""}`).join("\n"),
+    host.sidebarEntries,
+    context?.sessions.sidebarFactsRevision,
+  ];
+}
+
+/**
+ * Every global input of a sidebar tree node besides the structure and the tree parameters:
+ * what row projection and child visibility read outside the row. A change re-projects every
+ * row once; a row change re-projects that row and its ancestors.
+ */
+export function sidebarTreeInputs(host: SidebarProjectionHost) {
+  const data = host.sessionData;
+  const context = host.sessionDataContext;
+  return [
+    context?.agentSelection.state.selectedId,
+    context?.gateway.snapshot.assistantAgentId,
+    context?.gateway.snapshot.selfUser?.id,
+    host.storedOutboxes,
+    data.loadedChildSessionKeys,
+    data.childSessionErrorsByParent,
+    i18n.getLocale(),
   ];
 }
 
@@ -317,15 +623,17 @@ export function memoizedSidebarHome(
   host: SidebarProjectionHost,
   row: GatewaySessionRow,
   agentId: string,
+  navigationState: SidebarSessionNavigationState,
 ) {
   const result = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource?.result : undefined;
-  const navigationState = host.getSessionNavigationState();
   return memo.read(
     () => [
       row,
       agentId,
       result,
       navigationState,
+      host.sidebarEntries,
+      host.gatewayPinTime,
       host.sessionOwnerFilterId,
       host.sessionInvolvingMeFilterActive,
       host.sessionDataContext?.gateway.snapshot.selfUser,

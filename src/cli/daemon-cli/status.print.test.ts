@@ -1,4 +1,3 @@
-// Daemon status print tests cover user-facing service status formatting.
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -112,11 +111,6 @@ vi.mock("./shared.js", async (importOriginal) => ({
   safeDaemonEnv: () => [],
 }));
 
-vi.mock("./status.gather.js", () => ({
-  renderPortDiagnosticsForCli: () => [],
-  resolvePortListeningAddresses: () => ["127.0.0.1:18789"],
-}));
-
 const service: DaemonStatus["service"] = {
   label: "LaunchAgent",
   loaded: true,
@@ -159,6 +153,233 @@ describe("printDaemonStatus", () => {
     renderSystemdUnavailableHintsMock.mockReset().mockReturnValue([]);
     isWSLEnvMock.mockClear();
   });
+
+  const snapshotPluginDrifts = [
+    {
+      pluginId: "whatsapp",
+      installedVersion: "2026.9.1",
+      gatewayVersion: "2026.9.4",
+      source: "clawhub",
+      targetResolution: {
+        status: "resolved",
+        requestedTarget: "latest",
+        packageName: "@openclaw/whatsapp",
+        version: "2026.9.4",
+      },
+    },
+    {
+      pluginId: "matrix",
+      installedVersion: "2026.9.1",
+      gatewayVersion: "2026.9.4",
+      source: "clawhub",
+      targetResolution: {
+        status: "resolved",
+        requestedTarget: "latest",
+        packageName: "@openclaw/matrix",
+        version: "2026.9.4",
+      },
+    },
+    {
+      pluginId: "signal",
+      installedVersion: "2026.9.3",
+      gatewayVersion: "2026.9.4",
+      source: "clawhub",
+      targetResolution: {
+        status: "registry-current",
+        requestedTarget: "2026.9.4",
+        packageName: "@openclaw/signal",
+        version: "2026.9.3",
+      },
+    },
+  ] satisfies NonNullable<DaemonStatus["pluginVersionDrift"]>["drifts"];
+
+  const snapshotCases: Array<{
+    name: string;
+    platform: NodeJS.Platform;
+    status: StatusFixture;
+    options?: Parameters<typeof printDaemonStatusRuntime>[1];
+  }> = [
+    {
+      name: "ready",
+      platform: "linux",
+      status: { service: runningService, gateway, rpc: { ok: true, kind: "read" } },
+    },
+    {
+      name: "running-but-not-ready",
+      platform: "linux",
+      status: {
+        service: runningService,
+        gateway,
+        port: emptyPort("free"),
+        rpc: {
+          ok: false,
+          kind: "read",
+          timedOut: true,
+          gatewayReached: true,
+          error: "synthetic timeout\nretry after inspection",
+          eventLoop: {
+            degraded: true,
+            reasons: ["event_loop_delay"],
+            intervalMs: 5000,
+            delayP99Ms: 250,
+            delayMaxMs: 500,
+            utilization: 0.9,
+            cpuCoreRatio: 0.8,
+          },
+        },
+      },
+    },
+    {
+      name: "diagnostic-only",
+      platform: "linux",
+      status: {
+        service: { ...runningService, targetRole: "diagnostic-only" },
+        gateway,
+        port: emptyPort("free"),
+        rpc: { ok: false, error: "synthetic refusal" },
+      },
+    },
+    {
+      name: "macos-gui-session-missing",
+      platform: "darwin",
+      status: {
+        service: {
+          runtime: { status: "stopped", missingGuiSession: true },
+          command: { programArguments: [], environment: { OPENCLAW_PROFILE: "snapshot" } },
+        },
+      },
+    },
+    {
+      name: "windows-disabled-task",
+      platform: "win32",
+      status: {
+        service: {
+          label: "Scheduled Task",
+          runtime: { status: "stopped", state: "Disabled" },
+          command: {
+            programArguments: [],
+            environment: { OPENCLAW_WINDOWS_TASK_NAME: "Snapshot Gateway" },
+          },
+        },
+      },
+    },
+    {
+      name: "plugin-summary",
+      platform: "linux",
+      status: {
+        service: runningService,
+        pluginVersionDrift: { gatewayVersion: "2026.9.4", drifts: snapshotPluginDrifts },
+      },
+    },
+    {
+      name: "one-plugin-update",
+      platform: "linux",
+      status: {
+        service: runningService,
+        pluginVersionDrift: {
+          gatewayVersion: "2026.9.4",
+          drifts: snapshotPluginDrifts.slice(0, 1),
+        },
+      },
+      options: { json: false, deep: true },
+    },
+    {
+      name: "multiple-plugin-updates",
+      platform: "linux",
+      status: {
+        service: runningService,
+        pluginVersionDrift: { gatewayVersion: "2026.9.4", drifts: snapshotPluginDrifts },
+      },
+      options: { json: false, deep: true },
+    },
+    {
+      name: "unresolved-plugin-update",
+      platform: "linux",
+      status: {
+        service: runningService,
+        pluginVersionDrift: {
+          gatewayVersion: "2026.9.4",
+          drifts: [
+            ...snapshotPluginDrifts,
+            {
+              pluginId: "brave",
+              installedVersion: "2026.9.1",
+              gatewayVersion: "2026.9.4",
+              source: "npm",
+              packageName: "@openclaw/brave-plugin",
+              spec: "@openclaw/brave-plugin@2026.9.1",
+              targetResolution: {
+                status: "unresolved",
+                packageName: "@openclaw/brave-plugin",
+                requestedTarget: "2026.9.4",
+                error: "synthetic registry unavailable",
+              },
+            },
+          ],
+        },
+      },
+      options: { json: false, deep: true },
+    },
+    {
+      name: "json",
+      platform: "linux",
+      status: { service: runningService, rpc: { ok: true }, extraServices: [] },
+      options: { json: true, deep: true },
+    },
+  ];
+
+  it.each(snapshotCases)("keeps rendered bytes for $name", ({ platform, status, options }) => {
+    const transcript: Array<[string, string]> = [];
+    runtime.log.mockImplementation((text) => {
+      transcript.push(["stdout", text]);
+    });
+    runtime.error.mockImplementation((text) => {
+      transcript.push(["stderr", text]);
+    });
+    runtime.writeJson.mockImplementation((value) => {
+      transcript.push(["json", JSON.stringify(value, undefined, 2)]);
+    });
+    withEnv(
+      {
+        OPENCLAW_PROFILE: undefined,
+        OPENCLAW_NIX_MODE: "1",
+        OPENCLAW_SUPERVISOR_MODE: undefined,
+        OPENCLAW_CONTAINER_HINT: undefined,
+        OPENCLAW_CONTAINER: undefined,
+      },
+      () => withMockedPlatform(platform, () => printDaemonStatus(status, options)),
+    );
+    expect(transcript).toMatchSnapshot();
+  });
+
+  it.each([false, true])(
+    "renders real port diagnostics and listening addresses (RPC ok=%s)",
+    (rpcOk) => {
+      printDaemonStatus({
+        service: runningService,
+        gateway,
+        port: {
+          port: 18789,
+          status: "busy",
+          listeners: [
+            { pid: 42, command: "synthetic", address: "TCP 127.0.0.1:18789 (LISTEN)" },
+            { pid: 42, command: "synthetic", address: "127.0.0.1:18789" },
+            { pid: 42, command: "synthetic", address: "TCP [::1]:18789 (LISTEN)" },
+          ],
+          hints: ["synthetic port hint"],
+        },
+        rpc: { ok: rpcOk },
+      });
+
+      expect(output(runtime.error).includes("Port 18789 is already in use.")).toBe(!rpcOk);
+      expect(output(runtime.error).includes("synthetic port hint")).toBe(!rpcOk);
+      expect(
+        output()
+          .split("\n")
+          .filter((line) => line.startsWith("Listening:")),
+      ).toEqual(["Listening: 127.0.0.1:18789, [::1]:18789"]);
+    },
+  );
 
   it("preserves Gateway metadata and input while redacting private definitions in JSON", () => {
     const server = { version: "2026.5.6", buildId: "build-2026.5.6", connId: "conn-1" };
@@ -579,6 +800,8 @@ describe("printDaemonStatus", () => {
   registerServiceInspectionHintTests({
     renderHints: renderGatewayServiceCleanupHintsMock,
     output,
+    errors: () => output(runtime.error),
+    jsonValue: () => runtime.writeJson.mock.calls.at(-1)?.[0],
   });
 
   it.each([
@@ -650,7 +873,7 @@ describe("printDaemonStatus", () => {
     expect(output()).not.toContain("expected 2026.9.4");
     expectMockLineContains(
       runtime.log,
-      `Fix: ${formatCliCommand("openclaw plugins update whatsapp")} && ${formatCliCommand("openclaw gateway restart")}.`,
+      `Fix: Stop the Gateway, run \`${formatCliCommand("openclaw plugins update whatsapp")}\`, then start the Gateway again, even if the update fails.`,
     );
   });
 
@@ -687,7 +910,52 @@ describe("printDaemonStatus", () => {
     expectMockLineContains(runtime.error, "HTTP 404");
     const combinedOutput = [output(), output(runtime.error)].join("\n");
     expect(combinedOutput).not.toContain("openclaw plugins update");
-    expect(combinedOutput).not.toContain("openclaw gateway restart");
+    expect(combinedOutput).not.toContain("openclaw gateway stop");
+  });
+  it("withholds the stop procedure while another drift target is unresolved", () => {
+    printDaemonStatus(
+      {
+        service: runningService,
+        pluginVersionDrift: {
+          gatewayVersion: "2026.9.4",
+          drifts: [
+            {
+              pluginId: "whatsapp",
+              installedVersion: "2026.9.2",
+              gatewayVersion: "2026.9.4",
+              source: "clawhub",
+              targetResolution: {
+                status: "resolved",
+                requestedTarget: "latest",
+                packageName: "@openclaw/whatsapp",
+                version: "2026.9.4",
+              },
+            },
+            {
+              pluginId: "brave",
+              installedVersion: "2026.9.1-beta.2",
+              gatewayVersion: "2026.9.4",
+              source: "npm",
+              packageName: "@openclaw/brave-plugin",
+              spec: "@openclaw/brave-plugin@2026.9.1-beta.2",
+              targetResolution: {
+                status: "unresolved",
+                packageName: "@openclaw/brave-plugin",
+                requestedTarget: "2026.9.4",
+                error: "npm registry did not resolve @openclaw/brave-plugin@2026.9.4: HTTP 404",
+              },
+            },
+          ],
+        },
+      },
+      { json: false, deep: true },
+    );
+
+    expectMockLineContains(runtime.error, "Plugin repair target resolution failed");
+    expectMockLineContains(runtime.log, formatCliCommand("openclaw plugins update whatsapp"));
+    const combinedOutput = [output(), output(runtime.error)].join("\n");
+    expect(combinedOutput).not.toContain("openclaw gateway stop");
+    expect(combinedOutput).not.toContain("openclaw gateway start");
   });
   it("reports an admitted probe timeout as event-loop saturation instead of failed connectivity", () => {
     printDaemonStatus(
@@ -723,7 +991,7 @@ describe("printDaemonStatus", () => {
     expect(logs).not.toContain("not a warm-up delay");
   });
   it("does not recommend reinstalling an overridden launcher for a reachable newer Gateway", () => {
-    printDaemonStatus({
+    const status = {
       cli: { version: "2026.11.1" },
       gateway: { ...gateway, version: "2026.11.2" },
       service: {
@@ -732,10 +1000,21 @@ describe("printDaemonStatus", () => {
           managedOverrides: { launcher: "command" },
         },
       },
-    });
-    expect(output(runtime.error)).toContain("running Gateway is version 2026.11.2");
-    expect(output(runtime.error)).not.toContain("or reinstall the Gateway service");
-    expect(output(runtime.error)).toContain("CLI matching the running Gateway");
+    } satisfies StatusFixture;
+    for (const [platform, lookupCommand] of [
+      ["linux", "which openclaw"],
+      ["win32", "where.exe openclaw"],
+    ] as const) {
+      runtime.error.mockClear();
+      withMockedPlatform(platform, () => printDaemonStatus(status));
+      const errors = output(runtime.error);
+      expect(errors).toContain("running Gateway is version 2026.11.2");
+      expect(errors).not.toContain("or reinstall the Gateway service");
+      expect(errors).toContain("CLI matching the running Gateway");
+      expect(errors).toContain(
+        `Check \`openclaw --version\`, \`${lookupCommand}\`, and \`openclaw gateway status --deep\`; use the CLI matching the running Gateway before repairing shared config or plugins.`,
+      );
+    }
   });
   it("does not warn about the service install when it matches the CLI version", () => {
     printDaemonStatus({

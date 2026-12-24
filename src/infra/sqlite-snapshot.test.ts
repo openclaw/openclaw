@@ -295,7 +295,6 @@ describe("createVerifiedSqliteSnapshot", () => {
         ? { sourceAcquisition: { mode: "isolated-process", stagingRoot: tempDir } as const }
         : {}),
       transform: (database) => {
-        // Refuse SQLite's unnamed temporary database at the native allocation boundary.
         database.setAuthorizer((action, file) =>
           action === sqlite.constants.SQLITE_ATTACH && file === ""
             ? sqlite.constants.SQLITE_DENY
@@ -359,9 +358,23 @@ describe("createVerifiedSqliteSnapshot", () => {
         sourcePath,
         targetPath,
         onStage: (stage, phase) => stages.push(`${stage}:${phase}`),
+        captureSource: {
+          stage: async () => {
+            stages.push("trajectory:stage");
+          },
+          validate: async () => {
+            stages.push("trajectory:validate");
+          },
+          captureSource: async (begin) => {
+            stages.push("trajectory:cut");
+            begin();
+          },
+        },
       });
       expect(stages).toContain("source-acquisition:start");
       expect(stages).toContain("source-acquisition:done");
+      expect(stages).toContain("trajectory:stage");
+      expect(stages).toContain("trajectory:validate");
       expect(hidJournal).toBe(hideJournal);
       assert(sourceBefore.equals(await fs.readFile(sourcePath)), "source");
       assert(journalBefore.equals(await fs.readFile(`${sourcePath}-journal`)), "journal");
@@ -390,6 +403,43 @@ describe("createVerifiedSqliteSnapshot", () => {
       assert(journalBefore.equals(await fs.readFile(`${sourcePath}-journal`)), "journal");
       await expect(fs.readFile(superJournalPath)).resolves.toEqual(superJournalBefore);
       await expect(fs.access(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rejects log drift during hot rollback source preparation",
+    async () => {
+      createHotRollbackJournal(sourcePath);
+      const log = path.join(tempDir, "trajectory.log");
+      await fs.writeFile(log, "before\n");
+      const sourceBefore = await fs.readFile(sourcePath);
+      const journalBefore = await fs.readFile(`${sourcePath}-journal`);
+      let staged = "";
+      let mutated = false;
+      await expectSnapshotFailureWithoutTarget(/Trajectory files changed during backup capture/u, {
+        captureSource: {
+          stage: async () => {
+            staged = await fs.readFile(log, "utf8");
+          },
+          validate: async () => {
+            if ((await fs.readFile(log, "utf8")) !== staged) {
+              throw new Error("Trajectory files changed during backup capture");
+            }
+          },
+          captureSource: async (begin) => begin(),
+        },
+        onStage: (stage, phase) => {
+          if (stage === "source-acquisition" && phase === "start") {
+            queueMicrotask(() => {
+              fsSync.appendFileSync(log, "later\n");
+              mutated = true;
+            });
+          }
+        },
+      });
+      expect(mutated).toBe(true);
+      expect(await fs.readFile(sourcePath)).toEqual(sourceBefore);
+      expect(await fs.readFile(`${sourcePath}-journal`)).toEqual(journalBefore);
     },
   );
 
@@ -581,22 +631,18 @@ describe("createVerifiedSqliteSnapshot", () => {
   });
 
   it("rejects a same-size user_version change after validation", async () => {
-    let stagedReadCount = 0;
-    interceptOpen(
-      (file, flags) =>
-        flags === "r" &&
-        path.basename(file) === "database.sqlite.partial" &&
-        path.basename(path.dirname(file)).startsWith(".sqlite-snapshot-"),
-      async (file) => {
-        if (++stagedReadCount === 2) {
-          const bytes = await fs.readFile(file);
-          bytes.writeUInt32BE(8, 60);
-          await fs.writeFile(file, bytes);
-        }
-      },
-    );
+    let changed = false;
+    durabilityTestState.publish = async (options, publish) => {
+      const published = await publish(options);
+      const bytes = await fs.readFile(options.targetPath);
+      bytes.writeUInt32BE(8, 60);
+      await fs.writeFile(options.targetPath, bytes);
+      changed = true;
+      return published;
+    };
 
     await expectSnapshotFailureWithoutTarget(/size mismatch|hash mismatch/u);
+    expect(changed).toBe(true);
   });
 
   it.each(["beforePublish", "afterPublish"] as const)(
@@ -653,8 +699,6 @@ describe("createVerifiedSqliteSnapshot", () => {
           typeof identity.ino === "number" &&
           path.resolve(String(filePath)) === targetPath
         ) {
-          // Keep bigint observations native so the dependency can preserve the
-          // replacement even when the caller sees lossy or unknown numeric IDs.
           return Object.assign(identity, {
             dev: identityObservation === "windows-zero" ? 0 : Number(createdIdentity.dev),
             ino: identityObservation === "windows-zero" ? 0 : Number(createdIdentity.ino),
@@ -730,7 +774,6 @@ describe("createVerifiedSqliteSnapshot", () => {
           replacementBytes = await fs.readFile(options.sourcePath);
         };
         if (phase === "before") {
-          // Keep the retired inode live so replacement guarantees a different identity.
           const originalSource = await fs.open(options.sourcePath, "r");
           try {
             await replaceStaging();

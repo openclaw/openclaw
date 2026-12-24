@@ -63,7 +63,6 @@ export async function setClawHubArchiveEntryMode(
   while (bytes.readUInt32LE(offset) === 0x02014b50) {
     const nameLength = bytes.readUInt16LE(offset + 28);
     if (bytes.subarray(offset + 46, offset + 46 + nameLength).toString() === entryName) {
-      // Encode physical type bits directly; JSZip coerces some unsupported types to directories.
       bytes[offset + 5] = 3;
       bytes.writeUInt32LE(mode * 0x10000, offset + 38);
       await fs.writeFile(archivePath, bytes);
@@ -112,12 +111,12 @@ type InstallFailure = Extract<InstallResult, { ok: false }> & {
   warning?: string;
 };
 
-export function mockCallArg(mock: MockWithCalls, callIndex = 0, argIndex = 0): unknown {
-  const call = mock.mock.calls[callIndex];
-  if (!call || call.length <= argIndex) {
-    throw new Error(`Expected mock call ${callIndex} argument ${argIndex}`);
+export function mockCallArg(mock: MockWithCalls): unknown {
+  const call = mock.mock.calls[0];
+  if (!call || call.length === 0) {
+    throw new Error("Expected mock call 0 argument 0");
   }
-  return call[argIndex];
+  return call[0];
 }
 
 export function expectInstallSuccess(result: unknown): InstallSuccess {

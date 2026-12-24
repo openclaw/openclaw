@@ -6,6 +6,7 @@ import {
   isSilentAssistantTranscriptMessage,
   readTerminalSourceReplyDeliveryMirror,
 } from "../shared/chat-message-content.js";
+import { MODEL_FALLBACK_NOTICE_KIND } from "../shared/model-fallback-notice.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { readNestedToolActivity } from "./nested-tool-activity.js";
 import {
@@ -19,14 +20,17 @@ export function isAssistantResultEventForRun(event: unknown, runId: string): boo
     !isRecord(event.message) ||
     readSessionTranscriptRunId(event.message) !== runId ||
     resolveTerminalAssistantTranscriptRunId(event.message, runId) === undefined ||
-    // An interim stop asked the provider to continue, so it is progress, not the answer.
     event.message.endTurn === false ||
     isIntermediateAssistantTranscriptMessage(event.message)
   ) {
     return false;
   }
   const mirror = event.message.openclawDeliveryMirror;
-  if (isRecord(mirror) && mirror.kind === "message-tool-source-reply" && mirror.final !== true) {
+  if (
+    isRecord(mirror) &&
+    (mirror.kind === MODEL_FALLBACK_NOTICE_KIND ||
+      (mirror.kind === "message-tool-source-reply" && mirror.final !== true))
+  ) {
     return false;
   }
   return true;
@@ -40,7 +44,6 @@ export function isVisibleAssistantResultEventForRun(event: unknown, runId: strin
   return Boolean(text?.trim()) && !isSilentAssistantTranscriptMessage(event.message);
 }
 
-/** Matches newest-first without resurrecting unsent output after an explicit silent final. */
 export function createVisibleAssistantResultEventMatcher(
   runId: string,
 ): (event: unknown) => boolean {
@@ -68,7 +71,6 @@ export function createVisibleAssistantResultEventMatcher(
 
 export type { SessionTranscriptEventMatch } from "../config/sessions/session-history-read.types.js";
 
-/** Reads a successful inline widget result from either transcript tool representation. */
 export function readInlineWidgetReceipt(message: unknown): Record<string, unknown> | undefined {
   const record = asOptionalRecord(message);
   if (!record) {
@@ -86,7 +88,6 @@ export function readInlineWidgetReceipt(message: unknown): Record<string, unknow
     : undefined;
 }
 
-/** Navigation only filters candidates; canonical content and active identity remain authoritative. */
 export function matchesTranscriptEvent(
   event: unknown,
   match: SessionTranscriptEventMatch,

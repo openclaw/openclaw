@@ -16,31 +16,13 @@ type ActiveContextReadOptions = SessionTranscriptActiveContextReadOptions & {
   transaction?: CurrentTranscriptProjection["database"];
 };
 
-/** Read an active branch bounded by replay limits or the complete compaction window. */
 export function readSessionTranscriptBoundedActiveContextCore(
   scope: SessionTranscriptReadScope,
   options: ActiveContextReadOptions,
 ): SessionTranscriptBoundedActiveContext {
-  return readActiveContext(scope, options, true);
-}
-
-/** Plan the same window without retaining message bodies in the hydration worker. */
-export function readSessionTranscriptCompactionPlan(
-  scope: SessionTranscriptReadScope,
-  options: ActiveContextReadOptions,
-): Omit<SessionTranscriptBoundedActiveContext, "events"> {
-  const { events: _events, ...metadata } = readActiveContext(scope, options, false);
-  return metadata;
-}
-
-function readActiveContext(
-  scope: SessionTranscriptReadScope,
-  options: ActiveContextReadOptions,
-  materializeEvents: boolean,
-): SessionTranscriptBoundedActiveContext {
   return withCurrentProjectionSnapshot(
     scope,
-    createSessionTranscriptActiveContextReader(options, materializeEvents),
+    createSessionTranscriptActiveContextReader(options, true),
     {
       readOnly: options.readOnly,
       resolvedScope: options.resolvedScope,

@@ -4,16 +4,18 @@ import { setVerbose } from "../../globals.js";
 import type { LogLevel } from "../../logging/levels.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { resolveCliArgvInvocation } from "../argv-invocation.js";
-import { getVerboseFlag, isHelpOrVersionInvocation } from "../argv.js";
+import { isHelpOrVersionInvocation, resolveCliArgvInvocation } from "../argv-invocation.js";
+import { getVerboseFlag } from "../argv.js";
 import { CLI_NAME } from "../cli-name.js";
 import {
   applyCliExecutionStartupPresentation,
   ensureCliExecutionBootstrap,
 } from "../command-execution-startup.js";
+import { inheritOptionFromParent } from "../command-options.js";
 import { resolveCliCommandPathPolicy } from "../command-path-policy.js";
 import { resolveCliStartupPolicy } from "../command-startup-policy.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
+import { shouldPreserveGatewayProcessArgv } from "../gateway-run-argv.js";
 import { applyResolvedCommandOutputMode } from "../json-output-mode.js";
 import { isModelsPlainMachineOutput } from "../models-output-mode.js";
 import { getCommanderCommandPath, hasCommanderOptionToken } from "./commander-parse-facts.js";
@@ -43,7 +45,6 @@ async function runStateStoreGuard(commandPath: string[]): Promise<void> {
     const { checkCliGatewayStateDir } = await import("../state-dir-gateway-check.js");
     outcome = await checkCliGatewayStateDir({ command: `openclaw ${commandPath.join(" ")}` });
   } catch (error) {
-    // A cancelled guard read is the CLI stopping, not a guard failure to diagnose.
     getAsyncWorkSignal()?.throwIfAborted();
     const { formatErrorMessage } = await import("../../infra/errors.js");
     const { logDebug } = await import("../../logger.js");
@@ -51,19 +52,15 @@ async function runStateStoreGuard(commandPath: string[]): Promise<void> {
     return;
   }
   if (outcome.kind === "warn") {
-    defaultRuntime.log(outcome.message);
+    console.warn(outcome.message);
   } else if (outcome.kind === "refuse") {
     throwExpectedCliError(outcome.message);
   }
 }
 
-/** Register global pre-action bootstrap hooks for every non-help command invocation. */
 export function registerPreActionHooks(program: Command, programVersion: string) {
   program.hook("preAction", async (_thisCommand, actionCommand) => {
-    // Every CLI invocation presents as `openclaw` in process listings instead of `node`; only the
-    // long-running Gateway takes a distinct title (see gateway-cli/run-loop.ts), so lock readers and
-    // operators can tell it apart from ordinary commands.
-    if (process.title !== CLI_NAME) {
+    if (process.title !== CLI_NAME && !shouldPreserveGatewayProcessArgv(process.argv)) {
       process.title = CLI_NAME;
     }
     const argv = process.argv;
@@ -91,9 +88,10 @@ export function registerPreActionHooks(program: Command, programVersion: string)
       nativeUpdateExecutorCheck || isCommandJsonOutputMode(actionCommand, argv);
     const machineOutputMode = jsonOutputMode || isModelsPlainMachineOutput(argv, actionCommand);
     applyResolvedCommandOutputMode(jsonOutputMode, machineOutputMode);
+    const options = actionCommand.opts();
     const startupPolicy = resolveCliStartupPolicy({
       argv,
-      options: actionCommand.opts(),
+      options,
       commandPath,
       jsonOutputMode,
       machineOutputMode,
@@ -117,7 +115,6 @@ export function registerPreActionHooks(program: Command, programVersion: string)
     if (!verbose) {
       process.env.NODE_NO_WARNINGS ??= "1";
     }
-    // Capability discovery precedes staged-update admission and must not migrate live state.
     const [primary, secondary, extra] = commandPath;
     if (
       nativeUpdateExecutorCheck ||
@@ -133,28 +130,28 @@ export function registerPreActionHooks(program: Command, programVersion: string)
     ) {
       return;
     }
+    const refreshService =
+      (primary === "gateway" || primary === "daemon") &&
+      secondary === "install" &&
+      options.stageOnly !== true &&
+      (options.force === true || inheritOptionFromParent<boolean>(actionCommand, "force") === true);
     await runStateStoreGuard(commandPath);
     if (startupPolicy.skipConfigGuard) {
-      // Config validation and plugin activation are independent startup policies.
-      // A cold config read must not suppress a plugin runtime explicitly required by the command.
       await ensureCliExecutionBootstrap({
         runtime: defaultRuntime,
         commandPath,
         startupPolicy,
+        options,
       });
       return;
     }
     let beforeStatePreparation: StartupConfigPreflightOptions["beforeStatePreparation"];
-    const [{ resolvePluginInstallInvalidConfigPolicy }, { resolvePluginInstallPreactionRequest }] =
-      await Promise.all([
-        import("../../plugins/install-config.js"),
-        import("../plugin-install-config-policy.js"),
-      ]);
-    let allowInvalid =
-      commandPath[0] === "update" ||
-      resolvePluginInstallInvalidConfigPolicy(
-        resolvePluginInstallPreactionRequest({ actionCommand, commandPath }),
-      ) === "allow-plugin-recovery";
+    let allowInvalid = primary === "update";
+    if (primary === "plugins" && secondary === "install") {
+      const { allowsPluginInstallConfigRecovery } =
+        await import("../plugin-install-config-policy.js");
+      allowInvalid = allowsPluginInstallConfigRecovery(actionCommand);
+    }
     const isGatewayRun =
       commandPath[0] === "gateway" &&
       (commandPath.length === 1 || (commandPath.length === 2 && commandPath[1] === "run"));
@@ -180,7 +177,9 @@ export function registerPreActionHooks(program: Command, programVersion: string)
       commandPath,
       startupPolicy,
       allowInvalid,
+      options,
       ...(beforeStatePreparation ? { beforeStatePreparation } : {}),
+      ...(refreshService ? { serviceRefresh: true } : {}),
     });
     if (beforeStatePreparation) {
       const { reloadTrustedGatewayRunEnvironment } =

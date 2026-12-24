@@ -4,6 +4,9 @@
   "categories": [
     "models"
   ],
+  "homepage": "https://www.nace.ai/",
+  "privacyPolicyUrl": "https://www.nace.ai/policies/privacy-policy",
+  "termsOfServiceUrl": "https://www.nace.ai/policies/terms-of-service",
   "activation": {
     "onStartup": false
   },
@@ -11,6 +14,9 @@
   "providers": [
     "nace"
   ],
+  "providerNames": {
+    "nace": "Nace"
+  },
   "providerEndpoints": [
     {
       "endpointClass": "nace-native",
@@ -84,7 +90,7 @@
                     "probabilities": "categorical",
                     "abstention": false,
                     "minOptions": 2,
-                    "maxOptions": 255
+                    "maxOptions": 10
                   }
                 },
                 "confidence": "provider-specific",

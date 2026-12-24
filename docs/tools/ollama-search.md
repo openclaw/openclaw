@@ -8,17 +8,13 @@ read_when:
 title: "Ollama web search"
 ---
 
-OpenClaw supports **Ollama Web Search** as a bundled `web_search` provider,
-returning titles, URLs, and snippets from Ollama's web-search API.
+**Ollama Web Search** is a bundled `web_search` provider that returns titles, URLs, and
+snippets. Use it in one of two ways:
 
-Local/self-hosted Ollama needs no API key by default; it requires a reachable
-Ollama host plus `ollama signin`. Direct hosted search (no local Ollama) needs
-`baseUrl: "https://ollama.com"` and a real `OLLAMA_API_KEY`.
+- **Local Ollama:** no API key. You need a running Ollama host and `ollama signin`.
+- **Hosted search:** no local Ollama. You need an `OLLAMA_API_KEY`.
 
 ## Setup
-
-If you already use Ollama for models, Ollama Web Search reuses the same
-configured host.
 
 ### Local Ollama
 
@@ -45,20 +41,13 @@ configured host.
 
 1. Create an [Ollama API key](https://docs.ollama.com/api/authentication#api-keys)
    and set `OLLAMA_API_KEY` in the Gateway environment.
-2. Set `models.providers.ollama.baseUrl` to `https://ollama.com`; see
-   [Config](#config). This is the shared Ollama model-provider host, so it also
-   sends your Ollama **model** traffic to `https://ollama.com` instead of a
-   local daemon. To move web search alone, set
-   `plugins.entries.ollama.config.webSearch.baseUrl` to `https://ollama.com`
-   and leave `models.providers.ollama.baseUrl` pointing at your local host.
+2. Set `plugins.entries.ollama.config.webSearch.baseUrl` to `https://ollama.com`. To send
+   your Ollama **model** traffic there too, set `models.providers.ollama.baseUrl` instead.
 3. Run `openclaw configure --section web` and select **Ollama Web Search**.
 
-Hosted search does not require a local Ollama daemon or `ollama signin`.
-
 <Note>
-  OpenClaw never auto-selects Ollama Web Search over a higher-priority
-  credentialed provider; you must choose it explicitly with
-  `tools.web.search.provider: "ollama"`.
+  OpenClaw does not select Ollama Web Search over another provider that has credentials.
+  To use it, set `tools.web.search.provider: "ollama"`.
 </Note>
 
 ## Config
@@ -75,12 +64,11 @@ Hosted search does not require a local Ollama daemon or `ollama signin`.
 }
 ```
 
-Ollama Web Search uses `tools.web.search.maxResults` for the default result
-count (5 when unset) and `tools.web.search.timeoutSeconds` for its request
-deadline (15 seconds when unset). A search's `count` argument overrides the
-configured result count.
+`tools.web.search.maxResults` sets the default result count (5 when unset). A search's
+`count` argument overrides it. `tools.web.search.timeoutSeconds` sets the timeout (15
+seconds when unset).
 
-Optional host override, scoped to web search only:
+To set the host for web search only:
 
 ```json5
 {
@@ -98,7 +86,7 @@ Optional host override, scoped to web search only:
 }
 ```
 
-Or reuse the host already configured for the Ollama model provider:
+To use the same host for models and web search:
 
 ```json5
 {
@@ -112,12 +100,10 @@ Or reuse the host already configured for the Ollama model provider:
 }
 ```
 
-`models.providers.ollama.baseUrl` is the current key; the web-search
-provider also accepts `baseURL` there for compatibility with OpenAI SDK-style
-config examples. If nothing is set, OpenClaw defaults to
+Write `baseUrl`, not `baseURL`, which config validation rejects. The default host is
 `http://127.0.0.1:11434`.
 
-Direct hosted Ollama Web Search (no local Ollama):
+Hosted search and models, without local Ollama:
 
 ```json5
 {
@@ -139,29 +125,20 @@ Direct hosted Ollama Web Search (no local Ollama):
 }
 ```
 
-`models.providers.ollama.apiKey` takes either a literal key string or a
-SecretRef object. A bare `"OLLAMA_API_KEY"` string would be sent as the key
-itself, not read from the environment.
+`models.providers.ollama.apiKey` takes a literal key or a SecretRef object. OpenClaw sends
+a bare `"OLLAMA_API_KEY"` string as the key itself and does not read the environment.
 
 ## Auth and request routing
 
-- No web-search-specific API key field exists; the provider reuses
-  `models.providers.ollama.apiKey` (or the matching env-backed provider auth)
-  when the configured host is auth-protected.
-- Host resolution order: `plugins.entries.ollama.config.webSearch.baseUrl` →
-  `models.providers.ollama.baseUrl` (or `baseURL`) → `http://127.0.0.1:11434`.
-- If the resolved host is `https://ollama.com`, OpenClaw calls
-  `https://ollama.com/api/web_search` directly with the API key as bearer
-  auth.
-- Otherwise OpenClaw calls the local proxy endpoint
-  `/api/experimental/web_search` first (which signs and forwards to Ollama
-  Cloud), then falls back to `/api/web_search` on the same host. If both fail
-  and `OLLAMA_API_KEY` is set, it retries once against
-  `https://ollama.com/api/web_search` with that key — without sending it to
-  the local host.
-- OpenClaw warns during setup if a local Ollama host is unreachable or not
-  signed in, or if hosted search has no API key. These warnings do not block
-  selecting the provider.
+Web search has no API key field of its own. It uses `models.providers.ollama.apiKey` or
+`OLLAMA_API_KEY`.
+
+With a local host, OpenClaw sends searches through that host. If they fail and
+`OLLAMA_API_KEY` is set, it tries `https://ollama.com` with that key. It does not send the
+key to the local host.
+
+Setup warns you if the local host is unreachable or not signed in, or if hosted search has
+no API key. You can still select the provider.
 
 ## Related
 

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveThinkingProfile } from "../auto-reply/thinking.js";
+import * as providerPolicy from "../plugins/provider-policy-surface.js";
 import * as activeThinkingPolicy from "../plugins/provider-thinking-active.js";
 import { PREPARED_THINKING_POLICY } from "../plugins/provider-thinking-catalog.js";
 import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-thinking.types.js";
@@ -9,12 +10,23 @@ import {
 } from "./model-auth-availability.test-support.js";
 import { model, providerConfig } from "./model-catalog-fixtures.test-support.js";
 import {
+  isLocalBaseUrl,
   projectModelCatalogEntryForRoute,
   createConfiguredModelCatalogOverridesResolver,
 } from "./model-catalog-route.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { createModelVisibilityPolicy } from "./model-visibility-policy.js";
 import { openAIModelCatalogRoutePolicy } from "./openai-model-routes.js";
+
+it.each([
+  ["localhost.", true],
+  ["inference.local.", true],
+  ["localhost", true],
+  ["inference.local.example.", false],
+  ["localhost..", false],
+])("classifies model endpoint %s with an optional DNS root dot", (host, local) => {
+  expect(isLocalBaseUrl(`http://${host}:8080/v1`)).toBe(local);
+});
 
 beforeEach(() => {
   vi.spyOn(openAIModelCatalogRoutePolicy, "resolveIdentity").mockImplementation((entry) => ({
@@ -41,7 +53,7 @@ const chatGPTEntry: ModelCatalogEntry = {
   api: chatGPTRoute.api,
   baseUrl: chatGPTRoute.baseUrl,
 };
-const project = (params: Partial<Parameters<typeof projectModelCatalogEntryForRoute>[0]> = {}) =>
+const project = (params: Partial<Parameters<typeof projectModelCatalogEntryForRoute>[0]>) =>
   projectModelCatalogEntryForRoute({
     entry: platformEntry,
     projection: { kind: "selected", route: chatGPTRoute },
@@ -117,6 +129,60 @@ it.each([
   }
 });
 
+it.each(["api-key", "subscription"] as const)(
+  "retains Google route capabilities when only the %s auth class differs",
+  (authRequirement) => {
+    vi.mocked(openAIModelCatalogRoutePolicy.resolveIdentity).mockRestore();
+    vi.mocked(openAIModelCatalogRoutePolicy.matchesRoute).mockRestore();
+    const route = {
+      api: "google-interactions",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      authRequirement,
+      requestTransportOverrides: "none",
+    } as const;
+    const source: ModelCatalogEntry = {
+      provider: "google",
+      id: "gemini-3.5-flash-lite",
+      name: "Gemini Flash Lite",
+      api: route.api,
+      baseUrl: route.baseUrl,
+      contextWindow: 1_000_000,
+      reasoning: true,
+      input: ["text", "image"],
+      compat: { supportsTools: true },
+    };
+    const { entry, runtimeEntry } = projectModelCatalogEntryForRoute({
+      entry: source,
+      projection: { kind: "selected", route },
+    });
+    expect(entry).toMatchObject({
+      contextWindow: 1_000_000,
+      reasoning: true,
+      input: ["text", "image"],
+    });
+    expect(entry).not.toHaveProperty("authRequirement");
+    expect(entry).not.toHaveProperty("compat");
+    expect(runtimeEntry.compat).toEqual({ supportsTools: true });
+  },
+);
+
+it("keeps captured private metadata when a provider route owner returns no routes", () => {
+  vi.spyOn(providerPolicy, "resolveDirectBundledProviderPolicySurface").mockReturnValue({
+    resolveModelRoutes: () => null,
+  });
+  const captured: ModelCatalogEntry = {
+    ...platformEntry,
+    provider: "route-fixture",
+    params: { captured: true },
+  };
+  const { runtimeEntry } = project({
+    entry: { ...captured, params: { captured: true, configured: true } },
+    catalog: [captured],
+    projection: { kind: "selected", route: platformRoute },
+  });
+  expect(runtimeEntry.params).toEqual({ captured: true });
+});
+
 it("selects logical overrides from a legacy fallback", () => {
   const legacy = model("openai/gpt-5.5", "Legacy row", {
     contextWindow: 900_000,
@@ -142,4 +208,24 @@ it("selects logical overrides from a legacy fallback", () => {
       contextTokens: 500_000,
     });
   }
+});
+
+it("clears catalog-derived effort provenance when overrides author a thinking map", () => {
+  const cfg = providerConfig("openai", {
+    baseUrl: platformRoute.baseUrl,
+    models: [model("gpt-5.5", "GPT-5.5", { thinkingLevelMap: { off: "none", high: "high" } })],
+  });
+  const overrides = createConfiguredModelCatalogOverridesResolver({ cfg })(platformEntry);
+  const catalogDonor: ModelCatalogEntry = { ...chatGPTEntry, catalogReasoningEfforts: true };
+
+  const { entry: projected } = project({
+    catalog: [catalogDonor],
+    ...(overrides ? { overrides } : {}),
+  });
+
+  expect(projected.thinkingLevelMap).toEqual({ off: "none", high: "high" });
+  expect(projected.catalogReasoningEfforts).toBeUndefined();
+
+  const { entry: markerOnly } = project({ entry: catalogDonor, catalog: [catalogDonor] });
+  expect(markerOnly.catalogReasoningEfforts).toBe(true);
 });

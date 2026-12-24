@@ -2,6 +2,9 @@ import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { prepareAcpSessionEntryRead } from "../acp/runtime/session-meta-read.js";
 import { readSessionRuntimeOwnershipAsync } from "../agents/harness/session-runtime-ownership.js";
 import { listSubagentSessionListRunsForControllers } from "../agents/subagents/registry/subagent-registry-read.js";
+import { readRegistryWorktree } from "../agents/worktrees/registry-read.js";
+import { captureWorktreeRunEndContext } from "../agents/worktrees/run-end-lifecycle.js";
+import { reconcileSessionWorktreeAvailability } from "../agents/worktrees/session-lifecycle.js";
 import { resolveSessionParentSessionKey } from "../channels/plugins/session-conversation.js";
 import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import {
@@ -22,7 +25,6 @@ import {
 } from "./session-row-projection-record.js";
 import { withGatewaySessionStoreTarget } from "./session-utils-store-lookup.js";
 
-/** Private rows are detached display facts; membership is read at presentation. */
 export async function withMemorySessionRows<T>(
   binding: SessionActorStorageBinding | undefined,
   cfg: OpenClawConfig,
@@ -55,7 +57,6 @@ export async function withMemorySessionRows<T>(
         authority,
       )!;
       const { owner } = namespace;
-      // Queued publications outlive the turn handle, but never the session or caller's authority.
       const actor = await owner?.acquireExisting(query.key, {
         assertCurrent: () => authority.assertCurrent(),
         assertReadable: () => authority.assertCurrent(),
@@ -118,7 +119,7 @@ export async function withMemorySessionRows<T>(
                   type: "session.history.bounded-tail",
                   input: {
                     sessionId: entry.sessionId,
-                    options: { maxBytes: 256 * 1024, maxMessages: 1, offset: 0, readOnly: true },
+                    options: { maxBytes: 256 * 1024, maxMessages: 8, offset: 0, readOnly: true },
                   },
                 },
                 authority,
@@ -134,12 +135,26 @@ export async function withMemorySessionRows<T>(
               authority,
             ) > 0,
           transcriptAssistantMessage: "unknown",
+          transcriptPreview: title.fields.lastMessagePreview,
           activitySummaryWatermark: readSessionActivitySummary(entry)
             ? snapshot.transcript.watermark
             : undefined,
           acpMeta: acp.session?.acp ?? null,
           runtimeOwnership: runtime.value ?? null,
           runtimeOwnershipDependencies: runtime.dependencies,
+          worktree: entry.worktree
+            ? await reconcileSessionWorktreeAvailability(
+                await readRegistryWorktree(captureWorktreeRunEndContext(env), entry.worktree.id),
+                env,
+                assertCurrent,
+                {
+                  sessionKey: query.key,
+                  binding: entry.worktree,
+                  createdAt: entry.createdAt,
+                  updatedAt: entry.updatedAt,
+                },
+              )
+            : null,
           repositoryWorkspace:
             workspaces.find((workspace) => workspace.workspaceId === entry.repositoryWorkspaceId) ??
             null,
@@ -223,7 +238,11 @@ export async function withMemorySessionRows<T>(
                 databaseFacts: { ...facts, entry: current.entry },
                 relatedRows,
                 titleFields: title.fields,
-                terminalModel: selectSessionTerminalFallbackModel(entry, tail?.events[0]?.event),
+                terminalModel: selectSessionTerminalFallbackModel(
+                  entry,
+                  tail?.events ?? [],
+                  tail?.newestContiguousEventCount,
+                ),
               },
             });
           },
@@ -279,4 +298,36 @@ export async function withMemorySessionRows<T>(
       await release();
     }
   }
+}
+
+export function readIncognitoSessionRow(params: {
+  assertCurrent: () => void;
+  cfg: OpenClawConfig;
+  key: string;
+  agentId: string;
+  storePath?: string;
+}) {
+  const { key, agentId, storePath } = params;
+  const memory = captureSessionActorStorageOwner(
+    { agentId, sessionKey: key, storePath },
+    { assertCurrent: params.assertCurrent, authorize: params.assertCurrent },
+  );
+  const current = memory?.owner?.readSession(key, memory.authority);
+  if (!current?.entry || !memory) {
+    return undefined;
+  }
+  const assertSessionCurrent = memory.owner?.captureSessionReadGuard(key);
+  return createIncognitoSessionRow({
+    ...params,
+    storePath: memory.path,
+    entry: current.entry,
+    membership: new Set(current.members.map((member) => member.identityId)),
+    source: {
+      identity: current.version.epoch,
+      assertCurrent() {
+        assertSessionCurrent?.();
+        memory.authority.assertCurrent();
+      },
+    },
+  });
 }

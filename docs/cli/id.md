@@ -1,24 +1,29 @@
 ---
-summary: "CLI reference for `openclaw id` (OpenClaw ID remote access status, moving a claw to new keys, publishing)"
+summary: "Manage OpenClaw ID remote access: check status, upgrade, reset, move to new keys, or unlink"
 read_when:
   - OpenClaw ID remote access is off because a key file is missing or replaced
   - You want to move a claw to new connection keys with its recovery kit
+  - You want to take a claw off OpenClaw ID for good
 title: "OpenClaw ID"
 ---
 
 # `openclaw id`
 
-OpenClaw ID remote access of the Gateway on this machine (an experimental Lab, see
-[Remote access with OpenClaw ID](/concepts/experimental-features#make-a-claw-reachable)).
-Run these commands on the computer that runs the claw: the Gateway accepts `rebind` only
-from a direct-loopback client, never over the tunnel or another network.
+Manage OpenClaw ID remote access to the Gateway on this computer. This is an
+experimental Lab; see
+[Remote access with OpenClaw ID](/concepts/experimental-features#make-a-claw-reachable).
+
+Run these commands on the computer that runs the claw. `rebind`, `reset`, and
+`unlink` are refused over remote access or another network.
 
 ## Common options
 
-- `--url <url>`: Gateway WebSocket URL. It must be this machine's Gateway.
-- `--token <token>`: Gateway token, if required.
-- `--timeout <ms>`: RPC timeout in milliseconds; defaults to `60000`.
-- `--json`: Print the result as JSON.
+| Option            | Default | Description                                                |
+| ----------------- | ------- | ---------------------------------------------------------- |
+| `--url <url>`     | config  | Gateway WebSocket URL. It must be this computer's Gateway. |
+| `--token <token>` | config  | Gateway token, if required.                                |
+| `--timeout <ms>`  | `60000` | Request timeout in milliseconds.                           |
+| `--json`          | off     | Print JSON.                                                |
 
 ## Status
 
@@ -26,22 +31,93 @@ from a direct-loopback client, never over the tunnel or another network.
 openclaw id status
 ```
 
-Shows whether remote access is on, the claw's hostname, its binding number with the one
-Discovery has, the connection keys (endpoint key and Gateway key) as short fingerprints,
-and the last publication.
+Shows whether remote access is on, the claw's address, its protocol version, and its
+key fingerprints.
 
-When a key file is missing or holds a different key, status says so:
+| Status               | What to do                                                                                                                                                    |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `keys_missing`       | The key files are gone. Restore them under `<state dir>/openclaw-id/`, or [move to new keys](#move-to-new-keys).                                              |
+| `key_mismatch`       | The key files are not the ones your devices trust. Do the same.                                                                                               |
+| `binding_superseded` | Discovery, the OpenClaw ID directory, lists newer keys. You restored an old backup, or someone used your recovery kit. [Move to new keys](#move-to-new-keys). |
+| `needs_link_code`    | New keys wait to be published. Run `openclaw id publish --code <link-code>`.                                                                                  |
 
-- `keys_missing`: "Remote access is off: this claw's connection keys are missing from this
-  computer, so your devices can't reach it."
-- `key_mismatch`: "Remote access is off: the connection key on this computer isn't the one
-  your devices trust."
+Local access keeps working in all these cases.
 
-The Gateway keeps running for everything on this computer. Only remote access is off, and
-no new key is created on its own: restore the original files under
-`<state dir>/openclaw-id/`, or move the claw to new keys.
+If another copy of this claw is serving remote access, stop the Gateway on the old
+computer. This copy takes over within 5 minutes.
+
+## Upgrade remote access
+
+Upgrade a v1 claw to v2 in the Control UI. **Do not unlink a v1 claw**: that retires
+its name permanently. You cannot go back to v1 after the switch.
+
+What changes:
+
+- The address and local access stay.
+- Every remote device must sign in and be approved again, and nodes must be paired
+  again.
+- The members you select keep their roles.
+- You get a new recovery kit.
+
+To upgrade:
+
+1. On the Gateway computer, open the Control UI in Chrome 160 or later. Allow the
+   sign-in popup.
+2. Choose **Upgrade remote access** in the sidebar or account menu.
+3. Choose the members to invite back, and check their roles.
+4. Sign in with the owner account and save the new recovery kit.
+5. Compare the address and kit ID with the downloaded file name. If either differs,
+   cancel.
+6. Confirm within two minutes. If the time runs out, choose **Sign in again** and
+   keep the kit you saved.
+7. Open the address on each device and sign in. Compare the codes before you approve
+   each browser.
+8. Review paused automations before you turn them back on. Assign roles to the
+   remaining members in **Reconnect people**, which stays in the account menu.
+
+You can cancel until the switch. If you see **Sign in to cancel**, sign in with the
+owner account to discard the old attempt.
+
+If the Control UI reports unconfirmed background work, reconnect the listed workers
+and stop running processes, then start again. If remote access pauses during the
+switch, check `openclaw id status`. If the upgrade is offered again, start over.
+
+For a new claw, choose **Set up remote access** instead. If setup stops after you
+confirm, reopen the Control UI and sign in again. Keep the kit you saved.
+
+## Reset all remote access
+
+On a v2 claw, use **Reset remote access** in the Control UI account menu, or run:
+
+```bash
+openclaw id reset
+openclaw id reset --status
+openclaw id reset --cancel
+```
+
+<Warning>
+A reset removes access for every OpenClaw ID device, including yours. All members, recovery kits, invites, approvals, and nodes become invalid. Automations that depend on them stop. The address, your data, and local access stay.
+</Warning>
+
+1. Review the impact and type the claw's address. `--yes` skips only the typing.
+2. On another device, open the URL shown and sign in with the owner's OpenClaw ID.
+3. Enter the code and compare the counts with those on this computer.
+4. Save the new recovery kit and approve the reset.
+5. Set up a device again with the new kit.
+6. Open **Automations**, review the paused ones, and choose **Turn all back on**.
+   Other members must rejoin and review their own.
+
+`--status` checks once. Running `reset` again follows the current request.
+`--cancel` works only before the reset starts to apply.
+
+The exit code is `0` when complete, `1` on failure, and `2` when expired or
+cancelled. `--json` requires `--yes` and prints one JSON line for each update.
 
 ## Move to new keys
+
+Use this when a key file is lost or may have leaked, or after a move to a new
+computer without the key files. You need the claw's recovery kit (`OCK1-…`). Without
+it, the claw cannot be moved.
 
 ```bash
 openclaw id rebind
@@ -49,70 +125,80 @@ openclaw id rebind --code <link-code> --kit-stdin --yes < kit.txt
 openclaw id rebind --cancel
 ```
 
-Moves this claw to a new endpoint key and Gateway key with its recovery kit (`OCK1-…`).
-Use it when a key file was lost or may have leaked, after a move to a new computer without
-the key files, or to rotate keys. In the Control UI on this computer the same action is
-**Move to new keys** in the account menu, once you're signed in with OpenClaw ID: it takes the
-link code from your account, you type the recovery code in the browser, which signs the binding
-and checks Discovery's in place of the CLI, and you confirm the same fingerprints. The account
-menu also warns when a key file is missing or doesn't match, when Discovery lists newer keys
-(`binding_superseded`), and when new keys still need publishing (`needs_link_code`, with
-**Publish new keys**).
+In the Control UI, the same action is **Move to new keys** in the account menu.
 
-1. You give a link code from your OpenClaw ID account (the **Add a claw** page at
-   `https://claws.<loaderDomain>/link`), at the prompt or with `--code`. Discovery moves a claw
-   to new keys only with a code from the owner's account.
-2. The Gateway prepares two new keys next to the current ones and reads the claw's published
-   binding from Discovery with the code.
-3. You type the recovery kit at a hidden prompt (or pipe it with `--kit-stdin`). The kit is
-   never accepted as an argument. The CLI derives the owner root key from it, checks that the
-   kit belongs to this claw, verifies Discovery's binding with it, shows the old and new key
-   fingerprints and asks you to confirm.
-4. The owner root key signs a new server binding for the new keys, numbered above both this
-   computer's binding and Discovery's (so a computer restored from an older backup moves
-   ahead too). The Gateway stores it,
-   restarts remote access on the new keys and publishes them to Discovery.
+1. Get a link code from **Add a claw** at `https://claws.<loaderDomain>/link`,
+   signed in with the owner's account. Codes last ten minutes.
+2. Run the command and enter the code.
+3. Enter the recovery kit at the hidden prompt.
+4. Compare the old and new fingerprints and confirm.
 
-Your owner devices, people, nodes, invites and device sign-ins all stay. Connected devices
-disconnect for a moment and reconnect by themselves. Owners get a notice that the claw moved
-to new keys.
+Your devices, members, nodes, and invites stay. Connected devices reconnect by
+themselves.
 
-A kit for another claw is refused: "This recovery kit is for another claw (`XXXXX-XXXXX-…`).
-Use the kit made for `<hostname>`." Without the kit, the claw cannot be moved.
+| Option              | Description                                                                                                     |
+| ------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `--code <code>`     | Link code from your account.                                                                                    |
+| `--kit-stdin`       | Read the recovery kit from standard input. It is never accepted as an argument.                                 |
+| `--yes`             | Skip the confirmation. Requires `--kit-stdin` and `--code`.                                                     |
+| `--binding-seq <n>` | Use only when the published keys cannot be read or verified. Give a number above every binding number you know. |
+| `--cancel`          | Delete the keys prepared by a move you did not finish.                                                          |
 
-If Discovery can't be read, or what it publishes does not verify under your kit, nothing is
-signed. You can then pass `--binding-seq <n>` with a number above every binding you know of;
-a number at or below a verified binding is refused.
+Exit code `2` means that the keys **have moved**, but remote access could not restart
+or the result could not be confirmed. JSON then has `moved: true`,
+`published: null`, and `followUpError` or `publicationError`. Run
+`openclaw id status` and follow its advice. Do not run `rebind` again: that would
+move to new keys once more.
 
-If the Gateway restarts before Discovery confirmed the new keys, or the code expires (codes
-last ten minutes), `openclaw id status` says the new keys wait for a link code; run
+If status says that the new keys wait for a link code, run
 `openclaw id publish --code <link-code>`.
 
-`--yes` skips the confirmation and needs `--kit-stdin` and `--code`.
+If you did not restore a backup but status lists newer keys, someone may have your
+recovery kit. Run `openclaw id rebind` now. If that fails because your account is
+also compromised, link this computer again as a new claw. After any leak, also check
+**Your devices** and **People**.
 
-If the Gateway stored the new binding but restarting remote access fails, the command
-reports `moved: true`, `published: null`, `followUpError`, and `nextStep: "openclaw id status"`,
-with warning exit code **2**. Check status and follow its recovery advice; do not repeat
-`rebind`, because the keys have already moved.
+## Unlink
 
-If the Gateway accepted the move but the CLI cannot read publication status, the command
-prints that the move **committed** and exits normally with warning code **2**, rather than
-throwing an error. With `--json`, it reports `moved: true`, the committed `bindingSeq`,
-`published: null` (unknown), `publicationError`, and `nextStep: "openclaw id status"`.
-Run `openclaw id status` to check the result; do not automatically repeat `rebind`.
-Repeating the whole command after a committed move prepares another rotation, not a replay
-of the previous commit. A refused commit still reports an error, not `moved: true`.
+On a v2 claw, choose **Unlink** in your OpenClaw ID account, sign in again, and
+confirm the address. This works even if you lost the computer or the kit.
+`openclaw id unlink` prints the link.
 
-If `openclaw id status` says Discovery lists newer keys for this claw that this computer
-doesn't have, either this computer was restored from an older backup, or someone with your
-recovery kit moved the claw. Either way, run `openclaw id rebind`: it signs above the binding
-Discovery publishes. If you didn't restore a backup, do it now. If that fails because your
-account is also compromised, relink this claw as a new claw from this computer. `--cancel` deletes the keys staged
-by a move you did not finish; running `rebind` again reuses them. If the Gateway stops after
-the move was stored but before it switched keys, it finishes the switch at its next start.
+All members, devices, and nodes lose access. Local data, settings, and automations
+stay, but automations that need remote access stop. You can set up remote access
+again with the same address; then invite people and pair nodes again.
 
-A move does not review who has access. If you think a key leaked, also check **Your
-devices** and **People**.
+### Unlink a v1 claw
+
+```bash
+openclaw id unlink
+openclaw id unlink --yes
+```
+
+<Warning>
+Unlinking a v1 claw retires its name for good. No account can use it again, including yours. To keep the name, upgrade to v2 instead.
+</Warning>
+
+The command shows how many people and devices lose access and asks you to confirm.
+`--yes` skips the question. Local access and data stay. In the Control UI, use
+**Unlink from OpenClaw ID** in the account menu.
+
+If Discovery cannot be reached, the claw is unlinked on this computer at once and the
+rest is sent later. Status shows `Unlink pending` until then, or `Unlink refused`
+with a reason.
+
+With `--json`, `--yes` is required. `discovery` in the result is `"confirmed"`,
+`"local_only"` (never registered, so nothing to retire), `"pending"`, `"refused"`,
+or `"unconfigured"`.
+
+| Error                 | Fix                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------- |
+| `not_local_operator`  | Run the command on the claw's own computer.                                                 |
+| `binding_unpublished` | A move to new keys is unfinished. Run `openclaw id publish --code <link-code>` first.       |
+| `claw_changed`        | The claw changed while you were confirming. Run the command again and read the new warning. |
+
+To use OpenClaw ID on this computer again, choose **Turn on remote access** and pick
+a new name.
 
 ## Publish
 
@@ -121,7 +207,11 @@ openclaw id publish
 openclaw id publish --code <link-code>
 ```
 
-Publishes the claw's descriptor and membership to Discovery now. The Gateway also retries on
-its own. A link code from `https://claws.<loaderDomain>/link` is needed when the claw is not
-registered at Discovery yet, or its replacement binding has not been published. If a restart
-loses the held code or the code expires, use a fresh code from the same owner account.
+Sends the claw's current details and members to Discovery now. The Gateway also does
+this by itself. A link code from `https://claws.<loaderDomain>/link` is needed only
+when the claw is not registered yet or its new keys are not published.
+
+## Related
+
+- [Remote access with OpenClaw ID](/concepts/experimental-features#make-a-claw-reachable)
+- [CLI reference](/cli)

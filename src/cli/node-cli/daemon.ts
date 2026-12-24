@@ -14,6 +14,7 @@ import {
   resolveNodeWindowsTaskName,
   resolveNodeServiceIdentityEnvironment,
 } from "../../daemon/constants.js";
+import { resolveContainerHostServiceBlock } from "../../daemon/container-host.js";
 import { installDurableServiceCli } from "../../daemon/durable-service-entrypoint.js";
 import { resolveNodeService } from "../../daemon/node-service.js";
 import { resolveNodeProgramArguments } from "../../daemon/program-args.js";
@@ -97,10 +98,6 @@ function renderNodeServiceStartHints(): string[] {
   });
 }
 
-/**
- * User-level node services stop with the last SSH session unless lingering is enabled.
- * Diagnose this without changing the operator's login policy.
- */
 async function warnIfSystemdUserLingerDisabled(warn: (message: string) => void): Promise<void> {
   if (process.platform !== "linux") {
     return;
@@ -171,6 +168,16 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     OPENCLAW_WRAPPER:
       process.env.OPENCLAW_WRAPPER ?? existingManagedCommand?.environment?.OPENCLAW_WRAPPER,
   };
+  const containerBlock = existingManagedCommand
+    ? undefined
+    : await resolveContainerHostServiceBlock({
+        service: "node",
+        wrapperPath: installEnv.OPENCLAW_WRAPPER,
+      });
+  if (containerBlock) {
+    fail(containerBlock.message, containerBlock.hints, "container-shares-host-manager");
+    return;
+  }
   let pinSnapshot;
   try {
     pinSnapshot = await withDaemonRuntimePinMigration(
@@ -253,7 +260,6 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const retainedRuntime = recordedRuntime?.status === "supported" ? recordedRuntime : undefined;
 
   const wrapperPath = installEnv.OPENCLAW_WRAPPER;
-  // Planning validates the runtime and wrapper; the durable copy is checked and placed during install.
   const { devMode, runtime, runtimePath, cliEntrypoint, durableCliReplacement } =
     await resolveDaemonInstallPlanInputs({
       service: "node",
@@ -303,12 +309,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     env: installEnv,
     execPath: restoreServiceCli?.executable,
     runtime,
-    // Match the Gateway install path so supervised services keep the chosen
-    // runtime toolchain on PATH for sibling binaries when needed.
     extraPathDirs: resolveDaemonRuntimeBinDir(runtimePath),
   });
   if (gatewayTarget?.kind === "openclaw-id") {
-    // This service resumes an enrolled key, not the installing shell's WebSocket credentials.
     delete environment.OPENCLAW_GATEWAY_TOKEN;
     delete environment.OPENCLAW_GATEWAY_PASSWORD;
     delete environment.CF_ACCESS_CLIENT_ID;
@@ -381,13 +384,11 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
               CF_ACCESS_CLIENT_ID: "file",
               CF_ACCESS_CLIENT_SECRET: "file", // pragma: allowlist secret
             },
-            description: "OpenClaw Node Host",
             ...(restoreServiceCli
               ? { workingDirectory: existingManagedCommand?.workingDirectory }
               : {}),
           }),
       }),
-    // Failed installation must not carry a misleading linger warning (#107033).
     onVerified: () => warnIfSystemdUserLingerDisabled(warn),
   });
 }

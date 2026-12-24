@@ -12,6 +12,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { invokeProjectMethod } from "./projects.test-support.js";
 import {
@@ -33,18 +34,11 @@ it.for(methods)("%s follows invited membership and drops a revoked source", asyn
     async (state) => {
       const cfg: OpenClawConfig = {
         agents: { entries: { main: { workspace: state.workspaceDir } } },
-        gateway: {
-          roles: {
-            default: "guest",
-            definitions: {
-              guest: {
-                agents: "*",
-                scopes: ["operator.read", "operator.write"],
-                sessions: { others: "invited" },
-              },
-            },
-          },
-        },
+        gateway: gatewayWithRole("guest", {
+          agents: "*",
+          scopes: ["operator.read", "operator.write"],
+          sessions: { others: "invited" },
+        }),
       };
       setRuntimeConfigSnapshot(cfg);
       const owner = ensureProfileForEmail("summary-owner@invited.test");

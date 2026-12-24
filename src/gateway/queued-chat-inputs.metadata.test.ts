@@ -1,27 +1,35 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, expect, it, vi } from "vitest";
+import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { getRequesterProfile } from "../auto-reply/requester-profile.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
+  appendSessionTranscriptReport,
   appendTranscriptMessage,
   listSessionPendingInputs,
   patchSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
-import { stageSessionPendingInput } from "../config/sessions/session-accessor.pending-inputs.js";
 import { prepareSqliteScope } from "../config/sessions/session-accessor.sqlite-scope.js";
 import {
   captureSessionQueuedInputsForRestart,
   readSessionQueuedInputPage,
 } from "../config/sessions/session-pending-input-history.js";
+import { addSessionMember } from "../config/sessions/session-sharing-store.js";
+import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import {
   getAgentEventLifecycleGeneration,
   rotateAgentEventLifecycleGeneration,
 } from "../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
+import {
+  GatewayDrainingError,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -39,12 +47,17 @@ import {
   persistDevices,
 } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
+import * as inProcess from "./server-in-process-dispatch.js";
+import * as admissionCleanup from "./server-methods/chat-send-admission-cleanup.js";
+import * as attachments from "./server-methods/chat-send-attachments.js";
 import * as dashboardAuthority from "./server-methods/chat-send-dashboard-authority.js";
 import {
   setClientProfile,
   useBrowserFollowupFixture,
 } from "./server-methods/chat-send-pending-inputs.test-support.js";
+import * as chatSession from "./server-methods/chat-send-session.js";
 import { GatewayRequestEntryLifetime } from "./server-request-entry.js";
+import { workAdmissionUnavailableError } from "./server-request-lifecycle.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
@@ -67,11 +80,12 @@ function expectStarted(response: Awaited<ReturnType<Fixture["send"]>>) {
   );
 }
 
-async function createFixture() {
+async function createFixture(sessionKey?: string) {
   const profile = ensureProfileForEmail("queued-metadata-author@example.test");
   setDisplayName(profile.id, "Queued author");
   const fixture = await createBrowserFollowupFixture({
     preserveContent: true,
+    sessionKey,
     createdActor: { type: "human", source: "profile", id: profile.id },
   });
   setClientProfile(fixture.client, { ...profile, updatedAt: 1 }, "Queued author");
@@ -108,7 +122,7 @@ async function createFixture() {
 }
 
 async function retireOriginalInputs(fixture: Fixture) {
-  const captured = await captureSessionQueuedInputsForRestart(fixture.scope);
+  const captured = await captureSessionQueuedInputsForRestart(fixture.scope, [fixture.scope]);
   await persistRunningSessionsForRestart({ cfg: getRuntimeConfig() });
   rotateAgentEventLifecycleGeneration();
   await fixture.finishDispatch();
@@ -125,6 +139,170 @@ async function retireOriginalInputs(fixture: Fixture) {
     assertCurrent() {},
   };
 }
+
+it("retains a recording queued before destinations were saved for an explicit resend", async () => {
+  const created = await createFixture();
+  await using fixture = created.fixture;
+  expectStarted(await fixture.send());
+  const retained = await retireOriginalInputs(fixture);
+  const inputId = retained.queuedInputIds[0]!;
+  const database = openOpenClawAgentDatabase({
+    agentId: fixture.scope.agentId,
+    path: retained.target.storePath,
+  });
+  const media = [{ url: "media://inbound/mic.wav", contentType: "audio/wav", nativeAudio: true }];
+  database.db
+    .prepare(
+      "UPDATE session_pending_inputs SET message_json = json_set(message_json, '$.__openclaw.media', json(?)) WHERE input_id = ?",
+    )
+    .run(JSON.stringify(media), inputId);
+
+  await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+  await fixture.finishDispatch();
+  expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+  expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+    {
+      id: inputId,
+      state: "cancelled",
+      endCause: "restart-unrecoverable",
+      message: { __openclaw: { media } },
+    },
+  ]);
+});
+
+// Only a message the restart dropped before it ran may claim "not delivered".
+it.each([
+  ["restart-unrecoverable", "inter_session", false, 1],
+  ["failed", "inter_session", false, 0],
+  ["restart-unrecoverable", "external_user", false, 0],
+  // The sender was reset after it sent: the new conversation is not told.
+  ["restart-unrecoverable", "inter_session", true, 0],
+] as const)(
+  "tells the sessions_send sender only about a dropped message: %s, %s, reset %s",
+  async (endCause, kind, senderReset, notices) => {
+    const created = await createFixture();
+    await using fixture = created.fixture;
+    expectStarted(await fixture.send());
+    const retained = await retireOriginalInputs(fixture);
+    openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
+      .db.prepare(
+        "UPDATE session_pending_inputs SET message_json = json_set(message_json, '$.provenance', json(?)) WHERE input_id = ?",
+      )
+      .run(
+        JSON.stringify({
+          kind,
+          sourceTool: "sessions_send",
+          sourceSessionKey: fixture.scope.sessionKey,
+        }),
+        retained.queuedInputIds[0]!,
+      );
+    if (senderReset) {
+      // A reset or /new restarts sessionStartedAt after the message was accepted.
+      await patchSessionEntryCore(retained.target, () => ({ sessionStartedAt: Date.now() + 1 }));
+    }
+
+    await continueSessionQueuedInputs(fixture.context, retained.target, { ...retained, endCause });
+    if (notices === 1) {
+      // A crash after the notice, then an unrelated note, then recovery again: still one notice.
+      await appendSessionTranscriptReport(retained.target, {
+        kind: "custom",
+        customTypes: ["openclaw.system-note"],
+        selectReport: () => ({
+          customType: "openclaw.system-note",
+          content: "Other",
+          display: true,
+        }),
+      });
+      openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
+        .db.prepare(
+          "UPDATE session_pending_inputs SET state = 'queued', end_cause = NULL WHERE input_id = ?",
+        )
+        .run(retained.queuedInputIds[0]!);
+      await continueSessionQueuedInputs(fixture.context, retained.target, {
+        ...retained,
+        endCause,
+      });
+    }
+    const events = await loadSessionTranscriptEvents(retained.target);
+    expect(
+      events.filter((event) => JSON.stringify(event).includes('"restart-undelivered-send"')),
+    ).toHaveLength(notices);
+    expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+      { state: "cancelled", endCause },
+    ]);
+  },
+);
+
+it("restores participation and literal commands from durable restart custody", async () => {
+  const created = await createFixture("agent:main:dashboard:participation-queue");
+  await using fixture = created.fixture;
+  const cfg = structuredClone(getRuntimeConfig());
+  cfg.gateway!.roles!.definitions.participant = {
+    agents: "*",
+    scopes: ["operator.sessions.read"],
+    sessions: {
+      others: "invited",
+      maxInvitedAccess: "send",
+      invitedTools: ["read", "sessions_list"],
+      invitedPermission: "guarded",
+    },
+  };
+  setRuntimeConfigSnapshot(cfg);
+  fixture.context.getRuntimeConfig = () => cfg;
+  const participant = ensureProfileForEmail("queued-participant@example.test");
+  setUserProfileRole(participant.id, "participant");
+  const principal = await createOperatorRecoveryFixture({
+    stateDir: resolveStateDir(),
+    context: fixture.context,
+    profileId: participant.id,
+    config: cfg,
+    sessionKey: "agent:main:unrelated-principal",
+    scopes: ["operator.sessions.read"],
+    device: pairedOperator(),
+  });
+  Object.assign(fixture.client, principal.client);
+  fixture.client.internal!.operatorAccessAuthority = null;
+  await addSessionMember(fixture.scope, {
+    identityId: participant.id,
+    addedBy: created.profile.id,
+    access: "send",
+  });
+  fixture.params.message = "/stop";
+  expectStarted(await fixture.send(undefined, {}));
+  const retained = await retireOriginalInputs(fixture);
+  const rows = (await readSessionQueuedInputPage(retained.target)).rows;
+  expect(rows).toHaveLength(1);
+  expect(JSON.parse(rows[0]!.message_json)["__openclaw"]?.participationCeiling).toBeUndefined();
+  const source = decodeQueuedOperatorRecoverySource(JSON.parse(rows[0]!.origin_source_json!));
+  expect(source).toMatchObject({
+    kind: "gateway",
+    snapshot: {
+      version: 2,
+      participationCeiling: { profileId: participant.id, tools: ["read", "sessions_list"] },
+    },
+  });
+  if (source.kind !== "gateway") {
+    throw new Error("expected retained gateway source");
+  }
+  const ceiling = source.snapshot.participationCeiling;
+  dispatchInboundMessageMock.mockImplementation(async (input) => {
+    expect(input.replyOptions).toMatchObject({
+      operatorAuthority: { participationCeiling: ceiling },
+      queueModeOverride: "followup",
+    });
+    expect(input.ctx).toMatchObject({
+      CommandInterpretationSuppressed: true,
+      CommandAuthorized: false,
+    });
+    expect(input.ctx.ApprovalReviewerDeviceId).toBeUndefined();
+    await input.replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+    return {};
+  });
+  await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+  await fixture.finishDispatch();
+  expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+  expect(JSON.stringify(fixture.readTranscript())).not.toContain("participationCeiling");
+});
 
 it("retains each accepted input's scope ceiling when the same person sends through another source", async () => {
   const created = await createFixture();
@@ -151,7 +329,6 @@ it("retains each accepted input's scope ceiling when the same person sends throu
   dispatchInboundMessageMock.mockImplementation(async (input) => {
     const authority = input.replyOptions?.operatorAuthority;
     expect(authority).toBeDefined();
-    authority?.assertCurrent();
     dispatchedScopes.push([...(authority?.scopes ?? [])]);
     await input.replyOptions?.userTurnTranscriptRecorder?.persistApproved();
     return {};
@@ -159,6 +336,65 @@ it("retains each accepted input's scope ceiling when the same person sends throu
   await continueSessionQueuedInputs(fixture.context, retained.target, retained);
   await fixture.finishDispatch();
   expect(dispatchedScopes).toEqual([["operator.read", "operator.write"], ["operator.admin"]]);
+});
+
+it.each([
+  "raw restart",
+  "ownership",
+  "admission",
+  "closed entry",
+  "chat admission",
+  "before handler",
+  "after admission",
+] as const)("defers a second restart only before chat admission: %s", async (stage) => {
+  const created = await createFixture();
+  await using fixture = created.fixture;
+  expectStarted(await fixture.send());
+  const retained = await retireOriginalInputs(fixture);
+  const drain = () => {
+    markGatewayRestartDraining();
+    throw new GatewayDrainingError();
+  };
+  using restore = vi.spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery");
+  using qualify = vi.spyOn(chatSession, "qualifyChatSendSession");
+  using dispatch = vi.spyOn(inProcess, "dispatchGatewayRequestInProcess");
+  using prepare = vi.spyOn(attachments, "prepareChatSendAttachments");
+  const admit = admissionCleanup.prepareAdmittedChatSendDispatch;
+  using setup = vi.spyOn(admissionCleanup, "prepareAdmittedChatSendDispatch");
+  if (stage === "raw restart") {
+    setup.mockImplementationOnce((args) => {
+      args.runAbort.controller.abort(createAgentRunRestartAbortError());
+      return admit(args);
+    });
+  } else if (stage === "admission") {
+    restore.mockImplementationOnce(drain);
+  } else if (stage === "chat admission") {
+    qualify.mockImplementationOnce(drain);
+  } else if (stage === "closed entry") {
+    const lifetime = new GatewayRequestEntryLifetime();
+    await lifetime.sealAndJoin();
+    fixture.context.requestEntryLifetime = lifetime;
+  } else if (stage === "before handler") {
+    dispatch.mockImplementationOnce(drain);
+  } else if (stage === "after admission") {
+    prepare.mockImplementationOnce(({ respond }) => {
+      markGatewayRestartDraining();
+      respond(false, undefined, workAdmissionUnavailableError("chat.send"));
+      return Promise.resolve({ ok: false as const });
+    });
+  }
+  try {
+    await continueSessionQueuedInputs(fixture.context, retained.target, {
+      ...retained,
+      ownsInput: stage === "ownership" ? drain : undefined,
+    });
+    expect(prepare).toHaveBeenCalledTimes(stage === "after admission" ? 1 : 0);
+    expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+      { state: stage === "after admission" ? "cancelled" : "queued" },
+    ]);
+  } finally {
+    resetGatewayWorkAdmission();
+  }
 });
 
 it.each([
@@ -279,6 +515,7 @@ it("retries relinquished startup input after a post-staging authority outage exa
     "deferred startup replay",
   );
   expect(deferred.error).toMatchObject({ message: outage.message });
+  expect(deferred.retryScriptWake).toBe(false);
   expect(authority).toHaveBeenCalledOnce();
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   expect((await readSessionQueuedInputPage(retained.target)).rows).toMatchObject([
@@ -299,12 +536,35 @@ it("retries relinquished startup input after a post-staging authority outage exa
   expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
 });
 
-it.each(["missing source", "different sender", "revoked device"] as const)(
-  "cancels queued input with %s despite the sender's local administrator role",
+it.each(["allowed", "worker opening", "different sender", "revoked device"] as const)(
+  "readmits queued input through its original requester source: %s",
   async (change) => {
     const created = await createFixture();
     await using fixture = created.fixture;
-    expectStarted(await fixture.send());
+    if (change === "worker opening") {
+      const { handleTrustedInternalChatSend } =
+        await import("./server-methods/chat-send-handler.js");
+      fixture.client.internal!.agentToolCaller = {
+        agentId: "research",
+        sessionKey: "agent:research:dashboard:parent",
+        workerMessageOwner: created.profile.id,
+      };
+      expectStarted(
+        await fixture.send(
+          undefined,
+          undefined,
+          {
+            ...fixture.params,
+            systemInputProvenance: { kind: "external_user" },
+            suppressCommandInterpretation: true,
+          },
+          (request) =>
+            handleTrustedInternalChatSend(request, undefined, { stageCreatedInput: true }),
+        ),
+      );
+    } else {
+      expectStarted(await fixture.send());
+    }
     const retained = await retireOriginalInputs(fixture);
     const inputId = retained.queuedInputIds[0]!;
     if (change === "revoked device") {
@@ -314,10 +574,13 @@ it.each(["missing source", "different sender", "revoked device"] as const)(
       agentId: fixture.scope.agentId,
       path: retained.target.storePath,
     });
-    if (change === "missing source") {
-      database.db
-        .prepare("UPDATE session_pending_inputs SET origin_source_json = NULL WHERE input_id = ?")
-        .run(inputId);
+    if (change === "worker opening") {
+      const [row] = (await readSessionQueuedInputPage(retained.target)).rows;
+      expect(JSON.parse(row!.message_json)).toMatchObject({
+        __openclaw: { senderIdentity: { type: "profile", id: created.profile.id } },
+        provenance: { kind: "external_user" },
+      });
+      expect(row!.origin_source_json).toBeNull();
     } else if (change === "different sender") {
       const [row] = (await readSessionQueuedInputPage(retained.target)).rows;
       const source = decodeQueuedOperatorRecoverySource(JSON.parse(row!.origin_source_json!));
@@ -341,12 +604,15 @@ it.each(["missing source", "different sender", "revoked device"] as const)(
     }
     await continueSessionQueuedInputs(fixture.context, retained.target, retained);
     await fixture.finishDispatch();
-    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(change === "allowed" ? 1 : 0);
+    if (change === "allowed") {
+      return;
+    }
     expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
       {
         id: inputId,
         state: "cancelled",
-        ...(change === "missing source" ? { endCause: "restart-unrecoverable" } : {}),
+        ...(change === "worker opening" ? { endCause: "restart-unrecoverable" } : {}),
         ...(change === "revoked device" ? { endCause: "revoked" } : {}),
       },
     ]);
@@ -361,86 +627,79 @@ it.each(["missing source", "different sender", "revoked device"] as const)(
   },
 );
 
-it("readmits accepted delivery, reply, and runtime intent with the sender's current role", async () => {
-  const created = await createFixture();
-  const { profile } = created;
-  await using fixture = created.fixture;
-  await appendTranscriptMessage(fixture.scope, {
-    eventId: "quoted-answer",
-    message: { role: "assistant", content: "The selected earlier answer.", timestamp: 2 },
-  });
-  Object.assign(fixture.params, {
-    deliver: true,
-    originatingChannel: "discord",
-    originatingTo: "channel:queued-result",
-    originatingAccountId: "queued-account",
-    originatingThreadId: "queued-thread",
-    replyToId: "quoted-answer",
-    thinking: "high",
-    fastMode: "auto",
-    fastAutoOnSeconds: 7,
-    timeoutMs: 90_000,
-  });
-  expectStarted(await fixture.send());
-  const accepted = (await listSessionPendingInputs(fixture.scope)).items;
-  expect(accepted).toHaveLength(1);
-  const retained = await retireOriginalInputs(fixture);
-  const [row] = (await readSessionQueuedInputPage(retained.target)).rows;
-  const recoverySource = decodeQueuedOperatorRecoverySource(JSON.parse(row!.origin_source_json!));
-  const dispatched: DispatchedInput[] = [];
-  dispatchInboundMessageMock.mockImplementation(async (input) => {
-    dispatched.push(input);
-    expect(getRequesterProfile(input.ctx)?.id).toBe(profile.id);
-    await input.replyOptions?.userTurnTranscriptRecorder?.persistApproved();
-    return {};
-  });
-  const first = accepted.find((input) => input.runId === fixture.params.idempotencyKey);
-  if (!first) {
-    throw new Error("Expected accepted queued send");
-  }
-  vi.mocked(fixture.context.logGateway.warn).mockClear();
-  await continueSessionQueuedInputs(fixture.context, retained.target, retained);
-  await fixture.finishDispatch();
-  expect(fixture.context.logGateway.warn).not.toHaveBeenCalled();
-  expect(dispatched).toHaveLength(1);
-  expect(dispatched[0]?.ctx).toMatchObject({
-    OriginatingChannel: "discord",
-    OriginatingTo: "channel:queued-result",
-    AccountId: "queued-account",
-    MessageThreadId: "queued-thread",
-    ExplicitDeliverRoute: true,
-    ReplyToId: "quoted-answer",
-    ReplyToBody: "The selected earlier answer.",
-  });
-  expect(dispatched[0]?.replyOptions).toMatchObject({
-    thinkingLevelOverride: "high",
-    fastModeOverride: "auto",
-    fastModeAutoOnSecondsOverride: 7,
-    timeoutOverrideMs: 90_000,
-  });
-  // Accept the next input only after the first replay finishes, then demote its
-  // sender before readmission. Selection is owned by the durable queue, not IDs.
-  const demoted = await stageSessionPendingInput(retained.target, {
-    runId: "queued-after-demotion",
-    message: { ...first.message, idempotencyKey: "queued-after-demotion:user" },
-    recoverySource,
-    assertCurrent() {},
-  });
-  if (!demoted) {
-    throw new Error("Expected the second accepted queued input");
-  }
-  const secondCapture = await captureSessionQueuedInputsForRestart(retained.target);
-  secondCapture.preserve();
-  demoted.finish("interrupted", "restart-unrecoverable");
-  await demoted.settled?.();
-  setUserProfileRole(profile.id, "writer");
-  await continueSessionQueuedInputs(fixture.context, retained.target, retained);
-  await fixture.finishDispatch();
-  expect(dispatched).toHaveLength(1);
-  expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
-    { id: demoted.inputId, state: "cancelled", endCause: "revoked" },
-  ]);
-});
+it.each(["original route", "writer"] as const)(
+  "readmits accepted reply and runtime intent under current route permissions: %s",
+  async (mode) => {
+    const created = await createFixture();
+    const { profile } = created;
+    await using fixture = created.fixture;
+    await appendTranscriptMessage(fixture.scope, {
+      eventId: "quoted-answer",
+      message: { role: "assistant", content: "The selected earlier answer.", timestamp: 2 },
+    });
+    Object.assign(fixture.params, {
+      deliver: true,
+      originatingChannel: "discord",
+      originatingTo: "channel:queued-result",
+      originatingAccountId: "queued-account",
+      originatingThreadId: "queued-thread",
+      replyToId: "quoted-answer",
+      thinking: "high",
+      fastMode: "auto",
+      fastAutoOnSeconds: 7,
+      timeoutMs: 90_000,
+    });
+    expectStarted(await fixture.send());
+    const accepted = (await listSessionPendingInputs(fixture.scope)).items;
+    expect(accepted).toHaveLength(1);
+    const retained = await retireOriginalInputs(fixture);
+    const dispatched: DispatchedInput[] = [];
+    dispatchInboundMessageMock.mockImplementation(async (input) => {
+      dispatched.push(input);
+      expect(getRequesterProfile(input.ctx)?.id).toBe(profile.id);
+      await input.replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+      return {};
+    });
+    vi.mocked(fixture.context.logGateway.warn).mockClear();
+    if (mode !== "original route") {
+      setUserProfileRole(profile.id, "writer");
+    }
+    await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    await fixture.finishDispatch();
+    if (mode === "writer") {
+      expect(dispatched).toEqual([]);
+      expect(fixture.context.logGateway.warn).toHaveBeenCalledWith(
+        expect.stringContaining("originating route fields require admin scope"),
+      );
+      expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+        { id: accepted[0]!.id, state: "cancelled" },
+      ]);
+      return;
+    }
+    expect(fixture.context.logGateway.warn).not.toHaveBeenCalled();
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]?.ctx).toMatchObject({
+      OriginatingChannel: "discord",
+      OriginatingTo: "channel:queued-result",
+      AccountId: "queued-account",
+      MessageThreadId: "queued-thread",
+      ExplicitDeliverRoute: true,
+      ReplyToId: "quoted-answer",
+      ReplyToBody: "The selected earlier answer.",
+    });
+    expect(dispatched[0]?.replyOptions).toMatchObject({
+      thinkingLevelOverride: "high",
+      fastModeOverride: "auto",
+      fastModeAutoOnSecondsOverride: 7,
+      timeoutOverrideMs: 90_000,
+    });
+    expect(dispatched[0]?.replyOptions?.operatorAuthority?.scopes.toSorted()).toEqual([
+      "operator.admin",
+      "operator.read",
+      "operator.write",
+    ]);
+  },
+);
 
 it("publishes a retained human mention once as its freshly admitted queued principal", async () => {
   const created = await createFixture();

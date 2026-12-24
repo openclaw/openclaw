@@ -1,20 +1,15 @@
-/**
- * Prepares isolated Codex and Claude ACP wrapper commands for ACPX. The bridge
- * copies safe auth/config state into plugin-owned homes and redacts diagnostics.
- */
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { tryReadJson } from "@openclaw/fs-safe/json";
+import { resolveRuntimeWorkerEnv } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord as isConfigRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { parse as parseToml } from "smol-toml";
-import {
-  buildAdapterWrapperScript,
-  RUN_CONFIGURED_COMMAND_SENTINEL,
-} from "./adapter-wrapper-script.js";
+import { buildAdapterWrapperScript } from "./adapter-wrapper-script.js";
 import {
   CODEX_ACP_BIN,
   CODEX_ACP_PACKAGE,
@@ -22,13 +17,16 @@ import {
   OPENCLAW_CODEX_CONFIG_ARG,
 } from "./codex-adapter.js";
 import { renderIsolatedCodexConfig } from "./codex-trust-config.js";
-import { splitCommandParts, type AcpxAgentCommand } from "./command-line.js";
+import {
+  RUN_CONFIGURED_COMMAND_SENTINEL,
+  splitCommandParts,
+  type AcpxAgentCommand,
+} from "./command-line.js";
 import { resolveAcpxPluginRoot } from "./config.js";
 import type { ResolvedAcpxPluginConfig } from "./config.js";
 
 const CLAUDE_ACP_PACKAGE = "@agentclientprotocol/claude-agent-acp";
 const CLAUDE_ACP_BIN = "claude-agent-acp";
-const requireFromHere = createRequire(import.meta.url);
 
 type PackageManifest = {
   name?: unknown;
@@ -77,9 +75,10 @@ function resolvePackageBinPath(
 async function resolveInstalledAcpPackageBinPath(
   packageName: string,
   binName: string,
+  runtimeSource = import.meta.url,
 ): Promise<string | undefined> {
   try {
-    const packageJsonPath = requireFromHere.resolve(`${packageName}/package.json`);
+    const packageJsonPath = createRequire(runtimeSource).resolve(`${packageName}/package.json`);
     const manifest = await tryReadJson<PackageManifest>(packageJsonPath);
     if (manifest?.name !== packageName) {
       return undefined;
@@ -95,12 +94,14 @@ async function resolveInstalledAcpPackageBinPath(
   }
 }
 
-function buildCodexAcpWrapperScript(installedBinPath?: string): string {
+type AdapterLaunch = { standalone: boolean; installedBinPath?: string };
+
+function buildCodexAcpWrapperScript(launch: AdapterLaunch): string {
   return buildAdapterWrapperScript({
     displayName: "Codex",
     packageSpec: `${CODEX_ACP_PACKAGE}@${CODEX_ACP_PACKAGE_VERSION}`,
     binName: CODEX_ACP_BIN,
-    installedBinPath,
+    ...launch,
     stderrLogFileNamePrefix: "codex-acp-wrapper.stderr",
     openClawWrapperArgs: [OPENCLAW_CODEX_CONFIG_ARG],
     envSetup: `const codexHome = fileURLToPath(new URL("./codex-home/", import.meta.url));
@@ -194,13 +195,12 @@ if (openClawCodexConfigs.length > 0) {
   });
 }
 
-function buildClaudeAcpWrapperScript(installedBinPath?: string): string {
+function buildClaudeAcpWrapperScript(launch: AdapterLaunch): string {
   return buildAdapterWrapperScript({
     displayName: "Claude",
-    // This package is patched in OpenClaw; fallback must not float to an unpatched newer release.
     packageSpec: `${CLAUDE_ACP_PACKAGE}@${CLAUDE_ACP_PACKAGE_VERSION}`,
     binName: CLAUDE_ACP_BIN,
-    installedBinPath,
+    ...launch,
     envSetup: `const env = {
   ...process.env,
 };`,
@@ -240,25 +240,35 @@ async function prepareIsolatedCodexHome(params: {
   );
 }
 
-async function writeAdapterWrapper(
-  baseDir: string,
-  fileName: string,
-  script: string,
-): Promise<string> {
-  const wrapperPath = path.join(baseDir, fileName);
+async function writeAdapterWrapper(params: {
+  baseDir: string;
+  packageName: string;
+  binName: string;
+  runtimeSource?: string;
+  buildScript: (launch: AdapterLaunch) => string;
+}): Promise<string[]> {
+  const wrapperPath = path.join(params.baseDir, `${params.binName}-wrapper.mjs`);
+  const { BUN_BE_BUN } = resolveRuntimeWorkerEnv(pathToFileURL(wrapperPath), {});
+  const standalone = BUN_BE_BUN === "1";
+  const installedBinPath = standalone
+    ? undefined
+    : await resolveInstalledAcpPackageBinPath(
+        params.packageName,
+        params.binName,
+        params.runtimeSource,
+      );
+  const script = params.buildScript({ standalone, installedBinPath });
   await fs.writeFile(wrapperPath, script, {
     encoding: "utf8",
   });
   try {
     await fs.chmod(wrapperPath, 0o755);
-  } catch {
-    // The wrapper is invoked via `node wrapper.mjs`; executable mode is only a convenience.
-  }
-  return wrapperPath;
-}
-
-function buildWrapperCommand(wrapperPath: string, args: string[] = []): string[] {
-  return [process.execPath, wrapperPath, ...args];
+  } catch {}
+  return [
+    ...(standalone ? ["env", `BUN_BE_BUN=${BUN_BE_BUN}`] : []),
+    process.execPath,
+    wrapperPath,
+  ];
 }
 
 function isAcpPackageSpec(value: string, packageName: string): boolean {
@@ -413,13 +423,11 @@ function resolveCodexAdapterLaunch(
   if (!maintainedAdapterArgs) {
     return undefined;
   }
-  // The maintained adapter owns its CLI subcommands and forwarded Codex flags.
-  // Only the Zed package and bare legacy forms reach the migration branch above.
   return { args: maintainedAdapterArgs };
 }
 
 function buildClaudeAcpWrapperCommand(
-  wrapperPath: string,
+  wrapperCommand: string[],
   configuredCommand?: AcpxAgentCommand,
 ): AcpxAgentCommand {
   const configuredAdapterArgs = extractConfiguredAdapterArgs({
@@ -428,14 +436,14 @@ function buildClaudeAcpWrapperCommand(
     binName: CLAUDE_ACP_BIN,
   });
   if (configuredAdapterArgs) {
-    return buildWrapperCommand(wrapperPath, configuredAdapterArgs);
+    return [...wrapperCommand, ...configuredAdapterArgs];
   }
-  return configuredCommand ?? buildWrapperCommand(wrapperPath);
+  return configuredCommand ?? wrapperCommand;
 }
 
-/** Prepare ACPX agent commands and isolated auth homes for Codex/Claude adapters. */
 export async function prepareAcpxCodexAuthConfig(params: {
   pluginConfig: ResolvedAcpxPluginConfig;
+  runtimeSource?: string;
   stateDir: string;
 }): Promise<ResolvedAcpxPluginConfig> {
   const codexBaseDir = path.join(params.stateDir, "acpx");
@@ -447,31 +455,33 @@ export async function prepareAcpxCodexAuthConfig(params: {
     workspaceDir: params.pluginConfig.cwd,
     migratedConfig: codexLaunch?.migratedConfig,
   });
-  const codexBinPath = await resolveInstalledAcpPackageBinPath(CODEX_ACP_PACKAGE, CODEX_ACP_BIN);
-  const claudeBinPath = await resolveInstalledAcpPackageBinPath(CLAUDE_ACP_PACKAGE, CLAUDE_ACP_BIN);
-  const wrapperPath = await writeAdapterWrapper(
-    codexBaseDir,
-    "codex-acp-wrapper.mjs",
-    buildCodexAcpWrapperScript(codexBinPath),
-  );
-  const claudeWrapperPath = await writeAdapterWrapper(
-    codexBaseDir,
-    "claude-agent-acp-wrapper.mjs",
-    buildClaudeAcpWrapperScript(claudeBinPath),
-  );
+  const codexWrapper = await writeAdapterWrapper({
+    baseDir: codexBaseDir,
+    binName: CODEX_ACP_BIN,
+    packageName: CODEX_ACP_PACKAGE,
+    runtimeSource: params.runtimeSource,
+    buildScript: buildCodexAcpWrapperScript,
+  });
+  const claudeWrapper = await writeAdapterWrapper({
+    baseDir: codexBaseDir,
+    binName: CLAUDE_ACP_BIN,
+    packageName: CLAUDE_ACP_PACKAGE,
+    runtimeSource: params.runtimeSource,
+    buildScript: buildClaudeAcpWrapperScript,
+  });
 
   return {
     ...params.pluginConfig,
     agents: {
       ...params.pluginConfig.agents,
-      codex: buildWrapperCommand(
-        wrapperPath,
-        codexLaunch?.args ?? [
+      codex: [
+        ...codexWrapper,
+        ...(codexLaunch?.args ?? [
           RUN_CONFIGURED_COMMAND_SENTINEL,
           ...splitCommandParts(configuredCodexCommand ?? []),
-        ],
-      ),
-      claude: buildClaudeAcpWrapperCommand(claudeWrapperPath, configuredClaudeCommand),
+        ]),
+      ],
+      claude: buildClaudeAcpWrapperCommand(claudeWrapper, configuredClaudeCommand),
     },
   };
 }

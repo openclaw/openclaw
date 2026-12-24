@@ -1,3 +1,4 @@
+import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { findRetiredConfigUpgradeRequirement } from "../../commands/doctor/shared/retired-config-formats.js";
 import { isConfigReadFailure } from "../../config/io.invalid-config.js";
 import { formatConfigIssueLines } from "../../config/issue-format.js";
@@ -14,7 +15,6 @@ import {
 } from "../../logging/diagnostic-support-redaction.js";
 import { formatConcreteConfigPath } from "../../shared/dot-path.js";
 
-/** Display facts do not replace the typed cause used by cleanup and recovery. */
 export function resolveUpdateOwnershipFailure(
   cause: unknown,
 ): { message: string; nextAction: string; failureFacts: UpdateFailureFact[] } | undefined {
@@ -35,7 +35,7 @@ export function resolveUpdateOwnershipFailure(
     ? "Gateway ownership could not be verified."
     : "Gateway maintenance is busy.";
   const nextAction = ownershipUnverified
-    ? "If the recorded holder has stopped, run `openclaw gateway recover-lock` to inspect it before retrying."
+    ? "Stop the recorded Gateway through its service manager or container, then retry."
     : "Wait for the active Gateway or maintenance operation to finish, or stop the Gateway through its service manager before retrying.";
   return {
     message: `Update refused: ${message} ${nextAction}`,
@@ -50,7 +50,6 @@ export function resolveUpdateOwnershipFailure(
   };
 }
 
-/** Keep validation fields separate from diagnostics that can contain rejected secret values. */
 export function createUpdateConfigFailure(
   snapshot: ConfigFileSnapshot,
   cause?: unknown,
@@ -79,25 +78,42 @@ export function createUpdateConfigFailure(
       },
     );
   }
+  const sourceIssue = snapshot.issues.find((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID");
   const issues = snapshot.issues.map((issue) => ({
     path: issue.pathSegments?.length
       ? formatConcreteConfigPath(issue.pathSegments)
       : issue.path || "<root>",
-    message: publicConfigIssueMessage(issue),
+    message:
+      issue.errorCode === "CONFIG_SOURCE_INVALID"
+        ? issue.source
+          ? "Configuration file syntax error"
+          : "Configuration include error"
+        : publicConfigIssueMessage(issue),
+    localMessage: /^Unrecognized keys?: /u.test(issue.message)
+      ? issue.message
+      : publicConfigIssueMessage(issue),
   }));
-  const retired = findRetiredConfigUpgradeRequirement(
-    snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
-  );
+  const retired = sourceIssue
+    ? undefined
+    : findRetiredConfigUpgradeRequirement(
+        snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
+      );
   const includeOwnedLegacyRoster =
     snapshot.agentRosterIncludeOwned === true &&
     snapshot.legacyIssues.some(
       (issue) => issue.path === "agents.list" || issue.path === "agents.entries",
     );
-  // Automatic legacy repair never rewrites included files, and the installed
-  // version's Doctor does not know these fields are retired.
   const includedLegacy =
     (snapshot.includedPaths?.length ?? 0) > 0 && snapshot.legacyIssues.length > 0;
+  const sourceNextAction =
+    sourceIssue &&
+    `${sanitizeTerminalText(sourceIssue.message)}. ${
+      sourceIssue.source
+        ? `Fix the syntax error in ${sanitizeTerminalText(sourceIssue.source)}`
+        : `Fix the $include entries in ${sanitizeTerminalText(snapshot.path)} and the files it includes`
+    }, then rerun the update.`;
   const nextAction =
+    sourceNextAction ??
     retired?.nextAction ??
     (includeOwnedLegacyRoster
       ? "Doctor cannot safely rewrite this include-owned legacy roster. Back up the root config, included files, and persisted state, then temporarily consolidate the original legacy config into one openclaw.json. Preserve roster order, legacy markers, environment and secret references, and configured path meanings. Run `openclaw doctor --fix` or retry the update; after repair and `openclaw config validate` succeed, split the repaired config back into includes and validate again. See https://docs.openclaw.ai/gateway/doctor/config-migrations#agent-roster-migration."
@@ -110,7 +126,13 @@ export function createUpdateConfigFailure(
       retired
         ? "Update refused: configuration contains retired fields that current Doctor cannot migrate."
         : `Update refused: configuration is invalid at ${snapshot.path}.`,
-      ...formatConfigIssueLines(issues, "-", { normalizeRoot: true }),
+      ...(sourceIssue
+        ? []
+        : formatConfigIssueLines(
+            issues.map(({ path, localMessage: message }) => ({ path, message })),
+            "-",
+            { normalizeRoot: true },
+          )),
       nextAction,
     ].join("\n"),
     {

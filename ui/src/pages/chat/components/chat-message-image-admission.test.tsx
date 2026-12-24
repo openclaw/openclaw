@@ -1,12 +1,14 @@
 /* @vitest-environment jsdom */
 
+import { getByRole } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { flush } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { stubManualIntersectionObserver } from "./chat-media-observer.test-support.ts";
 import { resolveAssistantAttachmentAvailability } from "./chat-message-attachment-availability.ts";
 import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
 import { MessageImages, type MessageImagesProps } from "./chat-message-images-solid.tsx";
@@ -43,35 +45,9 @@ beforeEach(() => {
   container = document.body.appendChild(document.createElement("div"));
   onMediaChange = vi.fn();
   disconnectMedia = new Set();
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class implements IntersectionObserver {
-      readonly root = null;
-      readonly rootMargin = "240px 0px";
-      readonly scrollMargin = "0px";
-      readonly thresholds = [0];
-      private readonly targets = new Set<Element>();
-      constructor(private readonly callback: IntersectionObserverCallback) {}
-      observe(target: Element) {
-        this.targets.add(target);
-        intersections.push(() => {
-          if (this.targets.has(target)) {
-            // SAFETY: The viewport owner reads only target and isIntersecting.
-            this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this);
-          }
-        });
-      }
-      unobserve(target: Element) {
-        this.targets.delete(target);
-      }
-      disconnect() {
-        this.targets.clear();
-      }
-      takeRecords() {
-        return [];
-      }
-    },
-  );
+  stubManualIntersectionObserver((_, notify) => {
+    intersections.push(() => notify(true));
+  });
   stubObjectUrls();
 });
 
@@ -231,13 +207,12 @@ it.each(["render", "click"] as const)(
     await vi.advanceTimersByTimeAsync(0);
     expect(fetch).toHaveBeenCalledTimes(1);
     if (trigger === "render") {
-      // Claim the elapsed retry before its queued timer runs.
       vi.setSystemTime(Date.now() + 5_000);
       onMediaChange();
     } else {
-      const retry = container.querySelector<HTMLButtonElement>("button");
-      expect(retry?.textContent).toContain("Retry");
-      retry?.click();
+      const retry = getByRole(container, "button", { name: "Retry" });
+      expect(retry.textContent?.trim()).toBe("Retry");
+      retry.click();
     }
     await vi.advanceTimersByTimeAsync(0);
     expect(fetch).toHaveBeenCalledTimes(2);
@@ -252,7 +227,11 @@ it("replaces failed native images with unavailable cards and offers local retry"
     "fetch",
     vi.fn(async () => Response.json({ available: true })),
   );
-  const remote = { url: "https://images.example.test/missing.png", alt: "Remote image" };
+  const remote = {
+    url: "https://images.example.test/missing.png",
+    alt: "Remote image",
+    fileName: "remote.png",
+  };
   const local = { url: `/tmp/${crypto.randomUUID()}.png`, alt: "Local image" };
   draw([remote, local]);
   intersections[0]!();
@@ -276,10 +255,16 @@ it("replaces failed native images with unavailable cards and offers local retry"
   );
   expect(card?.textContent).toContain("Couldn’t load this image. Try again.");
   expect(container.querySelector('img[alt="Local image"]')).toBeNull();
-  expect(container.querySelectorAll(".chat-image-action")).toHaveLength(1);
-  for (const [index, frame] of [...container.querySelectorAll(".chat-image-frame")].entries()) {
-    const retry = frame.querySelector<HTMLButtonElement>(".chat-assistant-attachment-card__retry");
-    expect(retry?.textContent?.trim()).toBe("Retry");
+  await waitForSolid(() =>
+    expect(container.querySelectorAll(".chat-image-action")).toHaveLength(1),
+  );
+  for (const [index, frame] of container
+    .querySelectorAll<HTMLElement>(".chat-image-frame")
+    .entries()) {
+    const retry = getByRole(frame, "button", {
+      name: index === 0 ? "Retry remote.png" : "Retry Local image",
+    });
+    expect(retry.textContent?.trim()).toBe("Retry");
     expect(frame.querySelector(".chat-assistant-attachment-card a")).toBeNull();
     if (index === 0) {
       expect(frame.querySelector(".chat-image-actions")).toBeNull();
@@ -293,7 +278,7 @@ it("replaces failed native images with unavailable cards and offers local retry"
     );
   }
 
-  card!.querySelector<HTMLButtonElement>(".chat-assistant-attachment-card__retry")!.click();
+  getByRole(container, "button", { name: "Retry remote.png" }).click();
   flush();
   const retried = container.querySelector<HTMLImageElement>('img[alt="Remote image"]');
   expect(retried?.getAttribute("src")).toBe(remote.url);
@@ -382,7 +367,7 @@ it("retries signed artifact downloads without forwarding gateway or requester cr
   expect(resolveArtifactDownload).toHaveBeenCalledTimes(2);
   expect(fetch).toHaveBeenCalledTimes(2);
   for (const [requestUrl, init] of fetch.mock.calls) {
-    expect(requestUrl).toBe(`${ticketedUrl.replace(/\/full(?=\?)/u, "/thumbnail")}&v=4&width=480`);
+    expect(requestUrl).toBe(`${ticketedUrl.replace(/\/full(?=\?)/u, "/thumbnail")}&v=5&width=480`);
     const headers = new Headers(init?.headers);
     expect(headers.has("Authorization")).toBe(false);
     expect(headers.has("x-openclaw-requester-session-key")).toBe(false);
@@ -445,8 +430,6 @@ it("keeps an artifact-only viewer rendition alive when its inline tile rerenders
   expect(signal.aborted).toBe(false);
 
   draw([{ ...image }], { ...options });
-  // Reopening reacquires the inline rendition with the same pane subscriber
-  // while the earlier viewer request is still pending.
   imageButton().click();
   await vi.advanceTimersByTimeAsync(0);
   expect(signal.aborted).toBe(false);
@@ -758,8 +741,6 @@ describe("message attachment availability", () => {
       "mediaTicket=original",
     );
 
-    // A background tab resumes after its scheduled refresh, then a second pane
-    // mounts after expiry while that late renewal is still in flight.
     vi.setSystemTime(startedAt + 59_000);
     first.draw();
     expect(fetchMock).toHaveBeenCalledTimes(2);

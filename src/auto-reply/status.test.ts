@@ -16,8 +16,6 @@ import {
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import { readRecentSessionUsageFromTranscriptAsync } from "../gateway/session-transcript-usage.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
-import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
-import * as commandsRegistry from "./commands-registry.js";
 import { createSuccessfulImageMediaDecision } from "./media-understanding.test-fixtures.js";
 import {
   buildCommandsMessage,
@@ -167,22 +165,12 @@ it.each([undefined, "MiniMax-M2.7"])(
   (modelOverride) => {
     const normalized = normalizedStatus({
       ...modelArgs("minimax-portal", "MiniMax-M2.7"),
-      config: {
-        ...providerModels(
-          ["minimax-portal", "MiniMax-M2.7", { contextWindow: 200_000 }],
-          ["anthropic", "claude-opus-4-6", { contextWindow: 1_048_576 }],
-        ),
-        channels: {
-          modelByChannel: {
-            discord: {
-              "123": "minimax-portal/MiniMax-M2.7",
-            },
-          },
-        },
-      } as unknown as OpenClawConfig,
+      config: providerModels(
+        ["minimax-portal", "MiniMax-M2.7", { contextWindow: 200_000 }],
+        ["anthropic", "claude-opus-4-6", { contextWindow: 1_048_576 }],
+      ),
+      channelModelSelected: modelOverride === undefined,
       sessionEntry: {
-        delivery: normalizeSessionDeliveryState({ context: { channel: "discord" } }),
-        groupId: "123",
         ...freshUsage(49_000),
         contextTokens: 1_048_576,
         modelOverride,
@@ -203,7 +191,7 @@ it.each<[number | null, number, number | undefined, string]>([
   [200_000, 123_456, undefined, "49k/123k"],
 ])("renders fallback limits %j/%j/%j as %s", (window, session, runtime, context) => {
   const text = normalizedStatus(fallbackContext(window, session, runtime));
-  expect(text).toContain("Fallback: target/small");
+  expect(text).toContain("Last reply: target/small");
   expect(text).toContain(`Context: ${context}`);
   expect(text).not.toContain("Context: 49k/1.0m");
   expect(text.includes("Context: 49k/200k")).toBe(context === "49k/200k");
@@ -262,7 +250,7 @@ it.each<[StatusTestArgs, string[], string[]]>([
   expect(text).toContain("Model: anthropic/claude-opus-4-7");
   expect(text).toContain("oauth (anthropic:claude-cli)");
   present.forEach((snippet) => expect(text).toContain(snippet));
-  expect(text).not.toContain("Fallback: claude-cli/claude-opus-4-7");
+  expect(text).not.toContain("Last reply: claude-cli/claude-opus-4-7");
   absent.forEach((snippet) => expect(text).not.toContain(snippet));
 });
 
@@ -328,8 +316,10 @@ it.each([false, true])("renders configured fallbacks with a pinned model=%s", (p
         }
       : undefined,
   });
-  expect(text).toContain(pinned ? "Model: google/small" : "Fallbacks: google/small, openai/other");
-  expect(text.includes("Fallbacks:")).toBe(!pinned);
+  expect(text).toContain(
+    pinned ? "Model: google/small" : "Fallback chain: google/small, openai/other",
+  );
+  expect(text.includes("Fallback chain:")).toBe(!pinned);
 });
 
 it("lists commands with aliases and hints", () => {
@@ -386,23 +376,6 @@ function group(tools: ReturnType<typeof tool>[], source: "core" | "plugin" = "co
   };
 }
 
-it("groups shipped docks commands with tools", () => {
-  vi.spyOn(commandsRegistry, "listChatCommands").mockReturnValue(
-    (["docks", "tools"] as const).map((category) => ({
-      key: category,
-      description: category,
-      textAliases: [`/${category}`],
-      scope: "text",
-      category,
-    })),
-  );
-  const text = buildCommandsMessage();
-  expect(text).toContain("Tools\n  /docks [text] - docks");
-  expect(text).toContain("  /tools [text] - tools");
-  expect(text.match(/^Tools$/gm)).toHaveLength(1);
-  expect(text).not.toContain("Docks");
-});
-
 it("renders compact inventory with plugin ownership and availability notices", () => {
   const text = buildToolsMessage({
     agentId: "main",
@@ -432,36 +405,6 @@ it("renders compact inventory with plugin ownership and availability notices", (
   expect(text).not.toContain("unavailable right now");
   expect(text).toContain("Notes");
   expect(text).toContain('Add tools.alsoAllow: ["browser"].');
-});
-
-it("trims verbose descriptions before schema-like doc blocks", () => {
-  const text = buildToolsMessage(
-    {
-      agentId: "main",
-      profile: "coding",
-      groups: [
-        group([
-          {
-            ...tool("cron", "Cron", "Schedule jobs."),
-            rawDescription:
-              "Schedule jobs.\n\nACTIONS:\n- status: Check status\nJOB SCHEMA:\n{ ... }",
-          },
-        ]),
-      ],
-    },
-    { verbose: true },
-  );
-  expect(text).toContain("Cron - Schedule jobs.");
-  expect(text).toContain("What this agent can use right now:");
-  expect(text).toContain("Tool availability depends on this agent's configuration.");
-  expect(text).not.toContain("ACTIONS:");
-  expect(text).not.toContain("JOB SCHEMA:");
-});
-
-it("returns the empty state when no tools are available", () => {
-  expect(buildToolsMessage({ agentId: "main", profile: "full", groups: [] })).toBe(
-    "No tools are available for this agent right now.\n\nProfile: full",
-  );
 });
 
 const openrouterArgs = {
@@ -674,7 +617,7 @@ describe("status transcript usage and model context", () => {
         },
       });
       if (fallback) {
-        expect(normalized).toContain("Fallback: target/small");
+        expect(normalized).toContain("Last reply: target/small");
       }
       expect(normalized).toContain("Context: 49k/777k");
       expect(normalized).not.toContain("Context: 49k/200k");

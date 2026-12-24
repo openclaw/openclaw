@@ -7,7 +7,6 @@ import { wrapSqliteWorkerError } from "./sqlite-worker-error.js";
 
 declare module "node:sqlite" {
   interface StatementSync {
-    /** Node 26.8+ supports finalization; older supported runtimes omit this method. */
     close?(): void;
     [Symbol.dispose]?(): void;
   }
@@ -29,7 +28,6 @@ const preparedMutations = resolveGlobalSingleton(
     >(),
 );
 
-/** The writer certifies one default-ABORT statement without triggers or native callbacks. */
 export function withSqlitePreparedNativeMutation<T>(
   database: DatabaseSync,
   prepare: () => void,
@@ -50,12 +48,10 @@ export function withSqlitePreparedNativeMutation<T>(
   }
 }
 
-/** Only the native begin callback may consume the pending autocommit receipt. */
 export function isPreparingSqliteNativeMutation(database: DatabaseSync): boolean {
   return preparedMutations.get(database)?.phase === "preparing";
 }
 
-/** Execution custody is not evidence of COMMIT or complete authority write-set coverage. */
 export function hasPendingSqliteNativeExecution(database: DatabaseSync): boolean {
   return (pending.get(database) ?? 0) > 0;
 }
@@ -82,7 +78,6 @@ const iteratorFinalizer = new FinalizationRegistry<Set<IteratorLifetime>>((lifet
   }
 });
 
-// Finalizer holdings must not share a closure with the statement or its bound methods.
 function createIteratorLifetime(
   active: Set<IteratorLifetime>,
   activeIterators: Set<IteratorLifetime>,
@@ -118,10 +113,10 @@ const bindingMutation: SqliteNativeMutation = {
   temporaryTableSchemaChange: false,
   dataChange: false,
   temporaryWriteTables: undefined,
+  mayReplaceRows: false,
   control: undefined,
 };
 
-/** Dispose callbacks may refuse close; native custody expires only after SQLite has closed. */
 export function observeSqliteNativeClose(database: DatabaseSync, onClose: () => void): void {
   for (const method of ["close", Symbol.dispose] as const) {
     if (typeof database[method] !== "function") {
@@ -147,11 +142,9 @@ function callStatement<Result>(
   },
   bindings: [(SQLInputValue | Record<string, SQLInputValue>)?, ...SQLInputValue[]],
 ): Result {
-  // Preserve native validation of invalid arguments, including explicit undefined.
   return Reflect.apply(method, undefined, bindings);
 }
 
-/** Native callbacks can mutate from any SQL, including SELECT and retained prepared statements. */
 export function observeSqliteNativeOperations(
   database: DatabaseSync,
   native: NativeSqlite,
@@ -214,8 +207,6 @@ export function observeSqliteNativeOperations(
       succeeded = true;
       return result;
     } catch (error) {
-      // The certified statement uses ABORT semantics. I/O and unknown failures
-      // retain the ordinary conservative receipt and crash-recovery behavior.
       noEffect = Boolean(
         prepared &&
         (prepared.phase === "preparing" ||
@@ -247,7 +238,9 @@ export function observeSqliteNativeOperations(
     );
   database.prepare = (...prepareArgs) => {
     const statement = native.DatabaseSync.prototype.prepare.call(database, ...prepareArgs);
-    const mutation = classifySqliteMutation(prepareArgs[0], "statement");
+    let mutation: SqliteNativeMutation | undefined;
+    const resolveMutation = () =>
+      (mutation ??= classifySqliteMutation(statement.sourceSQL, "statement"));
     const run = Object.hasOwn(statement, "run") ? statement.run.bind(statement) : undefined;
     const get = Object.hasOwn(statement, "get") ? statement.get.bind(statement) : undefined;
     const all = Object.hasOwn(statement, "all") ? statement.all.bind(statement) : undefined;
@@ -261,7 +254,6 @@ export function observeSqliteNativeOperations(
         return operation();
       }
       const previous = [...active];
-      // A failed reset leaves its old cursor conservatively pending until reuse or close.
       const result = operation();
       for (const lifetime of previous) {
         if (kind === "return") {
@@ -275,17 +267,15 @@ export function observeSqliteNativeOperations(
     const wrap =
       <Result>(resolve: () => Parameters<typeof callStatement<Result>>[0]) =>
       (...bindings: Parameters<typeof callStatement<Result>>[1]): Result =>
-        execute(() => reset(() => callStatement(resolve(), bindings)), mutation);
+        execute(() => reset(() => callStatement(resolve(), bindings)), resolveMutation());
     statement.run = wrap(() => run ?? native.StatementSync.prototype.run.bind(statement));
     statement.get = wrap(() => get ?? native.StatementSync.prototype.get.bind(statement));
     statement.all = wrap(() => all ?? native.StatementSync.prototype.all.bind(statement));
     statement.iterate = (...bindings) => {
       if (!registered) {
-        // Iterator collection alone does not reset a still-reachable native statement.
         iteratorFinalizer.register(statement, active);
         registered = true;
       }
-      // Native iterate resets and binds immediately, but does not step until next().
       const rows = execute(
         () =>
           reset(() =>
@@ -303,7 +293,6 @@ export function observeSqliteNativeOperations(
       const nativeNext = rows.next;
       // oxlint-disable-next-line typescript/unbound-method -- Wrappers pass the native receiver unchanged.
       const nativeReturn = rows.return;
-      // Completed native iterators can restart or reset a successor on older Node bindings.
       let terminal: ReturnType<typeof nativeNext> | undefined;
       rows.next = function (this: typeof rows, ...args) {
         if (terminal && this === reference.deref() && database.isOpen) {
@@ -316,7 +305,7 @@ export function observeSqliteNativeOperations(
           lifetime.finished = false;
           active.add(lifetime);
         }
-        lifetime.observed ??= begin(mutation, "iterate");
+        lifetime.observed ??= begin(resolveMutation(), "iterate");
         activeIterators.add(lifetime);
         const result = nativeNext.apply(this, args);
         if (result.done) {

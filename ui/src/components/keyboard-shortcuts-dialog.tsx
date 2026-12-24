@@ -12,7 +12,7 @@ import {
 import { t } from "../lib/reactive/i18n.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { defineSolidBridge } from "../lib/solid-bridge.ts";
-import { Icon } from "./solid/icon.tsx";
+import { DialogHeader } from "./solid/dialog-header.tsx";
 import { KeyboardShortcut } from "./solid/kbd.tsx";
 import "./keyboard-shortcuts-dialog.css";
 import "./modal-dialog.tsx";
@@ -96,8 +96,6 @@ const KEYBOARD_SHORTCUT_SECTIONS = [
   ]),
 ] as const satisfies readonly KeyboardShortcutSection[];
 
-// Both the chat composer and the new-session page submit on the same
-// chatSendShortcut preference, so their displayed chords swap together.
 const SEND_PREFERENCE_ENTRY_IDS = new Set(["sendMessage", "startNewSession"]);
 
 function resolveKeyboardShortcutSections(
@@ -129,8 +127,7 @@ function resolveKeyboardShortcutSections(
                   SEND_PREFERENCE_ENTRY_IDS.has(entry.id)
                 ? keyboardShortcutEntry(entry.id, KEYBOARD_SHORTCUT_COMBOS.modifiedEnter)
                 : sendShortcut === "modifier-enter" && entry.id === "startNewSessionBackground"
-                  ? // Send owns the modified chord, so Shift selects the background start.
-                    keyboardShortcutEntry(entry.id, KEYBOARD_SHORTCUT_COMBOS.approveAlways)
+                  ? keyboardShortcutEntry(entry.id, KEYBOARD_SHORTCUT_COMBOS.approveAlways)
                   : entry,
         ),
     ),
@@ -147,7 +144,6 @@ export const KeyboardShortcutsDialog = defineSolidBridge<DialogProps, DialogMeth
   "openclaw-keyboard-shortcuts-dialog",
   (props, host) => {
     const close = (event: Event) => {
-      // Removal owns focus restoration; do not also queue the modal's close callback.
       event.preventDefault();
       host.isOpen = false;
     };
@@ -181,7 +177,6 @@ export const KeyboardShortcutsDialog = defineSolidBridge<DialogProps, DialogMeth
       event.preventDefault();
       event.stopPropagation();
       host.isOpen = false;
-      // Release modal ownership and restore focus before navigation focuses the composer.
       await host.updateComplete;
       if (
         host.isConnected &&
@@ -200,16 +195,12 @@ export const KeyboardShortcutsDialog = defineSolidBridge<DialogProps, DialogMeth
           onModal-cancel={close}
           onKeyDown={(event) => void handleKeydown(event)}
         >
-          <div class="dialog">
-            <header class="header">
-              <h2>{t("shortcutsOverlay.title")}</h2>
-              <button class="close" type="button" aria-label={t("common.close")} onClick={close}>
-                <span aria-hidden="true">
-                  <Icon name="x" />
-                </span>
-              </button>
-            </header>
-            <div class="body">
+          <div class="oc-dialog">
+            <DialogHeader
+              title={t("shortcutsOverlay.title")}
+              onClose={() => (host.isOpen = false)}
+            />
+            <div class="oc-dialog__body">
               <For each={resolveKeyboardShortcutSections(props.sendShortcut)}>
                 {(section) => (
                   <section>

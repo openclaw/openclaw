@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -8,10 +8,15 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { UserProfileAuthLink } from "../../state/user-model-accounts.js";
+import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "../openclaw-id/tunnel-principal.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import {
   setupModelAccountConnectTest,
   prepareUserProfileSelectionAuthority,
+  prepareUserProfileRolePolicyAuthority,
   listUserProfileAuthLinks,
   listUserModelAccounts,
   readUserModelAccountSummary,
@@ -76,11 +81,9 @@ describe("users model-account control plane", () => {
       await rpc("users.listModelAccounts", { profileId: "profile-other" }),
     ).toHaveBeenCalledWith(false, undefined, expect.objectContaining({ code: "FORBIDDEN" }));
     expect(listUserModelAccounts).not.toHaveBeenCalled();
-    expect(await rpc("users.listAuthLinks", { profileId: "profile-other" })).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "FORBIDDEN" }),
-    );
+    expectRpcError(await rpc("users.listAuthLinks", { profileId: "profile-other" }), {
+      code: "FORBIDDEN",
+    });
     expect(listUserProfileAuthLinks).not.toHaveBeenCalled();
 
     const admin = createClient("profile-admin", ["operator.admin"]);
@@ -119,11 +122,9 @@ describe("users model-account control plane", () => {
         authProfileId: "personal:profile-other:saved",
       });
 
-      expect(await rpc(method, { ...params, profileId: "profile-other" })).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: "FORBIDDEN" }),
-      );
+      expectRpcError(await rpc(method, { ...params, profileId: "profile-other" }), {
+        code: "FORBIDDEN",
+      });
       expect(prepareUserProfileSelectionAuthority).not.toHaveBeenCalled();
       expect(runAuth).not.toHaveBeenCalled();
       expect(writes).toEqual([]);
@@ -171,9 +172,9 @@ describe("users model-account control plane", () => {
   it("orders pending selection before disconnect without cancelling a newer sign-in", async ({
     signal,
   }) => {
-    const lookupEntered = createDeferredCore();
+    const lookupEntered = createTestCheckpoint();
     const releaseLookup = createDeferredCore<{ provider: string; authProfileId: string }>();
-    const unlinkEntered = createDeferredCore();
+    const unlinkEntered = createTestCheckpoint();
     const authProfileId = "personal:profile-1:saved";
     readUserModelAccountSummary.mockImplementationOnce(() => {
       lookupEntered.resolve();
@@ -187,24 +188,18 @@ describe("users model-account control plane", () => {
     });
     const selecting = rpc("users.selectModelAccount", { authProfileId });
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          lookupEntered.promise,
-          selecting,
-          "Selection completed before its account lookup",
-        ),
+      await lookupEntered.waitBefore(
+        selecting,
+        "Selection completed before its account lookup",
         signal,
       );
       const disconnecting = rpc("users.unlinkAuthProfile", {
         profileId: "profile-1",
         provider: "openai",
       });
-      await withinTest(
-        awaitGateBeforeSettlement(
-          unlinkEntered.promise,
-          disconnecting,
-          "Disconnect completed before reaching the service",
-        ),
+      await unlinkEntered.waitBefore(
+        disconnecting,
+        "Disconnect completed before reaching the service",
         signal,
       );
       const newerFlow = await startFlow();
@@ -324,23 +319,16 @@ describe("users model-account control plane", () => {
   it("keeps failed manual attachments from changing a default or cancelling its sign-in", async () => {
     const flow = await startFlow();
     const params = { profileId: "profile-1", authProfileId: "openai:shared" };
-    expect(await rpc("users.linkAuthProfile", params)).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "FORBIDDEN" }),
-    );
+    expectRpcError(await rpc("users.linkAuthProfile", params), { code: "FORBIDDEN" });
     const admin = createClient("profile-admin", ["operator.admin"]);
-    expect(
+    expectRpcError(
       await rpc("users.linkAuthProfile", { ...params, authProfileId: "missing" }, admin),
-    ).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
+      {
         code: "INVALID_REQUEST",
-        message: expect.stringContaining("openclaw models auth login"),
-      }),
+        message: expect.stringContaining("sign the account in first"),
+      },
     );
-    expect(
+    expectRpcError(
       await rpc(
         "users.linkAuthProfile",
         {
@@ -349,13 +337,10 @@ describe("users model-account control plane", () => {
         },
         admin,
       ),
-    ).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
+      {
         code: "INVALID_REQUEST",
         message: expect.stringContaining("your personal account list"),
-      }),
+      },
     );
     expect(setUserProfileAuthLink).not.toHaveBeenCalled();
     expect(await status(flow)).toMatchObject({ status: "pending" });
@@ -384,58 +369,77 @@ describe("users model-account control plane", () => {
         self.invalidated = true;
       }
       release.resolve([]);
-      expect(await reading).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: kind === "changed links" ? "UNAVAILABLE" : "FORBIDDEN" }),
-      );
+      expectRpcError(await reading, {
+        code: kind === "changed links" ? "UNAVAILABLE" : "FORBIDDEN",
+      });
     },
   );
 });
 
-it("uses membership for administrator account access, not the profile default", async () => {
-  const config: OpenClawConfig = {
-    gateway: {
-      roles: {
-        default: "reader",
-        definitions: {
-          admin: {
-            scopes: ["operator.admin"],
-            agents: "*" as const,
-            sessions: { others: "write" as const },
-          },
-          reader: {
-            scopes: ["operator.read"],
-            agents: "*" as const,
-            sessions: { others: "none" as const },
+it("uses the canonical profile role for administrator access, not the membership label", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const { captureResidentUserProfileAccess } = await vi.importActual<
+      typeof import("../../state/user-profile-list.js")
+    >("../../state/user-profile-list.js");
+    prepareUserProfileRolePolicyAuthority.mockImplementation(async (reference) => {
+      const access = captureResidentUserProfileAccess(reference);
+      const profile = access.assertCurrent();
+      return {
+        profileId: profile.id,
+        role: profile.role,
+        githubLogin: profile.githubLogin,
+        isCurrent: () => access.assertCurrent().role === profile.role,
+      };
+    });
+    const profile = ensureProfileForEmail("account-admin@example.test");
+    setUserProfileRole(profile.id, "admin");
+    const config: OpenClawConfig = {
+      gateway: {
+        roles: {
+          default: "reader",
+          definitions: {
+            admin: {
+              scopes: ["operator.admin"],
+              agents: "*" as const,
+              sessions: { others: "write" as const },
+            },
+            reader: {
+              scopes: ["operator.read"],
+              agents: "*" as const,
+              sessions: { others: "none" as const },
+            },
           },
         },
       },
-    },
-  };
-  setConfig(config);
-  setRuntimeConfigSnapshot(config);
-  let principal = {
-    kind: "member" as const,
-    peerKey: `iroh:${"ab".repeat(32)}`,
-    accountId: "account-admin",
-    role: "admin",
-  };
-  setOpenClawIdTunnelPrincipalLookup(() => principal);
-  const admin = createClient("profile-admin", ["operator.admin"]);
-  admin.internal = { openclawIdPrincipal: principal };
-  listUserModelAccounts.mockReturnValue({ accounts: [] });
-  try {
-    expect(
-      await rpc("users.listModelAccounts", { profileId: "profile-other" }, admin),
-    ).toHaveBeenCalledWith(true, { profileId: "profile-other", accounts: [], links: [] });
-    principal = { ...principal, role: "reader" };
+    };
+    setConfig(config);
+    setRuntimeConfigSnapshot(config);
+    const principal = {
+      kind: "member" as const,
+      peerKey: `iroh:${"ab".repeat(32)}`,
+      accountId: "account-admin",
+      role: "reader",
+    };
+    setOpenClawIdTunnelPrincipalLookup(() => principal);
+    const admin = createClient(profile.id, ["operator.admin"]);
     admin.internal = { openclawIdPrincipal: principal };
-    expect(
-      await rpc("users.listModelAccounts", { profileId: "profile-other" }, admin),
-    ).toHaveBeenCalledWith(false, undefined, expect.objectContaining({ code: "FORBIDDEN" }));
-  } finally {
-    setOpenClawIdTunnelPrincipalLookup(undefined);
-    clearRuntimeConfigSnapshot();
-  }
+    listUserModelAccounts.mockReturnValue({ accounts: [] });
+    try {
+      const response = await rpc("users.listModelAccounts", { profileId: "profile-other" }, admin);
+      expect(response).toHaveBeenCalledWith(true, {
+        profileId: "profile-other",
+        accounts: [],
+        links: [],
+      });
+      setUserProfileRole(profile.id, "reader");
+      listUserModelAccounts.mockClear();
+      expect(
+        await rpc("users.listModelAccounts", { profileId: "profile-other" }, admin),
+      ).toHaveBeenCalledWith(false, undefined, expect.objectContaining({ code: "FORBIDDEN" }));
+    } finally {
+      setOpenClawIdTunnelPrincipalLookup(undefined);
+      clearRuntimeConfigSnapshot();
+    }
+    expect(listUserModelAccounts).not.toHaveBeenCalled();
+  });
 });

@@ -84,6 +84,7 @@ additive change. v1-draft accepts only `ed25519`.
 | MembershipSnapshot | claw_id, seq, binding_seq, owner_devices[{device_pub, caps}], owner_peer_keys, members[], protocols, issued_at | K_gw of the verified binding             | n/a (a mirror of current state, never an authority)            |
 | InviteRedemption   | claw_id, invite_id, account_id, device_pub, peer_key, label, proof, requested_at                               | the invitee's own D_I (self-signed)      | n/a                                                            |
 | RootReset          | claw_id, new_root_pub, binding_seq, issued_at                                                                  | K_gw of the binding being replaced       | n/a (owner reset on the machine, enrollment.md)                |
+| ClawUnlink         | claw_id, binding_seq                                                                                           | K_gw of the current binding              | n/a (unlinking on the machine, enrollment.md)                  |
 
 `root_epoch` is the constant 1 (`ROOT_EPOCH`); any other value is `malformed`. There is no
 RootRotation statement and no root epoch: a root is replaced only by an owner reset on the
@@ -150,7 +151,10 @@ removing each other: the kit decides).
 
 Other verifiers: `verifyMembershipSnapshot` (signed by the binding's K_gw, same claw),
 `verifyInviteRedemptionSignature` (self-signed by device_pub), `verifyRootResetSignature`
-(signed by the binding's K_gw, same claw) and `verifyRootReset` (below).
+(signed by the binding's K_gw, same claw), `verifyRootReset` (below), `verifyClawUnlink`
+(signed by the current binding's K_gw, same claw, exactly the current binding_seq: lower is
+`rollback`, higher `not_yet_valid`) and `verifyClawUnlinkForPin` (signed by the pinned K_gw,
+pinned claw, binding_seq not below the pin's; enrollment.md, "Unlinking a claw").
 
 Failure codes (stable; callers match codes, never detail text): `malformed`,
 `bad_signature`, `wrong_signer`, `not_an_owner`, `missing_capability`, `caps_escalation`,
@@ -226,7 +230,7 @@ nothing else. There are no certificate chains and no list of revoked keys.
 Device keys are per claw origin, so the same browser holds a different D and W at each claw;
 removing "a device" applies to the claw it is removed from.
 
-The Control UI says this before it signs: "Your devices" (account menu) shows who approved each
+The Control UI says this before it signs: "Signed-in devices" (account menu) shows who approved each
 device and names the devices that will lose access with the one being revoked. A removed device
 can come back only with the recovery kit or a fresh approval from a current owner device. This
 browser cannot revoke itself from the Control UI.
@@ -263,14 +267,14 @@ steps 2-4 under the pinned root (`reset.previous_root_pub`) and names that same 
 3. It names the served root (`root_mismatch`), which differs from the previous one
    (`reset_mismatch`).
 4. The served binding is signed by that root (`wrong_signer`, `bad_signature`), for the same claw
-   and hostname (`wrong_claw`, `host_mismatch`), with the same K_srv and K_gw and the reset's
+   and hostname (`wrong_claw`, `host_mismatch`), with the same K_srv, a new K_gw and the reset's
    binding_seq (`reset_mismatch`).
 
 Any failure is reported as `root_mismatch` (the detail names the step), so a forged reset
 still shows the substitution warning. `owner_reset` is not a pass: the client dials nothing,
 stores nothing, and offers to set the browser up again with the new kit. It proves only that
-whoever holds the K_gw this browser already verified changed the root, which is what owner
-reset means.
+the previously pinned K_gw vouched for the root change. Discovery must separately check
+the owner account's code before publication.
 
 The K_gw must come from the pin, not from the descriptor: the previous binding is signed only by
 the old root, and a reset is often done because that root's kit leaked. With the old kit alone,
@@ -292,8 +296,8 @@ Discovery's snapshot (`getSnapshot`, untrusted):
 1. Verify the snapshot under the binding's K_gw (`verifyMembershipSnapshot`).
 2. A verified snapshot names a higher binding_seq than the binding it verified under ->
    `snapshot_ahead`, and nothing of it is stored: only R-signed bindings raise the binding_seq
-   high-water. A re-bind always replaces K_gw, so an honest K_gw never names a binding beyond
-   its own; a stolen one must not be able to retire every binding a client can still verify.
+   high-water. Re-bind and owner reset both replace K_gw. An honest K_gw never names a binding
+   beyond its own; a stolen one must not be able to retire every binding a client can still verify.
 3. A binding below the highest binding_seq this client verified -> `stale_binding`. This is
    how a replaced server key is retired: the new binding's higher binding_seq, not a
    revocation list. A replayed old binding the client never saw replaced is still refused by
@@ -342,7 +346,10 @@ the vector claw's current owner devices (`owners`, the allowlist device signatur
 against), valid statements with their signing input in hex, invalid statements with the expected
 error code (and anchor when not the default), and pin checks (fresh pin, rollback,
 substitution, host mismatch, a new root, an owner reset vouched for by the pinned K_gw, one
-whose RootReset K_gw did not sign, and a genuine reset seen by a pin without `k_gw`).
+whose RootReset K_gw did not sign, and a genuine reset seen by a pin without `k_gw`), and
+unlink pin checks (`unlink_pins`: the pinned K_gw, a later binding, a forged signer, a pin
+without `k_gw`, another claw, an older binding, a bad signature, a signature under another
+type's domain).
 
 Regenerate after an intentional change:
 
@@ -373,6 +380,8 @@ node --import ./scripts/tsx.mjs -e 'const { buildStatementVectors } = await impo
   (process-model.md).
 - New statement type `RootReset`, signed by K_gw: owner reset on the machine replaces the
   spec's root rotation (enrollment.md, "Owner reset").
+- New statement type `ClawUnlink`, signed by K_gw: unlinking a claw on its machine
+  (enrollment.md, "Unlinking a claw").
 
 ## Node-only statements and membership
 

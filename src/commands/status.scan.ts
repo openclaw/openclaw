@@ -1,5 +1,3 @@
-// Human `status --all` and JSON status use their dedicated command paths.
-
 import { withProgress } from "../cli/progress.js";
 import type { StatusGatewayProbeBudget } from "./status.gateway-probe-budget.js";
 import { executeStatusScanFromOverview } from "./status.scan-execute.ts";
@@ -28,7 +26,7 @@ export async function scanStatus(
         includeChannelSetupRuntimeFallback: isDetailedScan,
         fetchGitUpdate: isDetailedScan,
         includeRegistryUpdate: isDetailedScan,
-        includeAdvertisedControlUiLinks: true,
+        textOverview: true,
         progress,
         labels: {
           loadingConfig: "Loading config…",

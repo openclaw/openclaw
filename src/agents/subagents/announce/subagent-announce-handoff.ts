@@ -5,7 +5,7 @@ import type { GatewayToolCallerReceiptAdmission } from "../../tools/gateway-call
 
 type SubagentSettleToolPolicyBatch = {
   sourceSessionKeys: readonly string[];
-  /** The settle owner retains batch, requester-incarnation, and revocation authority. */
+  requesterCwd?: string;
   isCurrent: () => boolean;
   receiptAdmission?: GatewayToolCallerReceiptAdmission;
 };
@@ -14,6 +14,7 @@ export type TrustedSubagentCompletionHandoff = {
   kind: "subagent-completion";
   sourceSessionKey: string;
   sourceSessionId?: string;
+  oneShotSourceRevision?: string;
   targetSessionKey: string;
   targetSessionId: string;
   provider: string;
@@ -24,6 +25,7 @@ export type TrustedSubagentCompletionHandoff = {
 export type SubagentCompletionToolHandoffRegistration = {
   sourceSessionKey: string;
   sourceSessionId?: string;
+  oneShotSourceRevision?: string;
   targetSessionKey: string;
   targetSessionId: string;
   idempotencyKey: string;
@@ -50,7 +52,6 @@ export function resolveExactSubagentCompletionEvent(params: {
     : undefined;
 }
 
-/** Identifies the delivery-only turn that hands a completed subagent result to its requester. */
 export function isSubagentAnnounceCompletionHandoff(params: {
   inputProvenance?: InputProvenance;
   internalEvents?: AgentInternalEvent[];
@@ -69,7 +70,6 @@ export function isSubagentAnnounceCompletionHandoff(params: {
   );
 }
 
-/** Verify that a consumed in-process handoff still matches this exact model attempt. */
 export function isTrustedSubagentCompletionHandoffForRun(params: {
   handoff?: TrustedSubagentCompletionHandoff;
   inputProvenance?: InputProvenance;

@@ -64,6 +64,12 @@ describe("Reef worker outbound composition", () => {
   afterAll(resetFlowStoresForTests);
 
   const send = (id: string) => flow.send("alice", "private coordination", { messageId: id });
+  const resend = (target = flow) => target.send("alice", "private coordination");
+  const reviewRecords = () => getReefReviewOperationState(stores.reviews)!.store;
+  async function legacyRecord(digest: string) {
+    const current = await reviewRecords().lookup(digest);
+    return { review: current!.review };
+  }
   async function requestReview() {
     const id = prepareReefMessageId();
     classify.classify.mockResolvedValueOnce({ ...allow, decision: "review" });
@@ -88,7 +94,6 @@ describe("Reef worker outbound composition", () => {
       transferList,
     ) {
       const commands: unknown[] = [];
-      // Decode before the native transfer detaches the sender's command buffer.
       if (isRecord(message) && message.type === "execute" && message.input instanceof Uint8Array) {
         const command: unknown = deserialize(message.input);
         commands.push(isRecord(command) ? command.type : "invalid command");
@@ -160,7 +165,6 @@ describe("Reef worker outbound composition", () => {
     ["wrong model", allow.model, { ...allow, model: "other-2026-07-12" }, "guard_failure"],
     ["floating model", "mock-latest", { ...allow, model: "mock-latest" }, "guard_failure"],
     ["wrong policy", allow.model, { ...allow, policyVersion: "v2" }, "guard_failure"],
-    // The external guard boundary must reject a structurally invalid adapter result.
     ["unknown decision", allow.model, { ...allow, decision: "maybe" }, "guard_failure"],
   ] as const)(
     "refuses %s before recording delivery or dispatching",
@@ -258,17 +262,91 @@ describe("Reef worker outbound composition", () => {
     ]);
   });
 
-  it("refuses removal and reapproval with identical keys while classification is pending", async () => {
-    classify.classify.mockImplementationOnce(async () => {
-      await trusted.remove("alice");
-      await trusted.set("alice", peerTrust(peer));
+  it("does not use an approval decided after the friend was removed and re-paired with the same keys", async () => {
+    const { id, digest } = await requestReview();
+    await trusted.remove("alice");
+    await trusted.set("alice", peerTrust(peer));
+    await stores.reviews.decide(digest, true);
+    await expect(send(id)).rejects.toSatisfy(isPermanentReefOutboundRejection);
+    classify.classify.mockResolvedValueOnce({ ...allow, decision: "review" });
+    await expect(resend()).rejects.toMatchObject({ reviewOutcome: "pending" });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await trusted.readOutboundDelivery("alice", id)).toBeUndefined();
+  });
+
+  it("asks again for a legacy-format approval and delivers the new approval once after recreating the flow", async () => {
+    const { id, digest } = await requestReview();
+    await reviewRecords().register(digest, await legacyRecord(digest));
+    await stores.reviews.decide(digest, true);
+    classify.classify.mockResolvedValue({ ...allow, decision: "review" });
+    await expect(resend(makeFlow())).rejects.toMatchObject({ reviewOutcome: "pending" });
+    const [fresh] = await stores.reviews.list();
+    expect(fresh?.id).not.toBe(id);
+    await stores.reviews.decide(fresh!.approvalDigest, true);
+    expect(await resend(makeFlow())).toBe(fresh!.id);
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(
+      (await trusted.readOutboundDelivery("alice", fresh!.id))?.delivery.recipient,
+    ).toMatchObject({
+      ed25519PublicKey: peer.signing.publicKey,
+    });
+    expect(await trusted.readOutboundDelivery("alice", id)).toBeUndefined();
+  });
+
+  it("does not replay a sent approval left in legacy format after its delivery is consumed", async () => {
+    const { id, digest } = await requestReview();
+    const legacy = await legacyRecord(digest);
+    await stores.reviews.decide(digest, true);
+    expect(await resend()).toBe(id);
+    await reviewRecords().register(digest, { ...legacy, approved: true });
+    expect(await (await trusted.readOutboundDelivery("alice", id))!.consume()).toBe("consumed");
+    await expect(send(id)).rejects.toSatisfy(isPermanentReefOutboundRejection);
+    classify.classify.mockResolvedValueOnce({ ...allow, decision: "review" });
+    await expect(resend()).rejects.toMatchObject({ reviewOutcome: "pending" });
+    const [fresh] = await stores.reviews.list();
+    expect(fresh?.id).not.toBe(id);
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it("delivers one approval once when a normal resend races its saved-ID retry", async () => {
+    const { id, digest } = await requestReview();
+    await stores.reviews.decide(digest, true);
+    const classifying = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let started = 0;
+    classify.classify.mockImplementation(async () => {
+      if (++started === 2) {
+        classifying.resolve();
+      }
+      await release.promise;
       return allow;
     });
-    await expect(flow.send("alice", "private coordination")).rejects.toThrow(
-      "changed trust before dispatch",
-    );
-    expect(fetcher).not.toHaveBeenCalled();
+    const runs = [resend(), send(id)];
+    await Promise.race([classifying.promise, ...runs.map((run) => run.catch(() => {}))]);
+    release.resolve();
+    const results = await Promise.allSettled(runs);
+    expect(results.filter((result) => result.status === "fulfilled")).toEqual([
+      { status: "fulfilled", value: id },
+    ]);
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(await trusted.readOutboundDelivery("alice", id)).toBeDefined();
   });
+
+  it.each<Verdict>([allow, { ...allow, decision: "review" }])(
+    "refuses removal and reapproval with identical keys while a $decision verdict is pending",
+    async (verdict) => {
+      classify.classify.mockImplementationOnce(async () => {
+        await trusted.remove("alice");
+        await trusted.set("alice", peerTrust(peer));
+        return verdict;
+      });
+      await expect(flow.send("alice", "private coordination")).rejects.toThrow(
+        "changed trust before dispatch",
+      );
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(await stores.reviews.list()).toEqual([]);
+    },
+  );
 
   it("refuses a committed binding's effect when a sanctioned mutation invalidates its receipt", async () => {
     const result = await flow

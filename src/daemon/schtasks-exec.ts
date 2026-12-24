@@ -9,7 +9,6 @@ import { SCHTASKS_TIMEOUT_MS } from "./schtasks-budget.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
 
-/** Runs Windows schtasks with a bounded timeout and normalized process results. */
 export async function execSchtasks(
   args: string[],
 ): Promise<{ stdout: string; stderr: string; code: number }> {
@@ -27,7 +26,6 @@ export async function execSchtasks(
       : result.termination !== "exit"
         ? `schtasks ${operation} terminated before confirmed completion`
         : "";
-  // A timed-out schtasks process remains a failure for service fallback logic.
   return {
     stdout: result.stdout,
     stderr: [timeoutDetail, result.stderr].filter(Boolean).join("\n"),
@@ -35,7 +33,6 @@ export async function execSchtasks(
   };
 }
 
-/** schtasks.exe discards the HRESULT; COM preserves it without parsing translated diagnostics. */
 export async function execScheduledTaskEnabledChange(
   taskName: string,
   enabled: boolean,

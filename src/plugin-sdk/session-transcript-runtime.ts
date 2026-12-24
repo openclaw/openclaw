@@ -65,7 +65,10 @@ import type { PluginNotice } from "../shared/plugin-notice.js";
 import { PLUGIN_NOTICE_KIND } from "../shared/transcript-only-openclaw-assistant.js";
 import type { AgentMessage } from "./agent-core.js";
 import { projectSessionTranscriptAppendOptions } from "./session-transcript-append-options.js";
-import { withProjectedSessionTranscriptWriteLock } from "./session-transcript-lock-runtime.js";
+import {
+  withProjectedSessionTranscriptWriteLock,
+  type SessionTranscriptWriteLockParams,
+} from "./session-transcript-lock-runtime.js";
 import {
   formatSessionTranscriptMemoryHitKey,
   parseSessionTranscriptMemoryHitKey,
@@ -84,12 +87,36 @@ import {
   isDeliveryMirrorAssistantMessage,
 } from "./session-transcript-mirror-correlation.js";
 
+export async function filterAnsweredChannelHistory(
+  params: Parameters<
+    typeof import("../channels/inbound-event/session-transcript-context.runtime.js").filterAnsweredChannelHistory
+  >[0],
+) {
+  const runtime = await import("../channels/inbound-event/session-transcript-context.runtime.js");
+  return runtime.filterAnsweredChannelHistory(params);
+}
+
+export async function shouldRecoverSessionContextRecord(
+  params: Parameters<
+    typeof import("../channels/inbound-event/session-transcript-context.runtime.js").shouldRecoverSessionContextRecord
+  >[0],
+): Promise<boolean> {
+  const runtime = await import("../channels/inbound-event/session-transcript-context.runtime.js");
+  return runtime.shouldRecoverSessionContextRecord(params);
+}
+
 export type {
   TranscriptEntryAnchor,
   TranscriptTurnAdmission,
 } from "../config/sessions/session-accessor.js";
+export { markDirectChannelUserMessage } from "../sessions/channel-input-origin.js";
 export { scopeCommandTranscriptId } from "../config/sessions/command-transcript.js";
 export { hasPromptImageInput } from "../media/prompt-image-input.js";
+export {
+  withSessionTranscriptWrite,
+  type SessionTranscriptWriteContext,
+  type SessionTranscriptWriteLockParams,
+} from "./session-transcript-lock-runtime.js";
 export {
   readSessionTranscriptCatalogPage,
   readSessionTranscriptCatalogTitleAsync,
@@ -128,13 +155,11 @@ export type {
   SessionTranscriptReadParams,
 };
 
-/** Compose prepared owner assertions; unprepared SDK callbacks retain native transaction visibility. */
 export function composeSessionTranscriptWriteAssertion(
   sources: readonly (SessionSourceAssertion | undefined)[],
   check?: (assertSources: () => void) => void,
 ): SessionSourceAssertion {
   return composeSessionSourceAssertion(sources.map(captureExternalSessionCommitGuard), check, {
-    // A plugin's wrapper remains opaque even when all of its children are prepared.
     hasOpaqueCheck: check !== undefined,
     preparedCheck: (assertSources) => assertSources(),
   });
@@ -148,11 +173,6 @@ export type { SessionTranscriptReplayGroup };
 export type SessionTranscriptReplayGroupsParams = SessionTranscriptTargetParams &
   SessionTranscriptReplaySelection;
 
-/**
- * Read canonical active-branch users and their adjacent runtime/system-update carriers.
- * Results follow requested ID order (duplicates once); absent, non-user, and fenced IDs are omitted.
- * The uncompressed source-byte budget includes carriers and rejects the entire read on overflow.
- */
 export async function readSessionTranscriptReplayGroups(
   params: SessionTranscriptReplayGroupsParams,
 ): Promise<SessionTranscriptReplayGroup[]> {
@@ -163,7 +183,6 @@ export async function readSessionTranscriptReplayGroups(
   return withSessionTranscriptDeltaReader(scope, (reader) => reader.replayGroups(selection));
 }
 
-/** Persists a successful yield's private context through the admitted session writer. */
 export async function appendSessionYieldContext(
   params: SessionTranscriptTargetParams & {
     config?: OpenClawConfig;
@@ -187,46 +206,28 @@ export async function appendSessionYieldContext(
   }
 }
 
-/** Scoped target and bounds for one raw generation-aware transcript page. */
 export type SessionTranscriptRawDeltaParams = SessionTranscriptTargetParams &
   SessionTranscriptRawDeltaLimits;
 export type { SessionTranscriptRawDeltaResult };
 
-/** Scoped target, bounds, and fresh-cursor start for one active-path visible-message page. */
 export type SessionTranscriptVisibleMessageDeltaParams = Pick<
   SessionTranscriptTargetParams,
   "agentId" | "sessionId" | "sessionKey" | "storePath"
 > &
   SessionTranscriptVisibleMessageDeltaLimits;
 
-/** Generation-aware outcome for one bounded visible-message read. */
 export type SessionTranscriptVisibleMessageDeltaResult =
   | {
       kind: "page";
-      /** Opaque cursor positioned after the last returned visible message. */
       cursor: string;
-      /** Ordered active-path message entries selected for this page, oldest first. */
       entries: SessionTranscriptMessageEntry[];
-      /** True when another visible message remains after this page. */
       hasMore: boolean;
-      /** First unread event size when it cannot fit under maxBytes. */
       requiredBytes?: number;
-      /** Stored JSONL bytes represented by entries. */
       serializedBytes: number;
     }
   | {
       kind: "reset";
-      /** Fresh opaque cursor; it begins where the read's `start` mode selects. */
       cursor: string;
-      /**
-       * Stable discontinuity that invalidated the supplied cursor:
-       * `anchor_missing` (the last returned entry left the active path, for example
-       * after a branch change or rewrite), `anchor_moved` (it changed position),
-       * `generation_mismatch` (the transcript was replaced), `invalid_cursor`
-       * (malformed or altered), `scope_mismatch` (another agent or session), or
-       * `session_reset` (reset-window cursors only: a newer same-session reset
-       * closed the window being drained).
-       */
       reason:
         | "anchor_missing"
         | "anchor_moved"
@@ -239,24 +240,13 @@ export type SessionTranscriptVisibleMessageDeltaResult =
   | { kind: "missing" };
 
 export type SessionTranscriptMessageEntry = {
-  /** Stable transcript event id for this message entry. */
   entryId: string;
-  /** Parent id after active-branch normalization; null when this is a visible root. */
   parentId: string | null;
-  /**
-   * Ordered read metadata, not a resumable cursor. Delta reads report the one-based
-   * active-path message ordinal; full reads report the original transcript line.
-   */
   seq: number;
-  /** Agent message payload as persisted by the runtime. */
   message: AgentMessage;
-  /** Convenience mirror of message.role. */
   role: AgentMessage["role"];
-  /** Entry timestamp recorded by the transcript store, when present. */
   createdAt?: string;
-  /** Message idempotency key, when the persisted message has one. */
   idempotencyKey?: string;
-  /** Entry id this message replaced when a transcript rewrite re-appended it. */
   supersedesEntryId?: string;
 };
 
@@ -288,21 +278,15 @@ export type SessionTranscriptStrictMessageAppendResult<TMessage> =
 
 export type SessionTranscriptAssistantMirrorAppendParams = SessionTranscriptReadParams & {
   config?: OpenClawConfig;
-  /** A plugin notice keeps the row out of model replay; clients may render its data natively. */
   deliveryMirror?: SessionTranscriptDeliveryMirror | PluginNotice;
   expectedLifecycleRevision?: string;
   expectedWriterRunId?: string;
   idempotencyKey?: string;
-  /** Producing run for queued finals; correlation still requires matching stored text. */
   sourceRunId?: string;
   mediaUrls?: string[];
   signal?: AbortSignal;
   text?: string;
   updateMode?: SessionTranscriptUpdateMode;
-};
-
-export type SessionTranscriptWriteLockParams = SessionTranscriptTargetParams & {
-  config?: TranscriptMessageAppendOptions<unknown>["config"];
 };
 
 export type SessionTranscriptWriteLockContext = {
@@ -311,34 +295,14 @@ export type SessionTranscriptWriteLockContext = {
   ) => Promise<TranscriptMessageAppendResult<TMessage> | undefined>;
   publishUpdate: (update?: TranscriptUpdatePayload) => Promise<void>;
   readEvents: () => Promise<SessionTranscriptEvent[]>;
-  /** Exact-key facts from this captured transcript; never another session or store. */
   readMessageFacts: SessionTranscriptWriteLockAccessorContext["readMessageFacts"];
   target: SessionTranscriptTarget;
-};
-
-/** Optimistic transcript operations; each accepted append commits independently. */
-export type SessionTranscriptWriteContext = Omit<
-  SessionTranscriptWriteLockContext,
-  "appendMessage"
-> & {
-  appendMessage: <TMessage>(
-    options: Omit<
-      LockedTranscriptMessageAppendOptions<TMessage>,
-      | "config"
-      | "prepareMessageAfterIdempotencyCheck"
-      | "prepareMessageAfterIdempotencyCheckAsync"
-      | "beforeFreshMessageCommit"
-    >,
-  ) => Promise<TranscriptMessageAppendResult<TMessage> | undefined>;
 };
 
 type SessionTranscriptMirrorAppendResult =
   | { ok: true; messageId: string }
   | Extract<SessionTranscriptAppendResult, { ok: false }>;
 
-/**
- * Resolves the public identity for a transcript without returning its file path.
- */
 export async function resolveSessionTranscriptIdentity(
   params: SessionTranscriptReadParams,
 ): Promise<SessionTranscriptIdentity> {
@@ -352,10 +316,6 @@ export async function resolveSessionTranscriptIdentity(
   };
 }
 
-/**
- * Resolves the public target for transcript operations without exposing the
- * current storage path as identity.
- */
 export async function resolveSessionTranscriptTarget(
   params: SessionTranscriptTargetParams,
 ): Promise<SessionTranscriptTarget> {
@@ -365,16 +325,12 @@ export async function resolveSessionTranscriptTarget(
   };
 }
 
-/**
- * Reads transcript events by public session identity instead of file path.
- */
 export async function readSessionTranscriptEvents(
   params: SessionTranscriptTargetParams,
 ): Promise<SessionTranscriptEvent[]> {
   return await loadTranscriptEvents(bindSessionTranscriptStoreScope(params));
 }
 
-/** Reads one bounded raw page; the opaque cursor survives append and resets after replacement. */
 export async function readSessionTranscriptRawDelta(
   params: SessionTranscriptRawDeltaParams,
 ): Promise<SessionTranscriptRawDeltaResult> {
@@ -390,10 +346,6 @@ export async function readSessionTranscriptRawDelta(
   );
 }
 
-/**
- * Reads one bounded active-path page that resumes appends and resets after discontinuities.
- * `start: "reset-window"` begins fresh cursors at the latest reset's retained tail.
- */
 export async function readSessionTranscriptVisibleMessageDelta(
   params: SessionTranscriptVisibleMessageDeltaParams,
 ): Promise<SessionTranscriptVisibleMessageDeltaResult> {
@@ -426,12 +378,6 @@ export async function readSessionTranscriptVisibleMessageDelta(
   };
 }
 
-/**
- * Reads visible transcript message entries by scoped identity.
- *
- * This is a branch-safe message projection over the current full transcript
- * read. `seq` is ordered read metadata, not a resumable cursor.
- */
 export async function readVisibleSessionTranscriptMessageEntries(
   params: SessionTranscriptTargetParams,
 ): Promise<SessionTranscriptMessageEntry[]> {
@@ -440,9 +386,6 @@ export async function readVisibleSessionTranscriptMessageEntries(
   );
 }
 
-/**
- * Reads the latest persisted assistant text by scoped identity.
- */
 export async function readLatestAssistantTextByIdentity(
   params: SessionTranscriptTargetParams,
 ): Promise<LatestAssistantTranscriptText | undefined> {
@@ -450,9 +393,6 @@ export async function readLatestAssistantTextByIdentity(
   return readLatestTranscriptAssistantTextAsync(scope);
 }
 
-/**
- * Appends a delivery-mirror assistant message through the SQLite transcript accessor.
- */
 export async function appendAssistantMirrorMessageByIdentity(
   params: SessionTranscriptAssistantMirrorAppendParams,
 ): Promise<SessionTranscriptMirrorAppendResult> {
@@ -491,7 +431,6 @@ export async function appendAssistantMirrorMessageByIdentity(
     if (params.sessionId && currentEntry.sessionId !== params.sessionId) {
       return { ok: false, reason: "session changed", code: "session-rebound" };
     }
-    // A plugin notice is identified by its data, not its text, so it never folds into a match.
     const latestEquivalentAssistantId =
       !params.idempotencyKey &&
       params.deliveryMirror?.kind !== PLUGIN_NOTICE_KIND &&
@@ -513,7 +452,6 @@ export async function appendAssistantMirrorMessageByIdentity(
       const authored = createAssistantMirrorMessage({ text: params.text ?? "" });
       let sourceAssistantMessageId: string | undefined;
       if (facts.existingIdempotencyKeys.has(key)) {
-        // Keep the writer's original correlation while normal append still checks the payload.
         const stored = facts.messagesByIdempotencyKey.get(key);
         const marker = isRecord(stored) ? stored.openclawDeliveryMirror : undefined;
         if (isRecord(marker) && typeof marker.sourceAssistantMessageId === "string") {
@@ -586,11 +524,6 @@ export async function appendAssistantMirrorMessageByIdentity(
   });
 }
 
-/**
- * Appends an already-canonical transcript message by scoped transcript target.
- * Media-bearing user turns use ordered `message.__openclaw.media` facts; this
- * low-level API does not infer deprecated top-level Media* projections.
- */
 export async function appendSessionTranscriptMessageByIdentity<TMessage>(
   params: SessionTranscriptAppendMessageParams<TMessage>,
 ): Promise<TranscriptMessageAppendResult<TMessage> | undefined> {
@@ -600,14 +533,12 @@ export async function appendSessionTranscriptMessageByIdentity<TMessage>(
   );
 }
 
-/** Appends one message while preserving distinct suppression and session-rebind outcomes. */
 export async function appendSessionTranscriptMessageByIdentityStrict<TMessage>(
   params: SessionTranscriptAppendMessageParams<TMessage> & {
     runId?: string;
     updateMode?: SessionTranscriptUpdateMode;
     /** @deprecated Use preparation.prepareMessage outside the transaction. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
     prepareMessageAfterIdempotencyCheck?: (message: TMessage) => TMessage | undefined;
-    /** Awaited after duplicate detection; undefined suppresses a fresh append. */
     prepareMessageAfterIdempotencyCheckAsync?: (message: TMessage) => Promise<TMessage | undefined>;
   },
 ): Promise<SessionTranscriptStrictMessageAppendResult<TMessage>> {
@@ -687,10 +618,6 @@ export async function appendSessionTranscriptMessageByIdentityStrict<TMessage>(
   return result ? { kind: "result", result } : { kind: "suppressed" };
 }
 
-/**
- * Atomically appends one ordered, already-hooked message group. Preparation and
- * normalization finish before SQLite begins; this is the canonical future harness seam.
- */
 export async function appendSessionTranscriptMessagesByIdentity<TMessage>(
   params: SessionTranscriptAppendMessagesParams<TMessage>,
 ): Promise<TranscriptMessageAppendResult<TMessage>[]> {
@@ -701,12 +628,6 @@ export async function appendSessionTranscriptMessagesByIdentity<TMessage>(
   });
 }
 
-/**
- * Publishes a transcript update by scoped transcript target.
- * `update.assistantItemIds` retires exact native display occurrences only after
- * their row commits. It is internal provenance, not terminal/run authorization,
- * and must be omitted for independently owned commentary and async rows.
- */
 export async function publishSessionTranscriptUpdateByIdentity(
   params: SessionTranscriptTargetParams & { update?: TranscriptUpdatePayload },
 ): Promise<void> {
@@ -725,20 +646,6 @@ export async function withSessionTranscriptWriteLock<T>(
   return await withProjectedSessionTranscriptWriteLock(params, run, (context) => context);
 }
 
-/** Runs ordered optimistic writes; captured transcript versions fence later mutations. */
-export async function withSessionTranscriptWrite<T>(
-  params: SessionTranscriptWriteLockParams,
-  run: (context: SessionTranscriptWriteContext) => Promise<T> | T,
-): Promise<T> {
-  return await withProjectedSessionTranscriptWriteLock(
-    params,
-    run,
-    (context) => context,
-    "sequence",
-  );
-}
-
-/** Copies only the marker's known fields; caller objects may carry more. */
 function projectDeliveryMirrorMarker(
   marker: SessionTranscriptDeliveryMirror | PluginNotice,
 ): Record<string, unknown> {

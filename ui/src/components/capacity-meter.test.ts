@@ -38,7 +38,6 @@ it("resizes filled pips while preserving retained slots", () => {
 });
 
 it.each([
-  // total, available, unavailable, filled pips, bar width, tone
   [8, 8, false, 0, undefined, "accent"],
   [8, 5, false, 3, undefined, "accent"],
   [8, 0, false, 8, undefined, "warn"],

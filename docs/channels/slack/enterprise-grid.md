@@ -8,17 +8,12 @@ title: "Slack Enterprise Grid"
 sidebarTitle: "Enterprise Grid"
 ---
 
-Install once at the organization level, then set workspace-qualified policy keys.
-
 ## Enterprise Grid org-wide installs
 
-One Slack account can receive messages and interactions from every workspace
-covered by an Enterprise Grid org-wide installation. Choose direct Socket Mode
-or HTTP Request URLs; relay mode is not supported for enterprise accounts. Both
-least-privilege manifests below enable the Enterprise message, mention,
-reaction, pin, channel-created, and channel-renamed event paths, immediate
-replies, listener-owned status reactions, Slack interactivity for Block Kit
-actions and modal submissions, and the single `/openclaw` slash command.
+One Slack account can serve every workspace covered by an Enterprise Grid
+org-wide installation. Use Socket Mode or HTTP Request URLs; relay mode is not
+supported. OpenClaw detects an org installation from the token, so there is no
+setting for it.
 
 ### Socket Mode
 
@@ -88,10 +83,8 @@ actions and modal submissions, and the single `/openclaw` slash command.
 
 Have an Enterprise Grid Org Admin or Org Owner approve the app, install it at
 the organization level, and choose the workspaces the installation covers.
-Confirm that the app is available in every intended workspace before starting
-OpenClaw. Generate an app-level token with `connections:write` for Socket Mode,
-then copy the bot token from the org installation. Configure the account that
-uses the org-installed bot token:
+Generate an app-level token with `connections:write` for Socket Mode,
+then copy the bot token from the org installation:
 
 ```json5
 {
@@ -106,7 +99,7 @@ uses the org-installed bot token:
       allowFrom: ["*"],
       groupPolicy: "allowlist",
       channels: {
-        C0123456789: { requireMention: true },
+        "team:T0123456789:channel:C0123456789": { requireMention: true },
       },
     },
   },
@@ -115,9 +108,8 @@ uses the org-installed bot token:
 
 ### HTTP Request URLs
 
-Use HTTP mode when the Gateway has a public HTTPS endpoint and does not open a
-Socket Mode connection. Replace the example URL with the Gateway's public
-`webhookPath` URL (default `/slack/events`):
+HTTP mode needs a public HTTPS endpoint. Replace the example URL with the
+Gateway's public `webhookPath` URL (default `/slack/events`):
 
 ```json
 {
@@ -218,100 +210,47 @@ the enterprise account with the same Request URL path:
 }
 ```
 
-For each selected workspace, open it in Slack's web app and copy the `T...`
-workspace ID from `https://app.slack.com/client/T.../...`. Use that workspace ID
-with the channel's `C...` ID in every qualified policy key, as shown above.
+### Workspace-qualified IDs
 
-At startup, OpenClaw uses Slack `auth.test` to detect whether the token belongs
-to a workspace installation or an Enterprise Grid org-wide installation. No
-installation-mode setting is required. Slack remains the source of truth for
-which workspaces have granted the installation; OpenClaw then applies the
-configured channel, user, DM, and mention policies to each delivered event.
-Enterprise installs default `allowBots` to `true`, with the same channel access,
-mention, bot-room authorization, and loop-prevention rules as workspace installs.
-Set `allowBots: false` on the account or channel to disable bot-triggered turns.
-OpenClaw retains the org installation's `auth.test` `user_id` and `bot_id` to
-ignore its own messages.
+Slack IDs can repeat across workspaces, so org installs name both. Copy the `T...`
+workspace ID from `https://app.slack.com/client/T.../...` in Slack's web app.
 
-Enterprise support accepts direct Socket Mode or HTTP message, mention,
-membership, reaction, pin, channel-created, channel-renamed, Block Kit action,
-modal, and configured shortcut and slash-command payloads plus
-workspace-qualified outbound messages and presence polling. Add any shortcuts to the app manifest's
-`features.shortcuts` list; OpenClaw accepts their callback IDs through the same
-interaction path. The manifest examples register the single `/openclaw`
-command; native command mode still requires the administrator-managed command
-entries described in
+| Setting                                               | Accepted forms                                                                                                          |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `channels` keys                                       | `team:<team-id>:channel:<channel-id>` or `"*"`                                                                          |
+| `dm.groupChannels`                                    | `team:<team-id>:channel:<channel-id>` only                                                                              |
+| `mentionPatterns.allowIn`, `mentionPatterns.denyIn`   | `team:<team-id>:channel:<channel-id>` only                                                                              |
+| `allowFrom`, `reactionAllowlist`, per-channel `users` | `<user-id>`, `slack:<user-id>`, `user:<user-id>`, `team:<team-id>:user:<user-id>`, or `"*"`                             |
+| `toolsBySender`                                       | `id:<sender-id>`, `channel:slack:<sender-id>`, or `"*"`; bot IDs such as `id:B0123456789` work                          |
+| Route bindings                                        | `match.teamId` without a peer, or a peer ID of `team:<team-id>:channel:<channel-id>` or `team:<team-id>:user:<user-id>` |
+| Send targets                                          | `team:<team-id>:channel:<channel-id>` or `team:<team-id>:user:<user-id>`                                                |
+
+- An unqualified user ID matches that user in every workspace.
+- Names, slugs, emails, and lowercase or shortened IDs fail startup. So do bare
+  channel IDs, the prefixes `slack:`, `group:`, and `mpim:` on channel keys, and
+  `dangerouslyAllowNameMatching`.
+- Run `openclaw doctor --fix` to migrate unprefixed `toolsBySender` IDs.
+- Tool actions inside a Slack conversation use that workspace. Scheduled or
+  proactive sends need a qualified target; bare IDs are rejected. Heartbeats to an
+  owner can resolve a bare user ID.
+- `member-info` and `emoji-list` work only from a Slack conversation.
+
+DM policies work as in a workspace install. A pairing approval applies only to
+the workspace it came from.
+
+### Supported features
+
+Messages, mentions, slash commands, shortcuts, buttons, modals, reactions, pins,
+[action tools](/channels/slack/access-control#actions-and-gates), and presence
+polling work. Native approvals work for requests that start in Slack. Add shortcuts to `features.shortcuts` in the manifest.
+For more than the single `/openclaw` command, see
 [Optional native slash commands](/channels/slack/manifest-and-scopes#optional-native-slash-commands).
-Relay mode, channel-ID-change events, App Home, Agent
-and Assistant lifecycle events, configured ACP bindings, and runtime
-current-conversation bindings remain unavailable for an enterprise account.
-Static agent route bindings are supported when a binding without a peer
-specifies `match.teamId`, or a peer ID uses
-`team:<team-id>:channel:<channel-id>` or
-`team:<team-id>:user:<user-id>`.
-Slack-native approvals that originate from a delivered, workspace-qualified
-Slack turn are supported; approval buttons use the same listener-owned,
-workspace-scoped interaction path. Slack action tools are supported for
-enterprise accounts across every group listed in
-[Actions and gates](/channels/slack/access-control#actions-and-gates); the configured
-`channels.slack.actions.*` gates and OAuth scopes still apply. Inbound
-membership, reaction, pin, channel-created, and channel-renamed notifications
-use validated listener-owned, workspace-scoped event routing. Outbound
-acknowledgment, typing, and status reactions are also supported through that
-client and require `reactions:write`.
+Bot messages follow the same [rules](/channels/slack/access-control#bot-messages)
+as in a workspace install.
 
-OpenClaw records Enterprise Grid destinations as
-`team:<team-id>:channel:<channel-id>` or `team:<team-id>:user:<user-id>`.
-Current-conversation Slack tool actions inherit that workspace. Heartbeat owner
-routing can resolve a bare user ID by verifying the recipient's membership against
-the sending bot's installed workspaces, then selecting one shared workspace.
-An explicit workspace-qualified owner target is preserved. If that verification
-fails, the detached-send guard remains in effect. Other detached or
-proactive calls must provide a workspace-qualified target; bare channel and
-user IDs are rejected because those IDs can be reused by different workspaces.
-Actions without a destination parameter, such as `member-info` and
-`emoji-list`, require trusted current Slack conversation context.
+Not available on an enterprise account:
 
-Immediate replies reuse the standard Slack delivery behavior for chunks,
-media, metadata, identity fallback, unfurls, and receipts, but only while the
-validated listener-owned client remains in the active event turn. The
-in-memory send queue and thread-participation records are partitioned by that
-event's workspace; the client itself is never serialized or persisted.
-
-Enterprise channel policy keys must use
-`team:<team-id>:channel:<channel-id>` or the `"*"` wildcard.
-`dm.groupChannels` requires the workspace-qualified form and does not accept
-`"*"`. A delivered Enterprise event never falls back from its qualified
-workspace and channel identity to a bare channel ID. Workspace installations
-retain raw stable channel IDs and `channel:<id>` compatibility. The channel
-prefixes `slack:`, `group:`, and `mpim:` fail startup.
-
-Enterprise user policy entries in `allowFrom`, `reactionAllowlist`, and
-per-channel `users` accept raw stable Slack user IDs, `slack:<user-id>`,
-`user:<user-id>`, `team:<team-id>:user:<user-id>`, or `"*"`. Unqualified
-entries compare only the user ID and can match an org-wide user in any
-workspace. Qualified entries compare both the workspace and user ID.
-Enterprise `toolsBySender` keys accept `id:<sender-id>`,
-`channel:slack:<sender-id>`, or `"*"`, including stable bot IDs such as
-`id:B0123456789`. Run `openclaw doctor --fix` to migrate unprefixed sender IDs.
-Names, slugs, display names, and email
-addresses fail startup. IDs must use Slack's required uppercase prefix and body
-(for example, `C0123456789` or `U0123456789`); lowercase and short lookalikes
-fail startup. Enterprise accounts cannot enable
-`dangerouslyAllowNameMatching`. Enterprise accounts may set the global
-`mentionPatterns.mode`. Enterprise `mentionPatterns.allowIn` and
-`mentionPatterns.denyIn` entries use
-`team:<team-id>:channel:<channel-id>`; bare channel IDs fail startup because
-they can be reused across workspaces. Workspace installs retain the existing
-bare-channel scoped mention-pattern behavior. Each accepted workspace
-gets separate routing, session, transcript, dedupe, history, and cache identity
-even when Slack IDs overlap. Within the `message` stream, ordinary user messages
-and user-authored `file_share` events are supported; other message subtypes are
-rejected before authorization or system-event handling.
-
-Enterprise DMs support the same `disabled`, `open`, `allowlist`, and `pairing`
-policies as workspace installs. Pairing approvals are stored as
-`team:<team-id>:user:<user-id>` and are applied only to events from that
-workspace. Explicit account `allowFrom` entries can omit the workspace for an
-org-wide user ID or include it to limit access to one workspace; channel and
-sender policy continues to apply to channel messages.
+- relay mode
+- App Home, Agent View, and Assistant View
+- ACP bindings and bindings to the current conversation
+- automatic updates when a channel ID changes

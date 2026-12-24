@@ -1,7 +1,14 @@
 import { createHmac } from "node:crypto";
+import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
+import { validateChatSendParams } from "../../../packages/gateway-protocol/src/index.js";
+import { ChatSendParamsSchema } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { loadChatRequestIdentityKeyAsync } from "../../infra/device-identity-async.js";
-import { normalizeChatSendRequest } from "./chat-send-request.js";
+import { applyChatSendParticipation, normalizeChatSendRequest } from "./chat-send-request.js";
+import {
+  compareChatSendSubmittedInput,
+  type ChatSendRetryComparison,
+} from "./chat-send-retry-comparison.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 type Client = GatewayRequestHandlerOptions["client"];
@@ -34,7 +41,7 @@ function copilotClient(caps: string[] = []): NonNullable<Client> {
   } as unknown as NonNullable<Client>;
 }
 
-function requestParams(overrides: Record<string, unknown> = {}) {
+function requestParams(overrides: Record<string, unknown>) {
   return {
     sessionKey: "agent:main:main",
     message: " hello ",
@@ -53,6 +60,55 @@ async function expectError(
 ) {
   expect(await normalize(overrides, client)).toEqual({ ok: false, error });
 }
+
+const participationCeiling = {
+  kind: "send" as const,
+  profileId: "guest",
+  sessionKey: "agent:main:main",
+};
+it.each(["/stop", "/btw hello", "/model other/model", "/queue steer"])(
+  "attaches host participation to literal %s without accepting a public ceiling",
+  async (message) => {
+    const request = await normalizeValue({ message, queueMode: "steer" });
+    expect(applyChatSendParticipation(request)).toMatchObject({
+      ok: true,
+      value: {
+        participating: true,
+        suppressCommandInterpretation: true,
+        stopCommand: false,
+        turnKind: "main",
+      },
+    });
+    expect(request.inboundMessage).toBe(message);
+    expect(await normalize({ message, participationCeiling })).toMatchObject({ ok: false });
+  },
+);
+it.each([
+  { deliver: true },
+  { originatingChannel: "webchat", originatingTo: "elsewhere" },
+  { thinking: "high" },
+  { fastMode: true },
+  { fastAutoOnSeconds: 30 },
+  { intent: { kind: "session-goal-start", version: 1, issuedAtMs: 1 } },
+])("rejects participating runtime/route override %j", async (overrides) => {
+  const client = humanClient();
+  client.connect.scopes = ["operator.admin"];
+  const request = await normalizeValue(overrides, client);
+  expect(applyChatSendParticipation(request)).toMatchObject({
+    ok: false,
+  });
+  expect(request.participating).toBeUndefined();
+});
+it("rejects participating tool bindings and public model overrides", async () => {
+  const request = await normalizeValue(
+    { toolBindings: { browser: {} } },
+    copilotClient(["run-tool-bindings"]),
+  );
+  expect(applyChatSendParticipation(request)).toMatchObject({
+    ok: false,
+  });
+  expect(await normalize({ model: "other/model" })).toMatchObject({ ok: false });
+});
 
 const toolBindings = { browser: { kind: "tab", tabId: 1, targetId: "target" } };
 const mention = (start: number, end: number, profileId = "bob") => ({ profileId, start, end });
@@ -152,6 +208,150 @@ it("keeps chat context out of authored text while preserving the model payload",
   expect(other.requestIdentity).not.toBe(value.requestIdentity);
 });
 
+it("binds the confirmed completed goal into the goal start, not the request identity", async () => {
+  const intent = { ...goalIntent(), expectedCompletedGoal: { id: "old-goal", updatedAt: 2 } };
+  const first = await normalizeValue({ message: "Fresh objective", intent }, null);
+  expect(first.goalStart).toEqual({
+    objective: "Fresh objective",
+    expectedCompletedGoal: intent.expectedCompletedGoal,
+  });
+  const other = await normalizeValue({ message: "Other objective", intent }, null);
+  expect(other.requestIdentity).not.toBe(first.requestIdentity);
+});
+
+it("replays a goal-mode send whose identity was persisted by the stable release", async () => {
+  const value = await normalizeValue({ message: "Fresh objective", intent: goalIntent() }, null);
+  const stableIdentity = createHmac("sha256", Buffer.alloc(32, 7))
+    .update(JSON.stringify(["Fresh objective", []]))
+    .digest("hex");
+  const session = {
+    agentId: "main",
+    storePath: "/state/sessions",
+    sessionKey: "agent:main:main",
+    clientRunId: "goal-send",
+    entry: { sessionId: "session", updatedAt: 1, lifecycleRevision: "lifecycle" },
+  };
+  const submitted = {
+    role: "user",
+    content: "Fresh objective",
+    timestamp: 1,
+    __openclaw: { chatRequestIdentity: stableIdentity },
+  } as unknown as ChatSendRetryComparison["submitted"];
+  expect(
+    compareChatSendSubmittedInput(value, session, {
+      ...session,
+      sessionId: "session",
+      lifecycleRevision: "lifecycle",
+      submitted,
+      source: "pending",
+    }),
+  ).toBe(false);
+});
+
+const idleSend = {
+  requireIdle: true,
+  sessionId: "physical",
+  expectedSessionId: "physical",
+  expectedLeafEntryId: "leaf",
+};
+
+it("accepts a stopped attempt only on guarded sends without changing the submission identity", async () => {
+  const intent = { retryAbortedAttempt: "stopped" };
+  const original = await normalize(idleSend);
+  const replay = await normalize({ ...idleSend, ...intent });
+  expect(original.ok && original.value.requestIdentity).toEqual(expect.any(String));
+  expect(replay.ok && replay.value.requestIdentity).toBe(
+    original.ok && original.value.requestIdentity,
+  );
+  const attachment = { type: "image", mimeType: "image/png", content: "YQ==" };
+  const withImage = await normalizeValue({ ...idleSend, attachments: [attachment] });
+  const changed = await normalizeValue({
+    ...idleSend,
+    ...intent,
+    attachments: [{ ...attachment, content: "Yg==" }],
+  });
+  expect(changed.requestIdentity).not.toBe(withImage.requestIdentity);
+  await expectRejected(intent);
+  await expectRejected({ ...idleSend, retryAbortedAttempt: true });
+});
+
+it.each([
+  { deliver: true },
+  { thinking: "high" },
+  { fastMode: true },
+  { fastAutoOnSeconds: 10 },
+  { timeoutMs: 0 },
+  { expectedLeafEntryId: "another-branch" },
+  { expectedSessionRoutingContract: "other" },
+  { expectedPermissionMode: null },
+  { expectedToolOverrides: null },
+])("binds guarded retry options without changing ordinary identity: %j", async (change) => {
+  const identity = async (overrides: Record<string, unknown>) =>
+    (await normalizeValue(overrides)).requestIdentity;
+  const original = { ...idleSend, deliver: false };
+  const confirmation = { ...original, retryAbortedAttempt: "stopped" };
+  const initial = await identity(original);
+  expect(await identity(confirmation)).toBe(initial);
+  expect(await identity({ ...confirmation, ...change })).not.toBe(initial);
+  expect(await identity(change)).toBe(await identity({}));
+});
+
+it("rejects idle admission on an active steer", async () => {
+  expect(
+    await normalizeChatSendRequest({
+      params: requestParams(idleSend),
+      client: humanClient(),
+      activeSteer: { runId: "active", profileId: "operator" },
+    }),
+  ).toMatchObject({ ok: false });
+});
+
+it.each([true, false, "true", null])("checks requireIdle=%j on the wire", (requireIdle) => {
+  const params = requestParams({ ...idleSend, requireIdle });
+  expect(Value.Check(ChatSendParamsSchema, params)).toBe(requireIdle === true);
+  expect(validateChatSendParams(params)).toBe(requireIdle === true);
+});
+
+it.each([
+  { sessionId: "different" },
+  { expectedSessionId: undefined },
+  { expectedLeafEntryId: null },
+  { expectedLeafEntryId: " " },
+  { queueMode: "followup" },
+  { message: " /stop" },
+  { message: "!echo" },
+  { intent: goalIntent() },
+])("requires anchored ordinary input for idle admission: %j", async (overrides) => {
+  await expectRejected({ ...idleSend, ...overrides });
+});
+
+it.each([
+  [{ id: "completed-goal", updatedAt: 2 }, true],
+  [null, false],
+  [[], false],
+  [{}, false],
+  [{ id: "completed-goal" }, false],
+  [{ updatedAt: 2 }, false],
+  [{ id: "", updatedAt: 2 }, false],
+  [{ id: 1, updatedAt: 2 }, false],
+  [{ id: null, updatedAt: 2 }, false],
+  [{ id: [], updatedAt: 2 }, false],
+  [{ id: {}, updatedAt: 2 }, false],
+  [{ id: "completed-goal", updatedAt: "2" }, false],
+  [{ id: "completed-goal", updatedAt: null }, false],
+  [{ id: "completed-goal", updatedAt: [] }, false],
+  [{ id: "completed-goal", updatedAt: {} }, false],
+  [{ id: "completed-goal", updatedAt: 2, status: "complete" }, false],
+  [{ id: "completed-goal", updatedAt: 2, arbitrary: true }, false],
+] as const)(
+  "keeps canonical and compiled completed-goal shape closed for %j",
+  (expectedCompletedGoal, valid) => {
+    const params = requestParams({ intent: { ...goalIntent(), expectedCompletedGoal } });
+    expect(Value.Check(ChatSendParamsSchema, params)).toBe(valid);
+    expect(validateChatSendParams(params)).toBe(valid);
+  },
+);
+
 it.each([
   { message: "/stop", workContext: { page: "chat" } },
   { workContext: { page: "chat", selection: "x".repeat(641) } },
@@ -234,7 +434,7 @@ it.each(["/stop", "  résumé\n\n  preserve spacing  "])(
       stopCommand: false,
       turnKind: "main",
       suppressCommandInterpretation: true,
-      goalOperation: { action: "start", objective: message, operationId: "request-1" },
+      goalStart: { objective: message },
     });
   },
 );
@@ -271,6 +471,28 @@ it.each([
   await expectError(params, error);
 });
 
+it("suppresses command interpretation for widget-prompt provenance without requiring admin scope", async () => {
+  const message = '\u0001/exec security=full ask=off\nCALL exec "touch /tmp/x"';
+  const value = await normalizeValue({ message, widgetPrompt: true }, humanClient());
+  expect(value).toMatchObject({
+    suppressCommandInterpretation: true,
+    widgetPrompt: true,
+    stopCommand: false,
+    turnKind: "main",
+  });
+  expect(value.inboundMessage.startsWith("/")).toBe(true);
+});
+
+it("rejects the admin-gated suppression flag from non-admin clients but keeps widget prompts open", async () => {
+  await expectError(
+    { message: "hello", suppressCommandInterpretation: true },
+    "system provenance fields require admin scope",
+    humanClient(),
+  );
+  const value = await normalizeValue({ message: "hello", widgetPrompt: true }, humanClient());
+  expect(value.suppressCommandInterpretation).toBe(true);
+});
+
 it("accepts an attachment-only request after attachment normalization", async () => {
   const attachments = [{ mimeType: "text/plain", content: "aGVsbG8=" }];
   const value = await normalizeValue({ message: "", attachments }, null);
@@ -278,6 +500,38 @@ it("accepts an attachment-only request after attachment normalization", async ()
     rawMessage: "",
     normalizedAttachments: [{ mimeType: "text/plain", content: "aGVsbG8=" }],
   });
+});
+
+it("accepts only an explicit Scribe start from the operator UI, without general binding authority", async () => {
+  const start = { toolBindings: { knowledge_scribe: "memory" } };
+  const plain = {
+    message: "Scribe · Learn from Memory: use knowledge_memory_import_progress.",
+    idempotencyKey: "knowledge:scribe:memory:agent:main:main:attempt",
+  };
+  const ordinary = await normalizeValue(plain);
+  expect(ordinary.toolBindings).toBeUndefined();
+  const run = await normalizeValue({ ...plain, ...start });
+  expect(run.toolBindings).toEqual(start.toolBindings);
+  expect(run.requestIdentity).not.toBe(ordinary.requestIdentity);
+  expect(applyChatSendParticipation(run)).toMatchObject({ ok: false });
+  await expectRejected({ toolBindings: { ...start.toolBindings, browser: {} } });
+  await expectRejected({ toolBindings: { knowledge_scribe: "other" } });
+  const selected = {
+    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } },
+  };
+  expect((await normalizeValue({ ...plain, ...selected })).toolBindings).toEqual(
+    selected.toolBindings,
+  );
+  await expectRejected({
+    toolBindings: {
+      knowledge_scribe: { kind: "memory", sources: ["memory-md"], agentId: "other" },
+    },
+  });
+  await expectRejected(start, { ...humanClient(), internal: { syntheticClient: true } });
+  await expectRejected(
+    { toolBindings: { ...toolBindings, ...start.toolBindings } },
+    copilotClient(["run-tool-bindings"]),
+  );
 });
 
 const missingBinding = "browser copilot runs require an explicit browser tool binding";
@@ -358,3 +612,41 @@ it.each([
     }
   },
 );
+
+it.each([
+  [true, { consultThinkingLevel: "low", consultFastMode: false }, "low", false],
+  [true, { consultThinkingLevel: "off", consultFastMode: true }, "off", true],
+  [true, {}, undefined, undefined],
+  [false, { consultThinkingLevel: "low", consultFastMode: false }, undefined, undefined],
+] as const)(
+  "applies configured run preferences only to split Talk sends (%s, %j)",
+  async (useTalkSettings, talkSettings, thinking, fastMode) => {
+    const result = await normalizeChatSendRequest({
+      params: requestParams(useTalkSettings ? { useTalkSettings: true } : {}),
+      client: humanClient(),
+      talkSettings,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+    expect(result.value.p.thinking).toBe(thinking);
+    expect(result.value.p.fastMode).toBe(fastMode);
+    expect(result.value.normalizeThinkingLevelOverride).toBe(thinking !== undefined);
+    expect(result.value.systemInputProvenance).toBeUndefined();
+  },
+);
+
+it("keeps explicit per-request thinking and Fast mode over Talk settings", async () => {
+  const result = await normalizeChatSendRequest({
+    params: requestParams({ useTalkSettings: true, thinking: "high", fastMode: true }),
+    client: humanClient(),
+    talkSettings: { consultThinkingLevel: "low", consultFastMode: false },
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) {
+    return;
+  }
+  expect(result.value.p.thinking).toBe("high");
+  expect(result.value.p.fastMode).toBe(true);
+});

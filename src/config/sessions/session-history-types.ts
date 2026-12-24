@@ -1,3 +1,4 @@
+import type { SerializedJsonArrayIndex } from "../../gateway/serialized-json.js";
 import type {
   SessionArtifactReadQuery,
   SessionArtifactReadResult,
@@ -46,7 +47,7 @@ export type ChatHistoryResponsePage = {
   activity?: AgentHistoryActivity[];
   messagesBytes: number;
   responseHistoryBytes: number;
-  omission?: { omittedCount: number; normalizedBytes: number; byteLimited?: true };
+  omission?: { omittedCount: number; byteLimited?: true };
   nextOffset?: number;
   olderCursor?: string;
   newerCursor?: string;
@@ -71,6 +72,7 @@ export type ChatHistoryPageAnchor = Pick<ChatHistoryPageCursor, "sessionId" | "s
 };
 
 export type ChatHistoryPage = {
+  messageModelIndex?: SerializedJsonArrayIndex;
   encodedResponse?: Omit<ChatHistoryResponsePage, "messages" | "activity"> & {
     messages: Uint8Array<ArrayBuffer>;
     activity?: Uint8Array<ArrayBuffer>;
@@ -78,13 +80,12 @@ export type ChatHistoryPage = {
   encodedMessagesDeflate?: Uint8Array<ArrayBuffer>;
   windowReset?: boolean;
   activeLeafEntryId?: string | null;
+  silentReply?: { runId: string; messageId: string };
   deltaCursor?: string;
   messages: unknown[];
   activity?: AgentHistoryActivity[];
   responseOffset?: number;
   anchor?: ChatHistoryPageAnchor;
-  // Numeric offsets cannot address a retained transcript; anchored pages carry
-  // source-bound message cursors instead.
   pagination?: {
     offset: number;
     totalMessages: number;
@@ -94,11 +95,12 @@ export type ChatHistoryPage = {
 };
 
 export type ChatHistoryPageParams = {
-  /** Keep scoped channel user rows plain until the Gateway's viewer display pass. */
   deferChannelUserDisplay?: boolean;
   encodeResponse?: boolean;
   deflateResponse?: boolean;
   includePluginSteering?: boolean;
+  includeCommentaryLineRanges?: boolean;
+  includeSilentReply?: boolean;
   compactionMetrics?: LegacyCompactionMetrics;
   entry: InternalSessionEntry | undefined;
   provider: string | undefined;
@@ -118,10 +120,8 @@ export type ChatHistoryPageParams = {
   cliHistoryProjectsDir?: string;
 };
 
-/** A hidden wake that resumes work this session started: a background command, a restart, or a child. */
 type ProjectedContinuationSource = "exec" | "restart" | "subagent";
 
-/** Hidden input's meaning for the next visible row: `true` starts a turn, a source continues one. */
 export type PendingTurnBoundary = boolean | ProjectedContinuationSource;
 
 type SessionHistoryTranscriptMeta = {
@@ -280,7 +280,7 @@ export type SessionHistoryWorkerRequest =
     }
   | {
       kind: "transcript-binding";
-      params: { target: SessionTranscriptReadScope };
+      params: { target: SessionTranscriptReadScope; ancestorOfSessionId?: string };
     }
   | { kind: "rpc"; params: ChatHistoryPageParams & { sessionId: string; storePath: string } }
   | { kind: "rpc-message"; params: ChatHistoryMessageParams & { storePath: string } }

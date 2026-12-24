@@ -10,7 +10,7 @@ import Testing
 struct QuickChatControllerTests {
     @Test func `plain accepted send stays open and binds reply view model`() async throws {
         var createdRoutes: [OpenClawChatSessionTarget] = []
-        let model = Self.makeModel()
+        let model = Self.makeModel(rosterAvailable: false)
         let controller = QuickChatController(
             enableUI: false,
             model: model,
@@ -28,8 +28,10 @@ struct QuickChatControllerTests {
         controller.handleSendAcceptedForTesting(openChat: false)
 
         #expect(controller.isVisible)
-        #expect(createdRoutes == [OpenClawChatSessionTarget(sessionKey: "agent:main:main", agentID: nil)])
+        #expect(createdRoutes == [OpenClawChatSessionTarget(sessionKey: "main", agentID: nil)])
         #expect(controller.replyBinding.route == createdRoutes.first)
+        model.selectSessionOverride(.init(key: "global", displayName: "Global"))
+        #expect(controller.replyBinding.viewModel?.sessionKey == "global")
         controller.stop()
     }
 
@@ -273,12 +275,20 @@ struct QuickChatControllerTests {
         controller.stop()
     }
 
-    @Test func `quick chat setting defaults true and hydrates false`() async {
-        await TestIsolation.withUserDefaultsValues([quickChatEnabledKey: nil]) {
-            #expect(AppState(preview: true).quickChatEnabled)
-        }
-        await TestIsolation.withUserDefaultsValues([quickChatEnabledKey: false]) {
+    @Test func `quick chat stays off after first launch and preserves existing installations`() async {
+        let shortcut = "KeyboardShortcuts_toggleQuickChat"
+        await TestIsolation.withUserDefaultsValues([
+            quickChatEnabledKey: nil, lastLaunchedAppVersionKey: nil, onboardingSeenKey: nil, shortcut: nil,
+        ]) {
             #expect(!AppState(preview: true).quickChatEnabled)
+            AppDefaults.standard.set("1.0", forKey: lastLaunchedAppVersionKey)
+            #expect(!AppState(preview: true).quickChatEnabled)
+            AppDefaults.standard.removeObject(forKey: quickChatEnabledKey)
+            #expect(AppState(preview: true).quickChatEnabled)
+            AppDefaults.standard.removeObject(forKey: lastLaunchedAppVersionKey)
+            AppDefaults.standard.removeObject(forKey: quickChatEnabledKey)
+            AppDefaults.standard.set(false, forKey: shortcut)
+            #expect(AppState(preview: true).quickChatEnabled)
         }
     }
 
@@ -288,11 +298,12 @@ struct QuickChatControllerTests {
         }
     }
 
-    private static func makeModel() -> QuickChatModel {
+    private static func makeModel(rosterAvailable: Bool = true) -> QuickChatModel {
         QuickChatModel(
             sessionKeyProvider: { "main" },
             agentsProvider: {
-                AgentsListResult(
+                guard rosterAvailable else { throw URLError(.notConnectedToInternet) }
+                return AgentsListResult(
                     defaultid: "main",
                     mainkey: "main",
                     scope: AnyCodable("per-agent"),

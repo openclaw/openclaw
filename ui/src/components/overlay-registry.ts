@@ -28,7 +28,6 @@ export type OverlayRegistry = {
 const registries = new WeakMap<Document, OverlayRegistry>();
 const modalSurfaces = new Set<HTMLElement>();
 
-/** Non-popover modal surfaces publish their owned element for keyboard admission. */
 export function registerModalSurface(surface: HTMLElement): () => void {
   modalSurfaces.add(surface);
   return () => modalSurfaces.delete(surface);
@@ -87,7 +86,6 @@ export function registryFor(doc: Document): OverlayRegistry {
   return registry;
 }
 
-/** Legacy callers can discover the same lifecycle tree from their actual anchor. */
 export function findOverlayParent(anchor: Element): Overlay | undefined {
   let parent: Overlay | undefined;
   for (const overlay of registryFor(anchor.ownerDocument).members.keys()) {
@@ -126,7 +124,6 @@ export function prepareClosures(owners: readonly Overlay[]): (() => boolean) | n
     }
     commits.push(commit);
   }
-  // Hide listeners may veto; mutating the overlay tree inside one is best effort.
   return () => commits.every((commit) => commit());
 }
 
@@ -237,7 +234,6 @@ function createRegistryEvents(registry: OverlayRegistry) {
     delivered: boolean;
   };
   let press: Press | undefined;
-  // Touch releases precede their compatibility mousedown, where focus moves.
   let lastRelease: Release | undefined;
   let stopAbsorbingClick: (() => void) | undefined;
   const starts = new WeakMap<Event, Press>();
@@ -336,10 +332,6 @@ function createRegistryEvents(registry: OverlayRegistry) {
       registry.stack.at(-1)?.keydown(event);
     }
   };
-  // A tap outside only dismisses: the click that follows it must not act on the page beneath.
-  // Keyboard activation reports no clicks in `detail` and still goes through. The tap can release
-  // the registry's last root before its click arrives, so this holds its own listeners, and a tap
-  // that produces no click stops holding them at the next press.
   const absorbNextClick = () => {
     const { document } = registry;
     stopAbsorbingClick?.();
@@ -371,8 +363,6 @@ function createRegistryEvents(registry: OverlayRegistry) {
       started = { revision: 0, pointerId: event.pointerId };
       starts.set(event, started);
     }
-    // Capture runs from document to the innermost registered root. Each root
-    // refines the same gesture before closed-shadow retargeting hides its target.
     started.branch = outsidePointerBranch(captureInteraction(event));
     started.revision = started.branch?.revision ?? 0;
     press = started;
@@ -387,6 +377,7 @@ function createRegistryEvents(registry: OverlayRegistry) {
       registry.document.defaultView?.cancelAnimationFrame(released.frame);
     }
     const started = released.started;
+    released.started = undefined;
     if (press === started) {
       press = undefined;
     }
@@ -415,8 +406,6 @@ function createRegistryEvents(registry: OverlayRegistry) {
       lastRelease = release;
       const released = release;
       pending.add(release);
-      // A stopped event never reaches root bubble listeners. Keep capture
-      // dismissal, but wait until its closed-shadow targets have been sampled.
       release.frame = registry.document.defaultView?.requestAnimationFrame(() =>
         finishRelease(released),
       );
@@ -435,10 +424,6 @@ function createRegistryEvents(registry: OverlayRegistry) {
       press = undefined;
     }
   };
-  // WebKit leaves a tapped button unfocused and focuses its nearest focusable
-  // ancestor instead. Return the released target when focus landed on such an
-  // ancestor, so a tap inside an overlay is not mistaken for focus leaving it.
-  // Each release explains at most one focus change.
   const releasedFocusFallback = (event: FocusEvent): Node | null => {
     const released = lastRelease?.target ?? null;
     lastRelease = undefined;

@@ -1,3 +1,4 @@
+import type { Deferred } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type {
   ReplyMessageInjectionAttempt,
@@ -14,6 +15,7 @@ const controllerState = resolveGlobalSingleton(Symbol.for("openclaw.sessionContr
   entriesByStore: new Map<string, Set<SessionControllerEntry>>(),
   protectionReleaseListeners: new Map<string, Set<() => void>>(),
   rpcSourcesByRunId: new Map<string, Set<RpcSourceRef>>(),
+  rpcSourcesByOwner: new Map<SessionControllerEntry, Map<RpcSourceRef, string>>(),
   rpcSourceRemovalByRef: new WeakMap<RpcSourceRef, () => void>(),
   entryByOperation: new WeakMap<ReplyOperation, SessionControllerEntry>(),
   lifecycleAdmissionByOperation: new WeakMap<ReplyOperation, ReplyOperationAdmission>(),
@@ -22,7 +24,7 @@ const controllerState = resolveGlobalSingleton(Symbol.for("openclaw.sessionContr
   backendRunIdsByOperation: new WeakMap<ReplyOperation, Set<string>>(),
   operationsByUpstreamAbortSignal: new WeakMap<AbortSignal, ReplyOperation>(),
   producerCompletionByOperation: new WeakMap<ReplyOperation, Promise<unknown>>(),
-  backendReadyByOperation: new WeakMap<ReplyOperation, Promise<void>>(),
+  backendReadyByOperation: new WeakMap<ReplyOperation, Deferred>(),
   messageAdmissionsByAttachment: new WeakMap<object, Map<string, ReplyMessageInjectionAttempt>>(),
   afterClearByOperation: new WeakMap<ReplyOperation, ReplyOperationAfterClear>(),
   successorBarrierStartsByOperation: new WeakMap<ReplyOperation, Set<() => void>>(),
@@ -37,6 +39,7 @@ export const sessionControllerEntriesByStore = controllerState.entriesByStore;
 export const sessionControllerProtectionReleaseListeners =
   controllerState.protectionReleaseListeners;
 export const rpcSourcesByRunId = controllerState.rpcSourcesByRunId;
+export const rpcSourcesByOwner = controllerState.rpcSourcesByOwner;
 export const rpcSourceRemovalByRef = controllerState.rpcSourceRemovalByRef;
 export const controllerEntryByOperation = controllerState.entryByOperation;
 export const lifecycleAdmissionByOperation = controllerState.lifecycleAdmissionByOperation;
@@ -52,9 +55,6 @@ export const afterClearByOperation = controllerState.afterClearByOperation;
 export const successorBarrierStartsByOperation = controllerState.successorBarrierStartsByOperation;
 export const successorBarrierGroupsByOperation = controllerState.successorBarrierGroupsByOperation;
 
-// Mailbox-only producers allocate this state without loading operation lifecycle
-// runtime. Publish cleanup with the storage owner so a completed test file cannot
-// retain reservations that block the next file's FIFO admission.
 if (process.env.VITEST === "true" || process.env.NODE_ENV === "test") {
   Object.assign(globalThis, {
     [Symbol.for("openclaw.sessionControllerTestApi")]: {
@@ -72,6 +72,7 @@ if (process.env.VITEST === "true" || process.env.NODE_ENV === "test") {
         controllerState.entriesByAlias.clear();
         controllerState.entriesByStore.clear();
         controllerState.rpcSourcesByRunId.clear();
+        controllerState.rpcSourcesByOwner.clear();
       },
     },
   });

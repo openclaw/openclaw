@@ -5,7 +5,6 @@ import * as heartbeatOwner from "../../state/openclaw-state-lease-heartbeat.js";
 import { releaseOpenClawStateLeaseInTransaction } from "../../state/openclaw-state-lease-store.js";
 import { WORKTREE_MUTATION_LEASE_SCOPE } from "./capacity-contract.js";
 
-/** Checkout custody outlives allocation; revoke the exact retained checkout owner. */
 export function captureWorktreeMutationHeartbeat(): (worktreeId: string) => Promise<void> {
   const start = heartbeatOwner.startOpenClawStateLeaseHeartbeat;
   const heartbeats = new Map<

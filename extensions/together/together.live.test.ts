@@ -1,4 +1,3 @@
-// Together tests cover together plugin behavior.
 import { completeSimple, type Model } from "openclaw/plugin-sdk/llm";
 import { isTruthyEnvValue } from "openclaw/plugin-sdk/runtime-env";
 import { extractNonEmptyAssistantText as extractAssistantText } from "openclaw/plugin-sdk/test-live";

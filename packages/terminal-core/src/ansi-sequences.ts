@@ -13,7 +13,6 @@ type AnsiSegment =
   | { kind: "text"; value: string };
 
 export function matchAnsiOscAt(input: string, index: number): string | undefined {
-  // Reset the sticky matcher when callers interleave segment iterators.
   ansiOscAtIndexRegex.lastIndex = index;
   return ansiOscAtIndexRegex.exec(input)?.[0];
 }
@@ -59,23 +58,18 @@ function isCompatFinalCode(code: number): boolean {
   );
 }
 
-/**
- * Incrementally strip the ANSI grammar accepted by the agent output sanitizer.
- * Parser state stays constant-size so unterminated OSC payloads cannot escape
- * or accumulate outside the caller's output limits.
- */
 export class AnsiSequenceStripper {
   private state: "text" | "escape" | "osc" | "osc-escape" | "csi" | "compat" = "text";
   private csiCompatPrefixOnly = false;
   private compatParameterDigits: number | undefined;
   private csi: string | undefined;
 
-  constructor(private readonly onCsi?: (sequence: string) => void) {}
+  constructor(private readonly onControl?: (sequence: string) => void) {}
 
   private startCsi() {
     this.state = "csi";
     this.csiCompatPrefixOnly = true;
-    this.csi = this.onCsi ? "" : undefined;
+    this.csi = this.onControl ? "" : undefined;
   }
 
   write(input: string): string {
@@ -106,7 +100,6 @@ export class AnsiSequenceStripper {
         continue;
       }
 
-      // OSC payloads own their escape bytes; only other pending sequences restart.
       if (code === 0x1b || code === 0x9b || code === 0x9d) {
         if (code === 0x9b) {
           this.startCsi();
@@ -131,8 +124,6 @@ export class AnsiSequenceStripper {
         } else if (code <= 0x1f || code === 0x7f) {
           output.push(input.charAt(index));
         } else if (code >= 0x20 && code <= 0x3f) {
-          // Only retain bounded CSI metadata; oversized controls are still stripped
-          // through their final byte, but never dispatch a truncated command.
           if (this.csi !== undefined) {
             this.csi = this.csi.length < 64 ? this.csi + input.charAt(index) : undefined;
           }
@@ -140,13 +131,11 @@ export class AnsiSequenceStripper {
             this.csiCompatPrefixOnly = false;
           }
         } else if ((code === 0x5b || code === 0x5d) && this.csiCompatPrefixOnly) {
-          // The compatibility grammar accepts bracket runs before parameters.
-          // Keep them pending so a chunk split cannot expose the final byte.
           this.state = "compat";
           this.compatParameterDigits = undefined;
         } else if (code >= 0x40 && code <= 0x7e) {
           if (this.csi !== undefined) {
-            this.onCsi?.(this.csi + input.charAt(index));
+            this.onControl?.(this.csi + input.charAt(index));
           }
           this.state = "text";
         } else {
@@ -165,6 +154,9 @@ export class AnsiSequenceStripper {
           this.state = "compat";
           this.compatParameterDigits = 1;
         } else if (isCompatFinalCode(code)) {
+          if (code === 0x63) {
+            this.onControl?.("\x1bc");
+          }
           this.state = "text";
         } else {
           this.state = "text";
@@ -205,7 +197,6 @@ export class AnsiSequenceStripper {
   }
 }
 
-/** Scan one CSI parser pass, retaining independently executed C0 controls. */
 export function scanAnsiCsiAt(input: string, index: number): AnsiCsiScan | undefined {
   const firstCode = input.charCodeAt(index);
   if (firstCode !== 0x9b && (firstCode !== 0x1b || input.charCodeAt(index + 1) !== 0x5b)) {

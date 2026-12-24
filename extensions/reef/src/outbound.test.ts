@@ -113,7 +113,6 @@ describe("reefOutboundAdapter", () => {
     } finally {
       replacementAuthority.release();
       firstAuthority.release();
-      // The held send must settle before the store teardown, even after an assertion fails.
       guardPaused.resolve();
       await stale;
     }
@@ -133,6 +132,20 @@ describe("reefOutboundAdapter", () => {
           name: "ReefOutboundRejectedError",
           message: expect.stringContaining("not approved"),
         },
+        retryable: false,
+      });
+    } finally {
+      authority.release();
+    }
+  });
+
+  it("leaves a held message for the owner instead of queuing automatic retries", async () => {
+    const { flow } = await createFlow({ verdicts: [{ ...allow, decision: "review" }] });
+    const authority = createReefRuntimeAuthority();
+    authority.activate({ flow, friends: {}, reviews: {} } as never);
+    try {
+      await expect(reefMessageAdapter.send.text(message)).rejects.toMatchObject({
+        cause: { reviewOutcome: "pending" },
         retryable: false,
       });
     } finally {

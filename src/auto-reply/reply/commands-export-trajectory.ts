@@ -16,15 +16,16 @@ const EXPORT_TRAJECTORY_DOCS_URL = "https://docs.openclaw.ai/tools/trajectory";
 const EXPORT_TRAJECTORY_EXEC_SCOPE_KEY = "chat:export-trajectory";
 const MAX_TRAJECTORY_EXPORT_ENCODED_REQUEST_CHARS = 8192;
 const EXPORT_TRAJECTORY_PRIVATE_ROUTE_UNAVAILABLE =
-  "I couldn't find a private owner approval route for the trajectory export. Run /export-trajectory from an owner DM so the sensitive trajectory bundle is not posted in this chat.";
+  "OpenClaw couldn’t find a private chat with an owner for the export request. If you’re an owner, run /export-trajectory in a direct chat with OpenClaw.";
 const EXPORT_TRAJECTORY_PRIVATE_ROUTE_REPLIES = {
   delivered:
     "Trajectory exports are sensitive. I sent the trajectory export details to the owner privately.",
   pending:
-    "Trajectory exports are sensitive. Private delivery of the export request is pending; I can't confirm receipt yet.",
+    "Trajectory exports are sensitive. OpenClaw can’t confirm private delivery of the export request to the owner yet.",
   suppressed:
     "Trajectory exports are sensitive. Private delivery of the export request was suppressed.",
-  failed: EXPORT_TRAJECTORY_PRIVATE_ROUTE_UNAVAILABLE,
+  failed:
+    "OpenClaw couldn’t send the export request to an owner privately. If you’re an owner, run /export-trajectory in a direct chat with OpenClaw.",
 };
 
 export async function buildExportTrajectoryCommandReply(

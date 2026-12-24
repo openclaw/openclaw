@@ -1,5 +1,3 @@
-// Teams can run informative tool rows together. Keep visible separators and
-// stay within its 1 KB / 1000-character limit without splitting graphemes.
 const INFORMATIVE_MAX_CHARS = 1000;
 const INFORMATIVE_MAX_BYTES = 1024;
 const ELLIPSIS = "…";

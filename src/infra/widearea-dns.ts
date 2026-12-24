@@ -56,9 +56,9 @@ export function getWideAreaZonePath(domain: string): string {
   return zonePath;
 }
 
-/** Durably replace the CoreDNS zone only after its complete sibling write succeeds. */
 export async function replaceWideAreaZoneFile(zonePath: string, content: string): Promise<void> {
   await replaceFileAtomic({
+    allowDrvfsRenameRecovery: true,
     filePath: zonePath,
     content,
     dirMode: 0o700,
@@ -159,7 +159,6 @@ export function renderWideAreaGatewayZoneText(
       line === soaLine ? `@ IN SOA ns1 hostmaster SERIAL 7200 3600 1209600 60` : line,
     )
     .join("\n")}\n`;
-  // Cheap stable hash; avoids importing crypto (and keeps deterministic across runtimes).
   const contentHash = fnv1aUtf16(hashBody).toString(16).padStart(8, "0");
 
   return `; openclaw-content-hash: ${contentHash}\n${contentBody}`;
@@ -203,7 +202,6 @@ export async function writeWideAreaGatewayZone(
   const base = Number.parseInt(`${y}${m}${d}01`, 10);
   let serial = base;
   if (existingSerial !== null && Number.isFinite(existingSerial)) {
-    // RFC 1982 accepts only advances smaller than half the unsigned serial space.
     const distance = (base - existingSerial) >>> 0;
     serial = distance > 0 && distance < 0x80000000 ? base : (existingSerial + 1) >>> 0;
   }

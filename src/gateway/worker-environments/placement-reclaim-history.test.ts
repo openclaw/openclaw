@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, vi } from "vitest";
-import { createCommandTest } from "../../../test/helpers/command-fixture.js";
+import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import { runExec } from "../../process/exec.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
@@ -17,7 +16,6 @@ import {
 } from "./workspace-result-staging.js";
 
 const tempDirs = useStateDatabaseTempDirs();
-const it = createCommandTest();
 
 it.each(["reclaim", "reclaim recovery", "ordinary turn recovery"] as const)(
   "adopts commits only for reclaim and preserves dirty files during %s",

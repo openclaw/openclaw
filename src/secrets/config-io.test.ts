@@ -26,6 +26,7 @@ it.runIf(process.platform !== "win32").each([
     const parent = path.join(stateDir, directory);
     fs.mkdirSync(parent, { recursive: true });
     fs.chmodSync(parent, 0o770);
+    fs.chownSync(stateDir, process.getuid!(), process.getgid!());
     fs.chmodSync(stateDir, 0o2770);
     const target = path.join(parent, ".env");
     const rootStat = fs.statSync(stateDir);

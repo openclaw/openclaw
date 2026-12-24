@@ -6,6 +6,7 @@ import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execut
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
+import * as integrity from "../infra/sqlite-integrity.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import * as maintenance from "../infra/state-database-maintenance.js";
 import { closeOpenClawStateDatabaseByPathAsync as closePath } from "./openclaw-state-db-cache.js";
@@ -98,7 +99,7 @@ function expectNoSidecars(pathname: string) {
     false,
   ]);
 }
-it("admits maintenance with QUICK without lending that receipt to a FULL writer", () => {
+it("runs a requested QUICK check and never scans an unchecked writer", () => {
   const options = fixture();
   const reads = observeSqliteReadSql(StatementSync.prototype);
   writeExisting(record(1, "quick write"), options, {
@@ -116,8 +117,18 @@ it("admits maintenance with QUICK without lending that receipt to a FULL writer"
     options,
     contract,
   );
-  expect(reads.queries.filter((query) => query === "PRAGMA integrity_check;")).toHaveLength(1);
+  expect(reads.queries.filter((query) => query === "PRAGMA integrity_check;")).toEqual([]);
   expect(readValues(options.path)).toEqual(["quick write", "full write"]);
+});
+
+it("keeps existing-state writes on synchronous=FULL", () => {
+  // Update ledger, restart-intent and interruption writes must survive power loss as committed.
+  const options = fixture();
+  expect(
+    writeExisting(({ db }) => db.prepare("PRAGMA synchronous").get(), options, contract),
+  ).toEqual({
+    synchronous: 2,
+  });
 });
 
 it("writes to an existing additive subset across reopen", () => {
@@ -145,6 +156,7 @@ it("performs requested orphan recovery after warming subset admission", () => {
       INSERT INTO task_delivery_state VALUES ('missing-task', 'synthetic retained payload', 77)`);
   }
 
+  const check = vi.spyOn(integrity, "assertSqliteIntegrity");
   const changes = writeExisting(
     ({ db, recoveryChanges }) => {
       insert(db, 2, "recovered");
@@ -153,6 +165,8 @@ it("performs requested orphan recovery after warming subset admission", () => {
     options,
     { ...contract, recoverTaskDeliveryOrphans: true },
   );
+  // Update admission is live: only the preserved snapshot gets a full check.
+  expect(check.mock.calls.filter(([, label]) => label === options.path)).toEqual([]);
 
   expect(readValues(options.path)).toEqual(["warm", "recovered"]);
   expect(changes).toEqual([
@@ -332,7 +346,6 @@ it.each(metadataMutationCases)(
         `);
     }
     const run = () => {
-      // Raw fixture connections leave this physical file unadmitted until the writer opens it.
       {
         using external = new DatabaseSync(options.path);
         const before = readSchemaMarkers(external);

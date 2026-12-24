@@ -1,4 +1,3 @@
-// Persistent dedupe helpers give plugins bounded replay protection across process restarts.
 import { resolveNonNegativeIntegerOption } from "../../packages/normalization-core/src/number-coercion.js";
 import { createDedupeCache } from "../infra/dedupe.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
@@ -74,14 +73,12 @@ export function shouldReplacePersistentDedupeEntry(params: {
   );
 }
 
-/** Create a dedupe helper that combines in-memory fast checks with SQLite-backed state. */
 export function createPersistentDedupe(options: PersistentDedupeOptions): PersistentDedupe {
   const ttlMs = resolveNonNegativeIntegerOption(options.ttlMs, 0);
   const memoryMaxSize = resolveNonNegativeIntegerOption(options.memoryMaxSize, 0);
   const captureStore = createPersistentStoreResolver(options);
   const memory = createDedupeCache({ ttlMs, maxSize: memoryMaxSize });
   const inflight = new Map<string, Promise<boolean>>();
-  // Namespace ordering keeps a queued forget after earlier writes and warmup reads.
   const operations = new KeyedAsyncQueue();
 
   async function warmup(namespace = "global", onError?: (error: unknown) => void): Promise<number> {
@@ -238,7 +235,6 @@ export function createPersistentDedupe(options: PersistentDedupeOptions): Persis
     hasRecent,
     forget,
     warmup,
-    // In-flight reads may refill this best-effort cache after a clear.
     clearMemory: () => memory.clear(),
     memorySize: () => memory.size(),
   };
@@ -251,7 +247,6 @@ function createReleasedClaimError(scopedKey: string): Error {
 type ClaimLoopInflight = { kind: "inflight"; pending: Promise<boolean> };
 type ClaimLoopSettled = { kind: "claimed" } | { kind: "duplicate" } | { kind: "invalid" };
 
-/** Resolve a claim, waiting on an active owner and retrying only when its release allows it. */
 export async function runClaimableDedupeClaimLoop<TClaim extends ClaimLoopSettled>(
   claimNext: () => Promise<TClaim | ClaimLoopInflight>,
   retryAfterRejection: (error: unknown, rejectionCount: number) => boolean,
@@ -273,7 +268,6 @@ export async function runClaimableDedupeClaimLoop<TClaim extends ClaimLoopSettle
   }
 }
 
-/** Create a claim/commit/release dedupe guard backed by memory and optional persistent storage. */
 export function createClaimableDedupe(
   options: ClaimableDedupeOptions,
 ): ClaimableDedupe & Required<Pick<ClaimableDedupe, "forget">> {
@@ -342,7 +336,6 @@ export function createClaimableDedupe(
     try {
       const recent = await hasRecent(trimmed, dedupeOptions);
       if (inflight.get(scopedKey) !== claimValue) {
-        // Release/forget can replace this owner during the read. Preserve its settlement error.
         await promise;
         return { kind: "duplicate" };
       }
@@ -424,19 +417,6 @@ export function createClaimableDedupe(
   };
 }
 
-/**
- * Create an event-keyed replay guard whose claims own their settlement handles.
- *
- * Layering contract vs the durable ingress drain (`src/channels/message/ingress-queue.ts`):
- * the drain already rejects duplicate event ids durably — `complete()` tombstones the row
- * and enqueue is `ON CONFLICT DO NOTHING` for the tombstone retention window. A replay
- * guard on a drained channel is justified only when its identity or retention exceeds the
- * queue's: a *logical* message key that differs from the transport delivery id (Telegram:
- * `chat_id:message_id` vs `update_id` — debounce/media-group merges can re-surface a
- * constituent message under a fresh update_id only the guard sees), or a window longer
- * than the channel's tombstone retention. If the guard key would equal the drain event_id
- * and retention fits the tombstone window, delete the guard when adopting the drain.
- */
 export function createChannelReplayGuard<TEvent>(
   params: ChannelReplayGuardParams<TEvent>,
 ): ChannelReplayGuard<TEvent> {

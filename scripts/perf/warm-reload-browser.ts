@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import photon from "@silvia-odwyer/photon-node";
 import { chromium, type Browser, type CDPSession } from "playwright";
+import { failManagedCleanup } from "../lib/managed-cleanup-handoff.mts";
 import { analyzeReloadFrames } from "./warm-reload-frames.ts";
 
 const featureMembers = (arguments_: string[], name: string) =>
@@ -23,7 +24,6 @@ async function browserArguments(browser: Browser) {
   }
 }
 
-/** Playwright disables PaintHolding by default; use full headless Chrome and verify the cutover. */
 export async function launchWarmReloadBrowser(args: string[] = []) {
   let probe: Browser | undefined, browser: Browser | undefined;
   try {
@@ -79,12 +79,21 @@ export async function launchWarmReloadBrowser(args: string[] = []) {
       },
     };
   } catch (error) {
-    await Promise.allSettled([probe?.close(), browser?.close()]);
+    const closed = await Promise.allSettled([probe?.close(), browser?.close()]);
+    const failures = closed.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    if (failures.length) {
+      failManagedCleanup();
+      throw Object.assign(
+        new AggregateError([error, ...failures], "Warm reload browser cleanup failed"),
+        { processTreeState: "indeterminate" },
+      );
+    }
     throw error;
   }
 }
 
-/** Keep the pre-navigation surface and native timestamps without starting a trace. */
 export async function startWarmReloadSurfaceCapture(cdp: CDPSession, directory: string) {
   await mkdir(directory, { recursive: true });
   const frames: Array<{ file: string; epochMs: number }> = [];
@@ -179,7 +188,6 @@ function capturedColor(buffer: Buffer) {
   }
 }
 
-/** Synthetic early/late controls calibrate the capture surface, not product speed. */
 export async function calibrateWarmReloadPaintHolding(
   browser: Browser,
   options: { port: number; directory: string },
@@ -224,7 +232,6 @@ export async function calibrateWarmReloadPaintHolding(
         const frames: Array<{ file: string; epochMs: number; kind: string }> = [],
           writes: Promise<void>[] = [];
         let captureError: Error | undefined;
-        // The callback can fail during either awaited surface boundary.
         const checkCaptureError = () => {
           if (captureError) {
             throw captureError;
