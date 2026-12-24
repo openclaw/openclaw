@@ -613,6 +613,46 @@ it.each([false, true])(
   },
 );
 
+it("tries a shared legacy release and package icon once before the publisher avatar", async () => {
+  const integrity = "a".repeat(64);
+  mocks.resolveIconSource.mockResolvedValue([
+    {
+      ...source,
+      legacyRelease: {
+        baseUrl: source.baseUrl,
+        packageName,
+        version: "1.0.0",
+        integrity,
+        pinned: true,
+      },
+    },
+  ]);
+  mocks.fetchMetadata.mockImplementation(async (input) => {
+    const url = input instanceof Request ? input.url : String(input);
+    return url === metadataUrl
+      ? Response.json({
+          package: { name: packageName, latestVersion: "1.0.0", icon: packageUrl },
+          owner: { image: publisherUrl },
+        })
+      : Response.json({
+          package: { name: packageName, family: "bundle-plugin" },
+          version: { version: "1.0.0", sha256hash: integrity, icon: packageUrl },
+        });
+  });
+  mocks.readRemoteMediaBuffer.mockImplementation(async ({ url }) => {
+    if (url === packageUrl) {
+      throw new Error("image timeout");
+    }
+    return imageResult;
+  });
+  expect((await request()).status).toBe(200);
+  expectPublicVersionAndPublisher();
+  expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
+    packageUrl,
+    publisherUrl,
+  ]);
+});
+
 it("starts publisher metadata before a slow pin settles without fetching unverified artwork", async () => {
   const pin = Promise.withResolvers<Response>();
   const started = Promise.withResolvers<void>();

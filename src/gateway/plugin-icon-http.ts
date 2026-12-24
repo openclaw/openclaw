@@ -282,6 +282,16 @@ export function clearPluginIconCacheForTest(): void {
 async function loadPluginIcon(
   sources: Awaited<ReturnType<typeof resolveManagedPluginIconSources>>,
 ): Promise<HttpImageRepresentation | null> {
+  // A release, package and publisher can share artwork. Never spend the request
+  // budget retrying a failed URL before moving on to distinct fallback images.
+  const attempted = new Set<string>();
+  const loadOnce = async (params: Parameters<typeof loadCatalogIcon>[0]) => {
+    if (attempted.has(params.iconUrl)) {
+      return null;
+    }
+    attempted.add(params.iconUrl);
+    return loadCatalogIcon(params);
+  };
   const readPackage = (source: ManagedPluginClawHubIconSource) =>
     fetchClawHubJson<unknown>({
       baseUrl: source.baseUrl,
@@ -316,7 +326,7 @@ async function loadPluginIcon(
       if (source.kind === "clawhub-release" && source.iconUrl) {
         const next = sources[index + 1];
         const icon = await withFallback(
-          loadCatalogIcon({ iconUrl: source.iconUrl, requireHttps: true }),
+          loadOnce({ iconUrl: source.iconUrl, requireHttps: true }),
           next?.kind === "clawhub" ? next : undefined,
         );
         if (icon) {
@@ -341,14 +351,14 @@ async function loadPluginIcon(
             source.legacyRelease.pinned ? source : undefined,
           );
           if (release?.iconUrl) {
-            const icon = await loadCatalogIcon({ iconUrl: release.iconUrl, requireHttps: true });
+            const icon = await loadOnce({ iconUrl: release.iconUrl, requireHttps: true });
             if (icon) {
               return icon;
             }
           }
           for (const iconUrl of [artwork.packageIcon, artwork.publisherIcon]) {
             if (iconUrl) {
-              const image = await loadCatalogIcon({ iconUrl, requireHttps: true });
+              const image = await loadOnce({ iconUrl, requireHttps: true });
               if (image) {
                 return image;
               }
@@ -381,12 +391,8 @@ async function loadPluginIcon(
         const urls = [packageIcon, image].flatMap((url) =>
           url ? [resolveClawHubImageUrl(url, source.baseUrl) ?? url] : [],
         );
-        const previous = sources[index - 1];
         for (const iconUrl of urls) {
-          if (previous?.kind === "clawhub-release" && previous.iconUrl === iconUrl) {
-            continue;
-          }
-          const icon = await loadCatalogIcon({
+          const icon = await loadOnce({
             iconUrl,
             requireHttps: Boolean(source.legacyRelease || verifiedVersion) || undefined,
           });
