@@ -256,7 +256,7 @@ export async function planFreshIncludedWebFetchCompletion(
   state: {
     stateAppVersion?: string;
     targets: readonly unknown[];
-    legacySources?: boolean;
+    legacySources?: boolean | null;
     hasExistingDatabase?: boolean;
   },
   identity: LegacyConfigUpdatePlan["includeIdentity"],

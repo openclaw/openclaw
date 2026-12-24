@@ -7,7 +7,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { detectManagedWorktreeStateMigration } from "../infra/state-migrations.doctor-discovery.js";
 import { listExistingRetiredStateFiles } from "../infra/state-migrations.retired-files.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
-import { hasLegacyStateSources, type StateUpgradeInventory } from "./state-upgrade-databases.js";
+import {
+  inspectLegacyStateSources,
+  type StateUpgradeInventory,
+} from "./state-upgrade-databases.js";
 
 export async function hasStartupLegacyStateSources(
   stateDir: string,
@@ -15,7 +18,7 @@ export async function hasStartupLegacyStateSources(
   env: NodeJS.ProcessEnv,
   inventory: StateUpgradeInventory,
 ): Promise<boolean> {
-  if (await hasLegacyStateSources(stateDir, config, env, inventory)) {
+  if ((await inspectLegacyStateSources(stateDir, config, env, inventory)) === true) {
     return true;
   }
   if (

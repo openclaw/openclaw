@@ -109,7 +109,7 @@ export type StateUpgradeInventory = {
   hasExistingDatabase?: boolean;
   metadataRows: PluginMetadataStateRow[];
   registeredAgents: { agentId: string; path: string }[];
-  legacySources?: boolean;
+  legacySources?: boolean | null;
   stateAppVersion?: string;
   skipCorruptAgentStores?: boolean;
 };
@@ -282,9 +282,12 @@ export async function discoverDatabases(
   };
   await add("state", path.join(stateDir, "state", "openclaw.sqlite"));
   let agents: string[] = [];
+  let agentInventoryIncomplete = false;
   try {
     agents = fs.readdirSync(path.join(stateDir, "agents"));
-  } catch {}
+  } catch (error) {
+    agentInventoryIncomplete = !hasErrnoCode(error, "ENOENT");
+  }
   for (const agentId of agents) {
     if (retainedAgentIds.has(agentId)) {
       continue;
@@ -313,10 +316,11 @@ export async function discoverDatabases(
     skipCorruptAgentStores,
   };
   if (!targets.some((target) => target.version === 0)) {
-    return inventory;
+    return agentInventoryIncomplete ? { ...inventory, legacySources: null } : inventory;
   }
 
-  const legacySources = await hasLegacyStateSources(stateDir, config, env, inventory);
+  const found = await inspectLegacyStateSources(stateDir, config, env, inventory);
+  const legacySources = found === false && agentInventoryIncomplete ? null : found;
   return {
     ...inventory,
     targets: legacySources ? targets : targets.filter((target) => target.version !== 0),
@@ -324,12 +328,12 @@ export async function discoverDatabases(
   };
 }
 
-export async function hasLegacyStateSources(
+export async function inspectLegacyStateSources(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   { targets, registeredAgents, skipCorruptAgentStores }: StateUpgradeInventory,
-): Promise<boolean> {
+): Promise<boolean | null> {
   using scanResources = new DisposableStack();
   const state = targets.find((target) => target.kind === "state" && target.engine === "postgres");
   if (state && getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance) {
@@ -339,6 +343,7 @@ export async function hasLegacyStateSources(
     }
   }
   const doctorSources = { stateDir, env, doctorOnlyStateMigrations: true };
+  let incomplete = false;
   let hasLegacySource = await withArtifactPreservingStateReads(
     async () =>
       listExistingRetiredStateFiles([
@@ -385,6 +390,7 @@ export async function hasLegacyStateSources(
       error instanceof RetiredStateFormatError &&
       (hasErrnoCode(error.cause, "EACCES") || hasErrnoCode(error.cause, "EPERM"))
     ) {
+      incomplete = true;
       return false;
     }
     throw error;
@@ -480,7 +486,7 @@ export async function hasLegacyStateSources(
       }
     }
   }
-  return hasLegacySource;
+  return hasLegacySource || (incomplete ? null : false);
 }
 
 export const expectedVersion = (target: Pick<DatabaseTarget, "kind">) =>

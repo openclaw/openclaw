@@ -171,32 +171,42 @@ export async function agentsAddCommand(
       ...(opts.role || opts.agentDir || opts.bind?.length
         ? { onForeignOwner: "refuse" as const }
         : {}),
-      runLocal: ({ assertCurrent }) =>
-        withFirstLocalConfigWrite((firstLocalConfigWrite) =>
-          withPluginLifecycleLease({}, async () => {
-            const result = await createAgent({
-              ...(firstLocalConfigWrite ? { firstLocalConfigWrite } : {}),
-              name: nameInput,
-              workspace: workspaceFlag,
-              ...(opts.role ? { role: opts.role } : {}),
-              ...(opts.agentDir ? { agentDir: opts.agentDir } : {}),
-              ...(opts.model ? { model: opts.model } : {}),
-              ...(opts.bind?.length ? { bindingSpecs: opts.bind } : {}),
-              transformConfig: transformConfigWithPendingPluginInstalls,
-              beforePersistentApply: assertCurrent,
-            });
-            if (result.status === "error") {
-              if (result.reason === "invalid-workspace") {
-                throwInvalidWorkspace(result.message);
+      runLocal: ({ assertCurrent, env }) =>
+        withFirstLocalConfigWrite(
+          (firstLocalConfigWrite) =>
+            withPluginLifecycleLease({}, async () => {
+              const result = await createAgent({
+                ...(firstLocalConfigWrite ? { firstLocalConfigWrite } : {}),
+                name: nameInput,
+                workspace: workspaceFlag,
+                ...(opts.role ? { role: opts.role } : {}),
+                ...(opts.agentDir ? { agentDir: opts.agentDir } : {}),
+                ...(opts.model ? { model: opts.model } : {}),
+                ...(opts.bind?.length ? { bindingSpecs: opts.bind } : {}),
+                transformConfig: transformConfigWithPendingPluginInstalls,
+                beforePersistentApply: assertCurrent,
+              });
+              if (result.status === "error") {
+                if (result.reason === "invalid-workspace") {
+                  throwInvalidWorkspace(result.message);
+                }
+                throwExpectedCliError(
+                  result.reason === "reserved-id"
+                    ? `"${result.agentId}" is reserved. Choose another name, or run ${formatCliCommand("openclaw agents list")} to inspect configured agents.`
+                    : result.message,
+                );
               }
-              throwExpectedCliError(
-                result.reason === "reserved-id"
-                  ? `"${result.agentId}" is reserved. Choose another name, or run ${formatCliCommand("openclaw agents list")} to inspect configured agents.`
-                  : result.message,
-              );
-            }
-            return result;
-          }),
+              return result;
+            }),
+          undefined,
+          env,
+          opts.agentDir?.trim()
+            ? {
+                agents: {
+                  entries: { [agentId]: { agentDir: resolveUserPath(opts.agentDir.trim()) } },
+                },
+              }
+            : {},
         ),
     });
 
@@ -607,6 +617,8 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
             });
           }),
         writeSnapshot.snapshot,
+        process.env,
+        nextConfig,
       );
       if (created.status === "error") {
         if (created.reason === "invalid-workspace") {

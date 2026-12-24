@@ -415,19 +415,26 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         command: "configure",
         mode: metadataMode,
       });
-      nextConfig = await storeChannelSetupCredentials({
-        cfg: nextConfig,
-        previousConfig: mergeBaseConfig,
-      });
-
-      const commit = (firstLocalConfigWrite?: FirstLocalConfigWrite) =>
-        writeWizardConfigFile(nextConfig, {
-          mergeBase: mergeBaseConfig,
-          writeOptions: {
-            ...configWriteOwnership,
-            ...(firstLocalConfigWrite ? { firstLocalConfigWrite } : {}),
-          },
-        });
+      const commit = async (firstLocalConfigWrite?: FirstLocalConfigWrite) => {
+        const persist = async () => {
+          nextConfig = await storeChannelSetupCredentials({
+            cfg: nextConfig,
+            previousConfig: mergeBaseConfig,
+          });
+          return writeWizardConfigFile(nextConfig, {
+            mergeBase: mergeBaseConfig,
+            writeOptions: {
+              ...configWriteOwnership,
+              ...(firstLocalConfigWrite ? { firstLocalConfigWrite } : {}),
+            },
+          });
+        };
+        if (!firstLocalConfigWrite) {
+          return persist();
+        }
+        const { withPluginLifecycleLease } = await import("../plugins/plugin-lifecycle-lease.js");
+        return withPluginLifecycleLease({}, persist);
+      };
       const committed =
         !didPersistConfig && metadataMode === "local"
           ? await withFirstLocalConfigWrite(commit, snapshot)

@@ -26,11 +26,30 @@ import {
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import {
   discoverDatabases,
-  hasLegacyStateSources,
+  inspectLegacyStateSources,
   preflightStateUpgrade,
 } from "./state-upgrade-databases.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
+it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+  "distinguishes an unreadable legacy location from a verified empty inventory",
+  async () => {
+    const root = dirs.make("unreadable-legacy-inventory-");
+    const settings = path.join(root, "settings");
+    fs.mkdirSync(settings);
+    fs.writeFileSync(path.join(settings, "voicewake.json"), "{}");
+    const inspect = () => discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root, HOME: root });
+    fs.chmodSync(settings, 0);
+    try {
+      expect((await inspect()).legacySources).toBeNull();
+    } finally {
+      fs.chmodSync(settings, 0o700);
+    }
+    expect((await inspect()).legacySources).toBe(true);
+    fs.unlinkSync(path.join(settings, "voicewake.json"));
+    expect((await inspect()).legacySources).toBe(false);
+  },
+);
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -288,7 +307,7 @@ it("keeps a moved main agent available when its old default auth store is corrup
   expect(detected).toMatchObject({ sourcePath: main.file, hasLegacy: false });
   expect(detected.refusal).toBeUndefined();
   const inventory = await discoverDatabases(root, config, env, { skipCorruptAgentStores: true });
-  await expect(hasLegacyStateSources(root, config, env, inventory)).resolves.toBe(false);
+  await expect(inspectLegacyStateSources(root, config, env, inventory)).resolves.toBe(false);
 
   expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([]);
   expect(fs.readFileSync(main.file)).toEqual(leftover);

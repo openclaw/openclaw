@@ -2,7 +2,11 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "./types.openclaw.js";
 
 export function isVerifiedFreshFetchSource(
   snapshot: ConfigFileSnapshot,
-  state?: { targets?: readonly unknown[]; legacySources?: boolean; hasExistingDatabase?: boolean },
+  state?: {
+    targets?: readonly unknown[];
+    legacySources?: boolean | null;
+    hasExistingDatabase?: boolean;
+  },
   source: OpenClawConfig = snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
 ) {
   return (

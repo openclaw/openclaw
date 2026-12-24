@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import { resolveConfigPath, resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
+import { resolveConfiguredAgentDatabaseTargets } from "../config/sessions/targets.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayLockHandle } from "../infra/gateway-lock.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
@@ -92,6 +93,14 @@ export async function withFirstLocalConfigWrite<T>(
   let completed: { value: T } | undefined;
   const initialize = async () => {
     owner.assertCurrent();
+    const configuredFiles = new Set(
+      resolveConfiguredAgentDatabaseTargets(source, { env }).map((target) =>
+        resolveIdentityPathViaExistingAncestorSync(target.path),
+      ),
+    );
+    if ([...configuredFiles].some((pathname) => fs.existsSync(pathname))) {
+      return undefined;
+    }
     if (
       fs.existsSync(configPath) ||
       !(await isFreshFirstConfigWrite(snapshot, source, env, stateDir))
@@ -107,6 +116,7 @@ export async function withFirstLocalConfigWrite<T>(
           env,
           () => owner.assertCurrent(),
           created,
+          configuredFiles,
         ),
       ),
     };
@@ -126,6 +136,7 @@ async function runFreshLocalConfigWrite<T>(
   env: NodeJS.ProcessEnv,
   assertOwner: () => void,
   created: ReadonlyMap<string, string>,
+  configuredFiles: ReadonlySet<string>,
 ) {
   const root = resolveIdentityPathViaExistingAncestorSync(stateDir);
   const file = resolveIdentityPathViaExistingAncestorSync(configPath);
@@ -133,7 +144,7 @@ async function runFreshLocalConfigWrite<T>(
   let active = true;
   const changed = () =>
     new ConfigMutationConflictError(
-      "Local setup state changed before its first config write. Retry setup.",
+      "Local setup state changed. The first config write was not applied. Retry setup.",
       { retryable: false },
     );
   const write: FirstLocalConfigWrite = { kind: "first-local-config-write" };
@@ -160,7 +171,7 @@ async function runFreshLocalConfigWrite<T>(
       const family = captureSqlitePrivateSnapshotFamily(current, root);
       const previous = observed.get(pathname);
       if (
-        !current.startsWith(root + path.sep) ||
+        (!current.startsWith(root + path.sep) && !configuredFiles.has(current)) ||
         created.get(current) !== identity ||
         !family ||
         (previous && (previous.main !== family.main || previous.wal !== family.wal))
@@ -185,7 +196,7 @@ async function runFreshLocalConfigWrite<T>(
     };
     const beforeCommit = async () => {
       beforePublish();
-      const { discoverDatabases, hasLegacyStateSources, expectedVersion } =
+      const { discoverDatabases, inspectLegacyStateSources, expectedVersion } =
         await import("./state-upgrade-databases.js");
       await withArtifactPreservingStateReads(
         async () => {
@@ -201,8 +212,9 @@ async function runFreshLocalConfigWrite<T>(
             inventory.targets.some(
               (t) => t.engine !== "sqlite" || t.version !== expectedVersion(t),
             ) ||
-            (inventory.legacySources ??
-              (await hasLegacyStateSources(root, candidate, writeEnv, inventory)))
+            (inventory.legacySources === undefined
+              ? await inspectLegacyStateSources(root, candidate, writeEnv, inventory)
+              : inventory.legacySources) !== false
           ) {
             throw changed();
           }

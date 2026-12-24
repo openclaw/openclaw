@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { replaceConfigFile } from "../config/config.js";
 import { createConfigIO } from "../config/io.factory.js";
+import * as channelSetup from "../flows/channel-setup.js";
 import { tryAcquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { createInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
@@ -13,7 +14,81 @@ import {
 } from "../state/first-local-config-write.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { VERSION } from "../version.js";
+import { agentsAddCommand } from "./agents.commands.add.js";
+import { configurePrompts } from "./configure.prompts.js";
+import { runConfigureWizard } from "./configure.wizard.js";
 import { ensureOnboardingAgent } from "./onboard-agent.js";
+import * as probe from "./onboard-helpers.js";
+
+it("recognizes the exclusively created database at the agent directory requested by agents add", async () => {
+  await withOpenClawTestState({ label: "external-first-agent" }, async (state) => {
+    const agentDir = path.join(state.root, "configured-agent-dir");
+    await agentsAddCommand({
+      name: "reader",
+      workspace: state.workspaceDir,
+      agentDir,
+      nonInteractive: true,
+      json: true,
+    });
+    expect((await fs.stat(path.join(agentDir, "openclaw-agent.sqlite"))).isFile()).toBe(true);
+    const saved = await createConfigIO({ env: state.env, observe: false }).readConfigFileSnapshot({
+      observe: false,
+    });
+    expect(saved.sourceConfig.meta?.migrations?.webFetchProvider).toBe(true);
+    expect(saved.sourceConfig.tools?.web?.fetch?.provider).toBeUndefined();
+  });
+});
+
+it("does not issue freshness for a pre-existing configured external agent database", async () => {
+  await withOpenClawTestState({ label: "retained-external-agent" }, async (state) => {
+    const agentDir = path.join(state.root, "external-agent");
+    await fs.mkdir(agentDir);
+    const file = path.join(agentDir, "openclaw-agent.sqlite");
+    {
+      using db = new DatabaseSync(file);
+      db.exec("CREATE TABLE prior_agent (id INTEGER PRIMARY KEY)");
+    }
+    const before = await fs.readFile(file);
+    await withFirstLocalConfigWrite(
+      async (write) => {
+        expect(write).toBeUndefined();
+      },
+      undefined,
+      state.env,
+      { agents: { entries: { reader: { agentDir } } } },
+    );
+    expect(await fs.readFile(file)).toEqual(before);
+  });
+});
+
+it("records a fresh local configure write when the selected channel stages a store credential", async () => {
+  await withOpenClawTestState({ label: "first-channel-credential" }, async (state) => {
+    const selected = vi
+      .spyOn(configurePrompts, "select")
+      .mockResolvedValueOnce("local")
+      .mockResolvedValueOnce("channels")
+      .mockResolvedValueOnce("configure")
+      .mockResolvedValueOnce("__continue");
+    const setup = vi.spyOn(channelSetup, "setupChannels").mockImplementation(async (cfg) => ({
+      ...cfg,
+      channels: { telegram: { enabled: true, botToken: "fixture-first-channel-value" } },
+    }));
+    const network = vi.spyOn(probe, "probeGatewayReachable").mockResolvedValue({ ok: false });
+    try {
+      await runConfigureWizard({});
+      const saved = await createConfigIO({ env: state.env, observe: false }).readConfigFileSnapshot(
+        { observe: false },
+      );
+      expect(saved.sourceConfig.channels?.telegram?.botToken).toMatchObject({ source: "store" });
+      expect(saved.sourceConfig.meta?.migrations?.webFetchProvider).toBe(true);
+      expect(saved.sourceConfig.tools?.web?.fetch?.provider).toBeUndefined();
+    } finally {
+      network.mockRestore();
+      setup.mockRestore();
+      selected.mockRestore();
+    }
+  });
+});
 
 it("persists the fresh choice in the first agent commit without an enclosing plugin lease", async () => {
   await withOpenClawTestState({ label: "fresh-wizard-agent" }, async (state) => {

@@ -50,11 +50,7 @@ import {
   resolveRetainedManagedNpmInstallPackageInfo,
   resolveRetainedManagedNpmInstallMarkerPath,
 } from "./managed-npm-retention.js";
-import {
-  hasPluginLifecycleLease,
-  withPluginLifecycleLease,
-  withPluginLifecycleLeaseAsync,
-} from "./plugin-lifecycle-lease.js";
+import { withPluginLifecycleLeaseAsync } from "./plugin-lifecycle-lease.js";
 import { readPluginMetadataStateRow } from "./plugin-metadata-state-worker.js";
 import type {
   PluginSourceSnapshotIndexChange,
@@ -672,11 +668,7 @@ export async function transformConfigWithPendingPluginInstalls<T = void>(
     };
   };
 
-  const withLease =
-    params.writeOptions?.firstLocalConfigWrite && !hasPluginLifecycleLease()
-      ? withPluginLifecycleLease
-      : withPluginLifecycleLeaseAsync;
-  return await withLease({}, async () => {
+  return await withPluginLifecycleLeaseAsync({}, async () => {
     return await transformConfigFileWithRetry<T>({
       ...params,
       commit,
