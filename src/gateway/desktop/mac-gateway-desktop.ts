@@ -5,6 +5,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { VERSION } from "../../version.js";
 import { downloadMacGatewayRelease } from "./mac-gateway-release.js";
 import type { DesktopComputerLease } from "./managed-linux.js";
@@ -24,6 +25,25 @@ const steps = {
     "On the Gateway Mac, allow OpenClaw Gateway Desktop in System Settings → Privacy & Security → Accessibility.",
   screenRecording:
     "On the Gateway Mac, allow OpenClaw Gateway Desktop in System Settings → Privacy & Security → Screen & System Audio Recording.",
+};
+
+const guidance = {
+  ...steps,
+  install:
+    "The matching signed OpenClaw Gateway Desktop helper is missing or could not be verified. Update OpenClaw on the Gateway Mac and retry.",
+  startup: "The desktop helper could not start. Retry desktop setup on the Gateway Mac.",
+  cleanup:
+    "Could not confirm a clean desktop shutdown. Check OpenClaw Gateway Desktop on the Gateway Mac and retry setup.",
+};
+
+export class MacGatewayDesktopError extends Error {
+  constructor(readonly reason: keyof typeof guidance) {
+    super("COMPUTER_DRIVER_UNAVAILABLE: " + guidance[reason]);
+  }
+}
+
+export type MacGatewayDesktopLease = Omit<DesktopComputerLease, "release"> & {
+  release(): Promise<void>;
 };
 
 type Guard = {
@@ -108,6 +128,7 @@ async function install(options: Guard, home: string, allowInstall: boolean) {
     if ((await fs.realpath(parent)) !== parent) {
       throw new Error("Unexpected Gateway desktop install link");
     }
+    check(options);
     const stage = await fs.mkdtemp(path.join(parent, ".install-"));
     try {
       const archive = path.join(stage, "release.zip");
@@ -150,68 +171,105 @@ function start(app: string, home: string, request: string, options: Options) {
       stdio: ["pipe", "pipe", "ignore"],
     },
   );
-  let current = true;
-  let leased = false;
+  const response = createDeferredCore<string>();
+  const closed = createDeferredCore<boolean>();
   const { signal } = options;
-  const stop = () => {
-    if (!current) {
+  let stopping = false;
+  let finished = false;
+  let leased = false;
+  let failed = false;
+  let deadline: NodeJS.Timeout | undefined;
+  const startup = setTimeout(fail, request === "check" ? 20000 : 120000);
+
+  function finish(clean: boolean) {
+    if (finished) {
       return;
     }
-    current = false;
+    finished = true;
+    clearTimeout(startup);
+    clearTimeout(deadline);
     signal.removeEventListener("abort", stop);
-    child.stdin.end();
-    if (child.exitCode === null && child.signalCode === null) {
-      const timeout = setTimeout(() => child.kill("SIGKILL"), 6000);
-      timeout.unref();
-      child.once("close", () => clearTimeout(timeout));
+    response.reject(new MacGatewayDesktopError("startup"));
+    closed.resolve(clean && !failed && (!leased || stopping));
+    if (leased && !stopping) {
+      void options.onStop().catch(() => {});
     }
-  };
-  const response = new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(
-      () => {
-        stop();
-        reject(new Error("Gateway desktop helper timed out"));
-      },
-      request === "check" ? 20000 : 120000,
-    );
-    let data = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      data += chunk;
-      if (data.length > 4096 || (data.includes("\n") && !data.endsWith("\n"))) {
-        stop();
-        reject(new Error("Invalid Gateway desktop response"));
-      } else if (data.includes("\n")) {
-        clearTimeout(timer);
-        resolve(data.trim());
+  }
+  function stop() {
+    if (stopping || finished) {
+      return;
+    }
+    stopping = true;
+    clearTimeout(startup);
+    response.reject(new MacGatewayDesktopError("startup"));
+    deadline = setTimeout(() => {
+      failed = true;
+      deadline = setTimeout(() => finish(false), 1000);
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          finish(false);
+        }
       }
-    });
-    const closed = () => {
-      clearTimeout(timer);
-      const notify = current && leased;
-      stop();
-      reject(new Error("Gateway desktop helper stopped; retry setup on the Gateway Mac."));
-      if (notify) {
-        void options.onStop().catch(() => {});
-      }
-    };
-    child.once("error", closed);
-    child.once("close", closed);
-    child.stdin.on("error", closed);
-    child.stdout.on("error", closed);
+    }, 6000);
+    child.stdin.end();
+  }
+  function fail() {
+    if (finished) {
+      return;
+    }
+    failed = true;
+    const notify = leased && !stopping;
+    stop();
+    if (notify) {
+      void options.onStop().catch(() => {});
+    }
+  }
+  async function release() {
+    stop();
+    if (!(await closed.promise)) {
+      throw new MacGatewayDesktopError("cleanup");
+    }
+  }
+  let data = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    if (finished || stopping) {
+      return;
+    }
+    data += chunk;
+    if (data.length > 4096 || (data.includes("\n") && data.indexOf("\n") !== data.length - 1)) {
+      fail();
+    } else if (data.endsWith("\n")) {
+      clearTimeout(startup);
+      response.resolve(data.trim());
+    }
   });
+  child.on("error", fail);
+  child.stdin.on("error", fail);
+  child.stdout.on("error", fail);
+  child.once("exit", () => {
+    if (leased && !stopping) {
+      fail();
+    }
+  });
+  child.once("close", (code, exitSignal) => finish(code === 0 && exitSignal === null));
   signal.addEventListener("abort", stop, { once: true });
+  if (signal.aborted) {
+    stop();
+  }
   return {
-    response,
-    stop,
-    lease(value: string): DesktopComputerLease {
-      if (!current) {
-        throw new Error("Gateway desktop helper exited");
+    response: response.promise,
+    release,
+    lease(value: string): MacGatewayDesktopLease {
+      if (stopping || finished || child.exitCode !== null || child.signalCode !== null) {
+        throw new MacGatewayDesktopError("startup");
       }
       leased = true;
       return {
         env: { ...process.env, OPENCLAW_CUA_DRIVER_ENDPOINT: value },
-        isCurrent: () => current,
-        release: stop,
+        isCurrent: () => !stopping && !finished,
+        release,
       };
     },
   };
@@ -232,24 +290,23 @@ async function prepare(options: Guard, allowInstall: boolean, onStep?: Options["
   if (
     process.platform !== "darwin" ||
     user.uid <= 0 ||
-    (await fs.stat("/dev/console")).uid !== user.uid
+    (await fs.stat("/dev/console").catch(() => undefined))?.uid !== user.uid
   ) {
     onStep?.("console", steps.console);
-    throw new Error(steps.console);
+    throw new MacGatewayDesktopError("console");
   }
-  const app = await install(options, user.homedir, allowInstall).catch((cause: unknown) => {
+  check(options);
+  const app = await install(options, user.homedir, allowInstall).catch(() => {
     check(options);
-    throw new Error(
-      "The matching signed OpenClaw Gateway Desktop helper is missing or could not be verified. Update OpenClaw on the Gateway Mac and retry.",
-      { cause },
-    );
+    throw new MacGatewayDesktopError("install");
   });
+  check(options);
   return { app, user };
 }
 
-export async function acquireMacGatewayDesktop(options: Options): Promise<DesktopComputerLease> {
-  const { app, user } = await prepare(options, options.interactive, (step, guidance) =>
-    options.onStep(step, guidance),
+export async function acquireMacGatewayDesktop(options: Options): Promise<MacGatewayDesktopLease> {
+  const { app, user } = await prepare(options, options.interactive, (step, message) =>
+    options.onStep(step, message),
   );
   const prompted = new Set<string>();
   let request = "check";
@@ -265,7 +322,7 @@ export async function acquireMacGatewayDesktop(options: Options): Promise<Deskto
           options.onStep(line, steps[line]);
         }
         if (!options.interactive || line === "console" || Date.now() >= deadline) {
-          throw new Error(steps[line]);
+          throw new MacGatewayDesktopError(line);
         }
         request = prompted.has(line) ? "check" : line;
         prompted.add(line);
@@ -274,7 +331,12 @@ export async function acquireMacGatewayDesktop(options: Options): Promise<Deskto
         }
         continue;
       }
-      const parsed = endpoint.parse(JSON.parse(line));
+      let parsed: z.infer<typeof endpoint>;
+      try {
+        parsed = endpoint.parse(JSON.parse(line));
+      } catch {
+        throw new MacGatewayDesktopError("startup");
+      }
       const relative = path.relative(user.homedir, parsed.socketPath);
       if (
         parsed.binaryPath !== driver(app) ||
@@ -301,7 +363,7 @@ export async function acquireMacGatewayDesktop(options: Options): Promise<Deskto
       return lease;
     } finally {
       if (!leased) {
-        host.stop();
+        await host.release();
       }
     }
   }

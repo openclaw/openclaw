@@ -110,16 +110,17 @@ function fixture(...responses: string[]) {
     onStep: vi.fn(),
     onStop: vi.fn(async () => {}),
   };
-  const children: EventEmitter[] = [];
+  const children: (EventEmitter & { stdin: PassThrough; kill: ReturnType<typeof vi.fn> })[] = [];
   mac.spawn.mockImplementation(() => {
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(),
       stdout: new PassThrough(),
+      kill: vi.fn(),
       exitCode: null,
       signalCode: null,
     });
     children.push(child);
-    child.stdin.once("finish", () => child.emit("close"));
+    child.stdin.once("finish", () => child.emit("close", 0, null));
     const line = responses.shift();
     if (!line) {
       throw new Error("unexpected launch");
@@ -164,13 +165,123 @@ it("requests only the missing permission once, rechecks and retires the private 
   expect(lease.isCurrent()).toBe(false);
   expect(options.onStop).toHaveBeenCalledOnce();
 });
+it.each([0, 1])(
+  "joins an isolated helper and its driver before saving (driver exit %i)",
+  async (status) => {
+    const { spawn } =
+      await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const { options } = fixture();
+    const driver = 'process.stdin.on("end",()=>process.exit(Number(process.env.STATUS))).resume();';
+    const helper = [
+      'const {spawn}=require("node:child_process");',
+      'const driver = spawn(process.execPath,["-e",process.env.DRIVER],{stdio:["pipe","ignore","ignore"],env:{STATUS:process.env.STATUS}});',
+      'driver.on("close",code=>process.exit(code ?? 1));',
+      'process.stdin.on("end",()=>driver.stdin.end()).resume();',
+      "console.log(process.env.ENDPOINT);",
+    ].join("\n");
+    mac.spawn.mockImplementationOnce(() =>
+      spawn(process.execPath, ["-e", helper], {
+        env: { STATUS: String(status), DRIVER: driver, ENDPOINT: JSON.stringify(endpoint) },
+        stdio: ["pipe", "pipe", "ignore"],
+        timeout: 5000,
+      }),
+    );
+    const lease = await acquireMacGatewayDesktop(options);
+    const save = vi.fn();
+    const completion = lease.release().then(save);
+    if (status === 0) {
+      await completion;
+      expect(save).toHaveBeenCalledOnce();
+    } else {
+      await expect(completion).rejects.toMatchObject({ reason: "cleanup" });
+      expect(save).not.toHaveBeenCalled();
+    }
+  },
+);
+it("does not publish success before helper close", async () => {
+  const { options, children } = fixture(JSON.stringify(endpoint));
+  const lease = await acquireMacGatewayDesktop(options);
+  const child = children[0]!;
+  child.stdin.removeAllListeners("finish");
+  const saved = vi.fn();
+  const completion = (async () => {
+    await lease.release();
+    saved();
+  })();
+  await Promise.resolve();
+  expect(saved).not.toHaveBeenCalled();
+  child.emit("exit", 0, null);
+  await Promise.resolve();
+  expect(saved).not.toHaveBeenCalled();
+  child.emit("close", 0, null);
+  await completion;
+  expect(saved).toHaveBeenCalledOnce();
+});
+it.each([
+  [1, null],
+  [null, "SIGTERM"],
+] as const)("rejects failed cleanup (%s, %s) even after disable", async (code, signal) => {
+  const { options, children, controller } = fixture(JSON.stringify(endpoint));
+  const lease = await acquireMacGatewayDesktop(options);
+  controller.abort();
+  children[0]!.emit("close", code, signal);
+  await expect(lease.release()).rejects.toMatchObject({ reason: "cleanup" });
+  await expect(lease.release()).rejects.toMatchObject({ reason: "cleanup" });
+  expect(options.onStop).not.toHaveBeenCalled();
+});
+it("bounds forced shutdown even without a close event", async () => {
+  const { options, children } = fixture(JSON.stringify(endpoint));
+  const lease = await acquireMacGatewayDesktop(options);
+  const child = children[0]!;
+  child.stdin.removeAllListeners("finish");
+  vi.useFakeTimers();
+  try {
+    const result = expect(lease.release()).rejects.toMatchObject({ reason: "cleanup" });
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+    await vi.advanceTimersByTimeAsync(1000);
+    await result;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("allows onStop to join release without waiting on itself", async () => {
+  const { options, children } = fixture(JSON.stringify(endpoint));
+  const lease = await acquireMacGatewayDesktop(options);
+  options.onStop.mockImplementation(async () => {
+    await lease.release();
+  });
+  children[0]!.emit("close", 0, null);
+  await expect(options.onStop.mock.results[0]?.value).rejects.toMatchObject({ reason: "cleanup" });
+  expect(options.onStop).toHaveBeenCalledOnce();
+});
+it("rejects unsafe helper output without echoing it", async () => {
+  const error = await acquireMacGatewayDesktop(fixture("untrusted-fixture").options).catch(
+    (err: unknown) => err,
+  );
+  expect(error).toMatchObject({
+    reason: "startup",
+    message: expect.stringMatching(/^COMPUTER_DRIVER_UNAVAILABLE: /u),
+  });
+  expect(String(error)).not.toContain("untrusted-fixture");
+});
+it("checks current authority again before launching the permission prompt", async () => {
+  const { options } = fixture("screenRecording");
+  options.onStep.mockImplementation(() => {
+    options.assertCurrent.mockImplementation(() => {
+      throw new Error("retired");
+    });
+  });
+  await expect(acquireMacGatewayDesktop(options)).rejects.toThrow("retired");
+  expect(mac.spawn).toHaveBeenCalledOnce();
+});
 it("resumes without prompting and stops on disable", async () => {
   const { options, controller } = fixture(JSON.stringify(endpoint));
   const lease = await acquireMacGatewayDesktop({ ...options, interactive: false });
   expect(mac.fetch).not.toHaveBeenCalled();
   controller.abort();
   expect(lease.isCurrent()).toBe(false);
-  lease.release();
+  await lease.release();
   expect(options.onStop).not.toHaveBeenCalled();
 });
 it("never downloads a missing helper on a passive probe", async () => {
@@ -186,13 +297,19 @@ it("never downloads a missing helper on a passive probe", async () => {
   expect(mac.spawn).not.toHaveBeenCalled();
 });
 
-it("does not prompt during passive startup", async () => {
-  const { options } = fixture("accessibility");
-  await expect(acquireMacGatewayDesktop({ ...options, interactive: false })).rejects.toThrow(
-    "Accessibility",
-  );
-  expect(mac.spawn).toHaveBeenCalledOnce();
-});
+it.each(["accessibility", "screenRecording", "console"])(
+  "returns actionable %s guidance without prompting during passive startup",
+  async (reason) => {
+    const { options } = fixture(reason);
+    await expect(
+      acquireMacGatewayDesktop({ ...options, interactive: false }),
+    ).rejects.toMatchObject({
+      reason,
+      message: expect.stringMatching(/^COMPUTER_DRIVER_UNAVAILABLE: /u),
+    });
+    expect(mac.spawn).toHaveBeenCalledOnce();
+  },
+);
 it("refuses a different console user before installation", async () => {
   mac.uid = 502;
   await expect(acquireMacGatewayDesktop(fixture().options)).rejects.toThrow("Sign in");
@@ -258,12 +375,12 @@ it("provisions the serving release once after confirmed setup without launching 
   expect(mac.fetch).toHaveBeenCalledTimes(2);
   expect(mac.spawn).toHaveBeenCalledOnce();
   expect(options.onStep).not.toHaveBeenCalled();
-  lease.release();
+  await lease.release();
   mac.version = previous;
   const rollback = await acquireMacGatewayDesktop({ ...options, interactive: false });
   expect(mac.spawn.mock.calls[1]?.[0]).toContain("GatewayDesktop/" + previous + "/");
   expect(mac.fetch).toHaveBeenCalledTimes(2);
-  rollback.release();
+  await rollback.release();
 });
 
 it("authenticates the exact Sparkle archive before extraction and installs only the helper", async () => {
@@ -271,7 +388,7 @@ it("authenticates the exact Sparkle archive before extraction and installs only 
   mac.verify.mockReturnValueOnce(true);
   const { options } = fixture(JSON.stringify(endpoint));
   const lease = await acquireMacGatewayDesktop(options);
-  lease.release();
+  await lease.release();
   expect(mac.fetch.mock.calls.map(([request]) => request.url)).toEqual([
     "https://raw.githubusercontent.com/openclaw/openclaw/main/appcast.xml",
     releaseUrl,
@@ -350,8 +467,13 @@ it.each(["identity", "version", "notarization"])(
   },
 );
 it("never starts an unverifiable app", async () => {
-  mac.run.mockRejectedValueOnce(new Error("invalid signature"));
-  await expect(acquireMacGatewayDesktop(fixture().options)).rejects.toThrow("verified");
+  mac.run.mockRejectedValueOnce(new Error("untrusted-fixture"));
+  await expect(acquireMacGatewayDesktop(fixture().options)).rejects.toMatchObject({
+    reason: "install",
+    message: expect.stringMatching(
+      /^COMPUTER_DRIVER_UNAVAILABLE: The matching signed .*Update OpenClaw on the Gateway Mac and retry[.]$/u,
+    ),
+  });
   expect(mac.spawn).not.toHaveBeenCalled();
 });
 it("rejects a different MCP executable", async () => {

@@ -52,10 +52,11 @@ enum GatewayDesktopHost {
         if let missing = self.missing(grants) {
             if request == missing, desktop.consoleState() == .unlocked {
                 _ = await PermissionManager.ensure([missing], interactive: true) {
-                    desktop.consoleState() == .unlocked
+                    !Task.isCancelled && desktop.consoleState() == .unlocked
                 }
                 if !Task.isCancelled, desktop.consoleState() == .unlocked,
-                   await PermissionManager.grantedStatus([missing])[missing] != true
+                   await PermissionManager.grantedStatus([missing])[missing] != true,
+                   !Task.isCancelled, desktop.consoleState() == .unlocked
                 {
                     SystemSettingsURLSupport.openFirst(SystemSettingsURLSupport.settingsCandidates(for: missing))
                 }
@@ -72,7 +73,16 @@ enum GatewayDesktopHost {
             _ = Darwin.rmdir(root.appendingPathComponent("OpenClaw").path)
             _ = Darwin.rmdir(root.path)
         }
-        let driver = CuaDriverHostCoordinator(notificationCenter: NotificationCenter(), applicationSupportURL: { root })
+        try Task.checkCancellation()
+        let child = GatewayDesktopDriver()
+        let driver = CuaDriverHostCoordinator(
+            notificationCenter: NotificationCenter(),
+            applicationSupportURL: { root },
+            processLauncher: { launch, onTermination in
+                guard desktop.consoleState() == .unlocked else { throw POSIXError(.EACCES) }
+                return try child.launch(launch, onTermination: onTermination)
+            },
+            enablementAllowed: { desktop.consoleState() == .unlocked })
         await driver.setEnabled(true)
         do {
             guard let endpoint = driver.workerEndpoint else { throw POSIXError(.ENOTCONN) }
@@ -85,12 +95,62 @@ enum GatewayDesktopHost {
                     try self.send(endpoint.environmentValue())
                     published = true
                 }
-                try await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .seconds(1))
             }
         } catch {
             await driver.shutdown()
             throw error
         }
         await driver.shutdown()
+        guard Task.isCancelled, child.stoppedCleanly else { throw POSIXError(.EIO) }
+    }
+}
+
+@MainActor
+final class GatewayDesktopDriver: CuaDriverProcessControlling {
+    private var child: FoundationCuaDriverProcess?
+    private var requestedStop = false
+    private var escalated = false
+
+    func launch(
+        _ launch: CuaDriverProcessLaunch,
+        onTermination: @escaping @Sendable (Int32) -> Void) throws -> any CuaDriverProcessControlling
+    {
+        guard self.child == nil else { throw POSIXError(.EALREADY) }
+        let process = Process()
+        let pipe = try CuaDriverHostCoordinator.makeLivenessPipe()
+        process.executableURL = launch.executableURL
+        process.arguments = launch.arguments
+        process.environment = launch.environment
+        process.standardInput = pipe.fileHandleForReading
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { onTermination($0.terminationStatus) }
+        try process.run()
+        self.child = FoundationCuaDriverProcess(process: process, livenessPipe: pipe)
+        return self
+    }
+
+    var isRunning: Bool { self.child?.isRunning == true }
+    var processIdentifier: pid_t { self.child?.processIdentifier ?? -1 }
+    var stoppedCleanly: Bool {
+        guard self.requestedStop, !self.escalated, let process = self.child?.process,
+              !process.isRunning else { return false }
+        return process.terminationReason == .exit && process.terminationStatus == 0
+    }
+
+    func closeLiveness() {
+        if self.isRunning { self.requestedStop = true }
+        self.child?.closeLiveness()
+    }
+
+    func terminate() {
+        self.escalated = true
+        self.child?.terminate()
+    }
+
+    func forceKill() {
+        self.escalated = true
+        self.child?.forceKill()
     }
 }
