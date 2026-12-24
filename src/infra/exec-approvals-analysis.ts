@@ -75,6 +75,9 @@ export function resolvePlannedSegmentArgv(
     return null;
   }
   const argv = [...baseArgv];
+  if (options?.allowlist && segment.forwardedExecutable) {
+    argv[segment.forwardedExecutable.argvIndex] = segment.forwardedExecutable.path;
+  }
   const execution = outer ?? segment.resolution?.execution;
   const realPath = execution?.resolvedRealPath;
   const lookupPath = execution?.resolvedPath;

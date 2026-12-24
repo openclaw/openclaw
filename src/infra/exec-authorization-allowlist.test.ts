@@ -732,6 +732,35 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     }
   });
 
+  it("uses independent executable grants for a private shell selected through PATH", async () => {
+    const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+    const installed = makeExecApprovalsTempDir();
+    simulateInstalledShell(makeExecutable(installed, "bash"));
+    const env = { PATH: [cwd, installed].join(path.delimiter) };
+    expect((await evaluate("bash -c true", { cwd, env })).allowlistSatisfied).toBe(true);
+    const shell = makeExecutable(cwd, "bash");
+    const rule = {
+      pattern: shell,
+      argPattern: buildCwdBoundHashedArgPattern([shell, "-c", "true"], cwd),
+      source: "allow-always" as const,
+    };
+    for (const name of ["bash", shell]) {
+      const command = name + " -c true";
+      expect((await evaluate(command, { cwd, env })).allowlistSatisfied).toBe(false);
+      const options = { cwd, env, allowlist: [rule] };
+      expect(await evaluate(command, options)).toMatchObject({
+        allowlistSatisfied: true,
+        allowlistMatches: [rule],
+      });
+      expect((await evaluate(name + " -c false", options)).allowlistSatisfied).toBe(false);
+      expect(
+        (await evaluate(command, { ...options, cwd: path.dirname(cwd) })).allowlistSatisfied,
+      ).toBe(false);
+    }
+    fs.unlinkSync(shell);
+    expect((await evaluate("bash -c true", { cwd, env })).allowlistSatisfied).toBe(true);
+  });
+
   it("requires separate authority outside an exact wrapper grant", async () => {
     const cwd = fs.realpathSync(makeExecApprovalsTempDir());
     const next = makeExecutable(cwd, "next");

@@ -1070,6 +1070,37 @@ describe("mutable file operand binding", () => {
     });
   });
 
+  it.runIf(process.platform !== "win32")(
+    "requires startup-independent positional executable and script paths at login",
+    async () => {
+      await withTempDir("forwarded-login-", async (dir) => {
+        const cwd = await fsp.realpath(dir);
+        const script = path.join(cwd, "job.py");
+        await fsp.writeFile(script, "first");
+        vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockResolvedValue(false);
+        const shellCommand = '"$0" "$@"';
+        const prepare = (program: string, file: string) =>
+          prepareSystemRunMutableFileBinding({
+            command: {
+              kind: "argv",
+              argv: ["/bin/bash", "-lc", shellCommand, program, file],
+              shellCommand,
+            },
+            cwd,
+            env: { PATH: "/usr/bin:/bin" },
+          });
+        await expect(prepare("/usr/bin/python3", "./job.py")).resolves.toMatchObject({ ok: false });
+        await expect(prepare("python3", script)).resolves.toMatchObject({ ok: false });
+        const { binding } = expectOk(await prepare("/usr/bin/python3", script));
+        expect(scriptPaths(binding)).toEqual([script]);
+        await fsp.writeFile(script, "changed");
+        await expectRevalidation(binding, cwd, false);
+        await fsp.writeFile(script, "first");
+        await expectRevalidation(binding, cwd, true);
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32").each([
     ["/usr/bin/python3", "./job.py"],
     ["/usr/bin/python3", "./job.py", "-c", "pass"],

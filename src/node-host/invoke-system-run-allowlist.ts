@@ -159,7 +159,12 @@ export async function resolveSystemRunExecArgv(params: {
   }
   if (
     !parseableTransport ||
-    !params.segmentSatisfiedBy.some((entry) => entry === "safeBins" || entry === "inlineChain")
+    !params.segmentSatisfiedBy.some(
+      (entry, index) =>
+        entry === "safeBins" ||
+        entry === "inlineChain" ||
+        (entry === "allowlist" && params.segments[index]?.forwardedExecutable),
+    )
   ) {
     return execArgv;
   }

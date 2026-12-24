@@ -164,7 +164,7 @@ export async function resolveShellScriptPath(
   return path.resolve(base, token);
 }
 
-async function commandSegmentFromStep(
+export async function commandSegmentFromStep(
   step: CommandStep,
   context: PlanningContext,
 ): Promise<ExecCommandSegment> {
@@ -674,11 +674,19 @@ async function wrapperPayloadPlan(params: {
   const nestedStepsForWrapper = wrapper.step.id
     ? params.nestedSteps.filter((entry) => entry.step.parentCommandId === wrapper.step.id)
     : params.nestedSteps;
+  const payloadSegments = nestedStepsForWrapper.map((entry) => entry.segment);
   if (
     isPathScopedExecutableToken(wrapper.segment.argv[0] ?? "") ||
     params.topLevelSteps.length !== 1 ||
-    !canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment))
+    !canUseReusableWrapperPayloadCandidates(payloadSegments)
   ) {
+    return null;
+  }
+  if (!canUseWrapperShellInvocation(wrapper.segment)) {
+    if (!wrapper.segment.shellBinding && !wrapper.segment.inspection) {
+      wrapper.segment.shellBinding = "parsed";
+      wrapper.segment.inspection = payloadSegments;
+    }
     return null;
   }
   const transport: ExecAuthorizationTransport = {
@@ -696,14 +704,6 @@ async function wrapperPayloadPlan(params: {
     transport,
     risks,
   });
-  if (!canUseWrapperShellInvocation(wrapper.segment)) {
-    for (const { candidates } of groups) {
-      for (const candidate of candidates) {
-        candidate.allowAlways = false;
-        candidate.trustMode = "prompt-only";
-      }
-    }
-  }
   return groups.length > 0 ? groups : null;
 }
 

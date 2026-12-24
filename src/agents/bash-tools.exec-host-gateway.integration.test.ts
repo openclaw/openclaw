@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -198,13 +199,81 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn).toHaveBeenCalledOnce();
   });
 
-  function customShell(command = "/usr/bin/printf blue") {
+  function customShell(command = "/usr/bin/printf blue", name = "bash") {
     const cwd = fs.realpathSync(root);
-    const shell = path.join(cwd, "bin", "bash");
+    const shell = path.join(cwd, "bin", name);
     fs.writeFileSync(shell, "", { mode: 0o755 });
     vi.stubEnv("SHELL", shell);
     return { cwd, shell, command, argv: [shell, "--noprofile", "--norc", "-c", command] };
   }
+
+  it.each([
+    ["tcsh", "python3 -c 'print(1)'"],
+    ["bash", 'handler="node -p 17"; trap "$handler" EXIT'],
+  ])(
+    "keeps strict review active for the requested command under private %s",
+    async (name, command) => {
+      const { cwd } = customShell(command, name);
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "full", ask: "off", askFallback: "deny" },
+      });
+      const exec = createExecTool({
+        host: "gateway",
+        mode: "full",
+        strictInlineEval: true,
+        nonInteractiveApproval: true,
+        cwd,
+      });
+      expect((await exec.execute("inline", { command })).details).toMatchObject({
+        status: "failed",
+        failureKind: "approval_required",
+      });
+      expect(spawn).not.toHaveBeenCalled();
+      expect(
+        (await exec.execute("literal", { command: "/usr/bin/printf blue" })).details.status,
+      ).toBe("completed");
+      expect(spawn).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([false, true])(
+    "excludes command-only grants for a custom shell (timeout=%s)",
+    async (timeout) => {
+      const { cwd, command, shell, argv } = customShell();
+      const security = timeout ? "full" : "allowlist";
+      const ask = timeout ? "always" : "off";
+      const exact = {
+        pattern: shell,
+        argPattern: buildCwdBoundHashedArgPattern(argv, cwd, process.platform, "shell"),
+        source: "allow-always" as const,
+      };
+      const digest = crypto.createHash("sha256").update(command).digest("hex").slice(0, 16);
+      const marker = { pattern: `=command:${digest}`, source: "allow-always" as const };
+      saveExecApprovals({
+        version: 1,
+        defaults: { security, ask, askFallback: "allowlist" },
+        agents: { main: { allowlist: [marker, exact] } },
+      });
+      const run = (dir: string) =>
+        createExecTool({
+          agentId: "main",
+          host: "gateway",
+          cwd: dir,
+          security,
+          ask,
+          safeBins: [],
+          messageProvider: "webchat",
+        }).execute("marker", { command });
+      vi.mocked(callGatewayTool).mockResolvedValue({ decision: null });
+      await expect(run(binDir)).rejects.toThrow(/denied|allowlist miss/i);
+      expect(spawn).not.toHaveBeenCalled();
+      expect((await run(cwd)).details.status).toBe("completed");
+      expect(spawn).toHaveBeenCalledOnce();
+      expect(spawn.mock.calls[0]?.[0]).toMatchObject({ argv, cwd });
+      expect(callGatewayTool).toHaveBeenCalledTimes(timeout ? 2 : 0);
+    },
+  );
 
   it("keeps a custom shell invocation intact through a one-time decision", async () => {
     const { shell, command } = customShell();

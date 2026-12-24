@@ -6,6 +6,7 @@ export type ExecCommandSegment = {
   argv: string[];
   sourceArgv?: string[];
   firstExpansion?: number;
+  forwardedExecutable?: { argvIndex: number; path: string };
   inspection?: ExecCommandSegment[];
   nestedInlineEval?: InterpreterInlineEvalHit;
   shellBinding?: "parsed" | "changed-path" | "unverified" | "program-search" | "dispatch";

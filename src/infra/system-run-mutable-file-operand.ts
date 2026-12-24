@@ -463,6 +463,10 @@ async function resolveMutableFileOperand(
     if (!("exactTail" in operand)) {
       return { argvIndex, filePath: operand.filePath };
     }
+    const startup = hasPosixShellStartupBeforeInlineCommand(unwrapped.argv);
+    if (startup && !path.isAbsolute(argv[argvIndex] ?? "")) {
+      return "unsupported-forwarding";
+    }
     const mutable = await pathLooksMutableForShellPayload(operand.filePath);
     const executableOperand = mutable ? { argvIndex, filePath: operand.filePath } : null;
     const forwarded = argv.slice(argvIndex);
@@ -506,7 +510,7 @@ async function resolveMutableFileOperand(
     if (script.argvIndex === null) {
       return executableOperand;
     }
-    return mutable
+    return mutable || (startup && !path.isAbsolute(forwarded[script.argvIndex] ?? ""))
       ? "unsupported-forwarding"
       : { argvIndex: argvIndex + script.argvIndex, filePath: script.filePath };
   }

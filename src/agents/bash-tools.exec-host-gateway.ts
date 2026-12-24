@@ -149,11 +149,12 @@ export async function processGatewayAllowlist(
       `${obsoleteGeneratedApprovalCount} older generated exec ${obsoleteGeneratedApprovalCount === 1 ? "approval is" : "approvals are"} inactive because they are not tied to a working directory. Run "openclaw doctor --fix", then rerun the workflow and choose "Always allow here".`,
     );
   }
+  const commandText = allowlistEval.uncertainCwd ? undefined : params.command;
   const durableApprovalSatisfied = hasDurableExecApproval({
     analysisOk,
     segmentAllowlistEntries: allowlistEval.segmentAllowlistEntries,
     allowlist: approvals.allowlist,
-    commandText: allowlistEval.uncertainCwd ? undefined : params.command,
+    commandText,
   });
   const hasAllowlistMiss =
     hostSecurity === "allowlist" &&
@@ -215,18 +216,18 @@ export async function processGatewayAllowlist(
     cwd: params.workdir,
     env: params.env,
     platform: process.platform,
-    commandText: allowlistEval.shellGrant ? undefined : params.command,
+    commandText,
     preparedCoverage: allowlistEval.shellGrant
       ? { complete: true, patterns: [allowlistEval.shellGrant] }
       : undefined,
     strictInlineEval: params.strictInlineEval === true,
     authorizationPlan: allowlistEval.authorizationPlan,
-    uncertainCwd: allowlistEval.uncertainCwd,
+    uncertainCwd: !allowlistEval.shellGrant && allowlistEval.uncertainCwd,
     runtimePayload: inlineEvalHit !== null,
   });
   const exactCommandDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
     allowlist: approvals.allowlist,
-    commandText: allowlistEval.uncertainCwd ? undefined : params.command,
+    commandText,
   });
   const { directShellArgv } = allowlistEval;
   const enforcedShellArgv =
@@ -317,7 +318,7 @@ export async function processGatewayAllowlist(
     const durableApprovalRequirement = resolveDurableExecApprovalRequirement({
       durableApprovalRequired,
       allowlist: approvals.allowlist,
-      commandText: params.command,
+      commandText,
     });
     const delayedAuthorization =
       options.source === "explicit-approval" || options.source === "auto-review";

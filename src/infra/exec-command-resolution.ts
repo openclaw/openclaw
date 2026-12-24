@@ -210,7 +210,7 @@ export async function resolveCommandResolutionFromArgv(
     cwd,
     env,
     literalArgv: options?.literalArgv,
-    useCache: plan.shellInlineCommand === null && posixShell ? false : options?.useCache,
+    useCache: posixShell ? false : options?.useCache,
   };
   const execution =
     ambiguous ?? (await buildExecutableResolution(rawExecutable, resolutionOptions));
