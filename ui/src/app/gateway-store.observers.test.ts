@@ -615,9 +615,12 @@ describe("createApplicationGateway connection ownership", () => {
       observedUrl: "https://canvas.test/__openclaw__/cap/first",
     });
 
+    first.request.mockReturnValue(new Promise(() => {}));
     gateway.connect();
-    current().testOptions.onHello?.({
+    expect(current()).toBe(first);
+    first.testOptions.onHello?.({
       ...HELLO,
+      auth: { role: "operator", scopes: ["operator.read"] },
       pluginSurfaceUrls: { canvas: "https://canvas.test/__openclaw__/cap/current" },
     });
     firstRefresh.resolve({

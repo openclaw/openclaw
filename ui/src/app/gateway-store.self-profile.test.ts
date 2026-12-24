@@ -210,6 +210,8 @@ describe("Gateway self-profile ownership", () => {
       expect((await queued())?.sender?.id).toBe(profile.id);
       expect(pending?.sender?.id).toBe(profile.id);
       gateway.connect();
+      expect((await queued())?.sender?.id).toBe(profile.id);
+      gateway.connect({ token: "another-person" });
       expect((await queued())?.sender).toBeUndefined();
     },
   );

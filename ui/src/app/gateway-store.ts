@@ -7,6 +7,7 @@ import {
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { registerListener } from "../../../src/shared/listeners.js";
+import { roleScopesAllow } from "../../../src/shared/operator-scope-compat.js";
 import type { EventLogEntry } from "../api/event-log.ts";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import {
@@ -324,7 +325,11 @@ export function createApplicationGateway(
     previous.recoveryScope !== next.recoveryScope ||
     previous.role !== next.role ||
     previous.sessionCap !== next.sessionCap ||
-    previous.scopes?.some((scope) => !next.scopes?.includes(scope)) === true;
+    !roleScopesAllow({
+      role: previous.role,
+      requestedScopes: previous.scopes ?? [],
+      allowedScopes: next.scopes ?? [],
+    });
 
   const connect = (overrides: ApplicationGatewayConnectOptions = {}, replaceClient = false) => {
     const nextGatewayUrl = overrides.gatewayUrl ?? connection.gatewayUrl;
@@ -472,6 +477,13 @@ export function createApplicationGateway(
         if (client !== nextClient) {
           return;
         }
+        const retiredAuthLog = eventLog.bindRecoveryScope(hello.auth?.recoveryScope);
+        if (retiredAuthLog) {
+          publishEventLogRetirement(retiredAuthLog);
+          if (!isCurrentClient(nextClient)) {
+            return;
+          }
+        }
         if (acceptedAuth && accessWithdrawn(acceptedAuth, hello.auth)) {
           connect({}, true);
           return;
@@ -493,13 +505,6 @@ export function createApplicationGateway(
           controlUiBuildDiffersFrom(hello.server ?? {})
         );
         connection = credentials.connectionAfterHello(connection, controlUiBuildFresh);
-        const retiredAuthLog = eventLog.bindRecoveryScope(hello.auth?.recoveryScope);
-        if (retiredAuthLog) {
-          publishEventLogRetirement(retiredAuthLog);
-          if (!isCurrentClient(nextClient)) {
-            return;
-          }
-        }
         if (!controlUiBuildFresh) {
           setConnectionSnapshot({
             client: nextClient,
