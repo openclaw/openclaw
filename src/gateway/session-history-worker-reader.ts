@@ -67,14 +67,24 @@ export async function readSessionHistoryRequest(
     };
   }
   if (request.kind === "artifacts") {
-    const { selectSessionArtifacts } = await import("./session-artifact-read.js");
+    const { isCacheableArtifactSummaryListQuery, selectSessionArtifacts } =
+      await import("./session-artifact-read.js");
     const query = request.params.query;
+    if (isCacheableArtifactSummaryListQuery(query)) {
+      const synced = await options.readers.readArtifactSummaries(
+        query,
+        request.params.summarySeed,
+        request.params.assistantFallback,
+      );
+      return {
+        kind: "artifacts",
+        result: synced.result,
+        ...(synced.summarySync ? { summarySync: synced.summarySync } : {}),
+      };
+    }
     return {
       kind: "artifacts",
-      result:
-        query.kind === "list" && query.includeDownloadData === false && !query.downloadArtifactIds
-          ? await options.readers.readArtifactSummaries(query)
-          : await selectSessionArtifacts(request.params.target, query, options.readers),
+      result: await selectSessionArtifacts(request.params.target, query, options.readers),
     };
   }
   if (request.kind === "message-page") {

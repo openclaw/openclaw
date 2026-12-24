@@ -49,6 +49,7 @@ Native Codex threads use OpenClaw's policy sections instead of Codex's model pro
 | Key                                         | Default                                            | Effect                                                                                       |
 | ------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | `agents.defaults.workspace`                 | `~/.openclaw/workspace`                            | Where your agent's files are.                                                                |
+| `agents.entries.*.sharedAgentsDir`          | Off                                                | Loads a shared `AGENTS.md`, such as `~/.agents/AGENTS.md`, along with the workspace one.     |
 | `agents.defaults.userTimezone`              | The Gateway host's time zone                       | Time zone for dates. See [Timezones](/concepts/timezone).                                    |
 | `agents.defaults.subagents.delegationMode`  | `"prefer"` in main sessions, `"suggest"` elsewhere | `"prefer"` adds a section about when to delegate. It changes guidance only, not tool access. |
 | `tools.updatePlan`                          | On                                                 | Enables the progress card and its guidance.                                                  |

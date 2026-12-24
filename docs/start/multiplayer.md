@@ -169,7 +169,7 @@ Each role in `gateway.roles.definitions` sets which sessions a person can touch,
 
 Assign roles with the `users.setRole` Gateway method. See [Named operator roles](/gateway/operator-scopes#named-operator-roles) for the full policy and [Permission modes](/gateway/permission-modes) for per-session tool posture. To admit and expire individual outside guests, see [Invite guests](#invite-guests).
 
-With `sessions.others: "view"`, a person can read every shared session, including tool output. Keep sensitive work in draft sessions. With `"invited"`, they see only sessions where the creator or an administrator selects them in an @mention. To combine both, add an invitation ceiling to a `"view"` or `"suggest"` role; the person participates only where invited, up to that ceiling:
+With `sessions.others: "view"`, a person can read every shared session, including tool output. Drafts limit session visibility, not access through unsandboxed commands. A role's [required sandbox](/gateway/operator-scopes#sandbox-requirement) blocks that access for covered session commands; [exclusions apply](/gateway/operator-scopes#sandbox-exclusions). With `"invited"`, they see only sessions where the creator or an administrator selects them in an @mention. To combine both, add an invitation ceiling to a `"view"` or `"suggest"` role; the person participates only where invited, up to that ceiling:
 
 ```json5 validate=false
 {
@@ -186,7 +186,7 @@ The person's agent allowlist still applies. With `maxInvitedAccess`, the role's 
 
 **OpenClaw ID members.** [Members](/concepts/experimental-features#member-roles) use the same profile role on every sign-in route. Invite approval assigns it; afterwards, owners and administrators change it in **Settings → Team → Roles** or with `users.setRole`. Turning on OpenClaw ID installs editable [role presets](/gateway/operator-scopes#openclaw-id-member-roles) without setting a default. Members with no resolvable role or no granted scopes cannot connect. Clearing an assignment falls back to any configured mapping or default.
 
-**Role changes** disconnect the person and stop their active runs, queued input, and child runs. A request already admitted may finish. Owner devices keep owner authority.
+**Role changes** disconnect the person. Lowering a role also [stops their running work](/concepts/multi-user#lowering-someones-role). A request already admitted may finish. Owner devices keep owner authority.
 
 #### Coding as a guest
 

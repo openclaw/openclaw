@@ -28,6 +28,7 @@ import type {
   ChatSelectionSource,
   ChatStreamSegment,
   MessageGroup,
+  ChatRunError,
 } from "../../../lib/chat/chat-types.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
@@ -211,6 +212,9 @@ export type ChatThreadProps = Omit<
       provider: string,
     ) => ModelProviderSettingsAction | undefined;
     onRefreshRunFailure?: (runId: string) => void;
+    onRefresh?: () => void | Promise<unknown>;
+    fallbackRunError?: ChatRunError;
+    readUsageLimitDetails?: (runId: string | undefined) => (() => void) | undefined;
     failureActionsRunId?: string;
     failureRetirement?: (runId: string) => "inline" | "hidden" | undefined;
     onDismissPendingInput?: (inputId: string) => void;

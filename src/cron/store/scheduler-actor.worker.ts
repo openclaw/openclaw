@@ -299,6 +299,14 @@ function boundedCatchup(
     config.startupDeferredMissedAgentJobDelayMs ??
       DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS,
   );
+  const isLateLiveSlot = (job: CronJob) => {
+    const dueAtMs = job.state.nextRunAtMs;
+    return (
+      dueAtMs !== undefined &&
+      dueAtMs <= nowMs &&
+      (lateWake || (options?.liveSinceMs !== undefined && dueAtMs >= options.liveSinceMs))
+    );
+  };
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
       const active = listActiveCronRunReceiptJobIdsInDatabase(db, storeKey);
@@ -351,7 +359,7 @@ function boundedCatchup(
         if (
           config.cronConfig?.skipMissedJobs &&
           isRecurringTimeSchedule(job.schedule) &&
-          !(lateWake && job.state.nextRunAtMs !== undefined && job.state.nextRunAtMs <= nowMs)
+          !isLateLiveSlot(job)
         ) {
           if (
             recomputeJobNextRunAtMs({ state, job, nowMs, deferredNotifications: notifications })
@@ -363,15 +371,6 @@ function boundedCatchup(
         }
       }
       missed.sort((left, right) => (left.state.nextRunAtMs ?? 0) - (right.state.nextRunAtMs ?? 0));
-      const isLateLiveSlot = (job: CronJob) => {
-        const dueAtMs = job.state.nextRunAtMs;
-        return (
-          options?.liveSinceMs !== undefined &&
-          dueAtMs !== undefined &&
-          dueAtMs >= options.liveSinceMs &&
-          dueAtMs <= nowMs
-        );
-      };
       const deferAgentWork = (job: CronJob) =>
         options?.deferAgentWork === true && isAgentWork(job) && !isLateLiveSlot(job);
       const eligible = missed.filter((job) => !deferAgentWork(job));
@@ -515,7 +514,6 @@ export function runCronSchedulerInWorker(
     if (userTimezone !== actor.activeHoursUserTimezone) {
       const options = {
         activeHoursUserTimezone: userTimezone,
-        previousActiveHoursUserTimezone: actor.activeHoursUserTimezone,
       };
       if (currentJobs().some((job) => needsCronTimerMaintenance(job, nowMs, options))) {
         collectChanges(

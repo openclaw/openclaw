@@ -380,6 +380,9 @@ export async function hydrateChatHistory(
       sessionId: string | null,
       projection: ReturnType<typeof getChatSessionProjection>,
     ) => {
+      if (previousSessionId && previousSessionId !== sessionId) {
+        delete state.chatLocalInputHistoryBySession?.[sessionKey];
+      }
       if (sessionId) {
         const row = response.sessionInfo;
         observeReconnectHistoryIdentity(

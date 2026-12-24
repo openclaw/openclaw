@@ -177,6 +177,7 @@ export type AgentSystemPromptParams = {
   toolNames?: string[];
   capabilityToolNames?: string[];
   webSearchUnconfigured?: boolean;
+  controlUiLinkBase?: string | null;
   modelAliasLines?: string[];
   contextFiles?: EmbeddedContextFile[];
   bootstrapMode?: BootstrapMode;
@@ -512,6 +513,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         promptSurface,
         availableTools,
         webSearchUnconfigured: params.webSearchUnconfigured,
+        controlUiLinkBase: params.controlUiLinkBase,
         mcpServerInstructions: params.mcpServerInstructions,
       }),
     workspace_guidance: () => !hasSeparateRuntimeCwd && workspaceGuidance,

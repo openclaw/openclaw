@@ -633,7 +633,14 @@ export async function prepareNodeHostRuntime(params?: {
                 signal: controller.signal,
                 pluginCommandIo,
                 localMcp,
-                flushPluginCommandIo: framedIo?.drain,
+                ...(framedIo && progress
+                  ? {
+                      flushPluginCommandIo: async () => {
+                        await framedIo.drain();
+                        await progress.flush();
+                      },
+                    }
+                  : {}),
                 canReportAbortedFailure: (error) =>
                   controller.signal.aborted &&
                   error === active.framedFailure &&

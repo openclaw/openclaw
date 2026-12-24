@@ -63,10 +63,12 @@ A dead letter is an incoming message that OpenClaw could not process after sever
 
 ```bash
 openclaw channels dead-letters list --channel telegram --account default
-openclaw channels dead-letters list --channel telegram --account default --json
+openclaw channels dead-letters list --channel telegram --account default --limit 250 --json
 ```
 
 The list shows event IDs, failure reasons, attempts, and ages. `--json` also prints the message content. Without `--account`, the `default` account is used.
+
+`list` returns at most 100 events by default. If `openclaw health` reports more failures for that account, an event you are looking for may be missing; raise `--limit` to include it. The limit applies to text and JSON output.
 
 Fix the cause, then queue the event again:
 

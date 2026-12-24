@@ -413,6 +413,7 @@ describe("Control UI service-worker production update E2E", () => {
       const nextDir = outDir + "-next";
       const previousDir = outDir + "-sleeping";
       let swapped = false;
+      let installGate: InstallGate | undefined;
       try {
         await page.goto(
           server.baseUrl + (mode === "chat" ? "chat" : "settings/advanced") + "?resume=1#latest",
@@ -432,6 +433,21 @@ describe("Control UI service-worker production update E2E", () => {
         const draft =
           mode === "chat" ? "keep my draft through the missed update" : '{ "count": 2 }';
         await editor.fill(draft);
+        installGate = await createInstallGate();
+        await holdReplacementWorkerInstalling(nextDir, installGate.url);
+        const cacheB = await readBuildCacheName(buildB, nextDir);
+        await server.replaceBuild(nextDir, previousDir);
+        swapped = true;
+        await page.evaluate(async () => {
+          await (await navigator.serviceWorker.getRegistration())?.update();
+        });
+        await expect
+          .poll(() =>
+            page.evaluate(async (cacheName) => {
+              return Boolean(await caches.match("/__offline_shell__", { cacheName }));
+            }, cacheB),
+          )
+          .toBe(true);
         await gateway.deferNext("health");
         await evaluateControlUiContext(page, (application) => {
           const client = application.gateway.snapshot.client;
@@ -442,11 +458,7 @@ describe("Control UI service-worker production update E2E", () => {
         });
         await gateway.waitForRequest("health");
         await page.evaluate(() => sessionStorage.setItem("test-missed-activation", "1"));
-        await server.replaceBuild(nextDir, previousDir);
-        swapped = true;
-        await page.evaluate(async () => {
-          await (await navigator.serviceWorker.getRegistration())?.update();
-        });
+        installGate.release();
         await waitForActiveWorkerBuild(page, buildB);
         await gateway.resolveDeferred("health");
         expect((await gateway.getRequests("connect")).at(-1)?.params).toMatchObject({
@@ -504,10 +516,12 @@ describe("Control UI service-worker production update E2E", () => {
         }
         throw error;
       } finally {
+        await installGate?.close();
         await context.close();
         if (swapped) {
           await server.replaceBuild(previousDir, nextDir);
         }
+        await stageBuildB(nextDir);
       }
     },
     120_000,
