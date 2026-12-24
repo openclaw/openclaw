@@ -428,11 +428,11 @@ async function dropRetiredCapture(
     }
   }
   const deletionCounts = async () => {
-    const { rows } = await client.query<{ schemas: string; memberships: string }>(
+    const result = await client.query<{ schemas: string; memberships: string }>(
       `SELECT pg_catalog.pg_stat_get_xact_tuples_deleted('pg_catalog.pg_namespace'::regclass)::text AS schemas,
               pg_catalog.pg_stat_get_xact_tuples_deleted('pg_catalog.pg_publication_namespace'::regclass)::text AS memberships`,
     );
-    return rows[0]!;
+    return result.rows[0]!;
   };
   const before = await deletionCounts();
   await assertCurrent();

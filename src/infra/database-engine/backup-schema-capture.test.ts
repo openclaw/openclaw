@@ -1104,9 +1104,11 @@ it.skipIf(!connection)(
           expect.objectContaining({ message: expect.stringContaining(publication) }),
         );
       } finally {
-        await publisher
-          .query(`DROP PUBLICATION IF EXISTS ${publication}`)
-          .finally(() => publisher.end());
+        try {
+          await publisher.query(`DROP PUBLICATION IF EXISTS ${publication}`);
+        } finally {
+          await publisher.end();
+        }
       }
       expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
       expect(await schemaExists(client, old.schema)).toBe(false);
