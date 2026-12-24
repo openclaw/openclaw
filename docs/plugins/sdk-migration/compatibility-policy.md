@@ -31,6 +31,23 @@ Unless a record says otherwise:
 - A prepared value or snapshot never grants current session, channel, or caller authority.
 - Migrations do not change schemas, stored data, or retention.
 
+### Workspace memory cutover
+
+OpenClaw 2026.12.18 and 2026.12.19 shipped five exports from
+`openclaw/plugin-sdk/agent-workspace-runtime` that are absent from the newer host:
+`AgentWorkspaceMemoryCopyV1`, `admitAgentWorkspaceMemoryResource`,
+`listAgentWorkspaceMemoryResourceIds`, `normalizeMemoryArtifactRelativePath`, and
+`withAgentWorkspaceMemoryCopy`.
+
+OpenShell 2026.12.18 and 2026.12.19 import three of these names. Before switching
+hosts, verify that the installed provider no longer imports them. If the plugin is
+pinned or its update fails, keep the matching host and plugin together. A successful
+host update alone does not confirm that the plugin can load.
+
+Provider authors should use ordinary workspace access and own staged publication.
+Calling the old copy callback directly does not preserve its validation and rollback
+guarantees. This exception does not cover other exports or later SDK inventories.
+
 ### Session-controller cutover exception
 
 These three approved breaks are immediate, with no alias or deprecation window:
