@@ -735,6 +735,28 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "keeps Python script data out of command-text approval even with a flag-named file",
+    async () => {
+      await withTempDir("approval-python-data-", async (dir) => {
+        const cwd = await fsp.realpath(dir);
+        const file = path.join(cwd, "job.py");
+        await fsp.writeFile(file, "pass");
+        await fsp.writeFile(path.join(cwd, "-c"), "");
+        await fsp.writeFile(path.join(cwd, "data"), "");
+        const command = (args: string) => ({ kind: "shell" as const, text: "python3 -u " + args });
+        const binding = await bind(command("./job.py -c"), cwd);
+        expect(scriptPaths(binding)).toEqual([file]);
+        await fsp.writeFile(file, "changed");
+        await expectRevalidation(binding, cwd, false);
+        for (const args of ["./job.py -c ./data", "./missing -c"]) {
+          const result = await prepareSystemRunMutableFileBinding({ command: command(args), cwd });
+          expect(result.ok, args).toBe(false);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "distinguishes padded interpreter filenames from data in an assignment wrapper",
     async () => {
       await withTempDir("approval-python-", async (cwd) => {
@@ -1401,6 +1423,8 @@ describe("mutable file operand binding", () => {
 
   it.runIf(process.platform !== "win32").each([
     ["python3", "./job.py"],
+    ["pypy3", "./job.py"],
+    ["pypy3.10", "./job.py"],
     ["env", "/usr/bin/python3", "./job.py"],
     ["nice", "/usr/bin/python3", "./job.py"],
   ])("refuses a mutable forwarded alias for %s", async (receiver, ...args) => {
@@ -1409,13 +1433,15 @@ describe("mutable file operand binding", () => {
       await fsp.symlink(receiver, path.join(cwd, "runner"));
       await fsp.writeFile(path.join(cwd, "job.py"), "first");
       const shellCommand = '"$0" "$@"';
-      const argv = ["/bin/sh", "-c", shellCommand, "./runner", ...args];
-      await expect(
-        prepareSystemRunMutableFileBinding({
-          command: { kind: "argv", argv, shellCommand },
-          cwd,
-        }),
-      ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
+      for (const name of [receiver, "runner"]) {
+        const argv = ["/bin/sh", "-c", shellCommand, "./" + name, ...args];
+        await expect(
+          prepareSystemRunMutableFileBinding({
+            command: { kind: "argv", argv, shellCommand },
+            cwd,
+          }),
+        ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
+      }
     });
   });
 
@@ -1509,6 +1535,8 @@ describe("mutable file operand binding", () => {
       for (const flags of [
         ["--stack-size=8192"],
         ["--stack_size=8192"],
+        ["--trace-opt", "--trace-deopt", "--trace-file-names"],
+        ["--trace_opt_verbose", "--trace-deopt-verbose"],
         ["--test", "--experimental-test-coverage", "--test-coverage-lines=80"],
         ["--test", "--experimental-test-coverage", "--test-coverage-include=src/app.mjs"],
         ["--test", "--test-coverage-exclude", "src/*.mjs", "--test-coverage-include", "*.mjs"],
@@ -1544,6 +1572,9 @@ describe("mutable file operand binding", () => {
       for (const tail of [
         [],
         ["--stack-size", "8192", "./one.test.mjs"],
+        ["--trace-opt", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--trace-opt", "./one.test.mjs", "./other.mjs"],
+        ["--trace-unknown-fixture", "./one.test.mjs"],
         ["--stack-size=8192", "--import", "./other.mjs", "./one.test.mjs"],
         ["--test-coverage-lines", "./one.test.mjs"],
         ["--test-coverage-include", "./one.test.mjs"],

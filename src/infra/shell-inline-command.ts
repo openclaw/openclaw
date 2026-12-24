@@ -494,6 +494,13 @@ export function parseShellPositionalCarrier(command: string) {
   return slots.length ? { slots, execOptions: start === 1, execTerminator: start === 2 } : null;
 }
 
+export function hasPositionalGlob(
+  word: string,
+  inline: ReturnType<typeof resolvePosixInlineCommand>,
+) {
+  return /[*?[]/u.test(word) || (inline.extglob && /[!+@]\(/u.test(word));
+}
+
 export function resolveShellPositionalTarget(
   argv: readonly string[],
   inline: ReturnType<typeof resolvePosixInlineCommand>,
@@ -511,7 +518,7 @@ export function resolveShellPositionalTarget(
       !["bash", "zsh"].includes(normalizeExecutableToken(argv[0] ?? ""))) ||
     (execOptions && token.startsWith("-")) ||
     (!slots[0]?.quoted &&
-      (inline.globSubst || /[\s*?[]/u.test(token) || (inline.extglob && /[!+@]\(/u.test(token))))
+      (inline.globSubst || /\s/u.test(token) || hasPositionalGlob(token, inline)))
   ) {
     return "unstable";
   }

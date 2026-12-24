@@ -8,7 +8,7 @@ import {
   detectInterpreterInlineEvalArgv,
   resolveProgramFile,
 } from "./command-analysis/inline-eval.js";
-import { detectInlineEvalArgv } from "./command-analysis/risks.js";
+import { detectInlineEvalArgv, PYTHON_EXECUTABLE } from "./command-analysis/risks.js";
 import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import {
@@ -83,8 +83,6 @@ import {
 } from "./system-run-shell-file-operand.js";
 
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
-
-const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
 
 const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [
   /^perl$/,
@@ -252,10 +250,10 @@ function resolveOptionFilteredPositionalIndex(params: {
 async function resolveGenericInterpreterScriptOperand(params: {
   argv: string[];
   cwd: string | undefined;
-}): Promise<{ argvIndex: number; filePath: string } | null> {
+}): Promise<{ argvIndex: number; filePath: string } | "command-text" | null> {
   const pythonEntry = resolvePythonEntry(params.argv);
   if (pythonEntry === null || pythonEntry === "command-text") {
-    return null;
+    return pythonEntry;
   }
   let afterDoubleDash = pythonEntry !== undefined;
   let script: { argvIndex: number; filePath: string } | null = null;
@@ -278,7 +276,7 @@ async function resolveGenericInterpreterScriptOperand(params: {
     if (!afterDoubleDash && token === "-") {
       return null;
     }
-    if (!afterDoubleDash && token.startsWith("-")) {
+    if ((!afterDoubleDash || (pythonEntry !== undefined && script)) && token.startsWith("-")) {
       continue;
     }
     const filePath = resolveExecFilePath(token, params.cwd);
@@ -376,6 +374,7 @@ function isCommandTextBoundInterpreterInvocation(argv: string[], executable: str
   }
   if (
     isNodeInterpreter(executable) ||
+    PYTHON_EXECUTABLE.test(executable) ||
     (executable === "ruby" && hasRubyUnsafeApprovalFlag(argv)) ||
     (executable === "perl" && hasPerlUnsafeApprovalFlag(argv))
   ) {
@@ -384,14 +383,17 @@ function isCommandTextBoundInterpreterInvocation(argv: string[], executable: str
   return Boolean(detectInlineEvalArgv(argv));
 }
 
-function resolvePythonEntry(argv: string[]): number | "command-text" | null | undefined {
-  if (!/^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/u.test(normalizeExecutableToken(argv[0] ?? ""))) {
+function resolvePythonEntry(
+  argv: string[],
+  login = false,
+): number | "command-text" | null | undefined {
+  if (!PYTHON_EXECUTABLE.test(normalizeExecutableToken(argv[0] ?? ""))) {
     return undefined;
   }
   for (let index = 1; index < argv.length; index++) {
     const arg = argv[index] ?? "";
     if (["--version", "--help", "--help-env", "--help-xoptions", "--help-all"].includes(arg)) {
-      return "command-text";
+      return login ? "command-text" : null;
     }
     if (arg === "--check-hash-based-pycs") {
       index++;
@@ -411,10 +413,10 @@ function resolvePythonEntry(argv: string[]): number | "command-text" | null | un
       if (mode.length === 1) {
         index++;
       }
-    } else if (mode.startsWith("m") || mode.startsWith("c")) {
+    } else if (mode.startsWith("c") || (login && mode.startsWith("m"))) {
       return mode.length > 1 || argv[index + 1] ? "command-text" : null;
     } else if (mode) {
-      return /^[hV?]/u.test(mode) ? "command-text" : null;
+      return login && /^[hV?]/u.test(mode) ? "command-text" : null;
     }
   }
   return null;
@@ -424,6 +426,7 @@ function isMutableScriptRunner(executable: string): boolean {
   return (
     GENERIC_MUTABLE_SCRIPT_RUNNERS.has(executable) ||
     OPAQUE_MUTABLE_SCRIPT_RUNNERS.has(executable) ||
+    PYTHON_EXECUTABLE.test(executable) ||
     isInterpreterLikeSafeBin(executable)
   );
 }
@@ -596,6 +599,9 @@ async function resolveMutableFileOperand(
     argv: unwrapped.argv,
     cwd,
   });
+  if (script === "command-text") {
+    return script;
+  }
   if (script && POWERSHELL_WRAPPERS.has(executable)) {
     const file = resolvePowerShellFileInvocation(unwrapped.argv);
     const matchesInvocation = file
@@ -946,7 +952,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   }
   if (params.allowCommandTextBinding === "login") {
     const plan = resolveExecWrapperTrustPlan(params.argv);
-    if (plan.dispatchChain && resolvePythonEntry(plan.argv) === "command-text") {
+    if (plan.dispatchChain && resolvePythonEntry(plan.argv, true) === "command-text") {
       return { ok: true, argvIndex: null };
     }
   }

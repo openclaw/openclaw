@@ -30,6 +30,23 @@ function expectShellCarrier(argv: string[], expected: string | null) {
 }
 
 describe("command-analysis risks", () => {
+  it("checks unquoted positional arguments for enabled Bash extended patterns", () => {
+    const forward = (slot: string, ...flags: string[]) => [
+      "bash",
+      ...flags,
+      "-c",
+      '"$0" ' + slot,
+      "python3",
+      "@(-c)",
+      "pass",
+    ];
+    for (const slot of ["$@", "$*", "$1"]) {
+      expectInlineEval(forward(slot, "-O", "extglob"), slot);
+      expectNoInlineEval(forward(slot, "-O", "extglob", "+O", "extglob"));
+      expectNoInlineEval(forward('"' + slot + '"', "-O", "extglob"));
+    }
+  });
+
   it.each(["@", "*", "1"])(
     "requires inspection when repeated $%s exceeds the source budget",
     (slot) => {

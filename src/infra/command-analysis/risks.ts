@@ -16,9 +16,9 @@ import {
 import type { ExecCommandSegment } from "../exec-approvals-analysis.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
 import {
+  hasPositionalGlob,
   parseShellPositionalCarrier,
-  POSIX_INLINE_COMMAND_FLAGS,
-  resolveInlineCommandMatch,
+  resolvePosixInlineCommand,
 } from "../shell-inline-command.js";
 import {
   extractShellWrapperInlineCommand,
@@ -128,9 +128,7 @@ export function detectInlineEvalArgv(
       words = carried;
       continue;
     }
-    const inline = resolveInlineCommandMatch(words, POSIX_INLINE_COMMAND_FLAGS, {
-      allowCombinedC: true,
-    });
+    const inline = resolvePosixInlineCommand(words);
     if (inline.valueTokenIndex === null || !inline.command) {
       return null;
     }
@@ -182,7 +180,10 @@ export function detectInlineEvalArgv(
         if (remainingChars < 0 || remainingWords < 0) {
           return uncertain("$" + slot.position);
         }
-        if (!slot.quoted && (/[*?[]/u.test(word) || (uncertainSplit && /[ \t\n]/u.test(word)))) {
+        if (
+          !slot.quoted &&
+          (hasPositionalGlob(word, inline) || (uncertainSplit && /[ \t\n]/u.test(word)))
+        ) {
           return uncertain("$" + slot.position);
         }
         if (slot.quoted || (zsh && word)) {
@@ -241,7 +242,7 @@ export function detectInlineEvalInSegments(
 
 export type ExecProgramVisibility = { opaque: boolean };
 
-const PYTHON_EXECUTABLE = /^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/u;
+export const PYTHON_EXECUTABLE = /^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/u;
 const PYTHON_NON_PROGRAM_FLAGS = new Set(["-V", "--version", "-h", "--help"]);
 
 function runsProgramOutsideArgv(argv: string[]): boolean {
