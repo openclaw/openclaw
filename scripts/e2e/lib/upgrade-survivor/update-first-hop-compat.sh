@@ -50,8 +50,12 @@ for package_path in "${required_packages[@]}"; do
   fi
 done
 mkdir -p "$ARTIFACT_DIR"
-source_version="$(tar -xOf "$SOURCE_PACKAGE" package/package.json | node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).version')"
-candidate_source_version="$(tar -xOf "$ORIGINAL_CANDIDATE_PACKAGE" package/package.json | node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).version')"
+candidate_source_version="${OPENCLAW_UPDATE_FIRST_HOP_ORIGINAL_VERSION:?}"
+if [ "$SCENARIO" = "missing-load-path" ]; then
+  source_version="$(node -p 'require(process.argv[1]).sourceVersion' "$ARTIFACT_DIR/second-hop-fixture.json")"
+else
+  source_version="$(node -p 'require(process.argv[1]).version' "$ARTIFACT_DIR/source.json")"
+fi
 
 package_root() {
   local resident="$OPENCLAW_STATE_DIR/git-install/openclaw"
