@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import { streamSimple, type Context, type Model } from "openclaw/plugin-sdk/llm";
+import {
+  createAssistantMessageEventStream,
+  streamSimple,
+  type Context,
+  type Model,
+} from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { buildOpenAICompletionsParams } from "openclaw/plugin-sdk/provider-transport-runtime";
@@ -63,7 +68,7 @@ async function createStreamCapture(
       direct ? (options ?? {}) : { reasoning: "high" },
     );
     options?.onPayload?.(payload, model);
-    return {} as ReturnType<StreamFn>;
+    return createAssistantMessageEventStream();
   };
   const wrap = direct ? provider.wrapSimpleCompletionStreamFn : provider.wrapStreamFn;
   const wrapped = wrap?.({
