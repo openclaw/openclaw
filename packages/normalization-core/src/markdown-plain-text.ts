@@ -359,7 +359,8 @@ function scanInline(text: string, options: LinkOptions, pipes?: number[]): Map<n
           pipes &&
           literal &&
           /^\s+\||(?<!\\)\|\s+$/.test(literal) &&
-          (/[^|\s]/.test(literal) || /[^|\s]/.test(text.charAt(CODE_SPAN_OR_RUN.lastIndex)));
+          ((literal.includes("](") && scanInline(literal, {}).size > 0) ||
+            (/^[|\s]+$/.test(literal) && /[^|\s]/.test(text.charAt(CODE_SPAN_OR_RUN.lastIndex))));
         index += (run && crossesCell ? run : match).length - 1;
       }
     } else if (char === "|") {

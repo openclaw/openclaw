@@ -191,6 +191,11 @@ describe("flattenMarkdownToPlainText", () => {
       "Command Meaning a `x` | b docs a | [x](u) y",
     ],
     [
+      "padded pipes at the edges of table code",
+      "Command | Meaning\n--- | ---\n| Type `a | ` | Example |\n| Use `` | a `word` here`` now | [ref](v) |",
+      "Command Meaning Type a | Example Use | a `word` here now ref",
+    ],
+    [
       "literal links in code surrounded by table cell prose",
       "Command | Meaning\n--- | ---\n| Use `a | [x](u)` | Example |\n| Try ``a `b` | ![x](u)`` here | [help](v) |\n| Also `| [x](u)` | `[y](v) |` here |",
       "Command Meaning Use a | [x](u) Example Try a `b` | ![x](u) here help Also | [x](u) [y](v) | here",
