@@ -266,6 +266,25 @@ export function buildChatItems(
       });
     }
   };
+  const formatSizes = (before: number | undefined, after: number | undefined) =>
+    before !== undefined && after !== undefined
+      ? { before: formatCompactTokenCount(before), after: formatCompactTokenCount(after) }
+      : undefined;
+  const addIdleCompacted = (
+    key: string,
+    timestamp: number,
+    sizes: ReturnType<typeof formatSizes>,
+  ) =>
+    items.push({
+      kind: "notice",
+      key,
+      timestamp,
+      icon: "arrowLeftRight",
+      label: sizes
+        ? t("chat.systemNotice.idleCompactedTokens", sizes)
+        : t("chat.systemNotice.idleCompacted"),
+      text: "",
+    });
   for (const [i, item] of historyItems.entries()) {
     const { message: msg, key: itemKey } = item;
     const record = asRecord(msg);
@@ -281,23 +300,15 @@ export function buildChatItems(
       // The view records the prompt it replaced; the reply recording it reports the prompt sent.
       const before = handoff?.promptTokensBefore;
       const after = before === undefined ? undefined : promptTokens(record!);
-      const sizes =
-        before !== undefined && after !== undefined
-          ? { before: formatCompactTokenCount(before), after: formatCompactTokenCount(after) }
-          : undefined;
+      const sizes = formatSizes(before, after);
       // A cold return of the same model has no change to relabel; its turn gets its own line.
       if (handoff?.idle && !handoffs.has("idle")) {
         handoffs.set("idle", handoff);
-        items.push({
-          kind: "notice",
-          key: `notice:context-handoff:${itemKey}`,
-          timestamp: rawMessageTimestamp(msg) ?? Date.now(),
-          icon: "arrowLeftRight",
-          label: sizes
-            ? t("chat.systemNotice.idleCompactedTokens", sizes)
-            : t("chat.systemNotice.idleCompacted"),
-          text: "",
-        });
+        addIdleCompacted(
+          `notice:context-handoff:${itemKey}`,
+          rawMessageTimestamp(msg) ?? Date.now(),
+          sizes,
+        );
       } else if (handoff && !handoffs.has(handoff.route)) {
         const matchesLive =
           live?.route === handoff.route && readChatThreadMessageIdentity(msg)?.runId === live.runId;
@@ -404,6 +415,16 @@ export function buildChatItems(
       );
       if (typeof marker?.id !== "string") {
         facts?.indexedDividers.push(msg);
+      }
+      // A summary applied on an idle return explains the reply that follows, so it stays in view.
+      if (marker?.idle === true) {
+        addIdleCompacted(
+          `notice:${activity.key}`,
+          activity.timestamp,
+          formatSizes(activity.tokensBefore, activity.tokensAfter),
+        );
+        hasPersistedCompaction ||= matchesLive;
+        continue;
       }
       items.push({
         ...activity,

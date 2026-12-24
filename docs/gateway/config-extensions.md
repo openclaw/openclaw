@@ -164,13 +164,11 @@ Config changes apply without a restart, unless the plugin says it needs one. Aft
 
 Keys under `plugins.entries.<id>`:
 
-| Key             | Default                      | Description                                                                                                                              |
-| --------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`       | per plugin                   | Turn the plugin on or off.                                                                                                               |
-| `config`        | unset                        | The plugin's own settings.                                                                                                               |
-| `apiKey`        | unset                        | API key, for plugins that support it.                                                                                                    |
-| `env`           | unset                        | Environment variables for the plugin.                                                                                                    |
-| `memoryBackend` | depends on the memory plugin | Load this memory plugin as a source for the active one. See [Memory backends](/plugins/sdk-overview/memory-and-context#memory-backends). |
+| Key             | Default                      | Description                                                                                                                                                     |
+| --------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`       | per plugin                   | Turn the plugin on or off.                                                                                                                                      |
+| `config`        | unset                        | The plugin's own settings, including credentials such as `apiKey` when the plugin defines them. There is no separate `apiKey` or `env` field on a plugin entry. |
+| `memoryBackend` | depends on the memory plugin | Load this memory plugin as a source for the active one. See [Memory backends](/plugins/sdk-overview/memory-and-context#memory-backends).                        |
 
 These keys grant a plugin more access. Set them only for plugins you trust:
 

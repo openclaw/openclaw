@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { createHeadlessDeadlineScope } from "../agents/code-mode-headless.js";
+import { noteActiveCronJobOperator } from "../cron/active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { CronCompletionDeliveryFence } from "../cron/delivery-attempt-fence.js";
 import { resolveScheduledRequester } from "../cron/execution-context.js";
@@ -135,6 +136,7 @@ export async function restoreCronOperatorSource(params: {
     });
     assertCurrent();
     admitted = true;
+    noteActiveCronJobOperator(params.job.id, operator.authority.profileId);
     return operator;
   } catch (error) {
     operator?.release();

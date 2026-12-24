@@ -134,7 +134,8 @@ export function readCompactedModelContextNavigation(
       ) {
         return undefined;
       }
-      const boundary = readLatestActiveBoundaryMetadata(projection, "context", fence?.beforeRawSeq);
+      const beforeSeq = fence?.beforeRawSeq ?? (through && through.rawSeq + 1);
+      const boundary = readLatestActiveBoundaryMetadata(projection, "context", beforeSeq);
       if (boundary?.event_type !== "compaction") {
         return undefined;
       }
@@ -412,18 +413,41 @@ export function readCompactedModelContextNavigation(
       if (window.some((row) => row.event_type === "thinking_level_change")) {
         thinking = undefined;
       }
-      const carried = [...(thinking ? [thinking] : []), ...pending.values()].toSorted(
-        (left, right) => left.active_position - right.active_position,
-      );
       const rows = new Map([[seq, boundaryRow]]);
-      const retained = [...carried, ...window];
-      const missing = retained.filter((row) => row.event_seq !== seq);
-      for (const batch of chunkItems(missing, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
-        const sequences = batch.map((row) => row.event_seq);
-        for (const row of readRows(-1, lastSeq, sequences)) {
-          rows.set(row.entry.seq, row);
+      const loadRows = (identities: typeof window) => {
+        for (const batch of chunkItems(identities, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
+          const sequences = batch.map((row) => row.event_seq);
+          for (const row of readRows(-1, lastSeq, sequences)) {
+            rows.set(row.entry.seq, row);
+          }
+        }
+      };
+      loadRows(window.filter((row) => row.event_seq !== seq));
+      // No reply since the compaction: carry the earlier model, and for forks all rows after it.
+      const tail = thinking ? new Map(pending).set(thinking.event_id, thinking) : new Map(pending);
+      const isMessage = (entry: ContextEntry) => entry.type === "message";
+      const loaded = [...rows.values()].map(({ entry }) => entry);
+      const forkTail = kind === "fork" && !loaded.some(isMessage);
+      if (forkTail || !loaded.some(isModelContextSource)) {
+        const candidates = activeRows
+          .where("active.active_position", "<", start)
+          .where("identity.event_type", "is not", null)
+          .clearOrderBy()
+          .orderBy("active.active_position", "desc");
+        for (const row of iterateSqliteQuerySync(database.db, candidates)) {
+          const [candidate] = readRows(row.event_seq - 1, row.event_seq);
+          const isSource = candidate !== undefined && isModelContextSource(candidate.entry);
+          if (forkTail || isSource) {
+            tail.set(row.event_id!, row);
+          }
+          if (isSource && (!forkTail || isMessage(candidate.entry))) {
+            break;
+          }
         }
       }
+      const carried = [...tail.values()].toSorted((a, b) => a.active_position - b.active_position);
+      loadRows(carried);
+      const retained = [...carried, ...window];
       const fenceParent = fence ? rows.get(window.at(-1)!.event_seq)?.entry : undefined;
       if (
         fence &&
@@ -432,7 +456,6 @@ export function readCompactedModelContextNavigation(
       ) {
         return undefined;
       }
-      let hasModel = false;
       const ids = new Set(retained.map((row) => row.event_id));
       const entries: ContextEntry[] = [];
       for (const identity of retained) {
@@ -456,11 +479,10 @@ export function readCompactedModelContextNavigation(
         if (placement?.resultEntryIds.some((id) => !ids.has(id))) {
           return undefined;
         }
-        hasModel ||= identity.active_position >= start && isModelContextSource(entry);
         entry.parentId = entries.at(-1)?.id ?? null;
         entries.push(entry);
       }
-      if (!hasModel || (kind === "fork" && !window.some((row) => row.event_type === "message"))) {
+      if (!entries.some(isModelContextSource) || (kind === "fork" && !entries.some(isMessage))) {
         return undefined;
       }
       if (token !== undefined && !reusePrefix && pending.size === 0 && prefixes) {
