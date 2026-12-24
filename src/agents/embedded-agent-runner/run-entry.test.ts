@@ -499,6 +499,23 @@ describe("runEmbeddedAgentEntry", () => {
     expect(state.finalizedAttempts).toEqual([]);
   });
 
+  it.each([false, true])(
+    "starts over once when the network was gone, unless work was done: %s",
+    async (hasModelWork) => {
+      const answers: (boolean | undefined)[] = [];
+      usePrimaryFallback((params) => {
+        answers.push(params.startsOver?.(), params.startsOver?.());
+      });
+      await runEntry({
+        runCandidate: async (provider, model, { modelWorkState }) => {
+          Object.assign(modelWorkState ?? {}, { network: "offline", hasModelWork });
+          return makeResult({ provider, model });
+        },
+      });
+      expect(answers).toEqual([!hasModelWork, false]);
+    },
+  );
+
   it("retains non-visible follow-up results for terminal delivery", async () => {
     usePrimaryFallback(async (params, result) => {
       expect(await classify(params, result, 1)).toMatchObject({

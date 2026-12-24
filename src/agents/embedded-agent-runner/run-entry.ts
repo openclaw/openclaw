@@ -85,6 +85,7 @@ import type {
   EmbeddedAgentRunEntryParams,
   EmbeddedAgentRunEntryResult,
 } from "./run-entry.types.js";
+import type { RunModelWorkState } from "./run/retry-budget.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./types.js";
 import { createUsageAccumulator } from "./usage-accumulator.js";
 
@@ -136,7 +137,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   const operatorAuthority = readPreparedRunOperatorAuthority(params.preparedRunAdmission);
   const lifecycleGeneration = captureAgentRunLifecycleGeneration(params.identity.runId);
   const runContext = getAgentRunContext(params.identity.runId);
-  const modelWorkState = { hasModelWork: false };
+  const modelWorkState: RunModelWorkState = { hasModelWork: false };
   const placementRuntime = await resolveSessionPlacementRuntimeOverride(params.identity);
   const assertCurrent = () => {
     params.abortSignal?.throwIfAborted();
@@ -438,6 +439,17 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           }
         },
         prepareAgentHarnessRuntime: prepareHarnessRuntime,
+        startsOver: () => {
+          if (
+            modelWorkState.network !== "offline" ||
+            modelWorkState.hasModelWork ||
+            params.abortSignal?.aborted
+          ) {
+            return false;
+          }
+          modelWorkState.network = "wait";
+          return true;
+        },
         onFallbackStep: params.onFallbackStep,
         ...(params.behavior.kind === "maintenance"
           ? {}
@@ -494,7 +506,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             ? { provider, modelId: model, fallbacksOverride: [] }
             : hookOwnsFallbacks
               ? { provider, modelId: model, fallbacksOverride: selection.fallbacksOverride }
-              : candidateIndex === 0 && options.modelRoutingProvenance.stage === "initial"
+              : (candidateIndex === 0 || modelWorkState.network === "wait") &&
+                  options.modelRoutingProvenance.stage === "initial"
                 ? hookSelection
                 : undefined;
           candidateIndex += 1;

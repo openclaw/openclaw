@@ -34,6 +34,7 @@ export function recordRunRetry(budget: RunRetryBudget, kind: RunRetryKind): void
 export type RunModelWorkState = {
   conversationScribe?: ConversationScribeWork;
   hasModelWork: boolean;
+  network?: "offline" | "wait";
 };
 
 export type ProviderRetryState = RunModelWorkState & {

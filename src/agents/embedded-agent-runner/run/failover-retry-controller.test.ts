@@ -4,6 +4,12 @@ import { classifyFailoverSignalCore } from "../../failover/classify-core.js";
 
 const mocks = vi.hoisted(() => ({
   sleepWithAbort: vi.fn(async (_ms: number, _abortSignal?: AbortSignal): Promise<void> => {}),
+  isNetworkOffline: vi.fn(async (): Promise<boolean> => false),
+}));
+
+// mock-isolation: the machine running the tests cannot be taken offline.
+vi.mock("../../../infra/net/network-offline.js", () => ({
+  isNetworkOffline: mocks.isNetworkOffline,
 }));
 
 vi.mock("../logger.js", async () => {
@@ -18,12 +24,14 @@ vi.mock("../../../infra/backoff.js", async () => {
   return { ...actual, sleepWithAbort: mocks.sleepWithAbort };
 });
 
+import type { CommandQueueEnqueueFn } from "../../../process/command-queue.types.js";
 import { log } from "../logger.js";
+import { withReleasableExecutionCapacity } from "./execution-capacity.js";
 import {
   createRetryController,
   type RetryRunParams,
 } from "./failover-retry-controller.test-support.js";
-import { createProviderRetryState } from "./retry-budget.js";
+import { createProviderRetryState, type RunModelWorkState } from "./retry-budget.js";
 
 const { sleepWithAbort: sleep } = mocks;
 
@@ -77,6 +85,7 @@ beforeEach(() => {
   controller = createRetryController();
   onRetry.mockReset();
   sleep.mockReset().mockResolvedValue(undefined);
+  mocks.isNetworkOffline.mockReset().mockResolvedValue(false);
 });
 
 it.each([
@@ -708,4 +717,70 @@ it("does not let retryAfterMs=0 bypass an elapsed outage window even with maxRet
   }
   await checkRetry(retry, false);
   expect(sleep).toHaveBeenCalledTimes(6);
+});
+
+const remoteRuntime = {
+  snapshot: () => ({
+    pluginHarnessOwnsTransport: false,
+    agentHarness: { id: "embedded" },
+    effectiveModel: { baseUrl: "https://models.example.test/v1" },
+  }),
+};
+
+it("waits out an outage longer than the retry window without a retry or its capacity", async () => {
+  const advance = clock();
+  sleep.mockImplementation(async (ms) => advance(ms));
+  const close = vi.fn();
+  const beginWait = vi.fn(() => ({ close, updateDeadline: () => {} }));
+  const replyOperation = { watchdog: { beginWait } } as unknown as RetryRunParams["replyOperation"];
+  controller = createRetryController({ runtime: remoteRuntime, runParams: { replyOperation } });
+  for (let check = 0; check < 200; check += 1) {
+    mocks.isNetworkOffline.mockResolvedValueOnce(true);
+  }
+  const onNetworkWait = vi.fn();
+  const enqueue = vi.fn((task: () => Promise<unknown>) => task());
+  await withReleasableExecutionCapacity(enqueue as CommandQueueEnqueueFn, () =>
+    checkRetry({ reason: "timeout", code: "ENOTFOUND", onRetry, onNetworkWait }),
+  );
+  expect(performance.now()).toBeGreaterThan(90_000);
+  expect(enqueue).toHaveBeenCalledTimes(2);
+  expect(onNetworkWait).toHaveBeenCalledOnce();
+  expect(beginWait).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledOnce();
+  expect(onRetry).not.toHaveBeenCalled();
+  expect(controller.transientRetryCount).toBe(0);
+});
+
+it("stops waiting for the network when the run is stopped", async () => {
+  const stop = new AbortController();
+  mocks.isNetworkOffline.mockResolvedValue(true);
+  sleep.mockImplementation(async () => {
+    stop.abort(new Error("stopped"));
+    throw new Error("aborted");
+  });
+  controller = createRetryController({
+    runtime: remoteRuntime,
+    runParams: { abortSignal: stop.signal },
+  });
+  await expect(controller.maybeRetryTransient({ reason: "timeout" })).rejects.toThrow("stopped");
+  expect(mocks.isNetworkOffline).toHaveBeenCalledOnce();
+});
+
+it("tries the fallback before waiting, and waits once the fallback has failed", async () => {
+  mocks.isNetworkOffline.mockResolvedValue(true);
+  const modelWorkState: RunModelWorkState = { hasModelWork: false };
+  const run = { runtime: remoteRuntime, fallbackConfigured: true, runParams: { modelWorkState } };
+  const failure = { reason: "timeout", code: "ENOTFOUND", failoverEligible: true } as const;
+  controller = createRetryController(run);
+  while (await controller.maybeRetryTransient({ ...failure, onRetry })) {
+    expect(modelWorkState.network).toBeUndefined();
+  }
+  expect(modelWorkState.network).toBe("offline");
+
+  modelWorkState.network = "wait";
+  mocks.isNetworkOffline.mockReset().mockResolvedValueOnce(true).mockResolvedValue(false);
+  controller = createRetryController(run);
+  const onNetworkWait = vi.fn();
+  await checkRetry({ ...failure, onNetworkWait });
+  expect(onNetworkWait).toHaveBeenCalledOnce();
 });

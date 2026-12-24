@@ -22,6 +22,8 @@ it("projects request-correlated model waits and clears across model calls", asyn
     { seq: 3 },
   );
   await h.emit("run-wait", "run_status", { phase: "starting_model" }, { seq: 4 });
+  const offline = { phase: "retrying", message: "Waiting for network", reason: "offline" };
+  await h.emit("run-wait", "run_status", offline, { seq: 5 });
   expect(
     h
       .chat()
@@ -32,4 +34,5 @@ it("projects request-correlated model waits and clears across model calls", asyn
     { runId: "client-wait", phase: "waiting_for_model", waitReason: "response", seq: 3 },
     { runId: "client-wait", phase: "starting_model", seq: 4 },
   ]);
+  expect(h.agent().at(-1)?.[1]).toMatchObject({ stream: "run_status", data: offline, seq: 5 });
 });
