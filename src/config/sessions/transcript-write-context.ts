@@ -397,6 +397,14 @@ export function bindOwnedSessionTranscriptWrites<TArgs extends unknown[], TResul
   return (...args) => runWithAsyncStore(ownedTranscriptWriteContext, captured, () => run(...args));
 }
 
+export function ownedTranscriptAppendTarget(sessionKey: string, sessionId: string) {
+  return {
+    sessionKey,
+    expectedSessionId: sessionId,
+    ...getOwnedSessionTranscriptWriterFence({ sessionKey }),
+  };
+}
+
 export function getOwnedSessionTranscriptWriterFence(
   params: SessionTranscriptWriteRequest = {},
 ): SessionTranscriptWriterFence | undefined {

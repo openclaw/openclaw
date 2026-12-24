@@ -268,34 +268,12 @@ describe("subagent coordination history", () => {
       provider: "openclaw",
       model: "delivery-mirror",
       stopReason: "stop",
-      openclawDeliveryMirror: { kind: "message-tool-send", channel: "telegram", recipient: "Ivan" },
       idempotencyKey: `${runId}:message-tool:${callId}`,
       __openclaw: { runId },
     });
     await withHistory(
       [
         ["child-input", childInput("coordination-run")],
-        [
-          "private-call",
-          {
-            ...response("coordination-run", ""),
-            content: [
-              { type: "toolCall", id: "call-1", name: "message", arguments: { message: "draft" } },
-            ],
-            display: false,
-          },
-        ],
-        [
-          "private-result",
-          {
-            role: "toolResult",
-            toolCallId: "call-1",
-            toolName: "message",
-            content: [{ type: "text", text: "internal receipt" }],
-            __openclaw: { runId: "coordination-run" },
-            display: false,
-          },
-        ],
         ["user-update", reply("coordination-run", "Update for the human")],
         ["private-final", response("coordination-run", "Private coordination note")],
       ],
@@ -312,8 +290,8 @@ describe("subagent coordination history", () => {
           snapshot: page,
         });
         const late = reply("coordination-run", "Second update for the human", "call-2");
-        await appendTranscriptMessage(scope, { eventId: "late-update", now: 6, message: late });
-        const live = (await sse.prepareInlineMessage({ message: late, messageSeq: 6 }))();
+        await appendTranscriptMessage(scope, { eventId: "late-update", now: 4, message: late });
+        const live = (await sse.prepareInlineMessage({ message: late, messageSeq: 4 }))();
         expect(live?.message).toMatchObject({
           content: [{ type: "text", text: "Second update for the human" }],
         });

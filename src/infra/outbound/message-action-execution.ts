@@ -185,7 +185,10 @@ export async function executeGatewayAction(
   const executionMode =
     channelPlugin.actions?.resolveExecutionMode?.({ action: params.action, args: ctx.params }) ??
     "local";
-  const sourceSend = params.action === "send" && ctx.input.actionOrigin === "message-tool";
+  const sourceSend =
+    params.action === "send" &&
+    ctx.input.actionOrigin === "message-tool" &&
+    ctx.input.messageActionAuthorization?.toolContext?.currentChannelProvider === ctx.channel;
   const supportsCanonicalGatewayDelivery =
     (executionMode === "gateway" ||
       ((sourceSend ||

@@ -200,58 +200,6 @@ it.each([
 });
 
 it.each([
-  ["whatsapp", "1203630000@g.us", undefined, undefined],
-  ["whatsapp", "1203630000@g.us", "1203630000@g.us", undefined],
-  ["whatsapp", "1203630000@g.us", "Family id:1203630000@g.us", "Family"],
-  ["discord", "user:1", "user id:1", undefined],
-  ["telegram", "-456", "COMMUNITY", "COMMUNITY"],
-  ["slack", "C0123ABCD", "C0123ABCD", undefined],
-  ["whatsapp", "15550001111-1500000000@g.us", undefined, undefined],
-  ["msteams", "19:abc123@thread.tacv2", undefined, undefined],
-  ["whatsapp", "person@example.test", undefined, "person@example.test"],
-  ["telegram", "-100", "Family id:-100 topic:5", "Family"],
-  ["telegram", "-100", "group:-100 topic:5", undefined],
-  ["discord", "1", "Ivan user id:1", "Ivan"],
-  ["discord", "1", "#planning channel id:1", "#planning"],
-  ["signal", "x", "Ivan id:x", "Ivan"],
-] as const)(
-  "labels readable recipients but not internal chat IDs: %s %s %s",
-  async (channel, target, displayName, recipient) => {
-    await mirrorDeliveredSourceReplyToTranscript({
-      ...direct,
-      channel,
-      toolContext: { currentChannelProvider: "webchat" },
-      sentTo: { target, displayName },
-      deliveredPayload: { ok: true, messageId: "sent" },
-      deliveredPayloads: [{ text: "answer" }],
-    });
-    expect(transcriptMocks.append).toHaveBeenCalledWith(
-      expect.objectContaining({
-        deliveryMirror: { kind: "message-tool-send", channel, recipient },
-      }),
-    );
-  },
-);
-
-const suffix = "---12345678-1234-4123-8123-123456789abc.pdf";
-it.each([
-  [`media://inbound/report${suffix}`, "report.pdf"],
-  [`media://inbound/${encodeURIComponent("報告")}${suffix}`, "報告.pdf"],
-  [`/workspace/media/inbound/report${suffix}`, "report.pdf"],
-  [`https://example.test/media/inbound/report${suffix}`, `report${suffix}`],
-])("shows the forwarded filename for %s", async (mediaUrl, text) => {
-  await mirrorDeliveredSourceReplyToTranscript({
-    ...direct,
-    channel: "telegram",
-    toolContext: { currentChannelProvider: "webchat" },
-    sentTo: { target: "456" },
-    deliveredPayload: { ok: true, messageId: "sent" },
-    deliveredPayloads: [{ mediaUrl }],
-  });
-  expect(transcriptMocks.append).toHaveBeenCalledWith(expect.objectContaining({ text }));
-});
-
-it.each([
   ["with a platform receipt", { ok: true, messageId: "sent-1" }, true],
   ["without a platform receipt", { ok: true }, false],
 ] as const)("mirrors an untrusted local document %s", (_name, deliveredPayload, sent) =>

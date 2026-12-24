@@ -221,7 +221,6 @@ async function callAgentToolGatewayRequestBound<T>(
       scopes: ReturnType<typeof resolveLeastPrivilegeOperatorScopesForMethod>,
     ) => Promise<T>;
   },
-  displayMessageToolSend?: boolean,
 ): Promise<T> {
   const method = request.method;
   const sessionCreation = request.sessionCreation ?? positional?.sessionCreation;
@@ -335,9 +334,6 @@ async function callAgentToolGatewayRequestBound<T>(
     prepareDispatchCurrent: request.prepareDispatchCurrent,
     ...(request.replyExpectation ? { replyExpectation: request.replyExpectation } : {}),
     forceSyntheticClient: true,
-    ...(displayMessageToolSend && method === "message.action" && !runtimeIdentity
-      ? { displayMessageToolSend: true }
-      : {}),
     operatorRoleActor: { kind: "system" as const },
     ...(isHostPluginApprovalMethod(method) && runtimeIdentity?.approvalOwnerPluginId
       ? { allowHostPluginApprovalRequest: true }
@@ -403,7 +399,6 @@ export function bindAgentToolGatewayRequest(options?: {
   resolveGatewayContext?: GatewayContextResolver;
   hostedOnly?: boolean;
   forwardAbortSignal?: boolean;
-  displayMessageToolSend?: boolean;
 }): AgentToolGatewayRequestCaller {
   const scope = getPluginRuntimeGatewayRequestScope();
   const resolver =
@@ -427,8 +422,6 @@ export function bindAgentToolGatewayRequest(options?: {
           (!resolver && !admitted) ||
             (options?.hostedOnly === true && admitted?.localEmbedded === true),
           options?.forwardAbortSignal,
-          undefined,
-          options?.displayMessageToolSend,
         ),
       ),
     );

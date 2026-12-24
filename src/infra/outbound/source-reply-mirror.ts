@@ -14,26 +14,15 @@ import { resolveChannelPluginRegistration } from "../../channels/plugins/registr
 import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { resolveChannelThreadAddressing } from "../../channels/thread-addressing.js";
 import type { InternalChannelThreadingToolContext } from "../../channels/threading-tool-context-internal.js";
-import {
-  appendAssistantMessageToSessionTranscript,
-  resolveSessionStorePathCore,
-} from "../../config/sessions.js";
-import { resolveCurrentConversationByDelivery } from "../../config/sessions/conversation-registry.js";
-import { buildGroupDisplayTitle } from "../../config/sessions/group-display.js";
-import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import { resolveMirroredTranscriptText } from "../../config/sessions/transcript-mirror.js";
+import { appendAssistantMessageToSessionTranscript } from "../../config/sessions.js";
 import { getOwnedSessionTranscriptWriterFence } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
-import { extractOriginalFilename, getMediaDir } from "../../media/store.js";
-import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
-import { normalizeAccountId, parseSessionDeliveryRoute } from "../../routing/session-key.js";
+import { normalizeAccountId } from "../../routing/session-key.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
-import { isPathInside } from "../path-guards.js";
-import type { MessageActionResult } from "./message-action-contracts.js";
 import { resolveImplicitMessageActionTarget } from "./message-action-normalization.js";
 import { createOutboundPayloadPlan, projectOutboundPayloadPlanForMirror } from "./payloads.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
@@ -56,7 +45,6 @@ type SourceReplyTranscriptMirrorParams = {
   idempotencyKey?: string;
   sourceReplyFinal?: boolean;
   toolCallId?: string;
-  sentTo?: Extract<MessageActionResult, { kind: "send" }>["sentTo"];
   deliveredPayload?: unknown;
   deliveredPayloads?: readonly ReplyPayload[];
   mediaAccess?: OutboundMediaAccess;
@@ -445,83 +433,10 @@ export async function mirrorDeliveredSourceReplyToTranscript(
   params: SourceReplyTranscriptMirrorParams,
 ): Promise<boolean> {
   const deliveryFact = projectPluginMessageDeliveryFact(params.deliveredPayload);
-  const { agentId, sessionKey, channel } = params;
-  const source = isEligibleSourceReplyTranscriptMirror(params, deliveryFact);
-  const sentTo = source ? undefined : params.sentTo;
-  if (
-    !sessionKey ||
-    (!source &&
-      (!sentTo ||
-        !params.deliveredPayloads?.length ||
-        deliveryFact?.status !== "settled" ||
-        deliveryFact.partialDelivery))
-  ) {
+  if (!isEligibleSourceReplyTranscriptMirror(params, deliveryFact)) {
     return false;
   }
-  const sourceReplyFinal = source ? params.sourceReplyFinal : undefined;
-  const own =
-    sentTo?.sessionKey === sessionKey &&
-    (parseSessionDeliveryRoute(sessionKey)?.channel === channel ||
-      (hasCurrentSourceContext(params) &&
-        matchesCurrentSourceTarget(params, "match") &&
-        matchesDeliveredSourceTargets(params, deliveryFact)));
-  const destination = own ? undefined : sentTo;
-  const addressOf = (value = "") =>
-    normalizeConversationPeerId(channel, value).replace(/^team:[^:]+:(?:user|channel):/i, "");
-  let recipient = destination?.displayName;
-  const target = destination?.target;
-  if (!recipient && target && agentId) {
-    try {
-      const storePath = resolveSessionStorePathCore(params.cfg.session?.store, { agentId });
-      const scope = { agentId, storePath };
-      const match = await resolveCurrentConversationByDelivery(scope, {
-        channel,
-        accountId: normalizeAccountId(params.accountId),
-        target,
-        threadId: destination?.threadId,
-      });
-      const chat = match.ambiguous ? undefined : match.conversation;
-      const key = chat?.sessionKey ?? sessionKey;
-      const entry =
-        chat && (chat.kind === "direct" ? chat.label : chat.sessionKey)
-          ? await readSessionEntryReadOnlyInWorker({ ...scope, sessionKey: key })
-          : undefined;
-      if (chat && chat.kind !== "direct") {
-        recipient =
-          entry &&
-          buildGroupDisplayTitle(entry.groupChannel ? { groupChannel: entry.groupChannel } : entry);
-        const groupId = addressOf(entry?.groupId);
-        if (groupId && recipient?.toLowerCase().includes(groupId.toLowerCase())) {
-          recipient = undefined;
-        }
-      } else if (chat?.label) {
-        const { label, peerId, nativeChannelId, nativeDirectUserId } = chat;
-        const ids = [target, peerId, nativeChannelId, nativeDirectUserId];
-        recipient = [...ids, entry?.displayName, entry?.label].includes(label) ? undefined : label;
-      }
-    } catch {}
-  }
-  const address = addressOf(target);
-  const decoration = /(?:^| )(?:(?:user|channel) )?id:\S+(?: topic:\d+)?$/;
-  recipient = normalizeOptionalString(recipient?.replace(decoration, ""));
-  const dmId = recipient === `Mattermost DM from ${address}`;
-  const internalId =
-    /^(?:-?\d+|channel|groupchat|(?:user|channel|group|id|uuid|\d+):\S+(?: topic:\d+)?|@\d+:.*|\S+@(?:g\.us|lid|newsletter|thread\.tacv2))$/i;
-  const slackId = channel === "slack" && /^[CDUGT][A-Z0-9]{8,}$/.test(recipient ?? "");
-  if (slackId || dmId || recipient === address || (recipient && internalId.test(recipient))) {
-    recipient = undefined;
-  }
-  if (
-    !recipient &&
-    !address.includes(":") &&
-    !internalId.test(address) &&
-    /^(?:\+[\d ()-]+|@[\w.-]+|[^\s@]+@[^\s@]+\.[^\s@]+)$/.test(address)
-  ) {
-    recipient = address;
-  }
-  if (channel === "irc" && recipient?.includes("!")) {
-    recipient = recipient.split("!")[0];
-  }
+
   const plan = createOutboundPayloadPlan(
     params.deliveredPayloads ?? [
       {
@@ -545,29 +460,13 @@ export async function mirrorDeliveredSourceReplyToTranscript(
     { cfg: params.cfg, surface: params.channel },
   );
   const mirror = projectOutboundPayloadPlanForMirror(plan);
-  if (destination && mirror.mediaUrls.length) {
-    const mediaDir = getMediaDir();
-    mirror.mediaUrls = mirror.mediaUrls.map((url) => {
-      const sandbox = !url.includes("://") && /(?:^|[\\/])media[\\/]inbound[\\/]/.test(url);
-      if (!sandbox && !/^media:\/\/inbound\//i.test(url)) {
-        return isPathInside(mediaDir, url) ? extractOriginalFilename(url) : url;
-      }
-      try {
-        return extractOriginalFilename(decodeURIComponent(url));
-      } catch {
-        return extractOriginalFilename(url);
-      }
-    });
-  }
   if (!mirror.text && mirror.mediaUrls.length === 0) {
     return false;
   }
   const sourceTurnId = normalizeOptionalString(params.toolContext?.currentSourceTurnId);
   const writerFence = getOwnedSessionTranscriptWriterFence({ sessionKey: params.sessionKey });
   const mediaRuntime =
-    !destination && params.mediaAccess && mirror.mediaUrls.length
-      ? await loadManagedMedia()
-      : undefined;
+    params.mediaAccess && mirror.mediaUrls.length ? await loadManagedMedia() : undefined;
   const contentRuntime = mediaRuntime
     ? await import("../../gateway/server-methods/chat-assistant-content.js")
     : undefined;
@@ -579,29 +478,23 @@ export async function mirrorDeliveredSourceReplyToTranscript(
       try {
         const result = await appendAssistantMessageToSessionTranscript({
           agentId: params.agentId,
-          sessionKey,
+          sessionKey: params.sessionKey,
           ...(params.sessionId ? { expectedSessionId: params.sessionId } : {}),
           ...(writerFence?.expectedLifecycleRevision !== undefined
             ? { expectedLifecycleRevision: writerFence.expectedLifecycleRevision }
             : {}),
           ...(writerFence ? { expectedWriterRunId: writerFence.expectedWriterRunId } : {}),
-          text: destination ? (resolveMirroredTranscriptText(mirror) ?? undefined) : mirror.text,
-          mediaUrls: !destination && mirror.mediaUrls.length ? mirror.mediaUrls : undefined,
-          deliveryMirror: sentTo
-            ? {
-                kind: "message-tool-send",
-                ...(destination ? { channel, recipient } : {}),
-              }
-            : undefined,
+          text: mirror.text,
+          mediaUrls: mirror.mediaUrls.length ? mirror.mediaUrls : undefined,
           idempotencyKey:
-            sourceReplyFinal === true && params.idempotencyKey && sourceTurnId
+            params.sourceReplyFinal === true && params.idempotencyKey && sourceTurnId
               ? `${params.idempotencyKey}:terminal-receipt:${sourceTurnId}`
               : params.idempotencyKey,
-          ...(sourceReplyFinal !== undefined
+          ...(params.sourceReplyFinal !== undefined
             ? {
                 deliveryMirror: {
                   kind: "message-tool-source-reply" as const,
-                  final: sourceReplyFinal,
+                  final: params.sourceReplyFinal,
                   ...(params.toolCallId ? { toolCallId: params.toolCallId } : {}),
                   ...(sourceTurnId ? { sourceTurnId } : {}),
                 },
@@ -613,7 +506,7 @@ export async function mirrorDeliveredSourceReplyToTranscript(
                 assertCurrent: () => params.abortSignal?.throwIfAborted(),
                 prepareDisplayContent: async () => {
                   const { assistantContent } = await contentRuntime.buildAssistantReplyContent({
-                    sessionKey,
+                    sessionKey: params.sessionKey,
                     agentId: params.agentId,
                     payloads: plan.map(({ payload }) => payload),
                     mediaAccess: params.mediaAccess,

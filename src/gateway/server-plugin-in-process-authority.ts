@@ -651,10 +651,6 @@ export function resolveInProcessGatewayDispatch(
         )
       : scopedClient
     : syntheticClient;
-  if (options?.displayMessageToolSend && caller && syntheticClient.internal) {
-    const { agentId, sessionKey } = caller;
-    syntheticClient.internal.messageToolDisplayCaller = { agentId, sessionKey };
-  }
   const resume = readInProcessSubagentResume(options);
   if (resume) {
     if (method !== "agent" || options?.forceSyntheticClient !== true || !client.internal) {

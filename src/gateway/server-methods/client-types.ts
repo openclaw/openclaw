@@ -75,7 +75,6 @@ export type GatewayClient = Pick<
     suggestedBy?: { id: string; name?: string };
     sessionCreation?: TrustedSessionCreation;
     agentToolCaller?: TrustedAgentToolCaller;
-    messageToolDisplayCaller?: Pick<TrustedAgentToolCaller, "agentId" | "sessionKey">;
     allowModelOverride?: boolean;
     approvalRuntime?: boolean;
     pluginApprovalRequestOwnerId?: string;

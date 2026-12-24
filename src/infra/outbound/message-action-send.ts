@@ -46,7 +46,6 @@ import { parseInlineDirectives } from "../../utils/directive-tags.js";
 import { formatErrorMessage } from "../errors.js";
 import { isPathInside } from "../path-guards.js";
 import { throwIfAborted } from "./abort.js";
-import { stripTargetProviderPrefix } from "./channel-target-prefix.js";
 import {
   messageActionRequesterMediaContext,
   type MessageActionInput,
@@ -82,7 +81,6 @@ import {
 } from "./outbound-send-service.js";
 import { ensureOutboundSessionEntry, resolveOutboundSessionRoute } from "./outbound-session.js";
 import { mirrorDeliveredSourceReplyToTranscript } from "./source-reply-mirror.js";
-import { normalizeTargetForProvider } from "./target-normalization.js";
 
 const log = createSubsystemLogger("outbound/message-action");
 
@@ -326,7 +324,7 @@ export async function buildMessagePayload(params: {
     text: message,
     ...(mediaUrl ? { mediaUrl } : {}),
     ...(mergedMediaUrls.length ? { mediaUrls: mergedMediaUrls } : {}),
-    ...(!hasBuffer && mediaAttachments.some((attachment) => Object.keys(attachment).length > 1)
+    ...(mediaAttachments.some((attachment) => Object.keys(attachment).length > 1)
       ? { attachments: mediaAttachments }
       : {}),
     ...(asVoice ? { audioAsVoice: true } : {}),
@@ -649,12 +647,6 @@ export async function executeMessageSend(
     applySendPayloadPartsToActionParams(params, sendPayload);
   }
 
-  const normalize = (value: string) =>
-    normalizeTargetForProvider(channel, value, channelPlugin) ?? value;
-  const target = outboundRoute?.to ?? to;
-  const threadId = (outboundRoute?.threadId ?? resolvedThreadId)?.toString();
-  const toolSend =
-    (input.actionOrigin === "message-tool" || input.displayMessageToolSend) && !dryRun;
   const send = await executeSendAction({
     ctx: {
       ...ctx,
@@ -681,36 +673,19 @@ export async function executeMessageSend(
     threadId: resolvedThreadId ?? undefined,
   });
 
-  const delivery = projectPluginMessageDeliveryFact(send.payload);
   if (send.handledBy === "core") {
     const coreDeliveryStatus = send.sendResult?.deliveryStatus;
+    const deliveryFact = projectPluginMessageDeliveryFact(send.payload);
     if (
       coreDeliveryStatus !== "failed" &&
       coreDeliveryStatus !== "suppressed" &&
-      (!delivery || delivery.status === "settled")
+      (!deliveryFact || deliveryFact.status === "settled")
     ) {
       await commitOutboundSessionRoute();
     }
   }
 
-  const requested = normalize(to);
-  const indirect = /^(?:user:|@)/i.test(stripTargetProviderPrefix(requested, channel));
-  const exact =
-    (indirect ||
-      delivery?.deliveredTargets?.every(
-        (t) => normalize(t) === requested || normalize(t) === normalize(target),
-      ) !== false) &&
-    !delivery?.createdThreadIds.some((t) => t !== threadId);
-  const sentTo = toolSend
-    ? {
-        sessionKey: exact ? outboundRoute?.sessionKey : undefined,
-        target: exact ? target : "",
-        displayName: exact ? outboundRoute?.displayName : undefined,
-        threadId,
-      }
-    : undefined;
   const result: Extract<MessageActionResult, { kind: "send" }> = {
-    sentTo,
     kind: "send",
     channel,
     action,
@@ -725,6 +700,7 @@ export async function executeMessageSend(
     ...(sessionRoute ? { sessionRoute } : {}),
     dryRun,
   };
+  const delivery = projectPluginMessageDeliveryFact(send.payload);
   if (
     !dryRun &&
     !input.gatewayOwnedDelivery &&
@@ -734,7 +710,6 @@ export async function executeMessageSend(
   ) {
     try {
       await mirrorDeliveredSourceReplyToTranscript({
-        sentTo,
         action,
         channel,
         actionParams: params,

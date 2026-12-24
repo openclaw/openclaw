@@ -12,11 +12,17 @@ import { resolveCommandSecretRefsViaGateway } from "../../cli/command-secret-gat
 import { getScopedChannelsCommandSecretTargets } from "../../cli/command-secret-targets.js";
 import { resolveMessageSecretScope } from "../../cli/message-secret-scope.js";
 import { getRuntimeConfig, getRuntimeConfigSnapshot } from "../../config/config.js";
+import { resolveCurrentConversationByDelivery } from "../../config/sessions/conversation-registry.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { inheritTelegramPostingLimits } from "../../config/sessions/session-entry-lineage.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
   composePreparedOnlySessionSource,
   composeSessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { resolveMirroredTranscriptText } from "../../config/sessions/transcript-mirror.js";
+import { ownedTranscriptAppendTarget } from "../../config/sessions/transcript-write-context.js";
+import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import * as turnCapability from "../../gateway/message-action-turn-capability.js";
 import {
@@ -28,11 +34,19 @@ import { projectGatewayQueuedDeliveryResult } from "../../infra/outbound/message
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
-import { isDeliveredCurrentSourceReplyAsync } from "../../infra/outbound/source-reply-mirror.js";
+import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
+import {
+  isDeliveredCurrentSourceReplyAsync,
+  shouldMirrorDeliveredSourceReplyToTranscript,
+} from "../../infra/outbound/source-reply-mirror.js";
+import { logWarn } from "../../logger.js";
 import { sentMediaDigestScope, sentMediaDigestsKey } from "../../media/sent-media-digests.js";
+import { extractOriginalFilename } from "../../media/store.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { getPreparedMessageToolCatalog } from "../../plugins/prepared-message-tool-catalog.js";
+import { normalizeAccountId } from "../../routing/account-id.js";
+import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import { isCronSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
@@ -100,6 +114,93 @@ import {
   resolvePollVoteEchoRoute,
   suppressPollVoteEcho,
 } from "./poll-vote-echo.js";
+
+type MessageSend = Extract<MessageActionResult, { kind: "send" }>;
+
+async function sentMessageRecipient(
+  scope: { agentId: string; storePath: string },
+  send: MessageSend,
+) {
+  const { channel, to } = send;
+  const match = await resolveCurrentConversationByDelivery(scope, {
+    channel,
+    accountId: normalizeAccountId(send.accountId),
+    target: to,
+    threadId: send.sessionRoute?.threadId,
+  });
+  const chat = match.ambiguous ? undefined : match.conversation;
+  if (!chat?.sessionKey) {
+    return undefined;
+  }
+  const entry = await readSessionEntryReadOnlyInWorker({ ...scope, sessionKey: chat.sessionKey });
+  const direct = chat.kind === "direct";
+  const label = direct ? chat.label : (entry?.groupChannel ?? entry?.subject);
+  if (!label || (direct && (label === entry?.label || label === entry?.displayName))) {
+    return undefined;
+  }
+  const name = normalizeOptionalString(
+    label.replace(/(?: \(@\w+\))?(?:^| )(?:(?:user|channel) )?id:\S+(?: topic:\d+)?$/, ""),
+  );
+  if (!name || /[@:]|^\+?[\d ()-]+$|^[a-f\d]{32,}$/i.test(name)) {
+    return undefined;
+  }
+  const peer = (id: string) => normalizeConversationPeerId(channel, id).toLowerCase();
+  const ids = [to, chat.peerId, chat.nativeDirectUserId, chat.nativeChannelId, entry?.groupId];
+  return ids.some((id) => id && peer(id) === peer(name)) ? undefined : name;
+}
+
+async function appendPrivateSend(
+  send: MessageSend,
+  source: Parameters<typeof shouldMirrorDeliveredSourceReplyToTranscript>[0] & {
+    agentId: string;
+    sessionId: string;
+  },
+  fact: embeddedMessageDelivery.EmbeddedMessageDeliveryFact | undefined,
+) {
+  const { agentId, sessionKey, sessionId, cfg, actionParams: args } = source;
+  if (!sessionKey || send.dryRun || send.handledBy === "internal-source") {
+    return undefined;
+  }
+  const receipt = fact ?? embeddedMessageDelivery.projectPluginMessageDeliveryFact(send.payload);
+  if (
+    receipt?.status !== "settled" ||
+    receipt.partialDelivery ||
+    shouldMirrorDeliveredSourceReplyToTranscript(source)
+  ) {
+    return undefined;
+  }
+  const scope = {
+    agentId,
+    storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+  };
+  const recipient = await sentMessageRecipient(scope, send).catch(() => undefined);
+  const payloads = send.deliveredPayloads;
+  const attachments = Array.isArray(args.attachments) ? args.attachments.map(asOptionalRecord) : [];
+  const media = payloads?.flatMap((p) => resolveSendableOutboundReplyParts(p).mediaUrls) ?? [
+    args.filename ?? args.media,
+    ...attachments.map((a) => a?.name ?? a?.media),
+  ];
+  const names = media.map(normalizeOptionalString).flatMap((file) => {
+    const name = file && resolveMirroredTranscriptText({ mediaUrls: [file] });
+    return name ? [extractOriginalFilename(name)] : [];
+  });
+  const text =
+    send.deliveredText ??
+    payloads?.map((p) => p.text).join("\n") ??
+    normalizeOptionalString(args.message ?? args.caption);
+  return appendAssistantMessageToSessionTranscript({
+    ...scope,
+    ...ownedTranscriptAppendTarget(sessionKey, sessionId),
+    config: cfg,
+    idempotencyKey: source.idempotencyKey,
+    text: [text, names.join(", ")].filter(Boolean).join("\n"),
+    beforeMessageWrite: ({ message }) => ({
+      ...message,
+      provenance: { kind: "internal_system", sourceTool: "message" },
+      openclawDeliveryMirror: { kind: "message-tool-send", channel: send.channel, recipient },
+    }),
+  });
+}
 
 export function createMessageTool(options?: MessageToolOptions): AnyAgentTool {
   const steps = createMessageToolSteps(options, readMessageToolSessionEntry(options));
@@ -724,6 +825,17 @@ function* createMessageToolSteps(
             result,
             currentSourceReply,
           );
+          if (result.kind === "send" && !currentSourceReply && outputOwner) {
+            const sessionKey = options?.runSessionKey ?? options?.agentSessionKey;
+            const saved = await appendPrivateSend(
+              result,
+              { ...sourceReply, ...outputOwner, sessionKey, idempotencyKey: actionIdempotencyKey },
+              deliveryFact,
+            ).catch(() => ({ ok: false }));
+            if (saved && !saved.ok) {
+              logWarn("[message] Sent, but could not save the private transcript row.");
+            }
+          }
           const messageDelivery = deliveryFact && {
             ...deliveryFact,
             ...(digests.size > 0 ? { [sentMediaDigestsKey]: digests } : {}),

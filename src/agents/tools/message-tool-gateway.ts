@@ -50,7 +50,6 @@ export function createMessageToolGateway(
         () =>
           bindAgentToolGatewayRequest({
             forwardAbortSignal: !invocation?.preserveWriteOutcome,
-            displayMessageToolSend: true,
           }),
       )
     : undefined;

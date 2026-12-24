@@ -216,20 +216,14 @@ export async function executeSendAction(params: SendActionParams): Promise<{
             ...params.ctx,
             params: { ...params.ctx.params, message: pluginMessage },
           };
-    const nested: ReplyPayload[] = [];
-    const history = { producer: producerSession, deliveredPayloads: nested };
-    let deliveredPayloads: ReplyPayload[] = [{ ...defaultPayload, text: pluginMessage }];
     let pluginHandled: PluginHandledResult | null;
     try {
-      pluginHandled = await runPluginActionHistoryScope(history, () =>
+      pluginHandled = await runPluginActionHistoryScope(producerSession, () =>
         tryHandleWithPluginAction({
           ctx: pluginCtx,
           action: "send",
           reply: params.reply,
           onHandled: async (deliveryFact) => {
-            if (nested.length) {
-              deliveredPayloads = nested.slice();
-            }
             try {
               await params.ctx.onSendAccepted?.();
               if (!deliveryFact || deliveryFact.partialDelivery || pluginActionSendRecorded()) {
@@ -244,26 +238,24 @@ export async function executeSendAction(params: SendActionParams): Promise<{
                 threadId != null &&
                 String(threadId) !==
                   String(params.ctx.transcriptRoute?.threadId ?? params.threadId);
-              for (const [payloadIndex, payload] of deliveredPayloads.entries()) {
-                const result = await commitConfirmedVisibleMessage({
-                  config: params.ctx.cfg,
-                  channel: params.ctx.channel,
-                  to: params.to,
-                  accountId: params.ctx.accountId ?? undefined,
-                  threadId,
-                  route: threadChanged ? undefined : params.ctx.transcriptRoute,
-                  producer: producerSession,
-                  payload,
-                  deliveryId:
-                    params.ctx.input.deliveryIntentId ?? params.ctx.idempotencyKey ?? randomUUID(),
-                  payloadIndex,
-                  signal: params.ctx.abortSignal,
-                  assertDirectAdapterHandoff: params.ctx.input.assertDirectAdapterHandoff,
-                });
-                const diagnostic = result.ok ? result.diagnostics : result.reason;
-                if (diagnostic) {
-                  log.warn(`Confirmed plugin outbound transcript: ${diagnostic}`);
-                }
+              const result = await commitConfirmedVisibleMessage({
+                config: params.ctx.cfg,
+                channel: params.ctx.channel,
+                to: params.to,
+                accountId: params.ctx.accountId ?? undefined,
+                threadId,
+                route: threadChanged ? undefined : params.ctx.transcriptRoute,
+                producer: producerSession,
+                payload: { ...defaultPayload, text: pluginMessage },
+                deliveryId:
+                  params.ctx.input.deliveryIntentId ?? params.ctx.idempotencyKey ?? randomUUID(),
+                payloadIndex: 0,
+                signal: params.ctx.abortSignal,
+                assertDirectAdapterHandoff: params.ctx.input.assertDirectAdapterHandoff,
+              });
+              const diagnostic = result.ok ? result.diagnostics : result.reason;
+              if (diagnostic) {
+                log.warn(`Confirmed plugin outbound transcript: ${diagnostic}`);
               }
             } catch (error) {
               log.warn(
@@ -280,7 +272,10 @@ export async function executeSendAction(params: SendActionParams): Promise<{
       throw error;
     }
     if (pluginHandled) {
-      return { ...pluginHandled, deliveredPayloads };
+      return {
+        ...pluginHandled,
+        deliveredPayloads: [{ ...defaultPayload, text: pluginMessage }],
+      };
     }
   }
 

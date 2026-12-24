@@ -55,17 +55,16 @@ const skipped = (diagnostics: string): BackgroundPayloadsCommit => ({
   diagnostics,
 });
 
-type PluginActionHistory = {
+const pluginActionScope = new AsyncLocalStorage<{
   producer?: OutboundSessionContext;
-  deliveredPayloads: ReplyPayload[];
-};
-const pluginActionScope = new AsyncLocalStorage<PluginActionHistory & { recorded: boolean }>();
+  recorded: boolean;
+}>();
 
 export function runPluginActionHistoryScope<T>(
-  history: PluginActionHistory,
+  producer: OutboundSessionContext | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
-  return pluginActionScope.run({ ...history, recorded: false }, run);
+  return pluginActionScope.run({ producer, recorded: false }, run);
 }
 
 export function pluginActionSendRecorded(): boolean {
@@ -79,7 +78,6 @@ export async function commitConfirmedVisibleMessage(
     return skipped("state root changed after the delivery began");
   }
   const scope = pluginActionScope.getStore();
-  scope?.deliveredPayloads.push(params.payload);
   const producer = scope?.producer ?? params.producer;
   const agentId = producer?.agentId ?? resolveDefaultAgentId(params.config);
   const storePath = resolveSessionStorePathCore(params.config.session?.store, { agentId });

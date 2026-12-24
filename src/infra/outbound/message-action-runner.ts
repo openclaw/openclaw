@@ -160,10 +160,9 @@ async function handleBroadcastAction(
     throw new Error("Broadcast requires at least one configured channel.");
   }
   const results: Extract<MessageActionResult, { kind: "broadcast" }>["payload"]["results"] = [];
-  const parentIdempotencyKey =
-    input.actionOrigin === "message-tool" || input.messageActionAuthorization?.scheduled
-      ? normalizeOptionalString(params.idempotencyKey)
-      : undefined;
+  const parentIdempotencyKey = input.messageActionAuthorization?.scheduled
+    ? normalizeOptionalString(params.idempotencyKey)
+    : undefined;
   const hasAcceptedResult = () =>
     !input.dryRun && results.some((result) => result.ok || result.sentBeforeError);
   const errorSentBefore = (error: unknown): boolean =>

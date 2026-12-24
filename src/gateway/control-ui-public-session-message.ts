@@ -21,10 +21,8 @@ export function readPublicWidgetReceipt(message: unknown): Record<string, unknow
 
 export function publicSessionMessageEntry(message: unknown): Record<string, unknown> | undefined {
   const entry = asOptionalRecord(message);
-  const mirror = asOptionalRecord(entry?.openclawDeliveryMirror);
   if (
     !entry ||
-    (mirror?.kind === "message-tool-send" && mirror.channel !== undefined) ||
     !["user", "assistant", "toolResult", "tool"].includes(String(entry.role)) ||
     entry.display === false ||
     entry.customType !== undefined ||

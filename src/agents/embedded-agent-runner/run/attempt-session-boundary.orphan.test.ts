@@ -278,69 +278,70 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     },
   );
 
-  it.each(["skipped-file notice", "message-tool send"])(
-    "keeps an unanswered turn current across a %s until a reply",
-    async (event) => {
-      const runId = event === "message-tool send" ? "orphan-projection" : "workspace";
-      await withPersistedOrphanBoundary(
-        { parent: false, metadata: false, idempotencyKey: runId + ":user", selectedOwner: true },
-        async ({ manager, orphanId, target }) => {
-          const entry = manager.getEntry(orphanId);
-          assert(entry?.type === "message" && entry.message.role === "user");
-          const message = entry.message;
-          const recorder = createUserTurnTranscriptRecorder({
-            target: { ...target, sessionEntry: undefined },
+  it("keeps an unanswered turn current across a private send and restart until a reply", async () => {
+    await withPersistedOrphanBoundary(
+      {
+        parent: false,
+        metadata: false,
+        idempotencyKey: "orphan-projection:user",
+        selectedOwner: true,
+      },
+      async ({ manager, orphanId, target }) => {
+        const entry = manager.getEntry(orphanId);
+        assert(entry?.type === "message" && entry.message.role === "user");
+        const message = entry.message;
+        const recorder = createUserTurnTranscriptRecorder({
+          target: { ...target, sessionEntry: undefined },
+          message,
+        });
+        const { reportNote } = createWorkerWorkspaceConflictTranscriptHandlers(target, () => {});
+        const prepare = () =>
+          preparePersistedCurrentUserTurn({
+            sessionManager: manager,
             message,
+            recorder,
+            runId: "orphan-projection",
           });
-          const { reportNote } = createWorkerWorkspaceConflictTranscriptHandlers(target, () => {});
-          const prepare = () =>
-            preparePersistedCurrentUserTurn({
-              sessionManager: manager,
-              message,
-              recorder,
-              runId,
-            });
-          if (event === "skipped-file notice") {
-            await reportNote("Skipped large.bin", "first");
-          } else {
-            const sent = await appendAssistantMessageToSessionTranscript({
-              ...target,
-              text: "Delivered",
-              deliveryMirror: { kind: "message-tool-send" },
-              idempotencyKey: runId + ":message-tool:fingerprint:call",
-            });
-            expect(sent.ok).toBe(true);
-            await manager.reloadPersistedTranscriptAsync();
-            await manager.appendMessageAsync(
-              makeAssistantMessageFixture({
-                stopReason: "aborted",
-                errorCode: AGENT_RUN_RESTART_ABORT_ERROR_CODE,
-                content: [],
-              }),
-            );
-          }
-          const replay = await prepare();
-          assert(typeof replay === "function");
-          const admit = await replay();
-          assert.isDefined(admit);
-          const admitted = vi.fn();
-          await admit(admitted);
-          expect(admitted).toHaveBeenCalledOnce();
-          await manager.appendMessageAsync(
-            makeAssistantMessageFixture({
-              stopReason: "stop",
-              errorMessage: undefined,
-              content: [{ type: "text", text: "The command ran." }],
+        await reportNote("Skipped large.bin", "first");
+        expect(
+          await appendAssistantMessageToSessionTranscript({
+            ...target,
+            text: "Delivered",
+            idempotencyKey: "orphan-projection:message-tool:fingerprint:call",
+            beforeMessageWrite: ({ message: row }) => ({
+              ...row,
+              provenance: { kind: "internal_system", sourceTool: "message" },
+              openclawDeliveryMirror: { kind: "message-tool-send", channel: "telegram" },
             }),
-          );
-          if (event === "skipped-file notice") {
-            await reportNote("Skipped another.bin", "second");
-          }
-          expect(await prepare()).toBe("already-delivered");
-        },
-      );
-    },
-  );
+          }),
+        ).toMatchObject({ ok: true });
+        await manager.reloadPersistedTranscriptAsync();
+        await manager.appendMessageAsync(
+          makeAssistantMessageFixture({
+            stopReason: "aborted",
+            errorCode: AGENT_RUN_RESTART_ABORT_ERROR_CODE,
+            content: [],
+          }),
+        );
+        const replay = await prepare();
+        assert(typeof replay === "function");
+        const admit = await replay();
+        assert.isDefined(admit);
+        const admitted = vi.fn();
+        await admit(admitted);
+        expect(admitted).toHaveBeenCalledOnce();
+        await manager.appendMessageAsync(
+          makeAssistantMessageFixture({
+            stopReason: "stop",
+            errorMessage: undefined,
+            content: [{ type: "text", text: "The command ran." }],
+          }),
+        );
+        await reportNote("Skipped another.bin", "second");
+        expect(await prepare()).toBe("already-delivered");
+      },
+    );
+  });
 
   it.each(["tail", "before-metadata", "before-later-orphan"] as const)(
     "keeps an excluded recovery notice visible through later turns: %s",
