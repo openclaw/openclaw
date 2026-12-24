@@ -593,6 +593,9 @@ export async function admitChatSend(
     ) {
       interruptedActiveRun = preparedInterrupt.interrupt();
     }
+    if (p.queueMode === "interrupt" || !replyTargets?.target) {
+      handler?.takeSessionInterventionDecision?.()?.();
+    }
   } catch (err) {
     const pendingReservationAtFailure = reservation.clear();
     admittedRunAbort.cleanup();
