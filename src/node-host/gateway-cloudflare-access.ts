@@ -2,10 +2,12 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  coerceSecretRef,
   normalizeRequiredSecretInput,
   normalizeSecretInputString,
   type SecretInput,
 } from "../config/types.secrets.js";
+import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { materializeSecretInput } from "../secrets/resolve-secret-input-string.js";
 
@@ -62,6 +64,35 @@ export function nodeHostCloudflareAccessConfigFromEnv(
     clientId: { source: "env", provider: "default", id: CF_ACCESS_CLIENT_ID_ENV },
     clientSecret: { source: "env", provider: "default", id: CF_ACCESS_CLIENT_SECRET_ENV },
   };
+}
+
+export function retainNodeHostCloudflareAccessEnv(params: {
+  value: NodeHostCloudflareAccessConfig;
+  gateway: { host: string; port: number; tls: boolean };
+  environment: Record<string, string | undefined>;
+  installed: { programArguments: string[]; environment?: Record<string, string | undefined> };
+}): void {
+  const args = params.installed.programArguments;
+  const host = args.includes("--host") ? args[args.indexOf("--host") + 1] : undefined;
+  const port = parseTcpPortFromArgs(args);
+  if (
+    !host ||
+    port === null ||
+    !nodeHostGatewaysShareOrigin({ host, port, tls: args.includes("--tls") }, params.gateway)
+  ) {
+    return;
+  }
+  for (const input of [params.value.clientId, params.value.clientSecret]) {
+    const ref = coerceSecretRef(input);
+    if (
+      ref?.source === "env" &&
+      (ref.id === CF_ACCESS_CLIENT_ID_ENV || ref.id === CF_ACCESS_CLIENT_SECRET_ENV)
+    ) {
+      params.environment[ref.id] ??= normalizeSecretInputString(
+        params.installed.environment?.[ref.id],
+      );
+    }
+  }
 }
 
 export async function resolveNodeHostCloudflareAccess(params: {
