@@ -1051,103 +1051,123 @@ it.each([
   expect(createRun).not.toHaveBeenCalled();
 });
 
-it("settles a tagged update when the launcher has lost Node", async () => {
-  install.kind = "package";
-  localRun.status = "running";
-  localRun.phase = "activating";
-  await createTrialPending({
-    runId: "run-cli",
-    target: "releases/new/openclaw",
-    previous: "releases/old/openclaw",
-    version: "2026.11.6",
-  });
-  const run = createUpdateRunRecordFixture("run-cli", {
-    ...localRun,
-    before: { version: "2026.11.5", buildId: "serving" },
-    target: { kind: "package", version: "2026.11.6" },
-    after: { version: "2026.11.6", buildId: "candidate", sha: "staged" },
-  });
-  vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(run);
-  const finish = vi
-    .spyOn(runWriter, "finishUpdateRunAsync")
-    .mockImplementationOnce(async (_, result) => {
-      finishUpdateRunRecord(run, result);
-      return run;
+it.each([true, false])(
+  "settles a tagged update when the launcher has lost Node (json=%s)",
+  async (json) => {
+    install.kind = "package";
+    localRun.status = "running";
+    localRun.phase = "activating";
+    await createTrialPending({
+      runId: "run-cli",
+      target: "releases/new/openclaw",
+      previous: "releases/old/openclaw",
+      version: "2026.11.6",
     });
-  const reply = { ok: false, code: "launcher-node-unavailable" };
-  restartReply.mockResolvedValueOnce(reply);
-  const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-  await runReleaseUpdateCli({
-    json: true,
-    restart: true,
-    runningRoot: "/tmp/openclaw-package",
-    tag: "2026.11.6",
-  });
-  expect(finish).toHaveBeenCalledWith(
-    "run-cli",
-    expect.objectContaining({
-      status: "failed",
-      reason: reply.code,
-      nextAction: expect.stringContaining("Node.js"),
-    }),
-  );
-  expect(await releaseStore.readTrial()).toBeNull();
-  expect(json).toHaveBeenCalledWith(
-    expect.objectContaining({
-      status: "failed",
-      reason: reply.code,
-      after: { ...run.before, sha: null },
+    const run = createUpdateRunRecordFixture("run-cli", {
+      ...localRun,
+      before: { version: "2026.11.5", buildId: "serving" },
       target: { kind: "package", version: "2026.11.6" },
-    }),
-  );
-  expect(process.exitCode).toBe(1);
-});
-
-it.each([
-  ["another-update", /openclaw update status/, false],
-  [
-    "run-cli",
-    /Gateway.*running.*pending.*start.*activat.*openclaw update status.*unlink failed/i,
-    true,
-  ],
-  ["run-cli", /Gateway.*running.*openclaw update status.*history unavailable/i, false],
-])("keeps a recovery path for trial %s on error %s", async (runId, message, cleanupFails) => {
-  install.kind = "package";
-  localRun.status = "running";
-  localRun.phase = "activating";
-  const trial = await createTrialPending({
-    runId,
-    target: "releases/new/openclaw",
-    previous: "releases/old/openclaw",
-    version: "2026.11.6",
-  });
-  const finish = vi.spyOn(runWriter, "finishUpdateRunAsync");
-  if (cleanupFails) {
-    finish.mockResolvedValueOnce(createUpdateRunRecordFixture(runId, { status: "failed" }));
-    vi.spyOn(releaseStore, "removeTrial").mockRejectedValueOnce(new Error("unlink failed"));
-  } else {
-    finish.mockRejectedValueOnce(new Error("history unavailable"));
-  }
-  const reply = { ok: false, code: "launcher-node-unavailable" };
-  restartReply.mockResolvedValueOnce(reply);
-  await expect(
-    runReleaseUpdateCli({
-      json: false,
+      after: { version: "2026.11.6", buildId: "candidate", sha: "staged" },
+    });
+    vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(run);
+    const finish = vi
+      .spyOn(runWriter, "finishUpdateRunAsync")
+      .mockImplementationOnce(async (_, result) => {
+        finishUpdateRunRecord(run, result);
+        return run;
+      });
+    const reply = { ok: false, code: "launcher-node-unavailable" };
+    restartReply.mockResolvedValueOnce(reply);
+    vi.spyOn(terminal, "isTerminalInteractive").mockReturnValue(true);
+    const select = vi.spyOn(prompts, "select").mockResolvedValue("dismiss");
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    await runReleaseUpdateCli({
+      json,
       restart: true,
       runningRoot: "/tmp/openclaw-package",
       tag: "2026.11.6",
-    }),
-  ).rejects.toThrow(message);
-  if (runId === "run-cli" && !cleanupFails) {
-    expect(finish).toHaveBeenCalledOnce();
+    });
+    expect(finish).toHaveBeenCalledWith(
+      "run-cli",
+      expect.objectContaining({
+        status: "failed",
+        reason: reply.code,
+        nextAction: expect.stringContaining("Node.js"),
+      }),
+    );
     expect(await releaseStore.readTrial()).toBeNull();
-    expect(await releaseStore.readUpdateLock()).toMatchObject({ runId, pid: process.pid });
-    return;
-  }
-  expect(finish).not.toHaveBeenCalled();
-  expect(await releaseStore.readTrial()).toEqual(trial);
-  expect(await releaseStore.readUpdateLock()).toBeNull();
-});
+    expect(process.exitCode).toBe(1);
+    expect(select).not.toHaveBeenCalled();
+    if (!json) {
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("Node.js"));
+      return;
+    }
+    expect(writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "failed",
+        reason: reply.code,
+        after: { ...run.before, sha: null },
+        target: { kind: "package", version: "2026.11.6" },
+      }),
+    );
+  },
+);
+
+it.each([
+  ["another-update", /openclaw update status/, null],
+  ["run-cli", /pending.*activat.*openclaw update status.*lock failed/i, "lockTrial"],
+  ["run-cli", /pending.*activat.*openclaw update status.*read failed/i, "readTrial"],
+  [
+    "run-cli",
+    /Gateway.*running.*pending.*start.*activat.*openclaw update status.*unlink failed/i,
+    "removeTrial",
+  ],
+  ["run-cli", /Gateway.*running.*openclaw update status.*history unavailable/i, null],
+] as const)(
+  "keeps a recovery path for trial %s on error %s",
+  async (runId, message, failedStep) => {
+    install.kind = "package";
+    localRun.status = "running";
+    localRun.phase = "activating";
+    const trial = await createTrialPending({
+      runId,
+      target: "releases/new/openclaw",
+      previous: "releases/old/openclaw",
+      version: "2026.11.6",
+    });
+    const finish = vi.spyOn(runWriter, "finishUpdateRunAsync");
+    if (failedStep === "lockTrial") {
+      vi.spyOn(releaseStore, "lockTrial").mockRejectedValueOnce(new Error("lock failed"));
+    } else if (failedStep === "readTrial") {
+      vi.spyOn(releaseStore, "readTrial").mockRejectedValueOnce(new Error("read failed"));
+    } else if (failedStep === "removeTrial") {
+      finish.mockResolvedValueOnce(createUpdateRunRecordFixture(runId, { status: "failed" }));
+      vi.spyOn(releaseStore, "removeTrial").mockRejectedValueOnce(new Error("unlink failed"));
+    } else {
+      finish.mockRejectedValueOnce(new Error("history unavailable"));
+    }
+    const reply = { ok: false, code: "launcher-node-unavailable" };
+    restartReply.mockResolvedValueOnce(reply);
+    await expect(
+      runReleaseUpdateCli({
+        json: false,
+        restart: true,
+        runningRoot: "/tmp/openclaw-package",
+        tag: "2026.11.6",
+      }),
+    ).rejects.toThrow(message);
+    if (runId === "run-cli" && !failedStep) {
+      expect(finish).toHaveBeenCalledOnce();
+      expect(await releaseStore.readTrial()).toBeNull();
+      expect(await releaseStore.readUpdateLock()).toMatchObject({ runId, pid: process.pid });
+      return;
+    }
+    expect(finish).not.toHaveBeenCalled();
+    expect(await releaseStore.readTrial()).toEqual(trial);
+    expect(await releaseStore.readUpdateLock()).toBeNull();
+  },
+);
 
 it("restarts the local Gateway after preparing an explicit package tag and follows its outcome", async () => {
   install.kind = "package";

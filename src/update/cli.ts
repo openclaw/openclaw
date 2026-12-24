@@ -402,8 +402,15 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       if (restart === LAUNCHER_NODE_UNAVAILABLE) {
         const { runId, before } = record;
         const nextAction = LAUNCHER_NODE_RECOVERY;
-        await using lock = await lockTrial(runId);
-        const trial = await readTrial(lock.prefix);
+        function fail(cause: unknown, cleared = false): never {
+          const detail = cleared
+            ? "Update history may need recovery on the next start."
+            : "An update may still be pending. Starting the Gateway may activate the prepared release.";
+          const message = `The Gateway is still running. ${detail} Check \`openclaw update status\` before restarting.`;
+          throw new Error(`${message} ${formatErrorMessage(cause)}`, { cause });
+        }
+        await using lock = await lockTrial(runId).catch(fail);
+        const trial = await readTrial(lock.prefix).catch(fail);
         if (trial?.phase !== "pending" || trial.runId !== runId) {
           throw new Error(`${nextAction} Check \`openclaw update status\` before retrying.`);
         }
@@ -415,12 +422,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         } catch (cause) {
           const remaining = await readTrial(lock.prefix).catch(() => undefined);
           lock.retainForRecovery = !remaining;
-          const detail =
-            remaining === null
-              ? "Update history may need recovery on the next start."
-              : "An update may still be pending. Starting the Gateway may activate the prepared release.";
-          const message = `The Gateway is still running. ${detail} Check \`openclaw update status\` before restarting.`;
-          throw new Error(`${message} ${formatErrorMessage(cause)}`, { cause });
+          fail(cause, remaining === null);
         }
       } else if (restart) {
         followedActivation = true;
@@ -491,6 +493,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         !followedActivation &&
         !opts.yes &&
         record.reason !== "interrupted" &&
+        record.reason !== LAUNCHER_NODE_UNAVAILABLE &&
         isTerminalInteractive() &&
         process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1"
       ) {
@@ -557,13 +560,10 @@ async function requestLocalGatewayRestart(
       timeoutMs: 30_000,
       prepareDispatchCurrent: releaseOpenClawStateDatabaseCustody,
     });
-    if (!response.ok) {
-      if (response.code === LAUNCHER_NODE_UNAVAILABLE) {
-        return LAUNCHER_NODE_UNAVAILABLE;
-      }
+    if (!response.ok && response.code !== LAUNCHER_NODE_UNAVAILABLE) {
       throw new Error("The Gateway refused to restart into the prepared release.");
     }
-    return connection;
+    return response.ok ? connection : LAUNCHER_NODE_UNAVAILABLE;
   } catch (error) {
     if (error === deadline.expired && prepared === "plugins") {
       throw new Error(
