@@ -41,6 +41,9 @@ async function openPickerByTouch(page: Page) {
   await trigger.tap();
   const toggle = picker.locator('[data-chat-model-provider-toggle="openai"]');
   await toggle.waitFor({ state: "visible" });
+  await picker.locator(".chat-picker-overlay").evaluate(async (sheet) => {
+    await Promise.all(sheet.getAnimations().map((animation) => animation.finished));
+  });
   return { picker, toggle };
 }
 
