@@ -94,8 +94,8 @@ The migration does not inspect file contents for historical compromise, and a
 completed migration is not replayed.
 
 If the old shared root is also an explicitly configured agent checkout, OpenClaw
-keeps that checkout in place and uses the new shared directory. It does not move
-or copy the checkout's files into that directory. Doctor reports the original
+keeps that checkout in place. It uses the new shared directory after verifying
+directory access or receiving your choice in Doctor. Doctor reports the original
 checkout and the destination for any files you want to recover. The existing
 migration receipt records `.` as the retained whole root, distinct from ordinary
 skipped relative paths.

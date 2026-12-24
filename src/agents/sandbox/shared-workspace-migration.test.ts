@@ -2210,6 +2210,7 @@ it.runIf(Boolean(process.env.OPENCLAW_TEST_SANDBOX_CASEFOLD_ROOT))(
   "retires a legacy bind whose source is a case alias even when its recorded workspace is disjoint",
   async () => {
     using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
     root = await fs.mkdtemp(path.join(process.env.OPENCLAW_TEST_SANDBOX_CASEFOLD_ROOT!, "legacy-"));
     try {
       config.agents!.defaults!.sandbox!.workspaceRoot = root;

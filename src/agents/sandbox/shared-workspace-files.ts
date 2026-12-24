@@ -294,22 +294,22 @@ export async function migrateSharedWorkspaceFiles(params: {
   if (source.rootReal === workspaceDir || !isPathInside(source.rootReal, workspaceDir)) {
     throw new Error("Shared workspace destination must be inside its managed root");
   }
-  const target = migrationTarget(source.rootReal, workspaceDir);
-  if (await sharedWorkspaceFilesMigrated(target)) {
+  const filesTarget = migrationTarget(source.rootReal, workspaceDir);
+  if (await sharedWorkspaceFilesMigrated(filesTarget)) {
     await source.mkdir(destinationRelative, { mutationSymlinks: "reject" });
     return undefined;
   }
   return await withWorkspaceFilesLock(
-    target,
+    filesTarget,
     { waitForLock: params.waitForLock, assertCurrent },
     async () => {
       assertCurrent();
-      const prior = await readSharedWorkspaceFilesMigration(target);
+      const prior = await readSharedWorkspaceFilesMigration(filesTarget);
       if (prior && prior.phase !== "pending") {
         await source.mkdir(destinationRelative, { mutationSymlinks: "reject" });
         return undefined;
       }
-      const key = prior?.key ?? target.key;
+      const key = prior?.key ?? filesTarget.key;
       const config = params.config ?? (await captureRuntimeConfigAsyncReader({ assertCurrent })());
       const sourceRoot = resolveSandboxHostPathViaExistingAncestor(source.rootReal);
       const sameRoot = (value: string) => sameSandboxHostPath(value, sourceRoot);

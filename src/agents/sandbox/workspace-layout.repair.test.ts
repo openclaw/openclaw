@@ -333,7 +333,7 @@ it.each([
   },
 );
 
-it.each([false, true])(
+it.for([false, true])(
   "yields a repair pass while foreground file preparation holds the lock, protection %s",
   async (protection, { signal }) => {
     using owner = acquireSandboxGatewayOwner(state.root);
