@@ -198,13 +198,21 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       await writeTrial(trial, prefix);
     }
     await retireDeadUpdateLock(await readUpdateLock(prefix), prefix);
+    const succeeded = trial.outcome.status === "succeeded";
+    const pluginErrors = succeeded
+      ? (await import("../plugins/runtime.js"))
+          .getActivePluginRegistry()
+          ?.diagnostics.filter((entry) => entry.level === "error")
+          .map((entry) => entry.message)
+      : undefined;
     const finished = await settleTrialHistory(trial, {
       runningVersion: VERSION,
       ...(buildId ? { runningBuildId: buildId } : {}),
       booted: true,
       serviceRunning: true,
       coreReady: true,
-      ...(trial.outcome.status === "succeeded" ? { versionMatch: true } : {}),
+      ...(succeeded ? { versionMatch: true, settled: true } : {}),
+      ...(pluginErrors ? { pluginErrors } : {}),
     });
     if (!finished) {
       return;
