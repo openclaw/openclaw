@@ -310,6 +310,24 @@ describe("runSetupModelAuthStep", () => {
     });
   });
 
+  it.each([
+    [true, false],
+    [undefined, true],
+  ])("with a free choice (%s), keeps the current model: %s", async (onboardingFree, keeps) => {
+    const config: OpenClawConfig = { agents: { defaults: { model: "openrouter/auto" } } };
+    resolveManifestProviderAuthChoice.mockReturnValueOnce({
+      pluginId: "openrouter",
+      providerId: "openrouter",
+      methodId: "fixture",
+      choiceId: "openrouter-fixture",
+      choiceLabel: "Fixture",
+      ...(onboardingFree ? { onboardingFree } : {}),
+    });
+    applyAuthChoice.mockResolvedValueOnce(candidate(config, []));
+    await runStep({ config, opts: { authChoice: "openrouter-fixture" } });
+    expectCall(applyAuthChoice, { preserveExistingDefaultModel: keeps });
+  });
+
   it("still fails loudly when the auth choice came from a flag", async () => {
     applyAuthChoice.mockRejectedValueOnce(
       new Error("Claude CLI is not authenticated on this host."),

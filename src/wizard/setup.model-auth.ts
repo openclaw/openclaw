@@ -313,11 +313,13 @@ export async function runSetupModelAuthStep(params: {
       { warnIfModelConfigLooksOff },
       { resolvePreferredProviderForAuthChoice },
       { promptDefaultModel },
+      { resolveManifestProviderAuthChoice },
     ] = await Promise.all([
       import("../commands/auth-choice.apply.js"),
       import("../commands/auth-choice.model-check.js"),
       import("../plugins/provider-auth-choice-preference.js"),
       import("../flows/model-picker.js"),
+      import("../plugins/provider-auth-choices.js"),
     ]);
     prompter.disableBackNavigation?.();
     const agentScopedModels = nextConfig.agents?.ownership === "explicit";
@@ -325,6 +327,13 @@ export async function runSetupModelAuthStep(params: {
     try {
       assertCurrent?.();
       const selectedAuthChoice = authChoice;
+      // Keeping the current model here would check a possibly paid model with the free sign-in.
+      const startsFree =
+        resolveManifestProviderAuthChoice(selectedAuthChoice, {
+          config: nextConfig,
+          workspaceDir: target.workspaceDir,
+          includeUntrustedWorkspacePlugins: false,
+        })?.onboardingFree === true;
       const prepare = async (
         authPrompter: WizardPrompter,
         beforePersistentEffect?: () => Promise<void>,
@@ -338,7 +347,7 @@ export async function runSetupModelAuthStep(params: {
           agentDir: params.agentDir ?? target.agentDir,
           workspaceDir: target.workspaceDir,
           setDefaultModel: true,
-          preserveExistingDefaultModel: true,
+          preserveExistingDefaultModel: !startsFree,
           env,
           assertCurrent,
           ...(beforePersistentEffect ? { beforePersistentEffect } : {}),
