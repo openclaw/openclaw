@@ -71,6 +71,85 @@ function mountSkills(skills: SkillStatusEntry[], overrides: Partial<Params> = {}
 }
 
 describe("agents skills panel (browser)", () => {
+  it.each([false, true])(
+    "names missing skills without counting filtered ones (inherited=%s)",
+    async (inherited) => {
+      const allowlist = { skills: ["compose", "weather-lite"] };
+      const view = mountSkills([createSkill({ name: "compose" })], {
+        configForm: {
+          agents: {
+            defaults: inherited ? allowlist : { skills: ["other"] },
+            entries: { main: inherited ? {} : allowlist },
+          },
+        },
+        filter: "no-match",
+      });
+      await view.text(["Missing: weather-lite", "0 shown"], ["Missing: compose", "other"]);
+    },
+  );
+
+  it("does not report missing skills before this agent has a report", async () => {
+    const pending = deferred<SkillStatusReport>();
+    const view = mountSkills([], {
+      configForm: { agents: { defaults: { skills: ["weather-lite"] } } },
+      agentSkillsReport: null,
+      agentSkillsRead: { agentId: "main", result: pending.promise },
+    });
+    await view.text([], ["Missing: weather-lite"]);
+    pending.resolve({ workspaceDir: "workspace", managedSkillsDir: "skills", skills: [] });
+    await view.text(["Missing: weather-lite"]);
+  });
+
+  it("keeps missing inherited skills when Reset completes during Refresh", async () => {
+    const pending = deferred<SkillStatusReport>();
+    const done = deferred();
+    const defaults = { skills: ["weather-lite"] };
+    const view = mountSkills([createSkill({ name: "calendar" })], {
+      configForm: { agents: { defaults, entries: { main: { skills: ["weather-lite"] } } } },
+      onClear: vi.fn(() => done.promise),
+    });
+    const next = { ...view.params, agentSkillsRead: { agentId: "main", result: pending.promise } };
+    view.update(next);
+    const missing = "Missing: weather-lite";
+    await view.text(["Refreshing", missing]);
+    view.button("Reset").click();
+    await view.text(["Saving", missing]);
+    view.update({ ...next, configForm: { agents: { defaults, entries: { main: {} } } } });
+    done.resolve();
+    await view.text(["Refreshing", "inherits the default skill allowlist", missing], ["Saving"]);
+    pending.resolve(view.params.agentSkillsReport!);
+    await view.text([missing], ["Refreshing"]);
+  });
+
+  it.each(["replacement", "failure", "switch"])(
+    "keeps a missing skill during refresh until %s",
+    async (result) => {
+      const pending = deferred<SkillStatusReport>();
+      const view = mountSkills([createSkill({ name: "compose" })], {
+        configForm: { agents: { defaults: { skills: ["weather-lite"] } } },
+      });
+      const { params } = view;
+      const missing = "Missing: weather-lite";
+      await view.text([missing]);
+      view.update({ ...params, agentSkillsRead: { agentId: "main", result: pending.promise } });
+      await view.text(["Refreshing", missing]);
+      if (result === "switch") {
+        view.update({ ...params, agentId: "other" });
+        await view.text([], [missing]);
+      }
+      if (result === "failure") {
+        pending.reject(new Error("Workspace offline"));
+        await view.text(["Workspace offline"], [missing]);
+      } else {
+        pending.resolve({
+          ...params.agentSkillsReport!,
+          skills: [createSkill({ name: "weather-lite" })],
+        });
+        await view.text(result === "switch" ? [] : ["weather-lite"], [missing]);
+      }
+    },
+  );
+
   it("retains cached skill rows and the search control when the initial read settles", async () => {
     const pending = deferred<SkillStatusReport>();
     const container = document.createElement("div");
