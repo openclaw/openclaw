@@ -135,7 +135,6 @@ export function evaluatePluginSdkShippedSurface(
 }
 
 // The two stable snapshots straddling the inventory handoff have identical exports.
-// Retire the 12.19 pair at handoff and the 12.20 pair on the next refresh (#225963).
 export function matchesWorkspaceCutover(
   inventory: PluginSdkShippedSurface,
   failure: PluginSdkShippedSurfaceFailure,
