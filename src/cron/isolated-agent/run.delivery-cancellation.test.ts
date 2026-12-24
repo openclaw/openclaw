@@ -1,6 +1,6 @@
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
+import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -106,11 +106,7 @@ describe("isolated cron child wait and the reply watchdog", () => {
     resolveAgentTimeoutMsMock.mockReturnValue(minutes(20));
     mockRunCronFallbackPassthrough();
     const settled = createDeferredCore<{ status: string }>();
-    const child = {
-      runId: "child-run",
-      childSessionKey: "agent:main:subagent:child",
-      execution: { status: "running" },
-    } as SubagentRunRecord;
+    const child = createSubagentRunRecord({ runId: "child-run" });
     listDescendantRunsForRequesterMock.mockImplementation(async () => [child]);
     hasUnsettledCronDescendants.mockImplementation(async () => !child.execution.endedAt);
     callGatewayMock.mockImplementation(async ({ method }: { method: string }) =>
@@ -147,10 +143,11 @@ describe("isolated cron child wait and the reply watchdog", () => {
           { timeout: 10_000 },
         ),
       finishChild() {
-        Object.assign(child, {
-          execution: { status: "terminal", endedAt: Date.now(), outcome: { status: "ok" } },
-          completion: { terminalReply: { disposition: "visible", text: "Child report" } },
-        });
+        child.execution = { status: "terminal", endedAt: Date.now(), outcome: { status: "ok" } };
+        child.completion = {
+          required: false,
+          terminalReply: { disposition: "visible", text: "Child report" },
+        };
         vi.useRealTimers();
         settled.resolve({ status: "ok" });
       },
