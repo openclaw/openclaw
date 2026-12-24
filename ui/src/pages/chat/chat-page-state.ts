@@ -340,6 +340,23 @@ export function createChatPageState(
     if (!activePane || activePane.sessionKey === sessionKey) {
       return;
     }
+    if (paneCreating(activePane)) {
+      const routed = panesOf(layout).find((pane) =>
+        areUiSessionKeysEquivalent(pane.sessionKey, sessionKey),
+      );
+      if (routed) {
+        persistLayout(setActivePane(layout, routed.id));
+        return;
+      }
+      const target =
+        findPane(layout, draftSources.get(activePane.id)?.paneId ?? "")?.pane ??
+        panesOf(layout).find((pane) => !paneCreating(pane));
+      if (target) {
+        retainedSessions.bindPane(target.id);
+        persistLayout(setActivePane(setPaneSession(layout, target.id, sessionKey), target.id));
+      }
+      return;
+    }
     if (
       retainedSessions.unboundPaneIds.has(activePane.id) &&
       retainedSessions.wasPendingAtFocus()
@@ -407,7 +424,7 @@ export function createChatPageState(
     }
   }
 
-  const draftSources = new Map<string, string>();
+  const draftSources = new Map<string, { paneId: string; columnId: string }>();
 
   function creatingPaneIds(layout: ChatSplitLayout | undefined) {
     return (layout ? panesOf(layout) : []).filter(paneCreating).map((pane) => pane.id);
@@ -422,13 +439,16 @@ export function createChatPageState(
     if (!location) {
       return layout;
     }
-    const sourceId = draftSources.get(paneId);
-    const source = sourceId ? findPane(layout, sourceId) : undefined;
+    const recorded = draftSources.get(paneId);
+    const source = recorded ? findPane(layout, recorded.paneId) : undefined;
+    const sourceColumn = recorded
+      ? layout.columns.findIndex((column) => column.id === recorded.columnId)
+      : -1;
     const solo = location.column.panes.length === 1;
     const weights = [...(solo ? layout.columnWeights : location.column.paneWeights)];
     const index = solo ? location.columnIndex : location.paneIndex;
     const sourceIndex = solo
-      ? source?.columnIndex
+      ? (source?.columnIndex ?? (sourceColumn >= 0 ? sourceColumn : undefined))
       : source?.columnIndex === location.columnIndex
         ? source.paneIndex
         : undefined;
@@ -540,10 +560,17 @@ export function createChatPageState(
           const located = layout && findPane(layout, newPaneId)?.pane;
           return layout && located?.sessionKey === trimmed ? layout : undefined;
         };
-        draftSources.set(newPaneId, paneId);
+        draftSources.set(newPaneId, {
+          paneId,
+          columnId: findPane(next, paneId)?.column.id ?? "",
+        });
         persistLayout(setActivePane(next, paneId));
         pending({
           visible: () => !state.narrow || state.splitLayout?.activePaneId === newPaneId,
+          selected: () => {
+            const active = state.splitLayout?.activePaneId;
+            return active === paneId || active === newPaneId;
+          },
           activate: () => {
             const layout = ownsPane();
             if (layout) {

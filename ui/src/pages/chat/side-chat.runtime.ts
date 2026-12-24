@@ -90,7 +90,7 @@ function focusUnchanged(focused: SideChatHost["focused"]): () => boolean {
   return () => {
     const active = document.activeElement;
     if (!active || active === document.body) {
-      return true;
+      return !from || from === document.body || !from.isConnected;
     }
     return (
       active === from &&
@@ -101,10 +101,10 @@ function focusUnchanged(focused: SideChatHost["focused"]): () => boolean {
   };
 }
 
-function pendingPaneHasFocus(sessionKey: string): boolean {
+function pendingPaneHasFocus(sessionKey: string): boolean | undefined {
   const focused = document.activeElement;
   if (!focused || focused === document.body) {
-    return true;
+    return undefined;
   }
   const pending = focused.closest("openclaw-pending-session-create");
   return pending !== null && "sessionKey" in pending && pending.sessionKey === sessionKey;
@@ -132,7 +132,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   composer.mentionDirectory = () =>
     resolveNewSessionMentionDirectory({ context, agentId: host.agentId, draftOwnerKey: key });
   const draft: PendingChatCreateDraft = {
-    focus: { mount: owns },
+    focus: { mount: () => owns() && pane?.selected() !== false },
     close: () => {
       if (!drafting) {
         return;

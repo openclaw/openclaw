@@ -126,6 +126,7 @@ describe("chat pane sidebar toggles", () => {
         options?.splitRight?.pending?.({
           visible: () => true,
           activate: vi.fn(),
+          selected: () => true,
           isOpen: () => true,
           open: vi.fn(),
           close: vi.fn(),

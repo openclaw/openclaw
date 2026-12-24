@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiBundledSettingsStorageKey,
   defaultControlUiFeatureMethods,
@@ -276,6 +277,170 @@ suite.define(() => {
       await expect.poll(() => chatInputs(page).filter({ visible: true }).count()).toBe(1);
       expect(page.url()).toBe(parentUrl);
       expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    });
+  });
+  it("keeps a reopened draft when Chat is shown again", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const parentUrl = page.url();
+      const side = await openSideDraft(page);
+      await side.fill("Keep this question");
+      await chatInputs(page).first().click();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.keyboard.press("ControlOrMeta+Shift+S");
+      await expect.poll(() => side.isVisible()).toBe(true);
+      await evaluateControlUiContext(page, (context) => context.navigate("appearance"));
+      await expect.poll(() => page.url()).toContain("/settings/");
+      await evaluateControlUiContext(
+        page,
+        (context, pathname) => context.navigate("chat", { pathname }),
+        new URL(parentUrl).pathname,
+      );
+      await expect.poll(() => page.url()).toBe(parentUrl);
+      await expect.poll(() => sideDraftPane(page).count()).toBe(1);
+      expect(await side.inputValue()).toBe("Keep this question");
+      const saved = await page.evaluate(
+        (key) => JSON.parse(localStorage.getItem(key) ?? "{}").chatSplitLayout,
+        controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+      );
+      expect(saved).toBeUndefined();
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    });
+  });
+
+  it("keeps another selected split in front when the copy finishes", async () => {
+    await suite.withPage({ viewport: { width: 2200, height: 900 } }, async ({ page }) => {
+      const rows = ["a", "b"].map((suffix) => ({
+        key: `agent:main:body-${suffix}`,
+        kind: "direct",
+        label: `Body ${suffix}`,
+        updatedAt: 1,
+      }));
+      await seedChatSettings(page, suite.server.baseUrl, {
+        chatSplitLayout: splitColumns(rows, 0),
+      });
+      const gateway = await installMockGateway(page, {
+        sessionKey: rows[0]!.key,
+        sessions: rows,
+        sessionTranscripts: splitTranscripts(rows),
+      });
+      await page.goto(`${suite.server.baseUrl}chat/main/body-a`);
+      await expect.poll(() => chatInputs(page).count()).toBe(2);
+      await chatInputs(page).first().click();
+      const side = await openSideDraft(page, () => page.keyboard.press("ControlOrMeta+Shift+S"));
+      await gateway.deferNext("sessions.create");
+      await side.fill("What changed?");
+      await side.press("Enter");
+      await gateway.waitForRequest("sessions.create");
+      await chatInputs(page).last().click();
+      await expect.poll(() => page.url()).toContain("body-b");
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await gateway.resolveDeferred("sessions.create");
+      await expect.poll(() => sideDraftPane(page).count()).toBe(0);
+      await expect.poll(() => chatInputs(page).count()).toBe(3);
+      await page.waitForTimeout(500);
+      expect(page.url()).toContain("body-b");
+    });
+  });
+  it("follows navigation to another session while a reopened draft is active", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessions: [
+          { key: "agent:main:main", kind: "direct", label: "Main", updatedAt: 2 },
+          { key: "agent:main:other", kind: "direct", label: "Other", updatedAt: 1 },
+        ],
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const side = await openSideDraft(page);
+      await side.fill("Keep this question");
+      await chatInputs(page).first().click();
+      await page.setViewportSize({ width: 900, height: 900 });
+      await page.keyboard.press("ControlOrMeta+Shift+S");
+      await expect.poll(() => side.isVisible()).toBe(true);
+      await evaluateControlUiContext(page, (context) =>
+        context.navigate("chat", { pathname: "/chat/main/other" }),
+      );
+      await expect.poll(() => page.url()).toContain("/chat/main/other");
+      await expect.poll(() => side.isVisible()).toBe(false);
+      await expect
+        .poll(() =>
+          page
+            .locator("openclaw-chat-pane")
+            .filter({ visible: true })
+            .evaluateAll((panes) =>
+              panes.map((pane) => ("sessionKey" in pane ? String(pane.sessionKey) : "")),
+            ),
+        )
+        .toContain("agent:main:other");
+      expect(await sideDraftPane(page).locator("textarea").inputValue()).toBe("Keep this question");
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    });
+  });
+
+  it("gives a draft's width back to its source column after the source pane closes", async () => {
+    await suite.withPage({ viewport: { width: 2400, height: 1000 } }, async ({ page }) => {
+      const keys = ["a", "b", "c"].map((suffix) => `agent:main:col-${suffix}`);
+      const rows = keys.map((key, index) => ({
+        key,
+        kind: "direct",
+        label: `Col ${index}`,
+        updatedAt: 1,
+      }));
+      await seedChatSettings(page, suite.server.baseUrl, {
+        chatSplitLayout: {
+          activePaneId: "p1",
+          columnWeights: [0.5, 0.5],
+          columns: [
+            {
+              id: "c1",
+              paneWeights: [0.5, 0.5],
+              panes: [
+                { id: "p1", sessionKey: keys[0] },
+                { id: "p2", sessionKey: keys[1] },
+              ],
+            },
+            { id: "c2", paneWeights: [1], panes: [{ id: "p3", sessionKey: keys[2] }] },
+          ],
+        },
+      });
+      await installMockGateway(page, {
+        sessionKey: keys[0],
+        sessions: rows,
+        sessionTranscripts: splitTranscripts(rows),
+      });
+      await page.goto(`${suite.server.baseUrl}chat/main/col-a`);
+      await expect.poll(() => chatInputs(page).count()).toBe(3);
+      await chatInputs(page).first().click();
+      await openSideDraft(page, () => page.keyboard.press("ControlOrMeta+Shift+S"));
+      await page
+        .locator("openclaw-chat-pane")
+        .filter({ hasText: "Conversation Col 0" })
+        .getByRole("button", { name: "Close pane", exact: true })
+        .click();
+      await expect.poll(() => chatInputs(page).count()).toBe(3);
+      await page.evaluate((source) => {
+        window.dispatchEvent(
+          new CustomEvent("openclaw:ui-command", {
+            detail: {
+              command: { kind: "split", direction: "right", sessionKey: "agent:main:main" },
+              sessionKey: source,
+            },
+            cancelable: true,
+          }),
+        );
+      }, keys[1]);
+      await expect.poll(() => chatInputs(page).count()).toBe(4);
+      await sideDraftPane(page).getByRole("button", { name: "Close pane", exact: true }).click();
+      await expect.poll(() => sideDraftPane(page).count()).toBe(0);
+      const saved = await page.evaluate(
+        (key) => JSON.parse(localStorage.getItem(key) ?? "{}").chatSplitLayout,
+        controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+      );
+      expect(saved.columnWeights).toHaveLength(3);
+      expect(saved.columnWeights[0]).toBeCloseTo(0.375);
+      expect(saved.columnWeights[1]).toBeCloseTo(0.125);
+      expect(saved.columnWeights[2]).toBeCloseTo(0.5);
     });
   });
 });
