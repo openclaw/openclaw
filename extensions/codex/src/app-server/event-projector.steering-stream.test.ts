@@ -215,6 +215,32 @@ describe("Codex steering: an answer abandoned for steering guidance", () => {
     });
   });
 
+  it("keeps a retracted answer out of the next steer's commit unless it resumes", async () => {
+    const observed = await fixture.observe();
+    await fixture.start(observed.projector, finalItem("answer", ""));
+    await fixture.delta(observed.projector, "Abandoned", "answer");
+    await fixture.start(observed.projector, userMessage("guidance"));
+    expect(capture(observed, "steer-1")).toEqual([]);
+
+    await fixture.delta(observed.projector, " but resumed.", "answer");
+    expect(JSON.stringify(capture(observed, "steer-2"))).toContain("Abandoned but resumed.");
+  });
+
+  it("retracts text shown after a refused steer when guidance abandons the answer", async () => {
+    const observed = await fixture.observe();
+    await steerMidAnswer(observed, "answer");
+    observed.projector.settleSteeringHolds("steer-1");
+    await fixture.delta(observed.projector, " Shown after the refusal.", "answer");
+    await fixture.start(observed.projector, userMessage("guidance"));
+
+    expect(observed.events("assistant").at(-1)).toMatchObject({
+      itemId: "answer",
+      text: "",
+      replace: true,
+    });
+    expect(capture(observed, "steer-2")).toEqual([]);
+  });
+
   it("does not touch completed answers or committed prefixes", async () => {
     const observed = await fixture.observe();
     await fixture.start(observed.projector, finalItem("done", ""));

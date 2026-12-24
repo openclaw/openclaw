@@ -127,17 +127,17 @@ export class CodexSteeringAssistantSegments {
   }
 
   retractAbandoned(itemId: string) {
+    const occurrence = this.occurrences.get(itemId);
     if (
       !this.visible.has(itemId) ||
       this.completed.has(itemId) ||
-      this.persisted.has(itemId) ||
-      this.heldAfterCut.has(itemId) ||
-      this.retracted.has(itemId)
+      (this.persisted.has(itemId) && !occurrence?.current) ||
+      this.heldAfterCut.has(itemId)
     ) {
       return undefined;
     }
+    this.visible.delete(itemId);
     this.retracted.add(itemId);
-    const occurrence = this.occurrences.get(itemId);
     return {
       itemId,
       occurrenceId: occurrence?.current ?? occurrence?.ids.at(-1),

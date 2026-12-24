@@ -123,6 +123,7 @@ export class CodexAssistantProjection {
       this.preparedStreams.set(itemId, prepared);
     }
     const consumedDelta = prepared.accumulator.consume(delta, { final })?.text ?? "";
+    const preparedBase = prepared.text;
     prepared.text += consumedDelta;
     const passed = this.steeringSegments.passStream(itemId, consumedDelta, delta);
     if (passed === undefined) {
@@ -130,7 +131,8 @@ export class CodexAssistantProjection {
     }
     const preparedDelta = passed.delta;
     const resend = replacement || passed.resend;
-    const appendBase = prepared.text.slice(0, prepared.text.length - preparedDelta.length);
+    const releasedLength = preparedDelta.length - consumedDelta.length;
+    const appendBase = releasedLength ? preparedBase.slice(0, -releasedLength) : preparedBase;
     if (phase === "final_answer") {
       this.emitAnswerCandidate(itemId, "candidate", preparedDelta || delta);
     }
