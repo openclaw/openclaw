@@ -93,6 +93,23 @@ export function ensureDeviceTokenInWorker(params: {
     if (reusable) {
       return { value: reusable };
     }
+    if (existing?.person && params.person?.authPolicy.authMethod === "trusted-proxy") {
+      const renewed: DeviceAuthToken = {
+        ...existing,
+        issuer: params.issuer,
+        person: {
+          ...existing.person,
+          authPolicy: {
+            ...existing.person.authPolicy,
+            generation: params.person.authPolicy.generation,
+          },
+        },
+      };
+      tokens[role] = renewed;
+      if (reusablePairedDeviceToken({ ...device, tokens }, params)) {
+        return { value: renewed, patch: { tokens } };
+      }
+    }
     const now = params.nowMs;
     const next = createDeviceAuthToken({
       role,

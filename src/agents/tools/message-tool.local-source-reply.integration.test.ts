@@ -1,6 +1,10 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
+import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
 import { filterMessagingToolReplyPayload } from "../../auto-reply/reply/reply-payloads-dedupe.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import { mergeSessionTranscriptContext } from "../../channels/inbound-event/session-transcript-context.runtime.js";
@@ -25,6 +29,9 @@ import {
   mintMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
+import { buildOutboundMediaLoadOptions } from "../../media/load-options.js";
+import { loadWebMedia } from "../../media/web-media.js";
+import { createNoisyPngBuffer } from "../../plugin-sdk/test-helpers/image-fixtures.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.persistence.js";
@@ -49,6 +56,11 @@ import {
   consumeEmbeddedToolReceipt,
   recordEmbeddedToolReceipt,
 } from "../embedded-agent-runner/tool-send-receipts.js";
+import {
+  createSubscribedSessionHarness,
+  emitMessageStartAndEndForAssistantText,
+  emitToolRun,
+} from "../embedded-agent-subscribe.e2e-harness.js";
 import { handleToolExecutionStart } from "../embedded-agent-subscribe.handlers.tools.start.js";
 import {
   createTestContext,
@@ -114,11 +126,17 @@ async function withLocalSource(
   run: (fixture: {
     tool: ReturnType<typeof createMessageTool>;
     scope: SessionTranscriptRuntimeTarget;
+    workspaceDir: string;
     handleAction: Mock<() => Promise<ReturnType<typeof jsonResult>>>;
     sendDiscord: ReturnType<typeof createDiscordSender>;
     capture: () => Promise<ReturnType<typeof createCommitTurn>>;
   }) => Promise<void>,
-  options: { prepared?: boolean; finalByDefault?: boolean; preparedText?: string } = {},
+  options: {
+    prepared?: boolean;
+    coreMedia?: boolean;
+    finalByDefault?: boolean;
+    preparedText?: string;
+  } = {},
 ) {
   await withOpenClawTestState(
     { layout: "state-only", prefix: "local-source-reply-" },
@@ -170,19 +188,30 @@ async function withLocalSource(
             hint: "<channel id>",
           },
         },
-        outbound: options.prepared
+        outbound: options.coreMedia
           ? {
-              ...discordPlugin.outbound,
-              deliveryMode: "direct",
-              sendPayload: (ctx) => sendPayload({ ...ctx, deps: { sendDiscord } }),
-              sendText: (ctx) => sendText({ ...ctx, deps: { sendDiscord } }),
-            }
-          : {
               deliveryMode: "direct",
               sendText: async () => {
-                throw new Error("unexpected core send");
+                throw new Error("unexpected text-only send");
               },
-            },
+              sendMedia: async (ctx) => ({
+                channel: "discord",
+                ...(await sendDiscord(ctx.to, ctx.text, ctx)),
+              }),
+            }
+          : options.prepared
+            ? {
+                ...discordPlugin.outbound,
+                deliveryMode: "direct",
+                sendPayload: (ctx) => sendPayload({ ...ctx, deps: { sendDiscord } }),
+                sendText: (ctx) => sendText({ ...ctx, deps: { sendDiscord } }),
+              }
+            : {
+                deliveryMode: "direct",
+                sendText: async () => {
+                  throw new Error("unexpected core send");
+                },
+              },
       } satisfies ChannelPlugin);
       await replaceSessionEntry(scope, sessionEntry);
       const input = await persistUserTurnTranscript({
@@ -220,6 +249,7 @@ async function withLocalSource(
       try {
         await run({
           scope,
+          workspaceDir: state.workspaceDir,
           handleAction,
           sendDiscord,
           tool: createMessageTool({
@@ -576,4 +606,164 @@ it.each([
     expect(await assistantMessages(scope)).toMatchObject(stored ? [progress] : []);
     await expectPendingHistory(scope, true);
   });
+});
+
+const sentMediaDigestsKey = Symbol.for("openclaw.messageDelivery.sentMediaDigests");
+const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+
+function loadSentMedia(
+  sendDiscord: ReturnType<typeof createDiscordSender>,
+  maxBytes?: number,
+  loaded?: (buffer: Buffer) => Promise<void>,
+) {
+  sendDiscord.mockImplementation(async (_target, _text, options) => {
+    const { mediaUrl, ...access } = options as { mediaUrl: string } & NonNullable<
+      Parameters<typeof buildOutboundMediaLoadOptions>[0]
+    >;
+    const media = await loadWebMedia(
+      mediaUrl,
+      buildOutboundMediaLoadOptions({ ...access, maxBytes }),
+    );
+    await loaded?.(media.buffer);
+    return { messageId: "answer-60", channelId: "12345" };
+  });
+}
+
+it.each([
+  { change: "rewritten", streaming: false, arrives: true },
+  { change: "rewritten", streaming: true, arrives: true },
+  { change: "unchanged", streaming: false, arrives: false },
+  { change: "unchanged", streaming: true, arrives: false },
+  { change: "optimized", streaming: false, arrives: false },
+  { change: "deleted", streaming: false, arrives: false },
+  { change: "resized", streaming: false, arrives: true },
+  ...(process.platform === "win32" ? [] : [{ change: "piped", streaming: false, arrives: false }]),
+])(
+  "delivers a repeated $change file from the final answer: $arrives (streaming=$streaming)",
+  async ({ change, streaming, arrives }) => {
+    await withLocalSource(
+      "automatic",
+      async ({ tool, scope, workspaceDir, sendDiscord }) => {
+        const image = change === "optimized";
+        const file = path.join(workspaceDir, image ? "report.png" : "report.txt");
+        const first = image ? createNoisyPngBuffer(256, 256) : Buffer.from("first version\n");
+        await fs.mkdir(workspaceDir, { recursive: true });
+        await fs.writeFile(file, first);
+        const uploads: Buffer[] = [];
+        loadSentMedia(sendDiscord, image ? 60_000 : undefined, async (buffer) => {
+          uploads.push(buffer);
+        });
+
+        const text = "Here is the report.";
+        const args = { action: "send", channel: "discord", target: "channel:12345" };
+        const params = { ...args, message: text, media: file, final: false };
+        const result = await tool.execute("send-file", params);
+        expect(uploads).toHaveLength(1);
+        expect(uploads[0]?.equals(first)).toBe(!image);
+
+        const onBlockReply = vi.fn();
+        const { emit, subscription } = createSubscribedSessionHarness({
+          runId,
+          currentChannelId: "12345",
+          currentMessagingTarget: "12345",
+          messageChannel: "discord",
+          ...(streaming ? { onBlockReply, blockReplyBreak: "message_end" as const } : {}),
+        });
+        emitToolRun({
+          emit,
+          toolName: "message",
+          toolCallId: "send-file",
+          args: params,
+          isError: false,
+          result,
+        });
+        await vi.waitFor(() =>
+          expect(subscription.getMessagingToolSentTargets()).toMatchObject([
+            { mediaUrls: expect.arrayContaining([file]) },
+          ]),
+        );
+
+        if (change === "rewritten") {
+          await fs.writeFile(file, "third version\n");
+        } else if (change === "resized") {
+          await fs.writeFile(file, "a much longer version\n");
+        } else if (change === "deleted" || change === "piped") {
+          await fs.rm(file);
+        }
+        if (change === "piped") {
+          execFileSync("mkfifo", [file]);
+        }
+        const finalText = change === "piped" ? "The report is done." : text;
+        emitMessageStartAndEndForAssistantText({ emit, text: finalText });
+        await subscription.waitForPendingEvents();
+        expect(onBlockReply).not.toHaveBeenCalled();
+
+        const { replyPayloads } = await buildReplyPayloads({
+          payloads: [{ text: finalText, mediaUrls: [file] }],
+          blockStreamingEnabled: streaming,
+          blockReplyPipeline: null,
+          replyToMode: "off",
+          messageProvider: "discord",
+          originatingTo: "channel:12345",
+          messagingToolSentTexts: subscription.getMessagingToolSentTexts(),
+          messagingToolSentMediaUrls: subscription.getMessagingToolSentMediaUrls(),
+          messagingToolSentTargets: subscription.getMessagingToolSentTargets(),
+        });
+        expect(replyPayloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
+          arrives ? [file] : [],
+        );
+        if (change === "piped") {
+          expect(replyPayloads.map((payload) => payload.text)).toEqual([finalText]);
+        }
+
+        for (const saved of [
+          JSON.stringify(result),
+          JSON.stringify(structuredClone(result)),
+          JSON.stringify(subscription.getMessagingToolSentTargets()),
+          JSON.stringify(await loadTranscriptEvents(scope)),
+        ]) {
+          expect(saved).not.toContain(sha256(first));
+        }
+      },
+      { prepared: true, coreMedia: true },
+    );
+  },
+);
+
+it("keeps the contents of two parallel sends of one path apart", async () => {
+  await withLocalSource(
+    "automatic",
+    async ({ tool, workspaceDir, sendDiscord }) => {
+      const file = path.join(workspaceDir, "report.txt");
+      await fs.mkdir(workspaceDir, { recursive: true });
+      await fs.writeFile(file, "first version\n");
+      const firstLoaded = Promise.withResolvers<void>();
+      const secondLoaded = Promise.withResolvers<void>();
+      loadSentMedia(sendDiscord, undefined, async (buffer) => {
+        if (buffer.toString() === "first version\n") {
+          firstLoaded.resolve();
+          await secondLoaded.promise;
+        } else {
+          secondLoaded.resolve();
+        }
+      });
+      const send = (id: string) =>
+        tool.execute(id, { action: "send", message: id, media: file, final: false });
+      const first = send("first");
+      await firstLoaded.promise;
+      await fs.writeFile(file, "second version\n");
+      const results = await Promise.all([first, send("second")]);
+      const digests = results.map((result) => {
+        const delivery = readToolResultDetails(result)?.messageDelivery as Record<
+          symbol,
+          ReadonlyMap<string, string> | undefined
+        >;
+        return delivery[sentMediaDigestsKey]?.get(file);
+      });
+      expect(digests[0]).toBeDefined();
+      expect(digests[0]).not.toContain(sha256("second version\n"));
+      expect(digests[1]).toBe(`15:${sha256("second version\n")}`);
+    },
+    { prepared: true, coreMedia: true },
+  );
 });

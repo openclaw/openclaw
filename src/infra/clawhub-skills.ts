@@ -265,6 +265,30 @@ export async function searchClawHubSkillsPage(
   return { results, ...(nextCursor ? { nextCursor } : {}) };
 }
 
+export async function fetchClawHubSkillListing(
+  params: ClawHubFetchOptions & { slug: string; ownerHandle?: string; skipAuth?: boolean },
+) {
+  const detail = await fetchClawHubJson<unknown>({
+    ...params,
+    path: `/api/v1/packages/${encodeURIComponent(params.slug)}`,
+    search: { family: "skill", ownerHandle: params.ownerHandle },
+  });
+  if (!isRecord(detail) || !isRecord(detail.package)) {
+    throw new Error("Malformed ClawHub skill listing: expected a package object.");
+  }
+  const listing = detail.package;
+  if (
+    listing.family !== "skill" ||
+    listing.name !== params.slug ||
+    listing.ownerHandle !== params.ownerHandle
+  ) {
+    return undefined;
+  }
+  return {
+    official: readClawHubBooleanField(listing, "isOfficial", "skill listing"),
+  };
+}
+
 export async function fetchClawHubSkillCatalog(
   params: ClawHubFetchOptions & {
     query?: string;
@@ -359,22 +383,13 @@ export async function fetchClawHubSkillCatalog(
             item.official = undefined;
             return;
           }
-          const detail = await fetchClawHubJson<unknown>({
+          const listing = await fetchClawHubSkillListing({
             ...params,
             baseUrl: registry,
-            path: `/api/v1/packages/${encodeURIComponent(item.slug)}`,
-            search: { family: "skill", ownerHandle: item.ownerHandle ?? undefined },
+            slug: item.slug,
+            ownerHandle: item.ownerHandle ?? undefined,
           });
-          if (!isRecord(detail) || !isRecord(detail.package)) {
-            throw new Error("Malformed ClawHub skill listing: expected a package object.");
-          }
-          const listing = detail.package;
-          item.official =
-            listing.family === "skill" &&
-            listing.name === item.slug &&
-            listing.ownerHandle === item.ownerHandle
-              ? readClawHubBooleanField(listing, "isOfficial", "skill listing")
-              : undefined;
+          item.official = listing?.official;
         }),
       );
     }

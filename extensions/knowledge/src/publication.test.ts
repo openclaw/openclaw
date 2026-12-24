@@ -419,7 +419,10 @@ it("revision snapshots and publication details never cross conversation boundari
     input = draft();
   await f.service.save_page(input, f.owner);
   const sequence = (await f.service.history({}, f.owner)).entries[0]!.sequence;
-  expect((await f.service.revision({ sequence }, f.owner)).raw).toMatch(/Authored text/);
+  expect(await f.service.revision({ sequence }, f.owner)).toMatchObject({
+    raw: expect.stringMatching(/Authored text/),
+    title: input.title,
+  });
   f.setAudience({
     kind: "conversation",
     agentId: "main",

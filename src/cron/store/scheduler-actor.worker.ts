@@ -514,7 +514,6 @@ export function runCronSchedulerInWorker(
     if (userTimezone !== actor.activeHoursUserTimezone) {
       const options = {
         activeHoursUserTimezone: userTimezone,
-        previousActiveHoursUserTimezone: actor.activeHoursUserTimezone,
       };
       if (currentJobs().some((job) => needsCronTimerMaintenance(job, nowMs, options))) {
         collectChanges(

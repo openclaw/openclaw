@@ -15,6 +15,11 @@ reader to the [Control UI](/web/control-ui), plus the `github_read` and
 `github_search` agent tools. It is enabled by default and is separate from the
 [GitHub Copilot model provider](/providers/github-copilot).
 
+In **Settings → Appearance → Chat → Open GitHub links in**, choose **GitHub**
+to follow links directly or **OpenClaw reader** to read supported items beside chat.
+Until you choose, GitHub follows **Open links outside OpenClaw**. Your choice
+applies only to this browser and Gateway. Hover previews and agent tools stay on.
+
 ## Enable or disable the plugin
 
 Open **Plugins** in the Control UI to manage the GitHub plugin. The corresponding

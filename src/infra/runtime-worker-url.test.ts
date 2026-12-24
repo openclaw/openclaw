@@ -196,11 +196,11 @@ describe("resolveRuntimeWorkerArgv", () => {
         [
           "--input-type=module",
           "-e",
-          'import { Worker } from "node:worker_threads"; const worker = new Worker(new URL(process.argv[1]), { execArgv: JSON.parse(process.argv[2]) }); worker.on("message", value => console.log(value));',
+          'import { Worker } from "node:worker_threads"; const worker = new Worker(new URL(process.argv[1]), { execArgv: JSON.parse(process.argv[2]) }); worker.on("message", value => process.stdout.write(String(value)));',
           url.href,
           JSON.stringify(resolveRuntimeWorkerThreadExecArgv(url)),
         ],
-        { cwd, timeout: 10_000 },
+        { cwd, env: { ...process.env, FORCE_COLOR: "1" }, timeout: 10_000 },
       );
       expect(stdout.trim()).toBe("42");
     });
@@ -217,11 +217,14 @@ describe("resolveRuntimeWorkerArgv", () => {
     async (extension) => {
       await withTempDir("openclaw-worker-cwd-", async (cwd) => {
         const entry = path.join(cwd, `worker fixture.${extension}`);
-        await writeFile(entry, "enum Answer { value = 42 }; console.log(Answer.value);");
+        await writeFile(
+          entry,
+          "enum Answer { value = 42 }; process.stdout.write(String(Answer.value));",
+        );
         const { stdout } = await promisify(execFile)(
           process.execPath,
           resolveRuntimeWorkerArgv(pathToFileURL(entry)),
-          { cwd, timeout: 10_000 },
+          { cwd, env: { ...process.env, FORCE_COLOR: "1" }, timeout: 10_000 },
         );
         expect(stdout.trim()).toBe("42");
       });

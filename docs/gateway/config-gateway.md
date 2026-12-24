@@ -387,34 +387,34 @@ See [Multiple Gateways](/gateway/multiple-gateways).
 | Key                                         | Default | Description                                                                 |
 | ------------------------------------------- | ------- | --------------------------------------------------------------------------- |
 | `enabled`                                   | `false` | Labs switch for remote access.                                              |
-| `protocol`                                  | `"v1"`  | Offers `"v1"` or `"v2"` for new setups and upgrades.                        |
+| `protocol`                                  | `"v2"`  | Protocol for new setups and upgrades: `"v1"` or `"v2"`.                     |
 | `issuerUrl`, `discoveryUrl`, `loaderDomain` | unset   | Services required for remote access.                                        |
 | `relayUrl`, `relayUrls`                     | unset   | One iroh relay, or a nonempty list that overrides it.                       |
 | `clientId`                                  | unset   | Public PKCE client that enables Sign in with OpenClaw ID in the Control UI. |
 | `ownerDeviceInactivityDays`                 | `90`    | Days before an unused owner device is removed.                              |
 | `memberDeviceInactivityDays`                | `30`    | Days before a member's unused browser is removed.                           |
 
-Turning it on or off applies without a restart. Restart after changing any other setting here. To offer v2:
+Turning it on or off applies without a restart. Restart after changing any other setting here. To keep new setups on v1:
 
 ```json5 validate=false
 {
   gateway: {
-    openclawId: { enabled: true, protocol: "v2" },
+    openclawId: { enabled: true, protocol: "v1" },
   },
 }
 ```
 
-Existing v1 setups keep using v1 until you [upgrade remote access](/cli/id#upgrade-remote-access). After an upgrade you cannot go back to v1.
+Existing v1 setups keep using v1 until you [upgrade remote access](/cli/id#upgrade-remote-access). They are offered the upgrade unless `protocol` is `"v1"`. After an upgrade you cannot go back to v1.
 
 <Warning>
 Back up the Gateway state and the `openclaw-id/` keys together. Keep the recovery kit somewhere else. If the keys are missing or do not match, remote access stops until you restore the originals.
 </Warning>
 
-Remote access needs `issuerUrl`, `discoveryUrl`, `loaderDomain`, and a relay. Local sign-in also needs `clientId`. Upgrades require HTTPS, even on localhost.
+Remote access needs `issuerUrl`, `discoveryUrl`, `loaderDomain`, and a relay. Signing in also needs `clientId`. Upgrades require HTTPS, even on localhost.
 
-For first setup, sign in locally, save the kit, and confirm the binding. Clients call `openclawId.authority` with the actions `setup_key`, `setup_prepare`, and `setup_commit`, all on one local admin connection.
+For first setup, sign in, save the kit, and confirm the binding, either locally or as an admin through a [personal sign-in](/concepts/experimental-features#turn-on-remote-access). Upgrades must be local. Clients call `openclawId.authority` with the actions `setup_key`, `setup_prepare`, and `setup_commit`, all on one connection. A personal sign-in sends its `idToken` with each action. If the Gateway answers `account_unconfirmed`, ask the person to confirm the account, then also send its ID as `ownerAccountId`.
 
-While setup is unfinished, `openclawId.status` reports `link.linked: false`. Local owner admins also see `pendingSetup: { hostname, bindingDigest }`. To continue, call `setup_resume` with that digest, a fresh sign-in, and a new code. Upgrades report `upgrade.state` instead.
+While setup is unfinished, `openclawId.status` reports `link.linked: false`. Admins who can run setup also see `pendingSetup: { hostname, bindingDigest }`. To continue, call `setup_resume` with that digest, a fresh sign-in to the same OpenClaw ID, and a new code. Upgrades report `upgrade.state` instead.
 
 Only one Gateway can use a registration at a time. After a crash, another copy may have to wait up to five minutes.
 

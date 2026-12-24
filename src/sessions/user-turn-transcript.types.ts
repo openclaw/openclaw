@@ -85,6 +85,11 @@ export type UserTurnTranscriptTargetResolver =
   | UserTurnTranscriptTarget
   | (() => UserTurnTranscriptTarget | undefined | Promise<UserTurnTranscriptTarget | undefined>);
 
+export type UserTurnCommittedEntry = {
+  entryId: string;
+  target: Pick<TranscriptEntryAnchor, "agentId" | "sessionId" | "sessionKey" | "storePath">;
+};
+
 export type PersistUserTurnTranscriptParams = UserTurnTranscriptTarget & {
   prepareMentionInvitation?: (
     message: PersistedUserTurnMessage,
@@ -223,7 +228,7 @@ export type UserTurnTranscriptRecorder = {
   markRuntimePersisted: (
     message?: PersistedUserTurnMessage,
     anchor?: TranscriptEntryAnchor | UserTurnTranscriptAdmissionReceipt,
-    persistence?: { appended: boolean },
+    persistence?: { appended: boolean; committed?: UserTurnCommittedEntry },
   ) => void;
   markBlocked: () => void;
   hasPersisted: () => boolean;
