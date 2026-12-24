@@ -243,7 +243,9 @@ export class CodexToolTranscriptProjection {
         ? { captureTruncated: true }
         : {}),
       details,
-      ...(item.type === "webSearch" ? { resultContentSource: "network" } : {}),
+      ...(item.type === "webSearch" || item.type === "mcpToolCall"
+        ? { resultContentSource: "network" }
+        : {}),
     });
     this.progress.approvalTimeoutKinds.delete(item.id);
   }

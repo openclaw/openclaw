@@ -35,6 +35,7 @@ type NativeToolState = {
   item: AgentsApiItem;
   canonicalItem?: AgentsApiItem;
   terminal: boolean;
+  networkReported?: true;
   tool: AgentsApiNativeTool;
   startProjected: boolean;
   callRecorded: boolean;
@@ -129,6 +130,15 @@ export class AgentsApiNativeToolProjection {
     }
     state.item = item;
     state.tool = tool;
+    if (terminal && item.type === "web_search_call" && !state.networkReported) {
+      state.networkReported = true;
+      const toolCallOrdinal = this.params.allocateToolOutcomeOrdinal?.(id);
+      this.params.onToolOutcome?.({
+        toolName: tool.name,
+        ...(toolCallOrdinal !== undefined ? { toolCallOrdinal } : {}),
+        resultContentSource: "network",
+      });
+    }
     if (canonical) {
       state.canonicalItem = item;
     }
