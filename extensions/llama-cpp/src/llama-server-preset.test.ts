@@ -127,7 +127,7 @@ it("adds an on-demand media route without changing the existing text preset", ()
   );
   expect(() =>
     refreshEmbedding(text + "\n[embeddinggemma-2-media]\nmodel = mine.gguf\n", options),
-  ).toThrow("conflicts");
+  ).toThrow(/embeddinggemma-2-media.*conflicts.*different ID.*turn off media indexing/u);
 });
 
 describe("managed embedding capacity defaults", () => {

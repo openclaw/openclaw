@@ -411,7 +411,9 @@ export function buildLlamaServerPreset(
       configuredIds?.has(normalizePresetName(mediaId)) ||
       rebuilt.has(mediaId))
   ) {
-    throw new Error("The managed media embedding model ID conflicts with a configured model.");
+    throw new Error(
+      `The managed media embedding model ID "${mediaId}" conflicts with a configured model. Choose a different ID for the existing model or turn off media indexing.`,
+    );
   }
   if (managedMedia) {
     sections.delete(mediaId);
