@@ -1319,7 +1319,7 @@ export function createOpenClawIdService(params: {
         ? formerPeopleProgress(record.formerPeople, record.client_trust)
         : null;
     },
-    async localSetup() {
+    async localSetup(firstSetupOnly = false) {
       const lifetime = authorityLifetime.signal;
       if (!enabled()) {
         return null;
@@ -1328,6 +1328,9 @@ export function createOpenClawIdService(params: {
       if (v2 === "production") {
         await getAuthority();
         return !lifetime.aborted && enabled() ? production?.setup : null;
+      }
+      if (firstSetupOnly) {
+        return null;
       }
       const config = params.getConfig();
       if (v2 || config?.protocol !== "v2" || unconfiguredProductionStatus(config)) {

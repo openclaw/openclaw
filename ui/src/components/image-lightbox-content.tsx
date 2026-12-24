@@ -676,7 +676,13 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
                     }
                   >
                     {(file) => (
-                      <section class="preview-document sidebar-markdown" tabindex="0">
+                      <section
+                        class={[
+                          "preview-document sidebar-markdown",
+                          { "preview-document--text": /\.(?:txt|log)$/iu.test(title()) },
+                        ]}
+                        tabindex="0"
+                      >
                         <strong>{title()}</strong>
                         <Errored
                           fallback={(error, reset) => (

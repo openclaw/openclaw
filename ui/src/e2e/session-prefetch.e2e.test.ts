@@ -172,6 +172,7 @@ suite.define(() => {
             [reportKey]: page(saved, "saved-cursor"),
           },
         });
+
         const pane = tab.locator('openclaw-chat-pane[aria-hidden="false"]');
         const link = (key: string) =>
           tab.locator(`openclaw-app-sidebar [data-session-key="${key}"] a`).first();
@@ -182,6 +183,32 @@ suite.define(() => {
         if (visit !== "first visit") {
           await link(reportKey).click();
           await pane.getByText("Saved answer").waitFor();
+          await expect
+            .poll(() =>
+              tab.evaluate(async (key) => {
+                const name = "openclaw-chat-snapshots";
+                if (!(await indexedDB.databases()).some((database) => database.name === name)) {
+                  return false;
+                }
+                const result = <T>(request: IDBRequest<T>) =>
+                  new Promise<T>((resolve, reject) => {
+                    request.addEventListener("success", () => resolve(request.result));
+                    request.addEventListener("error", () =>
+                      reject(request.error ?? new Error("Snapshot request failed")),
+                    );
+                  });
+                const database = await result(indexedDB.open(name));
+                try {
+                  const keys = await result(
+                    database.transaction("snapshots").objectStore("snapshots").getAllKeys(),
+                  );
+                  return keys.some((stored) => typeof stored === "string" && stored.includes(key));
+                } finally {
+                  database.close();
+                }
+              }, reportKey),
+            )
+            .toBe(true);
           await link(workKey).click();
           await pane.getByText("Workspace ready.").waitFor();
           await gateway.setSessionsListResponse(sessionsListResponse([workspace, current]));
