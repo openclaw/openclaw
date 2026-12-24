@@ -62,7 +62,6 @@ it("scans workspace and prepared plugin skills without loading metadata discover
   }
   const result = await worker.read({
     kind: "scan",
-    startedAtMs: Date.now(),
     nativeMode: "auto",
     path: "",
     released: new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)),

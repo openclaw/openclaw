@@ -62,7 +62,6 @@ const localFact = (index: number) => [`local-${index}`, `Workspace ${index}`] as
 async function scan(requests: ScanRequest[]) {
   const result = await worker({
     kind: "scan",
-    startedAtMs: Date.now(),
     nativeMode: "auto",
     path: process.env.PATH,
     released: new Int32Array(new SharedArrayBuffer(requests.length * Int32Array.BYTES_PER_ELEMENT)),
@@ -346,33 +345,23 @@ it("lists a skill without opening a large run log or publishing a partial sync f
   await fs.mkdir(runs);
   const log = path.join(runs, "history.jsonl");
   await fs.writeFile(log, "");
-  await fs.truncate(log, 8 * 1024 * 1024);
+  const guide = await fs.stat(path.join(skills, "guide", "SKILL.md"));
+  const remaining = 8 * 1024 * 1024 - guide.size;
+  await fs.truncate(log, remaining + 1);
   const input = selected(root, [{ dir: skills, source: "openclaw-workspace", tier: "workspace" }]);
-  const tail = path.join(runs, "summary.txt");
-  await fs.writeFile(tail, "small");
-  const stat = await fs.stat(log);
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(stat.ctimeMs);
-  const [recent] = await scan([input]);
-  expect(recent!.sources.entries.map(facts)).toEqual([["guide", "Guide"]]);
-  expect(recent!.syncedContentDigest).toBeUndefined();
-  expect(recent!.syncedContentStamp).toBeUndefined();
-  expect(recent!.syncedTreeRevision).toBeUndefined();
+  const results = await scan([input, { ...input, key: "peer" }]);
+  expect(results).toHaveLength(2);
+  for (const result of results) {
+    expect(result.sources.entries.map(facts)).toEqual([["guide", "Guide"]]);
+    expect(result.syncedContentDigest).toBeUndefined();
+    expect(result.syncedContentStamp).toBeUndefined();
+  }
+  expect(vi.mocked(sha256File).mock.calls.map(([file]) => file)).not.toContain(log);
 
-  vi.setSystemTime(stat.ctimeMs + 3000);
-  const [inventory, peer] = await scan([input, { ...input, key: "peer" }]);
-  expect(inventory!.syncedContentDigest).toBeUndefined();
-  expect(inventory!.syncedContentStamp).toBeDefined();
-  expect(inventory!.syncedTreeRevision).toBeDefined();
-  expect(peer!.syncedTreeRevision).toBe(inventory!.syncedTreeRevision);
-  const hashed = vi.mocked(sha256File).mock.calls.map(([file]) => file);
-  expect(hashed).not.toContain(log);
-  expect(hashed.filter((file) => file === tail)).toHaveLength(1);
-
-  await fs.truncate(log, 10);
-  const [small] = await scan([input]);
-  expect(small!.syncedContentDigest).toBeDefined();
-  expect(small!.syncedTreeRevision).toBeUndefined();
+  await fs.truncate(log, remaining);
+  const [atLimit] = await scan([input]);
+  expect(atLimit!.syncedContentDigest).toBeDefined();
+  expect(atLimit!.syncedContentStamp).toBeDefined();
   expect(vi.mocked(sha256File).mock.calls.filter(([file]) => file === log)).toHaveLength(1);
 });
 

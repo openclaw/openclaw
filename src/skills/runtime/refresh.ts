@@ -72,7 +72,7 @@ type Source = {
   scan?: Scan;
   sources?: WorkspaceSkillSources;
   fingerprint?: string;
-  syncedTreeKey?: string;
+  syncedContentDigest?: string;
   syncedContentStamp?: string;
   syncedContentVersion?: number;
   unavailable?: boolean;
@@ -250,7 +250,6 @@ function startScan(): Scan {
       const response = await pool().run(
         {
           kind: "scan",
-          startedAtMs: Date.now(),
           nativeMode: getFsSafeNativeConfig().mode,
           requests: selected.map(([key, source]) => ({
             key,
@@ -315,9 +314,8 @@ function startScan(): Scan {
       }
       const resourceVersion = getSkillsResourceVersion(source.workspaceDir);
       const current = resourceVersions.get(source.workspaceDir) === resourceVersion;
-      const treeKey = result.syncedContentDigest ?? result.syncedTreeRevision;
-      const stamp = result.syncedContentStamp;
-      const contentChanged = treeKey === undefined || source.syncedTreeKey !== treeKey;
+      const { syncedContentDigest: digest, syncedContentStamp: stamp } = result;
+      const contentChanged = digest === undefined || source.syncedContentDigest !== digest;
       if (contentChanged) {
         const peers =
           current && stamp !== undefined && !source.sources && !source.unavailable
@@ -329,7 +327,7 @@ function startScan(): Scan {
             (peer) =>
               peer.unavailable ||
               peer.syncedContentVersion !== resourceVersion ||
-              peer.syncedTreeKey !== treeKey ||
+              peer.syncedContentDigest !== digest ||
               peer.syncedContentStamp !== stamp ||
               peer.fingerprint !== result.fingerprint,
           )
@@ -347,7 +345,7 @@ function startScan(): Scan {
       } else {
         source.syncedContentVersion = undefined;
       }
-      source.syncedTreeKey = treeKey;
+      source.syncedContentDigest = digest;
       source.syncedContentStamp = stamp;
       if (source.unavailable) {
         source.unavailable = false;

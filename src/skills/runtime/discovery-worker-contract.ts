@@ -107,7 +107,6 @@ export type SkillsDiscoveryInput =
   | { kind: "plan"; input: SkillsSourcePlanInput }
   | {
       kind: "scan";
-      startedAtMs: number;
       nativeMode: FsSafeNativeMode;
       requests: Array<{
         key: string;
@@ -135,7 +134,6 @@ export type SkillsDiscoveryResult = {
   fingerprint: string;
   syncedContentDigest?: string;
   syncedContentStamp?: string;
-  syncedTreeRevision?: string;
   watchDirectories: string[];
   plan?: WorkspaceSkillSourcePlan;
 };

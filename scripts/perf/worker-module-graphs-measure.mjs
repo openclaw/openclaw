@@ -426,7 +426,6 @@ for (const [name, relative] of Object.entries(entries)) {
                 : name === "discovery"
                   ? {
                       kind: "scan",
-                      startedAtMs: Date.now(),
                       nativeMode: getFsSafeNativeConfig().mode,
                       path: process.env.PATH,
                       released: new Int32Array(
