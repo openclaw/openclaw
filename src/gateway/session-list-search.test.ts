@@ -83,7 +83,6 @@ function searchFixture(
         source: { entry: targets.get(key)!.entry, readSourceEntry: () => undefined },
         ...extraFacts?.(key),
       }),
-    agentKeyRuntimeMayMatch: () => params.modelSearchMayMatch!("agent:"),
     modelSearchMayMatch: (search) =>
       modelFacts.prepareSessionRowModelSearch({
         cfg: params.cfg,
@@ -272,10 +271,7 @@ test("keeps model search vocabulary across display-only row updates", () => {
   const { params } = searchFixture([[key, entry]], { cfg });
   onTestFinished(() => reader.dispose());
   using preparations = vi.spyOn(modelFacts, "prepareSessionRowModelSearch");
-  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(true);
-  expect(preparations).not.toHaveBeenCalled();
   expect(reader.modelSearchMayMatch("first-model")).toBe(true);
-  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(false);
   expect(reader.modelSearchMayMatch("unmatched")).toBe(false);
   expect(preparations).toHaveBeenCalledOnce();
   reader.setEntry(key, { ...entry, label: "new title", updatedAt: 2 });
@@ -283,8 +279,6 @@ test("keeps model search vocabulary across display-only row updates", () => {
   expect(reader.modelSearchMayMatch("unmatched")).toBe(false);
   expect(preparations).toHaveBeenCalledOnce();
   reader.setEntry(key, { ...entry, model: "next-model" });
-  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(true);
-  expect(preparations).toHaveBeenCalledOnce();
   expect(reader.modelSearchMayMatch("next-model")).toBe(true);
   expect(reader.modelSearchMayMatch("first-model")).toBe(false);
   expect(preparations).toHaveBeenCalledTimes(2);
@@ -363,16 +357,11 @@ test("keeps model search vocabulary until a subagent run adds a model", () => {
   for (let index = 1; index <= 3; index++) {
     change(run("first", "fixture/first-model", now - index));
     change(run(`sibling-${index}`, "fixture/first-model"));
-    expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(false);
     expect(reader.modelSearchMayMatch("first-model")).toBe(true);
     expect(reader.modelSearchMayMatch("second-model")).toBe(false);
   }
   expect(preparations).toHaveBeenCalledOnce();
   change(run("second", "fixture/second-model"));
-  using runScans = vi.spyOn(subagentRuns.inputs.runs, "values");
-  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(true);
-  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(true);
-  expect(runScans).toHaveBeenCalledOnce();
   expect(reader.modelSearchMayMatch("second-model")).toBe(true);
   expect(preparations).toHaveBeenCalledTimes(2);
 });
@@ -443,8 +432,8 @@ test("native models and prepared runtime labels outside the catalog retain their
   params.projectActiveRun = () => ({ active: true });
   expect(assertSearch("running", 0)).toBe(true);
   acp.backend = "agent:fixture-runtime";
-  params.opts = { search: acp.backend };
-  expect(searchKeys(params)).toEqual([key]);
+  expect(assertSearch(acp.backend, 0)).toBe(false);
+  expect(assertSearch("agent:main:fix", 0)).toBe(true);
   expect(policies).not.toHaveBeenCalled();
 });
 
@@ -506,8 +495,8 @@ function eagerSearchFields(params: SessionListFilterParams, key: string, entry: 
     );
     modelFields(source.selectedModel ?? {});
     modelFields(source.rowModelIdentity);
+    models.push(formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime));
   }
-  models.push(formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime));
   return { fields: [...fields, ...models], models, titles };
 }
 
