@@ -5,6 +5,7 @@ import { messageSubagentCompletions } from "../../../../src/shared/subagent-comp
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
+import { extractThinkingCached } from "../../lib/chat/message-extract.ts";
 import {
   normalizeMessage,
   normalizeRoleForGrouping,
@@ -219,6 +220,11 @@ function splitReasoningContent(
     }
   }
   if (reasoningBlocks.length === 0) {
+    return null;
+  }
+  // Opaque reasoning can persist as an empty thinking block. Only split when the reasoning
+  // renderer has nonblank text to show, or Worked would open to nothing.
+  if (extractThinkingCached(record) === null) {
     return null;
   }
   const reasoning: Record<string, unknown> = { ...record, content: reasoningBlocks };
@@ -524,12 +530,15 @@ export function collapseCompletedTurnWork(
     const answers: TurnRenderItem[] = [];
     const workRunIds = new Set<string | undefined>();
     let splitTerminalReply: MessageGroup | undefined;
+    const inFailedRun = (group: MessageGroup | undefined) =>
+      group?.runId !== undefined && failedRunIds.has(group.runId);
     for (let index = segmentStart; index <= segmentEnd; index += 1) {
       const item = turn[index]!;
       const group = item.kind === "group" ? item : undefined;
       const split = showReasoning && group ? splitMixedWorkGroup(group) : null;
       const workAllowed =
         group !== undefined &&
+        !inFailedRun(group) &&
         (index < finalReplyIndex ||
           (!groupHasFailedResult(group) && !groupEndsRunInFailure(group)));
       if (split && workAllowed && isCollapsibleWorkGroup(split.reasoning)) {
@@ -552,6 +561,7 @@ export function collapseCompletedTurnWork(
         index !== finalReplyIndex &&
         isCollapsibleWorkGroup(item) &&
         !earlierRunReplies.has(item) &&
+        !inFailedRun(item) &&
         (index < finalReplyIndex || (!groupHasFailedResult(item) && !groupEndsRunInFailure(item)))
       ) {
         groups.push(item);
