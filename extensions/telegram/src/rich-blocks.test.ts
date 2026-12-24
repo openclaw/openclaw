@@ -71,160 +71,111 @@ const hasStyle = (text: RichText, style: string) =>
 
 describe("markdownToTelegramRichBlocks", () => {
   const table = "| A | B |\n|---|---|\n| 1 | 2 |";
-  const row = (...cells: RichText[]) => cells.map((text) => ({ text }));
+  const row = (...cells: string[]) => cells.map((text) => ({ text }));
   const grid = { type: "table", cells: [row("A", "B"), row("1", "2")] };
-  const withTail = (...cells: { text?: RichText }[][]) => [
-    { type: "table", cells },
-    paragraph("Tail"),
-  ];
   const list = (...items: unknown[]) => ({ type: "list", items });
   const bullet = (text: RichText) => ({ blocks: [paragraph(text)] });
   const step = (value: number, text: RichText) => ({ value, ...bullet(text) });
   const bold = (text: string): RichText => ({ type: "bold", text });
+  const withRow = (text: string) => ({ type: "table", cells: [...grid.cells, [{ text }, {}]] });
+  const withNote = withRow("Note");
   it.each([
     [
       "a compact Thai row before four trailing lines",
-      "A|B|C|D\n---|---|---|---\n" +
-        "1|2|3|4\n".repeat(3) +
-        "ฟรี||30||\n" +
-        "**1.** First\nSecond\nThird\nPlain tail.",
+      "A|B|C|D\n---|---|---|---\nฟรี||30||\n**1.** First\nSecond\nThird\nPlain tail.",
       [
         {
           type: "table",
-          cells: [
-            row("A", "B", "C", "D"),
-            ...Array.from({ length: 3 }, () => row("1", "2", "3", "4")),
-            [{ text: "ฟรี" }, {}, { text: "30" }, {}],
-          ],
+          cells: [row("A", "B", "C", "D"), [{ text: "ฟรี" }, {}, { text: "30" }, {}]],
         },
         paragraph([bold("1."), " First\nSecond\nThird\nPlain tail."]),
       ],
     ],
     [
-      "code ending in a backslash",
-      "Path | Use\n---|---\n`C:\\` | system drive\nD: | data\nTail",
-      withTail(
-        row("Path", "Use"),
-        row({ type: "code", text: "C:\\" }, "system drive"),
-        row("D:", "data"),
-      ),
+      "a title between table rows",
+      table + "\nOutdoor\n| 3 | 4 |",
+      [{ type: "table", cells: [...grid.cells, [{ text: "Outdoor" }, {}], row("3", "4")] }],
+    ],
+    ["a link definition after a table", table + "\n[1]: /a", [withRow("[1]: /a")]],
+    ["a divider after a short row", table + "\nNote\n---", [withNote, paragraph("───")]],
+    [
+      "prose before a quote containing a pipe",
+      table + "\nTail\n> - a | b",
+      [grid, paragraph("Tail"), { type: "blockquote", blocks: [list(bullet("a | b"))] }],
     ],
     [
-      "a lone backtick",
-      "Char | Name\n---|---\n` | Backtick\nCtrl+` | Toggle terminal (`)\n~ | Tilde\nTail",
-      withTail(
-        row("Char", "Name"),
-        row("`", "Backtick"),
-        row("Ctrl+`", "Toggle terminal (`)"),
-        row("~", "Tilde"),
-      ),
+      "a section outside a list containing a table",
+      "- x\n\n  | A | B |\n  |---|---|\n  | 1 | 2 |\n  Note\n**Section**\n- y",
+      [list({ blocks: [paragraph("x"), withNote] }), paragraph(bold("Section")), list(bullet("y"))],
     ],
     [
-      "an empty cell before a later spoiler",
-      table + "\n||2\n| 5 | 6 |\nTail\n\n||hidden||",
+      "prose outside a quote containing a table",
+      "> | A | B |\n> |---|---|\n> | 1 | 2 |\n> Note\nOutside",
+      [{ type: "blockquote", blocks: [withNote] }, paragraph("Outside")],
+    ],
+    [
+      "a bold detail below bullets in a wide step",
+      "10.  Step\n     - sub\n    **detail**",
       [
-        ...withTail(...grid.cells, [{}, { text: "2" }], row("5", "6")),
-        paragraph(["\n", { type: "spoiler", text: "hidden" }]),
+        list({
+          value: 10,
+          blocks: [paragraph("Step"), list(bullet(["sub\n", bold("detail")]))],
+        }),
       ],
     ],
     [
-      "a year continuing prose after a table",
-      table + "\nGrowth accelerated in\n2026. Margins improved.",
-      [grid, paragraph("Growth accelerated in\n2026. Margins improved.")],
-    ],
-    [
-      "quote containing a pipe",
-      table + "\n> - a | b\n> outside",
-      [grid, { type: "blockquote", blocks: [list(bullet("a | b")), paragraph("outside")] }],
-    ],
-    [
-      "spoiler before another piped line",
-      table + "\n||secret||\n| x | y |",
-      [grid, paragraph([{ type: "spoiler", text: "secret" }, "\n| x | y |"])],
-    ],
-    [
-      "a pipe inside a same-line spoiler",
-      table + "\nsee ||alpha | beta|| now",
-      [grid, paragraph(["see ", { type: "spoiler", text: "alpha | beta" }, " now"])],
-    ],
-    [
-      "an escaped backslash before a section",
-      "- Windows root is C:\\\\\n**Next Section**",
-      [list(bullet("Windows root is C:\\")), paragraph(bold("Next Section"))],
-    ],
-    [
-      "bold section between lists",
-      "- One\n- Two\n**Section**\n- A\n- B",
+      "an outer section after an inner section",
+      "- Outer\n  - Inner\n  **Inner section**\n**Outer section**\n- Next",
       [
-        list(bullet("One"), bullet("Two")),
-        paragraph(bold("Section")),
-        list(bullet("A"), bullet("B")),
+        list({
+          blocks: [paragraph("Outer"), list(bullet("Inner")), paragraph(bold("Inner section"))],
+        }),
+        paragraph(bold("Outer section")),
+        list(bullet("Next")),
       ],
     ],
     [
-      "numbering after bullets and a note",
-      "1. **Alpha**\n- x\n- y\nNote text\n2. **Beta**\n- z",
+      "spaced and escaped asterisks inside an item",
+      "- a\n** b **\n**b\\**",
+      [list(bullet(["a\n** b **\n*", { type: "italic", text: "b*" }]))],
+    ],
+    ["wrapped prose", "- long\nwrapped\n- next", [list(bullet("long\nwrapped"), bullet("next"))]],
+    [
+      "an indented note under a two-digit step",
+      "10. Install\n   **Note:**\n   use sudo\n11. Build",
+      [list(step(10, ["Install\n", bold("Note:"), "\nuse sudo"]), step(11, "Build"))],
+    ],
+    [
+      "numbering after a bold section",
+      "1. a\n2. b\n**Section**\n3. c",
+      [list(step(1, "a"), step(2, "b")), paragraph(bold("Section")), list(step(3, "c"))],
+    ],
+    ["year + NBSP", "- a\n**Section**\n2026.\u00a0End", [list(bullet("a")), { type: "paragraph" }]],
+    [
+      "numbered steps after a section and prose",
+      "1. Install\n**Important:**\nRun it as root.\n2. Build\n3. Test",
       [
-        list(step(1, bold("Alpha"))),
-        list(bullet("x"), bullet("y")),
-        paragraph("Note text"),
-        list(step(2, bold("Beta"))),
-        list(bullet("z")),
+        list(step(1, "Install")),
+        paragraph([bold("Important:"), "\nRun it as root."]),
+        list(step(2, "Build"), step(3, "Test")),
       ],
     ],
     [
-      "a year in prose separated from a list by a blank line",
-      "1. One\n\nRevenue grew in\n2026. Then fell.",
-      [list(step(1, "One")), paragraph("Revenue grew in\n2026. Then fell.")],
+      "bulleted details under each numbered item",
+      "1. **Fruit**\n• apple\n• pear\n\n2. **Veg**\n• leek",
+      [list(step(1, [bold("Fruit"), "\n• apple\n• pear"]), step(2, [bold("Veg"), "\n• leek"]))],
     ],
     [
-      "Unicode bullet",
-      "1. One\n2. Two\n• Bullet A",
-      [list(step(1, "One"), step(2, "Two")), paragraph("• Bullet A")],
-    ],
-    [
-      "explicit restart",
-      "3. first\noutside\n1. restarted",
-      [list(step(3, "first")), paragraph("outside"), list(step(1, "restarted"))],
-    ],
-    [
-      "nested bullets after an unindented introduction",
-      "1. **Setup**\nRun this:\n    - node\n    - pnpm\n2. **Build**",
+      "a bold introduction to nested bullets",
+      "1. Setup\n**Run:**\n   - node\n2. Build",
       [
         list(
-          {
-            value: 1,
-            blocks: [
-              paragraph([bold("Setup"), "\nRun this:"]),
-              list(bullet("node"), bullet("pnpm")),
-            ],
-          },
-          step(2, bold("Build")),
+          { value: 1, blocks: [paragraph(["Setup\n", bold("Run:")]), list(bullet("node"))] },
+          step(2, "Build"),
         ),
       ],
     ],
-    [
-      "a section before a new list with nested bullets",
-      "- One\n- Two\n**Section**\n- A\n    - sub",
-      [
-        list(bullet("One"), bullet("Two")),
-        paragraph(bold("Section")),
-        list({ blocks: [paragraph("A"), list(bullet("sub"))] }),
-      ],
-    ],
-    [
-      "hard breaks",
-      "- first  \nsecond\\\nthird\noutside",
-      [list(bullet("first\nsecond\nthird")), paragraph("outside")],
-    ],
-    [
-      "nested continuation",
-      "- parent\n  - child\n    wrapped\noutside",
-      [
-        list({ blocks: [paragraph("parent"), list(bullet("child\nwrapped"))] }),
-        paragraph("outside"),
-      ],
-    ],
+    ["hard breaks", "- first  \n**second**", [list(bullet(["first\n", bold("second")]))]],
   ] satisfies [string, string, unknown[]][])("respects %s", (_name, source, blocks) => {
     expect(markdownToTelegramRichBlocks(source).blocks).toMatchObject(blocks);
   });

@@ -1,45 +1,64 @@
 import type { MarkdownIt, StateBlock } from "markdown-it";
 
-const escapesAndCode = /\\.|(?<!`)(`+)(?![`\s]).*?(?<!`)\1(?!`)/gu;
-const spoiler = /(?<![\p{L}\p{M}\p{N}|])\|\|[^\s|](?:[^|]|\|(?!\|))*\|\|(?![\p{L}\p{N}|+-])/gu;
+const linkDefinition = /^\[(?:\\[^]|[^[\]\\])+\]:/u;
+const underline = /^ {0,3}(?:-+|=+)\s*$/mu;
+const section = /^\*\*[^\s*\\](?:[^*]*[^\s*\\])?\*\*:?\s*$/u;
 
 export function installStrictBoundaries(md: MarkdownIt, lists: boolean) {
   const blockStarts = md.block.ruler.getRules("blockquote");
-  function stop(state: StateBlock, line: number, end: number, silent: boolean) {
-    const inTable = state.parentType === "table";
-    if (!silent || (!inTable && !lists)) {
+  function stop(state: StateBlock, line: number, end: number) {
+    const indent = state.sCount[line] ?? 0;
+    if (indent < 0) {
       return false;
     }
-    const indent = state.sCount[line] ?? 0;
-    const row = state.getLines(line, line + 1, indent, false);
-    if (inTable) {
-      return !row.replace(escapesAndCode, "x").replace(spoiler, "").includes("|");
-    }
+    const inTable = state.parentType === "table";
+    const text = (at: number) => state.getLines(at, at + 1, state.sCount[at] ?? 0, false);
+    // Only a paragraph we split off may be interrupted by a later list number.
     if (
-      state.tokens.at(-1)?.type.endsWith("list_close") &&
-      !state.isEmpty(state.line - 1) &&
-      /^\d{1,9}[.)][ \t]/u.test(row)
+      !inTable &&
+      state.env.boundaryLine === state.line &&
+      /^(?:[*+]|\d{1,9}[.)])(?:[ \t]|$)/u.test(text(line))
     ) {
       return true;
     }
-    if (!state.blkIndent || indent) {
+    if (
+      inTable
+        ? text(line).includes("|")
+        : !lists ||
+          indent >= Math.min(state.blkIndent, state.listIndent + 1, 4) ||
+          !section.test(text(line)) ||
+          /(?: {2}|\\)$/u.test(text(line - 1))
+    ) {
       return false;
     }
-    const previous = state.getLines(line - 1, line, 0, false);
-    if (/(?: {2}|(?<!\\)(?:\\\\)*\\)$/u.test(previous)) {
-      return false;
-    }
+    // Keep short rows and nested content intact without pulling outside text into the container.
+    const maxIndent = inTable ? state.blkIndent + 3 : indent;
     let next = line + 1;
     while (
       next < end &&
-      state.sCount[next] === 0 &&
       !state.isEmpty(next) &&
-      !blockStarts.some((rule) => rule(state, next, end, true))
+      (state.sCount[next] ?? 0) <= maxIndent &&
+      ((state.sCount[next] ?? 0) < 0 || !blockStarts.some((rule) => rule(state, next, end, true)))
     ) {
+      if (inTable && (state.sCount[next] ?? 0) < state.blkIndent) {
+        return false;
+      }
       next++;
     }
-    const child = state.skipEmptyLines(next);
-    return child >= end || (state.sCount[child] ?? 0) < 4;
+    const run = state.getLines(line, next, indent, false);
+    if (
+      (inTable && run.includes("|")) ||
+      linkDefinition.test(run) ||
+      underline.test(state.getLines(line, Math.min(next + 1, end), indent, false))
+    ) {
+      return false;
+    }
+    const after = inTable ? next : state.skipEmptyLines(next);
+    if (after < end && !state.isEmpty(after) && (state.sCount[after] ?? 0) > maxIndent) {
+      return false;
+    }
+    state.env.boundaryLine = line;
+    return true;
   }
   md.block.ruler.push("strict_blocks", stop, { alt: ["blockquote", "paragraph"] });
 }

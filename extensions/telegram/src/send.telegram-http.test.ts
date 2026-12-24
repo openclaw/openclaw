@@ -52,22 +52,24 @@ describe("Telegram physical send acceptance over HTTP", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it("keeps prose outside tables on rich sends, edits and HTML captions", async () => {
-    const text = "| A | B |\n|---|---|\n| 1 | 2 |\nTail";
-    const telegram = {
-      ...cfg.channels.telegram,
-      richMessages: true,
-      markdown: { tables: "block" as const },
-    };
+  const tableText = "| A | B |\n|---|---|\n| 1 | 2 |\nTail";
+  const sendAndEditTable = async (richMessages: boolean) => {
+    const tables: "block" | "code" = richMessages ? "block" : "code";
+    const telegram = { ...cfg.channels.telegram, richMessages, markdown: { tables } };
     const opts = { cfg: { channels: { telegram } }, api: bot.api };
-    await sendMessageTelegram("123", text, opts);
-    await editMessageTelegram("123", 321, text, opts);
-    await sendMessageTelegram("123", text, {
+    await sendMessageTelegram("123", tableText, opts);
+    await editMessageTelegram("123", 321, tableText, opts);
+    return opts;
+  };
+
+  it("keeps prose outside tables on rich sends, edits and HTML captions", async () => {
+    const opts = await sendAndEditTable(true);
+    await sendMessageTelegram("123", tableText, {
       ...opts,
       mediaUrl: photoPath,
       mediaLocalRoots: [mediaDir],
     });
-    await editMessageTelegram("123", 321, text, { ...opts, editMode: "caption" });
+    await editMessageTelegram("123", 321, tableText, { ...opts, editMode: "caption" });
     const rich = { blocks: [{ type: "table" }, { type: "paragraph", text: "Tail" }] };
     const caption = expect.stringMatching(/<\/code><\/pre>\s+Tail$/u);
     expect(requests).toMatchObject([
@@ -79,15 +81,7 @@ describe("Telegram physical send acceptance over HTTP", () => {
   });
 
   it("keeps a legacy table tail out of HTML code on send and edit", async () => {
-    const telegram = {
-      ...cfg.channels.telegram,
-      richMessages: false,
-      markdown: { tables: "code" as const },
-    };
-    const opts = { cfg: { channels: { telegram } }, api: bot.api };
-    const source = "| A | B |\n|---|---|\n| 1 | 2 |\nTail";
-    await sendMessageTelegram("123", source, opts);
-    await editMessageTelegram("123", 321, source, opts);
+    await sendAndEditTable(false);
     const fields = { parse_mode: "HTML", text: expect.stringMatching(/<\/code><\/pre>\s+Tail$/u) };
     expect(requests).toMatchObject([
       { method: "sendMessage", fields },
