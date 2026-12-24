@@ -88,7 +88,7 @@ function stripTables(text: string): string {
   return lines.join("\n");
 }
 
-const INLINE_CODE = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/;
+const INLINE_CODE = /(`+)(?!`)((?:[^\r\n]|(?:\r\n?|\n)(?![ \t]*[\r\n]))*?[^`])\1(?!`)/;
 const INLINE_CODE_OR_NUL = new RegExp("\\0|(?<!`)" + INLINE_CODE.source, "g");
 
 export function flattenMarkdownToPlainText(text: string): string {

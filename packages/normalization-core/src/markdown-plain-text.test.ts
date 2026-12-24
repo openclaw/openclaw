@@ -29,6 +29,13 @@ describe("flattenMarkdownToPlainText", () => {
     ["code after an escaped backtick", "\\``[x](url)`", "\\``[x](url)`"],
     ["mismatched backtick runs around a link", "``[x](url)`", "``x`"],
     [
+      "a link between paragraphs with unmatched backticks",
+      "The first marker is ``.\n\nSee [docs](guide.md).\n\nThe second marker is ``.",
+      "The first marker is ``. See docs. The second marker is ``.",
+    ],
+    ["a blank line with whitespace", "`one\r\n \t\r\ntwo`", "`one two`"],
+    ["a soft break inside code", "``one\n[docs](guide.md)``", "one [docs](guide.md)"],
+    [
       "nested link label brackets",
       "Read the [Report [Q3 [draft]]](https://example.com/r) and then deploy.",
       "Read the Report [Q3 [draft]] and then deploy.",
