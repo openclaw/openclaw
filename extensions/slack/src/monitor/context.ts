@@ -14,6 +14,7 @@ import type {
   GroupPolicy,
 } from "openclaw/plugin-sdk/config-contracts";
 import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
+import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { logVerbose, getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
@@ -539,16 +540,21 @@ function createSlackMonitorContextFields(
       1024,
     );
   };
+  // Turns on one thread overlap: a slow "active" from the previous turn must not
+  // land after the next turn's "processing".
+  const sessionStatusWrites = new KeyedAsyncQueue();
   const updateSessionStatus = async (p: SlackSessionStatusParams) => {
     const key = scopedKey(`${p.channelId}:${p.threadTs}`, p.eventScope);
     const previousTitle = readLruMapEntry(sessionTitles, key);
     const client = p.eventScope?.client ?? params.app.client;
-    const updated = await setSlackSessionStatus({
-      ...p,
-      client,
-      token: params.botToken,
-      runtime: params.runtime,
-    });
+    const updated = await sessionStatusWrites.enqueue(key, () =>
+      setSlackSessionStatus({
+        ...p,
+        client,
+        token: params.botToken,
+        runtime: params.runtime,
+      }),
+    );
     if (!updated.ok || p.status !== "processing" || !p.threadTs || p.title === undefined) {
       return updated.ok;
     }
