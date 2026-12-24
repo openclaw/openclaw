@@ -112,7 +112,9 @@ export async function stopAutomationsFor(profileId: string): Promise<void> {
   );
   commands.cancel();
   await commands.settle().catch((error: unknown) => {
-    log.warn(`Automation commands stopped after a role change: ${formatErrorMessage(error)}`);
+    log.warn(
+      `Could not confirm that automation commands stopped after a role change: ${formatErrorMessage(error)}`,
+    );
   });
 }
 
