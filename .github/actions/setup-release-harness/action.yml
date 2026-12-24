@@ -22,7 +22,7 @@ runs:
       # Corepack resolves packageManager from cwd before pnpm processes --dir.
       run: |
         filter=()
-        if [[ "${DOCKER_E2E_LANES:-}" =~ ^update-first-hop-compat-[[:alnum:].-]+$ ]]; then
+        if [[ "${DOCKER_E2E_LANES:-}" =~ ^(update-first-hop-compat-[[:alnum:].-]+|upgrade-survivor|release-update-survivor|published-upgrade-survivor)$ ]]; then
           filter=(--filter openclaw...)
         fi
         pnpm install --frozen-lockfile --prefer-offline --ignore-scripts "${filter[@]}"
