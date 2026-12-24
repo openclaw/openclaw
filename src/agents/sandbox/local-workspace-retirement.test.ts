@@ -26,6 +26,7 @@ const entry = {
 };
 function bridge(): CachedBrowserBridge {
   return {
+    scopeKey: entry.sessionKey,
     containerName: entry.containerName,
     bridge: {
       server: createServer(),

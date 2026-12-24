@@ -1,5 +1,9 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { buildAgentSessionKey, type RoutePeer } from "../../routing/resolve-route.js";
+import {
+  buildAgentSessionKey,
+  resolveChannelDmScope,
+  type RoutePeer,
+} from "../../routing/resolve-route.js";
 
 export function buildOutboundBaseSessionKey(params: {
   cfg: OpenClawConfig;
@@ -12,7 +16,7 @@ export function buildOutboundBaseSessionKey(params: {
   return buildAgentSessionKey({
     ...route,
     mainKey: cfg.session?.mainKey,
-    dmScope: cfg.session?.dmScope ?? "main",
+    dmScope: resolveChannelDmScope(cfg, route.channel),
     groupScope: cfg.session?.groupScope ?? "per-group",
     identityLinks: cfg.session?.identityLinks,
   });

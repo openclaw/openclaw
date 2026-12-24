@@ -8,11 +8,6 @@ export type ChannelPairingAdapter = {
     id: string;
     meta?: Record<string, string>;
   }) => string | null | undefined;
-  onDismiss?: (params: {
-    id: string;
-    meta?: Record<string, string>;
-    assertCurrent: () => void;
-  }) => Promise<void>;
   notifyApproval?: (params: {
     cfg: OpenClawConfig;
     id: string;

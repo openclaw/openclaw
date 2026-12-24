@@ -264,11 +264,13 @@ it("keeps Reef approval separate from owner access and limits who can block", ()
   expect(container.textContent).not.toContain("private-marker");
   expect(container.textContent).not.toContain("command owner");
   const local = createProps({
-    canAdmin: false,
     pairingPrompt: { ...props.pairingPrompt!, kind: "dismiss" },
   });
   renderChannelView(renderChannelPairingPrompt, local, container);
   expect(container.textContent).toContain("does not block the sender");
+  local.channels.canDeclineReef = true;
+  renderChannelView(renderChannelPairingPrompt, local, container);
+  expect(container.textContent).toContain("Decline @mira?");
 });
 
 it("links a channel account detail back to the filtered request queue", () => {

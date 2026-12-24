@@ -1,6 +1,9 @@
 {
   "id": "firecrawl",
   "categories": ["web"],
+  "homepage": "https://www.firecrawl.dev/",
+  "privacyPolicyUrl": "https://www.firecrawl.dev/privacy-policy",
+  "termsOfServiceUrl": "https://www.firecrawl.dev/terms-of-service",
   "activation": {
     "onStartup": false
   },

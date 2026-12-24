@@ -36,6 +36,7 @@ export function ReefFriends(props: {
   const [invite, setInvite] = createSignal<Invite>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  const [failure, setFailure] = createSignal<{ message: string; text: string }>();
   const handle = /^@?[a-z0-9][a-z0-9_-]{0,62}$/i;
   const from = createMemo(() => {
     const url = URL.parse(input().trim());
@@ -122,16 +123,6 @@ export function ReefFriends(props: {
     }
   }
 
-  async function decide(review: ReefReview, approved: boolean) {
-    const channels = app.acquireChannels(createChannelCapability);
-    if (channels.state.client === props.client) {
-      const decided = await channels.decideReefReview(review.id, approved);
-      if (!decided && channels.state.client === props.client) {
-        setError(t("channels.reef.alreadyHandled"));
-      }
-    }
-  }
-
   function change(value: string) {
     setInput(value);
     setInvite(undefined);
@@ -140,23 +131,47 @@ export function ReefFriends(props: {
 
   return (
     <SettingsSection title={t("channels.reef.title")}>
+      <Show when={failure()?.text}>
+        {(text) => (
+          <InlineAlert tone="danger" title={text()} onDismiss={() => setFailure(undefined)}>
+            {failure()?.message}
+          </InlineAlert>
+        )}
+      </Show>
       <For each={props.reviews} keyed={(review) => review.id}>
         {(review) => {
+          const [reviewError, setReviewError] = createSignal("");
           const id = createMemo(() => review().id);
           const target = () => `channelsPage.reefReviews.${id()}`;
           const selected = createMemo(() => hash.read() === "#" + target());
-          const message = createMemo(async () => {
+          const preview = createMemo(async () => {
             if (!selected()) {
               return undefined;
             }
-            const result = await props.client
+            return props.client
               .request<{ text?: string }>("reef.reviews.get", {
                 id: id(),
                 preview: true,
               })
               .catch(() => null);
-            return result?.text;
           });
+          async function decide(approved: boolean) {
+            const channels = app.acquireChannels(createChannelCapability);
+            if (channels.state.client !== props.client) {
+              return;
+            }
+            const text = preview()?.text ?? `@${review().peer}`;
+            setReviewError("");
+            const result = await channels.decideReefReview(id(), approved);
+            if (!result || channels.state.client !== props.client) {
+              return;
+            }
+            if (result.error && !result.decided) {
+              setReviewError(result.error);
+            } else if (result.error || !result.decided) {
+              setFailure({ text, message: result.error ?? t("channels.reef.alreadyHandled") });
+            }
+          }
           return (
             <div id={target()}>
               <Loading fallback={<SettingsLoadingSkeleton rows={1} />}>
@@ -172,28 +187,26 @@ export function ReefFriends(props: {
                   description={
                     selected() && (
                       <>
-                        <Show
-                          when={message()}
-                          fallback={
-                            <button
-                              type="button"
-                              class="btn btn--sm"
-                              onClick={() => void refresh(message)}
-                            >
-                              {t("channels.reef.reloadMessage")}
-                            </button>
-                          }
-                        >
-                          {(text) => (
-                            <span class="reef-review-text" dir="auto">
-                              {text()}
-                            </span>
-                          )}
-                        </Show>
-                        {review().reason}
-                        <Show when={review().direction === "outbound"}>
-                          {" "}
-                          {t("channels.reef.reviewOnly")}
+                        {preview()?.text ? (
+                          <span class="reef-review-text" dir="auto">
+                            {preview()?.text}
+                          </span>
+                        ) : preview() && review().direction === "outbound" ? (
+                          <span class="reef-review-text">{t("channels.reef.unavailable")}</span>
+                        ) : (
+                          <button
+                            type="button"
+                            class="btn btn--sm"
+                            onClick={() => void refresh(preview)}
+                          >
+                            {t("channels.reef.reloadMessage")}
+                          </button>
+                        )}
+                        <span>{review().reason}</span>
+                        <Show when={reviewError()}>
+                          <span class="reef-review-error" role="alert">
+                            {reviewError()}
+                          </span>
                         </Show>
                       </>
                     )
@@ -205,17 +218,7 @@ export function ReefFriends(props: {
                         <button
                           type="button"
                           class="btn btn--sm"
-                          onClick={() =>
-                            void app.router.navigate(
-                              "channels",
-                              app,
-                              { history: "replace" },
-                              {
-                                ...app.router.getState().location,
-                                hash: "#" + target(),
-                              },
-                            )
-                          }
+                          onClick={() => app.navigate("channels", { hash: "#" + target() })}
                         >
                           {t("channels.reef.viewMessage")}
                         </button>
@@ -225,15 +228,15 @@ export function ReefFriends(props: {
                         type="button"
                         class="btn btn--sm"
                         disabled={busy()}
-                        onClick={() => void perform(() => decide(review(), false))}
+                        onClick={() => void perform(() => decide(false))}
                       >
                         {t("channels.reef.deny")}
                       </button>
                       <button
                         type="button"
                         class="btn btn--sm primary"
-                        disabled={busy() || !message()}
-                        onClick={() => void perform(() => decide(review(), true))}
+                        disabled={busy() || !preview()?.text}
+                        onClick={() => void perform(() => decide(true))}
                       >
                         {t("channels.pairing.approve")}
                       </button>

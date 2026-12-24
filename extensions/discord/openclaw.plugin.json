@@ -16,6 +16,9 @@
   },
   "name": "Discord",
   "description": "OpenClaw Discord channel plugin for channels, DMs, commands, and app events.",
+  "homepage": "https://discord.com/",
+  "privacyPolicyUrl": "https://discord.com/privacy",
+  "termsOfServiceUrl": "https://discord.com/terms",
   "skills": [
     "./skills"
   ],

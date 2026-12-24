@@ -3,6 +3,9 @@
   "categories": ["security"],
   "name": "Visitor Access",
   "description": "Manage expiring visitor grants through one Cloudflare Access email policy.",
+  "homepage": "https://www.cloudflare.com/products/access/",
+  "privacyPolicyUrl": "https://www.cloudflare.com/privacypolicy/",
+  "termsOfServiceUrl": "https://www.cloudflare.com/service-specific-terms-zero-trust-services/",
   "activation": {
     "onStartup": true
   },

@@ -13,4 +13,5 @@ export {
   supportsClaudeAdaptiveThinking,
   supportsClaudeFastMode,
 } from "@openclaw/llm-core/model-contracts/anthropic";
+export { isOfficialAnthropicMessagesEndpoint } from "../../packages/ai/src/transports/anthropic-endpoint.js";
 export { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinking.js";

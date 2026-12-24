@@ -933,10 +933,7 @@ test command with the local runner's default worker behavior. `--json` emits
 
 `--run` sets `OPENCLAW_NODE_TEST_PLAN_CONTINUE_ON_FAILURE=1` so ordinary test failures do not hide later selected files; use the same opt-in with manual `pnpm test` commands, while infrastructure failures still stop scheduling.
 
-After PR CI fails, run `pnpm test:ci-failed <pr>`, fix new failures and investigate
-unknown ones, then run `pnpm test:ci-failed <pr> --run` until those pass locally
-and push once. PR CI supplies broad proof for the repaired head. Never run the
-full local suite or use `gh run rerun` to chase green. Pre-existing failures
-follow the
-[failure-table landing rule](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures);
+For triage, allowed hosts and targeted reruns, follow [CI failure handling](../../../.agents/skills/openclaw-testing/SKILL.md#ci-failures).
+For pre-existing failures, follow the
+[failure-table landing rule](../../../.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures);
 the table supplies evidence, not an automatic gate waiver.

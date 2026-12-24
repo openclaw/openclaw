@@ -502,8 +502,9 @@ struct RootTabs: View {
                 ? Self.sidebarHideButtonAccessibilityIdentifier
                 : Self.sidebarShowButtonAccessibilityIdentifier,
             drawerPresentation: self.isSidebarDrawerLayout ? self.sidebarPresentation : nil,
+            staysShownBesideDrawer: self.hasVerticalToolbar,
             hasApprovalAttention: self.hasApprovalInAnotherSession,
-            action: hidesSidebar ? { self.hideSidebar() } : { self.showSidebar() })
+            action: { self.sidebarPresentation.isPresented ? self.hideSidebar() : self.showSidebar() })
     }
 
     static var sidebarHideLabel: OpenClawTextValue {

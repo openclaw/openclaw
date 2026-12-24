@@ -277,30 +277,14 @@ it("does not notify a sender when the pairing request no longer exists", async (
   expect(mocks.notify).not.toHaveBeenCalled();
 });
 
-it("keeps pairing-only dismissal local and reserves the channel action for admins", async () => {
-  const onDismiss = vi.fn();
-  mocks.listPlugins.mockReturnValue([
-    { ...pairingPlugin, pairing: { ...pairingPlugin.pairing, onDismiss } },
-  ]);
+it("dismisses a request without approving the sender", async () => {
   mocks.dismiss.mockResolvedValue(approved());
 
-  const respond = await invoke("channels.pairing.dismiss", target, ["operator.pairing"]);
+  const respond = await invoke("channels.pairing.dismiss", target);
 
   expect(mocks.dismiss).toHaveBeenCalledWith(target);
   expect(mocks.approve).not.toHaveBeenCalled();
   expectSuccess(respond, { requestId: "opaque-request-id", senderId });
-  expect(onDismiss).not.toHaveBeenCalled();
-
-  mocks.listRequests.mockResolvedValue([pairingEntry()]);
-  mocks.dismiss.mockClear();
-  onDismiss.mockRejectedValueOnce(new Error("relay offline"));
-  const failed = await invoke("channels.pairing.dismiss", target, ["operator.admin"]);
-  expectError(failed, { code: "UNAVAILABLE" });
-  expect(mocks.dismiss).not.toHaveBeenCalled();
-
-  await invoke("channels.pairing.dismiss", target, ["operator.admin"]);
-  expect(onDismiss).toHaveBeenCalledWith(expect.objectContaining({ id: senderId }));
-  expect(mocks.dismiss).toHaveBeenCalledWith(target);
 });
 
 it("links the approved sender to the person the administrator names, without reopening links", async () => {

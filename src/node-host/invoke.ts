@@ -63,10 +63,7 @@ import { boundMcpToolResultPayload } from "./invoke-mcp-result.js";
 import { decodeNodeInvokeParams as decodeParams } from "./invoke-payload.js";
 import { withNodeHostPluginInvocation } from "./invoke-plugin-context.js";
 import { runCommand } from "./invoke-run-command.js";
-import {
-  buildSystemRunApprovalPlan,
-  buildSystemRunPrepareCoverageEnv,
-} from "./invoke-system-run-plan.js";
+import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
 import { handleSystemRunInvoke, resolveEffectiveSystemRunExecPolicy } from "./invoke-system-run.js";
 import type { NodeInvokeRequestPayload, SystemRunParams } from "./invoke-types.js";
 import { NodeHostMcpError, type NodeHostMcpManager } from "./mcp.js";
@@ -567,7 +564,14 @@ export async function handleInvoke(
           params.strictInlineEval === true ||
           execPolicy.agentExec?.strictInlineEval === true ||
           execPolicy.globalExec?.strictInlineEval === true;
-        const prepared = await buildSystemRunApprovalPlan(params, bindApproval);
+        const prepared = await buildSystemRunApprovalPlan(
+          params,
+          bindApproval,
+          minSecurity(execPolicy.security, resolveExecSecurity(params.security)) === "allowlist" &&
+            maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "always"
+            ? execPolicy.approvals.allowlist
+            : undefined,
+        );
         if (!prepared.ok) {
           await response.error(
             "INVALID_REQUEST",
@@ -575,14 +579,6 @@ export async function handleInvoke(
               ? `${prepared.message}\nNo approval request was created for this attempt; this is not a user denial. Retry a supported single executable with an absolute path through the normal approval flow. This node approval path cannot bind script/interpreter payloads nested in its shell wrapper.`
               : prepared.message,
           );
-          return;
-        }
-        const prepareEnv = buildSystemRunPrepareCoverageEnv({
-          argv: prepared.plan.argv,
-          env: params.env ?? undefined,
-        });
-        if (!prepareEnv.ok) {
-          await response.error("INVALID_REQUEST", prepareEnv.message);
           return;
         }
         const plan = {
@@ -604,7 +600,7 @@ export async function handleInvoke(
                 argv: prepared.plan.argv,
                 rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
                 cwd: prepared.plan.cwd,
-                env: prepareEnv.env,
+                env: prepared.env,
                 strictInlineEval: params.strictInlineEval === true,
               })
             : { complete: false, patterns: [] },

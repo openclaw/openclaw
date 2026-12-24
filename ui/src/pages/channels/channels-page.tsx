@@ -10,6 +10,7 @@ import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import {
   createChannelCapability,
+  reefDeclineApproval,
   resolveChannelConfigValue,
   resolveChannelPairingAuthSignature,
   type ChannelConfigEdit,
@@ -209,7 +210,12 @@ export function ChannelsPage() {
     } else if (transportChanged) {
       pluginPresentation.invalidateRequests();
     }
-    if (identityChanged || pairingAuthChanged || (connected && !pairingAccess)) {
+    if (
+      identityChanged ||
+      transportChanged ||
+      pairingAuthChanged ||
+      (connected && !pairingAccess)
+    ) {
       retireMutation("pairing");
       updateOperations({ prompt: null });
       setPairingFilter(null, null);
@@ -219,7 +225,12 @@ export function ChannelsPage() {
     canManagePairing = !identityChanged || connected ? pairingAccess : false;
     canAdmin = !identityChanged || connected ? adminAccess : false;
     pluginPresentation.details.sync();
-    if (snapshot.phase === "connected" && snapshot.client && pairingAccess) {
+    if (
+      connected &&
+      snapshot.client &&
+      pairingAccess &&
+      !channelCapability.state.reefFriendsAvailable
+    ) {
       pairingPoll.start();
     } else {
       pairingPoll.stop();
@@ -586,12 +597,11 @@ export function ChannelsPage() {
     };
     try {
       if (prompt.kind === "dismiss") {
-        const dismissed = await channelCapability.dismissPairing(target);
+        const approval = reefDeclineApproval(channelCapability.state, prompt.request);
+        const dismissed = await channelCapability.dismissPairing(target, approval);
         if (dismissed && operations.prompt === prompt) {
           updateOperations({ prompt: null });
-          setPairingNotice(
-            target.channel === "reef" && canAdmin ? null : t("channels.pairing.dismissedNotice"),
-          );
+          setPairingNotice(approval ? null : t("channels.pairing.dismissedNotice"));
         }
         return;
       }

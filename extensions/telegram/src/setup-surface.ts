@@ -1,3 +1,4 @@
+import { resolveConfiguredSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import {
   createAllowFromSection,
   createStandardChannelSetupStatus,
@@ -14,11 +15,8 @@ import type { ChannelSetupWizard, OpenClawConfig } from "openclaw/plugin-sdk/set
 import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { inspectTelegramAccount } from "./account-inspect.js";
-import {
-  listTelegramAccountIds,
-  mergeTelegramAccountConfig,
-  resolveTelegramAccount,
-} from "./accounts.js";
+import { listTelegramAccountIds, mergeTelegramAccountConfig } from "./accounts.js";
+import type { TelegramProbe } from "./probe.js";
 import {
   applyTelegramAllowFrom,
   getTelegramTokenHelpLines,
@@ -59,6 +57,20 @@ function patchBotToken(params: {
   });
 }
 
+async function resolveSavedToken(cfg: OpenClawConfig, accountId: string) {
+  const account = inspectTelegramAccount({ cfg, accountId });
+  if (account.token || !account.enabled || account.tokenSource !== "config") {
+    return account.token;
+  }
+  const { value } = await resolveConfiguredSecretInputString({
+    config: cfg,
+    env: process.env,
+    value: account.config.botToken,
+    path: "channels.telegram.botToken",
+  });
+  return value;
+}
+
 export const telegramSetupWizard: ChannelSetupWizard = {
   channel,
   status: createStandardChannelSetupStatus({
@@ -88,7 +100,7 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       helpTitle: t("wizard.telegram.botToken"),
       helpLines: getTelegramTokenHelpLines(),
       allowEnv: ({ accountId }) => accountId === DEFAULT_ACCOUNT_ID,
-      resolveAccount: ({ cfg, accountId }) => resolveTelegramAccount({ cfg, accountId }),
+      resolveAccount: ({ cfg, accountId }) => inspectTelegramAccount({ cfg, accountId }),
       patchAccount: patchBotToken,
       set: {},
       hasConfiguredValue: (account) =>
@@ -114,18 +126,21 @@ export const telegramSetupWizard: ChannelSetupWizard = {
   }),
   finalize: async ({ cfg, accountId, credentialValues, prompter, options }) => {
     const account = mergeTelegramAccountConfig(cfg, accountId);
-    let token = credentialValues.token;
+    const connection = {
+      accountId,
+      apiRoot: account.apiRoot,
+      proxyUrl: account.proxy,
+      network: account.network,
+      includeWebhookInfo: false,
+    };
+    let token = credentialValues.token ?? (await resolveSavedToken(cfg, accountId));
     let next = cfg;
+    let bot: TelegramProbe["bot"];
     while (token) {
       const { probeTelegram } = await import("./probe.js");
-      const probe = await probeTelegram(token, 5_000, {
-        accountId,
-        apiRoot: account.apiRoot,
-        proxyUrl: account.proxy,
-        network: account.network,
-        includeWebhookInfo: false,
-      });
+      const probe = await probeTelegram(token, 5_000, connection);
       if (probe.ok) {
+        bot = probe.bot;
         break;
       }
       if (probe.status !== 401 && probe.status !== 404) {
@@ -160,6 +175,48 @@ export const telegramSetupWizard: ChannelSetupWizard = {
         buildTelegramDmAccessWarningLines(accountId).join("\n"),
         "Telegram DM access warning",
       );
+    }
+    if (options?.onPostWriteHook) {
+      const current = bot?.canReadAllGroupMessages;
+      const botName = bot?.username ? `@${bot.username}` : "this bot";
+      const readAll =
+        typeof current === "boolean"
+          ? await prompter.confirm({
+              message: `Let ${botName} receive every message in all its groups? (Telegram privacy mode is ${current ? "off" : "on"})`,
+              initialValue: current,
+            })
+          : undefined;
+      options.onPostWriteHook({
+        channel,
+        accountId,
+        run: async ({ cfg: savedCfg, runtime }) => {
+          if (!token || readAll === undefined || readAll === current) {
+            return;
+          }
+          let owner: string | undefined;
+          for (const id of listTelegramAccountIds(savedCfg)) {
+            if ((await resolveSavedToken(savedCfg, id)) === token) {
+              owner = id;
+              break;
+            }
+          }
+          if (
+            !savedCfg.channels?.telegram ||
+            owner !== accountId ||
+            !inspectTelegramAccount({ cfg: savedCfg, accountId }).enabled
+          ) {
+            runtime.log(
+              `Telegram privacy mode was not changed: ${botName} is not the active bot in the saved config.`,
+            );
+            return;
+          }
+          const { setTelegramReadsAllGroupMessages } = await import("./bot-settings.js");
+          await setTelegramReadsAllGroupMessages({ token, readAll, connection });
+          runtime.log(
+            `Telegram privacy mode is now ${readAll ? "off" : "on"} for ${botName}. If group messages do not follow the change, remove and re-add the bot.`,
+          );
+        },
+      });
     }
     return { cfg: next };
   },

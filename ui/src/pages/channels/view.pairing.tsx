@@ -14,6 +14,7 @@ import {
   SettingsSection,
   SettingsStatus,
 } from "../../components/solid/settings-ui.tsx";
+import { reefDeclineApproval } from "../../lib/channels/index.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ChannelRefresh } from "./view.shared.tsx";
@@ -84,6 +85,7 @@ function renderFilters(props: ChannelsProps) {
 function PairingRequest(props: ChannelsProps & { request: ChannelsPairingRequest }) {
   const request = () => props.request;
   const reef = () => request().channel === "reef";
+  const decline = () => reefDeclineApproval(props.channels, request());
   const metadata = createMemo(() => (reef() ? [] : Object.entries(request().metadata ?? {})));
   return (
     <div
@@ -117,7 +119,7 @@ function PairingRequest(props: ChannelsProps & { request: ChannelsPairingRequest
                   !props.canManagePairing
                 }
                 aria-label={
-                  reef() && props.canAdmin && action === "dismiss"
+                  decline() && action === "dismiss"
                     ? t("channels.reef.declineTitle", { peer: request().senderId })
                     : t(`channels.pairing.${action}Aria`, {
                         sender: request().senderId,
@@ -135,7 +137,7 @@ function PairingRequest(props: ChannelsProps & { request: ChannelsPairingRequest
                   props.channels.pairingBusy?.action === action &&
                     props.channels.pairingBusy.requestId === request().requestId
                     ? "common.loading"
-                    : reef() && props.canAdmin && action === "dismiss"
+                    : decline() && action === "dismiss"
                       ? "channels.reef.decline"
                       : `channels.pairing.${action}`,
                 )}
@@ -365,7 +367,9 @@ function PairingPromptContent(params: {
   const approving = () => params.prompt.kind === "approve";
   const ownerMissing = () =>
     params.props.channels.pairingSnapshot?.commandOwnerConfigured === false;
-  const reef = () => request().channel === "reef" && (approving() || params.props.canAdmin);
+  const reef = () =>
+    request().channel === "reef" &&
+    (approving() || reefDeclineApproval(params.props.channels, request()));
   const offerOptions = () => approving() && !reef();
   const dialogTitle = () =>
     reef()

@@ -50,6 +50,21 @@ function registerReefFullRuntime(api: OpenClawPluginApi): void {
     admin,
   );
   api.registerGatewayMethod(
+    "reef.friend.decline",
+    async ({ params, signal }) => {
+      const { getActiveReef } = await import("./src/runtime.js");
+      const { friends } = getActiveReef();
+      const approval = typeof params.approval === "string" ? params.approval : "";
+      const request = friends.trust.parsePairingApproval(approval);
+      if (!request) {
+        throw new Error("Invalid Reef friend request");
+      }
+      await friends.remove(request.peer, () => signal?.throwIfAborted(), approval);
+      return { declined: true };
+    },
+    admin,
+  );
+  api.registerGatewayMethod(
     "reef.friends.list",
     async ({ context }) => {
       const { getActiveReef } = await import("./src/runtime.js");
@@ -129,13 +144,23 @@ function registerReefFullRuntime(api: OpenClawPluginApi): void {
       if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id) || typeof approved !== "boolean") {
         throw new Error("Invalid Reef review");
       }
-      const decision = await getActiveReef().reviews.decide(
-        id,
-        approved,
-        () => signal?.throwIfAborted(),
-        true,
-      );
-      return { decided: Boolean(decision) };
+      const { ReefReviewSendError } = await import("./src/flow.js");
+      const { reviews, flow } = getActiveReef();
+      try {
+        const decision = await flow.decideReview(
+          id,
+          approved,
+          () => signal?.throwIfAborted(),
+          true,
+        );
+        return { decided: Boolean(decision) };
+      } catch (error) {
+        if (!(error instanceof ReefReviewSendError)) {
+          throw error;
+        }
+        const receipt = await reviews.observeDecision(id);
+        return { decided: receipt.value !== "pending", error: error.message };
+      }
     },
     admin,
   );

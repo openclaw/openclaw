@@ -460,6 +460,29 @@ describe("channels controller DM pairing", () => {
     ],
   };
 
+  it("keeps reviews and friend requests visible when either refresh fails", async () => {
+    const review = { id: "held", peer: "mira", direction: "outbound", reason: "Private details" };
+    let unavailable = "channels.pairing.list";
+    const { channels, update } = createHarness(async (method) => {
+      if (method === unavailable) {
+        throw new Error("offline");
+      }
+      return method === "reef.reviews.list" ? [review] : pendingPairing;
+    });
+    update({
+      hello: {
+        auth: { role: "operator", scopes: ["operator.admin"] },
+        features: { methods: ["reef.reviews.list"] },
+      },
+    });
+    await channels.refreshPairing({ background: true });
+    expect(channels.state.reefReviews).toEqual([review]);
+    unavailable = "reef.reviews.list";
+    await channels.refreshPairing({ background: true });
+    expect(channels.state.pairingSnapshot).toEqual(pendingPairing);
+    expect(channels.state.reefReviews).toEqual([review]);
+  });
+
   it("does not bring back a handled Reef review from an older list or a different account", async () => {
     const review = { id: "held", peer: "mira", direction: "outbound", reason: "Private details" };
     const late = Promise.withResolvers<(typeof review)[]>();
@@ -469,7 +492,7 @@ describe("channels controller DM pairing", () => {
         return ++reads === 2 ? late.promise : [review];
       }
       if (method === "reef.reviews.decide") {
-        return { decided: true };
+        return reads === 1 ? { decided: false, error: "Retry approval" } : { decided: true };
       }
       return emptyPairing;
     });
@@ -480,6 +503,10 @@ describe("channels controller DM pairing", () => {
       },
     });
     await channels.refreshPairing();
+    expect(channels.state.reefReviews).toEqual([review]);
+    await expect(channels.decideReefReview(review.id, true)).resolves.toMatchObject({
+      error: "Retry approval",
+    });
     expect(channels.state.reefReviews).toEqual([review]);
     const refresh = channels.refreshPairing();
     await channels.decideReefReview(review.id, false);

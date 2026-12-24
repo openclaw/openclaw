@@ -459,6 +459,10 @@ function normalizeRoutePeer(peer: RoutePeer | null | undefined): RoutePeer | nul
     : null;
 }
 
+export function resolveChannelDmScope(cfg: OpenClawConfig, channel: string): DmScope {
+  return cfg.session?.dmScope ?? (channel === "reef" ? "per-channel-peer" : "main");
+}
+
 export function resolveAgentRoute(input: ResolveAgentRouteInput): ResolvedAgentRoute {
   const channel = normalizeLowercaseStringOrEmpty(input.channel);
   const defaultAgentId = normalizeLowercaseStringOrEmpty(input.defaultAgentId);
@@ -467,10 +471,7 @@ export function resolveAgentRoute(input: ResolveAgentRouteInput): ResolvedAgentR
   const guildId = normalizeRouteBindingId(input.guildId);
   const teamId = normalizeRouteBindingId(input.teamId);
   const memberRoleIds = input.memberRoleIds ?? [];
-  const dmScope =
-    input.dmScope ??
-    input.cfg.session?.dmScope ??
-    (channel === "reef" ? "per-channel-peer" : "main");
+  const dmScope = input.dmScope ?? resolveChannelDmScope(input.cfg, channel);
   const groupScope = input.groupScope ?? input.cfg.session?.groupScope ?? "per-group";
   const identityLinks = input.cfg.session?.identityLinks;
   const shouldLogDebug = shouldLogVerbose();

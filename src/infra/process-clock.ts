@@ -14,3 +14,18 @@ export function readProcessClockNs(): bigint {
   wallMs = now;
   return BigInt(now) * 1_000_000n + tick;
 }
+
+const MAX_CLOCK_DRIFT_MS = 2;
+let offsetMs = 0;
+
+export function readProcessTimeMs(): number {
+  const threadMs = performance.now();
+  if (threadsShareHostClock) {
+    return threadMs;
+  }
+  const currentOffsetMs = readWallMs() - threadMs;
+  if (Math.abs(currentOffsetMs - offsetMs) > MAX_CLOCK_DRIFT_MS) {
+    offsetMs = currentOffsetMs;
+  }
+  return threadMs + offsetMs;
+}

@@ -1,6 +1,9 @@
 {
   "id": "duckduckgo",
   "categories": ["web"],
+  "homepage": "https://duckduckgo.com/",
+  "privacyPolicyUrl": "https://duckduckgo.com/privacy",
+  "termsOfServiceUrl": "https://duckduckgo.com/terms",
   "activation": {
     "onStartup": false
   },

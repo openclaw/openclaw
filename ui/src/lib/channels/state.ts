@@ -19,6 +19,8 @@ export type ReefReview = {
 };
 
 export type ChannelsState = {
+  reefFriendsAvailable?: boolean;
+  canDeclineReef?: boolean;
   reefReviews?: ReefReview[];
   configEdits: SettingsDrafts<readonly ChannelConfigEdit[]>["edits"];
   configEditBases: SettingsDrafts<readonly ChannelConfigBase[]>["bases"];

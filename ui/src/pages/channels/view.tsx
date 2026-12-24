@@ -188,9 +188,11 @@ export function ChannelsView(props: ChannelsProps) {
           when={
             props.canAdmin &&
             props.channels.connected &&
-            props.channels.pairingSnapshot?.accounts.some(
-              (account) => account.channel === "reef",
-            ) &&
+            props.channels.reefFriendsAvailable &&
+            (Boolean(props.channels.reefReviews?.length) ||
+              props.channels.pairingSnapshot?.accounts.some(
+                (account) => account.channel === "reef",
+              )) &&
             props.channels.client
           }
           keyed

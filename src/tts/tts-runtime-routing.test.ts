@@ -276,6 +276,44 @@ describe("TTS runtime native voice-note routing", () => {
     },
   );
 
+  it("uses persona provider aliases while keeping canonical bindings and fail policy", async () => {
+    installSpeechProviders([createMockSpeechProvider("mock", { aliases: ["mock-alias"] })]);
+    const bindings: Record<string, Record<string, unknown>> = {
+      "mock-alias": { speakerVoice: "alias-voice" },
+    };
+    const cfg: OpenClawConfig = {
+      tts: {
+        persona: "narrator",
+        personas: {
+          narrator: { provider: "mock-alias", fallbackPolicy: "fail", providers: bindings },
+        },
+      },
+    };
+    const speak = () => synthesizeSpeech({ text: "Hello", cfg, disableFallback: true });
+
+    expect(await speak()).toMatchObject({ success: true, provider: "mock" });
+    expect(requireFirstSynthesisRequest("alias persona").providerConfig.speakerVoice).toBe(
+      "alias-voice",
+    );
+
+    synthesizeMock.mockClear();
+    bindings.mock = { speakerVoice: "canonical-voice" };
+    expect(await speak()).toMatchObject({ success: true, provider: "mock" });
+    expect(requireFirstSynthesisRequest("canonical persona").providerConfig.speakerVoice).toBe(
+      "canonical-voice",
+    );
+
+    synthesizeMock.mockClear();
+    delete bindings.mock;
+    delete bindings["mock-alias"];
+    bindings.unrelated = { speakerVoice: "unrelated-voice" };
+    expect(await speak()).toMatchObject({
+      success: false,
+      attempts: [{ provider: "mock", outcome: "skipped", personaBinding: "missing" }],
+    });
+    expect(synthesizeMock).not.toHaveBeenCalled();
+  });
+
   it.each<{
     pinSource: string;
     primary: string | undefined;

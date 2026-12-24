@@ -187,11 +187,6 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
         ? entry.trim()
         : (normalizeReefTarget(entry) ?? entry.trim().toLowerCase()),
     resolveApprovalStoreEntry: ({ meta }) => meta?.reefApproval ?? null,
-    onDismiss: async ({ id, meta, assertCurrent }) => {
-      if (meta?.reefApproval) {
-        await getActiveReef().friends.remove(id, assertCurrent, meta.reefApproval);
-      }
-    },
     notifyApproval: async ({ id }) => {
       const active = getActiveReef();
       await active.friends.reconcile();

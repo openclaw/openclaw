@@ -73,7 +73,9 @@ describe("resolveOutboundSessionRoute", () => {
       artifactBasename: "channel-plugin-api.ts",
     });
     const cfg: OpenClawConfig = {
+      agents: { entries: { main: {}, other: {} } },
       bindings: [
+        { agentId: "other", match: { channel: "reef", peer: { kind: "direct", id: "leo" } } },
         {
           agentId: "main",
           match: { channel: "reef", peer: { kind: "direct", id: "finn" } },

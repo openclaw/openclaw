@@ -18,6 +18,7 @@ import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   extractErrorHttpStatus,
   extractLeadingHttpStatus,
+  formatGatewayCredentialError,
   formatProviderRefusalText,
   formatRawAssistantErrorForUi,
   formatRoleOrderingError,
@@ -76,7 +77,7 @@ const TOOL_REPEAT_LIMIT_FALLBACK =
 const sandboxToolPolicyAuditMessages = new WeakSet<AssistantHistoryMessage>();
 export const GENERIC_ASSISTANT_ERROR_TEXT = "LLM request failed.";
 export const SYNTHESIZED_TIMEOUT_ERROR_TEXT = "LLM request timed out.";
-const MODEL_NOT_FOUND_USER_TEXT =
+export const MODEL_NOT_FOUND_USER_TEXT =
   "This model was not found. Choose another model in the OpenClaw app.";
 const RUNTIME_FAILURE_COPY: Partial<
   Record<ReturnType<typeof classifyProviderRuntimeFailureKind>, string>
@@ -281,7 +282,7 @@ export function formatAssistantErrorText(
   }
 
   if (isGenericProviderInternalError(raw)) {
-    return formatRawAssistantErrorForUi(raw);
+    return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
   const transportCopy = formatTransportErrorCopy(
@@ -292,7 +293,7 @@ export function formatAssistantErrorText(
   }
 
   if (isProviderCompletedErrorFinishReasonMessage(raw)) {
-    return formatRawAssistantErrorForUi(raw);
+    return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
   if (isTimeoutErrorMessage(raw) && !(facts?.status !== undefined && facts.status >= 500)) {
@@ -310,7 +311,7 @@ export function formatAssistantErrorText(
   }
 
   if (isRawApiErrorPayload(raw) || isLikelyHttpErrorText(raw)) {
-    return formatRawAssistantErrorForUi(raw);
+    return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
   if (isStreamingJsonParseError(raw)) {
@@ -398,6 +399,15 @@ export function formatUserFacingAssistantError(
   }
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {
     return { text: MODEL_REQUEST_POLICY_DENIED_TEXT };
+  }
+  const credentialCopy = formatGatewayCredentialError(
+    rawError,
+    msg.errorCode,
+    facts.status,
+    msg.errorBody,
+  );
+  if (!facts.storageFailure && credentialCopy) {
+    return { text: credentialCopy };
   }
   const owner = opts?.providerOwner;
   if (

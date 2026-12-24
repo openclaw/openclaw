@@ -18,6 +18,8 @@ function isIdleTranscript(input: BuildChatItemsProps): boolean {
     !input.queue?.length &&
     !input.pendingInputs?.length &&
     !input.guardianNotices?.length &&
+    // An older page can supply the saved receipt for the fallback in the retained tail.
+    !input.fallbackRunError &&
     !input.compactionStatus &&
     !input.subagentWait &&
     !input.runWorking &&

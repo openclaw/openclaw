@@ -4,6 +4,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import type { JsonSchema } from "../../components/config-form.shared.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { editChannelField } from "./channel-config-draft.ts";
@@ -298,6 +299,49 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
 });
 
 describe("ChannelsPage channel links", () => {
+  async function openReview(message?: string) {
+    const gateway = createGateway(["operator.admin"], {
+      "channels.pairing.list": () =>
+        pairingSnapshot({ accounts: [{ ...pairingAccount, channel: "reef" }], requests: [] }),
+      "reef.reviews.list": () => [{ id: "hold", direction: "outbound", peer: "mira" }],
+      "reef.reviews.get": () => ({ status: "pending", text: message }),
+      "reef.reviews.decide": vi
+        .fn()
+        .mockRejectedValueOnce(new Error("request timed out"))
+        .mockResolvedValueOnce({ decided: false, error: "Not sent. Try again." })
+        .mockResolvedValueOnce({ decided: true }),
+      "reef.friends.list": () => [],
+    });
+    gateway.emit({ hello: gatewayHelloForMethods(["reef.friends.list", "reef.reviews.list"]) });
+    const { context, router } = createContext(gateway);
+    await router.navigateLocation(
+      { pathname: "/channels", search: "", hash: "#channelsPage.reefReviews.hold" },
+      context,
+    );
+    const page = mountPage(context);
+    await waitForSolid(() =>
+      expect(page.textContent).toContain(message ?? "no longer available to send"),
+    );
+    return page.querySelector<HTMLElement>('[id="channelsPage.reefReviews.hold"]')!;
+  }
+
+  it("keeps a failed approval beside the held message until retry", async () => {
+    const card = await openReview("Meet at noon");
+    const error = () => text(card, '.settings-row__desc [role="alert"]');
+    profileButton(card, "Approve").click();
+    await waitForSolid(() => expect(error()).toContain("Couldn’t confirm"));
+    profileButton(card, "Approve").click();
+    await waitForSolid(() => expect(error()).toContain("Not sent"));
+    profileButton(card, "Approve").click();
+    await waitForSolid(() => expect(card.parentElement).toBeNull());
+  });
+
+  it("offers denial instead of endless retries when the held message is gone", async () => {
+    const card = await openReview();
+    expect(profileButton(card, "Approve").disabled).toBe(true);
+    expect(profileButton(card, "Deny").disabled).toBe(false);
+  });
+
   it("keeps a newer selection when a Reef chat finishes opening", async () => {
     const key = "agent:main:reef:direct:mira";
     const pending = createDeferred<string>();
@@ -310,7 +354,7 @@ describe("ChannelsPage channel links", () => {
         }),
       "reef.friends.list": () => [{ peer: "mira", chat: { key, agentId: "main", shared: false } }],
     });
-    const { context, router } = createContext(gateway);
+    const { context, router, channels } = createContext(gateway);
     Object.assign(context, {
       sessions: { state: {}, create },
       agents: { state: {} },
@@ -319,6 +363,11 @@ describe("ChannelsPage channel links", () => {
     Object.assign(gateway, { setSessionKey: vi.fn() });
     await router.navigateLocation({ pathname: "/channels", search: "", hash: "" }, context);
     const page = mountPage(context);
+    await waitForSolid(() => expect(channels.state.pairingSnapshot).toBeTruthy());
+    expect(page.textContent).not.toContain("Create invite link");
+    gateway.emit({
+      hello: gatewayHelloForMethods(["reef.friends.list"], ["operator.admin", "operator.read"]),
+    });
     await waitForSolid(() => expect(page.textContent).toContain("Open chat"));
     profileButton(page, "Open chat").click();
     expect(create).toHaveBeenCalledOnce();

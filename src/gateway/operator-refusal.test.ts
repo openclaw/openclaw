@@ -24,7 +24,7 @@ const SENTENCES = {
   "owner-only":
     "OpenClaw did not start this request. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it.",
   "session-owner-required":
-    "OpenClaw did not start this request. This worker request needs the chat owner’s authorization. Ask the owner to send the request directly in their top-level chat with the trusted agent. Omit the user field.",
+    "OpenClaw did not start this request. This request is not from the owner's trusted agent to one of its independent workers. Send to a worker this agent started, with mode followup or steer. Omit the user field.",
   "channel-unverified":
     "OpenClaw did not start this request. This channel cannot confirm who you are. Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
   "agent-not-in-role":

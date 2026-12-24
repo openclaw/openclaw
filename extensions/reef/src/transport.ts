@@ -142,13 +142,13 @@ export class ReefTransportClient {
     code?: string | { invite: string },
     signal?: AbortSignal,
   ): Promise<{ status: string }> {
-    const invite = typeof code === "object" ? code.invite : undefined;
+    const proof = typeof code === "string" ? (code ? { code } : undefined) : code;
     return this.signed(
       "POST",
       "/v1/friends/request",
-      typeof code === "object" ? { to, invite } : code ? { to, code } : { to },
+      { to, ...proof },
       signal,
-      typeof code === "string" ? [code] : invite ? [invite] : [],
+      proof ? Object.values(proof) : [],
     );
   }
   async respondFriend(
