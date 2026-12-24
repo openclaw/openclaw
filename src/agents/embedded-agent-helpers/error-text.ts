@@ -16,6 +16,7 @@ import { redactSensitiveText } from "../../logging/redact.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
+  captureApiRejection,
   extractErrorHttpStatus,
   extractLeadingHttpStatus,
   formatGatewayCredentialError,
@@ -47,7 +48,6 @@ import {
   isProviderCompletedErrorFinishReasonMessage,
   isTimeoutErrorMessage,
 } from "../failover/classify.js";
-import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import { resolveExecutionApprovalFailureMessage } from "../failover/message-patterns.js";
 import { classifySpecificProviderAccessFailure } from "../failover/provider-access-failure.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
@@ -71,6 +71,7 @@ import {
 } from "../sandbox/runtime-status.js";
 import { buildAssistantFailoverSignal } from "./assistant-message-failures.js";
 import { classifyProviderRuntimeFailureKind } from "./provider-runtime-failure.js";
+import { readThinkingRejection } from "./thinking-rejection.js";
 const log = createSubsystemLogger("errors");
 const TOOL_REPEAT_LIMIT_FALLBACK =
   "OpenClaw stopped this turn: the model repeated the same tool call too many times. Send a new message to continue.";
@@ -241,7 +242,7 @@ export function formatAssistantErrorText(
   if (failoverReason === "context_overflow") {
     return CONTEXT_OVERFLOW_ERROR_MESSAGE;
   }
-  if (isReasoningConstraintErrorMessage(raw)) {
+  if (readThinkingRejection(captureApiRejection(raw, msg))?.requiresReasoning) {
     return (
       "Reasoning is required for this model endpoint. " +
       "Use /think minimal (or any non-off level) and try again."

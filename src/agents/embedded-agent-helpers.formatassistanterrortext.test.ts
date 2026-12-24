@@ -160,6 +160,38 @@ describe("formatAssistantErrorText", () => {
     );
     expect(formatAssistantErrorText(msg)).toContain("Context overflow");
   });
+  it.each([
+    "Reasoning summaries cannot be disabled",
+    "Reasoning summaries cannot be disabled for models with reasoning effort enabled",
+  ])("does not suggest changing effort for a mandatory summary (%s)", (message) => {
+    const result = formatAssistantErrorText(makeAssistantError("400 " + message));
+    expect(result).toContain(message);
+    expect(result).not.toContain("/think minimal");
+  });
+
+  it.each(["400 ", "OpenAI API error (400): "])(
+    "uses the rejected field with a separate diagnostic (%s)",
+    (prefix) => {
+      const message = "Reasoning is required.";
+      const render = (param: string) =>
+        formatAssistantErrorText({
+          ...makeAssistantError(prefix + message),
+          errorBody: JSON.stringify({ message, param }),
+        });
+      expect(render("reasoning.summary")).not.toContain("/think minimal");
+      expect(render("reasoning.effort")).toContain("/think minimal");
+    },
+  );
+
+  it("keeps a projected server error out of effort advice when its body is truncated", () => {
+    const result = formatAssistantErrorText({
+      ...makeAssistantError("400 Reasoning is required."),
+      errorBody: '{"message":"Reasoning is required.", ... [truncated]',
+      errorCode: "server_error",
+    });
+    expect(result).not.toContain("/think minimal");
+  });
+
   it("returns a reasoning-required message for mandatory reasoning endpoint errors", () => {
     const msg = makeAssistantError(
       "400 Reasoning is mandatory for this endpoint and cannot be disabled.",
