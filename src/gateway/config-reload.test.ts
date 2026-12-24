@@ -52,6 +52,7 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import { normalizeAccountId } from "../routing/account-id.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
@@ -587,6 +588,39 @@ describe("buildGatewayReloadPlan", () => {
       new Map<ChannelKind, Set<string>>(accounts.length ? [["mattermost", new Set(accounts)]] : []),
     );
     expect(isNoopGatewayReloadPlan(plan)).toBe(false);
+  });
+
+  it.each([
+    { key: "My Team", accountId: (id: string) => id, accounts: ["My Team"] },
+    { key: "My Team", accountId: normalizeAccountId, accounts: ["my-team"] },
+    { key: "op", accountId: normalizeAccountId, accounts: ["op"] },
+    { key: "Ops.EU", accountId: normalizeAccountId, accounts: ["ops-eu"] },
+    { key: "ops.EU", accountId: normalizeAccountId, accounts: [] },
+    { key: "Default", accountId: normalizeAccountId, accounts: [] },
+  ])("restarts accounts $accounts when the account saved as $key changes", (testCase) => {
+    const { key, accountId, accounts } = testCase;
+    const plugin: ChannelPlugin = {
+      ...mattermostPlugin,
+      config: {
+        ...mattermostPlugin.config,
+        listAccountIds: (cfg) =>
+          Object.keys(cfg.channels?.mattermost?.accounts ?? {}).map((id) => accountId(id)),
+      },
+    };
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "mattermost", plugin, source: "test" }]),
+    );
+    const configWithName = (name: string): OpenClawConfig => ({
+      channels: { mattermost: { accounts: { ops: { name: "ops" }, [key]: { name } } } },
+    });
+    const candidateConfig = configWithName("new");
+    const plan = buildGatewayReloadPlan(diffConfigPaths(configWithName("old"), candidateConfig), {
+      candidateConfig,
+    });
+    expect(plan.restartChannels).toEqual(new Set(accounts.length ? [] : ["mattermost"]));
+    expect(plan.restartChannelAccounts).toEqual(
+      new Map(accounts.length ? [["mattermost", new Set(accounts)]] : []),
+    );
   });
 
   it.each([

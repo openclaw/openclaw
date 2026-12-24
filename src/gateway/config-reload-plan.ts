@@ -8,7 +8,7 @@ import { artifactKey, PLUGIN_INSTALL_TIMESTAMP_KEYS } from "../plugins/installs.
 import type { PluginLifecycleReason } from "../plugins/lifecycle.js";
 import { listOfficialExternalChannelEnvVars } from "../plugins/official-external-plugin-catalog.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../plugins/runtime.js";
-import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
+import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
 import { isPlainObject } from "../utils.js";
 import { canHotReloadGatewayAuthCredentials } from "./auth-resolve.js";
 import { haveSameOperatorRoleSourcePolicies } from "./operator-role-source-policy.js";
@@ -575,24 +575,31 @@ function extractAccountIdFromPath(channel: ChannelId, path: string): string | nu
   return id && id !== DEFAULT_ACCOUNT_ID ? id : null;
 }
 
-function isInspectableChannelAccount(params: {
+function resolveInspectableAccountId(params: {
   plugin: ChannelPlugin;
-  accountId: string;
+  accountKey: string;
   config: OpenClawConfig;
-}): boolean {
+}): string | null {
   try {
-    if (!params.plugin.config.listAccountIds(params.config).includes(params.accountId)) {
-      return false;
+    const accountIds = params.plugin.config.listAccountIds(params.config);
+    const savedKeys = Object.keys(
+      params.config.channels?.[params.plugin.id]?.accounts ?? {},
+    ).filter((key) => `${key}.`.startsWith(`${params.accountKey}.`));
+    const accountId = [params.accountKey, ...savedKeys.map((key) => normalizeAccountId(key))].find(
+      (id) => accountIds.includes(id),
+    );
+    if (!accountId || accountId === DEFAULT_ACCOUNT_ID || savedKeys.length > 1) {
+      return null;
     }
     if (!params.plugin.config.inspectAccount && params.plugin.config.resolveAccountAsync) {
-      return false;
+      return null;
     }
     const inspectAccount =
       params.plugin.config.inspectAccount ?? params.plugin.config.resolveAccount;
-    inspectAccount(params.config, params.accountId);
-    return true;
+    inspectAccount(params.config, accountId);
+    return accountId;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -701,12 +708,12 @@ export function buildGatewayReloadPlan(
       }
     }
     for (const plugin of rule?.channels ?? []) {
-      const accountId = rule?.accountScoped ? extractAccountIdFromPath(plugin.id, path) : null;
-      if (
-        accountId === null ||
-        (options.candidateConfig &&
-          !isInspectableChannelAccount({ plugin, accountId, config: options.candidateConfig }))
-      ) {
+      const accountKey = rule?.accountScoped ? extractAccountIdFromPath(plugin.id, path) : null;
+      const accountId =
+        accountKey && options.candidateConfig
+          ? resolveInspectableAccountId({ plugin, accountKey, config: options.candidateConfig })
+          : accountKey;
+      if (accountId === null) {
         plan.restartChannels.add(plugin.id);
         continue;
       }
