@@ -63,18 +63,25 @@ The import also learns from past conversations enabled for Memory search or
 **Remember across conversations**. Private-only recall imports only private
 conversations, never group chats or channels. Each agent’s model reviews the
 selected sources and saves what it learns in Knowledge. The import uses the
-chat-history Scribe’s saved positions instead of learning the same earlier
-messages again. It still reviews newer messages, unread chats and messages whose
-time is unknown. Disabled history and excluded or forgotten content are skipped,
-including after a restart. The import
-finishes only after each remaining selected note and conversation is imported or
-reviewed with nothing to save.
+chat-history Scribe’s saved positions for current conversations instead of
+learning the same earlier messages again. It still reviews newer messages, unread
+chats and messages whose time is unknown. Older retained conversation windows and
+archives are reviewed in full because their coverage is unknown; this can repeat
+facts already learned. Disabled history and excluded or forgotten content are
+skipped, including after a restart, except for an interrupted save described below.
+The import finishes only after each remaining selected note and conversation is
+imported or reviewed with nothing to save.
 
 Check each agent’s progress in **Settings → Memory → Overview** or **Knowledge**.
 If an import fails, the other agents continue. Knowledge stays on and may
 have only some of your memories. Your original files stay in place.
 Choose **Retry** to finish the failed imports or **Switch back to Memory Core**
 to search the originals again. Switching back keeps the facts already copied.
+
+If a history save was interrupted, excluding its source or turning history off
+before it resumes can block Knowledge reads and writes. Re-enable that source or
+history and choose **Retry** to finish the pending save; this does not cancel it.
+Recovery after permanently forgetting the source has not been verified.
 
 To switch without importing, select Knowledge for the memory slot in your configuration:
 

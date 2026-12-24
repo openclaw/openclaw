@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { memoryFixture, useTestTempDirs } from "../extensions/knowledge/test-api.js";
 import { resolveSessionTranscriptsDirForAgent } from "../src/config/sessions/paths.js";
+import { persistSessionTranscriptTurn } from "../src/config/sessions/session-accessor.js";
 import { withMemoryOperatorRequest } from "../src/gateway/server-methods/memory-provider.test-support.js";
 import { sessionPathForFile } from "../src/plugin-sdk/memory-core-host-engine-sessions.js";
 import {
@@ -14,6 +16,7 @@ import {
   AUDIENCE_CHILD_KEY,
   childMemoryContext,
   withChildAudience,
+  type ChildLineage,
 } from "../src/plugins/memory-provider-runtime.audience.test-support.js";
 
 const tempDirs = useTestTempDirs();
@@ -28,6 +31,23 @@ type Fragment = {
   text: string;
 };
 type Prompt = { fragments: Fragment[] };
+
+async function historyFixture({ audience, child }: Pick<ChildLineage, "audience" | "child">) {
+  const f = await memoryFixture(tempDirs);
+  Object.assign(
+    f.api.runtime.state,
+    createPluginStateRuntimeStores("knowledge", f.tool.tool.assertInvocationCurrent),
+  );
+  const currentConfig = f.api.runtime.config.current;
+  f.api.runtime.config.current = () => ({ ...currentConfig({ clone: true }), ...cfg });
+  f.setAudience(audience);
+  Object.assign(f.tool.tool, {
+    sessionKey: AUDIENCE_CHILD_KEY,
+    sessionId: child.sessionId,
+    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["sessions"] } },
+  });
+  return f;
+}
 
 it("retains rendered history provenance across reopen and missing-timestamp append without relearning (fake LLM control-flow proof)", () =>
   withChildAudience(true, async ({ audience, root, child }) => {
@@ -78,19 +98,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
       })),
     );
 
-    const f = await memoryFixture(tempDirs);
-    Object.assign(
-      f.api.runtime.state,
-      createPluginStateRuntimeStores("knowledge", f.tool.tool.assertInvocationCurrent),
-    );
-    const currentConfig = f.api.runtime.config.current;
-    f.api.runtime.config.current = () => ({ ...currentConfig({ clone: true }), ...cfg });
-    f.setAudience(audience);
-    Object.assign(f.tool.tool, {
-      sessionKey: AUDIENCE_CHILD_KEY,
-      sessionId: child.sessionId,
-      toolBindings: { knowledge_scribe: { kind: "memory", sources: ["sessions"] } },
-    });
+    const f = await historyFixture({ audience, child });
     let calls = 0;
     const complete = vi.fn<typeof f.api.runtime.llm.complete>(async (input) => {
       if (++calls === 2) {
@@ -230,5 +238,71 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
     } finally {
       reader.close();
       await live.stop();
+    }
+  }));
+
+it("imports unread retained windows without relearning the current window's covered messages", () =>
+  withChildAudience(true, async ({ audience, root, child, write, storePath }) => {
+    const sessionKey = "agent:main:direct:rolled-history";
+    const through = Date.UTC(2026, 11, 20, 12, 0, 6);
+    for (const messages of [
+      [{ timestamp: through - 2000, content: "The retained supplier is Indigo Heron." }],
+      [
+        { timestamp: through, content: "The current studio is Ochre Harbor." },
+        { timestamp: through + 1000, content: "The latest rehearsal uses Marigold Pier." },
+      ],
+    ]) {
+      const sessionId = randomUUID();
+      write(sessionKey, {
+        ...root,
+        sessionId,
+        lifecycleRevision: randomUUID(),
+        updatedAt: through + 1000,
+      });
+      await persistSessionTranscriptTurn(
+        { agentId: "main", sessionId, sessionKey, storePath },
+        {
+          messages: messages.map((message) => ({ message: { role: "user", ...message } })),
+          touchSessionEntry: true,
+          updateMode: "none",
+        },
+      );
+    }
+    const f = await historyFixture({ audience, child });
+    const complete = vi.fn<typeof f.api.runtime.llm.complete>(async () => ({
+      text: JSON.stringify({ lessons: [] }),
+      provider: "fixture",
+      model: "fake-control-flow",
+      agentId: "main",
+      usage: {},
+      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+      audit: { caller: { kind: "plugin", id: "knowledge" } },
+      stopReason: "stop",
+    }));
+    f.api.runtime.llm.complete = complete;
+    try {
+      await f.service.save_page(
+        {
+          requestId: randomUUID(),
+          type: "note",
+          title: "Knowledge scribe checkpoint · Learn from conversations",
+          body: sessionKey + "\t" + new Date(through).toISOString() + "\n",
+        },
+        f.tool,
+      );
+      await withMemoryOperatorRequest(f.api.runtime.config.current({ clone: true }), () =>
+        f.service.memory_import_progress({ operation: "check" }, f.tool),
+      );
+      const learned = complete.mock.calls.flatMap(([input]) =>
+        (JSON.parse(input.messages[0]!.content) as Prompt).fragments.map(({ text }) => text),
+      );
+      expect(learned.toSorted()).toEqual([
+        "User: The latest rehearsal uses Marigold Pier.",
+        "User: The retained supplier is Indigo Heron.",
+      ]);
+    } finally {
+      for (const service of f.services) {
+        await service.stop?.();
+      }
     }
   }));

@@ -196,9 +196,6 @@ it("reads selected raw history without embedding secrets while honoring source s
           );
           for (const selectedPath of [sourcePath, earlierPath]) {
             const source = await reader.open(selectedPath);
-            expect(source?.conversation?.sessionKey).toBe(
-              selectedPath === sourcePath ? AUDIENCE_ROOT_KEY : earlierKey,
-            );
             const lines: string[] = [];
             await expect(
               source!.read(async (page) => {

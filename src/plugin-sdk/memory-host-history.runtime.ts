@@ -207,7 +207,7 @@ async function openHistorySources(params: MemoryHistoryOpenParams): Promise<Memo
         }
       };
       return {
-        ...(source.sessionKey
+        ...(source.artifactKind === "active-session" && source.sessionKey
           ? { conversation: { sessionKey: source.sessionKey, updatedAt: source.updatedAtMs } }
           : {}),
         reference: Object.freeze({
