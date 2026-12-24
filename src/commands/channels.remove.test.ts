@@ -360,6 +360,22 @@ describe("channelsRemoveCommand", () => {
 
     vi.stubEnv("OPENCLAW_PROFILE", "default");
     terminalMocks.isTerminalInteractive.mockReturnValue(false);
+    prompterMocks.intro.mockClear();
+    await channelsRemoveCommand({}, runtime, { hasFlags: false });
+    expect(prompterMocks.intro).not.toHaveBeenCalled();
+    expect(prompterMocks.select).not.toHaveBeenCalled();
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+    expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+    const wizardRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(wizardRefusal).toContain("requires a TTY");
+    expect(wizardRefusal).toContain("openclaw --profile default channels list");
+    expect(wizardRefusal).toContain(
+      "openclaw --profile default channels remove --channel <id> --account <id> --delete",
+    );
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
     await channelsRemoveCommand({ channel: "external-chat", agent: "main" }, runtime, {
       hasFlags: true,
     });

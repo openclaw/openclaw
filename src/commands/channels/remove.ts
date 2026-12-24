@@ -71,6 +71,13 @@ export async function channelsRemoveCommand(
       const deleteConfig = Boolean(opts.delete);
 
       if (useWizard && prompter) {
+        if (!isTerminalInteractive()) {
+          runtime.error(
+            `Removing a channel account interactively requires a TTY. Run ${formatRecoveryCommand("openclaw channels list")} to find the channel and account, then run ${formatRecoveryCommand("openclaw channels remove --channel <id> --account <id> --delete")} to remove it non-interactively.`,
+          );
+          runtime.exit(1);
+          return;
+        }
         await prompter.intro("Remove channel account");
         const readOnlyPlugins = await listReadOnlyChannelPluginsForConfigAsync(cfg, {
           includeSetupFallbackPlugins: true,
