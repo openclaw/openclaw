@@ -188,7 +188,10 @@ export async function resolvePluginIconSources(params: {
   if (isInstalledClawHubBundle(installed)) {
     const legacy = resolveLegacyInstalledClawHubRelease(installed);
     const release = legacy ? preparedRelease(legacy) : readInstalledClawHubPresentation(installed);
-    if (legacy && !release) {
+    const verifiedVersion =
+      release?.version ??
+      (installRecord?.clawhubBundleManifestVersion !== undefined ? legacy?.version : undefined);
+    if (legacy && !verifiedVersion) {
       return [
         {
           kind: "clawhub",
@@ -209,8 +212,9 @@ export async function resolvePluginIconSources(params: {
       });
     }
     const packageArt =
-      (release || (!installRecord?.integrity && !installRecord?.clawhubReleasePresentation)) &&
-      installedPackageArtSource(installRecord, release?.version);
+      (verifiedVersion ||
+        (!installRecord?.integrity && !installRecord?.clawhubReleasePresentation)) &&
+      installedPackageArtSource(installRecord, verifiedVersion);
     if (packageArt) {
       candidates.push(packageArt);
     }

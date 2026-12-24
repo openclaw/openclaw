@@ -931,7 +931,8 @@ export async function installPluginFromClawHub(
         clawhubPackage: canonicalPackageName,
         clawhubFamily,
         clawhubChannel: pkg.channel,
-        ...(clawhubFamily === "bundle-plugin" && manifestVersion !== resolvedVersion
+        // Presence distinguishes the selected registry release from a legacy version hint.
+        ...(clawhubFamily === "bundle-plugin"
           ? { clawhubBundleManifestVersion: manifestVersion ?? null }
           : {}),
         ...(presentation ? { clawhubReleasePresentation: presentation } : {}),

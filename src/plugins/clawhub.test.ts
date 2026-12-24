@@ -217,6 +217,42 @@ beforeEach(() => {
   );
 });
 
+it.each(["offline", "empty"])(
+  "records the selected release for an unpinned bundle when presentation is %s",
+  async (scenario) => {
+    const version = "1.2.3";
+    mocks.latestVersion.mockReturnValue(version);
+    mockPackage({ family: "bundle-plugin", latestVersion: version });
+    mocks.fetchArtifact.mockResolvedValue({
+      version: { version, compatibility: {}, sha256hash: DEMO_ARCHIVE_SHA256 },
+    });
+    if (scenario === "offline") {
+      mocks.fetchVersion.mockRejectedValue(new Error("offline"));
+    } else {
+      mocks.fetchVersion.mockResolvedValue({
+        package: { name: "demo", family: "bundle-plugin" },
+        version: { version },
+      });
+    }
+    mocks.installArchive.mockResolvedValue({
+      ok: true,
+      pluginId: "demo",
+      targetDir: "/tmp/demo",
+      version,
+      artifactInspection: { format: "cursor", mapped: [], unavailable: [] },
+    });
+    const result = expectInstallSuccess(await installDemo());
+    expect(result.clawhub).toMatchObject({
+      clawhubPackage: "demo",
+      clawhubFamily: "bundle-plugin",
+      version,
+      clawhubBundleManifestVersion: version,
+      integrity: DEMO_ARCHIVE_INTEGRITY,
+    });
+    expect(result.clawhub.clawhubReleasePresentation).toBeUndefined();
+  },
+);
+
 it.each(["available", "offline", "wrong-version", "wrong-package"])(
   "installs a pinned bundle independently of presentation availability: %s",
   async (scenario) => {

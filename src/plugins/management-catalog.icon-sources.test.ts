@@ -87,6 +87,22 @@ it("uses the owned exact release URL with the installed file as fallback without
   expect(catalog.loadConfiguredHostedOfficialExternalPluginCatalogEntries).not.toHaveBeenCalled();
 });
 
+it("uses the recorded bundle version for package art without a presentation or history scan", async () => {
+  const fresh = {
+    ...receipt,
+    integrity: "a".repeat(64),
+    clawhubReleasePresentation: undefined,
+    clawhubBundleManifestVersion: version,
+  };
+  expect(await sources(fresh, { file: false })).toEqual([
+    { kind: "clawhub", baseUrl, packageName, verifiedVersion: version },
+  ]);
+  expect(await sources(fresh, { file: false, version: "2.0.0" })).toEqual([]);
+  expect(
+    await sources({ ...fresh, spec: `clawhub:${packageName}@2.0.0` }, { file: false }),
+  ).toEqual([]);
+});
+
 it("retains the installed file and offers only the recorded release for a legacy receipt", async () => {
   const integrity = "a".repeat(64);
   const legacy = { ...receipt, integrity, clawhubReleasePresentation: undefined };
