@@ -1,4 +1,13 @@
-import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Match,
+  onSettled,
+  Show,
+  Switch,
+} from "solid-js";
 import { isSessionRouteId, pathForAgentPanel } from "../app-route-paths.ts";
 import { togglePinnedAgent } from "../app/bootstrap-navigation-preferences.ts";
 import { registerAgentsHomeEnglish } from "../i18n/locales/en-agents-home.ts";
@@ -18,17 +27,18 @@ import { renderSessionListFrame } from "./app-sidebar-session-list-render.tsx";
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import { renderSessionSection as SessionSection } from "./app-sidebar-session-section-render.tsx";
+import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import "../styles/sidebar-pinned-agents.css";
 import { createSidebarRosterWindow } from "./sidebar-roster-window.tsx";
-import { Icon } from "./solid/icon.tsx";
+import { Icon, sessionIcon } from "./solid/icon.tsx";
 import { AgentIdentityAvatar } from "./solid/identity-avatar.tsx";
 import { pointMenuTriggerAttributes } from "./solid/menu-trigger.tsx";
 import { Menu, type MenuEntry } from "./solid/menu.tsx";
 import {
+  SessionAttentionIcon,
   SessionGlyph,
-  TeamSessionSlots,
   sessionRunVisibility,
-  type TeamSessionSlotsProps,
+  summarizeTeamSessionSlots,
 } from "./solid/session-presentation.tsx";
 import "../styles/sidebar-agent-roster.css";
 
@@ -36,6 +46,48 @@ registerEnglishCatalog(registerAgentsHomeEnglish);
 type RosterHost = AppSidebarRenderHost & SessionListHost;
 type AgentMenuCard = { id: string; name: string };
 type AgentContextMenu = { id: string; x: number; y: number; anchor: HTMLElement | null };
+
+export function TeamSessionSlots(props: {
+  rows: readonly SidebarRecentSession[];
+  includeChildren: boolean;
+}) {
+  const summary = createMemo(() => summarizeTeamSessionSlots(props.rows, props.includeChildren));
+  const groupConflicts = createMemo(() =>
+    props.rows.reduce((count, row) => count + (row.workspaceConflictCount ?? 0), 0),
+  );
+  return (
+    <Show when={summary().attention.kind !== "none" || summary().failed || groupConflicts()}>
+      <span class="sidebar-session-team-state">
+        <span class="sidebar-session-team-state__status">
+          <Switch>
+            <Match when={summary().attention.kind !== "none"}>
+              <SessionAttentionIcon attention={summary().attention} size={12} />
+            </Match>
+            <Match when={summary().failed}>
+              <span
+                class="sidebar-session-team-state__failure"
+                role="img"
+                aria-label={t("sessionsView.statusFailed")}
+              >
+                {sessionIcon("alertTriangle")}
+              </span>
+            </Match>
+            <Match when={groupConflicts()}>
+              <span
+                role="img"
+                aria-label={t("sessionsView.cloudWorkerDescendantConflicts", {
+                  count: String(groupConflicts()),
+                })}
+              >
+                {sessionIcon("globe")}
+              </span>
+            </Match>
+          </Switch>
+        </span>
+      </span>
+    </Show>
+  );
+}
 
 function cachedRosterCards(host: RosterHost) {
   return host.sidebarSnapshot?.cards.map((card) => ({
@@ -382,16 +434,6 @@ export function SidebarAgentRoster(props: {
       ...(main() ? [main()!] : []),
       ...(section()?.rows ?? []),
     ]);
-    const headerSummary = createMemo<TeamSessionSlotsProps>(() => {
-      const rows = summaryRows();
-      return {
-        rows,
-        includeChildren: true,
-        childCount: 0,
-        groupConflicts: rows.reduce((count, row) => count + (row.workspaceConflictCount ?? 0), 0),
-        statusOnly: true,
-      };
-    });
     const active = () =>
       isSessionRouteId(host().activeRouteId) &&
       areUiSessionKeysEquivalent(host().getRouteSessionKey(), mainKey());
@@ -459,7 +501,7 @@ export function SidebarAgentRoster(props: {
             </span>
           </a>
           <span class="sidebar-agent-roster__signals">
-            <TeamSessionSlots {...headerSummary()} />
+            <TeamSessionSlots rows={summaryRows()} includeChildren={true} />
           </span>
           <span class="sidebar-agent-roster__actions">
             {agentMenu(card)}

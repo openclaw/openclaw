@@ -29,7 +29,7 @@ import {
   type SidebarRecentSession,
   type SidebarSessionAttention,
 } from "./app-sidebar-session-types.ts";
-import { TeamSessionSlots } from "./solid/session-presentation.tsx";
+import { TeamSessionSlots } from "./sidebar-agent-roster.tsx";
 
 type TreeInputs = Parameters<typeof projectSessionTree>[0];
 function projectTree(inputs: Pick<TreeInputs, "roots" | "rowsByKey"> & Partial<TreeInputs>) {
@@ -682,7 +682,6 @@ describe("sidebar navigation lineage ownership", () => {
           createComponent(TeamSessionSlots, {
             rows: [row],
             includeChildren,
-            childCount: row.childSessionKeys.length,
           }),
         { container },
       );

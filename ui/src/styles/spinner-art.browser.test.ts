@@ -19,8 +19,8 @@ const fixture = `
   <button class="btn" type="button"><span id="btn" data-art="--spinner-mask" class="btn__spinner"></span>Saving</button>
   <span id="run" data-art="--spinner-mask" class="session-run-spinner"></span>
   <span class="sidebar-online__running"><span id="online" data-art="--spinner-mask-small" class="session-run-spinner"></span></span>
-  <span class="sidebar-session-team-state" style="position:relative;display:block;width:12px;height:12px">
-    <span id="roster" data-art="--spinner-mask" class="session-glyph__ring"></span>
+  <span class="sidebar-agent-roster__avatar">
+    <span class="session-glyph"><span id="roster" data-art="--spinner-mask-avatar" class="session-glyph__ring"></span></span>
   </span>
   <div class="chat-activity-pills">
     <span id="pill" data-art="--spinner-mask" class="activity-pill__spinner"></span>

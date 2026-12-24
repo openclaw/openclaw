@@ -1,5 +1,4 @@
 openclaw-sidebar-agent-roster {
-  --team-slot-gap: 4px;
   --roster-avatar-size: 28px;
   width: 100%;
 }
@@ -199,11 +198,6 @@ openclaw-sidebar-agent-roster {
   font-weight: 400;
 }
 
-.sidebar-agent-roster__unread {
-  color: var(--muted);
-  font-size: 11px;
-}
-
 .sidebar-agent-roster__link {
   color: var(--muted);
   font-size: 12px;
@@ -303,19 +297,8 @@ openclaw-sidebar-agent-roster {
   opacity: 1;
   pointer-events: auto;
 }
-.sidebar-session-team-state__counts {
-  gap: var(--team-slot-gap);
-}
-
-.sidebar-session-team-state__counts > .sidebar-child-session-toggle__count {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--team-slot-gap);
-}
-
 .sidebar-session-team-state {
   display: flex;
-  gap: var(--team-slot-gap);
   flex: none;
   align-items: center;
 }
@@ -324,15 +307,6 @@ openclaw-sidebar-agent-roster {
   align-items: center;
   justify-content: center;
   min-width: 0;
-}
-.sidebar-session-team-state .session-glyph {
-  width: 12px;
-  height: 12px;
-  flex-basis: 12px;
-}
-.sidebar-session-team-state .session-glyph__ring {
-  --spinner-art: initial;
-  inset: 0;
 }
 @media (hover: none), (pointer: coarse) {
   .sidebar-agent-roster__actions {

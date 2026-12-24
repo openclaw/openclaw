@@ -126,9 +126,7 @@ export function sidebarPresentationProbe() {
               .filter((svg) => !svg.closest(".session-glyph"))
               .map(artwork),
           ],
-          unread: row.querySelectorAll(
-            ".session-glyph__badge--unread,.session-unread-dot,.sidebar-agent-roster__unread",
-          ).length,
+          unread: row.querySelectorAll(".session-glyph__badge--unread,.session-unread-dot").length,
           badges: [...row.querySelectorAll(".session-row-badge")].map((badge) =>
             JSON.stringify({
               classes: badge.className,
