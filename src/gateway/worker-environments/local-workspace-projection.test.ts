@@ -923,7 +923,7 @@ it("reports successful native eviction and restores accepted workspace contents"
   expect((await readProjection())?.pending_ref).toBeNull();
 });
 
-it("waits between failed scheduled expiry checks but allows immediate manual recovery", async () => {
+it("doubles the wait after failed scheduled expiry checks up to a day and checks manually at once", async () => {
   const { service, registry, retentionMs } = await archiveFixture();
   const projection = await prepare();
   const removed = await service.remove({ id: owner.worktree.id, reason: "retention" });
@@ -949,30 +949,33 @@ it("waits between failed scheduled expiry checks but allows immediate manual rec
     );
     expect(deferred.failedCount).toBe(0);
   };
-  await expectDeferred();
-  expect(manifestReads()).toHaveLength(1);
   const now = performance.now.bind(performance);
   using clock = vi.spyOn(performance, "now");
-  clock.mockImplementation(() => now() + 31 * 60_000);
-  expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
-  clock.mockImplementation(() => now() + 62 * 60_000);
-  await expectDeferred();
-  expect(manifestReads()).toHaveLength(2);
-  clock.mockImplementation(() => now() + 154 * 60_000);
-  expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
-  clock.mockImplementation(() => now() + 185 * 60_000);
-  await expectDeferred();
-  clock.mockImplementation(() => now() + 215 * 60_000);
-  expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  let elapsed = 0;
+  const advanceTo = (minutes: number) => {
+    elapsed = minutes;
+    clock.mockImplementation(() => now() + minutes * 60_000);
+  };
+  const waits = [30, 60, 120, 240, 480, 960, 1440];
+  for (const wait of waits) {
+    const failedAt = elapsed;
+    advanceTo(failedAt + wait - 1);
+    await expectDeferred();
+    advanceTo(failedAt + wait + 1);
+    expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  }
 
   await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
     removedAt: removedAt - 1,
   });
   expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  expect(await service.collectArtifacts({})).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  expect(manifestReads()).toHaveLength(waits.length + 3);
   expect(await readText(projection, "source.txt")).toBe("unaccepted edit\n");
   await writeText(projection, "source.txt", "original\n");
-  expect((await service.collectArtifacts({})).snapshotsPruned).toBe(1);
-  expect(manifestReads()).toHaveLength(6);
+  await expectDeferred();
+  advanceTo(elapsed + 31);
+  expect((await scheduled()).snapshotsPruned).toBe(1);
   expect(await readProjection()).toBeUndefined();
 });
 

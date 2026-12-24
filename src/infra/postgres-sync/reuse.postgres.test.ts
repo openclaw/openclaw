@@ -358,37 +358,62 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     expect(all()).toEqual([{ id: 1, own: null }]);
   });
 
-  const namespace = (family: string) => postgresStoreNamespace("test_agent", family, randomUUID());
+  const namespace = (family: string, prefix = "test_agent") =>
+    postgresStoreNamespace(prefix, family, randomUUID());
 
-  it("renames only unnamed connections when reusing a backend across stores", async () => {
-    const stateName = `openclaw:state:${process.pid}`;
+  it("keeps the instance label and updates the store when reusing a backend", async () => {
     const initial = await admin.query<{ application_name: string }>("SHOW application_name");
     const inherited = initial.rows[0]!.application_name;
     const name = (db: PostgresSyncConnection) =>
       get(db, "SELECT current_setting('application_name') AS name")!.name;
-    for (const [index, configured] of [undefined, randomUUID(), stateName].entries()) {
+    for (const [index, configured] of [
+      undefined,
+      "gw-east",
+      `openclaw:state:${process.pid}`,
+      "a".repeat(80),
+    ].entries()) {
       const dsn = new URL(connection!);
       if (configured) {
         dsn.searchParams.set("application_name", configured);
       }
-      const operator = configured ?? inherited;
+      const label = dsn.searchParams
+        .getAll("application_name")
+        .at(-1)
+        ?.replace(/[^ -~]/gu, encodeURIComponent);
+      const expected = (family: string, prefix: string) => {
+        const suffix = `:${family}:${process.pid}`;
+        return label ? label.slice(0, 63 - suffix.length) + suffix : inherited || prefix + suffix;
+      };
       const options = { reuse: true, statementTimeoutMs: 54_321 + index };
       const state = open(dsn.href, namespace("state"), options);
       const backend = pid(state);
-      expect(name(state)).toBe(operator || stateName);
+      expect(name(state)).toBe(expected("state", "test_agent"));
       close(state);
-      for (const [target, family] of [
-        [namespace("agent"), "agent"],
-        [namespace("team-reports"), "team-reports"],
-        [namespace("unknown"), "other"],
-        ["public", "other"],
+      for (const [target, family, prefix] of [
+        [namespace("agent", "installation_b"), "agent", "installation_b"],
+        [namespace("team-reports"), "team-reports", "test_agent"],
+        [namespace("state", "openclaw"), "state", "openclaw"],
+        [namespace("unknown"), "other", "test_agent"],
+        ["public", "other", "openclaw"],
       ] as const) {
         const db = open(dsn.href, target, options);
         expect(pid(db)).toBe(backend);
-        expect(name(db)).toBe(operator || `openclaw:${family}:${process.pid}`);
+        expect(name(db)).toBe(expected(family, prefix));
         close(db);
       }
     }
+  });
+
+  it("keeps the entire store and pid in PostgreSQL activity for a long non-ASCII label", () => {
+    const dsn = new URL(connection!);
+    dsn.searchParams.set("application_name", "west-" + "é".repeat(40));
+    const db = open(dsn.href, namespace("team-reports"));
+    const { name, bytes } = get(
+      db,
+      "SELECT application_name AS name, octet_length(application_name) AS bytes FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+    )!;
+    expect(name).toMatch(new RegExp(`^west-%C3%A9.+:team-reports:${process.pid}$`));
+    expect(bytes).toBeLessThanOrEqual(63);
   });
 
   it("does not reclaim a custom name that matches the next store", () => {
@@ -396,7 +421,7 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     const original = namespace("state");
     const state = open(connection!, original, options);
     const backend = pid(state);
-    const custom = `openclaw:agent:${process.pid}`;
+    const custom = `test_agent:agent:${process.pid}`;
     run(() => state.prepare("SELECT set_config('application_name', ?, false)").get(custom));
     close(state);
     const agent = open(connection!, namespace("agent"), options);

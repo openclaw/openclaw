@@ -1,12 +1,8 @@
 import { retireSessionMcpRuntime } from "../../agents/agent-bundle-mcp-tools.js";
 import { isSessionLifecycleChangedGatewayError } from "../../config/sessions/lifecycle.js";
+import { bindGatewayLifecycleRequest } from "../../gateway/server-lifecycle-runtime-context.js";
 import { isCronSessionKey } from "../../routing/session-key.js";
-import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { CronJob } from "../types.js";
-
-const gatewayCallRuntimeLoader = createLazyImportLoader(
-  () => import("../../agents/tools/in-process-gateway.js"),
-);
 
 export type CronRunSessionCleanupOutcome =
   | "not-requested"
@@ -21,9 +17,7 @@ export async function deleteCronSessionViaGateway(params: {
   lifecycleRevision?: string;
   sessionUpdatedAt?: number;
 }): Promise<boolean> {
-  const { bindAgentToolGatewayRequest } = await gatewayCallRuntimeLoader.load();
-  const callGateway = bindAgentToolGatewayRequest({ hostedOnly: true });
-  const result = await callGateway<{ deleted?: boolean }>({
+  const result = await bindGatewayLifecycleRequest()<{ deleted?: boolean }>({
     method: "sessions.delete",
     params: {
       key: params.agentSessionKey,

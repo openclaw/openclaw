@@ -9,6 +9,7 @@ import type {
 import { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { readQueuedDeliveryEntriesForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import {
   buildReplyPayloads,
   createReplyToModeFilterForChannel,
@@ -540,6 +541,18 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     return {
       ...turn,
       files,
+      dispatchFinalAfterFiles: (content: ReplyPayload, richMessages: boolean) =>
+        turn.dispatch(async () => undefined, {
+          cfg: turn.cfg,
+          allowErrors: true,
+          telegramCfg: { richMessages },
+          producer: async ({ dispatcher }) => {
+            dispatcher.sendBlockReply({ text: "Three files.", mediaUrls: files });
+            await dispatcher.waitForIdle();
+            dispatcher.sendFinalReply({ mediaUrls: files, ...content });
+            return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+          },
+        }),
       rejectedCount: () => rejected,
       notices: () => http.texts().filter((text) => text.includes("Delivery failed")),
     };
@@ -870,6 +883,12 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     expect(http.texts().filter(Boolean)).toEqual(["Two files.", "Done."]);
   });
 
+  const retryButtons = () => ({
+    blocks: [
+      { type: "buttons" as const, buttons: [{ label: "Retry", url: "https://example.com/retry" }] },
+    ],
+  });
+
   it.each([
     { name: "every file arrived", rejections: 0, tried: "ABC", uploads: "ABC" },
     {
@@ -884,34 +903,14 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     async ({ rejections, tried: expectedTries, uploads: expectedUploads }) => {
       let tried = "";
       let rejected = 0;
-      const { cfg, dispatch, files, notices } = await rejectedFilesCase(
+      const { dispatchFinalAfterFiles, notices } = await rejectedFilesCase(
         "buttons-after-files",
         (name) => {
           tried += name[0];
           return name === "B.txt" && ++rejected <= rejections;
         },
       );
-      await dispatch(async () => undefined, {
-        cfg,
-        allowErrors: true,
-        telegramCfg: { richMessages: true },
-        producer: async ({ dispatcher }) => {
-          dispatcher.sendBlockReply({ text: "Three files.", mediaUrls: files });
-          await dispatcher.waitForIdle();
-          dispatcher.sendFinalReply({
-            mediaUrls: files,
-            presentation: {
-              blocks: [
-                {
-                  type: "buttons",
-                  buttons: [{ label: "Retry", url: "https://example.com/retry" }],
-                },
-              ],
-            },
-          });
-          return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
-        },
-      });
+      await dispatchFinalAfterFiles({ presentation: retryButtons() }, true);
       const withButtons = acceptedCalls.filter((call) =>
         JSON.stringify(call.fields).includes("https://example.com/retry"),
       );
@@ -951,18 +950,8 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
       arrived: "Ready",
     },
   ])("sends a final $name without repeating its files", async ({ content, arrived }) => {
-    const { cfg, dispatch, files } = await rejectedFilesCase("content-after-files", () => false);
-    await dispatch(async () => undefined, {
-      cfg,
-      allowErrors: true,
-      telegramCfg: { richMessages: true },
-      producer: async ({ dispatcher }) => {
-        dispatcher.sendBlockReply({ text: "Three files.", mediaUrls: files });
-        await dispatcher.waitForIdle();
-        dispatcher.sendFinalReply({ mediaUrls: files, ...content });
-        return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
-      },
-    });
+    const { dispatchFinalAfterFiles } = await rejectedFilesCase("content-after-files", () => false);
+    await dispatchFinalAfterFiles(content, true);
     expect(
       acceptedCalls.filter((call) => JSON.stringify(call.fields).includes(arrived)),
     ).toHaveLength(1);
@@ -972,29 +961,11 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
   it.each([false, true])(
     "sends a final text with buttons once without its files when richMessages is %s",
     async (richMessages) => {
-      const { cfg, dispatch, files } = await rejectedFilesCase("text-after-files", () => false);
-      await dispatch(async () => undefined, {
-        cfg,
-        allowErrors: true,
-        telegramCfg: { richMessages },
-        producer: async ({ dispatcher }) => {
-          dispatcher.sendBlockReply({ text: "Three files.", mediaUrls: files });
-          await dispatcher.waitForIdle();
-          dispatcher.sendFinalReply({
-            text: "Pick one.",
-            mediaUrls: files,
-            presentation: {
-              blocks: [
-                {
-                  type: "buttons",
-                  buttons: [{ label: "Retry", url: "https://example.com/retry" }],
-                },
-              ],
-            },
-          });
-          return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
-        },
-      });
+      const { dispatchFinalAfterFiles } = await rejectedFilesCase("text-after-files", () => false);
+      await dispatchFinalAfterFiles(
+        { text: "Pick one.", presentation: retryButtons() },
+        richMessages,
+      );
       const sent = acceptedCalls.map((call) => JSON.stringify(call.fields));
       const withText = sent.filter((fields) => fields.includes("Pick one."));
       expect(withText).toHaveLength(1);
@@ -1053,18 +1024,7 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
       producer: async ({ dispatcher }) => {
         dispatcher.sendBlockReply(await reply("report---1.txt", { text: "Early text." }));
         await dispatcher.waitForIdle();
-        dispatcher.sendFinalReply(
-          await reply("report---2.txt", {
-            presentation: {
-              blocks: [
-                {
-                  type: "buttons",
-                  buttons: [{ label: "Retry", url: "https://example.com/retry" }],
-                },
-              ],
-            },
-          }),
-        );
+        dispatcher.sendFinalReply(await reply("report---2.txt", { presentation: retryButtons() }));
         return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
       },
     });

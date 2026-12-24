@@ -264,6 +264,56 @@ describe("device worker placement dispatch", () => {
     });
   });
 
+  it("keeps a stopped chat's device while it is offline and redispatches once it is back", async () => {
+    const harness = await createHarness(database, placementStore);
+    let connected = false;
+    bindDeviceWorkerAvailability(harness.environments, async () =>
+      connected
+        ? { available: true, node: deviceProof() }
+        : { available: false, unavailableReason: "disconnected" },
+    );
+    const draining = await harness.placements.seedDraining(2);
+    if (draining.state !== "draining") {
+      throw new Error("expected draining worker placement");
+    }
+    const { sessionId, environmentId, activeOwnerEpoch: ownerEpoch } = draining;
+    const reconciling = await placementStore.startReconcile({
+      sessionId,
+      environmentId,
+      ownerEpoch,
+      expectedGeneration: draining.generation,
+    });
+    const stopped = await placementStore.transition({
+      sessionId,
+      from: "reconciling",
+      to: "reclaimed",
+      expectedGeneration: reconciling.generation,
+    });
+    const request = {
+      ...OPENCLAW_REQUEST,
+      profileId: "device:device-1",
+      deviceId: "device-1",
+      inheritedProfile: {
+        providerId: "device",
+        profileSnapshot: { install: "bundle" as const, settings: { device: "device-1" } },
+      },
+      expectedPlacement: stopped,
+    };
+
+    const failure = await harness.service.dispatch(request).catch((error: unknown) => error);
+    expect(await placementStore.getAsync(sessionId)).toEqual(stopped);
+    expect(failure).toMatchObject({
+      message: expect.stringContaining("is not connected"),
+      offline: true,
+    });
+
+    connected = true;
+    vi.mocked(harness.environments.createWithRequest).mockRejectedValue(
+      new Error("allocation boundary reached"),
+    );
+    await expect(harness.service.dispatch(request)).rejects.toThrow("allocation boundary reached");
+  });
+
   it("syncs paired-device remote-exec without launching an OpenClaw worker child", async () => {
     const harness = await createHarness(database, placementStore);
     const node = deviceProof(0);

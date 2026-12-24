@@ -93,7 +93,10 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
   cwd?: string;
 };
 
-export type RunnerExecToolDefaults = ExecToolDefaults & { runWaitsForJobs?: boolean };
+export type RunnerExecToolDefaults = ExecToolDefaults & {
+  runWaitsForJobs?: boolean;
+  skillEnv?: import("../skills/runtime/env-overrides.js").SkillEnv;
+};
 
 export type ExecHostCommandParams = {
   admitShellDispatch?: () => Promise<RecordDeferredShellOutcome | undefined>;

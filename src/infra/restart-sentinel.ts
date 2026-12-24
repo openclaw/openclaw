@@ -265,6 +265,7 @@ async function readCurrentRestartSentinel(
   resolveContext: () => OpenClawStateWorkerContext,
   existingOnly: boolean,
   action: "read" | "check" = "read",
+  onUnavailable?: () => void,
 ): Promise<RestartSentinel | null> {
   try {
     const reply = await readSentinelState(
@@ -272,8 +273,12 @@ async function readCurrentRestartSentinel(
       resolveContext(),
       existingOnly,
     );
+    if (reply?.state.kind === "invalid") {
+      onUnavailable?.();
+    }
     return currentSentinel(reply?.state);
   } catch (err) {
+    onUnavailable?.();
     sentinelLog.warn(`Failed to ${action} restart sentinel: ${formatErrorMessage(err)}`);
     return null;
   }
@@ -287,8 +292,14 @@ export function readRestartSentinel(
 
 export function readRestartSentinelReadOnly(
   env: NodeJS.ProcessEnv = process.env,
+  onUnavailable?: () => void,
 ): Promise<RestartSentinel | null> {
-  return readCurrentRestartSentinel(() => captureOpenClawStateWorkerContext({ env }), true);
+  return readCurrentRestartSentinel(
+    () => captureOpenClawStateWorkerContext({ env }),
+    true,
+    "read",
+    onUnavailable,
+  );
 }
 
 async function readUpdateInstallReceiptPayload(

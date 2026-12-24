@@ -145,7 +145,9 @@ async function drainExecSessions(
   try {
     for (const session of sessions) {
       assertCurrent();
-      accepted.push(session);
+      if (!session.mcpTask || !session.exited) {
+        accepted.push(session);
+      }
       session.requestCancelled = true;
       if (!session.exited && !session.finalizing) {
         markCancellationRequested(session);
@@ -266,7 +268,12 @@ function collectExecRequestOwners(
   );
   const residualOwners = [
     ...initialSessions.flatMap((session) => {
-      if (session.adopted && !session.requestCancelled && !options?.includeIndependentServices) {
+      if (
+        session.adopted &&
+        !session.mcpTask &&
+        !session.requestCancelled &&
+        !options?.includeIndependentServices
+      ) {
         return [];
       }
       // An exit parked behind a full wake queue has no queued event, so its removal keeps the
