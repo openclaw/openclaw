@@ -107,12 +107,6 @@ async function retireExpiredServerCaptures(params: {
   let slots = (limits.maxEntries ?? Infinity) - protectedNames.size;
   for (const { directory, schema, createdAt } of captures) {
     try {
-      const expired =
-        limits.maxAgeDays !== undefined && now - createdAt > limits.maxAgeDays * DAY_MS;
-      if (!expired && slots > 0) {
-        slots--;
-        continue;
-      }
       const files = await fs.readdir(directory);
       if (
         files.length !== 2 ||
@@ -120,6 +114,12 @@ async function retireExpiredServerCaptures(params: {
         !files.includes("anchor.sqlite")
       ) {
         throw new Error("Unexpected files in PostgreSQL recovery capture.");
+      }
+      const expired =
+        limits.maxAgeDays !== undefined && now - createdAt > limits.maxAgeDays * DAY_MS;
+      if (!expired && slots > 0) {
+        slots--;
+        continue;
       }
       await params.assertCurrent();
       await fs.rename(directory, retiringPostgresCapturePath(directory, schema));

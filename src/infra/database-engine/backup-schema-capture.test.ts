@@ -757,6 +757,7 @@ it
     "missing metadata",
     "regular file",
     "mismatched store",
+    "unexpected file",
   ])("does not count or retire an unverifiable %s capture", (failure) =>
   withSeededWorkboard(async (seeded) => {
     const expired = await captureDoctorServer(seeded);
@@ -784,6 +785,8 @@ it
     } else if (failure === "regular file") {
       await fs.rename(bad.directory, seeded.state.path("held-capture"));
       await fs.writeFile(bad.directory, "not a capture directory");
+    } else if (failure === "unexpected file") {
+      await fs.writeFile(path.join(bad.directory, "notes.txt"), "keep");
     } else if (failure === "mismatched store") {
       const file = path.join(bad.directory, "manifest.json");
       const manifest = JSON.parse(await fs.readFile(file, "utf8"));
