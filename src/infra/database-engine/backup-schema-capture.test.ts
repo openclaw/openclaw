@@ -58,6 +58,7 @@ import { crashCaptureAtCommit } from "./backup-schema-capture-crash.test-support
 import { workboardPortFixture, writePortAnchor } from "./port-backup.test-support.js";
 import { admitDatabasePortDescriptor } from "./port-descriptor.js";
 import { inspectDatabasePort, materializeDatabasePort } from "./port.worker.js";
+import { withPostgresConnection } from "./postgres-store-metadata.js";
 
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
 const connection = typeof configured === "string" ? configured : undefined;
@@ -1031,6 +1032,26 @@ it.skipIf(!connection)("leaves the capture in place when retirement sync is unsu
       capture.mockRestore();
     }
   }),
+);
+
+it.skipIf(!connection)(
+  "applies cleanup timeouts in-session for PostgreSQL session poolers",
+  async () => {
+    assert(connection);
+    await withPostgresConnection(
+      { connection, schemaPrefix: "openclaw" },
+      async (client) => {
+        const { rows } = await client.query(
+          "SELECT name, setting, source FROM pg_settings WHERE name IN ('lock_timeout', 'statement_timeout') ORDER BY name",
+        );
+        expect(rows).toEqual([
+          { name: "lock_timeout", setting: "60000", source: "session" },
+          { name: "statement_timeout", setting: "3600000", source: "session" },
+        ]);
+      },
+      { signal: new AbortController().signal },
+    );
+  },
 );
 
 it.skipIf(!connection)("reclaims a manually removed capture without directory sync support", () =>

@@ -23,12 +23,6 @@ export async function withPostgresConnection<T>(
   signal?.throwIfAborted();
   const client = new Client({
     connectionString: input.connection,
-    ...(signal
-      ? {
-          lock_timeout: POSTGRES_LOCK_TIMEOUT_MS,
-          statement_timeout: POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS,
-        }
-      : {}),
     ...connectionOptions,
   });
   client.on("error", () => undefined);
@@ -80,6 +74,14 @@ export async function withPostgresConnection<T>(
         },
       );
       signal.throwIfAborted();
+      await client.query(
+        "SELECT set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false)",
+        [
+          `${POSTGRES_LOCK_TIMEOUT_MS}ms`,
+          connected ? `${POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS}ms` : "1s",
+        ],
+      );
+      signal.throwIfAborted();
       if (connected) {
         const result = await client.query<Backend>(
           "SELECT pid, backend_start::text AS started FROM pg_stat_activity WHERE pid = pg_backend_pid()",
@@ -92,9 +94,7 @@ export async function withPostgresConnection<T>(
           );
         }
       } else {
-        await client.query("SET statement_timeout = '1s'");
         signal.removeEventListener("abort", abort);
-        signal.throwIfAborted();
       }
     }
     const result = await run(client);
