@@ -52,7 +52,9 @@ export function resolveManualOneShotOccurrenceAtMs(job: CronJob, ownershipAtMs: 
 }
 
 export function retainManualOneShotOccurrence(job: CronJob, ownershipAtMs: number): void {
-  job.state.forcePreservedNextRunAtMs = resolveManualOneShotOccurrenceAtMs(job, ownershipAtMs);
+  if (job.schedule.kind === "at") {
+    job.state.forcePreservedNextRunAtMs = resolveManualOneShotOccurrenceAtMs(job, ownershipAtMs);
+  }
 }
 
 export function clearInvalidForcePreservedNextRun(job: CronJob): boolean {

@@ -806,7 +806,7 @@ it.each([
   expect(job.state.nextRunAtMs).toBe(resetAt);
 
   apply(
-    { status: "ok", startedAt: resetAt - 10_000, endedAt: resetAt + endOffsetMs },
+    { status: "ok", delivered: true, startedAt: resetAt - 10_000, endedAt: resetAt + endOffsetMs },
     { scheduleMode: "preserve" },
   );
   expect(job.state.nextRunAtMs).toBe(startedAt + hours * 60 * 60_000);

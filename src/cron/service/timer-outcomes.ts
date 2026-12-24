@@ -461,23 +461,34 @@ export function applyJobResult(
       terminalOneShot = result.errorClassification?.kind !== "aborted";
     } else if (opts.scheduleMode === "preserve") {
       const preservedNextRunAtMs = previousScheduleState.nextRunAtMs;
-      const naturalNext =
+      const recovering =
         preservedNextRunAtMs !== undefined &&
         preservedNextRunAtMs > result.startedAt &&
-        result.status === "ok" &&
         previousConsecutiveErrors > 0 &&
         isJobEnabled(job) &&
         isRecurringTimeSchedule(job.schedule) &&
         job.pacing === undefined &&
-        !job.trigger
+        !job.trigger;
+      const naturalNext =
+        recovering && result.status === "ok"
           ? computeNaturalNext(true, Math.min(result.endedAt, preservedNextRunAtMs - 1))
           : undefined;
-      if (naturalNext !== undefined && naturalNext !== preservedNextRunAtMs) {
+      if (
+        preservedNextRunAtMs !== undefined &&
+        naturalNext !== undefined &&
+        (naturalNext < preservedNextRunAtMs ||
+          (naturalNext > preservedNextRunAtMs &&
+            completionStatus === "succeeded" &&
+            previousScheduleState.forcePreservedNextRunAtMs !== preservedNextRunAtMs))
+      ) {
         job.state.nextRunAtMs = naturalNext;
       } else {
         job.state.nextRunAtMs = preservedNextRunAtMs;
         job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
-        job.state.forcePreservedNextRunAtMs = preservedNextRunAtMs;
+        job.state.forcePreservedNextRunAtMs =
+          recovering && result.status === "error"
+            ? previousScheduleState.forcePreservedNextRunAtMs
+            : preservedNextRunAtMs;
       }
     } else if (result.status === "error" && isJobEnabled(job)) {
       const retryDecision = resolveTransientCronRetryDecision({
