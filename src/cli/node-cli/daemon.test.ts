@@ -565,6 +565,14 @@ describe("runNodeDaemonStatus", () => {
     mocks.service.readRuntime.mockResolvedValue({ status: "running" });
   });
 
+  it("keeps spaces and empty arguments distinct in the service command", async () => {
+    useLinuxPlatform();
+    const programArguments = ["node", "Build Box", ""];
+    mocks.service.readCommand.mockResolvedValue({ programArguments });
+    await runNodeDaemonStatus();
+    expect(output("log")).toContain("Command: node 'Build Box' ''");
+  });
+
   it.each([
     { layer: "service", json: false },
     { layer: "service", json: true },
