@@ -151,6 +151,25 @@ it("keeps provider speech separate from answer ownership and completed-work roll
   expect(collapseCompletedTurnWork(groups, { sessionKey, runWorking: false })).toEqual(groups);
 });
 
+it("keeps stopped non-OpenAI turns out of the completed-work fold", () => {
+  const provider = { provider: "clawrouter", model: "anthropic/claude-opus-5-5" };
+  const messages = [
+    message("user", "Inspect the layout", 1),
+    message("assistant", [{ type: "toolCall", id: "read", name: "read", arguments: {} }], 2, {
+      ...provider,
+      stopReason: "toolUse",
+    }),
+    tool("read", 3),
+    message("assistant", "I started inspecting the layout.", 4, {
+      ...provider,
+      stopReason: "aborted",
+      openclawAbort: { aborted: true },
+    }),
+  ];
+  const groups = cachedGroups(messages);
+  expect(collapseCompletedTurnWork(groups, { sessionKey, runWorking: false })).toEqual(groups);
+});
+
 it("keeps each queued message in the same row through acceptance and persistence", () => {
   const queue: ChatQueueItem[] = ["First queued input", "Second queued input"].map((text, index) =>
     queued(`local-${index}`, text, index + 1, "waiting-reconnect", {
@@ -248,11 +267,27 @@ it.each([
     openAIMessage([thinking, outcome], 3000),
   ];
   const groups = groupHistory(messages, true);
-  expect(collapseCompletedTurnWork(groups, { sessionKey, runWorking: false })).toMatchObject([
+  const collapsed = collapseCompletedTurnWork(groups, { sessionKey, runWorking: false });
+  expect(collapsed).toMatchObject([
     { kind: "group", role: "user" },
-    { kind: "work-group", groups: [{ messages: [{ message: messages[1] }] }] },
-    { kind: "group", messages: [{ message: messages[2] }] },
+    {
+      kind: "work-group",
+      groups: [
+        { messages: [{ message: { content: [{ type: "thinking" }] } }] },
+        { messages: [{ message: { content: [{ type: "thinking" }] } }] },
+      ],
+    },
+    { kind: "group", messages: [{ message: { content: [outcome] } }] },
   ]);
+  expect(JSON.stringify(collapsed[1])).toContain("Checking the evidence.");
+  expect(JSON.stringify(collapsed[2])).not.toContain("Checking the evidence.");
+  if (collapsed[1]?.kind === "work-group") {
+    for (const group of collapsed[1].groups) {
+      for (const source of group.messages) {
+        expect(source.message).toMatchObject({ content: [{ type: "thinking" }] });
+      }
+    }
+  }
   const reasoning = groups[1];
   expect(reasoning?.kind).toBe("group");
   if (reasoning?.kind === "group") {
@@ -263,17 +298,29 @@ it.each([
 it("folds non-OpenAI reasoning work while keeping a mixed reasoning and answer message visible", () => {
   const provider = { provider: "clawrouter", model: "anthropic/claude-opus-5-5" };
   const thinking = { type: "thinking", thinking: "Checking the evidence." };
+  const confirmation = { type: "thinking", thinking: "Confirming the fix." };
   const messages = [
     message("user", "Check it.", 1_000),
     message("assistant", [thinking], 2_000, provider),
-    message("assistant", [thinking, textBlock("The layout is fixed.")], 3_000, provider),
+    message("assistant", [confirmation, textBlock("The layout is fixed.")], 3_000, provider),
   ];
   const groups = groupHistory(messages, true);
-  expect(collapseCompletedTurnWork(groups, { sessionKey, runWorking: false })).toMatchObject([
+  const collapsed = collapseCompletedTurnWork(groups, { sessionKey, runWorking: false });
+  expect(collapsed).toMatchObject([
     { kind: "group", role: "user" },
-    { kind: "work-group", groups: [{ messages: [{ message: messages[1] }] }] },
-    { kind: "group", messages: [{ message: messages[2] }] },
+    {
+      kind: "work-group",
+      groups: [
+        { messages: [{ message: { content: [thinking] } }] },
+        { messages: [{ message: { content: [confirmation] } }] },
+      ],
+    },
+    { kind: "group", messages: [{ message: { content: [textBlock("The layout is fixed.")] } }] },
   ]);
+  expect(JSON.stringify(collapsed[1])).toContain("Checking the evidence.");
+  expect(JSON.stringify(collapsed[1])).toContain("Confirming the fix.");
+  expect(JSON.stringify(collapsed[1])).not.toContain("The layout is fixed.");
+  expect(JSON.stringify(collapsed[2])).not.toContain("Confirming the fix.");
 });
 
 it("preserves malformed user content", () => {

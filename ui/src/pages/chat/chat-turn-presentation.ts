@@ -10,6 +10,7 @@ import {
   normalizeRoleForGrouping,
   resolveMessageRole,
 } from "../../lib/chat/message-normalizer.ts";
+import { resolveMessageVisibleContent } from "../../lib/chat/message-visibility.ts";
 import { hasVisiblePreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached, isToolCardError } from "../../lib/chat/tool-cards.ts";
 import {
@@ -172,7 +173,8 @@ function isFinalReplyGroup(item: TurnRenderItem): item is MessageGroup {
     item.kind === "group" &&
     !item.isStreaming &&
     assistantGroupCanOwnActiveRunStatus(item) &&
-    assistantMessageKind(item.messages[0]?.message, item.visibleContent) !== "commentary"
+    assistantMessageKind(item.messages[0]?.message, item.visibleContent) !== "commentary" &&
+    !item.messages.some(({ message }) => assistantMessageIsInterrupted(message))
   );
 }
 
@@ -198,6 +200,85 @@ function hasWorkAuthor(turn: TurnRenderItem[], start: number, end: number): bool
     }
   }
   return foundAuthor;
+}
+
+function splitReasoningContent(
+  message: unknown,
+): { reasoning: Record<string, unknown>; visible?: Record<string, unknown> } | null {
+  const record = asRecord(message);
+  if (record?.role !== "assistant" || !Array.isArray(record.content)) {
+    return null;
+  }
+  const reasoningBlocks: unknown[] = [];
+  const visibleBlocks: unknown[] = [];
+  for (const block of record.content) {
+    if (asRecord(block)?.type === "thinking") {
+      reasoningBlocks.push(block);
+    } else {
+      visibleBlocks.push(block);
+    }
+  }
+  if (reasoningBlocks.length === 0) {
+    return null;
+  }
+  const reasoning: Record<string, unknown> = { ...record, content: reasoningBlocks };
+  delete reasoning.text;
+  delete reasoning.phase;
+  const metadata = asRecord(record["__openclaw"]);
+  if (metadata) {
+    const rest = { ...metadata };
+    delete rest.mirrorOrigin;
+    delete rest.runTerminal;
+    reasoning["__openclaw"] = rest;
+  }
+  const visible = { ...record, content: visibleBlocks };
+  return resolveMessageVisibleContent(visible, normalizeMessage(visible)) === "none"
+    ? { reasoning }
+    : { reasoning, visible };
+}
+
+function splitMixedWorkGroup(
+  group: MessageGroup,
+): { reasoning: MessageGroup; visible: MessageGroup } | null {
+  const item: TurnRenderItem = group;
+  if (
+    group.role.toLowerCase() !== "assistant" ||
+    assistantGroupIsIndependentBoundary(group) ||
+    isCollapsibleWorkGroup(item) ||
+    group.messages.some(({ message }) => isProviderVoiceTranscript(message))
+  ) {
+    return null;
+  }
+  const reasoningMessages: MessageGroup["messages"] = [];
+  const visibleMessages: MessageGroup["messages"] = [];
+  for (const source of group.messages) {
+    const parts = splitReasoningContent(source.message);
+    if (!parts) {
+      visibleMessages.push(source);
+      continue;
+    }
+    reasoningMessages.push({
+      ...source,
+      key: `${source.key}:reasoning`,
+      message: parts.reasoning,
+      hasVisibleContent: true,
+    });
+    if (parts.visible) {
+      visibleMessages.push({ ...source, message: parts.visible });
+    }
+  }
+  if (reasoningMessages.length === 0 || visibleMessages.length === 0) {
+    return null;
+  }
+  return {
+    reasoning: {
+      ...group,
+      key: `${group.key}:reasoning`,
+      messages: reasoningMessages,
+      visibleContent: "none",
+    },
+    visible: { ...group, messages: visibleMessages },
+  };
 }
 
 function turnUserMessages(turn: TurnRenderItem[]): unknown[] {
@@ -281,6 +362,7 @@ export function collapseCompletedTurnWork(
     searchActive?: boolean;
     session?: Pick<GatewaySessionRow, "key" | "lastRunId" | "status" | "runtimeMs">;
     runDurations?: ReadonlyMap<string, number>;
+    showReasoning?: boolean;
   },
 ): Array<TurnRenderItem | WorkGroupRenderItem> {
   const [scope, agentId, kind, sessionId, ...extraParts] = normalizeLowercaseStringOrEmpty(
@@ -326,6 +408,7 @@ export function collapseCompletedTurnWork(
     : -1;
 
   const result: Array<TurnRenderItem | WorkGroupRenderItem> = [];
+  const showReasoning = opts.showReasoning !== false;
   for (const [turnIndex, turn] of turns.entries()) {
     const isLive =
       turnIndex === liveTurnIndex ||
@@ -424,8 +507,32 @@ export function collapseCompletedTurnWork(
     const groups: MessageGroup[] = [];
     const answers: TurnRenderItem[] = [];
     const workRunIds = new Set<string | undefined>();
+    let splitTerminalReply: MessageGroup | undefined;
     for (let index = segmentStart; index <= segmentEnd; index += 1) {
       const item = turn[index]!;
+      const group = item.kind === "group" ? item : undefined;
+      const split = showReasoning && group ? splitMixedWorkGroup(group) : null;
+      const workAllowed =
+        group !== undefined &&
+        !earlierRunReplies.has(group) &&
+        (index < finalReplyIndex ||
+          (!groupHasFailedResult(group) && !groupEndsRunInFailure(group)));
+      if (split && workAllowed && isCollapsibleWorkGroup(split.reasoning)) {
+        groups.push(split.reasoning);
+        if (earlierRunReplies.size > 0) {
+          let runId = split.reasoning.runId;
+          for (let next = index + 1; runId === undefined && next <= segmentEnd; next += 1) {
+            const later = turn[next]!;
+            runId = later.kind === "group" ? later.runId : undefined;
+          }
+          workRunIds.add(runId);
+        }
+        if (index === finalReplyIndex) {
+          splitTerminalReply = split.visible;
+        }
+        answers.push(split.visible);
+        continue;
+      }
       if (
         index !== finalReplyIndex &&
         isCollapsibleWorkGroup(item) &&
@@ -452,7 +559,7 @@ export function collapseCompletedTurnWork(
     const firstAnswer = answers.find((answer): answer is MessageGroup => answer.kind === "group");
     const ownerReply =
       earlierRunReplies.size === 0
-        ? terminalReply
+        ? (splitTerminalReply ?? terminalReply)
         : workRunIds.size === 1 && firstAnswer && workRunIds.has(firstAnswer.runId)
           ? firstAnswer
           : undefined;

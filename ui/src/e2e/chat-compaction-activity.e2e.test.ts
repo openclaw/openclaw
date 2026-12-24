@@ -22,15 +22,40 @@ const sessionUrl = () => controlUiSessionUrl(suite.server.baseUrl, sessionKey);
 suite.define(() => {
   it.each([
     {
+      name: "providerless completed turn",
       openAI: false,
       timed: false,
+      inline: false,
+      interrupted: false,
+      label: "Worked",
+    },
+    {
+      name: "OpenAI completed turn",
+      openAI: true,
+      timed: false,
+      inline: false,
+      interrupted: false,
+      label: "Worked",
+    },
+    {
+      name: "timed OpenAI completed turn",
+      openAI: true,
+      timed: true,
+      inline: false,
+      interrupted: false,
+      label: "Worked for 13s",
+    },
+    {
+      name: "interrupted providerless turn",
+      openAI: false,
+      timed: false,
+      inline: true,
+      interrupted: true,
       label: "Read and changed files, ran commands, compacted context",
     },
-    { openAI: true, timed: false, label: "Worked" },
-    { openAI: true, timed: true, label: "Worked for 13s" },
   ])(
-    "keeps distinct, ordered compactions under $label before and after reload",
-    ({ openAI, timed, label }) =>
+    "keeps distinct, ordered compactions for $name before and after reload",
+    ({ openAI, timed, inline, interrupted, label }) =>
       suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
         const now = Date.now();
         const runId = "verification-run";
@@ -64,7 +89,14 @@ suite.define(() => {
             role: "system",
             __openclaw: { kind: "compaction", itemId, tokensBefore: 80000, tokensAfter: 20000 },
           })),
-          { role: "assistant", ...provider, content: final, stopReason: "stop" },
+          {
+            role: "assistant",
+            ...provider,
+            content: final,
+            ...(interrupted
+              ? { stopReason: "aborted", openclawAbort: { aborted: true } }
+              : { stopReason: "stop" }),
+          },
         ];
         messages.forEach((message, index) =>
           Object.assign(message, {
@@ -87,7 +119,7 @@ suite.define(() => {
         const thread = page.locator(".chat-thread");
         const reply = thread.getByText(final, { exact: true });
         const summary = thread.locator(
-          openAI ? ".chat-work-group > button" : ".chat-activity-group__summary",
+          inline ? ".chat-activity-group__summary" : ".chat-work-group > button",
         );
         const summaryLabel = summary.locator(".chat-activity-group__label");
         const rows = thread.locator(".chat-compaction-activity");
@@ -114,7 +146,7 @@ suite.define(() => {
           return keys;
         };
         const keys = await expand();
-        if (!openAI) {
+        if (inline) {
           const positions = await thread.evaluate((element) =>
             Array.from(element.querySelectorAll(".chat-tool-row")).flatMap((row) => {
               const { top, bottom, width, height } = row.getBoundingClientRect();

@@ -163,6 +163,7 @@ export function projectTranscriptChain(
     runWorking: boolean;
     searchActive: boolean;
     showToolCalls?: boolean;
+    showReasoning?: boolean;
     bubbleMode?: boolean;
     messages?: readonly unknown[];
     activeRunId?: string | null;
@@ -183,6 +184,7 @@ export function projectTranscriptChain(
     options.runWorking,
     options.searchActive,
     options.showToolCalls,
+    options.showReasoning,
     options.bubbleMode,
     options.messages,
     options.activeRunId,
