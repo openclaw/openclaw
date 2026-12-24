@@ -1858,6 +1858,8 @@ const enSettings = {
         eventPosting: {
           title: "Mouse and keyboard control",
           hint: "After you grant full Accessibility access, quit and reopen OpenClaw.",
+          limitedHint:
+            "OpenClaw can click in approved apps. Typing requires full Accessibility access.",
         },
         screenRecording: {
           title: "Screen Recording",

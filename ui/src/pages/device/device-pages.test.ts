@@ -540,10 +540,13 @@ it("shows mouse and keyboard control only when it needs a separate step", async 
   snapshot.permissions.entries[0] = { id: "accessibility", status: "granted" };
   render(snapshot);
   expect(row(page, "Mouse and keyboard control").textContent).toContain("Not granted");
+  expect(page.textContent).toContain("quit and reopen OpenClaw");
 
   snapshot.permissions.entries[1] = { id: "eventPosting", status: "limited" };
   render(snapshot);
   expect(row(page, "Mouse and keyboard control").textContent).toContain("Limited");
+  expect(page.textContent).toContain("click in approved apps");
+  expect(page.textContent).not.toContain("quit and reopen OpenClaw");
   clickRow(page, "Mouse and keyboard control");
   expect(capability.openSystemSettings).toHaveBeenCalledExactlyOnceWith("eventPosting");
 

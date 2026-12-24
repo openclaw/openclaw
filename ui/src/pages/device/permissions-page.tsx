@@ -58,7 +58,11 @@ export function DevicePermissionsPage() {
                   <SettingsRow
                     setting={`device.permissions.${permission().id}`}
                     title={permissionTitle()}
-                    description={t(`configPage.deviceSettings.permissions.${permission().id}.hint`)}
+                    description={
+                      permission().id === "eventPosting" && permission().status === "limited"
+                        ? t("configPage.deviceSettings.permissions.eventPosting.limitedHint")
+                        : t(`configPage.deviceSettings.permissions.${permission().id}.hint`)
+                    }
                     stackedOnNarrow
                     control={
                       <div class="settings-permission-control">
