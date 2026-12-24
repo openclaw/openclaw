@@ -105,7 +105,11 @@ export function ModelProvidersContent(props: {
     const choice = findFreeStart(props.controller.mutations.authStatus());
     return choice && { id: choice.authProvider, label: choice.groupLabel ?? choice.label, choice };
   });
-  const aiFound = () => firstRunState().candidates.length > 0;
+  // A saved sign-in the provider refused cannot answer, so the start question stays.
+  const aiFound = () =>
+    firstRunState().candidates.some(
+      ({ kind, credentials }) => credentials !== false || !kind.startsWith("saved-auth:"),
+    );
   const canConnect = () =>
     current().props.canMutate && !props.controller.login.busy && !firstRunState().unresolved;
   const connectableProviders = createMemo(

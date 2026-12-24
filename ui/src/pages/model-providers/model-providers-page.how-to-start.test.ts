@@ -50,6 +50,7 @@ function startHarness() {
   const { request } = harness;
   const originalRequest = request.getMockImplementation()!;
   let saved: string | undefined;
+  let refused = false;
   request.mockImplementation(async (method, ...args) => {
     if (method === "config.get") {
       return { config: { agents: { defaults: {} } }, hash: "hash", valid: true };
@@ -65,7 +66,7 @@ function startHarness() {
                   detail: "Verify this saved sign-in to use it.",
                   modelRef: "example/free",
                   recommended: false,
-                  credentials: true,
+                  credentials: !refused,
                 },
               ]
             : [],
@@ -98,7 +99,10 @@ function startHarness() {
   return {
     ...harness,
     logins,
-    saveAccount: () => (saved = "example:setup-1"),
+    saveAccount: (signInRefused = false) => {
+      saved = "example:setup-1";
+      refused = signInRefused;
+    },
   };
 }
 
@@ -377,6 +381,25 @@ it("offers a saved sign-in after a reload instead of asking again", async () => 
     expect(container.querySelector(question)).toBeNull();
     expect(container.querySelector(catalogProvider("plan"))).not.toBeNull();
     expect(logins()).toEqual([]);
+  } finally {
+    unmount();
+  }
+});
+
+it("asks again after a reload when the saved free sign-in was refused", async () => {
+  const { context, logins, saveAccount } = startHarness();
+  context.gateway.snapshot.hello!.features!.methods!.push("openclaw.setup.detect");
+  saveAccount(true);
+  const { container, load, unmount } = mountFirstRunPage(context);
+  try {
+    load();
+    await waitForSolid(() => expect(container.querySelector(question)).not.toBeNull());
+    [...container.querySelectorAll<HTMLElement>(`${question} button`)]
+      .find((button) => button.textContent?.includes("No, start free"))!
+      .click();
+    await waitForSolid(() =>
+      expect(logins()).toEqual([expect.objectContaining({ authChoice: "example/free" })]),
+    );
   } finally {
     unmount();
   }
