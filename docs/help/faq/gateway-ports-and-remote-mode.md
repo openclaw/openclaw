@@ -36,7 +36,7 @@ read_when:
   </Accordion>
 
   <Accordion title='What does "another gateway instance is already listening" mean?'>
-    Another Gateway or program already uses the port. Stop it, or run `openclaw gateway --port <port>`.
+    Another Gateway or program already uses the port. Stop it, or run `openclaw gateway --port <port>`. `--port` applies to that run only: `openclaw health`, `openclaw status`, `openclaw doctor`, and the dashboard link keep using the saved `gateway.port`. To move the Gateway for good, use the same profile for configuration, launch, and checks, run `openclaw config set gateway.port <port>`, then start it again. A shell `OPENCLAW_GATEWAY_PORT` override still wins over the saved value, so update or clear it too.
 
   </Accordion>
 
