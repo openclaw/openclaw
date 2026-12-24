@@ -49,6 +49,12 @@ const oauthRef = {
   id: "0123456789abcdef0123456789abcdef",
 } as const;
 
+function openaiJwt(payload: Record<string, unknown>): string {
+  const encode = (value: Record<string, unknown>) =>
+    Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
+  return `${encode({ alg: "none", typ: "JWT" })}.${encode(payload)}.sig`;
+}
+
 function shadowStore(
   profileId: string,
   now: number,
@@ -178,8 +184,14 @@ describe("stale OAuth profile shadow doctor repair", () => {
     writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
     const mainDir = path.join(stateDir, "agents", "main", "agent");
     const profileId = "openai:default";
-    const shared = shadowStore(profileId, now, "main");
-    const local = shadowStore(profileId, now, "child");
+    const aliceAccess = openaiJwt({
+      "https://api.openai.com/auth": {
+        chatgpt_account_id: "acct-shared",
+        chatgpt_user_id: "user-alice",
+      },
+    });
+    const shared = shadowStore(profileId, now, "main", { access: aliceAccess });
+    const local = shadowStore(profileId, now, "child", { access: aliceAccess });
     const unidentified = oauthCredential({
       provider: "openai",
       access: "private-access",
@@ -295,6 +307,84 @@ describe("stale OAuth profile shadow doctor repair", () => {
     expect(loadPersistedAuthProfileStore(mainDir)?.profiles).toEqual({
       [chatProfileId]: localChat,
       [scopedProfileId]: localScoped,
+    });
+  });
+
+  it("keeps a local OpenAI login when shared auth belongs to a different user in the same workspace or is disabled", async () => {
+    writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
+    const mainDir = path.join(stateDir, "agents", "main", "agent");
+    const workspaceProfileId = "openai:workspace";
+    const disabledSharedProfileId = "openai:disabled-shared";
+    const aliceToken = openaiJwt({
+      "https://api.openai.com/auth": {
+        chatgpt_account_id: "ws-shared",
+        chatgpt_user_id: "user-alice",
+      },
+    });
+    const bobToken = openaiJwt({
+      "https://api.openai.com/auth": {
+        chatgpt_account_id: "ws-shared",
+        chatgpt_user_id: "user-bob",
+      },
+    });
+    const localWorkspaceLogin = oauthCredential({
+      provider: "openai",
+      accountId: "ws-shared",
+      access: aliceToken,
+      refresh: "alice-refresh",
+      expires: now - 60_000,
+    });
+    const localHealthyLogin = oauthCredential({
+      provider: "openai",
+      accountId: "ws-shared",
+      access: aliceToken,
+      refresh: "alice-healthy-refresh",
+      expires: now + 1_800_000,
+    });
+    writePersistedAuthProfileStoreRaw({
+      version: 1,
+      profiles: {
+        [workspaceProfileId]: oauthCredential({
+          provider: "openai",
+          accountId: "ws-shared",
+          access: bobToken,
+          refresh: "bob-refresh",
+          expires: now + 3_600_000,
+        }),
+        [disabledSharedProfileId]: oauthCredential({
+          provider: "openai",
+          accountId: "ws-shared",
+          access: aliceToken,
+          refresh: "alice-shared-refresh",
+          expires: now + 3_600_000,
+        }),
+      },
+      usageStats: {
+        [disabledSharedProfileId]: {
+          disabledUntil: now + 3_600_000,
+          disabledReason: "auth_permanent",
+        },
+      },
+    });
+    writePersistedAuthProfileStoreRaw(
+      {
+        version: 1,
+        profiles: {
+          [workspaceProfileId]: localWorkspaceLogin,
+          [disabledSharedProfileId]: localHealthyLogin,
+        },
+      },
+      mainDir,
+    );
+
+    const { hits } = await scanStaleOAuthProfileShadows({ cfg: {}, now });
+    expect(hits).toEqual([]);
+
+    const result = await repairStaleOAuthProfileShadows({ cfg: {} });
+    expect(result).toEqual({ changes: [], warnings: [] });
+    expect(loadPersistedAuthProfileStore(mainDir)?.profiles).toEqual({
+      [workspaceProfileId]: localWorkspaceLogin,
+      [disabledSharedProfileId]: localHealthyLogin,
     });
   });
 
