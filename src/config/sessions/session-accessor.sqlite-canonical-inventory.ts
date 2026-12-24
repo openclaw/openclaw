@@ -358,30 +358,73 @@ export function loadDoctorSessionEntryTolerant(
   return result.found ? result.value : undefined;
 }
 
+function isUnownedPlaceholder(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  row: CanonicalRepairRow,
+): boolean {
+  if (row.entry_json !== "{}" || row.current_window_owner_session_key !== row.session_key) {
+    return false;
+  }
+  let owners = 0;
+  for (const candidate of iterateSqliteQuerySync(
+    database.db,
+    canonicalRepairQuery(database, false)
+      .where("session_nodes.current_session_id", "=", row.current_session_id)
+      .where("session_nodes.session_key", "!=", row.session_key)
+      .where("session_nodes.entry_valid", "=", 1),
+  )) {
+    if (parseSessionEntryJson(candidate) && (owners += 1) > 1) {
+      break;
+    }
+  }
+  return owners !== 1;
+}
+
+function* iterateDoctorSessionEntries(
+  database: Pick<OpenClawAgentDatabase, "db">,
+): Generator<DoctorSessionEntrySummary> {
+  for (const row of iterateSqliteQuerySync(database.db, canonicalRepairQuery(database))) {
+    const persistedEntry = parseSessionEntryJson(row);
+    const entry = persistedEntry ?? hydrateCanonicalRepairEntry(row);
+    if (isInternalSessionEffectsKey(row.session_key) || isUnownedPlaceholder(database, row)) {
+      continue;
+    }
+    yield {
+      entry,
+      recoveredFromProjections: persistedEntry === null,
+      sessionKey: row.session_key,
+    };
+  }
+}
+
 export function scanDoctorSessionEntriesTolerant(
   scope: DoctorSessionScanScope,
   visit: (summary: DoctorSessionEntrySummary) => void,
 ): number {
   const resolved = resolveSqliteScope({ ...scope, sessionKey: "" });
   const result = withOpenClawAgentDatabaseReadOnly((database) => {
-    const eligible = new Set(
-      scanCanonicalSessionFactsFromDatabase(database, false).map((fact) => fact.sessionKey),
-    );
     let count = 0;
-    for (const row of iterateSqliteQuerySync(database.db, canonicalRepairQuery(database))) {
-      const persistedEntry = parseSessionEntryJson(row);
-      const entry = persistedEntry ?? hydrateCanonicalRepairEntry(row);
-      if (!eligible.has(row.session_key) || isInternalSessionEffectsKey(row.session_key)) {
-        continue;
-      }
-      visit({
-        entry,
-        recoveredFromProjections: persistedEntry === null,
-        sessionKey: row.session_key,
-      });
+    for (const summary of iterateDoctorSessionEntries(database)) {
+      visit(summary);
       count += 1;
     }
     return count;
   }, toDatabaseOptions(resolved));
   return result.found ? result.value : 0;
+}
+
+export function someDoctorSessionEntryTolerant(
+  scope: DoctorSessionScanScope,
+  matches: (summary: DoctorSessionEntrySummary) => boolean,
+): boolean {
+  const resolved = resolveSqliteScope({ ...scope, sessionKey: "" });
+  const result = withOpenClawAgentDatabaseReadOnly((database) => {
+    for (const summary of iterateDoctorSessionEntries(database)) {
+      if (matches(summary)) {
+        return true;
+      }
+    }
+    return false;
+  }, toDatabaseOptions(resolved));
+  return result.found && result.value;
 }

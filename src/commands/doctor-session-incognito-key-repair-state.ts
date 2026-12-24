@@ -137,7 +137,7 @@ function collectSharedStateSessionKeys(
 export function rewriteSharedStateSessionKeys(
   database: EngineConnection,
   renames: ReadonlyMap<string, string>,
-  isRenamedInStore: (sessionKey: string, storePath: string) => boolean,
+  isCurrentStore: (storePath: string) => boolean,
 ): void {
   const db = getNodeSqliteKysely<DynamicSharedStateDatabase>(database);
   for (const { table, column, json, storePathColumn } of listSharedStateSessionKeyColumns(
@@ -167,7 +167,7 @@ export function rewriteSharedStateSessionKeys(
         for (const { storePath } of stores) {
           if (storePath === null) {
             executeSqliteQuerySync(database, update.where(storePathId, "is", null));
-          } else if (isRenamedInStore(from, storePath)) {
+          } else if (isCurrentStore(storePath)) {
             executeSqliteQuerySync(database, update.where(storePathId, "=", storePath));
           }
         }

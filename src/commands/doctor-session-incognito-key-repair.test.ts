@@ -417,6 +417,63 @@ describe("doctor reserved incognito session key repair", () => {
     },
   );
 
+  it.each([
+    { state: "started", started: true },
+    { state: "not started", started: false },
+  ])(
+    "keeps a restored former directory out of a saved repair that had $state",
+    async ({ started }) => {
+      const { stateDir, env } = createState("openclaw-doctor-incognito-restored-");
+      const note = vi.spyOn(notes, "note").mockImplementation(() => {});
+      vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+      const oldKey = "agent:scribe:dashboard:incognito-closed";
+      const newKey = "agent:scribe:dashboard:legacy-incognito-closed";
+      const claim = (directory: string, key: string) => ({
+        databaseAgentId: "scribe",
+        databasePath: databasePath(stateDir, directory),
+        key,
+      });
+      const child = "agent:scribe:child";
+      for (const directory of ["former", "scribe"]) {
+        seedClaim({
+          ...claim(directory, oldKey),
+          entry: { sessionId: `${directory}-parent`, updatedAt: 1 },
+        });
+        seedClaim({
+          ...claim(directory, child),
+          entry: { sessionId: `${directory}-child`, updatedAt: 1, parentSessionKey: oldKey },
+        });
+      }
+      writeConfigMachineState("tui.lastSession.scribe", started ? newKey : oldKey, { env });
+      const stateSql = sessionSqlFixture(openStateDatabase({ env }).db);
+      stateSql`INSERT INTO subagent_runs (run_id, child_session_key, requester_session_key, requester_store_path, created_at) VALUES ('former', 'agent:scribe:run', ${oldKey}, ${databasePath(stateDir, "former")}, 1)`.run();
+      stateSql`INSERT INTO state_leases (scope, lease_key, owner, payload_json, created_at, updated_at) VALUES ('doctor-session-key-migration', 'reserved-incognito-v1', 'openclaw-doctor', ${JSON.stringify({ version: 1, renames: [{ from: oldKey, to: newKey }] })}, 1, 1)`.run();
+      const former = [claim("former", oldKey), claim("former", child)];
+      const before = former.map(readClaim);
+      const params = { cfg: { agents: { entries: { scribe: {} } } }, env };
+      const count = started ? 1 : 0;
+      const currentKey = started ? newKey : oldKey;
+
+      expect(await repairKeys({ ...params, apply: true })).toEqual({
+        found: count,
+        repaired: count,
+      });
+
+      expect(former.map(readClaim)).toEqual(before);
+      expect(
+        stateSql`SELECT requester_session_key FROM subagent_runs WHERE run_id = 'former'`.get(),
+      ).toEqual({ requester_session_key: oldKey });
+      expect(readClaim(claim("scribe", currentKey))).toBeTruthy();
+      expect(readClaim(claim("scribe", child))?.entry.parentSessionKey).toBe(currentKey);
+      expect(readConfigMachineState<string>("tui.lastSession.scribe", { env })).toBe(currentKey);
+      expect(note).toHaveBeenCalledTimes(started ? 0 : 1);
+      expect(
+        stateSql`SELECT scope FROM state_leases WHERE owner = 'openclaw-doctor'`.get(),
+      ).toBeUndefined();
+      expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 0, repaired: 0 });
+    },
+  );
+
   it("rewrites dense incognito references in bounded batches without changing payloads", async () => {
     const { env } = createState("openclaw-doctor-incognito-density-");
     const database = openAgentDatabase({ agentId: "main", env });

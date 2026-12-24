@@ -23,6 +23,7 @@ import {
 import {
   assertDoctorSessionRowsValid,
   loadDoctorSessionEntryTolerant,
+  someDoctorSessionEntryTolerant,
   type DoctorSessionScanScope,
 } from "../../../config/sessions/session-accessor.sqlite-canonical-inventory.js";
 import { SessionCanonicalKeyMigrationRequiredError } from "../../../config/sessions/session-canonical-key-error.js";
@@ -521,16 +522,15 @@ function hasProviderRenameSessionRoutes(
   scope: DoctorSessionScanScope,
   providerRenames: readonly ProviderRename[],
 ): boolean {
-  let found = false;
-  scanDoctorSessionEntriesTolerant(scope, ({ entry, sessionKey }) => {
-    found ||=
+  return someDoctorSessionEntryTolerant(
+    scope,
+    ({ entry, sessionKey }) =>
       repairCodexSessionStoreRoutes({
         store: { [sessionKey]: structuredClone(entry) },
         providerRenameOnly: true,
         providerRenames,
-      }).length > 0;
-  });
-  return found;
+      }).length > 0,
+  );
 }
 
 function readInvalidSessionRowMessage(scope: DoctorSessionScanScope): string | undefined {
@@ -630,8 +630,7 @@ export async function listDeferredGoogleAdaptiveStores(params: {
   });
   return stores.flatMap(({ agentId, scope, storePath }) => {
     const googleDefaultModelRef = resolveGoogleSessionDefaultModelRef(cfg, agentId);
-    let found = false;
-    scanDoctorSessionEntriesTolerant(scope, ({ entry, sessionKey }) => {
+    const found = someDoctorSessionEntryTolerant(scope, ({ entry, sessionKey }) => {
       const inheritsFrom = (sourceCfg: OpenClawConfig) =>
         repairCodexSessionStoreRoutes({
           store: { [sessionKey]: structuredClone(entry) },
@@ -644,7 +643,7 @@ export async function listDeferredGoogleAdaptiveStores(params: {
           resolveGoogleAdaptiveRoute,
           loadSessionEntry: (key) => loadDoctorSessionEntryTolerant(scope, key),
         }).length > 0;
-      found ||= inheritsFrom(preMigrationCfg) && !inheritsFrom(cfg);
+      return inheritsFrom(preMigrationCfg) && !inheritsFrom(cfg);
     });
     return found ? [storePath] : [];
   });
