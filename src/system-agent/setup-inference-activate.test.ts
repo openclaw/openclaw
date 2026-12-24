@@ -1282,6 +1282,17 @@ describe("saved key with no stored or fixed starter model", () => {
     expect(server.bearers).toEqual([]);
   });
 
+  it("drops the account pin from the current model", async () => {
+    const setup = await savedKeySetup({ configured: true });
+    assert(setup.config.agents?.defaults);
+    setup.config.agents.defaults.model = `${modelRef}@openai:other`;
+    await fs.writeFile(setup.configPath, JSON.stringify(setup.config));
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({ ok: true, modelRef });
+  });
+
   it("reports a rejected check neutrally for a configured model and keeps the key", async () => {
     const setup = await savedKeySetup({ configured: true });
     setup.run.mockRejectedValueOnce(new Error("401 invalid_api_key: bearer rejected"));

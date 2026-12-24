@@ -5,6 +5,7 @@ import { resolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { loadSelectedProviderAccountCatalog } from "../agents/models-config.providers.catalog-context.js";
 import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import { buildProbeCandidateMap, selectProbeModel } from "../commands/models/list.probe.models.js";
@@ -327,7 +328,8 @@ function configuredSetupModelRefs(cfg: OpenClawConfig, agentId: string, provider
   const allowed = Object.keys(cfg.agents?.defaults?.models ?? {}).filter(
     (ref) => !ref.endsWith("/*"),
   );
-  return [resolveAgentEffectiveModelPrimary(cfg, agentId) ?? "", ...declared, ...allowed];
+  const primary = splitTrailingAuthProfile(resolveAgentEffectiveModelPrimary(cfg, agentId) ?? "");
+  return [primary.model, ...declared, ...allowed];
 }
 
 async function selectSavedCredentialModel(

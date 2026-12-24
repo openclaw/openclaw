@@ -46,9 +46,8 @@ hosted providers. OpenClaw uses the `openai-completions` adapter on `/v1`.
 
 ## Getting started
 
-In the Control UI, you can pick **llmman** under **Models** → **Add provider**
-and enter `llmman-local` (or a key from `LLMMAN_API_KEYS`). For a server on
-another host, use the manual config below.
+In **Models** → **Add provider**, choose **llmman**. Enter `llmman-local` or a
+key from `LLMMAN_API_KEYS`. For remote servers, use the manual config below.
 
 <Steps>
   <Step title="Install llmman">
