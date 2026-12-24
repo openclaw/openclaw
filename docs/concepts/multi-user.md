@@ -208,9 +208,6 @@ stopped reply keeps its partial text. The session shows "Stopped 1 run started b
 Carol: their access to this session changed." Making a session a draft does not stop a
 running reply.
 
-Lowering a person's role with `users.setRole` stops their work in every session.
-Configuration reloads and role definition edits apply only to the next message.
-
 If the mention notification fails, the sender is told that the message was posted
 but notifications failed; the membership remains.
 
@@ -234,6 +231,26 @@ and the mention.
 When the last open invite is denied, revoked, or expires, the placeholder is deleted
 and its access is unusable. Gateway clients receive the pending label only if they
 advertise the `invite-pending-profiles` capability.
+
+## Lowering someone's role
+
+Lowering a person's role with `users.setRole` or in **Settings → Team → Roles** stops the work that is running with their access, once, at that moment:
+
+- Replies to their messages, in every session.
+- Worker sessions and chats that run as them, including ones an agent messaged or an event woke.
+- Their child agents and background commands.
+- Their running automations, including ones that do not use the access they lost. The run history says why. A repeating automation stays scheduled, and each later run uses the new role. Start a stopped one-time automation again yourself.
+
+These keep running:
+
+- Other people's work.
+- An automation with no person recorded behind it, such as some older ones.
+- Child agents of an automation created from a chat app, and of some older automations.
+- Background commands started by a script automation, or left over from an automation run that has already finished.
+- Everything, when the new role only changes other limits, such as requiring a sandbox or allowing different models. That applies from the next message or run.
+- Everything, when you change the configuration or a role definition instead. That applies from the next message or run.
+
+Messages still waiting for their turn, and automations still waiting for a free slot or a busy chat, are checked against the new role when they start.
 
 <a id="temporary-mentions-inbox" />
 

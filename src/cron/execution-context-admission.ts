@@ -20,6 +20,7 @@ import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
+import { noteActiveCronJobOperator } from "./active-jobs.js";
 import { resolveCronCreatorActor } from "./creator-actor.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
 import {
@@ -264,6 +265,9 @@ export async function admitScheduledOccurrence(
                 requester,
               )
             : undefined;
+        if (requesterAdmission?.principal.kind === "profile") {
+          noteActiveCronJobOperator(job.id, requesterAdmission.principal.profileId);
+        }
         if (
           requesterAdmission?.ceiling &&
           (job.payload.kind === "script" || job.trigger !== undefined)

@@ -20,7 +20,7 @@ How the Gateway scheduler runs a job, what it keeps between runs, and how a repe
 - A started run finishes under the configuration it started with; reloads apply to the next run.
 - A main-session system event runs until its turn settles. A restart before the turn starts records one interrupted failure and does not replay the reminder.
 - An automation with a recorded requester uses that person's current Gateway access. With named roles, an older automation without one is capped by its owner's current role. An automation whose owner no longer exists does not run.
-- A running automation can remove itself and still finish its final reply. Removing or disabling it from another turn, or pressing Stop, cancels the active run.
+- A running automation can remove itself and still finish its final reply. Removing or disabling it from another turn, or pressing Stop, cancels the active run. So does [lowering the role](/concepts/multi-user#lowering-someones-role) of the person it runs as.
 - Agent, command, and script jobs write their result once into the chat or topic that receives it. See [Automation delivery](/automation/cron-jobs/delivery).
 - One-shot jobs (`--at`) auto-delete after success when delivery is confirmed, not requested, intentionally suppressed, or best-effort. Failed or unknown required delivery keeps the job disabled for inspection. Pass `--keep-after-run` to keep successful jobs too.
 - When webhook notices are overdue, each run takes the oldest notices that fit and repeating jobs pick up the rest. A one-shot or run-once watcher stays disabled with notices left; change it to a repeating schedule and enable it to receive them. Disabling or removing a job discards its waiting notices.
