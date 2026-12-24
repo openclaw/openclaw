@@ -549,6 +549,7 @@ describe("CommandPalette search", () => {
   it("labels related chats only on misses and ignores a late reply after an exact match", async () => {
     const exact = createSessionResult("agent:main:tap", "Dripping tap");
     const stale = createDeferred<typeof exact>();
+    const archive = createDeferred<typeof exact>();
     const extra = vi
       .fn()
       .mockRejectedValueOnce({ details: { relatedChats: "model" } })
@@ -568,27 +569,31 @@ describe("CommandPalette search", () => {
     });
     context.sessions.list = async (options) => {
       if (options?.search === "missing archive" && options.archivedFilter) {
-        throw new Error("Archive unavailable");
+        return archive.promise;
       }
       return options?.search === "dripping tap" && !options.archivedFilter
         ? exact
         : { ...exact, count: 0, sessions: [] };
     };
     await searchPalette(palette, "missing archive");
+    const filters = palette.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter");
+    filters[2]!.click();
+    await palette.updateComplete;
+    expect(query(".cmd-palette__no-results")).not.toBeNull();
+    archive.reject(new Error("Archive unavailable"));
+    await settlePalette(palette, 0);
+    expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
+    filters[0]!.click();
+    await palette.updateComplete;
     expect(palette.textContent).toContain("OpenClaw couldn’t finish the search.");
     await searchPalette(palette, "missing model");
-    expect.soft(palette.textContent).toContain("huggingface.co");
+    expect(palette.textContent).toContain("huggingface.co");
     expect(palette.textContent).toContain("No matching messages in recent history.");
     await searchPalette(palette, "leaky fixture");
     expect(query(".cmd-palette__group-label")?.textContent).toContain("Related chats");
     expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
     await searchPalette(palette, "leaking faucet");
     expect(query('[role="status"][aria-label="Finding related chats…"]')).not.toBeNull();
-    const filters = palette.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter");
-    filters[2]!.click();
-    await palette.updateComplete;
-    expect(query(".cmd-palette__no-results")).not.toBeNull();
-    filters[0]!.click();
     await searchPalette(palette, "leaking faucet repair");
     expect(extra).toHaveBeenCalledTimes(3);
     await searchPalette(palette, "dripping tap");

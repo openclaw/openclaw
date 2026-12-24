@@ -8,6 +8,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
@@ -31,7 +32,7 @@ export type LocalEmbeddings = {
 type Batch = { model: string; vectors: Float32Array[] };
 type EmbeddingRequest = Omit<Search, "signal"> | { text: string };
 
-export type EmbeddingFailure = "busy" | "model" | "documents" | "unavailable";
+export type EmbeddingFailure = "busy" | "model" | "storage" | "documents" | "unavailable";
 type Admission = {
   signal?: AbortSignal;
   assertCurrent?: () => void;
@@ -85,7 +86,12 @@ function createHost() {
     if (!worker?.connected) {
       const cache = path.join(resolveStateDir(), "cache", "local-embeddings");
       const { prepareModel } = await import("./blink.js");
-      const dir = await prepareModel(cache, epoch).catch(() => failed(epoch, "model"));
+      const dir = await prepareModel(cache, epoch).catch((error: unknown) => {
+        const storage = ["ENOSPC", "EDQUOT", "EACCES", "EPERM", "EROFS"].some((code) =>
+          hasErrnoCode(error, code),
+        );
+        return failed(epoch, storage ? "storage" : "model");
+      });
       if (!dir || signal.aborted || !localEmbeddingsEnabled()) {
         return null;
       }

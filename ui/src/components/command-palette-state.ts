@@ -68,7 +68,16 @@ export type CommandPaletteProperties = {
   custodianAvailable: boolean;
 };
 
-type SessionSearchStatus = "words" | "finding" | "related" | "model" | "busy" | "documents" | null;
+type SessionSearchStatus =
+  | "words"
+  | "archive"
+  | "finding"
+  | "related"
+  | "model"
+  | "storage"
+  | "busy"
+  | "documents"
+  | null;
 
 type CatalogLoad = {
   client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
@@ -757,17 +766,19 @@ export class CommandPaletteState {
         !this.sessionSearchPartial &&
         !this.sessionSearchIndexing
       ) {
+        this.sessionSearchRead = undefined;
+        this.sessionSearchStatus = "finding";
+        this.changed();
         const archived = await reads.archived;
         if (!isCurrent()) {
           return;
         }
         if (!archived) {
-          this.sessionSearchStatus = "words";
+          this.sessionSearchStatus = "archive";
           searchOutcome = "error";
-        } else if (!archived.sessions.length && !this.sessionItems.length) {
-          this.sessionSearchRead = undefined;
-          this.sessionSearchStatus = "finding";
-          this.changed();
+        } else if (archived.sessions.length || this.sessionItems.length) {
+          this.sessionSearchStatus = null;
+        } else {
           const related = await readLatest("related", () =>
             searchVisibleSessionTranscripts({
               client,
@@ -787,7 +798,12 @@ export class CommandPaletteState {
         if (this.sessionSearchStatus === "finding") {
           const reason = asNullableRecord(asNullableRecord(error)?.details)?.relatedChats;
           this.sessionSearchStatus =
-            reason === "model" || reason === "busy" || reason === "documents" ? reason : "related";
+            reason === "model" ||
+            reason === "storage" ||
+            reason === "busy" ||
+            reason === "documents"
+              ? reason
+              : "related";
         } else {
           this.sessionSearchStatus = "words";
         }

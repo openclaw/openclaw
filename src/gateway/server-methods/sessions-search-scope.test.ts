@@ -686,7 +686,7 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
       label: "Leaking faucet",
     });
     await seed("main", "private", "other", "Faucet repair", { visibility: "draft" });
-    const searchEmbeddings = localEmbeddings.search;
+    const searchEmbeddings = localEmbeddings.search.bind(localEmbeddings);
     const rank = vi.spyOn(localEmbeddings, "search");
     const batches: (readonly { title?: string; text: string }[])[] = [];
     rank.mockImplementation(async ({ documents, signal }) => {

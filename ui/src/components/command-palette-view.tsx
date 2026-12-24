@@ -192,8 +192,12 @@ function PaletteSearch(props: {
       return null;
     }
     switch (current().sessionSearchStatus) {
+      case "archive":
+        return t("palette.searchFailed");
       case "model":
         return t("palette.relatedModelFailed");
+      case "storage":
+        return t("palette.relatedStorageFailed");
       case "busy":
         return t("palette.relatedBusy");
       case "documents":
