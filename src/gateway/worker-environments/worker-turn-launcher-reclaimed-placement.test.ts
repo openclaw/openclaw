@@ -23,7 +23,12 @@ import {
 import { getDiagnosticSessionActivitySnapshot } from "../../logging/diagnostic-run-activity.js";
 import { setCommandLaneConcurrency } from "../../process/command-queue.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
+import {
+  buildPersistedUserTurnMessage,
+  createUserTurnTranscriptRecorder,
+} from "../../sessions/user-turn-transcript.js";
 import { STALE_WORKER_BUILD_REASON } from "./admission.js";
+import { DevicePlacementUnavailableError } from "./device-placement-eligibility.js";
 import {
   appendNativeRunnerReply,
   createRemoteExecTunnel,
@@ -43,6 +48,7 @@ import {
   root,
   seedActivePlacement,
   seedReclaimedPlacement,
+  sessionTarget,
   turn,
   unusedEnvironments,
   type WorkerTurnLauncherOptions,
@@ -137,6 +143,33 @@ describe("worker turn launcher reclaimed placement", () => {
       executionMode: "remote-exec",
     });
     expectPlacement(null, "reclaimed");
+  });
+
+  it("saves the message before reporting that its device is offline", async () => {
+    await seedReclaimedPlacement();
+    const provider = createLauncher({
+      redispatchPlacement: async () => {
+        throw new DevicePlacementUnavailableError(
+          "device-1",
+          "device worker node is not connected",
+          true,
+        );
+      },
+    });
+    const runId = "run-reclaimed-offline";
+    const recorder = createUserTurnTranscriptRecorder({
+      message: buildPersistedUserTurnMessage({ text: "Add a second note" }),
+      target: { ...sessionTarget, sessionEntry: { sessionId: SESSION_ID, updatedAt: 1 } },
+    });
+
+    await expect(
+      provider.executeTurn(
+        runIdentity(runId),
+        { ...turn(runId), userTurnTranscriptRecorder: recorder },
+        vi.fn(),
+      ),
+    ).rejects.toMatchObject({ code: "runner-offline", providerDispatchStarted: false });
+    expect(recorder.hasPersisted()).toBe(true);
   });
 
   it("redispatches a reclaimed placement before running the remote-exec turn", async () => {
