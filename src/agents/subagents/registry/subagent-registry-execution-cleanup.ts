@@ -15,10 +15,7 @@ import {
 import { sessionTargetOwnersMatch } from "../../../sessions/session-controller.target.js";
 import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
-import {
-  captureExecRequestCancellation,
-  stopTaskExecProcesses,
-} from "../../bash-process-control.js";
+import { captureExecRequestPresence, stopTaskExecProcesses } from "../../bash-process-control.js";
 import { describeEndedTaskCommands } from "../../bash-process-observation.js";
 import {
   listExecSessionsForCancellation,
@@ -574,19 +571,7 @@ export function describeReadyEndedSubagentCommands(
 }
 
 export function captureSubagentRetainedWork() {
-  let commandRunIds: Set<string> | undefined;
-  const hasCommand = (entry: SubagentRunRecord) => {
-    commandRunIds ??= new Set(captureExecRequestCancellation({}).requestRunIds);
-    return (
-      commandRunIds.has(entry.runId) &&
-      captureExecRequestCancellation({
-        runId: entry.runId,
-        sessionKey: entry.childSessionKey,
-        sessionId: entry.childSessionIdentity?.sessionId,
-        agentId: entry.childAgentId,
-      }).owners.length > 0
-    );
-  };
+  let hasCommand: ReturnType<typeof captureExecRequestPresence> | undefined;
   const hasRetainedWork = (entry: SubagentRunRecord, visited = new Set<string>()): boolean => {
     if (visited.has(entry.runId)) {
       return false;
@@ -600,7 +585,12 @@ export function captureSubagentRetainedWork() {
       pendingLateExecRunId(entry) !== undefined ||
       captureSubagentEmbeddedExecution(entry) !== undefined ||
       hasRetainedControllerExecution(entry) ||
-      hasCommand(entry) ||
+      (hasCommand ??= captureExecRequestPresence())({
+        runId: entry.runId,
+        sessionKey: entry.childSessionKey,
+        sessionId: entry.childSessionIdentity?.sessionId,
+        agentId: entry.childAgentId,
+      }) ||
       subagentRuns.readLookup
         .selectControllers(new Set([entry.childSessionKey]))
         .some((id) => hasRetainedWork(subagentRuns.get(id)!, visited))

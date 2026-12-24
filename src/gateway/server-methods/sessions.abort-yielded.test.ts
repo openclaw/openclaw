@@ -11,6 +11,7 @@ import {
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
+import { captureSubagentRetainedWork } from "../../agents/subagents/registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../../agents/subagents/registry/subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "../../agents/subagents/registry/subagent-registry-publication.js";
@@ -467,6 +468,11 @@ it("session Stop finds routed commands without scanning all queues for each fini
   try {
     systemEvents.enqueueSystemEvent("routed", withExecRequestOwners({ sessionKey }, [command]));
     systemEvents.enqueueSystemEvent("unrelated", withExecRequestOwners({ sessionKey }, [other]));
+    const hasWork = captureSubagentRetainedWork();
+    expect(hasWork(finished)).toBe(true);
+    expect(scans).toHaveBeenCalledTimes(1);
+    expect(hasWork({ ...finished, childSessionKey: sessionKey })).toBe(false);
+    scans.mockClear();
     const respond = vi.fn();
     await stopSession(parentKey, respond, abortContext(), { clearQueued: true });
     expect(command.signal.aborted).toBe(true);
