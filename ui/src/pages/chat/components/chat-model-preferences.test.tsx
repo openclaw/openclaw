@@ -317,22 +317,23 @@ it("clears the next-turn cue when a queued reply starts on the saved model", asy
   });
 });
 
-it("names the running model when the active reply differs from the selection", async () => {
-  const sessions = createSessionsListResult({ model: "primary", modelProvider: "example" });
+it("explains an automatic fallback reply without promising a next-turn change", async () => {
+  const sessions = createSessionsListResult({
+    model: "primary",
+    modelProvider: "example",
+    modelOverrideSource: "user",
+  });
   const selectedSession = activeSessionRow(sessions, { activeModel: "other" });
   const view = await controls({ activeRunId: "run-1", selectedSession, sessionsResult: sessions });
   await waitForSolid(() => {
-    expect(
-      view.container.querySelector('[data-chat-model-timing-cue="next-turn"]')?.textContent,
-    ).toBe("Next turn");
-    expect(view.model.getAttribute("aria-label")).toContain(
-      "This reply is using other. Applies from the next turn.",
-    );
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+    expect(view.model.getAttribute("aria-label")).toContain("This reply is using other.");
+    expect(view.model.getAttribute("aria-label")).not.toContain("Applies from the next turn.");
     expect(
       view.container.querySelector<HTMLElement>(
-        '.chat-controls__model-menu [data-chat-model-timing-note="next-turn"]',
+        '.chat-controls__model-menu [data-chat-model-timing-note="running"]',
       )?.textContent,
-    ).toBe("This reply is using other. Applies from the next turn.");
+    ).toBe("This reply is using other.");
   });
 });
 
@@ -346,23 +347,21 @@ it("keeps the cue off when the running reply reports a dated provider model", as
   });
 });
 
-it("uses the catalog label for a dated fallback reply and still shows the cue", async () => {
+it("uses the catalog label for a dated fallback reply", async () => {
   const sessions = createSessionsListResult({ model: "primary", modelProvider: "example" });
   const selectedSession = activeSessionRow(sessions, { activeModel: "other-2025-11-13" });
   const view = await controls({ activeRunId: "run-1", selectedSession, sessionsResult: sessions });
   await waitForSolid(() => {
-    expect(
-      view.container.querySelector('[data-chat-model-timing-cue="next-turn"]')?.textContent,
-    ).toBe("Next turn");
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
     expect(
       view.container.querySelector<HTMLElement>(
-        '.chat-controls__model-menu [data-chat-model-timing-note="next-turn"]',
+        '.chat-controls__model-menu [data-chat-model-timing-note="running"]',
       )?.textContent,
-    ).toBe("This reply is using other. Applies from the next turn.");
+    ).toBe("This reply is using other.");
   });
 });
 
-it("keeps the cue when the running provider differs for the same bare model id", async () => {
+it("explains a fallback reply when the running provider differs for the same bare model id", async () => {
   const sessions = createSessionsListResult({ model: "shared-id", modelProvider: "example" });
   const selectedSession = activeSessionRow(sessions, {
     activeModel: "shared-id",
@@ -379,18 +378,16 @@ it("keeps the cue when the running provider differs for the same bare model id",
     sessionsResult: sessions,
   });
   await waitForSolid(() => {
-    expect(
-      view.container.querySelector('[data-chat-model-timing-cue="next-turn"]')?.textContent,
-    ).toBe("Next turn");
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
     expect(
       view.container.querySelector<HTMLElement>(
-        '.chat-controls__model-menu [data-chat-model-timing-note="next-turn"]',
+        '.chat-controls__model-menu [data-chat-model-timing-note="running"]',
       )?.textContent,
-    ).toBe("This reply is using shared-id. Applies from the next turn.");
+    ).toBe("This reply is using shared-id.");
   });
 });
 
-it("keeps the cue when only the running provider is in the catalog", async () => {
+it("explains a fallback reply when only the running provider is in the catalog", async () => {
   const sessions = createSessionsListResult({ model: "shared-id", modelProvider: "example" });
   const selectedSession = activeSessionRow(sessions, {
     activeModel: "shared-id",
@@ -407,14 +404,99 @@ it("keeps the cue when only the running provider is in the catalog", async () =>
     sessionsResult: sessions,
   });
   await waitForSolid(() => {
-    expect(
-      view.container.querySelector('[data-chat-model-timing-cue="next-turn"]')?.textContent,
-    ).toBe("Next turn");
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
     expect(
       view.container.querySelector<HTMLElement>(
-        '.chat-controls__model-menu [data-chat-model-timing-note="next-turn"]',
+        '.chat-controls__model-menu [data-chat-model-timing-note="running"]',
       )?.textContent,
-    ).toBe("This reply is using Shared. Applies from the next turn.");
+    ).toBe("This reply is using Shared.");
+  });
+});
+
+it("keeps a Claude CLI reply from showing a cue for the canonical saved provider", async () => {
+  const sessions = createSessionsListResult({
+    model: "claude-sonnet-4-6",
+    modelProvider: "anthropic",
+  });
+  const selectedSession = activeSessionRow(sessions, {
+    activeModel: "claude-sonnet-4-6",
+    activeProvider: "claude-cli",
+  });
+  const view = await controls({
+    activeRunId: "run-1",
+    modelCatalog: [
+      {
+        id: "claude-sonnet-4-6",
+        name: "Claude Sonnet 4.6",
+        provider: "anthropic",
+        supportsFastMode: true,
+      },
+    ],
+    selectedSession,
+    sessionsResult: sessions,
+  });
+  await waitForSolid(() => {
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+    expect(view.container.querySelector("[data-chat-model-timing-note]")).toBeNull();
+  });
+});
+
+it("keeps a dated model selectable separately from its undated sibling", async () => {
+  const sessions = createSessionsListResult({ model: "primary", modelProvider: "example" });
+  const selectedSession = activeSessionRow(sessions, { activeModel: "primary-20251201" });
+  const view = await controls({
+    activeRunId: "run-1",
+    modelCatalog: [
+      { id: "primary", name: "Primary", provider: "example", supportsFastMode: true },
+      {
+        id: "primary-20251201",
+        name: "Primary dated",
+        provider: "example",
+        supportsFastMode: true,
+      },
+    ],
+    selectedSession,
+    sessionsResult: sessions,
+  });
+  await waitForSolid(() => {
+    expect(
+      view.container.querySelector<HTMLElement>(
+        '.chat-controls__model-menu [data-chat-model-timing-note="running"]',
+      )?.textContent,
+    ).toBe("This reply is using Primary dated.");
+  });
+});
+
+it("keeps namespaced model routes distinct without catalog rows", async () => {
+  const sessions = createSessionsListResult({
+    model: "moonshotai/kimi-k2.6",
+    modelProvider: "openrouter",
+  });
+  const selectedSession = activeSessionRow(sessions, {
+    activeModel: "moonshotai/kimi-k2.6",
+    activeProvider: "proxy",
+  });
+  const view = await controls({
+    activeRunId: "run-1",
+    modelCatalog: [
+      { id: "primary", name: "primary", provider: "example", supportsFastMode: true },
+      { id: "other", name: "other", provider: "example", supportsFastMode: true },
+      {
+        id: "moonshotai/kimi-k2.6",
+        name: "Kimi K2.6",
+        provider: "openrouter",
+        supportsFastMode: true,
+      },
+    ],
+    selectedSession,
+    sessionsResult: sessions,
+  });
+  await waitForSolid(() => {
+    expect(
+      view.container.querySelector<HTMLElement>(
+        '.chat-controls__model-menu [data-chat-model-timing-note="running"]',
+      )?.textContent,
+    ).toBe("This reply is using moonshotai/kimi-k2.6.");
   });
 });
 
@@ -457,14 +539,12 @@ it("keeps showing the cue for a background reply after a local reply ends", asyn
     sessionsResult: sessions,
   });
   await waitForSolid(() => {
-    expect(
-      view.container.querySelector('[data-chat-model-timing-cue="next-turn"]')?.textContent,
-    ).toBe("Next turn");
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
     expect(
       view.container.querySelector<HTMLElement>(
-        '.chat-controls__model-menu [data-chat-model-timing-note="next-turn"]',
+        '.chat-controls__model-menu [data-chat-model-timing-note="running"]',
       )?.textContent,
-    ).toBe("This reply is using other. Applies from the next turn.");
+    ).toBe("This reply is using other.");
   });
 });
 

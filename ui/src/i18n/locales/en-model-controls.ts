@@ -60,6 +60,7 @@ const enModelControls = {
       savingModelDescription: "Saving the model choice…",
       nextTurnShort: "Next turn",
       nextTurnUses: "This reply is using {model}. Applies from the next turn.",
+      replyUses: "This reply is using {model}.",
       modelsUnavailable: "Models unavailable",
       runtimeUnavailable: "This harness is unavailable for this model.",
       modelsRefreshFailed: "Couldn’t refresh the model list. Reopen the model picker to try again.",

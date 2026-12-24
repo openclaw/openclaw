@@ -407,6 +407,26 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           : undefined,
     };
   });
+  const activeModelIdentity = createMemo(() =>
+    resolveChatModelIdentity(
+      props.selectedSession?.activeModel,
+      props.selectedSession?.activeModelProvider,
+      props.modelCatalog,
+    ),
+  );
+  const activeModelUndatedIdentity = createMemo(() =>
+    stripChatModelReleaseDateSuffix(activeModelIdentity()),
+  );
+  const savedModelIdentity = createMemo(() => {
+    const { currentOverride, defaultModel } = selection();
+    return Object.hasOwn(props.modelOverrides ?? {}, props.sessionKey)
+      ? chatModelKey(currentOverride || defaultModel)
+      : resolveChatModelIdentity(
+          props.selectedSession?.model,
+          props.selectedSession?.modelProvider,
+          props.modelCatalog,
+        ) || chatModelKey(defaultModel);
+  });
   // Local run state plus the reconciled session row; run-terminal reconciliation
   // clears stale hasActiveRun entries when a reply ends.
   const replyActive = () =>
@@ -414,6 +434,47 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     props.sending ||
     props.stream !== null ||
     props.selectedSession?.hasActiveRun === true;
+  // Only promise a next-turn change when a model save was observed during the
+  // active reply and the saved preference currently matches that change.
+  let replyPreferenceTracking = false;
+  let savedModelAtReplyStart = "";
+  let pendingSavedModel: string | undefined;
+  let wasModelSavePending = false;
+  let preferenceChanged = false;
+  const preferenceChangedDuringReply = createMemo(() => {
+    const active = replyActive();
+    const savePending = props.modelSettingsPending === true;
+    const saved = savedModelIdentity();
+    if (!active) {
+      replyPreferenceTracking = false;
+      savedModelAtReplyStart = "";
+      pendingSavedModel = undefined;
+      wasModelSavePending = false;
+      preferenceChanged = false;
+      return preferenceChanged;
+    }
+    if (!replyPreferenceTracking) {
+      replyPreferenceTracking = true;
+      savedModelAtReplyStart = saved;
+      pendingSavedModel = undefined;
+      wasModelSavePending = savePending;
+      preferenceChanged = false;
+      return preferenceChanged;
+    }
+    const changedFromStart = Boolean(
+      saved && savedModelAtReplyStart && saved !== savedModelAtReplyStart,
+    );
+    if (!changedFromStart) {
+      preferenceChanged = false;
+    } else if (savePending || wasModelSavePending) {
+      pendingSavedModel = saved;
+      preferenceChanged = true;
+    } else if (pendingSavedModel === saved) {
+      preferenceChanged = true;
+    }
+    wasModelSavePending = savePending;
+    return preferenceChanged;
+  });
   const fastModeInputs = createMemo(
     () => {
       const target = props.fastModeTarget ?? props.selectedSession;
@@ -583,31 +644,22 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       catalogState.hasSnapshot &&
       modelOptions.length === 0 &&
       !catalogState.pendingProviders?.length;
-    const activeModelIdentity = resolveChatModelIdentity(
-      props.selectedSession?.activeModel,
-      props.selectedSession?.activeModelProvider,
-      props.modelCatalog,
-    );
-    const activeModelUndatedIdentity = stripChatModelReleaseDateSuffix(activeModelIdentity);
+    const activeIdentity = activeModelIdentity();
+    const savedIdentity = savedModelIdentity();
     const activeModelLabel =
-      (activeModelIdentity
+      (activeIdentity
         ? (
-            modelOptions.find((option) => chatModelKey(option.value) === activeModelIdentity) ??
-            modelOptions.find((option) => chatModelKey(option.value) === activeModelUndatedIdentity)
+            modelOptions.find((option) => chatModelKey(option.value) === activeIdentity) ??
+            modelOptions.find(
+              (option) => chatModelKey(option.value) === activeModelUndatedIdentity(),
+            )
           )?.label
         : undefined) ??
-      (props.selectedSession?.activeModel?.trim() || activeModelIdentity);
-    const savedModelIdentity = Object.hasOwn(props.modelOverrides ?? {}, props.sessionKey)
-      ? chatModelKey(currentOverride || defaultModel)
-      : resolveChatModelIdentity(
-          props.selectedSession?.model,
-          props.selectedSession?.modelProvider,
-          props.modelCatalog,
-        ) || chatModelKey(defaultModel);
-    const comparedModelIdentities =
-      activeModelIdentity.includes("/") && savedModelIdentity.includes("/");
+      (props.selectedSession?.activeModel?.trim() || activeIdentity);
+    const comparedModelIdentities = activeIdentity.includes("/") && savedIdentity.includes("/");
     const replyModelDiffers =
-      comparedModelIdentities && !isChatModelIdentityMatch(activeModelIdentity, savedModelIdentity);
+      comparedModelIdentities &&
+      !isChatModelIdentityMatch(activeIdentity, savedIdentity, props.modelCatalog);
     const replyCue = !replyActive()
       ? undefined
       : props.modelSettingsPending
@@ -617,11 +669,16 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
             description: t("chat.modelControls.savingModelDescription"),
           }
         : replyModelDiffers
-          ? {
-              kind: "next-turn" as const,
-              triggerLabel: t("chat.modelControls.nextTurnShort"),
-              description: t("chat.modelControls.nextTurnUses", { model: activeModelLabel }),
-            }
+          ? preferenceChangedDuringReply()
+            ? {
+                kind: "next-turn" as const,
+                triggerLabel: t("chat.modelControls.nextTurnShort"),
+                description: t("chat.modelControls.nextTurnUses", { model: activeModelLabel }),
+              }
+            : {
+                kind: "running" as const,
+                description: t("chat.modelControls.replyUses", { model: activeModelLabel }),
+              }
           : undefined;
     return {
       showEffort: !setupRequired && !confirmedEmptyCatalog,

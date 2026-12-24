@@ -122,9 +122,13 @@ describe("chat-model-ref helpers", () => {
     ["gpt-5-mini", "openai", [OPENAI_GPT5_MINI_MODEL], "openai/gpt-5-mini"],
     ["gpt-5-mini", "openrouter", [OPENAI_GPT5_MINI_MODEL], "openrouter/gpt-5-mini"],
     ["gpt-5-mini", "codex", [], "openai/gpt-5-mini"],
-    ["openai/gpt-5-mini", "openai", [OPENAI_GPT5_MINI_MODEL], "openai/gpt-5-mini"],
-    ["openai/gpt-5-mini", "zai", [], "openai/gpt-5-mini"],
-    ["google/gemma-4-26b-a4b-it", "openrouter", [], "google/gemma-4-26b-a4b-it"],
+    ["openai/gpt-5-mini", "openai", [OPENAI_GPT5_MINI_MODEL], "openai/openai/gpt-5-mini"],
+    ["openai/gpt-5-mini", "zai", [], "zai/openai/gpt-5-mini"],
+    ["google/gemma-4-26b-a4b-it", "openrouter", [], "openrouter/google/gemma-4-26b-a4b-it"],
+    ["moonshotai/kimi-k2.6", "moonshotai", [], "moonshotai/moonshotai/kimi-k2.6"],
+    ["moonshotai/kimi-k2.6", "openrouter", [], "openrouter/moonshotai/kimi-k2.6"],
+    ["claude-sonnet-4-6", "claude-cli", [], "anthropic/claude-sonnet-4-6"],
+    ["gemini-3-pro-preview", "google-gemini-cli", [], "google/gemini-3-pro-preview"],
     ["", "openai", [], ""],
     ["gpt-5-mini", null, [], "gpt-5-mini"],
   ])("identifies server model %s with provider %s as %s", (model, provider, catalog, expected) => {
@@ -137,8 +141,8 @@ describe("chat-model-ref helpers", () => {
       { provider: "acme", id: "acme/foo-1", name: "Namespaced" },
     ];
     expect(identity("acme/foo-1", "acme", catalog)).toBe("acme/acme/foo-1");
-    expect(identity("acme/foo-1", "acme", [catalog[0]!])).toBe("acme/foo-1");
-    expect(identity("acme/acme/foo-1", "acme", catalog)).toBe("acme/acme/foo-1");
+    expect(identity("acme/foo-1", "acme", [catalog[0]!])).toBe("acme/acme/foo-1");
+    expect(identity("acme/acme/foo-1", "acme", catalog)).toBe("acme/acme/acme/foo-1");
   });
 
   it("keeps an openrouter id that itself contains a slash", () => {
@@ -174,5 +178,21 @@ describe("chat-model-ref helpers", () => {
     ["", "openai/gpt-5.1", false],
   ])("matches running model %s with saved model %s as %s", (active, saved, expected) => {
     expect(matches(active, saved)).toBe(expected);
+  });
+
+  it("keeps separately selectable dated catalog models distinct", () => {
+    const dated = { provider: "example", id: "primary-20251201", name: "Primary dated" };
+    const undated = { provider: "example", id: "primary", name: "Primary" };
+    expect(matches("example/primary-20251201", "example/primary", [undated])).toBe(true);
+    expect(matches("example/primary-20251201", "example/primary", [undated, dated])).toBe(false);
+  });
+
+  it("matches Claude CLI and canonical Anthropic provider identities", () => {
+    expect(
+      matches(
+        identity("claude-sonnet-4-6", "claude-cli"),
+        identity("claude-sonnet-4-6", "anthropic"),
+      ),
+    ).toBe(true);
   });
 });

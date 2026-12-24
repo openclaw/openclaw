@@ -42,8 +42,8 @@ export const ChatModelPickerPanel = lazy(() => import("./chat-model-picker-panel
 });
 
 export type ChatModelReplyCue = {
-  kind: "saving" | "next-turn";
-  triggerLabel: string;
+  kind: "saving" | "next-turn" | "running";
+  triggerLabel?: string;
   description: string;
 };
 
@@ -151,7 +151,11 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
   const triggerLabel = () => params.triggerStatusLabel ?? params.triggerModelLabel;
   const replyAnnouncement = () => {
     const cue = params.replyCue;
-    return cue ? `${cue.triggerLabel}: ${cue.description}` : "";
+    if (!cue) {
+      return "";
+    }
+    const label = cue.triggerLabel?.trim();
+    return label ? `${label}: ${cue.description}` : cue.description;
   };
   const triggerAriaLabel = () => {
     const model = triggerModel();
@@ -236,17 +240,19 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
           <span class="chat-controls__inline-select-label">{visibleTriggerLabel()}</span>
           <Show when={params.replyCue}>
             {(cue) => (
-              <span
-                class={[
-                  "chat-controls__model-timing",
-                  `chat-controls__model-timing--${cue().kind}`,
-                ]}
-                data-chat-model-timing-cue={cue().kind}
-                title={cue().description}
-                aria-hidden="true"
-              >
-                {cue().triggerLabel}
-              </span>
+              <Show when={cue().triggerLabel}>
+                <span
+                  class={[
+                    "chat-controls__model-timing",
+                    `chat-controls__model-timing--${cue().kind}`,
+                  ]}
+                  data-chat-model-timing-cue={cue().kind}
+                  title={cue().description}
+                  aria-hidden="true"
+                >
+                  {cue().triggerLabel}
+                </span>
+              </Show>
             )}
           </Show>
           {contextWindowBadge() ? (

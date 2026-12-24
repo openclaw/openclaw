@@ -3408,6 +3408,12 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font-weight: 500;
 }
 
+@container chat-composer (max-width: 480px) {
+  .chat-controls__model-trigger > .chat-controls__model-timing {
+    display: none;
+  }
+}
+
 .chat-controls__model-timing-note {
   margin: 0 2px;
   padding: 6px 10px;
