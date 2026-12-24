@@ -377,9 +377,15 @@ describe("persisted provider rename", () => {
       const configBefore = await readConfig();
       const sessionBefore = readSession("current");
 
-      await expect(runInitialConfigWriteHealth(context())).rejects.toThrow(
-        "invalid persisted session row requires repair for agent:main:mismatched",
+      const failure = await runInitialConfigWriteHealth(context()).then(
+        () => "",
+        (error: unknown) => String(error),
       );
+      expect(failure).toContain(
+        `invalid persisted session row requires repair for agent:main:mismatched in ${former.databasePath}`,
+      );
+      expect(failure).toContain("restore the database from a verified backup");
+      expect(failure).not.toContain("stop the Gateway and run openclaw doctor --fix");
       expect(await readConfig()).toEqual(configBefore);
       expect(readSession("current")).toEqual(sessionBefore);
       expect((await loadCronJobsStore(cron.path())).jobs[0]?.payload).toMatchObject({

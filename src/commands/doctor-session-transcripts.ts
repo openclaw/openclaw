@@ -360,7 +360,6 @@ export async function noteSessionTranscriptHealth(options?: {
         apply: false,
         cfg: params.cfg ?? {},
         env: params.env,
-        targets: previewTargets,
       });
       if (entryStateReport.found > 0) {
         return { entryStateReport };

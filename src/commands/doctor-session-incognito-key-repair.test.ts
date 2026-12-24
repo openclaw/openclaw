@@ -87,6 +87,55 @@ describe("doctor reserved incognito session key repair", () => {
     },
   );
 
+  it("keeps parent links between current sessions and a former agent directory", async () => {
+    const { stateDir, env } = createState("openclaw-doctor-incognito-former-links-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    const formerParent = "agent:scribe:dashboard:incognito-former";
+    const currentParent = "agent:scribe:dashboard:incognito-current";
+    const renamedParent = "agent:scribe:dashboard:legacy-incognito-current";
+    const claim = (directory: string, key: string) => ({
+      databaseAgentId: "scribe",
+      databasePath: databasePath(stateDir, directory),
+      key,
+    });
+    const seed = (target: ReturnType<typeof claim>, parentSessionKey?: string) =>
+      seedClaim({
+        ...target,
+        entry: {
+          sessionId: target.key,
+          updatedAt: 1,
+          ...(parentSessionKey && { parentSessionKey }),
+        },
+      });
+    const currentChild = claim("scribe", "agent:scribe:current-child");
+    const formerChild = claim("former", "agent:scribe:former-child");
+    const retainedChild = claim("former", "agent:scribe:retained-child");
+    seed(claim("former", formerParent));
+    seed(claim("scribe", currentParent));
+    seed(currentChild, formerParent);
+    seed(formerChild, currentParent);
+    seed(retainedChild, formerParent);
+    const params = { cfg: { agents: { entries: { scribe: {} } } }, env };
+
+    expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 1, repaired: 1 });
+
+    expect(readClaim(claim("former", formerParent))).toBeTruthy();
+    expect(readClaim(claim("scribe", renamedParent))).toBeTruthy();
+    for (const [child, parent] of [
+      [currentChild, formerParent],
+      [formerChild, renamedParent],
+      [retainedChild, formerParent],
+    ] as const) {
+      expect(readClaim(child)?.entry.parentSessionKey).toBe(parent);
+      expect(
+        openAgentDatabase({ agentId: "scribe", env, path: child.databasePath })
+          .db.prepare("SELECT parent_session_key FROM session_nodes WHERE session_key = ?")
+          .get(child.key),
+      ).toEqual({ parent_session_key: parent });
+    }
+    expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 0, repaired: 0 });
+  });
+
   it("renames durable collisions and every key-bearing linkage idempotently", async () => {
     const { stateDir, env } = createState("openclaw-doctor-incognito-key-");
     const database = openAgentDatabase({ agentId: "main", env });

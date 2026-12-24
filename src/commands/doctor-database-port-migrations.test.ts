@@ -276,6 +276,12 @@ describe("database port legacy import preflight", () => {
 
         writeConfigMachineState("tui.lastSession.main", former.key, { env: state.env });
         await doctor();
+        seedClaim({
+          ...current,
+          key: "agent:main:child",
+          entry: { sessionId: "child", updatedAt: 1, parentSessionKey: former.key },
+        });
+        await doctor();
         const refusal = await port();
         expect(refusal).toContain(await fs.realpath(former.databasePath));
         expect(refusal).toContain("move it out of the state directory, run openclaw doctor --fix");

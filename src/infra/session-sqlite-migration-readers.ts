@@ -597,12 +597,15 @@ export function projectExistingAgentDatabaseTargets(
   targets: readonly SessionStoreTarget[],
   env: NodeJS.ProcessEnv,
   cfg: OpenClawConfig,
-  registeredDatabases?: SessionStoreRegistryRead,
+  options: {
+    includeFormerDirectories?: boolean;
+    registeredDatabases?: SessionStoreRegistryRead;
+  } = {},
 ): ExistingAgentDatabaseTarget[] {
   const resolveFormerDirectoryOwner = createFormerDirectoryOwnerResolver(
     env,
     cfg,
-    registeredDatabases,
+    options.registeredDatabases,
   );
   const seenPaths = new Set<string>();
   const isRetained = createRetainedAgentDatabaseMatcher(env, () =>
@@ -626,7 +629,9 @@ export function projectExistingAgentDatabaseTargets(
     const owner = resolveFormerDirectoryOwner(target, sqlitePath);
     if (
       owner &&
-      (isRetained(sqlitePath, owner) || readAgentDatabaseAdmissionRefusal(owner, { env }))
+      (!options.includeFormerDirectories ||
+        isRetained(sqlitePath, owner) ||
+        readAgentDatabaseAdmissionRefusal(owner, { env }))
     ) {
       return [];
     }
@@ -648,6 +653,18 @@ export function listExistingAgentDatabaseTargets(
     env,
     cfg,
   );
+}
+
+export function listFormerDirectoryDatabaseTargets(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+): ExistingAgentDatabaseTarget[] {
+  return projectExistingAgentDatabaseTargets(
+    resolveAllAgentSessionStoreCandidateTargetsSync(cfg, { env }),
+    env,
+    cfg,
+    { includeFormerDirectories: true },
+  ).filter((target) => target.formerDirectory);
 }
 
 export function* iterateJsonlLinesSync(filePath: string): Generator<string> {

@@ -112,7 +112,10 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
       }),
       params.env,
       params.cfg,
-      params.registeredDatabases,
+      {
+        includeFormerDirectories: params.source === "raw",
+        registeredDatabases: params.registeredDatabases,
+      },
     )
   ).filter((target) => !params.excludedDatabasePaths?.has(target.sqlitePath));
   const inspectedTargets: Array<ExistingAgentDatabaseTarget & { canonicalPath: string }> = [];

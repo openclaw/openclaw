@@ -636,7 +636,7 @@ export async function noteStateIntegrity(
   for (const { dirName, ownerAgentId } of unlistedAgentDirs) {
     if (ownerAgentId) {
       warnings.push(
-        `- Keep ${shortenHomePath(path.join(stateDir, "agents", dirName))}: it holds sessions of agent ${ownerAgentId} under a former directory name. Doctor repairs them in place but does not move them, so they are not listed with the current sessions.`,
+        `- Keep ${shortenHomePath(path.join(stateDir, "agents", dirName))}: it holds sessions of agent ${ownerAgentId} under a former directory name. Doctor only updates outdated session entries there and does not move them, so they are not listed with the current sessions.`,
       );
     }
   }

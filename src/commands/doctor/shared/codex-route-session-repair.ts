@@ -540,7 +540,7 @@ function readInvalidSessionRowMessage(scope: DoctorSessionScanScope): string | u
     if (!(error instanceof SessionCanonicalKeyMigrationRequiredError)) {
       throw error;
     }
-    return error.message;
+    return `${error.detail} in ${scope.storePath}, a database under a former agent directory. Doctor cannot repair that row. Stop the Gateway and back up that agent directory. Then restore the database from a verified backup, or move the directory out of the state directory, and rerun openclaw doctor --fix`;
   }
 }
 
@@ -563,7 +563,10 @@ export async function listDeferredProviderRenameStores(params: {
       if (!(error instanceof SessionCanonicalKeyMigrationRequiredError)) {
         throw error;
       }
-      assertDoctorSessionRowsValid(scope);
+      const invalidRow = readInvalidSessionRowMessage(scope);
+      if (invalidRow) {
+        throw new Error(invalidRow, { cause: error });
+      }
       return hasProviderRenameSessionRoutes(scope, params.providerRenames)
         ? [target.storePath]
         : [];
@@ -737,7 +740,9 @@ export async function maybeRepairCodexSessionRoutes(params: {
         hasProviderRenameSessionRoutes(sessionScope, providerRenames ?? [])
       ) {
         warnings.push(
-          `- Left model routes unchanged in ${target.storePath}, a database under a former agent directory${invalidRow ? `: ${invalidRow}` : " with outdated session keys."}`,
+          invalidRow
+            ? `- Left model routes unchanged: ${invalidRow}.`
+            : `- Left model routes unchanged in ${target.storePath}, a database under a former agent directory with outdated session keys.`,
         );
       }
       return [];

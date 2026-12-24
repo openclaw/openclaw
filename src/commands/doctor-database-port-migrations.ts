@@ -29,7 +29,10 @@ import {
   type DatabasePortFamily,
 } from "./doctor-database-port-context.js";
 import { readReservedIncognitoKeyRepairState } from "./doctor-session-incognito-key-repair-state.js";
-import { listReservedIncognitoKeys } from "./doctor-session-incognito-key-repair.js";
+import {
+  listReservedIncognitoKeys,
+  listStoredIncognitoKeys,
+} from "./doctor-session-incognito-key-repair.js";
 
 class DatabasePortReservedIncognitoKeysError extends DatabasePortError {
   readonly code = "RESERVED_INCOGNITO_SESSION_KEYS";
@@ -48,8 +51,9 @@ function assertDatabasePortReservedIncognitoKeysRepaired(params: {
   includeAgents: boolean;
   isFormerDirectoryDatabase: (sqlitePath: string) => boolean;
 }): void {
-  const currentKeys = new Set<string>();
-  const formerDirectoryKeys = new Map<string, string>();
+  const currentSessions = new Set<string>();
+  const formerSessions = new Map<string, string>();
+  let agentKeysPending = false;
   const sharedKeys = new Set<string>();
   const agentPaths: string[] = [];
   let pending = false;
@@ -72,22 +76,26 @@ function assertDatabasePortReservedIncognitoKeysRepaired(params: {
     for (const pathname of agentPaths) {
       using db = openSqliteReadOnlyDatabase(pathname);
       const keys = listReservedIncognitoKeys(db);
-      const former = keys.length > 0 && params.isFormerDirectoryDatabase(pathname);
-      for (const key of keys) {
+      if (keys.length === 0) {
+        continue;
+      }
+      agentKeysPending = true;
+      const former = params.isFormerDirectoryDatabase(pathname);
+      for (const key of listStoredIncognitoKeys(db)) {
         if (former) {
-          formerDirectoryKeys.set(key, pathname);
+          formerSessions.set(key, pathname);
         } else {
-          currentKeys.add(key);
+          currentSessions.add(key);
         }
       }
     }
   }
-  for (const [key, pathname] of formerDirectoryKeys) {
-    if (params.includeAgents || (sharedKeys.has(key) && !currentKeys.has(key))) {
+  for (const [key, pathname] of formerSessions) {
+    if (params.includeAgents || (sharedKeys.has(key) && !currentSessions.has(key))) {
       throw new DatabasePortReservedIncognitoKeysError(pathname);
     }
   }
-  if (pending || sharedKeys.size > 0 || (params.includeAgents && currentKeys.size > 0)) {
+  if (pending || sharedKeys.size > 0 || (params.includeAgents && agentKeysPending)) {
     throw new DatabasePortReservedIncognitoKeysError();
   }
 }
