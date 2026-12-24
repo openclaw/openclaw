@@ -679,7 +679,7 @@ async function runSessionForkInner(
     }
     const open = (
       limits?: SessionModelContextLimits,
-      forkRead: "token-pressure" | SessionForkHistoryBudget | undefined = budget ?? measurePressure,
+      forkRead: "token-pressure" | SessionForkHistoryBudget = budget ?? "token-pressure",
     ) =>
       SessionManager.openModelContextAsync(scoped, {
         cwd: workspaceDir,
