@@ -9,7 +9,10 @@ import {
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { refreshChatBranches } from "./chat-history-branches.ts";
 import { hydrateChatHistory } from "./chat-history-hydration.ts";
-import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
+import type {
+  ObservedChatHistoryResponse,
+  ObservedChatHistoryResult,
+} from "./chat-history-snapshot.ts";
 import { historySessionId } from "./chat-history-snapshot.ts";
 import {
   acceptsHistoryResult,
@@ -30,6 +33,7 @@ type LoadChatHistoryOptions = {
   fresh?: boolean;
   startup?: boolean;
   reconcileBeforeSend?: boolean;
+  recovered?: ObservedChatHistoryResponse;
 };
 
 type ChatErrorDetail = Extract<ChatEvent, { state: "error" }>["errorDetail"];
@@ -192,6 +196,8 @@ export async function loadChatHistory(
     inputRunIds,
     historyKey,
     opts.fresh === true,
+    (recovered) => void loadChatHistory(state, { deferBranches: true, recovered }),
+    opts.recovered,
   ).then((result) => {
     const current = requests.historyLoad;
     if (current.phase === "in-flight" && current.request === promise) {

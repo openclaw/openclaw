@@ -18,7 +18,7 @@ import {
   CHAT_HISTORY_REQUEST_MAX_BYTES,
   CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
 } from "./chat-history-request-params.ts";
-import { retryChatHistoryRead } from "./chat-history-retry.ts";
+import { CHAT_HISTORY_RETRY_WINDOW_MS, retryChatHistoryRead } from "./chat-history-retry.ts";
 import {
   type ChatHistoryResult,
   type ChatHistoryObservation,
@@ -57,6 +57,10 @@ export const CHAT_HISTORY_OLDER_PAGE_LIMIT = 1000;
 const CHAT_HISTORY_OLDER_PAGE_MAX_BYTES = 3 * 1024 * 1024;
 const COMPACT_FILL_TIMEOUT_MS = 18_000;
 
+export type ChatHistoryRecovery = () => Promise<
+  ChatHistoryResponse & { observation?: ChatHistoryObservation }
+>;
+
 type SharedChatHistoryResponse = ChatHistoryResponse & {
   observation?: Omit<ChatHistoryObservation, "run">;
   consumersAtIssue: WeakMap<SharedChatHistoryConsumer, ChatHistoryRunObservation | undefined>;
@@ -73,7 +77,7 @@ type SharedChatHistoryConsumer = {
   isCurrent: () => boolean;
   signal?: AbortSignal;
   captureRun?: () => ChatHistoryRunObservation | undefined;
-  onRetry?: () => void;
+  onRetry?: (recovery: ChatHistoryRecovery) => void;
 };
 
 const sharedChatHistoryRequests = new WeakMap<
@@ -159,7 +163,7 @@ export function requestSharedHistory(
         : undefined;
     const controller = new AbortController();
     const consumers = new Set([consumer]);
-    const attempt = async () => {
+    const attempt = async (signal: AbortSignal, afterTimeout: boolean) => {
       const initial = prepared;
       prepared = undefined;
       const consumersAtIssue = new WeakMap(
@@ -174,12 +178,18 @@ export function requestSharedHistory(
       if (initial && !initial.result.ok) {
         throw new GatewayRequestError(initial.result.error);
       }
+      const retain =
+        afterTimeout &&
+        method === "chat.history" &&
+        [...consumers].some((entry) => consumersAtIssue.get(entry));
       const response = attachHistoryActivity(
         initial?.result.ok
           ? (initial.result.payload as ChatHistoryResponse) // SAFETY: canonical chat.startup payload.
           : await client.request<ChatHistoryResponse>(method, params, {
-              signal: controller.signal,
-              timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+              signal,
+              ...(retain
+                ? { timeoutMs: CHAT_HISTORY_RETRY_WINDOW_MS, retainSentResultOnAbort: true }
+                : { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS }),
             }),
       );
       if (!(isHistoryCursor(response) && response.kind === "reset") && historyState) {
@@ -210,7 +220,7 @@ export function requestSharedHistory(
       }
       return { ...response, observation, consumersAtIssue };
     };
-    const promise = retryChatHistoryRead({
+    const promise: Promise<SharedChatHistoryResponse> = retryChatHistoryRead({
       method,
       controller,
       isCurrent: () => [...consumers].some((entry) => entry.isCurrent()),
@@ -218,7 +228,9 @@ export function requestSharedHistory(
       onRetry: () => {
         for (const entry of consumers) {
           if (entry.isCurrent()) {
-            entry.onRetry?.();
+            entry.onRetry?.(() =>
+              promise.then((response) => observeHistoryResponse(entry, response)),
+            );
           }
         }
       },
@@ -244,17 +256,16 @@ export function requestSharedHistory(
         requests.delete(requestKey);
       }
     },
-  ).then(({ consumersAtIssue, observation, ...response }) =>
-    observation
-      ? {
-          ...response,
-          observation: {
-            ...observation,
-            run: consumersAtIssue.get(consumer),
-          },
-        }
-      : response,
-  );
+  ).then((response) => observeHistoryResponse(consumer, response));
+}
+
+function observeHistoryResponse(
+  consumer: SharedChatHistoryConsumer,
+  { consumersAtIssue, observation, ...response }: SharedChatHistoryResponse,
+) {
+  return observation
+    ? { ...response, observation: { ...observation, run: consumersAtIssue.get(consumer) } }
+    : response;
 }
 
 type OlderHistorySelector = { cursor: string } | { messageId: string; sessionId: string };

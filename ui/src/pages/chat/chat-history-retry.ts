@@ -24,7 +24,7 @@ export async function retryChatHistoryRead<T>(options: {
   signal?: AbortSignal;
   timeoutMs?: number;
   isCurrent: () => boolean;
-  request: (signal: AbortSignal) => Promise<T>;
+  request: (signal: AbortSignal, afterTimeout: boolean) => Promise<T>;
   onRetry?: () => void;
 }): Promise<T> {
   const { controller, method } = options;
@@ -52,7 +52,10 @@ export async function retryChatHistoryRead<T>(options: {
     for (let attempt = 0; ; attempt += 1) {
       signal.throwIfAborted();
       try {
-        return await options.request(signal);
+        return await options.request(
+          signal,
+          lastRetryableError instanceof GatewayProtocolRequestTimeoutError,
+        );
       } catch (error) {
         if (!shouldRetry() || !isRetryableChatReadError(error, method)) {
           throw error;

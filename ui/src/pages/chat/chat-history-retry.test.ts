@@ -9,12 +9,21 @@ import {
 import { GatewayBrowserClient, GatewayRequestError } from "../../api/gateway.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
+import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { loadOlderChatHistoryPage, requestSharedHistory } from "./chat-history-request.ts";
 import { isRetryableChatReadError } from "./chat-history-retry.ts";
-import { getChatHistoryLoadState, isChatHistoryRetrying } from "./chat-history-state.ts";
+import {
+  getChatHistoryLoadState,
+  isChatHistoryRetrying,
+  setChatHistoryLoad,
+} from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
-import { cacheChatSessionSnapshot, readChatMessagesFromCache } from "./session-message-cache.ts";
+import {
+  cacheChatSessionSnapshot,
+  readChatMessagesFromCache,
+  setChatHistoryCursor,
+} from "./session-message-cache.ts";
 
 let historyClient: GatewayBrowserClient | undefined;
 beforeEach(() => vi.useFakeTimers());
@@ -258,6 +267,181 @@ describe("shared chat history transient recovery", () => {
     await expect(outcome).resolves.toEqual({ messages: [] });
     expect(client.connected).toBe(true);
   });
+
+  it.each([
+    "settled",
+    "late final",
+    "late delta",
+    "held live events",
+    "changed branch",
+    "partial",
+    "other final",
+    "other history",
+    "new session",
+    "new connection",
+    "new retry",
+    "new failure",
+    "new turn",
+    "other session history",
+    "denied",
+  ])(
+    "keeps a timed-out refresh scoped to its live turn and wire response: %s",
+    async (scenario) => {
+      const { client, socket, reads, reply } = await connectHistoryClient();
+      const runId = "live-run";
+      const sessionId = "live-session";
+      const state = makeChatHost({
+        client,
+        sessionKey: "main",
+        currentSessionId: sessionId,
+        chatHistoryPagination: { hasMore: false },
+        chatRunId: runId,
+      });
+      const held = scenario === "held live events" || scenario === "changed branch";
+      if (held) {
+        setChatHistoryCursor(state, "initial");
+      }
+      const event = (kind: "delta" | "final", id = runId) =>
+        handleChatGatewayEvent(state, {
+          sessionKey: state.sessionKey,
+          runId: id,
+          state: kind,
+          seq: kind === "delta" ? 1 : 2,
+          message: { role: "assistant", content: kind === "delta" ? "Working" : "Finished" },
+        });
+      const historyReads = () => reads().filter((frame) => frame.method === "chat.history");
+      const loading = loadChatHistory(state, { deferBranches: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+      if (!held) {
+        event("delta");
+        expect(state.chatStream).toBe("Working");
+      }
+      await vi.advanceTimersByTimeAsync(25_500);
+      expect(historyReads()).toHaveLength(2);
+      expect(isChatHistoryRetrying(state)).toBe(true);
+      const [first, second] = historyReads();
+      reply(first.id, []);
+      await vi.advanceTimersByTimeAsync(17_500);
+      if (scenario === "settled" || scenario === "denied") {
+        event("final");
+      } else if (scenario === "other final") {
+        event("final", "other-run");
+      }
+      if (scenario === "denied") {
+        socket.emitMessage({
+          type: "res",
+          id: second.id,
+          ok: false,
+          error: { code: "PERMISSION_DENIED", message: "History denied" },
+        });
+      }
+      await vi.advanceTimersByTimeAsync(12_000);
+      await loading;
+      expect(client.connected).toBe(true);
+      expect(state.chatLoading).toBe(false);
+      expect(isChatHistoryRetrying(state)).toBe(false);
+      const load = getChatHistoryLoadState(state);
+      if (scenario === "denied") {
+        expect(load).toMatchObject({
+          phase: "failed",
+          message: "History denied",
+          retryable: false,
+        });
+        return;
+      }
+      if (scenario === "settled") {
+        expect(state.chatRunId).toBeNull();
+        expect(state.chatMessages.at(-1)).toMatchObject({ content: "Finished" });
+        expect(load.phase).not.toBe("failed");
+      } else {
+        expect(load).toMatchObject({ phase: "failed", retryable: true });
+        if (!held && scenario !== "partial" && scenario !== "other final") {
+          event("final");
+        }
+      }
+      state.chatError = "Unrelated error";
+      if (scenario === "changed branch") {
+        state.chatDisplayedLeafEntryId = "other-leaf";
+      } else if (scenario === "new session") {
+        state.currentSessionId = "replacement";
+      } else if (scenario === "new connection") {
+        state.connectionEpoch++;
+      } else if (scenario === "new failure") {
+        setChatHistoryLoad(state, { ...load });
+      } else if (scenario === "new turn") {
+        state.chatRunId = "next-run";
+        event("delta", "next-run");
+      } else if (scenario === "new retry") {
+        const replacement = loadChatHistory(state, { deferBranches: true });
+        socket.emitMessage({
+          type: "res",
+          id: historyReads()[2].id,
+          ok: false,
+          error: { code: "UNAVAILABLE", message: "New failure" },
+        });
+        await replacement;
+        expect(getChatHistoryLoadState(state)).toMatchObject({
+          phase: "failed",
+          message: "New failure",
+        });
+      }
+      const before = getChatHistoryLoadState(state);
+      const messages = state.chatMessages;
+      await vi.advanceTimersByTimeAsync(15_000);
+      const lastRunId =
+        scenario === "other history" || scenario === "other final" ? "other-run" : runId;
+      const message = {
+        role: "assistant",
+        content: "Finished",
+        stopReason: scenario === "partial" ? "toolUse" : "stop",
+        __openclaw: { id: "answer", seq: 2, runId: lastRunId },
+      };
+      const sessionInfo = {
+        key: "main",
+        sessionId: scenario === "other session history" ? "old-session" : sessionId,
+        status: scenario === "partial" ? "running" : "done",
+        hasActiveRun: scenario === "partial",
+        ...(held ? { lastRunId, activeLeafEntryId: "answer" } : {}),
+      };
+      socket.emitMessage(
+        gatewaySuccessFrame(
+          second.id,
+          held || scenario === "late delta"
+            ? {
+                kind: "delta",
+                deltaCursor: "cursor",
+                sessionInfo,
+                messages: [{ message, messageId: "answer", messageSeq: 2 }],
+              }
+            : { sessionInfo: { ...sessionInfo, lastRunId }, messages: [message] },
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      if (scenario === "held live events") {
+        expect(second.params.cursor).toBe("initial");
+        expect(before.phase).toBe("failed");
+        expect(getChatHistoryLoadState(state)).toMatchObject({
+          phase: "committed",
+          deltaCursor: "cursor",
+          sessionId,
+        });
+        expect(state.chatMessages).toEqual([expect.objectContaining({ content: "Finished" })]);
+        expect(state.chatRunId).toBeNull();
+        expect(state.chatDisplayedLeafEntryId).toBe("answer");
+      } else if (scenario === "late final" || scenario === "late delta") {
+        expect(before.phase).toBe("failed");
+        expect(getChatHistoryLoadState(state).phase).not.toBe("failed");
+      } else {
+        expect(getChatHistoryLoadState(state)).toBe(before);
+      }
+      if (scenario !== "held live events") {
+        expect(state.chatMessages).toBe(messages);
+      }
+      expect(state.chatError).toBe("Unrelated error");
+      expect(historyReads()).toHaveLength(scenario === "new retry" ? 3 : 2);
+      expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    },
+  );
 
   it.each([false, true])("releases a retired wire consumer (joined=%s)", async (joined) => {
     const { client, timing, reads, reply } = await connectHistoryClient();
