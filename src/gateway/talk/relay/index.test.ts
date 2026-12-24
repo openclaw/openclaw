@@ -1816,7 +1816,7 @@ describe("talk realtime gateway relay", () => {
     request?.onResponseDone?.({ status: "completed", responseId: "earlier-response" });
     fixture.emit("assistant", { completedText: "forty-two", assistantMessageIndex: 1 });
     const final = fixture.submit({ result: "Original task complete" });
-    request?.onResponseDone?.({ status: "failed" });
+    request?.onResponseDone?.({ status: "failed", message: "Response request rejected." });
     await vi.advanceTimersByTimeAsync(0);
     const afterRejection = fixture.sentTexts();
     providerEvent(request, "response.created", { responseId: "final-response" });

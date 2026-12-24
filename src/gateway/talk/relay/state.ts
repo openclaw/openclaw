@@ -223,7 +223,7 @@ export class TalkRealtimeRelayOutputOwnership {
     if (
       (cancellationEvent && !cancelled) ||
       (this.mode === "exact-response" &&
-        (this.phase === "unowned" || this.responseId !== responseId))
+        ((this.phase === "unowned" && !this.drain) || this.responseId !== responseId))
     ) {
       return "ignore";
     }

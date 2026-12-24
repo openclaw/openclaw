@@ -478,7 +478,11 @@ export function submitForcedTalkRealtimeRelayToolResult(
     epoch: session.toolResultEpoch,
   };
   session.forcedTerminalProviderResults.set(forcedConsult.id, terminal);
-  const submission = drainForcedTerminalProviderResults(session, forcedConsult, terminal);
+  const pending = session.bridge.bridge.supportsToolResultContinuation
+    ? session.pendingWorkingToolResults.get(callId)
+    : undefined;
+  const submit = () => drainForcedTerminalProviderResults(session, forcedConsult, terminal);
+  const submission = pending ? pending.then(submit, submit) : submit();
   return completeForcedTerminalProviderResult(
     session,
     callId,

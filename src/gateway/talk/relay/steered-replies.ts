@@ -125,8 +125,9 @@ export function streamSteeredRelayReplies(
         sameItem && cursor && cursor.text.length > 0 && cursor.start === cursor.text.length;
       if (!sameItem) {
         flush();
+      } else if (cursor) {
+        cursor.start = cursor.text.length;
       }
-      cursor = undefined;
       if (!delivered && typeof data.progressText === "string") {
         deliver(data.progressText);
       }
