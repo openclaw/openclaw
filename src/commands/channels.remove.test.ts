@@ -449,6 +449,17 @@ describe("channelsRemoveCommand", () => {
     expect(wizardRefusal).toContain("openclaw --profile default agents list");
     expect(wizardRefusal).toContain("several explicit agents and no system agent");
     expect(wizardRefusal).toContain("omits channels installed only in an agent workspace");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({ agent: "ops" }, runtime, { hasFlags: false });
+    const agentRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(agentRefusal).toContain(
+      "openclaw --profile default channels remove --agent ops --channel <id> --account <id>",
+    );
+    expect(agentRefusal).not.toContain("--agent <id>");
+    expect(agentRefusal).not.toContain("several explicit agents and no system agent");
+    expect(agentRefusal).toContain("omits channels installed only in an agent workspace");
   });
 
   it("refuses a fresh no-op deletion result before runtime, lifecycle, or config effects", async () => {

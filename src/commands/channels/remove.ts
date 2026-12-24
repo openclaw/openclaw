@@ -1,5 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { tryResolveAgentOperationAgentId } from "../../agents/agent-scope-config.js";
+import {
+  tryResolveAgentOperationAgentId,
+  tryResolveAmbientOwnerAgentId,
+} from "../../agents/agent-scope-config.js";
 import { applyChannelAccountRemoval } from "../../channels/plugins/account-config-mutation.js";
 import { getChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
@@ -83,9 +86,12 @@ export async function channelsRemoveCommand(
       const ownerHint = ownerRequired
         ? ` This profile has several explicit agents and no system agent, so replace <id> with one from ${formatRecoveryCommand("openclaw agents list")}.`
         : "";
-      const listScopeHint = ownerRequired
-        ? ` (it omits channels installed only in an agent workspace until a system agent is set)`
-        : "";
+      // `channels list` picks its workspace from the ambient owner, not `--agent`, so it
+      // omits workspace-only channels whenever that owner is unset, even if `--agent` was given.
+      const listScopeHint =
+        tryResolveAmbientOwnerAgentId(cfg) === undefined
+          ? ` (it omits channels installed only in an agent workspace until a system agent is set)`
+          : "";
 
       if (useWizard && prompter) {
         if (!isTerminalInteractive()) {
