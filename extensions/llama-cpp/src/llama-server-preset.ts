@@ -35,7 +35,6 @@ export type LlamaServerPresetOptions = {
     args?: readonly string[];
     env?: Readonly<Record<string, string | undefined>>;
   };
-  cpuOnly?: boolean;
   defaultDirectIo?: boolean;
   routerTracked?: boolean;
 };
@@ -101,6 +100,10 @@ const PRESET_KEY_ALIASES: Record<string, string> = {
   LLAMA_ARG_DEVICE: "device",
   devd: "spec-draft-device",
   "device-draft": "spec-draft-device",
+  ot: "override-tensor",
+  LLAMA_ARG_OVERRIDE_TENSOR: "override-tensor",
+  otd: "spec-draft-override-tensor",
+  "override-tensor-draft": "spec-draft-override-tensor",
   sm: "split-mode",
   LLAMA_ARG_SPLIT_MODE: "split-mode",
   lm: "load-mode",
@@ -173,13 +176,45 @@ export function assertCpuModelDevices(
   }
 }
 
-function assertCpuPresetDevices(id: string, section: string): void {
-  for (const [, key = "", , value] of section.matchAll(PRESET_SETTING_PATTERN)) {
-    const option = PRESET_KEY_ALIASES[key] ?? key;
-    if (option === "device" || option === "mmproj-device" || option === "spec-draft-device") {
-      assertCpuDevice(`preset [${id}] ${key}`, value);
+const DEVICE_OPTIONS = new Set(["device", "mmproj-device", "spec-draft-device"]);
+const TENSOR_OPTIONS = new Set(["override-tensor", "spec-draft-override-tensor"]);
+
+export function resolveCpuTensorChecks(preset: string, args: readonly string[] = []) {
+  const checks: { setting: string; option: string; value: string }[] = [];
+  function check(setting: string, option: string, value: string) {
+    if (DEVICE_OPTIONS.has(option)) {
+      assertCpuDevice(setting, value);
+    } else if (TENSOR_OPTIONS.has(option)) {
+      checks.push({ setting, option, value });
     }
   }
+  const overrides = new Set<string>();
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    if (!arg.startsWith("-")) {
+      continue;
+    }
+    const key = arg.startsWith("--") ? arg.slice(2).replaceAll("_", "-") : arg.slice(1);
+    const option = PRESET_KEY_ALIASES[key] ?? key;
+    if (DEVICE_OPTIONS.has(option) || TENSOR_OPTIONS.has(option)) {
+      check(`router ${arg}`, option, args[++index] ?? "");
+      overrides.add(option);
+    }
+  }
+  const { header, sections } = readModelSections(preset);
+  for (const [id, section] of [["default", header] as const, ...sections]) {
+    const settings = new Map<string, { key: string; value: string }>();
+    for (const [, key = "", , value = ""] of section.matchAll(PRESET_SETTING_PATTERN)) {
+      const option = PRESET_KEY_ALIASES[key] ?? key;
+      if (!overrides.has(option) && (settings.get(option)?.key ?? "") <= key) {
+        settings.set(option, { key, value });
+      }
+    }
+    for (const [option, { key, value }] of settings) {
+      check(`preset [${id}] ${key}`, option, value);
+    }
+  }
+  return checks;
 }
 
 function readSettingKeys(section: string | undefined): Set<string> {
@@ -550,12 +585,6 @@ export function buildLlamaServerPreset(
   const embeddingSection = sections.get(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID);
   if (!embeddingSection && params.mediaModels === undefined) {
     throw new Error("llama.cpp embedding model path is required for a new managed preset");
-  }
-  if (params.cpuOnly) {
-    assertCpuPresetDevices("default", header);
-    for (const [id, section] of sections) {
-      assertCpuPresetDevices(id, section);
-    }
   }
   sections.delete(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID);
   const orderedSections = [

@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   hardware: vi.fn(),
   ensureModel: vi.fn(),
   install: vi.fn(),
+  runServerCommand: vi.fn(),
   prepare: vi.fn(),
   inference: vi.fn(),
 }));
@@ -33,6 +34,7 @@ vi.mock("./managed-server.js", async (original) => ({
 vi.mock("./llama-server-install.js", async (original) => ({
   ...(await original<typeof import("./llama-server-install.js")>()),
   ensureLlamaServerInstalled: mocks.install,
+  runServerCommand: mocks.runServerCommand,
 }));
 vi.mock("openclaw/plugin-sdk/media-understanding", async (original) => ({
   ...(await original<typeof import("openclaw/plugin-sdk/media-understanding")>()),
@@ -344,10 +346,10 @@ it("declining consent neither downloads nor prepares or changes configuration", 
   );
 });
 
-function useVulkanRouter() {
+function useRouter(backend: "vulkan" | "cpu" = "vulkan") {
   const provider = managedProvider();
   assert(provider.localService);
-  const asset = selectLlamaServerAsset("linux", "x64", { kind: "vulkan" });
+  const asset = selectLlamaServerAsset("linux", "x64", { kind: backend });
   provider.localService.command = resolveManagedLlamaServerPaths(asset).command;
   provider.localService.cwd = root;
   provider.localService.args = ["--models-preset=active.ini"];
@@ -357,7 +359,7 @@ function useVulkanRouter() {
 
 it("asks before switching shared Vulkan chat and embeddings to CPU for local media", async () => {
   ctx = context(false);
-  useVulkanRouter();
+  useRouter();
 
   expect(await unchangedSetup(ctx)).toEqual({ profiles: [] });
   expect(ctx.prompter.confirm).toHaveBeenCalledWith(
@@ -375,27 +377,66 @@ it.each([
   ["media", "*", "LLAMA_ARG_DEVICE"],
   ["media", "chat", "mmproj-device"],
   ["chat", "embeddinggemma-300m-qat-q8_0", "spec-draft-device"],
-])("rejects a CPU switch during %s setup with retained [%s] %s", async (mode, route, key) => {
-  await useManagedPreparation();
-  const provider = useVulkanRouter();
-  mocks.ensureModel.mockResolvedValue(modelFile("cached"));
-  const id = route === "chat" ? provider.models[0]!.id : route;
-  const active = path.join(root, "active.ini");
-  const contents = `version = 1\n[${id}]\nmodel = /models/old.gguf\n${key} = Vulkan0 ; pinned\n`;
-  await fs.writeFile(active, contents);
+  ["media", "chat", "override-tensor", "--override-tensor"],
+  ["chat", "embeddinggemma-300m-qat-q8_0", "otd", "--spec-draft-override-tensor"],
+])(
+  "rejects a CPU switch during %s setup with retained [%s] %s",
+  async (mode, route, key, tensor = "") => {
+    await useManagedPreparation();
+    const provider = useRouter();
+    mocks.ensureModel.mockResolvedValue(modelFile("cached"));
+    const id = route === "chat" ? provider.models[0]!.id : route;
+    const active = path.join(root, "active.ini");
+    const value = tensor ? "token_embd=CPU,blk.*=Vulkan0" : "Vulkan0";
+    const contents = `version = 1\n[${id}]\nmodel = /models/old.gguf\n${key} = ${value} ; pinned\n`;
+    await fs.writeFile(active, contents);
+    if (tensor) {
+      mocks.runServerCommand.mockRejectedValueOnce(new Error("unknown buffer type"));
+    }
 
-  await expect(unchangedSetup(ctx, mode === "media" ? setup : ordinarySetup)).rejects.toThrow(
-    `[${id}] ${key}`,
-  );
-  expectNotCalled(mocks.inference);
-  expect(await fs.readFile(active, "utf8")).toBe(contents);
-  expect((await fs.readdir(root)).filter((file) => file.endsWith(".ini"))).toEqual(["active.ini"]);
+    await expect(unchangedSetup(ctx, mode === "media" ? setup : ordinarySetup)).rejects.toThrow(
+      `[${id}] ${key}`,
+    );
+    if (tensor) {
+      expect(mocks.runServerCommand.mock.calls[0]?.slice(0, 2)).toEqual([
+        path.join(root, "llama-server"),
+        [tensor, value, "--version"],
+      ]);
+    }
+    expectNotCalled(mocks.inference);
+    expect(await fs.readFile(active, "utf8")).toBe(contents);
+    expect((await fs.readdir(root)).filter((file) => file.endsWith(".ini"))).toEqual([
+      "active.ini",
+    ]);
+  },
+);
+
+it("keeps effective CPU router overrides and the operator's original preset settings", async () => {
+  await useManagedPreparation();
+  const provider = useRouter("cpu");
+  const args = ["--device", "none", "-ot", "blk.*=CPU"];
+  provider.localService!.args!.push(...args);
+  const chat = `[${provider.models[0]!.id}]\nmodel = /chat.gguf\ndevice = Vulkan0\noverride-tensor = blk.*=Vulkan0`;
+  const embedding = "[embeddinggemma-300m-qat-q8_0]\nmodel = /embed.gguf\notd = token_embd=CPU";
+  await fs.writeFile(path.join(root, "active.ini"), `version = 1\n${chat}\n${embedding}\n`);
+
+  const result = await unchangedSetup(ctx);
+  const service = result.configPatch?.models?.providers?.["llama-cpp"]?.localService;
+  expect(service?.args?.slice(0, args.length)).toEqual(args);
+  const contents = await fs.readFile(resolveLlamaCppPresetPath(service)!, "utf8");
+  expect(contents).toContain(chat);
+  expect(contents).toContain(embedding);
+  expect(mocks.runServerCommand.mock.calls.map(([, argv]) => argv)).toEqual([
+    ["--override-tensor", "blk.*=CPU", "--version"],
+    ["--spec-draft-override-tensor", "token_embd=CPU", "--version"],
+  ]);
+  expect(mocks.inference).toHaveBeenCalledTimes(2);
 });
 
 it.each(["media", "chat"])(
   "rejects a retained model device override during %s setup",
   async (mode) => {
-    const provider = useVulkanRouter();
+    const provider = useRouter();
     const chat = provider.models[0]!;
     chat.params = { ...chat.params, device: "Vulkan0" };
     mocks.ensureModel.mockResolvedValue(modelFile("cached"));
@@ -409,7 +450,7 @@ it.each(["media", "chat"])(
 
 it("accepts CPU-compatible routes after pruning stale sections and replacing image devices", async () => {
   await useManagedPreparation();
-  const provider = useVulkanRouter();
+  const provider = useRouter();
   const model = provider.models[0]!;
   provider.models.push(
     { ...model, id: "glm-ocr-q8_0", params: { device: "Vulkan0" } },

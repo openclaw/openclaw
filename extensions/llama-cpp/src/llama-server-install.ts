@@ -456,7 +456,7 @@ function hasUnambiguousRadeon(devices: string): boolean {
   );
 }
 
-function resolveServerLaunch({
+export function resolveServerLaunch({
   localService,
 }: LlamaServerInstallOptions): ServerLaunch | undefined {
   return localService
