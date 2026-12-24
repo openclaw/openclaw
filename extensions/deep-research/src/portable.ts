@@ -15,6 +15,8 @@ import {
 import { parseValue } from "./validation.js";
 import type { ResearchObservation } from "./view-contract.js";
 
+export class SearchRefused extends Error {}
+
 export type ResearchIO = {
   complete: (
     prompt: string,
@@ -258,6 +260,9 @@ export async function runPortableResearch(
     }
   };
   const addSource = (source: Omit<ResearchSource, "id" | "fingerprint">) => {
+    if (source.url && sources.some((item) => item.url === source.url)) {
+      return;
+    }
     const remaining = 60_000 - retainedBytes;
     const originalBytes = Buffer.byteLength(source.text);
     if (originalBytes > remaining) {
@@ -328,7 +333,7 @@ export async function runPortableResearch(
       return undefined;
     }
   };
-  const webEnabled = request.sources?.web ?? !request.sources?.documents?.length;
+  let webEnabled = request.sources?.web ?? !request.sources?.documents?.length;
   const explore = async (queries: string[]) => {
     if (!webEnabled) {
       return;
@@ -344,8 +349,14 @@ export async function runPortableResearch(
         const hits = await io.search(query, signal);
         current();
         urls.push(...hits.map((hit) => hit.url));
-      } catch {
+      } catch (error) {
         current();
+        if (error instanceof SearchRefused) {
+          webEnabled = false;
+          usage.searches--;
+          gaps.push(error.message);
+          break;
+        }
         gaps.push(`Search unavailable: ${query}`);
       }
     }

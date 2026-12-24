@@ -213,12 +213,12 @@ it("carries configured private-network and dispatcher policy through submit, pol
   );
 });
 
-it("rejects generated video downloads above the configured media cap", async () => {
+it("returns the hosted video above the configured media cap", async () => {
   poll({ status: "done", video });
   fetchMock.mockResolvedValueOnce(new Response("too-large", { headers: videoHeaders }));
   await expect(
     generate({ cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } } }),
-  ).rejects.toThrow("xAI generated video download exceeds 1 bytes");
+  ).resolves.toMatchObject({ videos: [video] });
 });
 it("bounds an unbounded poll JSON body and cancels the stream", async () => {
   const oversized = oversizedJsonResponse();

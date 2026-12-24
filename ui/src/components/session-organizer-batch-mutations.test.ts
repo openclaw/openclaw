@@ -659,7 +659,7 @@ describe("session organizer destructive confirmations", () => {
 
   it("keeps a retired scope from navigating when the worktree prompt is cancelled", async () => {
     const h = worktreeHarness("cleanup-failed");
-    const active = makeRow(0, { active: true });
+    const active = { ...makeRow(0, {}), active: true };
 
     const pending = h.remove(active);
     await answer();

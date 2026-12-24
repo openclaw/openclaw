@@ -75,8 +75,8 @@ settings replace this default.
 The ordinary Codex harness stays agent-scoped. Set `appServer.homeScope: "user"`
 to share native threads, login, and `config.toml` from `CODEX_HOME` (or `~/.codex`)
 with it. Automatic setup selects this when it reuses an existing Codex ChatGPT or
-API-key login. Codex owns that authentication; OpenClaw does not copy the OAuth
-tokens. New ChatGPT sign-ins offered by automatic setup use an isolated agent home.
+API-key login. New ChatGPT sign-ins offered by automatic setup use an isolated
+agent home.
 
 To replace a reused native login with a separate one, open **Models** and sign in
 with ChatGPT or enter an OpenAI API key. This sets
@@ -112,7 +112,7 @@ openclaw nodes approve <requestId>
 Open the **Codex** group in the sessions sidebar. Sessions are grouped by host;
 **Load more sessions** appends older rows. Select a session to read its transcript
 and scroll up for older pages. The visible list refreshes every two minutes and on
-reconnect. A fresh native fork can be missing until its first own user turn.
+reconnect.
 
 Tool results show as 500-character previews. A page holds at most 50 items and
 each item shows at most 512 KiB of text. A turn or item above 20 MiB fails visibly;
@@ -129,14 +129,11 @@ sources…** in the sidebar, or **Settings > Appearance > Session sources**, and
 turn off **Show Codex sessions**. For `NODE_LIST_FAILED`, compare
 `openclaw nodes list` with **Settings > Devices**.
 
-See [catalog hydration and bounds](/plugins/codex-harness).
-
 ## Start a new native Codex CLI
 
 Select **+** beside **Codex**, choose a host and folder, then press **Start in
 terminal** or Enter. This launches a new interactive Codex CLI, not an OpenClaw
-Chat. Codex owns its account, model, configuration, and session. The optional
-prompt is passed as text, never as CLI options.
+Chat. It uses Codex's own account, model, and configuration.
 
 Requirements:
 
@@ -148,9 +145,9 @@ Requirements:
 - On a node, an existing absolute directory. Local starts support the Gateway
   folder/worktree chooser.
 
-Closing the terminal cancels its node invocation. Opening an existing session in a
-terminal needs a local stdio source, or a paired node that advertises terminal
-resume. For Unix and WebSocket sources, open a native client configured for that
+Closing the terminal stops the command it started on the node. Opening an existing
+session in a terminal needs a local stdio source, or a paired node that advertises
+terminal resume. For Unix and WebSocket sources, open a native client configured for that
 server.
 
 See [native CLI creation](/web/control-ui/sessions-and-sidebar#start-a-native-coding-cli).
@@ -217,9 +214,8 @@ The supervised Chat has the full OpenClaw tool surface but these limits:
 also take part in [session state awareness](/concepts/session-state).
 
 The `codex_threads` agent tool cannot attach a different fork or archive the Chat's
-bound thread. Raw transcript reads and list search require `allowRawTranscripts`.
-Rename, unarchive, detached fork, and archiving an unrelated thread require
-`allowWriteControls`.
+bound thread. See [Metadata and permissions](#metadata-and-permissions) for the
+settings it needs.
 
 ## Fork a message in a supervised Chat
 
@@ -231,8 +227,7 @@ Rename, unarchive, detached fork, and archiving an unrelated thread require
 | User message created in OpenClaw | Creates a native child that ends before that turn and keeps Codex's raw history. The original source is not needed. Requires Codex 0.153.0 or newer and native model metadata. |
 
 The child uses the source thread's current model selection. The displayed copy is
-limited to 200 messages and 512 KiB. Available tools and approvals are worked out
-again for each turn, so inherited tool declarations do not grant permission.
+limited to 200 messages and 512 KiB.
 
 A fork of an OpenClaw message is refused in these cases. Fork an original imported
 message instead, or start a fresh Chat from the source:
@@ -243,10 +238,7 @@ message instead, or start a fresh Chat from the source:
 - The creator requires a sandbox. Codex workspace-write does not satisfy this.
 - The source or its selected model changed during the fork.
 
-OpenClaw refreshes its own policy text in the native thread before later turns.
-This does not delete earlier history or change native permission enforcement, and
-the refresh can include prompt-hook output that stays in native history. If
-OpenClaw reports that it cannot verify the thread's configuration, stop competing
+If OpenClaw reports that it cannot verify the thread's configuration, stop other
 native work on the thread and reconnect. The conversation is preserved.
 
 ## Archive a local session
@@ -260,7 +252,7 @@ Archive is refused when:
 
 - the session is active or in an error state, or belongs to a paired node;
 - a new supervised Chat has not sent its first message yet;
-- an active OpenClaw binding owns the thread or a descendant;
+- another OpenClaw conversation is bound to the thread or a descendant;
 - OpenClaw cannot check every descendant.
 
 <Warning>
@@ -297,15 +289,15 @@ Chat continuation on a node requires all of these:
 - OpenClaw sandboxing is not active.
 
 Open an eligible row and send a text message. OpenClaw creates or reopens a
-model-locked Chat bound to that thread, and each turn runs `codex exec resume` on
-the node with its native configuration and returns the final text. It does not
-forward live tool calls, approvals, or attachments.
+model-locked Chat bound to that thread. Each turn runs on the node with its native
+configuration and returns only the final text, not live tool calls, approvals, or
+attachments.
 
 New Chats stay bound to the Codex home they came from. To continue after that
 source changes, restore it, or select the new source in the catalog to create a
-separate Chat. Chats adopted by older versions keep their history but must be
-adopted again from the catalog to continue. If OpenClaw requests an upgrade, update
-the node and approve its refreshed capabilities.
+separate Chat. If a Chat no longer continues after an upgrade, open the session
+again from the catalog. If OpenClaw requests an upgrade, update the node and approve
+its refreshed capabilities.
 
 Do not run the same thread in another Codex client while you use the Chat.
 OpenClaw cannot detect other native clients.
@@ -320,13 +312,12 @@ commit SHAs, and raw App Server errors.
 Catalog access and transcript reads require `operator.write`. Paired-node
 continuation also requires `operator.admin`.
 
-| Setting                           | Default | Controls for agents and standalone MCP tools                                            |
-| --------------------------------- | ------- | --------------------------------------------------------------------------------------- |
-| `supervision.allowRawTranscripts` | `false` | Transcript previews and turns in results. Turn-inclusive reads are rejected without it. |
-| `supervision.allowWriteControls`  | `false` | Fork, rename, archive, and unarchive.                                                   |
+| Setting                           | Default | Controls for agents and standalone MCP tools                                                                 |
+| --------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `supervision.allowRawTranscripts` | `false` | Transcript previews and turns in results, and list search. Reads that include turns are rejected without it. |
+| `supervision.allowWriteControls`  | `false` | Fork, rename, archive, and unarchive.                                                                        |
 
-These settings do not affect transcript viewing in the Control UI and do not bypass
-other checks.
+These settings do not affect transcript viewing in the Control UI.
 
 ### Compatibility tools
 
@@ -341,7 +332,7 @@ The `codex` plugin keeps five tool names for existing agent and MCP clients:
 
 `openclaw doctor --fix` moves a retired `codex-supervisor` entry and its policy
 references into `plugins.entries.codex.config.supervision` without overwriting
-explicit settings. The standalone compatibility MCP adapter loads the same tools.
+explicit settings.
 
 For every supervision config field, see
 [Codex session catalog and supervision](/plugins/codex-harness/supervision#supervision).
@@ -363,11 +354,6 @@ thread in its Codex home. Refresh the catalog, check the session in its native
 Codex home, and retry. The thread may still exist.
 
 **Archive is disabled:** see [Archive a local session](#archive-a-local-session).
-
-**An archived session disappeared:** this is expected. Run
-`codex unarchive <thread-id>` or use Codex Desktop to show it again.
-
-**Old `codex-supervisor` config remains:** run `openclaw doctor --fix`.
 
 ## Related
 

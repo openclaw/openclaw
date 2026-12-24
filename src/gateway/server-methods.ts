@@ -396,6 +396,7 @@ export async function handleGatewayRequest(
         expectedProfileBinding: profileBinding,
         hasCurrentClientAuthority,
         markSessionSubscribePhase: subscribeDiagnostics?.mark ?? workboardDiagnostics?.mark,
+        traceSessionAccess: () => chatSendDiagnostics?.scope("detail.authority.session_access"),
         assertInvocationCurrent: () => {
           profileBinding?.assertCurrent();
           requestMutationAuthority.assertCurrent();

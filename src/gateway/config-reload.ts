@@ -90,6 +90,7 @@ function otherPluginArtifactsChanged(
 
 const MISSING_CONFIG_RETRY_DELAY_MS = 150;
 const MISSING_CONFIG_MAX_RETRIES = 2;
+const LEASE_PENDING_ACKNOWLEDGEMENT_MS = 5_000;
 const LEASE_RETRY_INITIAL_DELAY_MS = 250;
 const LEASE_RETRY_MAX_DELAY_MS = 5_000;
 
@@ -924,6 +925,23 @@ export function startGatewayConfigReloader(
     );
   }
 
+  function acknowledgeLeaseWait(elapsedMs: number) {
+    if (elapsedMs < LEASE_PENDING_ACKNOWLEDGEMENT_MS) {
+      return;
+    }
+    const candidate = pendingInProcessConfig ?? retryCandidate;
+    const reloadOff = candidate && resolveSettings(candidate.config).mode === "off";
+    for (const claim of candidateApplications(candidate)) {
+      claim.acknowledgeDeferred?.({
+        status: "deferred",
+        reason: "The Gateway is waiting for the plugin lifecycle lease.",
+        appliesWhen: reloadOff
+          ? "Automatic reload is off (gateway.reload.mode=off). Restart the Gateway to apply the saved change. No retry is needed."
+          : "The saved change will be processed automatically when the lease is available. No retry is needed.",
+      });
+    }
+  }
+
   function startTrackedReload(): void | Promise<void> {
     if (stopped) {
       return;
@@ -935,7 +953,7 @@ export function startGatewayConfigReloader(
     let enteredReload = false;
     const reload = runOutsidePluginLifecycleLease(() =>
       withPluginLifecycleLeaseAsync(
-        { signal: lifecycle.signal, processBound: true },
+        { signal: lifecycle.signal, processBound: true, onHeld: acknowledgeLeaseWait },
         async (lease) => {
           await lease.assertOwned();
           enteredReload = true;

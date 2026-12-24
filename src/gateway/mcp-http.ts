@@ -458,6 +458,12 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             new Set(scopedTools.toolSchema.map((entry) => entry.name)),
           );
           const executionAllow = requestContext.toolExecutionAllow;
+          if (
+            requestContext.nativeCronCreatorToolAllowlist?.includes("web_search") &&
+            (!executionAllow || isToolExecutionAllowed(executionAllow, "web_search"))
+          ) {
+            servedToolNames.add("web_search");
+          }
           const hookContext = {
             agentId: scopedTools.agentId,
             config: cfg,

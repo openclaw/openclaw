@@ -62,6 +62,9 @@ function boundBlockRuns(body: string): string {
 const BACKLINKS_START = /^\s*<!--\s*(?:knowledge:)?backlinks:start\s*-->\s*$/i;
 const BACKLINKS_END = /^\s*<!--\s*(?:knowledge:)?backlinks:end\s*-->\s*$/i;
 function extractLinks(body: string): string[] {
+  if (!body.includes("[")) {
+    return [];
+  }
   const tokens = markdown.lexer(boundBlockRuns(body)).filter(
     (() => {
       let generated = false;

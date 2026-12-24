@@ -24,10 +24,14 @@ final class ChatCatalogUITests: XCTestCase {
         XCTAssertTrue(self.waitUntilEnabled(modelPicker), app.debugDescription)
         modelPicker.tap()
         self.capture(app, named: "opened-model-menu")
-        // Search reaches every provider's models without opening each provider.
-        let search = app.searchFields.firstMatch
+        let more = app.buttons["chat-model-picker-more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10), app.debugDescription)
+        more.tap()
+        app.buttons["chat-model-picker-all"].tap()
+        let openSearch = app.buttons["chat-model-picker-search"]
+        openSearch.tap()
+        let search = app.textFields["chat-model-picker-query"]
         XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
-        search.tap()
         search.typeText("fixture")
         let unknownRow = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "chat-model-picker-model-catalog-proof/fixture")).firstMatch
@@ -37,27 +41,26 @@ final class ChatCatalogUITests: XCTestCase {
             format: "identifier BEGINSWITH %@", "chat-model-picker-model-anthropic/claude-fixture")).firstMatch
         XCTAssertTrue(authRequiredRow.waitForExistence(timeout: 10))
         XCTAssertFalse(authRequiredRow.isEnabled)
-        search.buttons["Clear text"].tap()
+        app.buttons["chat-model-picker-close-search"].tap()
+        openSearch.tap()
         search.typeText(model.id)
         let modelRow = app.buttons["chat-model-picker-model-\(model.provider)/\(model.id)"]
         XCTAssertTrue(modelRow.waitForExistence(timeout: 10), app.debugDescription)
         self.capture(app, named: "published-model-picker")
         modelRow.tap()
-        let effort = app.buttons["chat-composer-inline-effort"]
-        XCTAssertTrue(effort.waitForExistence(timeout: 10))
-        XCTAssertTrue(self.waitUntilEnabled(effort))
-        effort.tap()
-        let bar = app.descendants(matching: .any)["chat-effort-bar"]
-        XCTAssertTrue(bar.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["chat-effort-bar-level"].waitForExistence(timeout: 5))
         self.capture(app, named: "published-fast-unavailable")
-        XCTAssertFalse(app.buttons["Fast"].exists, "Fast must follow this model's published supportsFastMode=false")
+        XCTAssertFalse(
+            app.buttons["chat-model-picker-speed"].exists,
+            "Fast must follow this model's published supportsFastMode=false")
         if model.thinkingLevels.count > 1 {
             XCTAssertTrue(app.descendants(matching: .any)["chat-effort-bar-slider"].exists, app.debugDescription)
         }
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "(override)")).firstMatch.exists)
         self.capture(app, named: "published-thinking-choices")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
-        modelPicker.tap()
+        more.tap()
         let modelSignIn = app.buttons["chat-model-sign-in"]
         XCTAssertTrue(modelSignIn.waitForExistence(timeout: 5))
         modelSignIn.tap()
@@ -227,7 +230,9 @@ final class ChatCatalogUITests: XCTestCase {
         element.tap()
         let picker = app.descendants(matching: .any)["chat-model-picker"].firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        XCTAssertTrue(picker.buttons["chat-model-sign-in"].exists)
+        picker.buttons["chat-model-picker-more"].tap()
+        XCTAssertTrue(app.buttons["chat-model-sign-in"].waitForExistence(timeout: 3))
+        app.buttons["chat-model-picker-all"].tap()
         let choices = picker.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "chat-model-picker-model-"))
         XCTAssertGreaterThan(choices.count, 0, failureID)
@@ -263,9 +268,10 @@ final class ChatCatalogUITests: XCTestCase {
     }
 
     private func dismissPolicyModels(_ app: XCUIApplication) {
-        let close = app.buttons["chat-model-picker-close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 3))
-        close.tap()
+        let picker = app.descendants(matching: .any)["chat-model-picker"].firstMatch
+        picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.015)).press(
+            forDuration: 0.1,
+            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
         XCTAssertTrue(app.descendants(matching: .any)["chat-model-picker"].waitForNonExistence(timeout: 3))
     }
 

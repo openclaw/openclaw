@@ -14,6 +14,29 @@ describe("custodian change history", () => {
   beforeEach(pageHooks.setup);
   afterEach(pageHooks.teardownWithStorage);
 
+  it("shows changes alongside setup when no model is configured", async () => {
+    const entry = {
+      id: "config-audit:setup",
+      at: 1_700_000_000_000,
+      kind: "config-write",
+      source: "config-rpc",
+      summary: "Updated the default model",
+    };
+    const request = vi.fn(async (method: string) =>
+      method === "openclaw.changes.list" ? { entries: [entry] } : undefined,
+    );
+    const { context } = createContext(request, ["openclaw.chat", "openclaw.changes.list"], {
+      agentsList: { defaultId: "main", mainKey: "main", scope: "global", agents: [{ id: "main" }] },
+    });
+    const { page } = await mountPage(context, { onboarding: false });
+    await waitForFast(() => expect(page.querySelector(".custodian__setup-actions")).not.toBeNull());
+    button(page, ".custodian__history-toggle").click();
+    await waitForFast(() => expect(page.textContent).toContain(entry.summary));
+    expect(page.querySelectorAll(".custodian__change-card")).toHaveLength(1);
+    expect(request).toHaveBeenCalledExactlyOnceWith("openclaw.changes.list", { limit: 50 });
+    expect(page.querySelector(".custodian__setup-actions")).not.toBeNull();
+  });
+
   it("retains expanded change cards through a failed delayed read and retries", async () => {
     const initial = createDeferred<SystemChangesListResult>();
     const more = createDeferred<SystemChangesListResult>();

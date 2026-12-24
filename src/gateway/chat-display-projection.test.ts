@@ -112,6 +112,31 @@ it("projects visible history without changing stored input", () => {
   );
 });
 
+it("projects only the saved task destination and waiting state, not private reports", () => {
+  const childSessionKey = "agent:main:subagent:sample-result";
+  const message = {
+    role: "custom",
+    customType: "subagent-completion-notice",
+    display: true,
+    content: "Task update saved.",
+    details: {
+      waiting: false,
+      childSessionKey,
+      runId: "internal",
+      task: "PRIVATE_TASK",
+      result: "PRIVATE_RESULT",
+    },
+  };
+  expect(projectStable([message])).toEqual([
+    { ...message, details: { waiting: false, childSessionKey } },
+  ]);
+  const [waiting] = projectStable([
+    { ...message, details: { waiting: true, childSessionKey: "agent:main:main" } },
+  ]);
+  expect(waiting).toMatchObject({ details: { waiting: true } });
+  expect(JSON.stringify(waiting)).not.toContain("agent:main:main");
+});
+
 it("preserves model-change labels without exposing other custom-message details", () => {
   const message = {
     role: "custom",

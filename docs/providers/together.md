@@ -34,17 +34,13 @@ Cost is USD per million tokens.
 
 ## Prompt caching
 
-Together automatically reuses matching prompt prefixes. OpenClaw sends a stable
-`prompt_cache_key` on native Together requests to improve routing across turns.
-Cache usage is read from both `usage.prompt_tokens_details.cached_tokens` and
-`usage.cached_tokens`, depending on the model's response format. Keep the model,
-tool definitions, reasoning settings, and earlier messages stable for the best
-reuse. See [Together prompt caching](https://docs.together.ai/docs/inference/chat/prompt-caching).
+Together automatically reuses matching prompt prefixes. For the best reuse, keep
+the model, tools, reasoning settings, and earlier messages stable. See
+[Together prompt caching](https://docs.together.ai/docs/inference/chat/prompt-caching).
 
 ## Video generation
 
-The same plugin registers Together for the
-[video generation tool](/tools/video-generation).
+Together also works with the [video generation tool](/tools/video-generation).
 
 | Property             | Value                                                                                      |
 | -------------------- | ------------------------------------------------------------------------------------------ |
@@ -54,8 +50,7 @@ The same plugin registers Together for the
 | Duration             | Wan 2.7: 2-10 seconds in OpenClaw; Hailuo duration support is model-specific               |
 | Supported parameters | `size` (see below); `aspectRatio`/`resolution` are not read                                |
 
-For Wan 2.7, OpenClaw translates `size` into Together's `resolution` and `ratio`
-fields. Supported sizes follow [Together's Wan 2.7 guide](https://docs.together.ai/docs/wan2.7-quickstart):
+For Wan 2.7, use one of these `size` values:
 
 | Aspect ratio | 720P size  | 1080P size  |
 | ------------ | ---------- | ----------- |
@@ -65,10 +60,8 @@ fields. Supported sizes follow [Together's Wan 2.7 guide](https://docs.together.
 | 4:3          | `1104x832` | `1648x1248` |
 | 3:4          | `832x1104` | `1248x1648` |
 
-Other Wan sizes are rejected before submission. Omit `size` to use Together's
-defaults. Hailuo receives pixel `width` and `height` from `size`. Wan image
-input is sent as `media.frame_images` with `frame: "first"`, not as a style
-reference in `media.reference_images`.
+Other Wan sizes are rejected. Omit `size` to use Together's defaults. Wan uses
+an input image as the first frame, not as a style reference.
 
 ```json5
 {

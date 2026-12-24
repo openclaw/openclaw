@@ -24,6 +24,7 @@ struct ChatActivityPillRow<ProgressMenu: View>: View {
     let viewModel: OpenClawChatViewModel
     @Binding var failedGoal: ChatGoalPillTarget?
     let pills: [ChatActivityPill]
+    let status: OpenClawChatStatus?
     let sheetIsOpen: Bool
     let pullRequests: [ChatActivityPullRequest]
     let visibilityScope: String
@@ -32,12 +33,27 @@ struct ChatActivityPillRow<ProgressMenu: View>: View {
     let onOpen: (ChatActivityPill.Kind) -> Void
     @Environment(\.openClawChatComposerPanels) private var panels
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openClawChatColumn) private var column
+    @State private var position = ScrollPosition()
     @State private var fadesLeading = false
     @State private var fadesTrailing = false
 
     var body: some View {
+        let animation: Animation? = self.reduceMotion ? nil : .smooth(duration: 0.2)
+        let hasNeighbors = !self.pills.isEmpty || self.status != nil
+        let replyWidth = max(0, self.column.columnWidth - (hasNeighbors ? ChatActivityPillMetrics.fade : 0))
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: ChatActivityPillMetrics.spacing) {
+                if let target = self.viewModel.replyTarget {
+                    ChatReplyPill(target: target, onCancel: self.viewModel.clearReplyTarget)
+                        .frame(maxWidth: replyWidth)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                }
+                if let status = self.status {
+                    ChatStatusStripFace(status: status)
+                        .frame(maxWidth: self.column.columnWidth)
+                        .transition(.opacity)
+                }
                 ForEach(self.pills) { pill in
                     if pill.isPassive {
                         ChatActivityPillNotice(pill: pill).transition(.opacity)
@@ -78,7 +94,13 @@ struct ChatActivityPillRow<ProgressMenu: View>: View {
                     }
                 }
             }
-            .animation(self.reduceMotion ? nil : .smooth(duration: 0.2), value: self.pills)
+            .animation(animation, value: self.status?.id)
+            .animation(animation, value: self.pills)
+            .animation(animation, value: self.viewModel.replyTarget?.selectionID)
+        }
+        .scrollPosition(self.$position)
+        .onChange(of: self.viewModel.replyTarget?.selectionID) { _, selection in
+            if selection != nil { self.position.scrollTo(edge: .leading) }
         }
         .scrollClipDisabled(false)
         .onScrollGeometryChange(for: [Bool].self) { geometry in

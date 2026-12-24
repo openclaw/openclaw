@@ -1,13 +1,14 @@
 import type { SetupInferenceCandidate } from "./setup-inference-core.js";
 
 function candidateRank(candidate: SetupInferenceCandidate): number | undefined {
-  if (candidate.modelTarget === "utility" || candidate.credentials === false) {
+  const saved = candidate.kind.startsWith("saved-auth:");
+  if (candidate.modelTarget === "utility" || (!saved && candidate.credentials === false)) {
     return undefined;
   }
   if (candidate.kind === "existing-model") {
     return 0;
   }
-  if (candidate.kind.startsWith("saved-auth:")) {
+  if (saved) {
     return 1;
   }
   if (candidate.kind === "codex-cli") {

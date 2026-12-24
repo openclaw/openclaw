@@ -12,7 +12,6 @@ import { chatRef } from "../../sessions/chat-ref.js";
 import { fold, type Owed } from "../../sessions/owed.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
-import { withExecResultHandoff } from "../../state/agent-database-preparation-context.js";
 import {
   claimSessionEventOccurrenceInput,
   prepareSessionEventInput,
@@ -27,13 +26,6 @@ import {
   combineSessionEventTargetsForHost,
   enqueueSessionEventForHost,
 } from "./session-event-handoff.js";
-
-function dispatchBatch(text: string, options: SessionEventOptions) {
-  const dispatch = () => enqueueSessionEventForHost(text, options);
-  return options.source === "exec" && options.expectedTarget
-    ? withExecResultHandoff(options.expectedTarget.sessionKey ?? options.sessionKey, dispatch)
-    : dispatch();
-}
 
 type BatchMode = "shared" | "individual" | "retry";
 
@@ -83,7 +75,7 @@ export function enqueueBatchedSessionEventForHost(
 ): BatchReceipt {
   const target = options.expectedTarget;
   if (!target || options.occurrences || isCronRunSessionKey(options.sessionKey)) {
-    return dispatchBatch(text, options);
+    return enqueueSessionEventForHost(text, options);
   }
   const key = laneKey(options.agentId, options.sessionKey);
   options.assertCurrent?.();
@@ -352,7 +344,8 @@ function startSharedTurn(
     }
     receipt = withPluginRuntimeGatewayContextResolver(
       resolveGatewayContext,
-      () => dispatchBatch(text, { ...first.options, expectedTarget: target, occurrences }),
+      () =>
+        enqueueSessionEventForHost(text, { ...first.options, expectedTarget: target, occurrences }),
       { inheritRequestScope: false },
     );
   } catch (error) {

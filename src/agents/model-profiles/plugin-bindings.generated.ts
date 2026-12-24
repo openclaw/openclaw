@@ -117,6 +117,14 @@ const KIMI_K3_1_PRO_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"kimi-k3-1-pro","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/c70c6fa3f85232e7ae13fd5721a46e8bb1e85487/extensions/kimi-coding/openclaw.plugin.json#L112-L156","revision":"c70c6fa3f85232e7ae13fd5721a46e8bb1e85487"}]},"extends":"openclaw/base","appliesTo":{"providers":["kimi","kimi-code","kimi-coding"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
+const KIMI_K3_2_FLASH_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"kimi-k3-2-flash","sources":[{"uri":"https://www.kimi.com/code/docs/en/kimi-code/models.html","revision":"2026-12-21"}]},"extends":"openclaw/base","appliesTo":{"providers":["kimi","kimi-code","kimi-coding"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+const KIMI_K2_8_PREVIEW_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"kimi-k2-8-preview","sources":[{"uri":"https://www.kimi.com/code/docs/en/kimi-code/models.html","revision":"2026-12-21"}]},"extends":"openclaw/base","appliesTo":{"providers":["kimi","kimi-code","kimi-coding"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
 const KIMI_CODING_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"kimi-coding","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/592ead8d1df9200ae6f42da674db2389ab6cdb68/extensions/kimi-coding/provider-policy-api.ts#L78-L80","revision":"592ead8d1df9200ae6f42da674db2389ab6cdb68"},{"uri":"https://github.com/openclaw/openclaw/blob/592ead8d1df9200ae6f42da674db2389ab6cdb68/extensions/kimi-coding/stream.ts#L224-L237","revision":"592ead8d1df9200ae6f42da674db2389ab6cdb68"}]},"extends":"openclaw/base","appliesTo":{"providers":["kimi","kimi-code","kimi-coding"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"low"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
@@ -333,7 +341,8 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [KIMI_K3_256K_MODEL_PROFILE, { canonicalModelId: "k3-256k" }],
   [KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "k3.1-pro" }],
   [KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "k3.1-pro-highspeed" }],
-  [KIMI_CODING_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding" }],
+  [KIMI_K3_2_FLASH_MODEL_PROFILE, { canonicalModelId: "k3.2-flash" }],
+  [KIMI_K2_8_PREVIEW_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding" }],
   [KIMI_CODING_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding-highspeed" }],
   [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "kimi-k2.6" }],
   [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "kimi-k2.7-code" }],

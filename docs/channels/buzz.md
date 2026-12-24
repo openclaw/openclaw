@@ -159,12 +159,11 @@ room, OpenClaw checks the relay's signed roster for the Bot role before
 subscribing again (waiting for any in-flight history load to close, honoring
 relay retry delays, and retrying up to four times before logging a warning and
 leaving that room offline). A missing end-of-history signal still triggers the
-10-second connection timeout. One account can configure up to 1,020 rooms; near
-that limit, some members show as public keys instead of names and need an
-explicit `nostr:npub...` mention.
+10-second connection timeout. One account can configure up to 1,020 rooms. Near that
+limit, some members show as public keys; mention them with `nostr:npub...`.
 
-Unique current room names resolve as outbound targets. Use `buzz:<ROOM_UUID>`
-for automation and for rooms with duplicate names.
+Unique room names work as targets. Use `buzz:<ROOM_UUID>` for automation and for
+rooms with duplicate names.
 
 ### Route rooms to different agents
 
@@ -229,9 +228,8 @@ someone else's thread does not make it bot-started.
 }
 ```
 
-Membership follows Buzz's room roster live. Removing a member drops their queued
-messages but does not cancel a running turn. Losing the bot's own Bot role stops
-output.
+Removing a member from the room drops their queued messages but does not cancel a
+running turn. If the bot loses its Bot role, it stops replying.
 
 After a restart, reconnect, or room restoration, OpenClaw recovers eligible
 messages from the last 24 hours, but never from before the room's first

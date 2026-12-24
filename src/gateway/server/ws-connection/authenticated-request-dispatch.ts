@@ -48,6 +48,8 @@ import { onOperatorRolePolicyChanged } from "../../operator-role-policy.js";
 import { isPublicationTransportCurrent } from "../../publication-reader.js";
 import type { GatewayRequestEntry } from "../../server-request-entry.js";
 import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
+import { isGitHubPublicationReadMethod } from "../../session-method-policy.js";
+import { SessionMutationFactsUnavailableError } from "../../session-sharing-incognito.js";
 import { classifyGatewayStaleInstall } from "../../stale-install.js";
 import { workerCapacityErrorShape } from "../../worker-overload-error.js";
 import {
@@ -647,7 +649,10 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                     }
                   : startTimedOut
                     ? { retryable: true, details: { reason: "request-start-timeout" } }
-                    : undefined),
+                    : err instanceof SessionMutationFactsUnavailableError &&
+                        isGitHubPublicationReadMethod(req.method)
+                      ? { retryable: err.retryable }
+                      : undefined),
               }),
           );
         } finally {

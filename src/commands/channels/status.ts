@@ -17,6 +17,7 @@ import { defaultRuntime, type RuntimeEnv, writeRuntimeJson } from "../../runtime
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { withLiveStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { waitForGatewayDiagnostic } from "../gateway-diagnostic-readiness.js";
+import { parseChannelSelector } from "./channel-selector.js";
 
 export type ChannelsStatusOptions = {
   channel?: string;
@@ -37,6 +38,7 @@ export async function channelsStatusCommand(
 ) {
   const signal = getAsyncWorkSignal();
   signal?.throwIfAborted();
+  parseChannelSelector(opts.channel);
   const args =
     normalizeOptionalLowercaseString(opts.channel) === "all"
       ? { ...opts, channel: undefined }

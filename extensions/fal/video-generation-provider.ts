@@ -161,12 +161,16 @@ function readFalQueueResponse(payload: unknown) {
   if (!isRecord(payload)) {
     throw new Error(FAL_VIDEO_MALFORMED_RESPONSE);
   }
+  const status = normalizeOptionalString(payload.status)?.toUpperCase();
   const error = payload.error;
+  if (status === "COMPLETED" && typeof error === "string") {
+    throw new Error(error.trim() || FAL_VIDEO_MALFORMED_RESPONSE);
+  }
   if (error !== undefined && error !== null && !isRecord(error)) {
     throw new Error(FAL_VIDEO_MALFORMED_RESPONSE);
   }
   return {
-    status: normalizeOptionalString(payload.status),
+    status,
     request_id: normalizeOptionalString(payload.request_id),
     response_url: normalizeOptionalString(payload.response_url),
     status_url: normalizeOptionalString(payload.status_url),
@@ -538,7 +542,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
             errorContext: "fal video status request failed",
           }),
         );
-        const status = statusPayload.status?.toUpperCase();
+        const status = statusPayload.status;
         if (!status) {
           throw new Error(FAL_VIDEO_MALFORMED_RESPONSE);
         }

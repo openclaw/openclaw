@@ -148,13 +148,18 @@ export function formatThreadStarterNote(body: string) {
   return `[Thread starter - for context]\n${body}`;
 }
 
+export function formatThreadHistoryNote(body: string) {
+  return `[Thread history - for context]\n${body}`;
+}
+
 export async function refreshQueuedThreadStarter(
   context: CurrentInboundPromptContext,
   starter: QueuedThreadStarter,
   signal: AbortSignal,
 ): Promise<void> {
   const captured = starter.body.trim();
-  const original = formatThreadStarterNote(captured);
+  const formatNote = starter.history ? formatThreadHistoryNote : formatThreadStarterNote;
+  const original = formatNote(captured);
   if (
     !context.fragments?.some(
       (fragment) => fragment.kind === "conversation-data" && fragment.text === original,
@@ -173,7 +178,7 @@ export async function refreshQueuedThreadStarter(
   if (body === undefined || body === captured) {
     return;
   }
-  const replacement = body ? formatThreadStarterNote(normalizeInboundTextNewlines(body)) : "";
+  const replacement = body ? formatNote(normalizeInboundTextNewlines(body)) : "";
   const labelField = (value?: string) => {
     const label = normalizePromptMetadataString(value);
     return label && `"thread_label":${formatContextJson(label)}`;

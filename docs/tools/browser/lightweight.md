@@ -10,16 +10,15 @@ read_when:
 # Lightweight browsers
 
 Lightpanda and Kitesurf are opt-in engines for text and DOM browser tasks. You run the
-engine yourself and select it through an explicitly configured profile of the normal
-`browser` tool. OpenClaw does not download, launch, or bundle either engine. Keep a
-Chromium profile for visual work, PDF output, and sites that need full browser support.
+engine yourself and select it with a profile of the normal `browser` tool. OpenClaw does
+not download, launch, or bundle either engine. Keep a Chromium profile for visual work, PDF
+output, and sites that need full browser support.
 
 ## Kitesurf (experimental)
 
 [Cloudflare Kitesurf](https://github.com/cloudflare/kitesurf) runs HTML, CSS, JavaScript,
-and image rendering in Workers without Chromium. It implements a subset of Chrome's
-protocol. Its source has an
-[Apache-2.0 root license](https://github.com/cloudflare/kitesurf/blob/main/LICENSE).
+and image rendering in Workers without Chromium. Its source has an
+[Apache-2.0 license](https://github.com/cloudflare/kitesurf/blob/main/LICENSE).
 
 Build and start a local engine with the upstream README, then add a profile:
 
@@ -50,56 +49,20 @@ Deploying to Cloudflare is optional and requires the Workers Paid plan and Dynam
 Workers. Upstream has no built-in authentication, so protect a deployed endpoint. Do not
 put service-token secrets in a CDP URL.
 
-### Compare engines
-
-The [synthetic benchmark](#verification-and-benchmarks) also runs against Kitesurf:
-
-```bash
-node --import ./scripts/tsx.mjs extensions/browser/scripts/bench-lightweight.ts --endpoint ws://127.0.0.1:8787/devtools/browser --engine kitesurf --iterations 10 --output kitesurf-benchmark.json
-```
-
-Start the **local test engine only** with `KITESURF_ALLOW_PRIVATE_NETWORK=1` (for example
-pass `--var KITESURF_ALLOW_PRIVATE_NETWORK:1` to `wrangler dev`) so it can reach the local
-fixture. Do not enable this on an exposed service.
-
-## Browser plugin architecture
-
-Chromium, Lightpanda, and Kitesurf use the same `browser` tool, profile selection, and
-navigation policy. Browser status reports `availableEngines` and the selected engine's
-`sessionScope` and `screenshotFidelity`.
+<a id="browser-plugin-architecture" />
+<a id="alternatives-reviewed" />
+<a id="obscura-audit-boundary" />
 
 ## Licensing and distribution
 
-OpenClaw's adapter is MIT-licensed. The Lightpanda engine is **AGPL**: its
-[licensing document](https://github.com/lightpanda-io/browser/blob/c5f7bb29b127040c899d4e181b5709f76fc71a6f/LICENSING.md)
-says `AGPL-3.0-only`, while its
-[source notice](https://github.com/lightpanda-io/browser/blob/c5f7bb29b127040c899d4e181b5709f76fc71a6f/src/main.zig#L1)
-allows later versions. If your deployment excludes copyleft software, do not select this
-engine. Mirroring, bundling, or modifying it needs your own license review, including AGPL
-section 13 for a modified engine served over a network. See the
+The Lightpanda engine is **AGPL** (see its
+[licensing document](https://github.com/lightpanda-io/browser/blob/c5f7bb29b127040c899d4e181b5709f76fc71a6f/LICENSING.md)).
+If your deployment excludes copyleft software, do not select this engine. Mirroring,
+bundling, or modifying it needs your own license review, including AGPL section 13 for a
+modified engine served over a network. OpenClaw's adapter is MIT-licensed. See the
 [artifact and dependency review](https://github.com/openclaw/openclaw/blob/main/deploy/lightpanda/README.md).
 
-## Alternatives reviewed
-
-A licensing comparison as of **2026-09-21**. These options have not passed OpenClaw
-integration tests.
-
-| Option                  | Licensing                                                                                                                                                                                                                         |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Chromium headless shell | Not fully permissive. `LICENSE.headless_shell` in 153.0.8010.12 includes LGPL and MPL notices.                                                                                                                                    |
-| Cloudflare Kitesurf     | Reviewed only as the [hosted Browser Run engine](https://developers.cloudflare.com/browser-run/kitesurf/). Service terms are separate from client-library licenses.                                                               |
-| Obscura 0.2.3           | [Apache-2.0 root license](https://github.com/h4ckf0r0day/obscura/blob/1a3169da276d7720732c7b20535474942917fb83/LICENSE), no AGPL, some MPL dependencies. The strongest standalone candidate reviewed for avoiding an AGPL engine. |
-
-An automation client such as Playwright or Puppeteer does not change the license of the
-engine it drives.
-
-### Obscura audit boundary
-
-[Release v0.2.3](https://github.com/h4ckf0r0day/obscura/releases/tag/v0.2.3) has five
-MPL-2.0-only packages in its lockfile: `cooked-waker`, `cssparser`, `cssparser-macros`,
-`dtoa-short`, and `selectors`. The Linux x86-64 archive contained no license or notice
-files. Complete your own dependency, notice, and compatibility review before you deploy
-it.
+Chromium's headless shell avoids the AGPL engine, but it includes LGPL and MPL components.
 
 ## Choose where the engine runs
 
@@ -211,19 +174,24 @@ Use `profile: "lightpanda"` on browser tool calls. To make it the default, set
 `browser.defaultProfile` to `"lightpanda"`, and select your Chromium profile explicitly for
 visual work. Do not set `executablePath` to Lightpanda: its CLI is not Chrome's launch CLI.
 
+<a id="lightpanda-1-0-2-compatibility" />
+<a id="lightpanda-1.0.2-compatibility" />
+
 ## Session and capability limits
+
+These limits apply to Lightpanda 1.0.2.
 
 - Page and login state lasts only for the CDP connection. Closing it or restarting the
   engine loses that state.
-- One CDP connection supports one page target, not several tabs.
+- One CDP connection supports one page, not several tabs.
 - After a failed action, inspect the result before you repeat it. A click or form submission
-  may already have happened.
-- Screenshots are text-layout previews. They cannot prove CSS, image, font, or layout
-  correctness.
-- Snapshots use AI format with `aria` references, selected by default. Role references,
-  selector/frame-scoped snapshots, labeled screenshots, and the `aria` snapshot format are
-  unsupported.
-- Lightpanda 1.0.2 enforces CORS and takes its language from `--locale`.
+  may already have happened. After a successful click, wait for the expected page state.
+- Screenshots are text-layout previews. They do not show real CSS, images, or fonts.
+- Snapshots use AI format with `aria` references. Role references, selector or frame-scoped
+  snapshots, labeled screenshots, and the `aria` snapshot format are unsupported.
+- Lightpanda enforces CORS and takes its language from `--locale`.
+- Clicking a button in an open shadow root fails with
+  `root.elementsFromPoint is not a function`. Use Chromium for those sites.
 - Not every website works. Verify the sites you use.
 
 See [browser profiles](/tools/browser/profiles) and
@@ -234,9 +202,8 @@ See [browser profiles](/tools/browser/profiles) and
 Browser `action="judge"` asks the calling agent's
 [Decision model](/concepts/decision-models) whether a page is blocked: loading, empty
 results, login, consent, bot challenge, paywall, error, or unsupported browser. It reads up
-to 6,000 characters of body text from the existing tab, treats it as untrusted content, and
-does not return page text to the primary model. It works with text-capable Chromium and
-Lightpanda profiles.
+to 6,000 characters of page text and does not return that text to the primary model. It
+works with text-capable Chromium and Lightpanda profiles.
 
 - Page text goes to the selected Decision provider, which can be hosted and can charge. Use
   it only when the data may be sent there.
@@ -244,78 +211,35 @@ Lightpanda profiles.
   blank or truncated pages.
 - Consent, login, CAPTCHA, and payment actions still need their normal authorization.
 
-This does not use Lightpanda's own experimental `judge()` feature, which is not available
-over CDP or in release 1.0.2.
-
-## Lightpanda 1.0.2 compatibility
-
-Snapshots, reference-based typing and clicking, waits, and text were verified with the Linux
-x86-64 release binary and Playwright 1.64.0. A successful click does not prove the task
-finished; wait for the expected page state first.
-
-Clicking a button in an open shadow root fails with
-`root.elementsFromPoint is not a function`. Use Chromium for affected sites; do not force
-clicks.
-
-Lightpanda's `fetch --dump structured_data`, `fetch --markdown-alternate`, and
-`LP.getPageStatus` are not available through the OpenClaw browser tool.
+<a id="compare-engines" />
+<a id="chromium-headless-shell-baseline" />
+<a id="native-engine-comparison" />
+<a id="an-externally-managed-engine" />
 
 ## Verification and benchmarks
 
-A running container or a successful `Browser.getVersion` does not prove that snapshots and
-actions work through OpenClaw. The synthetic benchmark checks the full path: it serves a
-local form, then navigates, takes a snapshot, types, clicks, submits exactly once, waits, and
-reads the text. It uses isolated OpenClaw state and no LLM. Run it from the repository root
-after you install development dependencies.
-
-### Chromium headless shell baseline
-
-Chromium's headless shell avoids the AGPL engine but keeps Chromium's third-party license
-obligations. Install the repository-pinned version; the second command prints its directory:
-
-```sh
-node node_modules/playwright-core/cli.js install chromium-headless-shell
-node node_modules/playwright-core/cli.js install --dry-run chromium-headless-shell
-```
-
-Use `chrome-headless-shell` (or `chrome-headless-shell.exe`) from that directory:
-
-```sh
-node --import ./scripts/tsx.mjs extensions/browser/scripts/bench-lightweight.ts --headless-shell "/path/to/chrome-headless-shell" --iterations 10 --output headless-shell-benchmark.json
-```
-
-Linux also needs the browser's system libraries and fonts; see
-[Linux troubleshooting](/tools/browser/troubleshooting#linux).
-
-### Native engine comparison
+A synthetic benchmark checks an engine end to end: it opens a local form, takes a snapshot,
+types, clicks, submits once, and reads the result. It uses no LLM. Run it from a repository
+checkout with development dependencies installed:
 
 ```sh
 node --import ./scripts/tsx.mjs extensions/browser/scripts/bench-lightweight.ts --lightpanda /path/to/lightpanda --chromium /path/to/chrome --iterations 10 --output lightweight-benchmark.json
 ```
 
-Each binary flag can be used alone. `--iterations` accepts 1 through 100 and counts **warm
-tasks**; the first task, which includes the page open and CDP attachment, is reported
-separately. On minimal Linux hosts, `LD_LIBRARY_PATH` and `FONTCONFIG_FILE` can select a
-task-local installation of Chromium's libraries and fonts.
+| Flag                                                        | Use                                                                                                                                         |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--lightpanda`, `--chromium`, `--headless-shell`            | Path to an engine binary. Each can be used alone.                                                                                           |
+| `--endpoint <url>` with `--engine lightpanda` or `kitesurf` | Test an engine you already run. Use a dedicated instance.                                                                                   |
+| `--iterations`                                              | Number of tasks, 1 through 100.                                                                                                             |
+| `--fixture-bind`, `--fixture-host`                          | Where the test page listens, and its host name as the browser sees it. Both default to `127.0.0.1`. `0.0.0.0` exposes the page on the host. |
+| `--output`                                                  | Result file.                                                                                                                                |
 
-Memory values are **maximum sampled process-tree PSS/RSS** from Linux `/proc`, not true
-peaks. `null` means unavailable, not zero. Use separate runs to compare startup times,
-because a combined run shares one controller.
+For an engine in Docker Desktop, use `--fixture-bind 0.0.0.0 --fixture-host host.docker.internal`.
+For Kitesurf, start the **local test engine only** with `KITESURF_ALLOW_PRIVATE_NETWORK=1` so it
+can reach the test page. Do not enable this on an exposed service.
 
-### An externally managed engine
+## Related
 
-Use a dedicated engine instance. The benchmark does not stop it:
-
-```sh
-node --import ./scripts/tsx.mjs extensions/browser/scripts/bench-lightweight.ts --endpoint ws://127.0.0.1:9222 --engine lightpanda --fixture-bind 0.0.0.0 --fixture-host host.docker.internal --iterations 10 --output lightweight-container-benchmark.json
-```
-
-This example is for a Docker Desktop engine. `--fixture-bind 0.0.0.0` exposes the test page
-on the host, and `--fixture-host` must name the host as the browser sees it. Both default to
-`127.0.0.1`. Linux Docker needs a reachable host address or a `host-gateway` mapping.
-External engines report `null` for startup and memory.
-
-When you compare engines, use the same iteration count, run them serially, and record engine
-versions, host, and failures. Do not count failed work as a fast result, or compare
-native-process memory with container memory. Do not export a logged-in browser profile for a
-benchmark.
+- [Browser configuration](/tools/browser/configuration)
+- [Browser profiles](/tools/browser/profiles)
+- [Remote and hosted browsers](/tools/browser/remote)

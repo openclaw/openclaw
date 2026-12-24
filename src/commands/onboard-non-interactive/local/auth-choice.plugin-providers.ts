@@ -249,7 +249,8 @@ export async function applyNonInteractivePluginProviderChoice(
     return reject(
       [
         `Auth choice "${params.authChoice}" requires interactive mode.`,
-        `The ${providerChoice.provider.label} provider plugin does not implement non-interactive setup.`,
+        `Run ${formatCliCommand("openclaw onboard")} in an interactive terminal to set up ${providerChoice.provider.label}.`,
+        `For automation, run ${formatCliCommand("openclaw onboard --help")} and choose a non-interactive --auth-choice, such as an API key if supported.`,
       ].join("\n"),
     );
   }
@@ -412,7 +413,7 @@ export async function applyNonInteractivePluginProviderChoice(
     }
     if (savedProfileId) {
       return reject(
-        `Replacement credential saved but inactive. Your connection is unchanged. Test and activate it with:\n${formatCliCommand(`openclaw models auth activate ${quoteCliArg(savedProfileId)} --agent ${quoteCliArg(params.target.agentId)}`)}`,
+        `Replacement credential saved but inactive. Your connection is unchanged. If the Gateway is running, stop it first and start it again afterward, even if activation fails. Test and activate the credential with:\n${formatCliCommand(`openclaw models auth activate ${quoteCliArg(savedProfileId)} --agent ${quoteCliArg(params.target.agentId)}`)}`,
       );
     }
   } else {

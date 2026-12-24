@@ -757,7 +757,7 @@ describe("scheduled reconciliation", () => {
     );
   });
 
-  it("bisects a 1500-run creation range and fully pages both inclusive slices", () => {
+  it("retries only an incomplete slice with fresh pages and candidates", () => {
     const firstSlice = ciRunsPath.replace("2026-01-02T00%3A00", "2026-01-01T22%3A00");
     const secondSlice = ciRunsPath.replace("2026-01-01T20%3A00%3A00", "2026-01-01T22%3A00%3A01");
     const responses: Record<string, Reply> = {
@@ -774,18 +774,32 @@ describe("scheduled reconciliation", () => {
         ),
       );
     }
-    const result = scheduled(responses, { include: [completionEntry(42, head, 1500, 1, 1500)] });
-    expect(result.listingRequests).toEqual(Object.keys(responses).map(get));
+    const shiftedPage = Array.from({ length: 100 }, (_, index) => {
+      const id = index === 0 ? 1600 : 802 + index;
+      return completed({ id, run_number: id });
+    });
+    const result = scheduled(
+      {
+        ...responses,
+        [secondSlice]: [runListing(shiftedPage, 700), responses[secondSlice]!],
+      },
+      { include: [completionEntry(42, head, 1500, 1, 1500)] },
+    );
+    const listingPaths = Object.keys(responses);
+    const retryPaths = listingPaths.slice(listingPaths.indexOf(secondSlice));
+    expect(result.listingRequests).toEqual([...listingPaths, ...retryPaths].map(get));
   });
 
-  it.each<[number, number[], boolean]>([
-    [0, [0], true],
-    [201, [100, 100, 0], false],
-    [150, Array.from({ length: 10 }, () => 100), false],
-  ])("pages total %i until a short page", (total, sizes, complete) => {
+  it.each<[number, number[], boolean, number]>([
+    [0, [0], true, 1],
+    [201, [100, 100, 0], false, 2],
+    [150, Array.from({ length: 10 }, () => 100), false, 1],
+  ])("pages total %i until a short page", (total, sizes, complete, attempts) => {
     const responses = listingPages(sizes, total);
     const result = scheduled(responses, { status: complete ? 0 : 1, include: [] });
-    expect(result.listingRequests).toEqual(Object.keys(responses).map(get));
+    expect(result.listingRequests).toEqual(
+      Array.from({ length: attempts }, () => Object.keys(responses).map(get)).flat(),
+    );
     if (!complete) {
       expect(result.error).toContain("covered window does not advance");
       return;
@@ -823,6 +837,7 @@ describe("scheduled reconciliation", () => {
       expect(result.error).toContain(
         total_count === 2 ? "covered window does not advance" : "invalid total_count",
       );
+      expect(result.listingRequests).toHaveLength(total_count === 2 ? 2 : 1);
     },
   );
 

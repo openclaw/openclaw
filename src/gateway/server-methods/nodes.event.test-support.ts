@@ -29,15 +29,25 @@ export class NodeEventHarness {
     logGateway: { warn: this.warn },
   } as unknown as GatewayRequestHandlerOptions["context"];
   nodeRegistry = this.runtime.nodeRegistry;
-  register(connId: string, nodeId = "node-1", clientId = "openclaw-macos", platform = "darwin") {
+  register(
+    connId: string,
+    nodeId = "node-1",
+    clientId = "openclaw-macos",
+    platform = "darwin",
+    overrides: { version?: string; commands?: string[] } = {},
+  ) {
     const client = createWorkerSupervisorNodeClient(connId);
     Object.assign(client.connect, {
       role: "node",
       scopes: [],
-      commands: [],
+      commands: overrides.commands ?? [],
       device: { id: nodeId },
     });
-    Object.assign(client.connect.client, { id: clientId, platform });
+    Object.assign(client.connect.client, {
+      id: clientId,
+      platform,
+      ...(overrides.version ? { version: overrides.version } : {}),
+    });
     this.nodeRegistry.register(client, {
       pairingIdentity: this.binding.identity,
       pairingGeneration: this.binding.generation,

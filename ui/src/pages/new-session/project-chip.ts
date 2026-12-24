@@ -17,6 +17,13 @@ export function projectCloneInput(value: string): string | null {
   return /^(?:https:\/\/|ssh:\/\/git@|git@[^:]+:)/iu.test(trimmed) ? trimmed : null;
 }
 
+export function remoteFolderPath(
+  place: { deviceFolder?: { path: string }; folder: string; terminalOnNode: boolean },
+  nativeTerminal: boolean,
+): string | undefined {
+  return nativeTerminal && place.terminalOnNode ? place.folder : place.deviceFolder?.path;
+}
+
 export type DraftRemoteProject = Readonly<{
   identity: string;
   cloneUrl: string;

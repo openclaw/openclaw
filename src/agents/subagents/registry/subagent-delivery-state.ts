@@ -199,11 +199,9 @@ export function normalizeSubagentRunState(entry: SubagentRunRecord): SubagentRun
   if (entry.delivery?.status === "in_progress" && !entry.delivery.queueId) {
     entry.delivery = { ...entry.delivery, status: "pending" };
   }
-  if (
-    entry.cleanupHandled === true &&
-    typeof entry.cleanupCompletedAt !== "number" &&
-    entry.delivery?.status !== "discarded"
-  ) {
+  if (isTerminalDiscardedSubagentRun(entry)) {
+    disarmDiscardedRun(entry);
+  } else if (entry.cleanupHandled === true && typeof entry.cleanupCompletedAt !== "number") {
     entry.cleanupHandled = false;
   }
   return entry;
@@ -305,13 +303,19 @@ export function recordRequesterHandoff(entry: SubagentRunRecord, blockingRunId?:
   });
 }
 
+export function isTerminalDiscardedSubagentRun(
+  entry: Pick<SubagentRunRecord, "execution" | "delivery">,
+) {
+  return entry.execution?.status === "terminal" && entry.delivery?.status === "discarded";
+}
+
 export function isDeliveryTerminalForRequesterSettle(
-  entry: Pick<SubagentRunRecord, "delivery" | "pauseReason" | "requesterSettleWake">,
+  entry: Pick<SubagentRunRecord, "execution" | "delivery" | "pauseReason" | "requesterSettleWake">,
 ): boolean {
   return (
     entry.delivery?.status === "delivered" ||
     (entry.delivery?.status === "not_required" && !isSubagentPausedByYield(entry)) ||
-    entry.delivery?.status === "discarded" ||
+    isTerminalDiscardedSubagentRun(entry) ||
     entry.delivery?.disposition === "delivered" ||
     entry.requesterSettleWake?.afterRequesterYield === true
   );
@@ -360,14 +364,11 @@ export function getDeliveryLastError(entry: SubagentRunRecord): string | undefin
   return typeof error === "string" && error.trim() ? error : undefined;
 }
 
-export const markRequesterSettleWakePending = (entry: SubagentRunRecord) => {
-  const existing = entry.requesterSettleWake;
-  entry.requesterSettleWake = {
-    ...existing,
-    status: existing?.status ?? "pending",
-    attemptCount: existing?.attemptCount ?? 0,
-  } satisfies RequesterSettleWakeState;
-};
+export function disarmDiscardedRun(entry: SubagentRunRecord): void {
+  entry.pauseReason = undefined;
+  entry.waitForMessage = undefined;
+  completeRequesterSettleWakeState(entry);
+}
 
 export const clearSubagentPendingDelivery = (entry: SubagentRunRecord) => {
   const delivery = ensureDeliveryState(entry);

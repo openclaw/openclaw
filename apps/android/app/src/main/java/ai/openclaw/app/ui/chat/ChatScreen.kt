@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.DesktopCommandPresentation
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.GatewayApprovalKind
 import ai.openclaw.app.GatewayModelSummary
@@ -45,6 +46,7 @@ import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
+import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
@@ -260,6 +262,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -366,6 +369,7 @@ internal fun ChatScreen(
   onOpenDashboard: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit = onOpenGatewaySettings,
+  allowDesktopHandoffPresentation: Boolean = true,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
 ) {
@@ -569,6 +573,80 @@ internal fun ChatScreen(
   val gatewayHandoff by viewModel.gatewayConnectionHandoff.collectAsState()
   // Keep stale rendered owners disabled until all presentation flows catch up to the runtime.
   val composerOwnerReady = !gatewayHandoff.pending && viewModel.isCurrentChatComposerOwner(composerOwner)
+  val sessionQuestions = questionsForSession(questions, sessionKey, mainSessionKey, activeAgentId)
+  val desktopQuestions = sessionQuestions.filter { it.desktopHandoffQuestion() != null }
+  var desktopPromptOwner by remember(composerOwner, controlPage) { mutableStateOf<Any?>(null) }
+  var dismissedDesktopOwners by remember(composerOwner, controlPage) { mutableStateOf<Set<Any>>(emptySet()) }
+  val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+  val canPresentDesktop = foreground && composerOwnerReady && allowDesktopHandoffPresentation && !talkStarting && liveCameraTarget == null
+  val acceptsDesktopCommand = composerOwnerReady && allowDesktopHandoffPresentation && gatewayConnectionDisplay.isConnected
+  var presentedDesktopCommand by remember(composerOwner, controlPage, selectionGeneration, acceptsDesktopCommand) {
+    mutableStateOf<DesktopCommandPresentation?>(null)
+  }
+  LaunchedEffect(composerOwner, controlPage, desktopQuestions, canPresentDesktop) {
+    val owners = desktopQuestions.map { it.promptOwner }.toSet()
+    dismissedDesktopOwners = dismissedDesktopOwners.intersect(owners)
+    if (desktopPromptOwner !in owners) desktopPromptOwner = null
+    if (canPresentDesktop && desktopPromptOwner == null && presentedDesktopCommand == null) {
+      desktopPromptOwner = desktopQuestions.firstOrNull { it.promptOwner !in dismissedDesktopOwners }?.promptOwner
+    }
+  }
+  LaunchedEffect(lifecycleOwner, composerOwner, controlPage, selectionGeneration, acceptsDesktopCommand) {
+    if (!acceptsDesktopCommand) return@LaunchedEffect
+    lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+      try {
+        viewModel.desktopCommands.collect { intent ->
+          if (intent.page === controlPage && intent.selectionGeneration == selectionGeneration &&
+            intent.agentId == composerOwner.agentId && viewModel.isCurrentChatSelection(composerOwner, intent.selectionGeneration)
+          ) {
+            presentedDesktopCommand = intent.takeIf { it.open }
+            if (!intent.open) desktopPromptOwner?.let { dismissedDesktopOwners = dismissedDesktopOwners + it }
+            desktopPromptOwner = null
+          }
+        }
+      } finally {
+        presentedDesktopCommand = null
+      }
+    }
+  }
+  presentedDesktopCommand?.takeIf { canPresentDesktop }?.let { intent ->
+    key(intent.id) {
+      ChatDesktopCommand(
+        sourceID = intent.sourceID ?: return@let,
+        page = controlPage,
+        connected = gatewayConnectionDisplay.isConnected,
+        foreground = foreground,
+        onDismiss = { if (presentedDesktopCommand === intent) presentedDesktopCommand = null },
+      )
+    }
+  }
+  desktopQuestions.firstOrNull { it.promptOwner === desktopPromptOwner }?.takeIf { canPresentDesktop }?.let { prompt ->
+    key(prompt.promptOwner) {
+      ChatDesktopHandoff(
+        prompt = prompt,
+        page = controlPage,
+        connected = gatewayConnectionDisplay.isConnected,
+        foreground = foreground,
+        onDismiss = {
+          if (desktopPromptOwner === prompt.promptOwner) {
+            dismissedDesktopOwners = dismissedDesktopOwners + prompt.promptOwner
+            desktopPromptOwner = null
+          }
+        },
+        onDraftChanged = viewModel::updateChatQuestionDraft,
+        onSubmit = { expected, answers ->
+          if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && viewModel.isCurrentChatComposerOwner(composerOwner)) {
+            viewModel.resolveChatQuestion(expected, answers)
+          }
+        },
+        onSkip = { expected ->
+          if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && viewModel.isCurrentChatComposerOwner(composerOwner)) {
+            viewModel.skipChatQuestion(expected)
+          }
+        },
+      )
+    }
+  }
   val composerState = remember(viewModel) { viewModel.chatComposerState }
   val inputDrafts = composerState.textDrafts
   val imagePickerOwnerCheckpoint =
@@ -577,7 +655,6 @@ internal fun ChatScreen(
     rememberSaveable(saver = ChatComposerMediaCheckpoint.Saver) { ChatComposerMediaCheckpoint() }
   val voiceNoteCommitCheckpoint = remember { ChatComposerMediaCheckpoint() }
   val captureCamera = rememberChatCameraCapture(viewModel, composerOwner, mainSessionKey)
-  val input = inputDrafts[composerOwner]
   val attachmentsByOwner by composerState.attachments.collectAsState()
   val attachments = attachmentsByOwner[composerOwner].orEmpty()
   val sendStates by composerState.sendStates.collectAsState()
@@ -830,7 +907,7 @@ internal fun ChatScreen(
               parts =
                 listOf(
                   chatOutboxQueueFailureText(),
-                  verbatimText("${input.length}/$CHAT_COMPOSER_MAX_SEND_CHARS"),
+                  verbatimText("${inputDrafts[composerOwner].length}/$CHAT_COMPOSER_MAX_SEND_CHARS"),
                 ),
             )
           }
@@ -1072,7 +1149,7 @@ internal fun ChatScreen(
     activeRunClockKey = selectedActiveRun.clockKey,
     activeRunOutputTokens = selectedActiveRun.outputTokens,
     pendingToolCalls = pendingToolCalls,
-    questions = questionsForSession(questions, sessionKey, mainSessionKey, activeAgentId),
+    questions = sessionQuestions,
     streamingAssistant = streamingAssistant,
     healthOk = healthOk,
     gatewayOffline = gatewayOffline,
@@ -1086,6 +1163,12 @@ internal fun ChatScreen(
     onResolveQuestion = viewModel::resolveChatQuestion,
     onQuestionDraftChanged = viewModel::updateChatQuestionDraft,
     onSkipQuestion = viewModel::skipChatQuestion,
+    onOpenDesktop = { prompt ->
+      if (composerOwnerReady && foreground && allowDesktopHandoffPresentation) {
+        presentedDesktopCommand = null
+        desktopPromptOwner = prompt.promptOwner
+      }
+    },
     onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
     onReplyMessage = { value -> viewModel.setChatReplyDraft(value, composerOwner) },
     sessionActionsEnabled =
@@ -1147,7 +1230,7 @@ internal fun ChatScreen(
         }
       },
       progressCard = progressCard,
-      value = input,
+      readValue = { inputDrafts[composerOwner] },
       onValueChange = {
         if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
         sendMessageTooLong = false
@@ -1850,6 +1933,7 @@ private fun ChatMessageList(
   onResolveQuestion: (ChatQuestionPrompt, Map<String, List<String>>) -> Unit,
   onQuestionDraftChanged: (ChatQuestionPrompt, (ChatQuestionDraft) -> ChatQuestionDraft) -> Unit,
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
+  onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   onStarterPrompt: (String) -> Unit,
   onReplyMessage: (String) -> Unit,
   sessionActionsEnabled: Boolean,
@@ -2077,7 +2161,7 @@ private fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.QuestionPrompt -> {
-                      ChatQuestionCard(prompt = item.prompt, onDraftChanged = onQuestionDraftChanged, onSubmit = onResolveQuestion, onSkip = onSkipQuestion)
+                      ChatQuestionCard(prompt = item.prompt, onDraftChanged = onQuestionDraftChanged, onSubmit = onResolveQuestion, onSkip = onSkipQuestion, onOpenDesktop = onOpenDesktop)
                     }
 
                     is ChatTimelineItem.WorkedSummary -> {
@@ -3379,7 +3463,7 @@ private fun ChatComposer(
   conversationHeader: @Composable (() -> Unit) -> Unit,
   composerNotices: @Composable () -> Unit,
   progressCard: ChatProgressCard?,
-  value: String,
+  readValue: () -> String,
   onValueChange: (String) -> Unit,
   attachments: List<PendingAttachment>,
   thinkingLevel: String,
@@ -3424,6 +3508,7 @@ private fun ChatComposer(
   onAbort: () -> Unit,
   onSend: () -> Unit,
 ) {
+  val value = readValue()
   val slashCommands =
     remember(value, commands) {
       matchingSlashCommands(input = value, commands = commands)

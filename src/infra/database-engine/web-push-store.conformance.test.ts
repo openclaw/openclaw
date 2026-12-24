@@ -2,11 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { listWebPushSubscriptionsInDatabase } from "../push-web-store.database.worker.js";
-import {
-  hashWebPushEndpoint,
-  listWebPushSubscriptions,
-  upsertWebPushSubscription,
-} from "../push-web-store.js";
+import { hashWebPushEndpoint, upsertWebPushSubscription } from "../push-web-store.js";
+import { listWebPushSubscriptions } from "../push-web-store.test-support.js";
 import { isPostgresSqlConnection } from "../sql-connection.js";
 import { runWithSqliteWorkerStateContext } from "../sqlite-worker-state-context.js";
 import { withEngineStoreAdmission as admit } from "./admission-scope.js";
