@@ -88,6 +88,8 @@ openclaw channels remove --channel telegram --delete
 
 `remove` turns the account off and keeps its settings. `--delete` removes the settings without asking. A running Gateway stops the account first.
 
+If you delete a channel's entire configuration and add the channel back with `channels add`, the command waits for the running local Gateway to apply it, then tries to start the account, even if you had stopped it manually. If the account stays stopped, run `openclaw channels status --channel <id>`.
+
 ### Guided setup
 
 Without credential flags, `channels add` starts guided setup. It needs an interactive terminal. It asks for account IDs, optional names, and whether to route the accounts to agents. You can [change routing](/cli/agents#routing-bindings) later.

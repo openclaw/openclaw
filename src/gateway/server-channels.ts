@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { RetrySupervisor } from "../../packages/retry/src/index.js";
 import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
 import { describeChannelAccount, resolveChannelAccount } from "../channels/account-resolution.js";
@@ -151,36 +149,6 @@ export type ChannelManager = ChannelAccountLifecycle & {
   isHealthMonitorEnabled: (channelId: ChannelId, accountId: string) => boolean;
 };
 
-function channelSectionStoresAccount(
-  cfg: OpenClawConfig,
-  plugin: ChannelPlugin,
-  accountId: string,
-): boolean {
-  const section = asOptionalRecord(cfg.channels?.[plugin.id]);
-  if (!section || !plugin.config.deleteAccount) {
-    return false;
-  }
-  // Without a sibling, deleting the default account drops shared settings such as dmPolicy too.
-  const accounts = { ...asOptionalRecord(section.accounts), "stop-probe": {} };
-  const keepsAll = (before: Record<string, unknown>, after: unknown) => {
-    const kept = asOptionalRecord(after);
-    return Object.entries(before).every(([key, value]) => isDeepStrictEqual(value, kept?.[key]));
-  };
-  try {
-    const next = plugin.config.deleteAccount({
-      cfg: structuredClone({
-        ...cfg,
-        channels: { ...cfg.channels, [plugin.id]: { ...section, accounts } },
-      }),
-      accountId: normalizeAccountId(accountId),
-    }).channels?.[plugin.id];
-    const { accounts: _accounts, ...settings } = section;
-    return !keepsAll(settings, next) || !keepsAll(accounts, next?.accounts);
-  } catch {
-    return false;
-  }
-}
-
 export function createChannelManager(opts: ChannelManagerOptions): ChannelManager & {
   pruneInactiveChannelAccountState: (activeChannelIds: ReadonlySet<ChannelId>) => void;
   resolveRuntimeAccountId: (channelId: ChannelId, accountId: string) => string | undefined;
@@ -204,7 +172,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     getLoadedChannelPluginEntryById(channelId, getPluginRegistry())?.plugin;
   const channelStores = new Map<ChannelId, ChannelRuntimeStore>();
   const restarts = new Map<string, RetrySupervisor>();
-  const manuallyStopped = new Map<string, "configured" | "ambient" | "removed">();
+  const manuallyStopped = new Set<string>();
   const recoveryStopTimedOut = new Set<string>();
   const pendingAutoRestarts = new Set<string>();
   let autostartSuppression: ChannelAutostartSuppression | null = null;
@@ -469,18 +437,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
         if (explicitlyDisabled) {
           releaseRouteHandoff(store, id);
         }
-        const channelConfigured = cfg.channels?.[channelId] !== undefined;
-        const manualStop = manuallyStopped.get(rKey);
-        if (!channelConfigured && manualStop === "configured") {
-          manuallyStopped.set(rKey, "removed");
-        }
-        if (
-          !store.stops.has(id) &&
-          (!preserveManualStop ||
-            (manualStop === "removed" &&
-              channelConfigured &&
-              channelSectionStoresAccount(cfg, plugin, id)))
-        ) {
+        if (!preserveManualStop && !store.stops.has(id)) {
           manuallyStopped.delete(rKey);
         }
         for (;;) {
@@ -997,10 +954,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       Array.from(knownIds, async (id): Promise<ChannelAccountStopOutcome> => {
         const rKey = restartKey(channelId, id);
         if (manual) {
-          manuallyStopped.set(
-            rKey,
-            cfg.channels?.[channelId] === undefined ? "ambient" : "configured",
-          );
+          manuallyStopped.add(rKey);
         }
         restarts.get(rKey)?.cancel();
         const currentStop = store.stops.get(id);

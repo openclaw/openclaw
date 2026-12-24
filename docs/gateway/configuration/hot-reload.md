@@ -84,7 +84,7 @@ In a `config.patch` or `config.apply` response, `sentinel.payload.stats.requires
 ### Channels and messages
 
 - [Inbound debounce settings](/concepts/messages#inbound-debouncing) apply to the next inbound message.
-- Manually stopped accounts stay stopped until you start them. A stop can also end when you remove the whole `channels.<id>` section, let the Gateway apply that, and then add the account's own settings back. If the account is still stopped, run `openclaw gateway call channels.start --params '{"channel":"<id>"}'`. For a named account, add `"accountId"`.
+- Manually stopped accounts stay stopped until you start them.
 - While a channel or plugin reloads, its webhook routes return `503` with `Retry-After: 1`. Senders must retry.
 
 ### Models, agents, and sessions

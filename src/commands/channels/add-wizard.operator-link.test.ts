@@ -40,6 +40,8 @@ vi.mock("./plugin-config-persistence.js", () => ({
     return { path: "/tmp/openclaw.json" };
   },
 }));
+// mock-isolation: Keeps this flow from contacting a Gateway on the test machine.
+vi.mock("./start-added-account.js", () => ({ prepareAddedChannelStart: async () => undefined }));
 // mock-isolation: No agents are configured, so routing prompts stay out of this flow.
 vi.mock("../agents.config.js", () => ({ buildAgentSummaries: async () => [] }));
 

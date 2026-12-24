@@ -5,10 +5,12 @@ import type { OpenClawConfig } from "../../config/types.js";
 import { createNonExitingRuntime } from "../../runtime.js";
 import { createTestConfigSnapshot } from "../test-runtime-config-helpers.js";
 import { runChannelsAddWizardFlow } from "./add-wizard.js";
+import { prepareAddedChannelStart } from "./start-added-account.js";
 
 const hoisted = vi.hoisted(() => ({
   persisted: [] as OpenClawConfig[],
   observeWrite: vi.fn<(options?: object) => void>(),
+  startAdded: vi.fn(async () => {}),
   agents: [
     { id: "main", isDefault: true },
     { id: "helper", isDefault: false },
@@ -49,6 +51,10 @@ vi.mock("./plugin-config-persistence.js", async (importOriginal) => ({
   ),
 }));
 
+vi.mock("./start-added-account.js", () => ({
+  prepareAddedChannelStart: vi.fn(async () => hoisted.startAdded),
+}));
+
 afterEach(() => {
   hoisted.persisted.length = 0;
   vi.clearAllMocks();
@@ -81,6 +87,12 @@ it.each([
     { agentId: "helper", match: { channel: "whatsapp", accountId: "default" } },
   ]);
   expect(onConfigured).toHaveBeenCalledWith([{ channel: "whatsapp", accountId: "default" }]);
+  expect(hoisted.startAdded).toHaveBeenCalledTimes(clientHosted ? 0 : 1);
+  if (!clientHosted) {
+    expect(prepareAddedChannelStart).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ targets: [{ channel: "whatsapp", accountId: "default" }] }),
+    );
+  }
   const steps = [prompter.intro, prompter.outro, prompter.note, prompter.select];
   for (const step of steps) {
     expect(vi.mocked(step).mock.calls.length > 0).toBe(!clientHosted);
