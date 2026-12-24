@@ -14,7 +14,7 @@ describe("DeepSeek-Flash MiniMax catalog", () => {
     const model = buildMinimaxApiModelDefinition("DeepSeek-Flash");
     expect(model.maxTokens).toBe(393_216);
     expect(model.contextWindow).toBe(1_000_000);
-    expect(model.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+    expect(model.cost.unpriced).toEqual(["input", "output", "cacheRead", "cacheWrite"]);
     expect(model.compat?.thinkingLevels).toBeUndefined();
   });
 
@@ -30,6 +30,14 @@ describe("DeepSeek-Flash MiniMax catalog", () => {
       api: "openai-completions",
     }).projectRows?.(rows, fallback);
 
+    for (const models of [anthropic, openai]) {
+      expect(models?.find((model) => model.id === "DeepSeek-Flash")?.cost.unpriced).toEqual([
+        "input",
+        "output",
+        "cacheRead",
+        "cacheWrite",
+      ]);
+    }
     expect(
       anthropic?.find((model) => model.id === "DeepSeek-Flash")?.compat?.thinkingLevels,
     ).toEqual(["off", "adaptive", "minimal", "low", "medium", "high"]);

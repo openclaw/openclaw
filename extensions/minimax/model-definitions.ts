@@ -40,11 +40,19 @@ type MinimaxTextModelDefinition = Omit<ModelDefinitionConfig, "input"> & {
   input: Array<"text" | "image">;
 };
 
+const MINIMAX_UNPRICED_COST: ModelDefinitionConfig["cost"] = {
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  unpriced: ["input", "output", "cacheRead", "cacheWrite"],
+};
+
 const MINIMAX_API_COSTS = new Map<string, ModelDefinitionConfig["cost"]>([
   [MINIMAX_M31_MODEL_ID, { input: 0.15, output: 0.6, cacheRead: 0.015, cacheWrite: 0 }],
   [MINIMAX_M31_PREVIEW_MODEL_ID, MINIMAX_HOSTED_COST],
-  // Token Plan / M Plan only; no separate pay-as-you-go price.
-  [DEEPSEEK_FLASH_MODEL_ID, MINIMAX_HOSTED_COST],
+  // Token Plan only. MiniMax publishes no per-token price.
+  [DEEPSEEK_FLASH_MODEL_ID, MINIMAX_UNPRICED_COST],
 ]);
 
 export function buildMinimaxModelDefinition(params: {
@@ -68,14 +76,6 @@ export function buildMinimaxModelDefinition(params: {
     ...(compat ? { compat: { ...compat } } : {}),
   };
 }
-
-const M4_UNPRICED: ModelDefinitionConfig["cost"] = {
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  unpriced: ["input", "output", "cacheRead", "cacheWrite"],
-};
 
 /** A plan key and a pay-as-you-go key can use the same endpoint and auth mode. */
 export function applyMinimaxRequestPricing({
@@ -123,7 +123,7 @@ export function buildMinimaxApiModelDefinition(modelId: string): MinimaxTextMode
   return buildMinimaxModelDefinition({
     id: modelId,
     cost: /^minimax-m4(?:$|[.-])/iu.test(modelId.trim())
-      ? M4_UNPRICED
+      ? MINIMAX_UNPRICED_COST
       : (MINIMAX_API_COSTS.get(modelId) ?? MINIMAX_API_COST),
     contextWindow: catalog?.contextWindow ?? DEFAULT_MINIMAX_CONTEXT_WINDOW,
     maxTokens:
