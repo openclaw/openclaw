@@ -295,6 +295,7 @@ describe("guided provider catalog", () => {
     function start(
       selectValues: string[],
       candidates: Parameters<typeof runManualStage>[0]["detection"]["candidates"] = [],
+      startFree?: boolean,
     ) {
       const prompter = createWizardPrompter({}, { selectValues });
       const activate = vi.fn<Parameters<typeof runManualStage>[0]["activate"]>();
@@ -342,6 +343,7 @@ describe("guided provider catalog", () => {
             workspace: "/tmp/fixture-workspace",
             setupComplete: false,
           },
+          startFree,
           refreshSavedCandidates,
           config: {},
           workspace: "/tmp/fixture-workspace",
@@ -425,6 +427,20 @@ describe("guided provider catalog", () => {
       await expect(h.run()).resolves.toContain("Connected");
       expect(h.prompter.text).not.toHaveBeenCalled();
       expect(h.activate).toHaveBeenLastCalledWith(expect.objectContaining(saved));
+    });
+
+    it("starts free at once when chosen on the command line, then asks", async () => {
+      // A detected paid connection must not replace the choice the person already made.
+      const paid = { ...savedCandidate, kind: "existing-model" as const, modelRef: "fixture/paid" };
+      const h = start(["free"], [{ ...paid, free: undefined }], true);
+      h.activate
+        .mockResolvedValueOnce({ ok: false, status: "rate_limit", error: "Daily limit reached." })
+        .mockResolvedValueOnce(connected);
+      await expect(h.run()).resolves.toContain("Connected");
+      expect(h.questions()).toEqual([question]);
+      expect(vi.mocked(h.prompter.note).mock.calls[0]?.[0]).toContain("training");
+      expect(h.activate).toHaveBeenNthCalledWith(1, expect.objectContaining(signIn));
+      expect(h.activate).toHaveBeenNthCalledWith(2, expect.objectContaining(signIn));
     });
 
     it("still asks when the only saved sign-in was refused", async () => {

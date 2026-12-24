@@ -353,8 +353,16 @@ async function runGuidedOnboardingFlow(
     detection = await listManualSetupInferenceDetection();
   }
 
+  // Only a free start brings its choice to guided setup; every other choice opens classic setup.
+  const startFree = opts.authChoice !== undefined;
+  if (startFree && !detection.authOptions.some((option) => option.free)) {
+    throw new Error(
+      `Auth choice "${opts.authChoice}" is not available with this configuration. Run ${formatCliCommand("openclaw onboard")} to choose interactively.`,
+    );
+  }
   const resultLines = await runManualStage({
     detection,
+    startFree,
     ...(wantsDiscovery
       ? {
           refreshSavedCandidates: async () =>

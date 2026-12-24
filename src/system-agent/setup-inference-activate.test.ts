@@ -741,9 +741,14 @@ describe("setup activation credentials and configuration", () => {
   it("saves no free sign-in that would leave another model selected", async () => {
     const setup = await fixture({ onboardingFree: true, authMethod: "api_key" });
     for (const kind of ["provider-auth", "api-key"] as const) {
-      expect(
-        await setup.activate(kind, undefined, { apiKey: credential.key, selectModel: false }),
-      ).toMatchObject({ ok: false, error: expect.stringContaining("must select its free model") });
+      for (const other of [{ selectModel: false }, { modelRef: "openai/gpt-5.4" }]) {
+        expect(
+          await setup.activate(kind, undefined, { apiKey: credential.key, ...other }),
+        ).toMatchObject({
+          ok: false,
+          error: expect.stringContaining("must select its free model"),
+        });
+      }
     }
     expectCalls(setup, 0, 0);
     expect(setup.readProfile()).toBeUndefined();

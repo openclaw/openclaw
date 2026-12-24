@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
-import { resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import {
   applyLocalSetupWorkspaceConfig,
@@ -309,39 +308,6 @@ describe("runSetupModelAuthStep", () => {
       allowKeepCurrentProvider: true,
       expiredSignInProviderIds: new Set(expired),
     });
-  });
-
-  it.each([
-    ["the shared defaults", { defaults: { model: "openrouter/auto" }, entries: { ops: {} } }],
-    [
-      "its own entry",
-      { defaults: { model: "openai/shared" }, entries: { ops: { model: "openrouter/auto" } } },
-    ],
-  ])("selects the free model for an agent whose model is in %s", async (_case, agents) => {
-    promptAuthChoiceGrouped.mockResolvedValueOnce("openrouter-free");
-    resolveManifestProviderAuthChoice.mockReturnValueOnce({
-      pluginId: "openrouter",
-      providerId: "openrouter",
-      methodId: "free",
-      choiceId: "openrouter-free",
-      choiceLabel: "Free",
-      onboardingFree: true,
-    });
-    const config: OpenClawConfig = { agents };
-    applyAuthChoice.mockResolvedValueOnce({
-      ...candidate(config),
-      agentModelOverride: "openrouter/free",
-    });
-    const result = await runStep({ config });
-    expectCall(promptAuthChoiceGrouped, { includeFreeStart: true });
-    expectCall(applyAuthChoice, { setDefaultModel: false });
-    expect(result.freeStart).toEqual({ authChoice: "openrouter-free", pluginId: "openrouter" });
-    // The person already chose the free model; the picker would offer paid ones.
-    expect(promptDefaultModel).not.toHaveBeenCalled();
-    expect(resolveAgentEffectiveModelPrimary(result.config, "ops")).toBe("openrouter/free");
-    if (agents.defaults.model === "openai/shared") {
-      expect(result.config.agents?.defaults?.model).toBe("openai/shared");
-    }
   });
 
   it("still fails loudly when the auth choice came from a flag", async () => {

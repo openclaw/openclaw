@@ -11,6 +11,7 @@ import { assertSupportedRuntime } from "../infra/runtime-guard.js";
 import { resolveProviderMatch } from "../plugins/provider-auth-choice-helpers.js";
 import {
   type ProviderAuthChoiceMetadata,
+  resolveManifestProviderAuthChoice,
   resolveManifestProviderAuthChoices,
 } from "../plugins/provider-auth-choices.js";
 import { resolveProviderInstallCatalogEntries } from "../plugins/provider-install-catalog.js";
@@ -431,6 +432,17 @@ const GUIDED_SAFE_ONBOARD_KEYS = new Set([
   "suppressGatewayTokenOutput",
 ]);
 
+/** Guided setup owns the free start: it keeps the free model and saves the account separately. */
+function isFreeStart(opts: OnboardOptions): boolean {
+  return (
+    opts.authChoice !== undefined &&
+    resolveManifestProviderAuthChoice(opts.authChoice, {
+      env: process.env,
+      includeUntrustedWorkspacePlugins: false,
+    })?.onboardingFree === true
+  );
+}
+
 function wantsClassicInteractiveSetup(opts: OnboardOptions): boolean {
   if (opts.classic === true) {
     return true;
@@ -439,7 +451,11 @@ function wantsClassicInteractiveSetup(opts: OnboardOptions): boolean {
     return true;
   }
   return Object.entries(opts).some(
-    ([key, value]) => !GUIDED_SAFE_ONBOARD_KEYS.has(key) && value !== undefined && value !== false,
+    ([key, value]) =>
+      !GUIDED_SAFE_ONBOARD_KEYS.has(key) &&
+      value !== undefined &&
+      value !== false &&
+      !(key === "authChoice" && isFreeStart(opts)),
   );
 }
 
@@ -494,6 +510,16 @@ export async function setupWizardCommand(
   ) {
     reject(
       "--team supports local guided or non-interactive onboarding. Remove classic, remote, or import options.",
+    );
+    return;
+  }
+  if (
+    !normalizedOpts.nonInteractive &&
+    isFreeStart(normalizedOpts) &&
+    wantsClassicInteractiveSetup(normalizedOpts)
+  ) {
+    reject(
+      `--auth-choice ${normalizedOpts.authChoice} uses guided setup. Remove options that need classic setup, such as --classic, --mode, or --skip-channels.`,
     );
     return;
   }

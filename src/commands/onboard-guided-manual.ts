@@ -77,6 +77,8 @@ async function promptHowToStart(
 
 export async function runManualStage(params: {
   detection: SetupInferenceDetection;
+  /** The person already chose the free start on the command line, so the first question is answered. */
+  startFree?: boolean;
   refreshSavedCandidates?: () => Promise<SetupInferenceCandidate[]>;
   config: OpenClawConfig;
   workspace: string;
@@ -91,6 +93,7 @@ export async function runManualStage(params: {
   const { promptAuthChoiceGrouped } = await import("./auth-choice-prompt.js");
   const freeOption = detection.authOptions.find((option) => option.free);
   const freeProvider = freeOption?.groupLabel ?? freeOption?.label ?? "";
+  let startFree = params.startFree === true;
   let freeStartFailed = false;
   let savedFreeSignIn: Pick<SetupInferenceCandidate, "kind" | "modelRef"> | undefined;
   // A saved sign-in the provider refused cannot answer, so the question stays.
@@ -131,7 +134,10 @@ export async function runManualStage(params: {
         ...(allowedChoices ? { allowedChoices } : {}),
       });
     let choice: string;
-    if (askHowToStart && freeOption) {
+    if (startFree && freeOption) {
+      startFree = false;
+      choice = freeOption.id;
+    } else if (askHowToStart && freeOption) {
       const start = await promptHowToStart(
         params.prompter,
         detection,

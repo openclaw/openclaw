@@ -555,7 +555,7 @@ export async function stageProviderAuthCandidate(
           (!choice.appGuidedAuth && choice.appGuidedDiscovery !== true))
       ? { pluginId: choice.pluginId, label: choice.groupLabel ?? choice.choiceLabel }
       : undefined;
-  if (choice?.onboardingFree && params.selectModel === false) {
+  if (choice?.onboardingFree && (params.selectModel === false || params.modelRef?.trim())) {
     return {
       error:
         "This free sign-in must select its free model. Open Models in the Control UI, or run openclaw onboard, and start free there.",

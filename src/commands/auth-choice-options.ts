@@ -47,7 +47,7 @@ export function formatAuthChoiceChoicesForCli(params?: {
 export function buildAuthChoiceGroups(params: {
   includeSkip: boolean;
   assistantVisibleOnly?: boolean;
-  /** Only first-run setup saves a free start apart from existing accounts and selects its model. */
+  /** Only guided setup saves a free start apart from existing accounts and selects its model. */
   includeFreeStart?: boolean;
   detectedProviderIds?: ReadonlySet<string>;
   config?: OpenClawConfig;
