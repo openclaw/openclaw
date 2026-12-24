@@ -305,7 +305,12 @@ it("serves only the corrected claim to a new memory reader while preserving the 
 
 it("corrects only the selected claim with the current user's verified statement and replays its receipt", async () => {
   const f = await foundation();
-  const original = await f.service.create_claim(f.claim({ dependencies: [] }), f.owner);
+  const dates = {
+    valid_from: "2020-01-01T00:00:00Z",
+    valid_until: "2099-01-01T00:00:00Z",
+    expires_at: "2098-01-01T00:00:00Z",
+  };
+  const original = await f.service.create_claim(f.claim({ dependencies: [], ...dates }), f.owner);
   const sibling = await f.service.create_claim(f.claim({ body: "Keep the other hold." }), f.owner);
   const userExcerpt = "the hold for project A is lifted.";
   const input = correction(f, original, { replacement: { kind: "claim", userExcerpt } });
@@ -345,6 +350,7 @@ it("corrects only the selected claim with the current user's verified statement 
   expect(fresh).toMatchObject({
     body: userExcerpt,
     metadata: {
+      ...dates,
       claim_kind: "decision",
       entities: [f.pages.project.id],
       attribution: "User",

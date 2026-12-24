@@ -50,9 +50,10 @@ is lost, supply a fresh lowercase UUID up front and reuse it with the same input
   full SHA-256 digests.
 - To replace a claim with the current user's words, send
   `{kind: "claim", userExcerpt: "..."}` with one verbatim passage of up to
-  500 characters. It must appear in the current user message. The new claim keeps the original kind and subject links. Use a full
-  replacement for a belief or when the new claim needs other fields, such
-  as a deadline, owner or dependencies.
+  500 characters. It must appear in the current user message. The new claim
+  keeps the original kind, subject links, validity dates and expiry. Use a full
+  replacement to change those dates, correct a belief or supply other fields
+  such as a deadline, owner or dependencies.
 - For any other change, supply the complete claim or relationship replacement
   using its create fields.
 
