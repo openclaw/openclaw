@@ -69,7 +69,13 @@ struct SessionDashboardScreen: View {
                     onMainFrameNavigationOutsideScope: {
                         self.dismiss()
                     },
-                    onDownload: { self.sharedFile = $0 },
+                    onDownload: { file in
+                        if let file {
+                            self.sharedFile = file
+                        } else {
+                            self.appModel.toasts.post(.failure(String(localized: "Unable to Download File")))
+                        }
+                    },
                     accessCookie: accessCookieAdmission.cookie,
                     accessAdmissionIsCurrent: authorization?.isCurrent,
                     accessResponseCheck: authorization?.checkResponse,

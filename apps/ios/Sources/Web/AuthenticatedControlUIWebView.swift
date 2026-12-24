@@ -480,7 +480,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
     private let expectedOrigin: GatewayTLSAuthority?
     private let allowedMainFramePathPrefix: String?
     private let onMainFrameNavigationOutsideScope: (() -> Void)?
-    private let onDownload: ((ChatDownloadedFile) -> Void)?
+    private let onDownload: ((ChatDownloadedFile?) -> Void)?
     private var downloads: [WKDownload: ChatDownloadedFile] = [:]
     private let tls: GatewayTLSParams?
     private let accessCookie: HTTPCookie?
@@ -500,7 +500,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         basicProxyDestination: URL? = nil,
         allowedMainFramePathPrefix: String? = nil,
         onMainFrameNavigationOutsideScope: (() -> Void)? = nil,
-        onDownload: ((ChatDownloadedFile) -> Void)? = nil,
+        onDownload: ((ChatDownloadedFile?) -> Void)? = nil,
         authScript: String? = nil,
         authScriptProvider: (@MainActor () async -> String?)? = nil,
         nativeGatewayAuthProvider: IOSDashboardNativeGatewayAuthProvider? = nil,
@@ -741,6 +741,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
     {
         let file = try? ChatDownloadedFile(destinationFor: suggestedFilename)
         self.downloads[download] = file
+        if file == nil { self.onDownload?(nil) }
         completionHandler(file?.url)
     }
 
@@ -750,8 +751,9 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         self.onDownload?(file)
     }
 
-    func download(_ download: WKDownload, didFailWithError _: any Error, resumeData _: Data?) {
+    func download(_ download: WKDownload, didFailWithError error: any Error, resumeData _: Data?) {
         self.downloads.removeValue(forKey: download)
+        if (error as? URLError)?.code != .cancelled { self.onDownload?(nil) }
     }
 
     func decideNavigation(
@@ -974,7 +976,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
     let basicProxyDestination: URL?
     let allowedMainFramePathPrefix: String?
     let onMainFrameNavigationOutsideScope: (() -> Void)?
-    let onDownload: ((ChatDownloadedFile) -> Void)?
+    let onDownload: ((ChatDownloadedFile?) -> Void)?
     let isPresented: Bool
     let deviceSettingsBridge: IOSDeviceSettingsBridge?
     let usesNativeEmbed: Bool
@@ -995,7 +997,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         basicProxyDestination: URL? = nil,
         allowedMainFramePathPrefix: String? = nil,
         onMainFrameNavigationOutsideScope: (() -> Void)? = nil,
-        onDownload: ((ChatDownloadedFile) -> Void)? = nil,
+        onDownload: ((ChatDownloadedFile?) -> Void)? = nil,
         isPresented: Bool = true,
         deviceSettingsBridge: IOSDeviceSettingsBridge? = nil,
         usesNativeEmbed: Bool = false,
