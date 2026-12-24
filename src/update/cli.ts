@@ -422,13 +422,13 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         const failure = { status: "failed", reason: restart, nextAction, after } as const;
         try {
           record = await finishUpdateRunAsync(runId, failure);
+          await removeTrial(lock.prefix);
         } catch (cause) {
           throw new Error(
-            `The Gateway is still running. The update is pending and starting the Gateway again may activate the prepared release. Check \`openclaw update status\` before restarting. Could not save the refusal: ${formatErrorMessage(cause)}`,
+            `The Gateway is still running. An update may still be pending. Starting the Gateway again may activate the prepared release. Check \`openclaw update status\` before restarting. ${record.status === "failed" ? "Could not clear the trial" : "Could not save the refusal"}: ${formatErrorMessage(cause)}`,
             { cause },
           );
         }
-        await removeTrial(lock.prefix);
       } else if (restart) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
@@ -790,7 +790,7 @@ async function updateWithoutGateway(
   }
   if ((opts.tag || pin) && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
     if ((await requestLocalGatewayRestart(deadline, "plugins")) === LAUNCHER_NODE_UNAVAILABLE) {
-      throw new Error(LAUNCHER_NODE_RECOVERY);
+      throw new Error("Plugin maintenance completed. Restart the Gateway with working Node.js.");
     }
   }
   return await getUpdateRunAsync(runId);

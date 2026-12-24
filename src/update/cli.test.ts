@@ -545,6 +545,16 @@ it.each(["status", "restart"] as const)(
   },
 );
 
+it("reports completed plugin maintenance when the launcher cannot restart", async () => {
+  prepareReply.mockResolvedValueOnce({ status: "current", version: VERSION, pluginsChanged: true });
+  restartReply.mockResolvedValueOnce({ ok: false, code: "launcher-node-unavailable" });
+  const finish = vi.spyOn(runWriter, "finishUpdateRunAsync");
+  await expect(
+    runReleaseUpdateCli({ json: true, restart: true, runningRoot: root, yes: true, tag: VERSION }),
+  ).rejects.toThrow(/Plugin maintenance completed.*restart the Gateway.*working Node\.js/i);
+  expect(finish).not.toHaveBeenCalled();
+});
+
 it("distinguishes completed plugin maintenance from an unconfirmed restart at expiry", async () => {
   const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -1094,12 +1104,18 @@ it("settles a tagged update when the launcher has lost Node", async () => {
 });
 
 it.each([
-  ["another-update", /openclaw update status/],
+  ["another-update", /openclaw update status/, false],
+  [
+    "run-cli",
+    /Gateway.*running.*pending.*start.*activat.*openclaw update status.*unlink failed/i,
+    true,
+  ],
   [
     "run-cli",
     /Gateway.*running.*pending.*start.*activat.*openclaw update status.*history unavailable/i,
+    false,
   ],
-])("preserves the pending trial %s when refusal settlement fails", async (runId, message) => {
+])("preserves the pending trial %s on error %s", async (runId, message, cleanupFails) => {
   install.kind = "package";
   localRun.status = "running";
   localRun.phase = "activating";
@@ -1109,9 +1125,13 @@ it.each([
     previous: "releases/old/openclaw",
     version: "2026.11.6",
   });
-  const finish = vi
-    .spyOn(runWriter, "finishUpdateRunAsync")
-    .mockRejectedValueOnce(new Error("history unavailable"));
+  const finish = vi.spyOn(runWriter, "finishUpdateRunAsync");
+  if (cleanupFails) {
+    finish.mockResolvedValueOnce(createUpdateRunRecordFixture(runId, { status: "failed" }));
+    vi.spyOn(releaseStore, "removeTrial").mockRejectedValueOnce(new Error("unlink failed"));
+  } else {
+    finish.mockRejectedValueOnce(new Error("history unavailable"));
+  }
   const reply = { ok: false, code: "launcher-node-unavailable" };
   restartReply.mockResolvedValueOnce(reply);
   await expect(
