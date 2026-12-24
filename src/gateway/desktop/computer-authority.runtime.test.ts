@@ -12,7 +12,7 @@ import {
 } from "../../infra/agent-run-registry.js";
 import { prepareCompiledSdkHost } from "../../plugins/compiled-sdk-host.test-support.js";
 import { registerComputerUseProvider } from "../../plugins/computer-use-registration.js";
-import { createPluginRecord } from "../../plugins/loader-records.js";
+import { createEnabledPluginRecord } from "../../plugins/loader-records.test-support.js";
 import { computerUseSdkEntrypoint } from "../../plugins/loader-sdk-bridge-artifacts.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {
@@ -185,13 +185,7 @@ module.exports = {
     );
     const registry = createEmptyPluginRegistry();
     registry.plugins.push(
-      createPluginRecord({
-        id: pluginId,
-        source: fixture.runtimeSource,
-        origin: "config",
-        enabled: true,
-        configSchema: true,
-      }),
+      createEnabledPluginRecord(pluginId, fixture.runtimeSource, "config", { configSchema: true }),
     );
     registerComputerUseProvider(
       {

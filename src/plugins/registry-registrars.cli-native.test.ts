@@ -1,7 +1,7 @@
 import { Command, Option } from "commander";
 import { expect, it } from "vitest";
 import { createPluginRuntimeStore } from "../plugin-sdk/runtime-store.js";
-import { createPluginRecord } from "./loader-records.js";
+import { createEnabledPluginRecord } from "./loader-records.test-support.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
 
@@ -16,11 +16,7 @@ it("keeps native Commander identity and retained callback ownership through the 
     }
   }
   const builder = createTestPluginRegistry();
-  const record = createPluginRecord({
-    id: "native-cli-registry",
-    source: "test",
-    origin: "global",
-    enabled: true,
+  const record = createEnabledPluginRecord("native-cli-registry", "test", "global", {
     configSchema: true,
   });
   builder.registry.plugins.push(record);

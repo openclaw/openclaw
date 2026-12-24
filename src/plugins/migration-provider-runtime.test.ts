@@ -7,7 +7,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginRuntimeStore } from "../plugin-sdk/runtime-store.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runPluginRegisterSyncInRegistry } from "./loader-module-runtime.js";
-import { createPluginRecord } from "./loader-records.js";
+import { createEnabledPluginRecord } from "./loader-records.test-support.js";
 import { getPluginInstance, getPluginValueInstance } from "./plugin-instance-scope.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
@@ -75,13 +75,7 @@ function createOwnedMigrationRegistry(
 ) {
   const builder = createTestPluginRegistry(createPluginRuntime());
   const { registry } = builder;
-  const record = createPluginRecord({
-    id: pluginId,
-    source: `/plugins/${pluginId}/index.js`,
-    origin: "config",
-    enabled: true,
-    configSchema: false,
-  });
+  const record = createEnabledPluginRecord(pluginId, `/plugins/${pluginId}/index.js`, "config");
   const api = builder.createApi(record, { config: {} });
   runPluginRegisterSyncInRegistry(
     (registeredApi) => {

@@ -7,7 +7,7 @@ import {
 import { resolveRepositoryConnectionIdentity } from "../gateway/github-user-identity.js";
 import { repositoryDispatchCredentialReader } from "../gateway/repository-dispatch.js";
 import type { GatewayClient } from "../gateway/server-methods/client-types.js";
-import { createPluginRecord } from "./loader-records.js";
+import { createEnabledPluginRecord } from "./loader-records.test-support.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
 import { getRepositoryIntegration } from "./repository-integration-runtime.js";
@@ -27,13 +27,7 @@ const policy: RepositoryIntegration = {
 };
 function fixture() {
   const builder = createTestPluginRegistry();
-  const record = createPluginRecord({
-    id: "repository-policy",
-    source: "synthetic-policy",
-    origin: "workspace",
-    enabled: true,
-    configSchema: false,
-  });
+  const record = createEnabledPluginRecord("repository-policy", "synthetic-policy", "workspace");
   record.contracts = { repositoryIntegrations: ["repository"] };
   builder.registry.plugins.push(record);
   const api = builder.createApi(record, { config: {} });

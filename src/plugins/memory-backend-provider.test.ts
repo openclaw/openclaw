@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createPluginRecord } from "./loader-records.js";
+import { createEnabledPluginRecord } from "./loader-records.test-support.js";
 import type { MemoryProviderHandle } from "./memory-provider-runtime-types.js";
 import type { MemoryBackendAccess, MemoryProviderOpenParams } from "./memory-provider-types.js";
 import { getActiveMemoryProviderCore } from "./memory-runtime.js";
@@ -8,13 +8,7 @@ import { createPluginRegistryOwner } from "./runtime.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 
 function memoryRecord(id: string) {
-  const record = createPluginRecord({
-    id,
-    source: "fixture",
-    origin: "config",
-    enabled: true,
-    configSchema: false,
-  });
+  const record = createEnabledPluginRecord(id, "fixture", "config");
   record.kind = "memory";
   return record;
 }

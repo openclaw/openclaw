@@ -4,7 +4,7 @@ import {
   GATEWAY_CLIENT_IDS,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { waitForGate } from "../agents/entered-gate.test-support.js";
-import { createPluginRecord } from "../plugins/loader-records.js";
+import { createEnabledPluginRecord } from "../plugins/loader-records.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   markPluginRegistryActive,
@@ -27,13 +27,7 @@ import { heldWork } from "./server-plugin-reload.fixture-tools.test-support.js";
 
 function createHarness() {
   const registry = createEmptyPluginRegistry();
-  const plugin = createPluginRecord({
-    id: "review",
-    source: "/synthetic/review/index.js",
-    origin: "workspace",
-    enabled: true,
-    configSchema: false,
-  });
+  const plugin = createEnabledPluginRecord("review", "/synthetic/review/index.js", "workspace");
   registry.plugins.push(plugin);
   markPluginRegistryActive(registry);
   const requester = createOperatorClient({

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createPluginRuntimeStore } from "../plugin-sdk/runtime-store.js";
 import { createUnavailableRuntime } from "../plugins/api-builder.js";
-import { createPluginRecord } from "../plugins/loader-records.js";
+import { createEnabledPluginRecord } from "../plugins/loader-records.test-support.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
 import { projectPluginContributions } from "../plugins/registry-contributions.js";
 import { adoptPluginRegistryRecords } from "../plugins/registry-lifecycle.js";
@@ -176,13 +176,7 @@ describe("startGatewayDiscovery", () => {
       runtime: createUnavailableRuntime("setup-only", "native-discovery"),
       activateGlobalSideEffects: false,
     });
-    const record = createPluginRecord({
-      id: "native-discovery",
-      source: "test",
-      origin: "workspace",
-      enabled: true,
-      configSchema: false,
-    });
+    const record = createEnabledPluginRecord("native-discovery", "test", "workspace");
     builder.registry.plugins.push(record);
     const instance = new PluginInstance(record.id, { record, registry: builder.registry });
     disposals.push(async () => {

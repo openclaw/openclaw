@@ -4,7 +4,7 @@ import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { retainPreparedPluginRegistry } from "../agents/prepared-model-runtime.plugin-lifetime.js";
 import { createTranscriptsTool } from "../agents/tools/transcripts-tool.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { createPluginRecord } from "../plugins/loader-records.js";
+import { createEnabledPluginRecord } from "../plugins/loader-records.test-support.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
 import { PluginRegistryInspectionResources } from "../plugins/registry-inspection-resources.js";
@@ -336,13 +336,7 @@ describe("retained transcript source", () => {
       const stateDir = tempDirs.make("transcript-source-retention-");
       const owner = createTestPluginRegistry();
       const register = (provider: Provider) => {
-        const record = createPluginRecord({
-          id: provider.id,
-          source: import.meta.url,
-          origin: "bundled",
-          enabled: true,
-          configSchema: false,
-        });
+        const record = createEnabledPluginRecord(provider.id, import.meta.url, "bundled");
         owner.registry.plugins.push(record);
         owner.createApi(record, { config: {} }).registerTranscriptSourceProvider(provider);
         return getPluginInstance(record)!;

@@ -10,7 +10,7 @@ import type { DevicePairingNodeSnapshot } from "../infra/device-pairing-read.typ
 import { readDevicePairingNodeSnapshot } from "../infra/device-pairing-store-readonly.js";
 import type { ComputerUseV2ActionName } from "../plugins/computer-use-contract.js";
 import { registerComputerUseProvider } from "../plugins/computer-use-registration.js";
-import { createPluginRecord } from "../plugins/loader-records.js";
+import { createEnabledPluginRecord } from "../plugins/loader-records.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import {
@@ -149,15 +149,7 @@ it("observes the local computer owner's config and provider publications", async
   vi.useFakeTimers();
   let config: OpenClawConfig = { plugins: { entries: { fixture: { enabled: true } } } };
   const registry = createEmptyPluginRegistry();
-  registry.plugins.push(
-    createPluginRecord({
-      id: "fixture",
-      source: "fixture",
-      origin: "bundled",
-      enabled: true,
-      configSchema: false,
-    }),
-  );
+  registry.plugins.push(createEnabledPluginRecord("fixture", "fixture", "bundled"));
   const publishProvider = (actions: ComputerUseV2ActionName[]) => {
     registry.nodeHostCommands.length = 0;
     registerComputerUseProvider(

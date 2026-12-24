@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeModelRef } from "../agents/model-selection-normalize.js";
-import { createPluginRecord } from "./loader-records.js";
+import { createEnabledPluginRecord } from "./loader-records.test-support.js";
 import { PluginInstance } from "./plugin-instance.js";
 import type { ProviderPlugin } from "./provider-plugin.types.js";
 import { findProviderRuntimeRegistrationInRegistry as findProvider } from "./provider-registry-selection.js";
@@ -74,13 +74,7 @@ describe("provider registry selection", () => {
   it("refreshes after registration, rollback, contribution copying, and generation replacement", () => {
     const source = createTestPluginRegistry();
     const target = createTestPluginRegistry();
-    const record = createPluginRecord({
-      id: "owner",
-      source: "fixture.ts",
-      origin: "global",
-      enabled: true,
-      configSchema: false,
-    });
+    const record = createEnabledPluginRecord("owner", "fixture.ts", "global");
     const lookup = (registry = source.registry) =>
       findProvider({ registry, provider: "hook", ownerRefs: [] })?.provider.label;
     expect(lookup()).toBeUndefined();
