@@ -875,6 +875,10 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     [1280, "summary"],
     [400, "sidebar"],
     [1280, "sidebar"],
+    [400, "more"],
+    [1280, "more"],
+    [400, "empty"],
+    [1280, "empty"],
   ] as const)(
     "keeps a visible installed example stationary when details arrive at %ipx: %s",
     async (width, scenario) => {
@@ -882,10 +886,17 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       const expands = scenario !== "readme";
       const context = await newContext({ width, height: 1100 });
       const page = await context.newPage();
-      const verified = cachedInstalled([prompts[1]]);
+      const replacements =
+        scenario === "more"
+          ? ["Check the team calendar.", "Find a time to meet.", "Prepare a meeting agenda."]
+          : scenario === "empty"
+            ? []
+            : [prompts[1]];
+      const verified = cachedInstalled(replacements);
       const plugin = expands
         ? {
             ...verified,
+            recommendedPrompts: [prompts[1]],
             version: sidebar ? undefined : verified.version,
             clawhubRelease: undefined,
             clawhubFamily: "bundle-plugin" as const,
@@ -893,7 +904,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         : verified;
       const longDescription =
         "Find shared calendar availability for a project review, compare working hours across time zones, and suggest times when everyone on the team can join.";
-      const remote = publishedRelease(verified.version, [prompts[1]]);
+      const remote = publishedRelease(verified.version, replacements);
       const gateway = await installMockGateway(page, {
         featureMethods: methods,
         methodResponses: {
@@ -923,7 +934,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         await gateway.deferNext("plugins.catalog.get");
         await navigate(page, "/settings/plugins/calendar-plus");
         await gateway.waitForRequest(sidebar ? "plugins.inspect" : "plugins.catalog.get");
-        const example = recommendation(page);
+        const example = recommendation(page).first();
         await example.waitFor();
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await settleLaunch(page);
@@ -935,7 +946,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
           ? createControlUiE2eArtifactDir(`late-${scenario}-${width}`)
           : undefined;
         const frame = async (stage: string) => {
-          if (dir) {
+          if (dir && scenario !== "empty") {
             const shot = await takeControlUiScreenshotFrame(
               page,
               page.locator("#control-ui-main"),
@@ -958,6 +969,10 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
           loading = await example.boundingBox();
           await frame("loading");
         }
+        const tool = page.getByText("calendar_create", { exact: true });
+        await tool.waitFor();
+        const initialTool = await tool.boundingBox();
+        expect(initialTool).not.toBeNull();
         if (expands) {
           await gateway.setMethodResponse("plugins.inspect", {
             ...calendarInspection,
@@ -971,13 +986,32 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         }
         await readme.waitFor();
         await settleLaunch(page);
-        const after = await example.boundingBox();
+        expect(await recommendation(page).count()).toBe(replacements.length);
+        const after = replacements.length ? await example.boundingBox() : null;
         await frame("resolved");
         if (dir) {
-          writeFileSync(`${dir}/geometry.json`, JSON.stringify({ width, before, loading, after }));
+          writeFileSync(
+            `${dir}/geometry.json`,
+            JSON.stringify({
+              width,
+              before,
+              loading,
+              after,
+              initialTool,
+              finalTool: await tool.boundingBox(),
+            }),
+          );
         }
         expect(loading).toEqual(before);
-        expect(after).toEqual(before);
+        expect(await tool.boundingBox()).toEqual(initialTool);
+        if (scenario === "more") {
+          const last = recommendation(page).last();
+          await last.scrollIntoViewIfNeeded();
+          expect(await last.textContent()).toContain(replacements[2]);
+          await last.click({ trial: true });
+        } else if (scenario !== "empty") {
+          expect(after).toEqual(before);
+        }
         const finalSummary = await summary.boundingBox();
         expect(initialSummary?.x).toBe(finalSummary?.x);
         expect(initialSummary?.width).toBe(finalSummary?.width);

@@ -351,7 +351,7 @@ function PluginOverview(props: DetailProps): JSX.Element {
   const plugin = createMemo(() => presentedInstalledPlugin(inventoryPlugin(), props.release));
   // Keep the initial content first: neither late examples nor a longer summary
   // should push existing controls down during release recovery.
-  const examplesFirst = () => Boolean(inventoryPlugin().recommendedPrompts?.length);
+  const initialExamples = () => inventoryPlugin().recommendedPrompts?.length ?? 0;
   const catalog = createMemo(() => props.catalog ?? props.inspection?.catalog);
   const components = createMemo(() => props.inspection?.components);
   const installedCatalogFallback = () =>
@@ -509,11 +509,23 @@ function PluginOverview(props: DetailProps): JSX.Element {
           />
         }
         identity={renderPluginPublisher(catalog(), props.inspection?.overview?.publisherName)}
-        recommendations={examplesFirst() ? renderExamples() : undefined}
+        recommendations={
+          <Show when={initialExamples()}>
+            {/* Size from inventory, never from a later replacement list. */}
+            <div
+              style={{
+                "block-size": `${2 + 6 * Math.min(3, initialExamples())}rem`,
+                "overflow-y": "auto",
+              }}
+            >
+              {renderExamples()}
+            </div>
+          </Show>
+        }
         footer={
           <>
             {renderSummary()}
-            {examplesFirst() ? undefined : renderExamples()}
+            {initialExamples() ? undefined : renderExamples()}
           </>
         }
         titleAction={
