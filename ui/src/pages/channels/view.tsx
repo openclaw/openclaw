@@ -189,7 +189,7 @@ export function ChannelsView(props: ChannelsProps) {
             props.canAdmin &&
             props.channels.connected &&
             props.channels.reefFriendsAvailable &&
-            (Boolean(props.channels.reefReviews?.length) ||
+            (props.channels.reefReviews !== undefined ||
               props.channels.pairingSnapshot?.accounts.some(
                 (account) => account.channel === "reef",
               )) &&

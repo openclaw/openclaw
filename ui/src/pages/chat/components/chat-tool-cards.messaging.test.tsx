@@ -75,6 +75,7 @@ it.each([
   });
   const live = await mountTool("message", { args, completed: true, details: result.details });
   expect(textOf(live, ".chat-tool-row__title")).toBe("Review status unavailable");
+  let decision = status === "denied" ? "pending" : status;
   const { gateway, publish } = createApplicationGateway(
     createApplicationGatewaySnapshot({
       client: createTestGatewayClient((method, params) =>
@@ -83,14 +84,28 @@ it.each([
         typeof params === "object" &&
         "id" in params &&
         params.id === reviewId
-          ? { status }
+          ? { status: decision }
           : undefined,
       ),
       phase: "connected",
       hello: gatewayHelloForMethods(["reef.reviews.get"]),
     }),
   );
-  const { wrapper } = createSolidApplicationContextProvider(createContext(gateway));
+  const context = createContext(gateway);
+  const { wrapper } = createSolidApplicationContextProvider(context);
+  let refresh = () => {};
+  Object.assign(context, {
+    sidebarAttention: {
+      ...context.sidebarAttention,
+      get reefReviews() {
+        return [];
+      },
+      subscribe(notify: () => void) {
+        refresh = notify;
+        return () => {};
+      },
+    },
+  });
   const history = mountSolid(
     () => (
       <ChatToolCard
@@ -100,6 +115,15 @@ it.each([
     ),
     { wrapper },
   );
+  if (decision === "pending") {
+    await waitForSolid(() =>
+      expect(textOf(history.container, ".chat-tool-row__title")).toBe(
+        "Not sent · Waiting for review",
+      ),
+    );
+    decision = status;
+    refresh();
+  }
   await waitForSolid(() => expect(textOf(history.container, ".chat-tool-row__title")).toBe(title));
   publish(createApplicationGatewaySnapshot());
   await waitForSolid(() =>

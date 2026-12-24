@@ -94,27 +94,25 @@ function ReviewStatus(props: { id: string }) {
         : null,
     Object.is,
   );
-  const pending = projectOwner(
-    app.sidebarAttention,
-    (inbox) =>
-      inbox.entries.some(
-        (item) =>
-          item.type === "attention" && item.kind === "reefReview" && item.signature === props.id,
-      ),
-    Object.is,
-  );
-  const status = createMemo(async () => {
-    if (pending.read()) {
-      return "pending";
+  const reviews = projectOwner(app.sidebarAttention, (inbox) => inbox.reefReviews, Object.is);
+  const status = createMemo<{
+    client: ReturnType<typeof client.read>;
+    value?: string;
+  }>(async (previous) => {
+    const current = client.read();
+    if (previous?.client === current && previous?.value && previous.value !== "pending") {
+      return previous;
     }
-    const result = await client
-      .read()
+    if (current && reviews.read()?.some((review) => review.id === props.id)) {
+      return { client: current, value: "pending" };
+    }
+    const result = await current
       ?.request<{ status: string }>("reef.reviews.get", { id: props.id })
       .catch(() => null);
-    return result?.status;
+    return { client: current, value: result?.status };
   });
   const label = () => {
-    switch (status()) {
+    switch (status().value) {
       case "approved":
         return t("chat.toolCards.reviewApproved");
       case "rejected":

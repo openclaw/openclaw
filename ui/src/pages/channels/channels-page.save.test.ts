@@ -4,6 +4,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import type { JsonSchema } from "../../components/config-form.shared.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
+import { normalizeApplicationContext } from "../../test-helpers/application-context-fixtures.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -299,17 +300,37 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
 });
 
 describe("ChannelsPage channel links", () => {
+  it("refreshes late requests when Channels opens before Inbox", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const pairing = vi
+        .fn()
+        .mockReturnValueOnce(pairingSnapshot({ requests: [] }))
+        .mockReturnValue(pairingSnapshot());
+      const gateway = createGateway(["operator.admin"], { "channels.pairing.list": pairing });
+      gateway.emit({ hello: gatewayHelloForMethods(["reef.friends.list"]) });
+      const { context } = createContext(gateway);
+      const page = mountPage(normalizeApplicationContext(context));
+      await settle();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await waitForSolid(() =>
+        expect(page.querySelector(".channels-pairing-request")).toBeTruthy(),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   async function openReview(message?: string) {
     const gateway = createGateway(["operator.admin"], {
-      "channels.pairing.list": () =>
-        pairingSnapshot({ accounts: [{ ...pairingAccount, channel: "reef" }], requests: [] }),
+      "channels.pairing.list": () => Promise.reject(new Error("Pairing unavailable")),
       "reef.reviews.list": () => [{ id: "hold", direction: "outbound", peer: "mira" }],
       "reef.reviews.get": () => ({ status: "pending", text: message }),
       "reef.reviews.decide": vi
         .fn()
         .mockRejectedValueOnce(new Error("request timed out"))
         .mockResolvedValueOnce({ decided: false, error: "Not sent. Try again." })
-        .mockResolvedValueOnce({ decided: true }),
+        .mockResolvedValueOnce({ decided: true, error: "Send unconfirmed. Check with Mira." }),
       "reef.friends.list": () => [],
     });
     gateway.emit({ hello: gatewayHelloForMethods(["reef.friends.list", "reef.reviews.list"]) });
@@ -334,6 +355,7 @@ describe("ChannelsPage channel links", () => {
     await waitForSolid(() => expect(error()).toContain("Not sent"));
     profileButton(card, "Approve").click();
     await waitForSolid(() => expect(card.parentElement).toBeNull());
+    expect(document.body.textContent).toContain("Send unconfirmed. Check with Mira.");
   });
 
   it("offers denial instead of endless retries when the held message is gone", async () => {

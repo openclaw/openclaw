@@ -220,12 +220,7 @@ export function ChannelsPage() {
     canManagePairing = !identityChanged || connected ? pairingAccess : false;
     canAdmin = !identityChanged || connected ? adminAccess : false;
     pluginPresentation.details.sync();
-    if (
-      connected &&
-      snapshot.client &&
-      pairingAccess &&
-      !channelCapability.state.reefFriendsAvailable
-    ) {
+    if (connected && snapshot.client && pairingAccess) {
       pairingPoll.start();
     } else {
       pairingPoll.stop();
@@ -285,6 +280,7 @@ export function ChannelsPage() {
     const snapshot = context.gateway.snapshot;
     if (
       active &&
+      context.sidebarAttention.reefReviews === undefined &&
       snapshot.phase === "connected" &&
       hasOperatorPairingAccess(snapshot.hello?.auth ?? null)
     ) {

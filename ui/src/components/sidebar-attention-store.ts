@@ -250,6 +250,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     );
   }
 
+  get reefReviews() {
+    return this.#channels?.state.reefReviews;
+  }
+
   get hasFailedAutomation(): boolean {
     return this.#failedCronJobIds.size > 0;
   }
