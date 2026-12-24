@@ -948,6 +948,33 @@ it.each([
   },
 );
 
+it.each([
+  {
+    status: "error",
+    summary: "failed",
+    error: "No answer was returned. Ask again if you still need one.",
+  },
+  {
+    status: "timeout",
+    summary: "aborted",
+    error: "Reply ran out of time, with exec pending for 2 minutes",
+  },
+])("prints the Gateway $status detail instead of the summary in text mode", async (outcome) => {
+  callGateway.mockImplementation(() =>
+    settleGatewayAgentRequest({
+      response: {
+        ok: true,
+        payload: { runId: "idem-1", ...outcome, result: { payloads: [] } },
+      },
+    }),
+  );
+
+  await runTo();
+
+  expect(runtime.log).toHaveBeenCalledExactlyOnceWith(outcome.error);
+  expect(process.exitCode).toBe(1);
+});
+
 it("surfaces duplicate in-flight gateway runs without pretending a reply arrived", async () => {
   callGateway.mockResolvedValue({
     runId: "idem-1",
