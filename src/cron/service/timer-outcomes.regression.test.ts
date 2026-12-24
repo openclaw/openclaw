@@ -416,6 +416,20 @@ it("turns a finished automation off after its run and tells its owner", () => {
   ]);
 });
 
+it("cancels the planned time when a reminder started early turns itself off", () => {
+  const planned = startedAt + 60_000;
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(planned).toISOString() },
+  });
+  job.state.nextRunAtMs = planned;
+  const result = { outcome: "done", summary: "Already handled." } as const;
+  apply({ status: "ok", result }, { scheduleMode: "preserve" });
+  expect(job).toMatchObject({ enabled: true, state: { nextRunAtMs: planned } });
+  apply({ status: "ok", result, nextCheck: { delayMs: Infinity } }, { scheduleMode: "preserve" });
+  expect(job.enabled).toBe(false);
+  expect(job.state.nextRunAtMs).toBeUndefined();
+});
+
 function outcomeFixture(
   runAt: number,
   overrides: Partial<CronStoredJob> = {},

@@ -219,6 +219,9 @@ describe("automation invocation tools", () => {
     );
     expect(invocation.result).toBeUndefined();
     await tool.execute("stop", { ...stop, outcome: "done", summary: "Shipped." });
+    await expect(tool.execute("next", { action: "next_check", in: "1h" })).rejects.toThrow(
+      "turns off after this run",
+    );
     expect(invocation).toMatchObject({ result: { outcome: "done" }, nextCheckMs: Infinity });
   });
 

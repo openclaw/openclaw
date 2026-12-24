@@ -22,6 +22,7 @@ export async function prepareAutomationsPrompt(params: {
 }): Promise<string | undefined> {
   const { profileId } = params;
   const owner = params.senderIsOwner === true;
+  const seesAll = owner && (!profileId || profileId === GATEWAY_OWNER_PROFILE_ID);
   const cron = getInProcessGatewayToolContext()?.cron;
   if (!cron || params.chatType !== "direct" || (!owner && !profileId)) {
     return undefined;
@@ -31,9 +32,10 @@ export async function prepareAutomationsPrompt(params: {
       .filter(
         (job) =>
           !job.idleOnly &&
-          (!job.ownerProfileId || job.ownerProfileId === GATEWAY_OWNER_PROFILE_ID || !profileId
-            ? owner
-            : job.ownerProfileId === profileId),
+          (seesAll ||
+            (!job.ownerProfileId || job.ownerProfileId === GATEWAY_OWNER_PROFILE_ID
+              ? owner
+              : job.ownerProfileId === profileId)),
       )
       .toSorted((a, b) => a.createdAtMs - b.createdAtMs || (a.id < b.id ? -1 : 1));
     if (jobs.length === 0) {

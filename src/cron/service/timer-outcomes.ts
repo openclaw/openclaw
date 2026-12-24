@@ -357,7 +357,7 @@ export function applyJobResult(
       job.schedule.kind === "at"
         ? permanentFailure?.recovery !== undefined
         : isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule";
-    if (stopsAfterRun && !isOneShotSchedule && isJobEnabled(job)) {
+    if (stopsAfterRun && (!isOneShotSchedule || preserveOneShotSchedule) && isJobEnabled(job)) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       if (!job.state.lastDelivered) {

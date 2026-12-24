@@ -204,6 +204,11 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
           if (!jobId || !runId || !activeRun || !assertCurrentRun) {
             throw new Error("cron next_check is only available to the currently running job");
           }
+          if (automationRun?.nextCheckMs === Infinity) {
+            throw new ToolInputError(
+              "This automation turns off after this run, so it has no next check.",
+            );
+          }
           const rawDuration = readToolStringParam(params, "in");
           if (rawDuration === undefined) {
             throw new ToolInputError(

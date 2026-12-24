@@ -42,9 +42,12 @@ it.each([
   expect(await listed(params)).toBeUndefined();
 });
 
-it("shows each person only their own automations, in creation order", async () => {
+it("shows the Gateway owner every automation and others only their own, in creation order", async () => {
   const direct = { chatType: "direct" };
-  expect(await listed({ ...direct, senderIsOwner: true, profileId: "profile-owner" })).toEqual([
+  for (const profileId of [undefined, "gateway-owner"]) {
+    expect(await listed({ ...direct, senderIsOwner: true, profileId })).toHaveLength(6);
+  }
+  expect(await listed({ ...direct, senderIsOwner: true, profileId: "profile-admin" })).toEqual([
     "## Automation: earlier job [earlier]",
     "Purpose: Task of earlier",
     "## Automation: later job [later]",
