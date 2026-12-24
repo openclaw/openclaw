@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { setImmediate as nextMacrotask } from "node:timers/promises";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import MarkdownIt from "markdown-it";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
@@ -31,6 +32,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { renderPublicSessionDocument } from "./control-ui-public-session-render.js";
 import { deliverQueuedSessionDelivery } from "./server-restart-sentinel.js";
 
 afterEach(() => {
@@ -351,6 +353,7 @@ describe("original requester media handoff", () => {
       name: "without a type over the download limit",
       respond: overDownloadLimit("application/octet-stream"),
       query: "",
+      mimeType: "application/octet-stream",
       shown: true,
     },
     {
@@ -360,8 +363,8 @@ describe("original requester media handoff", () => {
       shown: false,
     },
     {
-      name: "that is a web page over the download limit",
-      respond: overDownloadLimit("text/html"),
+      name: "that is a ZIP file over the download limit",
+      respond: overDownloadLimit("application/zip"),
       query: "",
       shown: false,
     },
@@ -373,44 +376,56 @@ describe("original requester media handoff", () => {
       query: "",
       shown: false,
     },
-  ])("handles a hosted video $name in web chat", ({ respond, query, shown }) =>
-    withMediaSession(async ({ scope, original, queueContext, pending, drain }) => {
-      const url = `https://93.184.216.34/video.mp4${query}`;
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async () => respond()),
-      );
-      const { id } = await queue.enqueueClaimedSessionDelivery(
-        {
-          kind: "agentTurn",
-          sessionKey: scope.sessionKey,
-          messageId: "large-hosted-video",
-          route: { channel: "webchat", to: scope.sessionKey, chatType: "direct" },
-          inputProvenance: {
-            kind: "inter_session",
-            sourceChannel: "internal",
-            sourceTool: "video_generate",
+  ])(
+    "handles a hosted video $name in web chat",
+    ({ respond, query, mimeType = "video/mp4", shown }) =>
+      withMediaSession(async ({ scope, original, queueContext, pending, drain }) => {
+        const url = `https://93.184.216.34/video.mp4${query}`;
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async () => respond()),
+        );
+        const { id } = await queue.enqueueClaimedSessionDelivery(
+          {
+            kind: "agentTurn",
+            sessionKey: scope.sessionKey,
+            messageId: "large-hosted-video",
+            route: { channel: "webchat", to: scope.sessionKey, chatType: "direct" },
+            inputProvenance: {
+              kind: "inter_session",
+              sourceChannel: "internal",
+              sourceTool: "video_generate",
+            },
+            sourceReplyDeliveryMode: "automatic",
+            expectedMediaUrls: [url],
+            expectedMediaAttachments: { [url]: { type: "video", url, mimeType } },
+            suppressTextDelivery: true,
           },
-          sourceReplyDeliveryMode: "automatic",
-          expectedMediaUrls: [url],
-          expectedMediaAttachments: { [url]: { type: "video", url, mimeType: "video/mp4" } },
-          suppressTextDelivery: true,
-        },
-        0,
-        queueContext,
-      );
-      await drain(id);
+          0,
+          queueContext,
+        );
+        await drain(id);
 
-      const transcript = JSON.stringify(
-        await loadTranscriptEvents({ ...scope, sessionId: original.sessionId }),
-      );
-      const link = /\[Open video\]\(<[^>]*>\)/u.exec(transcript)?.[0];
-      expect(link ? new MarkdownIt().render(JSON.parse(`"${link}"`)) : undefined).toBe(
-        shown ? `<p><a href="${url.replaceAll("&", "&amp;")}">Open video</a></p>\n` : undefined,
-      );
-      expect(transcript.includes("93.184.216.34")).toBe(shown);
-      expect(await pending()).toHaveLength(shown ? 0 : 1);
-    }, "webchat"),
+        const events = await loadTranscriptEvents({ ...scope, sessionId: original.sessionId });
+        const transcript = JSON.stringify(events);
+        const link = /\[Open video\]\(<[^>]*>\)/u.exec(transcript)?.[0];
+        expect(link ? new MarkdownIt().render(JSON.parse(`"${link}"`)) : undefined).toBe(
+          shown ? `<p><a href="${url.replaceAll("&", "&amp;")}">Open video</a></p>\n` : undefined,
+        );
+        expect(transcript.includes("93.184.216.34")).toBe(shown);
+        const publicPage = renderPublicSessionDocument({
+          messages: events.map((event) => asOptionalRecord(event)?.message),
+          title: "Public",
+          truncated: false,
+          latestUrl: "/latest",
+          canonicalUrl: "https://example.test/public",
+          cardUrl: "https://example.test/card.png",
+          assetBasePath: "",
+        });
+        expect(publicPage).not.toContain("93.184.216.34");
+        expect(publicPage.includes('<span class="attachment">Video</span>')).toBe(shown);
+        expect(await pending()).toHaveLength(shown ? 0 : 1);
+      }, "webchat"),
   );
 
   it.each([

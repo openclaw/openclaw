@@ -77,19 +77,25 @@ function resolveQueuedAgentRunId(entry: QueuedAgentTurnSessionDelivery) {
 
 function buildLargeVideoLinkBlocks(
   mediaUrl: string,
-  type: string | undefined,
+  attachment: { type?: string; name?: string } | undefined,
   error: unknown,
 ): Array<Record<string, unknown>> {
   if (
-    type !== "video" ||
+    attachment?.type !== "video" ||
     !(error instanceof ManagedMediaTooLargeError) ||
-    error.kind !== "video" ||
+    (error.kind !== undefined && error.kind !== "video") ||
     !canShareVideoUrl(mediaUrl)
   ) {
     throw error;
   }
   const destination = new URL(mediaUrl).href.replace(/&(?=#?\w+;)|\\/gu, "\\$&");
-  return [{ type: "text", text: `[Open video](<${destination}>)` }];
+  return [
+    {
+      type: "text",
+      text: `[Open video](<${destination}>)`,
+      publicAttachmentName: attachment.name ?? "Video",
+    },
+  ];
 }
 
 async function persistQueuedGeneratedMedia(params: {
@@ -132,7 +138,7 @@ async function persistQueuedGeneratedMedia(params: {
           getMediaDir(),
           ...(entry.reviewedTaskId ? [resolveDeliveryQueueMediaDir(stateDir)] : []),
         ],
-      }).catch((error: unknown) => buildLargeVideoLinkBlocks(mediaUrl, attachment?.type, error));
+      }).catch((error: unknown) => buildLargeVideoLinkBlocks(mediaUrl, attachment, error));
       if (
         !blocks.some(
           (block) =>
