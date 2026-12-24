@@ -47,7 +47,13 @@ export async function withPostgresConnection<T>(
             [backend.pid, backend.started],
           )
         : close();
-    cancellation = request.catch(() => undefined);
+    cancellation = request
+      .catch(() => undefined)
+      .then(() => {
+        client.once("drain", () => {
+          void close().catch(() => {});
+        });
+      });
   };
   signal?.addEventListener("abort", abort, { once: true });
   try {

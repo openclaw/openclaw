@@ -320,12 +320,13 @@ export async function verifyPostgresCaptureRows(
   await withDatabasePortConnection(
     config,
     async (db) => {
-      const endpoint = { engine: "postgres" as const, db, namespace: schema, signal };
+      const endpoint = { engine: "postgres" as const, db, namespace: schema };
       const admitted = await admitDatabasePortDescriptor(
         endpoint,
         descriptor,
         manifest.activeFragments,
       );
+      signal?.throwIfAborted();
       const { catalog: _catalog, ...actual } = await inspectDatabasePort(
         endpoint,
         admitted,
