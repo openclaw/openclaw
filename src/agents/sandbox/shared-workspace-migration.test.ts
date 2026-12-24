@@ -47,6 +47,10 @@ vi.mock("./container-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./container-engine.js")>()),
   execContainer: vi.fn(),
 }));
+vi.mock("./container-usage.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./container-usage.js")>();
+  return { ...actual, waitForSandboxContainerUsage: vi.fn(actual.waitForSandboxContainerUsage) };
+});
 vi.mock("./podman-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./podman-runtime.js")>();
   return {
@@ -1731,14 +1735,28 @@ it("waits for admitted container usage before retiring the generation", async ()
   owner.assertCurrent();
   await registerLegacy();
   const release = retainSandboxContainerUsage("shared");
-  vi.mocked(execContainer).mockClear();
+  const waiting = Promise.withResolvers<void>();
+  const waitForUsage = vi.mocked(waitForSandboxContainerUsage).getMockImplementation()!;
+  vi.mocked(waitForSandboxContainerUsage).mockImplementationOnce((...args) => {
+    const settled = waitForUsage(...args);
+    waiting.resolve();
+    return settled;
+  });
   const pending = prepare();
-  await vi.waitFor(() =>
-    expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "info")).toBe(true),
-  );
-  expect(vi.mocked(retainSharedWorkspaceRuntime)).not.toHaveBeenCalled();
-  release();
-  expect((await pending)?.workspaceDir).toBe(generatedDirectory());
+  let prepared: Awaited<typeof pending>;
+  try {
+    await Promise.race([
+      waiting.promise,
+      pending.then(() => {
+        throw new Error("Workspace preparation completed before waiting for admitted usage");
+      }),
+    ]);
+    expect(vi.mocked(retainSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  } finally {
+    release();
+    prepared = await pending;
+  }
+  expect(prepared?.workspaceDir).toBe(generatedDirectory());
   expect(legacyExists).toBe(false);
 });
 

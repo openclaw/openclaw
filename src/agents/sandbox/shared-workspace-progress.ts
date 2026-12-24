@@ -16,7 +16,7 @@ export type SharedWorkspaceProgressReporter = (
 type Root = { ready: boolean; active: Map<symbol, string>; warning?: string; recovery?: string };
 const log = createSubsystemLogger("sandbox");
 
-export function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressReporter) {
+function createSharedWorkspaceProgress(publish: SharedWorkspaceProgressReporter) {
   const roots = new Map<string, Root>();
   let announced = false;
   let discovered = false;

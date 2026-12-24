@@ -10,6 +10,7 @@ import {
   SANDBOX_WORKSPACE_PREPARATION_NOTICE,
   SANDBOX_WORKSPACE_RECOVERY_NOTICE,
 } from "../shared/sandbox-workspace-preparation.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
@@ -18,7 +19,9 @@ export async function checkSharedSandboxWorkspaceRepairPending(
   config: OpenClawConfig,
   prompter: Pick<DoctorPrompter, "shouldRepair">,
 ): Promise<DoctorMaintenancePending> {
-  return prompter.shouldRepair && (await inspectSharedSandboxWorkspaceRepair(config)).length > 0
+  return prompter.shouldRepair &&
+    (await withArtifactPreservingStateReads(() => inspectSharedSandboxWorkspaceRepair(config)))
+      .length > 0
     ? "work"
     : "none";
 }
@@ -29,10 +32,12 @@ export async function maybeRepairSharedSandboxWorkspaces(
 ): Promise<string[]> {
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   if (!prompter.shouldRepair || !maintenance?.ownsSchemaMaintenance) {
-    const [roots, recovery] = await Promise.all([
-      inspectSharedSandboxWorkspaceRepair(config),
-      inspectSharedSandboxWorkspaceFileRecovery(config),
-    ]);
+    const [roots, recovery] = await withArtifactPreservingStateReads(() =>
+      Promise.all([
+        inspectSharedSandboxWorkspaceRepair(config),
+        inspectSharedSandboxWorkspaceFileRecovery(config),
+      ]),
+    );
     if (roots.length === 0 && recovery.length === 0) {
       return [];
     }

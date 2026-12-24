@@ -1,11 +1,34 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SandboxWorkspacePreparation } from "../../shared/sandbox-workspace-preparation.js";
-import { createSharedWorkspaceProgress } from "./shared-workspace-progress.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
+import {
+  attachSharedWorkspaceProgressReporter,
+  captureSharedWorkspaceProgress,
+  type SharedWorkspaceProgressReporter,
+} from "./shared-workspace-progress.js";
+
+const state = useSandboxRegistryState("shared-workspace-progress-");
+
+function createProgress(publish: SharedWorkspaceProgressReporter) {
+  const owner = acquireSandboxGatewayOwner(state.root);
+  const detach = attachSharedWorkspaceProgressReporter(
+    captureOpenClawStateWorkerContext(),
+    async () => publish,
+  );
+  return {
+    ...captureSharedWorkspaceProgress(),
+    [Symbol.dispose]() {
+      detach();
+      owner[Symbol.dispose]();
+    },
+  };
+}
 
 describe("shared workspace preparation progress", () => {
   it("publishes before mutation and counts roots across overlapping operations", async () => {
     const published: SandboxWorkspacePreparation[] = [];
-    const progress = createSharedWorkspaceProgress(async (status) => {
+    using progress = createProgress(async (status) => {
       published.push(status);
     });
     await progress.plan(["a", "b"], ["done"]);
@@ -35,7 +58,7 @@ describe("shared workspace preparation progress", () => {
 
   it("rebuilds from receipts and keeps recovery warnings without rescanning on reads", async () => {
     const publish = vi.fn().mockResolvedValue(undefined);
-    const progress = createSharedWorkspaceProgress(publish);
+    using progress = createProgress(publish);
     await progress.plan(["old"], []);
     await progress.plan([], ["ready"], new Map([["ready", "Recover retained file from old root"]]));
     const calls = publish.mock.calls.length;
@@ -51,7 +74,7 @@ describe("shared workspace preparation progress", () => {
   });
 
   it("keeps completed-root recovery notes separate from pending-root blockers", async () => {
-    const progress = createSharedWorkspaceProgress(async () => {});
+    using progress = createProgress(async () => {});
     await progress.plan(["waiting"], ["ready"], new Map([["ready", "Recover retained file"]]));
     expect(progress.snapshot()).toMatchObject({
       state: "pending",
@@ -63,7 +86,7 @@ describe("shared workspace preparation progress", () => {
 
   it("does not make reporting availability a condition of preparation", async () => {
     const publish = vi.fn().mockRejectedValue(new Error("update ledger unavailable"));
-    const progress = createSharedWorkspaceProgress(publish);
+    using progress = createProgress(publish);
     const finish = await progress.begin("root", "Preparing workspace files");
     await finish({ completed: true });
     await progress.plan([], ["root"]);
@@ -73,7 +96,7 @@ describe("shared workspace preparation progress", () => {
 
   it("waits for discovery before publishing terminal preparation", async () => {
     const publish = vi.fn().mockResolvedValue(undefined);
-    const progress = createSharedWorkspaceProgress(publish);
+    using progress = createProgress(publish);
     const finish = await progress.begin("first", "Preparing workspace files");
     await finish({ completed: true });
     expect(progress.snapshot()).toMatchObject({ state: "pending", completed: 1, remaining: 0 });
@@ -85,7 +108,7 @@ describe("shared workspace preparation progress", () => {
 
   it("retries an unchanged completion after publication fails", async () => {
     const publish = vi.fn().mockResolvedValue(undefined);
-    const progress = createSharedWorkspaceProgress(publish);
+    using progress = createProgress(publish);
     await progress.plan(["root"], []);
     publish.mockRejectedValueOnce(new Error("update ledger unavailable"));
     await progress.complete("root");

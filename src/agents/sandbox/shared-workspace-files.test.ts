@@ -19,12 +19,40 @@ import {
 
 const state = useSandboxRegistryState("shared-workspace-files-");
 const nativeDirectoryAccess = process.platform === "linux" || process.platform === "darwin";
+const directoryAccess = vi.hoisted(() => ({ unavailable: false, attempted: vi.fn() }));
 
-afterEach(() => __setFsSafeTestHooksForTest(undefined));
+vi.mock("@openclaw/fs-safe/root", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@openclaw/fs-safe/root")>();
+  const { FsSafeError } = await import("@openclaw/fs-safe/errors");
+  const root: typeof actual.root = async (...args) => {
+    const handle = await actual.root(...args);
+    const mkdir = handle.mkdir.bind(handle);
+    handle.mkdir = async (target, options) => {
+      if (directoryAccess.unavailable && options?.accessFrom) {
+        directoryAccess.attempted();
+        throw new FsSafeError("helper-unavailable", "directory access preservation unavailable");
+      }
+      return mkdir(target, options);
+    };
+    return handle;
+  };
+  return { ...actual, root };
+});
+
+afterEach(() => {
+  __setFsSafeTestHooksForTest(undefined);
+  directoryAccess.unavailable = false;
+  directoryAccess.attempted.mockClear();
+});
+
+function rejectDirectoryAccess() {
+  directoryAccess.unavailable = true;
+  return directoryAccess.attempted;
+}
 
 it("retains old files when directory access cannot be preserved and admits a fresh workspace", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
-  vi.stubEnv("FS_SAFE_NATIVE_MODE", "off");
+  const attempted = rejectDirectoryAccess();
   const rootDir = path.join(state.root, "sandboxes");
   const workspaceDir = path.join(rootDir, "shared-a4d26868");
   await fs.mkdir(rootDir);
@@ -34,6 +62,7 @@ it("retains old files when directory access cannot be preserved and admits a fre
   await expect(migrateSharedWorkspaceFiles(params)).resolves.toEqual({
     recovery: expect.stringContaining("existing workspace files remain"),
   });
+  expect(attempted).toHaveBeenCalledOnce();
   expect(await sharedWorkspaceFilesReady(params)).toBe(true);
   expect(await fs.readdir(workspaceDir)).toEqual([]);
   expect(await fs.stat(path.join(rootDir, "notes.txt"))).toMatchObject({
@@ -47,11 +76,12 @@ it("retains old files when directory access cannot be preserved and admits a fre
 
 it("prepares an empty shared workspace without requiring access-preservation support", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
-  vi.stubEnv("FS_SAFE_NATIVE_MODE", "off");
+  const attempted = rejectDirectoryAccess();
   const rootDir = path.join(state.root, "sandboxes");
   const workspaceDir = path.join(rootDir, "shared-a4d26868");
   const params = { rootDir, workspaceDir, config: {}, assertCurrent: owner.assertCurrent };
   await expect(migrateSharedWorkspaceFiles(params)).resolves.toEqual({ recovery: undefined });
+  expect(attempted).not.toHaveBeenCalled();
   expect(await sharedWorkspaceFilesReady(params)).toBe(true);
   expect(await fs.readdir(workspaceDir)).toEqual([]);
   expect(await sharedWorkspaceFilesRecoveryWarning(params)).toBeUndefined();
