@@ -18,6 +18,7 @@ import {
   admitSqliteSchema,
   getAdmittedSqliteSchemaFacts,
   runSqliteImmediateTransactionSync,
+  writeSqliteUserVersion,
   type SqliteDatabaseAdmissionKey,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { migrateSessionLookups } from "./session-key-migration.js";
@@ -42,12 +43,19 @@ function ensureWorkboardSchema(db: DatabaseSync): void {
   if (getSqliteDatabaseAdmission(db, schemaAdmission)) {
     return;
   }
+  admitSqliteSchema(db);
+  const version = getAdmittedSqliteSchemaFacts(db)?.userVersion;
+  if (version === undefined || version > SCHEMA_VERSION) {
+    throw new Error(
+      `Cannot open Workboard SQLite schema ${version ?? "unknown"}; this build supports ${SCHEMA_VERSION}.`,
+    );
+  }
   db.exec(WORKBOARD_SCHEMA_V4);
   const columns = new Set(
     db
-      .prepare("PRAGMA table_info(workboard_boards)")
-      .all()
-      .flatMap((row) => (typeof row.name === "string" ? [row.name] : [])),
+      .prepare("SELECT * FROM workboard_boards LIMIT 0")
+      .columns()
+      .map((column) => column.name),
   );
   for (const column of ["automation_job_id", "kind", "sessions_spec"]) {
     if (!columns.has(column)) {
@@ -59,8 +67,9 @@ function ensureWorkboardSchema(db: DatabaseSync): void {
     "INSERT OR IGNORE INTO workboard_schema_migrations (id, applied_at) VALUES (?, ?)",
   );
   const migrationId = "schema-" + SCHEMA_VERSION;
-  if (!applied.get(migrationId)) {
-    if (!applied.get("schema-4")) {
+  const current = applied.get(migrationId);
+  if (!current || version < SCHEMA_VERSION) {
+    if (!current && !applied.get("schema-4")) {
       migrateSqliteSchemaToStrict(db, WORKBOARD_SCHEMA_V4, { databaseLabel: "workboard database" });
       record.run("schema-4", Date.now());
     }
@@ -68,6 +77,7 @@ function ensureWorkboardSchema(db: DatabaseSync): void {
       migrateSessionLookups(db);
       db.exec(WORKBOARD_LOOKUP_INDEXES);
       record.run(migrationId, Date.now());
+      writeSqliteUserVersion(db, SCHEMA_VERSION);
     });
   } else {
     db.exec(WORKBOARD_LOOKUP_INDEXES);

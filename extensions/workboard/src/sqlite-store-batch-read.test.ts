@@ -627,6 +627,10 @@ describe("Workboard SQLite schema admission", () => {
           SELECT printf('e%03d',n),'c',n,'created',1,'Agent:Main:catalog:Case'||n FROM history;`);
     }
     await reopen(dbPath);
+    {
+      using upgraded = new DatabaseSync(dbPath, { readOnly: true });
+      expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(5);
+    }
     const stores = createWorkboardSqliteStores({ dbPath, workerModuleUrl });
     try {
       const linked = async (sessionKey: string) =>
