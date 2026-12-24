@@ -15,7 +15,6 @@ import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import { captureSubagentCommands } from "./subagent-control-commands.js";
 import { mutateSubagentRunForKill } from "./subagent-control-kill-runtime.js";
 import {
-  settleKillBatches,
   withSubagentKillScope,
   type KillTree,
   type KillSelection,
@@ -174,6 +173,8 @@ async function killLatestSubagentRun(params: {
         session,
         requiredSessionId: params.requiredSessionId,
         stateContext: scope.stateContext,
+        limitClaim: scope.limitClaim,
+        limitSettlement: scope.limitSettlement,
         cancellationControl,
         isCurrent: (candidate) => tree.isCurrent(candidate) && matchesExpected(candidate),
         withdrawQueuedReservation: () => tree.dispatchHold?.withdraw(),
@@ -261,25 +262,16 @@ async function killSubagentRunTree(
     { label?: string; descendants: boolean; suppressCompletedWakes: boolean; execAborted: boolean }
   >();
   const retirementBatch = createSubagentRetirementBatch(params.scope.stateContext);
-  const visitAll = async (
-    trees: KillTree[],
-    suppressCompletedWakes: boolean,
-    size?: number,
-  ): Promise<void> => {
-    const failures = await settleKillBatches(
-      trees,
-      (tree, capacity) => visit(tree, suppressCompletedWakes, capacity),
-      size,
+  const visitAll = async (trees: KillTree[], suppressCompletedWakes: boolean): Promise<void> => {
+    const results = await Promise.allSettled(
+      trees.map((tree) => visit(tree, suppressCompletedWakes)),
     );
-    if (failures.length) {
-      throw failures[0];
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) {
+      throw failure.reason;
     }
   };
-  const visit = async (
-    tree: KillTree,
-    suppressCompletedWakes: boolean,
-    capacity: number,
-  ): Promise<void> => {
+  const visit = async (tree: KillTree, suppressCompletedWakes: boolean): Promise<void> => {
     let result = visits.get(tree);
     try {
       if (!result) {
@@ -288,7 +280,8 @@ async function killSubagentRunTree(
         if (tree.detachRequester) {
           const entry = tree.entry;
           if (suppressCompletedWakes && tree.isCurrent(entry)) {
-            await retireSubagentObligations(
+            await params.scope.limitSettlement(
+              retireSubagentObligations,
               entry,
               () => {
                 params.scope.cancellationControl.assertCurrent();
@@ -377,7 +370,7 @@ async function killSubagentRunTree(
         await pending;
       }
       if (result.descendants && tree.children.length && tree.canTraverse()) {
-        await visitAll(tree.children, result.suppressCompletedWakes, capacity);
+        await visitAll(tree.children, result.suppressCompletedWakes);
       }
     } catch (error) {
       if (hasSqliteWorkerOutcomeUnknown(error)) {

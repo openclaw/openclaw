@@ -1,3 +1,4 @@
+import type { LimitFunction } from "p-limit";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { SessionControllerInput } from "../../../sessions/session-controller.contracts.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -7,6 +8,8 @@ import type { SubagentRetirementBatch } from "./subagent-registry-persistence.js
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 export type KillScope = {
+  limitClaim: LimitFunction;
+  limitSettlement: LimitFunction;
   cancellationControl: SubagentCancellationControl;
   refresh: () => Promise<number>;
   sealRootSelection: () => void;
@@ -81,7 +84,7 @@ export type SubagentRunKillResult = {
   completedCleanupError?: string;
 };
 
-export type SubagentRunKillParams = {
+export type SubagentRunKillParams = Pick<KillScope, "limitClaim" | "limitSettlement"> & {
   retirementBatch?: SubagentRetirementBatch;
   entry: SubagentRunRecord;
   session: SubagentKillSession;

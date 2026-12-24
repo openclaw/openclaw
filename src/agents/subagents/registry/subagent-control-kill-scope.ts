@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import pLimit from "p-limit";
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
@@ -88,20 +89,19 @@ export type KillSelection = {
 
 type PendingKillTree = { tree: KillTree; prepare: () => Promise<void> };
 
-export async function settleKillBatches<T>(
+const KILL_BATCH_SIZE = 16;
+
+async function settleKillBatches<T>(
   items: readonly T[],
-  visit: (item: T, capacity: number) => Promise<void>,
-  size = 16,
+  visit: (item: T) => Promise<void>,
 ): Promise<unknown[]> {
   const failures: unknown[] = [];
-  const count = items.length;
-  for (let start = 0; start < count; start += size) {
+  for (let start = 0; start < items.length; start += KILL_BATCH_SIZE) {
     if (start) {
       await yieldToEventLoop();
     }
-    const batch = items.slice(start, Math.min(count, start + size));
-    const capacity = Math.floor(size / batch.length);
-    const results = await Promise.allSettled(batch.map((item) => visit(item, capacity)));
+    const batch = items.slice(start, start + KILL_BATCH_SIZE);
+    const results = await Promise.allSettled(batch.map(visit));
     for (const result of results) {
       if (result.status === "rejected") {
         failures.push(result.reason);
@@ -543,6 +543,8 @@ export async function withSubagentKillScope<T>(
     }
     await select(params.runs, trees, params.controller, undefined, params.ownsRoot);
     const scope: KillScope = {
+      limitClaim: pLimit(KILL_BATCH_SIZE),
+      limitSettlement: pLimit(KILL_BATCH_SIZE),
       cancellationControl,
       stateContext,
       refresh,
