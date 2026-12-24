@@ -249,7 +249,9 @@ describe("renderSessionProgressCard", () => {
         sessionStatus,
         startedAt: RUN_STARTED_MS,
         hasActiveRun: true,
+        runtime: { known: true, connected: true },
       });
+      expect(query(container, '[role="status"]')?.textContent).toBe("Working");
       expectElements(
         container,
         true,

@@ -189,7 +189,7 @@ export function ProgressRuntime(props: {
       return t("sessionProgressCard.runtime.queuedSelf");
     }
     return t(
-      props.hasActiveRun && props.sessionStatus !== "done"
+      props.hasActiveRun
         ? "sessionProgressCard.runtime.working"
         : "sessionProgressCard.runtime.idle",
     );

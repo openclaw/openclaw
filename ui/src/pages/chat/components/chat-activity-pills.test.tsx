@@ -126,6 +126,45 @@ it("preserves Markdown-only progress refresh outcomes and clears them after reco
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(button);
 });
 
+it("keeps saved step status in the progress pill during later work", () => {
+  const progress: NonNullable<ChatActivityPillsProps["progress"]> = {
+    card: {
+      sessionKey: "agent:main:progress",
+      revision: 1,
+      updatedAt: 100,
+      steps: [{ step: "Compare inputs", status: "pending" }],
+    },
+    pane: {
+      connected: true,
+      selectedSession: {
+        key: "agent:main:progress",
+        kind: "direct",
+        status: "running",
+        startedAt: 200,
+        hasActiveRun: true,
+      },
+    },
+    hasActiveRun: true,
+    onOpen: vi.fn(),
+  };
+  const view = mountPills({ progress, navigate: false });
+  for (const [status, label] of [
+    ["pending", "Pending"],
+    ["completed", "Completed"],
+    ["in_progress", "Running"],
+  ] as const) {
+    view.update({
+      progress: {
+        ...progress,
+        card: { ...progress.card, steps: [{ step: "Compare inputs", status }] },
+      },
+    });
+    const button = view.button(/Compare inputs/);
+    expect(button.getAttribute("aria-label")).toContain(label);
+    expect(button.querySelector(".activity-pill__spinner") !== null).toBe(status === "in_progress");
+  }
+});
+
 it("retains the goal action while approval hides subagent activity, then restores it", () => {
   const onGoal = vi.fn();
   const onSubagents = vi.fn();

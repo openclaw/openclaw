@@ -173,8 +173,6 @@ function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): P
     };
   } else if (!view.counts) {
     return { label: t("sessionProgressCard.composerTitle"), icon: "listChecks" };
-  } else if (view.hasCurrentRunActivity) {
-    status = { icon: "spinner", tone: "normal", label: t("common.running") };
   } else if (view.complete) {
     status = { icon: "check", tone: "ok", label: t("common.completed") };
   } else if (view.effectiveSessionStatus === "timeout") {
@@ -191,6 +189,8 @@ function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): P
       tone: "danger",
       label: t("chat.activityPills.progress.stopped"),
     };
+  } else if (view.presentedCurrentStatus === "in_progress") {
+    status = { icon: "spinner", tone: "normal", label: t("common.running") };
   } else if (view.presentedCurrentStatus === "paused") {
     status = { icon: "pause", tone: "warn", label: t("chat.activityPills.paused") };
   } else {
