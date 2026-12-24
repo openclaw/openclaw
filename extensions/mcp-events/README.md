@@ -13,6 +13,13 @@ OpenAI's versioned MCP Events webhook profile for MCP 2.0 (protocol version
    expose the Gateway administration surface. OpenClaw neither creates a tunnel
    nor changes network exposure for you. DNS/public-address preflight does not
    prove reachability; the server's signed challenge does.
+
+   For an MCP server on the same host or private network, set
+   `allowPrivateCallbackOrigin: true` to accept an HTTPS origin that resolves to
+   a private address. The server must also allow that private callback origin.
+   It is off by default. HTTPS, the origin form, and the signed challenge still
+   apply.
+
 3. Create an automation with an authored agent-turn instruction and this schedule:
 
 ```json
