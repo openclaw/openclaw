@@ -476,6 +476,34 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
+    { name: "keeps the default home", shell: "shell-home", installed: undefined, node: undefined },
+    { name: "keeps a custom home", shell: undefined, installed: "node-home", node: "node-home" },
+    {
+      name: "moves to a paired home",
+      shell: "shell-home",
+      installed: undefined,
+      node: "shell-home",
+    },
+  ])("on reinstall $name", async ({ shell, installed, node }) => {
+    const home = (name?: string) => name && path.resolve(name);
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      environment: installed ? { OPENCLAW_HOME: path.resolve(installed) } : {},
+    });
+    mocks.loadNodeHostConfig.mockImplementation(async (env: NodeJS.ProcessEnv) =>
+      env.OPENCLAW_HOME === home(node)
+        ? { gateway: { host: "paired-gateway.local", port: 18789 } }
+        : null,
+    );
+
+    await withEnvAsync({ OPENCLAW_HOME: home(shell) }, () => runNodeDaemonInstall({ force: true }));
+
+    expect(installedPlan().environment?.OPENCLAW_HOME).toBe(home(node));
+    expect(installedCommand()).toContain("paired-gateway.local");
+  });
+
+  it.each([
     [{ tls: false, tlsFingerprint: TLS_FINGERPRINT }, "--no-tls cannot be combined"],
     [{ tlsFingerprint: "sha256:abc123" }, "Invalid TLS fingerprint"],
     [{ port: "abc" }, "Invalid --port"],

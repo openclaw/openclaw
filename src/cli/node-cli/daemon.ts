@@ -104,7 +104,25 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
 
-  const config = await loadNodeHostConfig();
+  const service = resolveNodeService();
+  let existingServiceCommand;
+  try {
+    existingServiceCommand = await service.readCommand(process.env);
+  } catch (error) {
+    fail(`Node service inspection failed: ${formatErrorMessage(error)}`);
+    return;
+  }
+  const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
+  const installEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    OPENCLAW_WRAPPER:
+      process.env.OPENCLAW_WRAPPER ?? existingManagedCommand?.environment?.OPENCLAW_WRAPPER,
+  };
+  let config = await loadNodeHostConfig(installEnv);
+  if (!config && existingManagedCommand) {
+    installEnv.OPENCLAW_HOME = existingManagedCommand.environment?.OPENCLAW_HOME;
+    config = await loadNodeHostConfig(installEnv);
+  }
   let gatewayOptions;
   try {
     gatewayOptions = resolveNodeGatewayOptions(opts, config);
@@ -131,20 +149,6 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     return;
   }
 
-  const service = resolveNodeService();
-  let existingServiceCommand;
-  try {
-    existingServiceCommand = await service.readCommand(process.env);
-  } catch (error) {
-    fail(`Node service inspection failed: ${formatErrorMessage(error)}`);
-    return;
-  }
-  const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
-  const installEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    OPENCLAW_WRAPPER:
-      process.env.OPENCLAW_WRAPPER ?? existingManagedCommand?.environment?.OPENCLAW_WRAPPER,
-  };
   const containerBlock = existingManagedCommand
     ? undefined
     : await resolveContainerHostServiceBlock({

@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
+import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveNodeStartupTlsEnvironment } from "../bootstrap/node-startup-env.js";
 import type { GatewayDaemonRuntime } from "../commands/daemon-runtime.js";
+import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { omitSecretEgressProxyEnvironment } from "../secrets/egress-proxy/environment.js";
 import {
   GATEWAY_SERVICE_KIND,
@@ -266,6 +268,9 @@ export function buildNodeServiceEnvironment(
   const commonEnvironment = buildCommonServiceEnvironment(params, platform);
   return {
     ...commonEnvironment,
+    OPENCLAW_HOME: normalizeHomeDirValue(env.OPENCLAW_HOME)
+      ? resolveRequiredHomeDir(env)
+      : undefined,
     OPENCLAW_GATEWAY_TOKEN: normalizeOptionalString(env.OPENCLAW_GATEWAY_TOKEN),
     OPENCLAW_GATEWAY_PASSWORD: normalizeOptionalString(env.OPENCLAW_GATEWAY_PASSWORD),
     CF_ACCESS_CLIENT_ID: normalizeOptionalString(env.CF_ACCESS_CLIENT_ID),
