@@ -138,7 +138,7 @@ function tryReserveSlot(
             }
           }
         }
-        if (retiringSessions.size) {
+        if (retiringSessions.size || (extra && free >= floor)) {
           return "memory";
         }
       }

@@ -352,6 +352,45 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
+  it.each(["exit", "recovery", "stop"] as const)(
+    "waits at the ordinary floor when only extra headroom is missing: %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      setCapacity(64, 16);
+      const { context: owner } = await createExecution();
+      const [first] = await fillLiveSessions(owner);
+      assert(first);
+      hostMemory.freeBytes.mockReturnValue(2 * 1024 ** 3);
+      const controller = new AbortController();
+      const { context } = await createExecution({ abortSignal: controller.signal });
+      context.params.trigger = "user";
+      const launched = vi.fn();
+      const settled = vi.fn();
+      const result = runTurn(context, launched, { liveSession: true })
+        .catch((error: unknown) => error)
+        .finally(settled);
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(settled).not.toHaveBeenCalled();
+      expect(launched).not.toHaveBeenCalled();
+      if (outcome === "recovery") {
+        hostMemory.freeBytes.mockReturnValue(3 * 1024 ** 3);
+      } else {
+        if (outcome === "stop") {
+          controller.abort();
+        }
+        first.handle.close("abort");
+      }
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (outcome === "stop") {
+        expect(await result).toMatchObject({ name: "AbortError" });
+        expect(launched).not.toHaveBeenCalled();
+      } else {
+        await result;
+        expect(launched).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
   it.each(["ready", "cancel"] as const)(
     "bounds additional concurrent starts until the first is %s",
     async (outcome) => {

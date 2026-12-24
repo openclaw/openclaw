@@ -188,7 +188,7 @@ import {
 } from "./session-history.js";
 import { captureCliRunToolAuthority } from "./tool-authority.js";
 import { isCliNativeToolCallable, normalizeCliToolName } from "./tool-policy.js";
-import { startCliHookExecution } from "./turn-admission.js";
+import { startCliPromptHook } from "./turn-admission.js";
 import {
   captureCliRunStartTime,
   type CliReusableSession,
@@ -653,8 +653,7 @@ async function prepareCliRunContextWithinReadFence(
         promptBuildHookRunner?.hasHooks("agent_turn_prepare", promptBuildHookContext)
       ) {
         handingOff = true;
-        await params.beforePrompt?.();
-        await startCliHookExecution(params);
+        await startCliPromptHook(params);
         handingOff = false;
       }
     };

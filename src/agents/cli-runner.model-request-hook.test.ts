@@ -109,6 +109,28 @@ describe("before_model_request on CLI runtimes", () => {
     },
   );
 
+  it.each(["before_model_request", "llm_input"] as const)(
+    "awaits asynchronous command start before the %s reader",
+    async (hookName) => {
+      const reader = vi.fn();
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([{ hookName, handler: reader, conversationAccessAllowed: true }]),
+      );
+      supervisorSpawnMock.mockResolvedValueOnce(
+        createManagedRun({ ...createSuccessfulProcessExit(), stdout: "ok" }),
+      );
+      const context = cliContext();
+      const started = vi.fn();
+      context.params.onCommandStart = async () => {
+        await Promise.resolve();
+        started();
+      };
+      await runPreparedCliAgent(context);
+      expect(reader).toHaveBeenCalledOnce();
+      expect(started).toHaveBeenCalledBefore(reader);
+    },
+  );
+
   it("screens the CLI turn once and sends the replacement prompt", async () => {
     const seen: unknown[] = [];
     initializeGlobalHookRunner(

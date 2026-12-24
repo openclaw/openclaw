@@ -11,7 +11,7 @@ import { buildAgentHookMemoryAudienceFields } from "../harness/hook-context.js";
 import { cliBackendLog } from "./log.js";
 import { resolveCliMcpMemoryAudience } from "./mcp-memory-audience.js";
 import { admitCliRunParams } from "./run-admission.js";
-import { startCliHookExecution } from "./turn-admission.js";
+import { startCliPromptHook } from "./turn-admission.js";
 import type { RunCliAgentParams } from "./types.js";
 
 type HookRunner = NonNullable<ReturnType<typeof getGlobalHookRunner>>;
@@ -109,8 +109,7 @@ export async function runCliAuthorizedPromptBuild(params: {
     (admitted.beforePrompt || admitted.onCommandStart || admitted.replyOperation) &&
     hookRunner.hasAuthorizedPromptBuildHooks(params.hookCtx)
   ) {
-    await admitted.beforePrompt?.();
-    await startCliHookExecution(admitted);
+    await startCliPromptHook(admitted);
     assertHostActive();
   }
   try {

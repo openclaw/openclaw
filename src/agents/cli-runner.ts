@@ -69,7 +69,7 @@ import type { ClaudeCliRunDiagnosticLifecycle } from "./cli-runner/run-diagnosti
 import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
 import { prepareCliRunTerminalReply } from "./cli-runner/terminal-reply.js";
 import { settlePreparedCliRunWithTrajectory } from "./cli-runner/trajectory.js";
-import { runWithCliTurn, startCliHookExecution } from "./cli-runner/turn-admission.js";
+import { runWithCliTurn, startCliPromptHook } from "./cli-runner/turn-admission.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./cli-runner/types.js";
 import { claudeCliSessionTranscriptHasContent } from "./command/attempt-execution.helpers.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./embedded-agent-runner.js";
@@ -332,6 +332,7 @@ async function runPreparedCliAgentOwned(
     hookRunner: params.controlOperation === "fork" ? getGlobalHookRunner() : hookRunner,
     hookContext: buildAgentHookContext(hookContext),
     run: params,
+    beforePrompt: () => startCliPromptHook(params),
     model: context.modelId,
     prompt: promptForHooks,
     history: () => historyMessages,
@@ -845,8 +846,7 @@ async function runPreparedCliAgentOwned(
       : promptImages;
     const gateContext = buildAgentHookContext(hookContext);
     if (hookRunner?.hasHooks("before_agent_run", gateContext)) {
-      await params.beforePrompt?.();
-      await startCliHookExecution(params);
+      await startCliPromptHook(params);
     }
     const block = await runBeforeAgentRunGate(
       hookRunner,
@@ -867,8 +867,8 @@ async function runPreparedCliAgentOwned(
     }
 
     userTurnHandled = await persistApprovedCliUserTurnTranscript(params);
-    if (params.beforePrompt && hookRunner?.hasHooks("llm_input")) {
-      await params.beforePrompt();
+    if (hasLlmInputHooks) {
+      await startCliPromptHook(params);
     }
     runAgentHarnessLlmInputHook({
       event: {

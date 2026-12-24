@@ -18,6 +18,7 @@ import { beginContextEngineLogicalTurn } from "../harness/context-engine-turn-be
 import { runCliCleanup } from "./cleanup.js";
 import { cliBackendLog } from "./log.js";
 import { loadCliSessionContextEngineMessages } from "./session-history.js";
+import { startCliPromptHook } from "./turn-admission.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
@@ -107,7 +108,7 @@ export async function startCliContextEngineTurn(context: PreparedCliRunContext) 
   let handingOff = false;
   const beforePrompt = async () => {
     handingOff = true;
-    await params.beforePrompt?.();
+    await startCliPromptHook(params);
     handingOff = false;
   };
   try {
@@ -124,10 +125,7 @@ export async function startCliContextEngineTurn(context: PreparedCliRunContext) 
       contextEngineHostSupport,
       transcriptReadFence,
       prompt: context.contextEngineTurnPrompt,
-      beforePrompt:
-        params.beforePrompt && isActiveHarnessContextEngine(contextEngine)
-          ? beforePrompt
-          : undefined,
+      beforePrompt: isActiveHarnessContextEngine(contextEngine) ? beforePrompt : undefined,
     });
     context.contextEngineSystemPromptAddition =
       assembled?.systemPromptAddition?.trim() || undefined;

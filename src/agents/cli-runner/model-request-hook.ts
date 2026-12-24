@@ -164,8 +164,8 @@ export function createCliRunModelRequestGate(params: {
     | "userTurnTranscriptRecorder"
     | "controlOperation"
     | "cliForkHistorySource"
-    | "beforePrompt"
   >;
+  beforePrompt?: RunCliAgentParams["beforePrompt"];
   model: string;
   prompt: string;
   history: () => readonly unknown[];
@@ -180,7 +180,7 @@ export function createCliRunModelRequestGate(params: {
     hookContext: { ...params.hookContext, modelProviderId: run.provider, modelId: params.model },
     provider: run.provider,
     model: params.model,
-    beforePrompt: run.beforePrompt,
+    beforePrompt: params.beforePrompt,
     requestKind:
       run.cliForkHistorySource || run.controlOperation === "fork" ? "side_question" : "turn",
     messages: async () => {

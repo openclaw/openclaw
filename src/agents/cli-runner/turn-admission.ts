@@ -52,6 +52,11 @@ export async function startCliHookExecution(
   markStarted(params.replyOperation);
 }
 
+export async function startCliPromptHook(params: RunCliAgentParams): Promise<void> {
+  await params.beforePrompt?.();
+  await startCliHookExecution(params);
+}
+
 export async function runWithCliTurn(
   paramsInput: RunCliAgentParams,
   run: (
