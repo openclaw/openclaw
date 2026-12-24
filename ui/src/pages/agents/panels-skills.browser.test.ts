@@ -99,6 +99,35 @@ describe("agents skills panel (browser)", () => {
     await view.text(["Workspace offline"], ["Missing: weather-lite"]);
   });
 
+  it.each(["replacement", "failure", "switch"])(
+    "keeps a missing skill during refresh until %s",
+    async (result) => {
+      const pending = deferred<SkillStatusReport>();
+      const view = mountSkills([createSkill({ name: "compose" })], {
+        configForm: { agents: { defaults: { skills: ["weather-lite"] } } },
+      });
+      const { params } = view;
+      const missing = "Missing: weather-lite";
+      await view.text([missing]);
+      view.update({ ...params, agentSkillsRead: { agentId: "main", result: pending.promise } });
+      await view.text(["Refreshing", missing]);
+      if (result === "switch") {
+        view.update({ ...params, agentId: "other" });
+        await view.text([], [missing]);
+      }
+      if (result === "failure") {
+        pending.reject(new Error("Workspace offline"));
+        await view.text(["Workspace offline"], [missing]);
+      } else {
+        pending.resolve({
+          ...params.agentSkillsReport!,
+          skills: [createSkill({ name: "weather-lite" })],
+        });
+        await view.text(result === "switch" ? [] : ["weather-lite"], [missing]);
+      }
+    },
+  );
+
   it("retains cached skill rows and the search control when the initial read settles", async () => {
     const pending = deferred<SkillStatusReport>();
     const container = document.createElement("div");

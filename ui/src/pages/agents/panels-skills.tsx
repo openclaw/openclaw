@@ -172,9 +172,12 @@ function AgentSkillsContent(
       : rawSkills().length,
   );
   const inventoryReady = createMemo(() => !params.readError && Boolean(params.report));
-  const missing = createMemo(() => {
-    if (!configReady() || !inventoryReady() || params.pending || !allowSet().size) {
+  const missing = createMemo((previous: string[] = []) => {
+    if (!configReady() || !inventoryReady() || !allowSet().size) {
       return [];
+    }
+    if (params.pending) {
+      return previous;
     }
     const listed = new Set(rawSkills().map((skill) => skill.name));
     return [...allowSet()].filter((name) => !listed.has(name));
