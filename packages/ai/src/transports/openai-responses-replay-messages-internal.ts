@@ -24,7 +24,15 @@ import {
   projectProviderMessages,
   supportsResponsesAudioInput,
 } from "../provider-transcript-transform.js";
-import type { ModelInputContent, ProviderContext, ProviderModel } from "../provider-types.js";
+import {
+  PROVIDER_CONTEXT_HANDOFF,
+  resolveProviderContext,
+  PROVIDER_MODEL_INPUT,
+  type ModelInputContent,
+  type ProviderContext,
+  type ProviderModel,
+  type ProviderStreamOptions,
+} from "../provider-types.js";
 import {
   describeToolResultMediaPlaceholder,
   extractToolResultBlockText,
@@ -304,6 +312,20 @@ export function cloneResponsesInputForPayloadHook<T>(value: T): T {
     Reflect.set(copy, key, cloneResponsesInputForPayloadHook(Reflect.get(value, key)));
   }
   return copy;
+}
+
+export function resolveResponsesAudioHandoff(
+  api: Api,
+  context: Context | ProviderContext,
+  options?: ProviderStreamOptions,
+) {
+  if (
+    options?.[PROVIDER_CONTEXT_HANDOFF] &&
+    supportsResponsesAudioInput(api, options[PROVIDER_MODEL_INPUT])
+  ) {
+    return resolveProviderContext(context, options);
+  }
+  return undefined;
 }
 
 function convertResponsesMessagesWithStyle(
