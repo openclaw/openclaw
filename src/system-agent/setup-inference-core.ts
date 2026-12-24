@@ -71,6 +71,8 @@ export type SetupInferenceCandidate = {
   modelRef: string;
   recommended: boolean;
   credentials?: boolean;
+  /** A saved free sign-in: setup checks it only with its own free model. */
+  free?: true;
   icon?: string;
   website?: string;
 };

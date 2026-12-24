@@ -149,7 +149,10 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
     validateSystemAgentSetupDetectParams,
     async ({ params, respond }) => {
       const { detectSetupInference } = await import("../../system-agent/setup-inference.js");
-      respond(true, await detectSetupInference(params.agentId), undefined);
+      const { candidates, ...detection } = await detectSetupInference(params.agentId);
+      // Only the terminal asks for another model, so the protocol does not carry `free` here.
+      const presented = candidates.map(({ free: _free, ...candidate }) => candidate);
+      respond(true, { ...detection, candidates: presented }, undefined);
     },
   ),
   "openclaw.setup.options": defineValidatedGatewayHandler(

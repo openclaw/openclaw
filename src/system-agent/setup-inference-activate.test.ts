@@ -738,6 +738,25 @@ describe("setup activation credentials and configuration", () => {
     });
   });
 
+  it("checks a saved free sign-in only with its free model", async () => {
+    const setup = await fixture({ onboardingFree: true });
+    setup.run.mockRejectedValueOnce(new Error("Fixture verification failed"));
+    expect(await setup.activate()).toMatchObject({ ok: false });
+    const saved = setup.readProfile();
+    assert.ok(saved);
+    const kind = `saved-auth:${encodeURIComponent(saved[0])}` as const;
+    expect((await setup.detect()).candidates).toEqual([
+      expect.objectContaining({ kind, modelRef, free: true }),
+    ]);
+
+    expect(await setup.activate(kind, undefined, { modelRef: "openai/gpt-5.4" })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`only checks ${modelRef}`),
+    });
+    expectCalls(setup, 1, 1);
+    expect(await setup.activate(kind)).toMatchObject({ ok: true, modelRef });
+  });
+
   it("promotes only the explicitly chosen alternate model after it verifies with the saved sign-in", async () => {
     const setup = await fixture({ primaryModel: "stable/working" });
     const alternateModel = "gpt-5.4";
@@ -816,6 +835,7 @@ describe("setup activation credentials and configuration", () => {
     ["keeps a model in use working", `${modelRef}@openai:fixture`, true],
   ])("with a key already saved, a new sign-in %s", async (_case, primary, preserved) => {
     const setup = await fixture();
+    const original = { ...credential, key: "working-original-key" };
     const configured = structuredClone(setup.config);
     assert(configured.agents?.defaults);
     if (primary) {
@@ -824,7 +844,7 @@ describe("setup activation credentials and configuration", () => {
       delete configured.agents.defaults.model;
     }
     configured.auth = { profiles: { "openai:fixture": { provider: "openai", mode: "api_key" } } };
-    await saveProfile(setup, "openai:fixture", configured, credential);
+    await saveProfile(setup, "openai:fixture", configured, original);
     await writeConfig(setup, configured);
     vi.mocked(setup.prompter.confirm).mockResolvedValue(true);
     const commit = vi.spyOn(activationTransition, "commitSetupInferenceActivation");
@@ -833,7 +853,7 @@ describe("setup activation credentials and configuration", () => {
     expect(commit).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ preserveWorkingConnection: preserved }),
     );
-    expect(readAuthStore(setup.agentDir).profiles["openai:fixture"]).toEqual(credential);
+    expect(readAuthStore(setup.agentDir).profiles["openai:fixture"]).toEqual(original);
   });
 
   it("keeps working credentials and rotation after rejected replacement", async () => {

@@ -164,6 +164,7 @@ export async function fixture(
     subscription?: boolean;
     homeScope?: "agent" | "user";
     modelTarget?: "utility";
+    onboardingFree?: boolean;
     primaryModel?: string;
   } = {},
 ) {
@@ -259,6 +260,7 @@ export async function fixture(
     methodId: "fixture-login",
     choiceId: "fixture-login",
     choiceLabel: "Fixture sign-in",
+    ...(options.onboardingFree ? { onboardingFree: true } : {}),
     ...(options.modelTarget ? { modelTarget: options.modelTarget } : {}),
     ...(options.authMethod === "api_key"
       ? { appGuidedSecret: true }

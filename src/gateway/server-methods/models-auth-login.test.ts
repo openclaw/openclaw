@@ -374,66 +374,83 @@ describe("models.authLogin ownership", () => {
   });
 
   it.each([
-    ["signs in the first time", false, undefined],
-    ["checks the account it already saved", false, "fixture-device"],
-    ["signs in again once that account was refused", true, "fixture-device"],
-    ["never takes over an account from another sign-in", false, "fixture-key"],
-  ])("leaves a free start to setup, which %s", async (_case, signInRejected, authChoice) => {
-    const reuses = authChoice === "fixture-device" && !signInRejected;
-    const account = {
-      type: "api_key" as const,
-      provider: "fixture",
-      key: "fixture-key",
-      ...(authChoice
-        ? {
-            setup: {
-              replacement: false,
-              modelRef: "fixture/free",
-              configJson: "{}",
-              authChoice,
-              pluginId: "fixture",
-            },
-          }
-        : {}),
-    };
-    hooks.store.mockResolvedValue({
-      version: 1,
-      // Only the newest account counts, so a refusal never falls back to the older one.
-      profiles: { "fixture:setup-0": account, "fixture:setup-1": account },
-      usageStats: { "fixture:setup-1": signInRejected ? { signInRejected } : {} },
-    });
-    const { h } = browserHarness({
-      origin: publishedOrigin.origin,
-      requestHost: "gateway.example",
-      isLocalClient: true,
-    });
-    hooks.choices.mockReturnValue([{ ...choice, onboardingFree: true }]);
-    hooks.activate.mockResolvedValue({
-      ok: false,
-      status: "rate_limit",
-      error: "Your sign-in is saved. The model check failed.",
-      disposition: "rejected-before-promotion",
-    });
-    await h.invoke("models.authLogin", {
-      sessionId: "login",
-      authChoice: "fixture/fixture-device",
-    });
-    expect(await h.next()).toMatchObject({
-      done: true,
-      status: "error",
-      error: "Your sign-in is saved. The model check failed.",
-      activationRejection: { disposition: "rejected-before-promotion", status: "rate_limit" },
-    });
-    expectPartialCall(hooks.activate, {
-      ...(reuses
-        ? { kind: "saved-auth:fixture%3Asetup-1" }
-        : { kind: "provider-auth", authChoice: "fixture-device" }),
-      selectModel: true,
-      requireUnconfiguredPrimary: true,
-      browserAuthorization: expect.any(Function),
-    });
-    expect(hooks.login).not.toHaveBeenCalled();
-  });
+    ["signs in the first time", false, undefined, undefined],
+    ["checks the saved account when asked to", false, "fixture-device", "saved"],
+    ["signs in to a different account when asked to", false, "fixture-device", "new"],
+    ["signs in again once that account was refused", true, "fixture-device", undefined],
+    ["never takes over an account from another sign-in", false, "fixture-key", undefined],
+  ])(
+    "leaves a free start to setup, which %s",
+    async (_case, signInRejected, authChoice, answer) => {
+      const account = {
+        type: "api_key" as const,
+        provider: "fixture",
+        key: "fixture-key",
+        ...(authChoice
+          ? {
+              setup: {
+                replacement: false,
+                modelRef: "fixture/free",
+                configJson: "{}",
+                authChoice,
+                pluginId: "fixture",
+              },
+            }
+          : {}),
+      };
+      hooks.store.mockResolvedValue({
+        version: 1,
+        // Only the newest account counts, so a refusal never falls back to the older one.
+        profiles: {
+          "fixture:setup-0": account,
+          "fixture:setup-1": { ...account, displayName: "Work" },
+        },
+        usageStats: { "fixture:setup-1": signInRejected ? { signInRejected } : {} },
+      });
+      const { h } = browserHarness({
+        origin: publishedOrigin.origin,
+        requestHost: "gateway.example",
+        isLocalClient: true,
+      });
+      // Setup also owns a free start whose provider supports the general guided sign-in.
+      hooks.choices.mockReturnValue([{ ...choice, credentialOnly: false, onboardingFree: true }]);
+      hooks.activate.mockResolvedValue({
+        ok: false,
+        status: "rate_limit",
+        error: "Your sign-in is saved. The model check failed.",
+        disposition: "rejected-before-promotion",
+      });
+      await h.invoke("models.authLogin", {
+        sessionId: "login",
+        authChoice: "fixture/fixture-device",
+      });
+      if (answer) {
+        const { step } = await h.next();
+        expect(step).toMatchObject({
+          type: "select",
+          initialValue: "saved",
+          options: [{ value: "saved", label: "Check Work again" }, { value: "new" }],
+        });
+        expect(hooks.activate).not.toHaveBeenCalled();
+        await h.session().answer(step!.id, answer);
+      }
+      expect(await h.next()).toMatchObject({
+        done: true,
+        status: "error",
+        error: "Your sign-in is saved. The model check failed.",
+        activationRejection: { disposition: "rejected-before-promotion", status: "rate_limit" },
+      });
+      expectPartialCall(hooks.activate, {
+        ...(answer === "saved"
+          ? { kind: "saved-auth:fixture%3Asetup-1" }
+          : { kind: "provider-auth", authChoice: "fixture-device" }),
+        selectModel: true,
+        requireUnconfiguredPrimary: true,
+        browserAuthorization: expect.any(Function),
+      });
+      expect(hooks.login).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ["saves nothing when the browser origin is withdrawn first", false],

@@ -401,6 +401,10 @@ export const zh_TW = {
       freeStartTitle: "免費開始",
       freeStartDetails:
         "您將在瀏覽器中登入 {provider}，無需信用卡。\n免費模型有每日用量限制，部分模型可能會將您的訊息用於訓練。請勿傳送私密內容。\n您可以隨時連接訂閱或其他供應商。",
+      savedFreeSignIn: "您已登入 {provider}。要如何繼續？",
+      savedFreeSignInCheck: "再次檢查該帳戶",
+      savedFreeSignInCheckNamed: "再次檢查 {account}",
+      savedFreeSignInNew: "使用其他帳戶登入",
       foundNothing: "未在此機器上偵測到既有 AI 存取方式。",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "建議安裝",

@@ -399,6 +399,10 @@ export const zh_CN = {
       freeStartTitle: "免费开始",
       freeStartDetails:
         "您将在浏览器中登录 {provider}，无需银行卡。\n免费模型有每日用量限制，部分模型可能会将您的消息用于训练。请勿发送私密内容。\n您可以随时连接订阅或其他提供商。",
+      savedFreeSignIn: "您已登录 {provider}。要如何继续？",
+      savedFreeSignInCheck: "再次检查该账户",
+      savedFreeSignInCheckNamed: "再次检查 {account}",
+      savedFreeSignInNew: "使用其他账户登录",
       foundNothing: "未在此机器上检测到现有 AI 访问方式。",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "推荐安装",

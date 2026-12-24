@@ -414,6 +414,10 @@ export const en = {
       freeStartTitle: "Start free",
       freeStartDetails:
         "You will sign in to {provider} in your browser. No card is needed.\nFree models have a daily limit, and some may use your messages for training. Avoid sending anything private.\nYou can connect a subscription or another provider at any time.",
+      savedFreeSignIn: "You already signed in to {provider}. How do you want to continue?",
+      savedFreeSignInCheck: "Check that account again",
+      savedFreeSignInCheckNamed: "Check {account} again",
+      savedFreeSignInNew: "Sign in with a different account",
       foundNothing: "No existing AI access was detected on this machine.",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "Recommended installs",

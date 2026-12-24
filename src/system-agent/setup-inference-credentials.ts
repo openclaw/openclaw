@@ -344,6 +344,17 @@ export async function stageSavedAuthCandidate(
       error: "The saved sign-in's provider is no longer available. Review installed providers.",
     };
   }
+  const requested = ctx.params.modelRef?.trim();
+  if (
+    choice?.onboardingFree &&
+    saved &&
+    requested &&
+    normalizeAgentModelRefForConfig(requested) !== normalizeAgentModelRefForConfig(saved.modelRef)
+  ) {
+    return {
+      error: `This free sign-in only checks ${saved.modelRef}. To use another model, finish setup, then run openclaw models set.`,
+    };
+  }
   const roleError = validateSetupModelTarget(choice?.modelTarget, ctx.params.modelTarget);
   if (roleError) {
     return roleError;

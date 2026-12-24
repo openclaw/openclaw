@@ -13,6 +13,7 @@ import {
   resolveNativeModelPrimary,
 } from "../../agents/agent-scope-config.js";
 import { resolveAgentDir, resolveDefaultAgentId } from "../../agents/agent-scope.js";
+import { resolveAuthProfileMetadata } from "../../agents/auth-profiles/identity.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../../agents/auth-profiles/store-runtime.js";
 import { hasRejectedSetupSignIn } from "../../agents/auth-profiles/usage-state.js";
 import { runModelsAuthLoginFlowForGateway } from "../../commands/models/auth.js";
@@ -29,6 +30,7 @@ import {
 import { createNonExitingRuntime } from "../../runtime.js";
 import { ProviderCredentialsSavedError } from "../../shared/provider-auth-result.js";
 import { toSavedAuthSetupKind } from "../../system-agent/setup-inference-core.js";
+import { promptCheckSavedFreeSignIn } from "../../wizard/saved-free-sign-in.js";
 import { WizardSession } from "../../wizard/session.js";
 import { refreshModelAuthStateAfterMutation } from "../model-auth-refresh.js";
 import { createProviderBrowserAuthSession } from "../provider-browser-auth.js";
@@ -171,7 +173,7 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
           : undefined;
       };
       const ownerKey = resolveSystemAgentSessionOwnerKey({ client });
-      if (choice.appGuidedAuth && choice.credentialOnly !== true) {
+      if (choice.appGuidedAuth && choice.credentialOnly !== true && !choice.onboardingFree) {
         await startSetupActivationWizard({
           request: options,
           sessionId: params.sessionId,
@@ -255,7 +257,7 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
               };
               if (choice.onboardingFree) {
                 // Setup keeps this account apart from existing ones and remembers its free model.
-                // Starting again checks that account instead of saving another one.
+                // Starting again can check that account instead of saving another one.
                 const config = context.getRuntimeConfig();
                 const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(
                   resolveAgentDir(config, resolveAmbientOwnerAgentId(config, params.agentId)),
@@ -266,9 +268,20 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                 )?.[0];
                 const saved = newest && !hasRejectedSetupSignIn(store, newest) ? newest : undefined;
                 try {
+                  const { displayName, email } = resolveAuthProfileMetadata({
+                    cfg: config,
+                    store,
+                    profileId: saved ?? "",
+                  });
+                  const checkSaved =
+                    saved !== undefined &&
+                    (await promptCheckSavedFreeSignIn(prompter, {
+                      provider: choice.groupLabel ?? choice.choiceLabel,
+                      account: displayName ?? email,
+                    }));
                   await runSetupActivation({
                     activation: {
-                      ...(saved
+                      ...(checkSaved
                         ? { kind: toSavedAuthSetupKind(saved) }
                         : { kind: "provider-auth", authChoice: choice.choiceId }),
                       agentId: params.agentId,

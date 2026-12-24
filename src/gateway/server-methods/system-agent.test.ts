@@ -487,13 +487,15 @@ describe("openclaw.chat", () => {
     setupInferenceDetectionMocks.detectSetupInferenceIsolated.mockImplementation(async () => {
       started.resolve();
       await release.promise;
-      return { setupComplete: false } as never;
+      return { setupComplete: false, candidates: [{ label: "Saved", free: true }] } as never;
     });
     const activeAtResponse: number[] = [];
+    let payload: unknown;
 
     const pending = systemAgentHandler("openclaw.setup.detect")({
       params: { agentId: "research" },
-      respond: () => {
+      respond: (_ok: boolean, result: unknown) => {
+        payload = result;
         activeAtResponse.push(systemAgentLane().activeCount);
       },
     } as never);
@@ -504,6 +506,7 @@ describe("openclaw.chat", () => {
     await pending;
 
     expect(activeAtResponse).toEqual([0]);
+    expect(payload).toEqual({ setupComplete: false, candidates: [{ label: "Saved" }] });
     const [detectOptions] =
       setupInferenceDetectionMocks.detectSetupInferenceIsolated.mock.calls[0]!;
     expect(detectOptions?.agentId).toBe("research");

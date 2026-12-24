@@ -11,6 +11,7 @@ import type {
 import { t } from "../wizard/i18n/index.js";
 import { runWizardStepWithBackFromFirstPrompt } from "../wizard/navigation-prompter.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
+import { promptCheckSavedFreeSignIn } from "../wizard/saved-free-sign-in.js";
 import { CORE_AUTH_CHOICE_OPTIONS, type AuthChoiceGroup } from "./auth-choice-options.static.js";
 
 type ActivateSetupInference =
@@ -85,6 +86,7 @@ export async function runManualStage(params: {
 }): Promise<string[] | null> {
   const { detection } = params;
   const candidatesByKind = new Map(detection.candidates.map((entry) => [entry.kind, entry]));
+  // Saved sign-ins that can be retried with another model. A free one keeps its free model.
   const savedRetryKinds = new Set<SetupInferenceCandidate["kind"]>();
   const { promptAuthChoiceGrouped } = await import("./auth-choice-prompt.js");
   const freeOption = detection.authOptions.find((option) => option.free);
@@ -190,7 +192,12 @@ export async function runManualStage(params: {
     }
     let candidate:
       | (Pick<SetupInferenceCandidate, "kind" | "modelRef"> & Partial<SetupInferenceCandidate>)
-      | undefined = startingFree ? savedFreeSignIn : undefined;
+      | undefined =
+      startingFree &&
+      savedFreeSignIn &&
+      (await promptCheckSavedFreeSignIn(params.prompter, { provider: freeProvider }))
+        ? savedFreeSignIn
+        : undefined;
     if (choice.startsWith("candidate:")) {
       const kind = choice.slice("candidate:".length);
       candidate = candidates.find((item) => item.kind === kind);
@@ -276,12 +283,16 @@ export async function runManualStage(params: {
         savedFreeSignIn = undefined;
       }
     } else if (candidate?.kind.startsWith("saved-auth:")) {
-      savedRetryKinds.add(candidate.kind);
+      if (!candidate.free) {
+        savedRetryKinds.add(candidate.kind);
+      }
     } else if (!candidate && params.refreshSavedCandidates) {
       const saved = await params.refreshSavedCandidates();
       for (const entry of saved) {
         candidatesByKind.set(entry.kind, entry);
-        savedRetryKinds.add(entry.kind);
+        if (!entry.free) {
+          savedRetryKinds.add(entry.kind);
+        }
       }
     }
     // A failed free start returns to the question; other failures keep the saved sign-in list.
