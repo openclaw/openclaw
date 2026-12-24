@@ -278,6 +278,8 @@ async function runWithModelFallbackInternal<T>(
       await params.onError?.({ ...candidateRef, error, ...attemptContext });
     };
 
+    onlyProfile = undefined;
+    confirmation = undefined;
     let candidateAuthProfileIds: string[] | undefined;
     let quotaRequiresAuthPreparation = false;
     let eligiblePin: string | undefined;
@@ -285,18 +287,16 @@ async function runWithModelFallbackInternal<T>(
       const { authSelection, profileIds, unavailableReason, pin, pendingKeyOrder } =
         plan.profilesFor(candidate, authStore, authRuntime);
       eligiblePin = pin;
-      if (!hasFallbackCandidates) {
-        onlyProfile = profileIds.length === 1 ? profileIds[0] : undefined;
-        if (pendingKeyOrder) {
-          const agent = params.agentId;
-          const provider = candidate.provider;
-          const safe = [provider, agent, ...pendingKeyOrder].every(
-            (value) => !value || /^[a-z0-9][a-z0-9:_-]*$/iu.test(value),
-          );
-          confirmation = safe
-            ? `openclaw models auth order set --provider ${provider}${agent ? " --agent " + agent : ""} ${pendingKeyOrder.join(" ")}`
-            : "openclaw models auth order set --help";
-        }
+      onlyProfile = profileIds.length === 1 ? profileIds[0] : undefined;
+      if (pendingKeyOrder) {
+        const agent = params.agentId;
+        const provider = candidate.provider;
+        const safe = [provider, agent, ...pendingKeyOrder].every(
+          (value) => !value || /^[a-z0-9][a-z0-9:_-]*$/iu.test(value),
+        );
+        confirmation = safe
+          ? `openclaw models auth order set --provider ${provider}${agent ? " --agent " + agent : ""} ${pendingKeyOrder.join(" ")}`
+          : "openclaw models auth order set";
       }
       candidateAuthProfileReason =
         unavailableReason &&

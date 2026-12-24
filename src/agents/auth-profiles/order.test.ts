@@ -85,7 +85,7 @@ describe("resolveAuthProfileOrder", () => {
       cfg: { auth: { order: { openai: order } } },
     };
     expect(resolveAuthProfileOrder(request)).toEqual(order);
-    store.orderSource = { openai: "config:" + JSON.stringify(order) };
+    store.generatedOrder = { openai: JSON.stringify(order) };
     expect(resolveAuthProfileOrder(request)).toEqual([plan]);
     order.reverse();
     expect(resolveAuthProfileOrder(request)).toEqual(order);

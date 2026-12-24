@@ -492,7 +492,6 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
     !shared &&
     account &&
     error.provider &&
-    (attempts?.length ?? 0) <= 1 &&
     (error.authMode === "oauth" || error.authMode === "token") &&
     !text.includes(describeSignInAccount(account, error.provider))
   ) {
@@ -508,7 +507,10 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
     error.confirmation &&
     (error.reason === "auth" || error.reason === "auth_permanent" || error.reason === "rate_limit")
   ) {
-    text += ` To allow the paid API key, confirm the account order with \`${error.confirmation}\`.`;
+    text +=
+      error.confirmation === "openclaw models auth order set"
+        ? " To allow the paid API key, run `openclaw models auth order set` with your provider and account IDs in the order you want."
+        : ` To allow the paid API key, confirm the account order with \`${error.confirmation}\`.`;
   }
   return appendProviderErrorDetail(text, raw, selected.reason, selected.code, shared);
 }

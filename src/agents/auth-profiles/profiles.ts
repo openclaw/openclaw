@@ -105,8 +105,8 @@ export async function setAuthProfileOrder(params: {
         return false;
       }
       store.order = replaceProviderAuthState(store.order, providerKey, order);
-      store.orderSource = replaceProviderAuthState(
-        store.orderSource,
+      store.confirmedOrder = replaceProviderAuthState(
+        store.confirmedOrder,
         providerKey,
         order ? JSON.stringify(order) : undefined,
       );
@@ -206,7 +206,7 @@ function removeProfileReferences(
   const next = { ...removeRuntimeExternalProfileReferences({ store, profileIds }) };
   if (provider !== undefined && next.order) {
     next.order = replaceProviderAuthState(next.order, provider);
-    next.orderSource = replaceProviderAuthState(next.orderSource, provider);
+    next.confirmedOrder = replaceProviderAuthState(next.confirmedOrder, provider);
   }
   if (provider !== undefined && next.lastGood) {
     next.lastGood = replaceProviderAuthState(next.lastGood, provider);

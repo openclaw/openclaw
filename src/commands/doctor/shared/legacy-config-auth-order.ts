@@ -74,9 +74,9 @@ export async function rememberGeneratedAuthOrders(snapshot: ConfigFileSnapshot) 
     updater: (store) => {
       let changed = false;
       for (const [provider, ids] of generated) {
-        const source = "config:" + JSON.stringify(ids);
-        if (!store.order?.[provider] && store.orderSource?.[provider] !== source) {
-          store.orderSource = { ...store.orderSource, [provider]: source };
+        const source = JSON.stringify(ids);
+        if (store.generatedOrder?.[provider] !== source) {
+          store.generatedOrder = { ...store.generatedOrder, [provider]: source };
           changed = true;
         }
       }

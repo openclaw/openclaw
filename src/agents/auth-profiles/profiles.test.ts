@@ -903,11 +903,13 @@ describe("setAuthProfileOrder", () => {
         agentDir,
         {
           order: { openai: order },
+          generatedOrder: { openai: JSON.stringify(order) },
         },
       );
       const read = () =>
         resolveAuthProfileOrder({
           store: loadPersisted(agentDir)!,
+          cfg: { auth: { order: { openai: order } } },
           provider: "openai",
           forModel: "gpt-5.5",
         });
@@ -915,6 +917,8 @@ describe("setAuthProfileOrder", () => {
       expect(loadPersisted(agentDir)?.order?.openai).toEqual(order);
       await setAuthProfileOrder({ agentDir, provider: "openai", order });
       expect(read()).toEqual(order);
+      await setAuthProfileOrder({ agentDir, provider: "openai", order: null });
+      expect(read()).toEqual([plan]);
     }));
 
   it("canonicalizes every alias-equivalent provider state mutation", () =>

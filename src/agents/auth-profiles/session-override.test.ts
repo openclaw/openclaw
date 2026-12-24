@@ -463,7 +463,7 @@ describe("session auth-profile rotation", () => {
       const agentDir = await prepareMixedAuth(state);
       const order = [OAUTH, API_PRIMARY, API_BACKUP];
       authStoreMocks.state.store.order = { openai: order };
-      authStoreMocks.state.store.orderSource = { openai: JSON.stringify(order) };
+      authStoreMocks.state.store.confirmedOrder = { openai: JSON.stringify(order) };
       configureProviderRoutes(["api-key", "subscription"]);
       authStoreMocks.state.store.usageStats = {
         [API_PRIMARY]: { cooldownUntil: Date.now() + 60_000, cooldownReason: "rate_limit" },

@@ -72,7 +72,7 @@ export const authStore = (profiles: Store["profiles"], order?: Store["order"]): 
   version: 1,
   profiles,
   order,
-  orderSource: order?.openai ? { openai: JSON.stringify(order.openai) } : undefined,
+  confirmedOrder: order?.openai ? { openai: JSON.stringify(order.openai) } : undefined,
 });
 export const oneProfile = (id: string, credential: Store["profiles"][string]) => ({
   [id]: credential,

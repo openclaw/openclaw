@@ -222,14 +222,12 @@ function resolveAuthProfileCandidateOrder(
       signIns.length &&
       candidates.some((id) => store.profiles[id]?.type === "api_key")
     ) {
-      const source =
-        findNormalizedProviderValue(store.orderSource, providerAuthKey) ??
-        findNormalizedProviderValue(store.orderSource, providerKey);
-      if (
-        explicitOrderFromStore
-          ? source !== JSON.stringify(explicitOrder)
-          : source === "config:" + JSON.stringify(explicitOrder)
-      ) {
+      const orders = explicitOrderFromStore ? store.confirmedOrder : store.generatedOrder;
+      const recorded =
+        findNormalizedProviderValue(orders, providerAuthKey) ??
+        findNormalizedProviderValue(orders, providerKey);
+      const matches = recorded === JSON.stringify(explicitOrder);
+      if (explicitOrderFromStore ? !matches : matches) {
         profileIds = signIns;
         pendingKeyOrder = explicitOrder;
       }
