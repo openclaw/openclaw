@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { ensureSqliteLibrarySelected } from "openclaw/plugin-sdk/memory-core-host-engine-knn";
@@ -8,6 +7,7 @@ import type {
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { DatabaseSearchCapabilityUnavailableError } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import type { readTranscriptStatsBatchReadOnlySync } from "openclaw/plugin-sdk/memory-core-host-transcript-stats";
+import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
 import type {
   MemoryOriginReadFilters,
@@ -15,6 +15,7 @@ import type {
 } from "../memory-entry-origins-task.js";
 import type { ForgetIndexReadInput } from "../memory-forget-index-task.js";
 import type { QuotationCandidate } from "../session-quotation-match.js";
+import { searchWorkers } from "./lifecycle.js";
 import type { IndexedMemoryChunk } from "./manager-chunk-writer.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import type {
@@ -54,23 +55,10 @@ const retrieval = new WorkerTaskPool<MemorySearchWorkerInput, MemorySearchWorker
   workerUrl: resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.search),
   workerClass: "reader",
   sharedCompute: true,
+  idleTimeoutMs: MAX_TIMER_TIMEOUT_MS,
+  burstIdleTimeoutMs: 60_000,
 });
-const LONGEST_TIMER_MS = 2_147_483_647;
-const triggerRecallRetrieval = new WorkerTaskPool<
-  MemorySearchWorkerInput,
-  MemorySearchWorkerOutput
->({
-  workerUrl: resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.search),
-  workerClass: "singleton",
-  workerOptions: { resourceLimits: { maxOldGenerationSizeMb: 512 } },
-  sharedCompute: true,
-  idleTimeoutMs: LONGEST_TIMER_MS,
-});
-const triggerRecallScope = new AsyncLocalStorage<true>();
-
-export function runAsTriggerRecall<T>(read: () => Promise<T>): Promise<T> {
-  return triggerRecallScope.run(true, read);
-}
+searchWorkers.retire = () => retrieval.rotate();
 const indexing = new WorkerTaskPool<MemoryIndexTask, MemoryIndexTaskResult>({
   workerUrl: resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.index),
   workerClass: "compute",
@@ -99,8 +87,7 @@ async function runRetrieval<Kind extends MemorySearchWorkerInput["kind"]>(
   description: string,
 ) {
   ensureSqliteLibrarySelected();
-  const pool = triggerRecallScope.getStore() ? triggerRecallRetrieval : retrieval;
-  const result = await pool.run(request, options);
+  const result = await retrieval.run(request, options);
   if (!hasResultKind(result, request.kind)) {
     throw new Error(`Invalid memory ${description} worker result`);
   }

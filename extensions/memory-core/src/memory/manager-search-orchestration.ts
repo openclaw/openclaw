@@ -15,10 +15,11 @@ import {
 import { WorkerTaskError } from "openclaw/plugin-sdk/process-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { uniqueValues } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { resolveActiveMemoryRecallSources } from "./active-memory-session-sources.js";
 import { mergeHybridResults, selectHybridSearchResults } from "./hybrid.js";
 import { tokenizeFtsQuery } from "./keyword-query.js";
-import { runAsTriggerRecall, runMemoryIndexState } from "./manager-cpu-worker-runtime.js";
+import { runMemoryIndexState } from "./manager-cpu-worker-runtime.js";
 import {
   createMemoryEmbeddingOperationError,
   isMemoryEmbeddingOperationError,
@@ -80,18 +81,14 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           }
           return result;
         });
-    const readCandidates = () =>
-      this.searchCandidates(normalizedQuery, {
-        ...opts,
-        maxResults: candidateMaxResults,
-        minScore,
-        onPartialResults: opts?.onPartialResults
-          ? (partial) => opts.onPartialResults?.(partial && selectResults(partial))
-          : undefined,
-      });
-    const results = await (opts?.purpose === "trigger-recall"
-      ? runAsTriggerRecall(readCandidates)
-      : readCandidates());
+    const results = await this.searchCandidates(normalizedQuery, {
+      ...opts,
+      maxResults: candidateMaxResults,
+      minScore,
+      onPartialResults: opts?.onPartialResults
+        ? (partial) => opts.onPartialResults?.(partial && selectResults(partial))
+        : undefined,
+    });
     return selectResults(results);
   }
 
@@ -207,6 +204,12 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         excludedSources.set(row.path, row);
       }
       if (triggerRecall) {
+        await racePromiseWithAbortSignal(
+          this.triggerCandidateRead,
+          opts.signal,
+          (signal) => signal.reason,
+        );
+        assertReadOwner();
         return runMemoryIndexState(
           {
             agentId: this.agentId,

@@ -12,7 +12,6 @@ import {
 import { WorkerTaskError } from "openclaw/plugin-sdk/process-runtime";
 import { scoreExactPathTieForTemporalDecay } from "./hybrid.js";
 import {
-  runAsTriggerRecall,
   runMemoryCuratedCandidates,
   runMemoryKeywordSearch,
   runMemoryRecallMetadata,
@@ -109,11 +108,18 @@ function compareKeywordSearchHits(
 }
 
 export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
+  protected triggerCandidateRead: Promise<void> = Promise.resolve();
+
   async listTriggerCandidates(opts?: {
     limit?: number;
     activeProjectKeys?: string[];
   }): Promise<MemorySearchResult[]> {
-    return await runAsTriggerRecall(() => this.readCuratedMemoryCandidates(opts, false));
+    const read = this.readCuratedMemoryCandidates(opts, false);
+    this.triggerCandidateRead = read.then(
+      () => {},
+      () => {},
+    );
+    return await read;
   }
 
   async listCuratedProjectCandidates(opts: {

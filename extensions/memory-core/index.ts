@@ -34,7 +34,11 @@ import {
   type MemoryToolContract,
   type MemoryToolOptions,
 } from "./src/memory-tool-contract.js";
-import { prepareMemoryManagerReload, retainMemoryIndexingAgents } from "./src/memory/lifecycle.js";
+import {
+  prepareMemoryManagerReload,
+  retainMemoryIndexingAgents,
+  searchWorkers,
+} from "./src/memory/lifecycle.js";
 import { closeAllMemorySearchManagers } from "./src/memory/manager-runtime-loader.js";
 import type { MemoryCoreRuntimeHost } from "./src/memory/runtime-host.js";
 import { registerSessionBackfillGatewayMethods } from "./src/session-backfill-gateway.js";
@@ -337,6 +341,7 @@ export default definePluginEntry({
       });
       await stopIndex(async () => {
         const result = await retirement.drain();
+        await searchWorkers.retire?.();
         if (result?.errors.length) {
           throw new AggregateError(result.errors, "Memory manager disposal failed");
         }
