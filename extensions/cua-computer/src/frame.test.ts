@@ -26,30 +26,34 @@ describe("issued desktop coordinate frames", () => {
     expect(() => verifyFrame(state, first, current, 100)).toThrow("COMPUTER_STALE_FRAME");
   });
 
-  it.each(["generation", "geometry", "unknown", "reference width"])(
-    "invalidates every issued mapping after %s changes",
+  it("keeps valid mappings when a request uses an unknown ID or wrong width", () => {
+    const state: CuaFrameState = { generation: "one" };
+    const small = issueFrame(state, geometry, capture(100));
+    const large = issueFrame(state, geometry, capture(200));
+    expect(() => verifyFrame(state, "unissued", current, 200)).toThrow("COMPUTER_STALE_FRAME");
+    expect(() => verifyFrame(state, large, current, 201)).toThrow("COMPUTER_STALE_FRAME");
+    expect(verifyFrame(state, small, current, 100).id).toBe(small);
+    expect(verifyFrame(state, large, current, 200).id).toBe(large);
+  });
+
+  it.each(["generation", "geometry", "live resize", "resize with unknown ID"])(
+    "invalidates previous mappings on %s",
     (cause) => {
       const state: CuaFrameState = { generation: "one" };
       const small = issueFrame(state, geometry, capture(100));
       const large = issueFrame(state, geometry, capture(200));
       if (cause === "generation") {
         adoptGeneration(state, "two");
-      }
-      if (cause === "geometry") {
+      } else if (cause === "geometry") {
         issueFrame(state, { ...geometry, screenWidth: 1001 }, capture(200));
-      }
-      if (cause === "unknown" || cause === "reference width") {
-        expect(() =>
-          verifyFrame(
-            state,
-            cause === "unknown" ? "unissued" : large,
-            current,
-            cause === "unknown" ? 200 : 201,
-          ),
-        ).toThrow("COMPUTER_STALE_FRAME");
+      } else {
+        const id = cause === "live resize" ? large : "unissued";
+        expect(() => verifyFrame(state, id, { ...current, width: 1001 }, 200)).toThrow(
+          "COMPUTER_STALE_FRAME",
+        );
       }
       expect(() => verifyFrame(state, small, current, 100)).toThrow("COMPUTER_STALE_FRAME");
-      expect(state.frames).toBeUndefined();
+      expect(() => verifyFrame(state, large, current, 200)).toThrow("COMPUTER_STALE_FRAME");
     },
   );
 });

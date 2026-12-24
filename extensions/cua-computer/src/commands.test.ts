@@ -1128,6 +1128,19 @@ describe("agent and viewer coordinate frames", () => {
         y: 10,
       }),
     );
+    await expect(
+      act.handle(
+        JSON.stringify({
+          executionId,
+          action: "left_click",
+          displayFrameId: agent.displayFrameId,
+          refWidth: 51,
+          x: 10,
+          y: 10,
+        }),
+      ),
+    ).rejects.toThrow("COMPUTER_STALE_FRAME");
+    expect(click).toHaveBeenCalledOnce();
     await viewer.act(
       {
         action: "left_click",

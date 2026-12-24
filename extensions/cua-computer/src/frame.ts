@@ -380,20 +380,21 @@ export function verifyFrame(
   refWidth: number | undefined,
 ): CuaLastFrame {
   const frame = echoedId ? state.frames?.get(echoedId) : undefined;
-  if (!frame) {
-    invalidateDesktopFrames(state);
-    throw staleFrame("the coordinate frame is missing or no longer current");
-  }
-  const geometryMatches =
-    currentScreenSize.width === frame.geometry.width &&
-    currentScreenSize.height === frame.geometry.height &&
-    currentScreenSize.scaleFactor === frame.geometry.scaleFactor;
-  if (!geometryMatches) {
+  // All retained frames share one display geometry, even when the caller sends an unknown ID.
+  const geometry = frame?.geometry ?? state.frames?.values().next().value?.geometry;
+  if (
+    geometry &&
+    (currentScreenSize.width !== geometry.width ||
+      currentScreenSize.height !== geometry.height ||
+      currentScreenSize.scaleFactor !== geometry.scaleFactor)
+  ) {
     invalidateDesktopFrames(state);
     throw staleFrame("the primary display geometry changed");
   }
+  if (!frame) {
+    throw staleFrame("the coordinate frame is missing or no longer current");
+  }
   if (refWidth !== frame.referenceWidth && refWidth !== frame.deliveredWidth) {
-    invalidateDesktopFrames(state);
     throw staleFrame("the coordinate reference width changed");
   }
   return frame;
