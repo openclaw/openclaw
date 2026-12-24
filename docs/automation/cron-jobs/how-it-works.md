@@ -61,7 +61,7 @@ If you drive `openclaw agent` from system cron or another external scheduler, ad
     | Command, script, event, or process-exit job, or delivery may have started | It is not retried. History shows it as interrupted with delivery **Unknown**.                                |
     | Manual run                                                               | It is not retried. The job's next scheduled run is kept.                                                     |
 
-    Check history and the recipient before you retry an interrupted run yourself.
+    Changing the task, its execution account, or other execution settings cancels a pending restart retry. Editing the display name or description keeps the retry. Check history and the recipient before you retry an interrupted run yourself.
 
     Stopping a running isolated job, or deleting or resetting its session, cancels the run. It is recorded as an error with no alert or retry. A recurring job keeps its next run; a one-shot ends.
 

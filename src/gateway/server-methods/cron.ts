@@ -443,6 +443,8 @@ export const cronHandlers: GatewayRequestHandlers = {
     let deliveryPreview: CronDeliveryPreview | undefined;
     let acceptingPendingOwner = false;
     let preservingOwnAccount = false;
+    const applyCallerToolPolicyAfterAccess =
+      callerScope !== undefined && !callerScope.manageAll && !personalEdit;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(human, jobToUpdate, acceptingOwner);
       if (useOwnAccount && !human.canReplaceAccount(jobToUpdate)) {
@@ -484,7 +486,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         patch: definitionPatch,
         lastChannel: await context.cron.resolveLastDeliveryChannel?.(jobToUpdate, definitionPatch),
         adoptPersonalOwner,
-        toolOptions: personalEdit ? toolOptions : undefined,
+        toolOptions: useOwnAccount || applyCallerToolPolicyAfterAccess ? undefined : toolOptions,
       });
       if (useOwnAccount) {
         assertCronOwnerAccountReplacementSupported(jobToUpdate);
@@ -567,7 +569,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       if (refusal) {
         throw new TypeError(refusal);
       }
-      if (!useOwnAccount && !personalEdit && toolOptions) {
+      if (applyCallerToolPolicyAfterAccess && toolOptions) {
         applyJobPatch(nextJob, definitionPatch, {
           ...toolOptions,
           defaultAgentId: context.cron.getDefaultAgentId(),
@@ -840,12 +842,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         (currentJob.requiresOperatorSource
           ? scriptExecutionChanged
           : creatorScope ||
-            (!sealed &&
-              (patch.enabled === true ||
-                (nextJob.payload.kind === "script" || nextJob.trigger !== undefined
-                  ? scriptExecutionChanged
-                  : operatorSourceExecutionRevision !==
-                    resolveCronOperatorExecutionRevision(currentJob)))) ||
+            (!sealed && (patch.enabled === true || executionChanged)) ||
             (sealed && sealed.executionRevision !== operatorSourceExecutionRevision) ||
             (sourceBound &&
               (patch.enabled === true ||
@@ -880,6 +877,12 @@ export const cronHandlers: GatewayRequestHandlers = {
             captureIndependentOperatorSource:
               takingOwnership ||
               acceptingPendingOwner ||
+              (!sealed &&
+                executionChanged &&
+                callerScope?.manageAll &&
+                !creatorScope &&
+                currentJob.ownerProfileId &&
+                inheritedSignIn?.profileId === currentJob.ownerProfileId) ||
               (personalEdit &&
                 !currentJob.owner?.sessionKey &&
                 client?.internal?.operatorRunAuthority?.recoverySnapshot)

@@ -67,6 +67,7 @@ let legacyWitness = "";
 const legacyModels: unknown[] = [];
 const chatEditJobId = "legacy-chat-edit";
 const memberRecoveryJobId = "member-account-recovery";
+const endedMemberSignInJobId = "ended-member-sign-in";
 const chatEditRequest = "Change the morning garden reminder to check the soil first.";
 const chatEditPrompt = "Check the soil before watering.";
 const chatEditOriginalPrompt = "Check the water level in the garden.";
@@ -394,6 +395,31 @@ const suite = createControlUiE2eSuite({
             executionRevision: resolveCronOperatorExecutionRevision(memberRecovery),
           };
           jobs.push(memberRecovery);
+          const endedMemberSignIn: CronStoredJob = {
+            ...memberRecovery,
+            id: endedMemberSignInJobId,
+            name: "Reminder with an ended sign-in",
+            payload: {
+              kind: "agentTurn",
+              message: handoffPrompt,
+              model: "handoff/echo",
+              toolsAllow: [],
+            },
+          };
+          endedMemberSignIn.operatorSource = {
+            source: {
+              version: 1,
+              kind: "gateway",
+              agentId: "main",
+              sourceRunId: "ended-member-sign-in",
+              snapshot: operatorRecoverySnapshotFixture(profiles[1]!, "ended-member-sign-in", {
+                scopes: ["operator.read", "operator.write"],
+                device: { deviceId: "removed-member-device", key: "a".repeat(64) },
+              }),
+            },
+            executionRevision: resolveCronOperatorExecutionRevision(endedMemberSignIn),
+          };
+          jobs.push(endedMemberSignIn);
           await saveCronStore(instance.state.statePath("cron", "jobs.json"), { version: 1, jobs });
         } finally {
           closeOpenClawStateDatabaseForTest();
@@ -750,6 +776,22 @@ suite.define(() => {
     const prompt = member.locator("#cron-payload-text");
     await prompt.waitFor();
     const before = await rpc<CronJob>(member, "cron.get", { id: memberRecoveryJobId });
+    const model = member.locator("[data-chat-model-select]");
+    await expect.poll(() => model.textContent()).toContain("handoff/echo · Saved personal account");
+    const modelBounds = await model.boundingBox();
+    for (const control of [
+      member.locator('[data-test-id="cron-schedule-frequency"]'),
+      member.locator(".cron-editor-schedule .cron-tray-pair"),
+    ]) {
+      const schedule = await control.boundingBox();
+      expect(
+        schedule &&
+          modelBounds &&
+          (schedule.y + schedule.height <= modelBounds.y ||
+            modelBounds.y + modelBounds.height <= schedule.y ||
+            schedule.x + schedule.width <= modelBounds.x),
+      ).toBe(true);
+    }
     const requestsBefore = handoffRequests.length;
     const revised = handoffPrompt + " Report the member’s findings.";
     await prompt.fill(revised);
@@ -792,6 +834,39 @@ suite.define(() => {
     await runNow.waitFor();
     await runNow.click();
     await expect.poll(() => handoffRequests.slice(requestsBefore)).toEqual(["Alice Owner"]);
+  });
+
+  it("offers the member recovery action for their own ended sign-in", async () => {
+    const c = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const member = await c.newPage();
+    await member.goto(
+      new URL("automations?job=" + endedMemberSignInJobId + "&tab=settings", urls[1]).toString(),
+    );
+    await waitForControlUiGatewayReady(member);
+    const account = member.locator('[data-test-id="cron-save-own-account"]');
+    await account.waitFor();
+    const before = await rpc<CronJob>(member, "cron.get", { id: endedMemberSignInJobId });
+    expect(before).toMatchObject({
+      ownerProfileId: profiles[1],
+      enabled: false,
+      canUseOwnAccount: true,
+    });
+    const requestsBefore = handoffRequests.length;
+    await account.click();
+    await expect
+      .poll(
+        async () =>
+          (await rpc<CronJob>(member, "cron.get", { id: endedMemberSignInJobId })).canUseOwnAccount,
+      )
+      .toBe(false);
+    const saved = await rpc<CronJob>(member, "cron.get", { id: endedMemberSignInJobId });
+    expect(saved).toMatchObject({
+      ownerProfileId: profiles[1],
+      enabled: false,
+      schedule: before.schedule,
+      payload: before.payload,
+    });
+    expect(handoffRequests).toHaveLength(requestsBefore);
   });
 
   it("explains and recovers a paused host command assigned to a member", async () => {
@@ -1089,13 +1164,9 @@ suite.define(() => {
           expect(saved.sessionTarget).toBe("session:" + legacyRunKey);
           expect(saved.scheduledToolPolicy).toEqual({ version: 1, mode: "trusted" });
           expect(saved.toolsAllowProvenance).toBeUndefined();
-          if (id === "legacy-ui-edit") {
-            expect(saved.operatorSource).toMatchObject({
-              source: { kind: "gateway", snapshot: { profileId: profiles[0] } },
-            });
-          } else {
-            expect(saved.operatorSource).toBeUndefined();
-          }
+          expect(saved.operatorSource).toMatchObject({
+            source: { kind: "gateway", snapshot: { profileId: profiles[0] } },
+          });
         }
       } finally {
         closeOpenClawStateDatabaseForTest();

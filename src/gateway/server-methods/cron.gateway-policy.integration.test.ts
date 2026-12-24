@@ -1124,42 +1124,65 @@ it("finishes an admitted cron retarget after role access changes and refuses the
     { scenario: "minimal", prepareProfileCatalog: true },
     async (state) => {
       const cfg = rolePolicyConfig();
+      const email = "retarget-writer@example.test";
+      const scopes: GatewayOperatorRoleDefinition["scopes"] = ["operator.read", "operator.write"];
+      expectDefined(cfg.gateway, "Gateway config").auth = {
+        mode: "trusted-proxy",
+        identityScopes: { [email]: scopes },
+        trustedProxy: { userHeader: "x-fixture-user", allowUsers: [email] },
+      };
       await state.writeConfig(cfg);
       setRuntimeConfigSnapshot(cfg);
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-      const client = roleClient("write", "retarget-writer");
-      const profileId = expectDefined(client.authenticatedUserProfile, "writer").profileId;
-      const { cron, invoke, readJobs, scheduler } = createPolicyFixture(
+      const profileId = expectDefined(
+        roleClient("write", "retarget-writer").authenticatedUserProfile,
+        "writer",
+      ).profileId;
+      const { cron, context, readJobs, scheduler } = createPolicyFixture(
         state.path("cron", "jobs.json"),
       );
       try {
+        const readConfig = context.getRuntimeConfig;
+        const { client } = await recoveryFixture(state.stateDir, profileId, {
+          config: cfg,
+          context,
+          tokenlessDevice: true,
+          trustedProxyUser: email,
+          scopes,
+        });
+        context.getRuntimeConfig = readConfig;
+        client.internal = { ...client.internal, operatorAccessAuthority: null };
+        using device = {
+          ...captureGatewayDeviceRevocation(context, { role: "operator" }, () => true),
+          [Symbol.dispose]() {
+            this.release();
+          },
+        };
         const job = await cron.add(jobInput, {
           createdActor: { type: "human", source: "profile", id: profileId },
         });
+        const retarget = (sessionKey: string) =>
+          dispatchGatewayRequestInProcess(
+            "cron.update",
+            { id: job.id, patch: { sessionKey } },
+            { client, context, hasCurrentClientAuthority: device.isCurrent },
+          );
         const update = cron.updateWithPrecondition.bind(cron);
         vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce(async (...args) => {
-          setRuntimeConfigSnapshot(rolePolicyConfig(["other"]));
+          setRuntimeConfigSnapshot({
+            ...cfg,
+            gateway: { ...cfg.gateway, roles: rolePolicyConfig(["other"]).gateway?.roles },
+          });
           return update(...args);
         });
-        const first = await invoke(
-          "cron.update",
-          { id: job.id, patch: { sessionKey: "agent:main:admitted-target" } },
-          undefined,
-          undefined,
-          client,
-        );
-        expect(first[0], first[2]?.message).toBe(true);
-        expect((await readJobs()).jobs.find((entry) => entry.id === job.id)?.sessionKey).toBe(
-          "agent:main:admitted-target",
-        );
-        const next = await invoke(
-          "cron.update",
-          { id: job.id, patch: { sessionKey: "agent:main:next-target" } },
-          undefined,
-          undefined,
-          client,
-        );
-        expect(next[0]).toBe(false);
+        await expect(retarget("agent:main:admitted-target")).resolves.toMatchObject({
+          sessionKey: "agent:main:admitted-target",
+        });
+        expect((await readJobs()).jobs.find((entry) => entry.id === job.id)).toMatchObject({
+          sessionKey: "agent:main:admitted-target",
+          operatorSource: { source: { snapshot: { profileId } } },
+        });
+        await expect(retarget("agent:main:next-target")).rejects.toThrow();
         expect((await readJobs()).jobs.find((entry) => entry.id === job.id)?.sessionKey).toBe(
           "agent:main:admitted-target",
         );
@@ -1703,6 +1726,99 @@ it.each(["current", "merged"] as const)(
     });
   },
 );
+
+it("requires owner authorization to change an unsigned script’s executable name", async () => {
+  await withSharedOwner(async ({ cron, rpc, tokenAdmin, context, stateDir, readJobs }) => {
+    const profileId = expectDefined(
+      profileWriter("unsigned-script-owner").authenticatedUserProfile,
+      "script owner",
+    ).profileId;
+    const { id } = await cron.add(
+      { ...jobInput, payload: { kind: "script", script: "return {}", toolsAllow: [] } },
+      { createdActor: profileActor(profileId) },
+    );
+    await rpc(tokenAdmin, { id, patch: { displayName: "New visible label" } });
+    const before = await readJobs();
+    const request = { id, patch: { name: "Different wake instructions" } };
+    await expect(rpc(tokenAdmin, request)).rejects.toThrow("original requester");
+    expect(await readJobs()).toEqual(before);
+    const { client } = await recoveryFixture(stateDir, profileId, {
+      context,
+      config: context.getRuntimeConfig(),
+      scopes: ["operator.read", "operator.write"],
+    });
+    client.internal = {
+      ...client.internal,
+      authenticatedControlUi: true,
+      operatorAccessAuthority: null,
+    };
+    await rpc(client, request);
+    expect((await readJobs()).jobs.find((job) => job.id === id)).toMatchObject({
+      name: request.patch.name,
+      operatorSource: { source: { snapshot: { profileId } } },
+    });
+  });
+});
+
+it("offers account recovery only after a member’s saved device sign-in ends", async () => {
+  await withSharedOwner(async ({ cron, rpc, source, context, stateDir, readJobs }) => {
+    const profileId = expectDefined(
+      profileWriter("revoked-recovery-owner").authenticatedUserProfile,
+      "owner",
+    ).profileId;
+    const signIn = {
+      context,
+      config: context.getRuntimeConfig(),
+      scopes: ["operator.read", "operator.write"],
+    };
+    const { snapshot } = await recoveryFixture(stateDir, profileId, {
+      ...signIn,
+      device: pairedOperator(),
+      sessionKey: "agent:main:old-member-device",
+    });
+    const { id } = await cron.add(jobInput, ownedBy(profileId, { ...source, snapshot }));
+    const { client } = await recoveryFixture(stateDir, profileId, {
+      ...signIn,
+      sessionKey: "agent:main:new-member-sign-in",
+    });
+    client.internal = {
+      ...client.internal,
+      authenticatedControlUi: true,
+      operatorAccessAuthority: null,
+    };
+    client.connect = { ...client.connect, caps: [GATEWAY_CLIENT_CAPS.CRON_ACCOUNT_ELIGIBILITY] };
+    const expectEligibility = async (canUseOwnAccount: boolean) => {
+      await expect(rpc(client, { id }, "cron.get")).resolves.toMatchObject({ canUseOwnAccount });
+      await expect(rpc(client, { includeDisabled: true }, "cron.list")).resolves.toMatchObject({
+        jobs: expect.arrayContaining([expect.objectContaining({ id, canUseOwnAccount })]),
+      });
+    };
+    await expectEligibility(false);
+    persistDevices(stateDir, [], "paired");
+    await expectEligibility(true);
+    const before = expectDefined(
+      (await readJobs()).jobs.find((job) => job.id === id),
+      "automation",
+    );
+    await rpc(client, {
+      id,
+      expectedConfigRevision: resolveCronJobConfigRevision(before),
+      executionAccount: "self",
+      patch: {},
+    });
+    const saved = expectDefined(
+      (await readJobs()).jobs.find((job) => job.id === id),
+      "recovered automation",
+    );
+    expect(saved).toMatchObject({
+      enabled: false,
+      ownerProfileId: profileId,
+      operatorSource: { source: { kind: "gateway", snapshot: { profileId } } },
+    });
+    expect(saved.operatorSource?.source.snapshot.device).toBeUndefined();
+    await expectEligibility(false);
+  });
+});
 
 it("preserves an already-current administrator’s app grant on a control-only account save", async () => {
   await withSharedOwner(async ({ cron, rpc, admin, source, readJobs }) => {

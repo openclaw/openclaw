@@ -49,6 +49,25 @@ describe("chat model controls", () => {
     );
   });
 
+  it("shows a readable label for an unlisted model pinned to a personal account", async () => {
+    const pin =
+      "personal:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222";
+    const model = "fixture/reminder@" + pin;
+    const container = await renderModelControls(
+      headerState([{ id: "reminder", provider: "fixture", name: "Reminder" }]),
+      {
+        modelOverrides: { main: model },
+        selectedSession: undefined,
+      },
+    );
+    const trigger = container.querySelector("[data-chat-model-select]");
+    expect(trigger?.textContent).toContain("fixture/reminder · Saved personal account");
+    expect(trigger?.getAttribute("aria-label")).not.toContain(pin);
+    const current = container.querySelector(`[data-chat-model-option="${model}"]`);
+    expect(current?.textContent).toContain("fixture/reminder · Saved personal account");
+    expect(current?.textContent).not.toContain(pin);
+  });
+
   it("preserves a catalog failure even with pending provider metadata", async () => {
     const container = await renderModelControls(headerState([]), {
       modelCatalogState: { hasSnapshot: true, status: "error", pendingProviders: ["example"] },

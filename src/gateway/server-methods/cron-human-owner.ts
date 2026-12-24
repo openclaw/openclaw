@@ -28,6 +28,7 @@ import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { prepareUserProfileSelectionAuthority } from "../../state/user-channel-identity-operations.js";
 import { readResidentUserProfileId } from "../../state/user-profile-list.js";
+import { readCronSourceRefusal } from "../cron-operator-source.js";
 import { resolveOpenClawIdOwnerProfile } from "../openclaw-id/owner-account.js";
 import { sameScheduleLineage } from "../openclaw-id/schedule-lineage.js";
 import {
@@ -136,10 +137,11 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
       client?.connect?.caps,
       GATEWAY_CLIENT_CAPS.CRON_ACCOUNT_ELIGIBILITY,
     ),
-    canUseOwnAccount: (job: CronStoredJob) =>
+    canUseOwnAccount: (job: CronStoredJob, needsRecovery = false) =>
       canReplaceAccount(job) &&
       resolveCronOwnerAccountReplacementRefusal(job) === undefined &&
       (admin ||
+        needsRecovery ||
         job.ownerProfileId !== owner?.profileId ||
         (job.operatorSource !== undefined &&
           job.operatorSource.source.snapshot.profileId !== owner?.profileId) ||
@@ -176,26 +178,67 @@ export async function prepareCronAccountViewer(options: GatewayRequestHandlerOpt
   if (!prepared) {
     return undefined;
   }
+  const currentSource = (job: CronStoredJob) => {
+    try {
+      if (prepared.authority.signal?.aborted || !human.owns(job)) {
+        return undefined;
+      }
+      return captureScheduledOperatorSource({
+        authority: prepared.authority,
+        agentId: resolveCronJobEffectiveAgentId(job, options.context.cron.getDefaultAgentId()),
+        sourceRunId: "cron-account-view",
+        independent: true,
+      });
+    } catch {
+      return undefined;
+    }
+  };
+  const checked = new Map<string, boolean>();
+  const assertCurrent = () => {
+    prepared.authority.signal?.throwIfAborted();
+    options.signal?.throwIfAborted();
+    if (options.hasCurrentClientAuthority?.() === false) {
+      throw new Error("Cron account viewer authority closed");
+    }
+  };
   return {
     release: prepared.release,
-    usesCurrentAccount(job: CronStoredJob) {
-      try {
-        if (prepared.authority.signal?.aborted || !human.owns(job)) {
-          return false;
-        }
-        return cronJobUsesCurrentOwnerAccount(
-          job,
-          captureScheduledOperatorSource({
-            authority: prepared.authority,
-            agentId: resolveCronJobEffectiveAgentId(job, options.context.cron.getDefaultAgentId()),
-            sourceRunId: "cron-account-view",
-            independent: true,
-          }),
-        );
-      } catch {
-        return false;
-      }
-    },
+    prepare: human.admin
+      ? undefined
+      : async (jobs: readonly CronStoredJob[]) => {
+          for (const job of jobs) {
+            const snapshot = job.operatorSource?.source.snapshot;
+            if (!snapshot || human.canUseOwnAccount(job) || !human.canUseOwnAccount(job, true)) {
+              continue;
+            }
+            const fresh = currentSource(job);
+            if (!fresh || isDeepStrictEqual(snapshot, fresh.snapshot)) {
+              continue;
+            }
+            const key = JSON.stringify(snapshot);
+            if (!checked.has(key)) {
+              try {
+                const refusal = await readCronSourceRefusal({
+                  snapshot,
+                  context: options.context,
+                  assertCurrent,
+                });
+                checked.set(
+                  key,
+                  refusal !== undefined && refusal.refusal !== "access-check-unavailable",
+                );
+              } catch {
+                assertCurrent();
+                checked.set(key, false);
+              }
+            }
+          }
+        },
+    needsRecovery: (job: CronStoredJob) =>
+      job.operatorSource !== undefined &&
+      checked.get(JSON.stringify(job.operatorSource.source.snapshot)) === true,
+    usesCurrentAccount: (job: CronStoredJob) =>
+      cronJobUsesCurrentOwnerAccount(job, currentSource(job)),
   };
 }
 
@@ -210,7 +253,11 @@ export function cronViewerAccess(
   const current =
     job && job.id === view.id && job.ownerProfileId === view.ownerProfileId ? job : undefined;
   const canManage = Boolean(current && human.canManage(current));
-  const eligible = Boolean(current && human.supportsOwnAccount && human.canUseOwnAccount(current));
+  const eligible = Boolean(
+    current &&
+    human.supportsOwnAccount &&
+    human.canUseOwnAccount(current, accountViewer?.needsRecovery(current)),
+  );
   const currentRevision =
     current &&
     (eligible ||

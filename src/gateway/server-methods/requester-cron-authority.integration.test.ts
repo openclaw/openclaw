@@ -36,6 +36,7 @@ import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-wo
 import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import { captureAgentTurnPrincipal } from "../agent-turn/principal.js";
+import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import { revokeMcpLoopbackClientGrant } from "../mcp-grant-store.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "../mcp-http.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
@@ -624,12 +625,18 @@ describe("automation stream exec policy at persistence", () => {
         "live stream requester",
       );
       using _ = { [Symbol.dispose]: liveRequester.release };
+      using device = {
+        ...captureGatewayDeviceRevocation(fixture.context, { role: "operator" }, () => true),
+        [Symbol.dispose]() {
+          this.release();
+        },
+      };
       const rpc = <T>(method: string, params: unknown) =>
         withoutGatewayToolCallerIdentity(() =>
           dispatchGatewayRequestInProcess<T>(method, params, {
             client: operator,
             context: fixture.context,
-            hasCurrentClientAuthority: () => true,
+            hasCurrentClientAuthority: device.isCurrent,
           }),
         );
       const setPolicy = async (security: "full" | "deny", ask: "off" | "always") => {
@@ -671,6 +678,11 @@ describe("automation stream exec policy at persistence", () => {
               enabled: false,
             })
           : undefined;
+      if (stored) {
+        expect(
+          fixture.context.cron.getJob(stored.id)?.operatorSource?.source.snapshot.profileId,
+        ).toBe(owner.id);
+      }
       const exercise: RequesterRun<void> = async (_identity, admitted, creator) => {
         bindGatewayContextResolver(admitted, () => fixture.context);
         let pending: Promise<{ ok: boolean; error?: unknown }> | undefined;

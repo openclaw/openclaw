@@ -5,11 +5,13 @@ import {
   sessionCreatorProfileId,
   sessionIsolationProfileId,
 } from "../../config/sessions/session-entry-provenance.js";
+import { AutomationEditError } from "../../gateway/operator-refusal.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronDeclarationOwnedBy } from "../declaration-owner.js";
+import { resolveScheduledRequester } from "../execution-context.js";
 import {
   assertCronOwnerAccountReplacementSupported,
   clearCronOwnerAccountPins,
@@ -575,12 +577,22 @@ export function planCronJobMutation(
     ) {
       delete nextJob.systemEventAccount;
     }
+    const previousAuthorityJob =
+      previousJob && options.bindSourceConversation
+        ? {
+            ...previousJob,
+            sourceConversation: nextJob.sourceConversation,
+            ...(previousJob.runtimeAuthority && !nextJob.runtimeAuthority && !options.captured
+              ? {
+                  runtimeAuthority: undefined,
+                  runtimeAuthorityRecoveryRequired: nextJob.runtimeAuthorityRecoveryRequired,
+                }
+              : {}),
+          }
+        : previousJob;
     reconcileCronChannelRequesterAuthority({
       job: nextJob,
-      previousJob:
-        previousJob && options.bindSourceConversation
-          ? { ...previousJob, sourceConversation: nextJob.sourceConversation }
-          : previousJob,
+      previousJob: previousAuthorityJob,
       toolsAllowProvenance: options.toolsAllowProvenance,
       reauthorize: mutation.kind === "add" || explicitlyMutatesToolsAllow,
       reauthorizeCallerOrigin: mutation.kind === "update" && explicitlyMutatesToolsAllow,
@@ -661,7 +673,9 @@ export function planCronJobMutation(
           acceptingPendingOwner ||
           (previousJob?.openClawIdSuspension && options.reauthorizeOpenClawId)
             ? undefined
-            : previousJob,
+            : previousJob?.operatorSource
+              ? previousJob
+              : previousAuthorityJob,
         captured: options.operatorSource,
         capturedFresh: mutation.kind === "add" || options.operatorSourceCaptured === true,
         directGatewayCapture: options.directGatewayCapture,
@@ -777,6 +791,18 @@ export function planCronJobMutation(
       throw new TypeError(
         "Re-enable this stream from an authenticated turn before editing its source.",
       );
+    }
+    if (
+      previousAuthorityJob &&
+      !changedOwner &&
+      !previousAuthorityJob.operatorSource &&
+      !nextJob.operatorSource &&
+      !nextJob.ownerTransferPending &&
+      !nextJob.requiresOperatorSource &&
+      resolveScheduledRequester(nextJob).kind === "profile" &&
+      resolveCronExecutionChanges(previousAuthorityJob, nextJob, defaultAgentId).executionChanged
+    ) {
+      throw new AutomationEditError("requester");
     }
     reconcileCronRuntimeRequesterAuthority({
       job: nextJob,

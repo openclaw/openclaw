@@ -227,6 +227,9 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
       method === "cron.get" ? await prepareCronAccountViewer(options) : undefined;
     try {
       const loaded = await context.cron.readJob(jobId);
+      if (loaded) {
+        await accountViewer?.prepare?.([loaded]);
+      }
       const prepareVisibility = scope.checkVisibility && visibilityRead.resolve() !== undefined;
       if (prepareVisibility) {
         await visibilityRead.prepare();

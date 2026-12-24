@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import {
   bindCronManagementGrant,
   runWithCronCreatorAuthorityCapability,
@@ -33,7 +34,10 @@ import {
   revokeCronCreatorAuthorityRunScope,
 } from "../cron-creator-authority-grant.js";
 import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
-import { gatewayConnect } from "../server/client-fixtures.test-support.js";
+import {
+  gatewayConnect,
+  operatorRecoverySnapshotFixture,
+} from "../server/client-fixtures.test-support.js";
 import { cronJobMatchesDeclarationScope, readCronCallerScope } from "./cron-caller-scope.js";
 import { createReadService } from "./cron-read.test-support.js";
 import {
@@ -397,6 +401,21 @@ describe("cron ownership access matrix", () => {
       context.cron.updateWithPrecondition.mockImplementation((...args) =>
         cron.updateWithPrecondition(...args),
       );
+      const principal = {
+        kind: "owner" as const,
+        peerKey: `iroh:${"ae".repeat(32)}`,
+        authority: { clawId: "schedule", rootPub: "owner-root", listedSeq: 1 },
+      };
+      const signedOwner = createTestOperatorAuthority({
+        profileId: "gateway-owner",
+        scopes: ["operator.admin"],
+        openclawIdPrincipal: principal,
+        recoverySnapshot: operatorRecoverySnapshotFixture("gateway-owner", "owner-chat-edit", {
+          scopes: ["operator.admin"],
+          openclawIdPrincipal: principal,
+        }),
+      });
+      let useOwnerAccount = false;
       using _ = vi
         .spyOn(gatewayModule, "callGatewayTool")
         .mockImplementation(async (method, _opts, params) => {
@@ -404,6 +423,7 @@ describe("cron ownership access matrix", () => {
           const client: GatewayClient = {
             connect: gatewayConnect(undefined, { id: "test", mode: "test" }),
             internal: {
+              ...(useOwnerAccount ? { operatorRunAuthority: signedOwner } : {}),
               agentRuntimeIdentity: {
                 ...identity,
                 cronToolsAllowCapture: caller.cronToolsAllowCapture,
@@ -447,6 +467,13 @@ describe("cron ownership access matrix", () => {
                 },
               };
       await tool.execute("get", { action: "get", jobId: seeded.id });
+      if (scenario !== "metadata-local") {
+        await expect(
+          tool.execute("unsigned-update", { action: "update", jobId: seeded.id, job: patch }),
+        ).rejects.toThrow("original requester");
+        expect((await loadCronStore(storePath)).jobs[0]?.payload).toEqual(seeded.payload);
+        useOwnerAccount = true;
+      }
       await tool.execute("update", { action: "update", jobId: seeded.id, job: patch });
       const stored = (await loadCronStore(storePath)).jobs[0]!;
       const admissionSource = resolveCronRunAdmissionSource(stored);
@@ -470,6 +497,9 @@ describe("cron ownership access matrix", () => {
       expect(stored.owner).toBeUndefined();
       expect(stored.ownerProfileId).toBe(seeded.ownerProfileId);
       expect(stored.createdActor).toEqual(seeded.createdActor);
+      expect(stored.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(
+        useOwnerAccount ? principal : undefined,
+      );
       expect(stored.sessionTarget).toBe(seeded.sessionTarget);
       expect(stored.scheduledToolPolicy).toEqual(seeded.scheduledToolPolicy);
     });

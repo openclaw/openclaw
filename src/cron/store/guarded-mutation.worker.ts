@@ -35,6 +35,7 @@ import {
 } from "../execution-error-constants.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
+import { cronJobNameEntersPrompt } from "../service/jobs-tool-policy.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
@@ -217,7 +218,7 @@ function reconcileChangedCronRuns(
         revision ===
           resolveCronJobConfigRevision({
             ...current,
-            name: previous.name,
+            name: cronJobNameEntersPrompt(current) ? current.name : previous.name,
             displayName: previous.displayName,
             description: previous.description,
           })

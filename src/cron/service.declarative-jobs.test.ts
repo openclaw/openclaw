@@ -590,7 +590,24 @@ it("keeps the first creator across declaration convergence and restart", async (
     skillLibrarySelections: [],
   });
   expectUpdate(converged, created.id, provenance);
-  await writer.update(created.id, { sessionKey: "agent:ops:other" });
+  const retarget = { sessionKey: "agent:ops:other" };
+  await expect(writer.update(created.id, retarget)).rejects.toThrow("original requester");
+  await writer.update(created.id, retarget, {
+    operatorSource: {
+      version: 1,
+      kind: "gateway",
+      agentId: "ops",
+      sourceRunId: "creator-retarget",
+      snapshot: operatorRecoverySnapshotFixture("profile-ada", "creator", {
+        scopes: ["operator.write"],
+      }),
+    },
+    operatorSourceCaptured: true,
+    operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+      ...(await storedJob(storePath, created.id)),
+      ...retarget,
+    }),
+  });
   writer.stop();
   const reader = createCronService(storePath, false);
   await expect(reader.readJob(created.id)).resolves.toMatchObject({

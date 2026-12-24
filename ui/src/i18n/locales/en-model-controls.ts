@@ -10,6 +10,7 @@ const enModelControls = {
       nativeLogin: "Native login",
       default: "Default",
       defaultModel: "Default model",
+      savedPersonalAccountModel: "{model} · Saved personal account",
       decisionLabel: "Decision model",
       decisionDisabled: "Disabled",
       decisionInherit: "Use global default · {model}",

@@ -94,7 +94,7 @@ describe("scheduled tool policy provenance", () => {
       const created = await add(state, input, {
         createdActor: { type: "human", source: "profile", id: "owner" },
       });
-      const mutate = async (profileId: string, message?: string) => {
+      const mutate = async (profileId: string | undefined, message?: string) => {
         const patch = {
           displayName: "Updated label",
           ...(message ? { payload: { kind: "agentTurn" as const, message } } : {}),
@@ -102,8 +102,8 @@ describe("scheduled tool policy provenance", () => {
         const next = structuredClone((await loadCronStore(storePath)).jobs[0]!);
         applyJobPatch(next, patch);
         const options = {
-          operatorSource: source(profileId),
-          operatorSourceCaptured: true,
+          operatorSource: profileId ? source(profileId) : undefined,
+          operatorSourceCaptured: profileId ? true : undefined,
           operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(next),
         } satisfies CronUpdateOptions;
         return mode === "update"
@@ -115,6 +115,9 @@ describe("scheduled tool policy provenance", () => {
       expect(before.jobs[0]?.displayName).toBe("Updated label");
       expect(before.jobs[0]?.operatorSource).toBeUndefined();
       await expect(mutate("other", "Different instructions")).rejects.toThrow("original requester");
+      await expect(mutate(undefined, "Unsigned instructions")).rejects.toThrow(
+        "original requester",
+      );
       expect(await loadCronStore(storePath)).toEqual(before);
       await mutate("owner", "Reviewed instructions");
       const saved = (await loadCronStore(storePath)).jobs[0];

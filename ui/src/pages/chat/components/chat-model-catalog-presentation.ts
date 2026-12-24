@@ -1,7 +1,13 @@
+import { splitTrailingAuthProfile } from "../../../../../src/agents/model-ref-profile.js";
+import { isUserModelAuthProfileId } from "../../../../../src/state/user-model-account-id.js";
 import type { ModelCatalogEntry } from "../../../api/types.ts";
+import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import { chatModelKey, normalizeChatModelProviderId } from "../../../lib/chat/model-ref.ts";
 import type { ChatModelCatalogState } from "../../../lib/model-catalog-store.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { ChatComposerSnapshot } from "../session-message-cache.ts";
+
+registerEnglishCatalog(registerModelControlsEnglish);
 
 const CHAT_MODEL_PROVIDER_GROUP_ALIASES: Readonly<Record<string, string>> = {
   "google-gemini-cli": "google",
@@ -76,6 +82,12 @@ export function resolveChatModelPickerLabel(
   fallbackLabel: string,
   runtimeId: string | null | undefined = entry?.agentRuntime?.id,
 ): string {
+  if (!entry) {
+    const { model, profile } = splitTrailingAuthProfile(fallbackLabel);
+    if (profile && isUserModelAuthProfileId(profile)) {
+      return t("chat.modelControls.savedPersonalAccountModel", { model });
+    }
+  }
   const label =
     entry && normalizeChatModelProviderId(entry.provider) === "openai"
       ? entry.name.trim() || fallbackLabel

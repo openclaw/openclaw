@@ -14,7 +14,7 @@ import { cronStoreKey } from "../store/key.js";
 import { readCronRunHistoryCandidates, readCronRunHistoryRecords } from "../store/read-only.js";
 import type { CronRunReceiptHandle } from "../store/run-receipt.types.js";
 import { createCronScheduledRunId } from "../store/run-request-id.js";
-import type { CronJob } from "../types.js";
+import type { CronJob, CronJobPatch, CronStoredJob } from "../types.js";
 import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
 import { applyJobPatch } from "./jobs.js";
 import { start, stop } from "./ops-lifecycle.js";
@@ -179,6 +179,7 @@ describe("worker-owned startup recovery", () => {
     "change owner",
     "disable queued",
     "rename queued",
+    "change execution name",
     "edit then rename",
     "edit then restore",
     "restore before recovery",
@@ -186,14 +187,33 @@ describe("worker-owned startup recovery", () => {
     "default agent",
     "exhausted",
   ] as const)("keeps one bounded logical run across restart: %s", async (action) => {
-    const entry = job("resume-original", {
-      ownerProfileId: "original-owner",
+    const entry: CronStoredJob = job("resume-original", {
+      ownerProfileId: action === "change execution name" ? undefined : "original-owner",
       ...(action === "default agent" ? { agentId: undefined } : {}),
       ...(action === "exhausted"
         ? { schedule: { kind: "at", at: new Date(now).toISOString() } as const }
         : {}),
       payload: { kind: "agentTurn", message: "resume the recorded work", timeoutSeconds: 10 },
     });
+    const source = {
+      version: 1 as const,
+      kind: "gateway" as const,
+      agentId: "main",
+      sourceRunId: "original-owner",
+      snapshot: operatorRecoverySnapshotFixture("original-owner", "fixture", {
+        scopes: ["operator.write"],
+      }),
+    };
+    if (
+      action === "edit then rename" ||
+      action === "edit then restore" ||
+      action === "restore before recovery"
+    ) {
+      entry.operatorSource = {
+        source,
+        executionRevision: resolveCronOperatorExecutionRevision(entry),
+      };
+    }
     const store = await recoveryStore([entry]);
     const receiptId = createCronScheduledRunId(store.storeKey, entry.id, now);
     await executeOpenClawStateWorker(store.context, {
@@ -301,21 +321,36 @@ describe("worker-owned startup recovery", () => {
     if (
       action === "restore before recovery" ||
       action === "rename queued" ||
+      action === "change execution name" ||
       action === "edit then rename" ||
       action === "edit then restore"
     ) {
       const state = makeCronRecoveryState(logger, store.storePath, now + 4_000);
-      if (action !== "rename queued") {
-        await update(state, entry.id, {
+      const edit = async (patch: CronJobPatch) => {
+        const requested = (await loadCronStore(store.storePath)).jobs[0]!;
+        applyJobPatch(requested, patch);
+        return await update(
+          state,
+          entry.id,
+          patch,
+          entry.operatorSource && {
+            operatorSource: source,
+            operatorSourceCaptured: true,
+            operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(requested),
+          },
+        );
+      };
+      if (action !== "rename queued" && action !== "change execution name") {
+        await edit({
           payload: { kind: "agentTurn", message: "Run a different report" },
         });
       }
-      await update(
-        state,
-        entry.id,
+      await edit(
         action === "edit then restore" || action === "restore before recovery"
           ? { payload: { kind: "agentTurn", message: "resume the recorded work" } }
-          : { name: "Renamed report" },
+          : action === "change execution name"
+            ? { name: "Changed execution name" }
+            : { displayName: "Renamed report" },
       );
     }
     if (action === "disable queued") {
@@ -336,7 +371,7 @@ describe("worker-owned startup recovery", () => {
     ) {
       expect(resumed).toHaveLength(1);
       if (action === "rename queued") {
-        expect(resumed[0]!.job.name).toBe("Renamed report");
+        expect(resumed[0]!.job.displayName).toBe("Renamed report");
         expect(resumed[0]!.runReceipt.receiptId).toBe(first.runReceipt.receiptId);
       } else {
         expect(resumed[0]!.runReceipt).toMatchObject(first.runReceipt);
@@ -380,6 +415,7 @@ describe("worker-owned startup recovery", () => {
     expect(final[0]).toMatchObject({ id: suspended[0]!.id, runId });
     expect(final[0]!.endedAt).toBeDefined();
     if (
+      action === "change execution name" ||
       action === "edit then rename" ||
       action === "edit then restore" ||
       action === "restore before recovery"

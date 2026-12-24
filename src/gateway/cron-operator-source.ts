@@ -165,7 +165,7 @@ export async function assertCronOwnerSignIn(
   }
 }
 
-async function readCronSourceRefusal(params: {
+export async function readCronSourceRefusal(params: {
   snapshot: OperatorRunRecoverySnapshot;
   context: GatewayRequestContext;
   assertCurrent: () => void;

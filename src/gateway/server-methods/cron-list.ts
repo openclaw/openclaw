@@ -71,13 +71,18 @@ export const cronListHandler = createPreparedReadHandler(async (options) => {
       accountViewer?.release();
       diagnostics?.finish(outcome);
     };
-    const shareable = !callerScope && !visibilityRead.resolve();
+    accountViewer = p.compact ? undefined : await prepareCronAccountViewer(options);
+    const loaded = accountViewer?.prepare ? context.cron.getLoadedJobs() : undefined;
+    if (loaded) {
+      await accountViewer?.prepare?.(loaded);
+    }
+    const scopeApplied = Boolean(callerScope || visibilityRead.resolve());
+    const shareable = !scopeApplied && (!accountViewer?.prepare || Boolean(loaded));
     diagnostics?.setRequestMode({
       compact: p.compact === true,
       previewsRequested: p.compact !== true && p.includeDeliveryPreviews !== false,
-      scopeApplied: !shareable,
+      scopeApplied,
     });
-    accountViewer = p.compact ? undefined : await prepareCronAccountViewer(options);
     prepared = true;
     return {
       shareable,
@@ -226,6 +231,9 @@ export const cronListHandler = createPreparedReadHandler(async (options) => {
         } finally {
           finishPage?.();
         }
+        if (!loaded && accountViewer?.prepare) {
+          await accountViewer.prepare(context.cron.getLoadedJobs() ?? []);
+        }
         diagnostics?.setReturnedCount(page.jobs.length);
         diagnostics?.mark("projection");
         const jobs = projectCronListJobs(context.cron, page, p.compact === true);
@@ -249,6 +257,7 @@ export const cronListHandler = createPreparedReadHandler(async (options) => {
     throw error;
   } finally {
     if (!prepared) {
+      accountViewer?.release();
       diagnostics?.finish(handlerOutcome);
     }
   }

@@ -118,7 +118,7 @@ The last three have a `--no-` form. `edit --clear-active-hours` and `edit --clea
 
 ### Binding older jobs to their conversation
 
-Older jobs can know their conversation only by session key. They still use its memory. To also give them the conversation's resources, ask the agent in that conversation to bind the job. You must be a Control UI administrator or the channel owner. `openclaw automations bind` does not work from a terminal.
+Older jobs can know their conversation only by session key. They still use its memory. To also give them the conversation's resources, ask the agent in that conversation to bind the job. You must be a Control UI administrator or the channel owner. Binding keeps the job’s execution account. A signed-in administrator who already owns the job can also supply its first saved sign-in. `openclaw automations bind` does not work from a terminal.
 
 ### Remove a job
 

@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { captureScheduledOperatorSource } from "../../agents/operator-run-recovery-source.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -25,6 +26,7 @@ import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-
 import { readScheduledMemoryParent } from "../execution-context-registry.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
 import { createAccountCronScheduledToolPolicy } from "../scheduled-tool-policy.js";
+import { resolveCronOperatorExecutionRevision } from "../service/jobs-tool-policy.js";
 import { onTimer } from "../service/timer.test-support.js";
 import type { CronStoredJob } from "../types.js";
 import {
@@ -155,7 +157,9 @@ async function runOccurrence(
 it.each([
   "unbound",
   "control ui owner binds",
+  "control ui owner binds a previously authorized job",
   "control ui owner binds after transfer",
+  "control ui account binds another person’s job",
   "control ui owner binds, then the device is revoked",
   "control ui owner binds without an agent id",
   "control ui owner binds without an agent id, then the device is revoked",
@@ -165,7 +169,11 @@ it.each([
   const fixture = createCronFixture(undefined, config);
   const { context } = fixture;
   context.resolveGatewayContext = () => context;
-  const profile = ensureProfileForEmail("bind-operator@example.test");
+  const profile = ensureProfileForEmail(
+    scenario === "control ui account binds another person’s job"
+      ? "bind-operator@example.test"
+      : "bind-requester@example.test",
+  );
   const recipient = ensureProfileForEmail("bind-recipient@example.test");
   using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const recovery = await createOperatorRecoveryFixture({
@@ -199,7 +207,7 @@ it.each([
   }
   let bindResult: unknown;
   try {
-    if (scenario.startsWith("control ui owner binds")) {
+    if (scenario.startsWith("control ui ")) {
       const original = expectDefined(
         await prepareGatewayOperatorRunAuthority({
           client: recovery.client,
@@ -209,6 +217,27 @@ it.each([
         "Control UI operator authority",
       );
       try {
+        if (scenario === "control ui owner binds a previously authorized job") {
+          await context.cron.update(
+            seeded.id,
+            {},
+            {
+              operatorSource: captureScheduledOperatorSource({
+                authority: original.authority,
+                entry: recovery.entry,
+                agentId: "main",
+                sessionKey: SESSION,
+                sourceRunId: "control-ui-before-bind",
+                independent: true,
+              }),
+              operatorSourceCaptured: true,
+              operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(seeded),
+            },
+          );
+          expect(context.cron.getJob(seeded.id)?.operatorSource?.source.sourceRunId).toBe(
+            "control-ui-before-bind",
+          );
+        }
         bindResult = await withPluginRuntimeGatewayRequestScope(
           { client: recovery.client, context, isWebchatConnect: () => false },
           () =>
@@ -253,7 +282,10 @@ it.each([
       lifecycleRevision: recovery.entry.lifecycleRevision,
     });
   }
-  if (scenario.startsWith("control ui owner binds")) {
+  const capturedOwner =
+    scenario.startsWith("control ui owner binds") &&
+    scenario !== "control ui owner binds after transfer";
+  if (capturedOwner) {
     expect(job.operatorSource?.source).toMatchObject({
       agentId: "main",
       sessionKey: SESSION,
@@ -290,7 +322,7 @@ it.each([
     expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
     return;
   }
-  if (scenario === "unbound" || scenario === "channel owner binds") {
+  if (!capturedOwner) {
     config.gateway = {
       ...config.gateway,
       roles: {
@@ -309,7 +341,7 @@ it.each([
     return;
   }
   expect(occurrence.runRowParent).toEqual(occurrence.memoryParent);
-  if (scenario.startsWith("control ui owner binds")) {
+  if (capturedOwner) {
     expect(occurrence.operatorAdmitted).toBe(true);
     expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: true });
   } else {

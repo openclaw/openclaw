@@ -215,10 +215,12 @@ it("persists and rebinds a finite authenticated requester cap", async () => {
   expect(rebound.owner).toEqual(requesterOwner);
   expectCappedPolicy(rebound);
   expect(rebound.createdActor?.id).toBe("original-session-creator");
-  await cron.update(created.id, {
-    payload: { kind: "agentTurn", message: "New instructions without a native capture" },
-  });
-  expect((await readJob())?.toolsAllowProvenance).toBeUndefined();
+  await expect(
+    cron.update(created.id, {
+      payload: { kind: "agentTurn", message: "New instructions without a native capture" },
+    }),
+  ).rejects.toThrow("original requester");
+  expect(await readJob()).toEqual(rebound);
 });
 
 it("keeps the recorded requester when the job is disabled and enabled again", async () => {
@@ -506,6 +508,38 @@ it("does not authorize an unchanged declarative job, but rebinds a changed decla
     ),
   ).toMatchObject({ created: false, updated: true });
   expect((await readJob())?.toolsAllowProvenance).toEqual(localProvenance);
+});
+
+it("preserves a human-owned job’s channel requester while binding retires its app grant", async () => {
+  const created = await cron.add(
+    requesterDeclaration({ declarationKey: undefined, sessionTarget: "isolated" }),
+    {
+      ...fullAuthority,
+      createdActor: { type: "human", source: "profile", id: "original-session-creator" },
+      captureRuntimeAuthority: () => ({
+        version: 1,
+        runtimeId: "fixture",
+        namespace: "calendar",
+        payload: { actions: ["read"] },
+      }),
+    },
+  );
+  const stored = (await readJob())!;
+  const sourceConversation = {
+    sessionKey: requesterOwner.sessionKey,
+    sessionId: "parent-session",
+    lifecycleRevision: "parent-revision",
+  };
+  await cron.update(created.id, {}, { bindSourceConversation: sourceConversation });
+  const bound = (await readJob())!;
+  expect(bound).toMatchObject({
+    sourceConversation,
+    ownerProfileId: stored.ownerProfileId,
+    toolsAllowProvenance: stored.toolsAllowProvenance,
+    runtimeAuthorityRecoveryRequired: true,
+  });
+  expect(bound.runtimeAuthority).toBeUndefined();
+  expect(bound.operatorSource).toBeUndefined();
 });
 
 it.each([
