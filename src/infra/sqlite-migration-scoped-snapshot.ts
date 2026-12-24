@@ -400,7 +400,6 @@ function restoreRows(
 
 export async function createScopedMigrationSnapshot(params: {
   sourcePath: string;
-  /** A private recovered copy of the source, when its sidecars hold unapplied changes. */
   readLocation?: string;
   targetPath: string;
   tables: readonly string[];
