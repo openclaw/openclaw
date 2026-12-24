@@ -489,7 +489,7 @@ export function runCronSchedulerInWorker(
     input.nowMs ??
     (command.type === "cron.schedulerRefresh" ? command.input.options?.nowMs : undefined) ??
     Date.now();
-  const monotonicMs = input.monotonicMs ?? performance.now();
+  const { monotonicMs } = input;
   const wallDeltaMs = actor.lastWallMs === undefined ? 0 : nowMs - actor.lastWallMs;
   const elapsedMonotonicMs =
     actor.lastMonotonicMs === undefined ? 0 : monotonicMs - actor.lastMonotonicMs;
@@ -515,7 +515,6 @@ export function runCronSchedulerInWorker(
     if (userTimezone !== actor.activeHoursUserTimezone) {
       const options = {
         activeHoursUserTimezone: userTimezone,
-        previousActiveHoursUserTimezone: actor.activeHoursUserTimezone,
       };
       if (currentJobs().some((job) => needsCronTimerMaintenance(job, nowMs, options))) {
         collectChanges(

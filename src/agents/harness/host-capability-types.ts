@@ -90,6 +90,7 @@ export type AgentHarnessHostCapabilities = Readonly<{
   resolveInputAttachmentMedia?: () => Promise<
     readonly Readonly<import("../../media/media-facts.js").MediaFact>[]
   >;
+  prepareInputAudio?: () => Promise<readonly { mimeType: string; data: string }[]>;
   prepareInputAttachments?: (request: {
     placement: "local-host";
     maxChars: number;
@@ -179,6 +180,15 @@ export type AgentHarnessHostCapabilities = Readonly<{
       nativeOperation?: Readonly<{ cwd?: string }>;
     },
   ) => ReturnType<(typeof import("../agent-tools.before-tool-call.js"))["runBeforeToolCallHook"]>;
+  recordNativeSkillUse?: (
+    use: Readonly<{
+      path: string;
+      activation: "command" | "read";
+      cwd?: string;
+      toolName: string;
+      toolCallId?: string;
+    }>,
+  ) => void;
   requestApproval: (request: {
     signal?: AbortSignal;
     title: string;

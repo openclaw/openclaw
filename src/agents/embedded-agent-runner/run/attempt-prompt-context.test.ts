@@ -768,6 +768,30 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     }
   });
 
+  it("keeps a recording without typed text as user input alongside runtime context", async () => {
+    const { input } = createInput({
+      attempt: createAttempt({
+        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+          target: () => undefined,
+          message: {
+            role: "user",
+            timestamp: 1,
+            content: "",
+            __openclaw: {
+              chatSendRuntime: { recordingRevision: "selected" },
+              media: [{ url: "media://inbound/clip.wav", nativeAudio: true }],
+            },
+          },
+        }),
+        runtimeContextFragments: [{ kind: "runtime-instruction", text: "Reply context" }],
+      }),
+      prompt: createPrompt({ effectivePrompt: "", effectiveTranscriptPrompt: "" }),
+    });
+    const result = await prepareContext(input);
+    expect(result.promptSubmission.runtimeOnly).toBeUndefined();
+    expect(result.promptForSession).toBe("");
+  });
+
   it.each([4])(
     "carries version %s runtime-only events in the message tail carrier without rewriting system prompt",
     async (sessionVersion) => {

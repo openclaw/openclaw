@@ -2,7 +2,6 @@ import { resolveManagedPluginMetadata } from "../../plugins/management-service.j
 import { readPluginMcpAuthStatus } from "../../plugins/mcp-auth-status.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { continuePluginCardChat } from "./plugin-card-chat.js";
-import { resolvePluginInstallProviderHints } from "./plugin-install-provider-hints.js";
 import type { GatewayRequestHandlerOptions, SessionMutationAuthorization } from "./types.js";
 
 export async function continueChatAfterPluginInstall(
@@ -14,9 +13,16 @@ export async function continueChatAfterPluginInstall(
   await runOutsidePluginRuntimeGenerationScope(async () => {
     const config = invocation.context.getRuntimeConfig();
     const metadata = resolveManagedPluginMetadata(config, process.env);
-    const hasSearch = metadata.byPluginId.get(plugin.id)?.contracts?.webSearchProviders?.length;
-    const hints = resolvePluginInstallProviderHints({ config, pluginId: plugin.id, metadata });
-    if (!loaded && !hasSearch && !hints.length) {
+    const contracts = metadata.byPluginId.get(plugin.id)?.contracts;
+    const hasSlots = [
+      contracts?.webSearchProviders,
+      contracts?.webFetchProviders,
+      contracts?.imageGenerationProviders,
+      contracts?.videoGenerationProviders,
+      contracts?.musicGenerationProviders,
+      contracts?.speechProviders,
+    ].some((ids) => ids?.length);
+    if (!loaded && !hasSlots) {
       return;
     }
     const accounts = await readPluginMcpAuthStatus({
@@ -27,17 +33,15 @@ export async function continueChatAfterPluginInstall(
     if (accounts?.some((account) => account.state !== "authorized")) {
       return;
     }
-    if (hasSearch) {
+    let hints: string[] = [];
+    if (hasSlots) {
       try {
-        const { setupInstalledWebSearch } = await import("./plugin-install-web-search.js");
-        const guidance = await setupInstalledWebSearch(invocation, target, plugin.id, loaded);
-        if (guidance) {
-          hints.unshift(guidance);
-        }
+        const { setupInstalledProviderSlots } = await import("./plugin-install-provider-setup.js");
+        hints = await setupInstalledProviderSlots(invocation, target, plugin.id, metadata);
       } catch {
-        hints.unshift(
-          "Could not confirm web search setup. Tell the user to check Settings → Search; do not claim the default changed.",
-        );
+        hints = [
+          "Could not confirm this plugin's provider setup. Tell the user to check Settings; do not claim a default changed.",
+        ];
       }
     }
     if (!loaded) {
@@ -45,7 +49,7 @@ export async function continueChatAfterPluginInstall(
         return;
       }
       hints.push(
-        "The plugin is enabled but not loaded. Explain the provider choice; do not claim its tools are active.",
+        "The plugin was not loaded when installation finished. Do not claim its other tools are active in this conversation.",
       );
     }
     await continuePluginCardChat(invocation, target, {

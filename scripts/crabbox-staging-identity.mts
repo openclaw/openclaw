@@ -76,12 +76,21 @@ export function sameDirectoryIdentity(
     return false;
   }
   if (expected.stable) {
-    return Boolean(
-      actual.stable &&
-      actual.stable.path === expected.stable.path &&
-      actual.stable.birthtimeNs === expected.stable.birthtimeNs &&
-      (actual.stable.volume === expected.stable.volume ||
-        (expected.stable.volume === "device:" + expected.dev && actual.dev === expected.dev)),
+    if (
+      !actual.stable ||
+      actual.stable.path !== expected.stable.path ||
+      actual.stable.birthtimeNs !== expected.stable.birthtimeNs
+    ) {
+      return false;
+    }
+    if (expected.stable.volume !== "device:" + expected.dev) {
+      return actual.stable.volume === expected.stable.volume;
+    }
+    return (
+      actual.dev === expected.dev ||
+      (process.platform === "linux" &&
+        legacyBeforeNs !== undefined &&
+        actual.stable.volume === "device:" + actual.dev)
     );
   }
   if (

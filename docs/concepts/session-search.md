@@ -65,6 +65,8 @@ Excerpts are not masked and can contain credentials.
 - Message search covers the newest 2,000 matching messages in each agent's store. If you see **More matches may exist. Refine your search.**, add a distinctive word or narrow the session filters.
 - The last word matches as a prefix: `session communi` finds **session communication**. The `sessions_search` tool matches whole words only.
 - Title search ignores punctuation, so `per session communi` finds **Per-session communication controls**.
+- In the command palette, exact titles come first, followed by the newest match. When the list is full, one older, shorter title can appear next.
+- If no active chat or message matches, the command palette checks a limited set of titles and excerpts for partial words and common typos. Try `court dep` for **courtyard deposit** or `tram deposit` for words in separate messages in the same chat. Select an excerpt to open that message.
 - The command palette includes sessions that an agent created and that you put in a sidebar group. It leaves out ungrouped spawned sessions and subagent runs.
 - Archived transcripts in cold storage are not searched. Open the session to restore it and make it searchable.
 
