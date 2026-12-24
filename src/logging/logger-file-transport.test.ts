@@ -232,7 +232,7 @@ it.skipIf(process.platform === "win32" || process.platform === "android")(
         "Only if you have no saved OpenClaw settings or data (you have not run onboarding)",
       );
       expect(warning).toContain("set OPENCLAW_STATE_DIR");
-      expect(warning).toContain("not for installing the Gateway service");
+      expect(warning).toContain("the Gateway service cannot be installed from that directory");
       expect(warning).not.toContain(home);
       expect(warning).not.toContain("writable regular file");
     } finally {
