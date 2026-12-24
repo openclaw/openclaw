@@ -293,6 +293,7 @@ class ProcessObservation {
           const row = this.rows.find((item) => item.instanceId === id);
           if (row?.status !== "running" || (row.canStop && acceptedStops.has(id))) {
             this.stopping.delete(id);
+            this.acceptedStops.delete(id);
           }
         }
       })
@@ -308,6 +309,7 @@ class ProcessObservation {
           this.actionError = null;
           this.actionInstanceId = null;
           this.stopping.clear();
+          this.acceptedStops.clear();
           this.hasResult = false;
           this.truncated = false;
         }
@@ -357,7 +359,6 @@ class ProcessObservation {
       return;
     }
     this.stopping.add(row.instanceId);
-    this.acceptedStops.delete(row.instanceId);
     this.actionError = null;
     this.actionInstanceId = null;
     this.changed();
@@ -381,7 +382,9 @@ class ProcessObservation {
         this.changed();
         return;
       }
-      this.acceptedStops.add(row.instanceId);
+      if (this.stopping.has(row.instanceId)) {
+        this.acceptedStops.add(row.instanceId);
+      }
       await this.pending;
       if (this.current(generation)) {
         await this.refresh();
@@ -434,6 +437,7 @@ class ProcessObservation {
     this.rows = [];
     this.sessionId = null;
     this.stopping.clear();
+    this.acceptedStops.clear();
     this.loading = false;
     this.hasResult = false;
     this.truncated = false;

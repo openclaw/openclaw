@@ -193,6 +193,25 @@ describe("CronService.remove session cleanup", () => {
     ]);
   });
 
+  it("names a command it could not stop and keeps the chat", async () => {
+    onTestFinished(resetProcessRegistryForTests);
+    const { cron, job, sessionKey, read } = await setup("refused-session", { enabled: false });
+    const command = createProcessSessionFixture({ id: "refused", backgrounded: true });
+    command.scopeKey = `${sessionKey}:trigger`;
+    command.pid = 4321;
+    command.adopted = {
+      stop: async () => {
+        command.cleanupUncertain = true;
+        return { status: "uncertain", reason: "SIGKILL failed (EPERM)" };
+      },
+    };
+    addSession(command);
+
+    await expect(cron.remove(job.id)).rejects.toThrow("(pid 4321)");
+
+    expect(read(sessionKey)?.entry.sessionId).toBe("refused-session");
+  });
+
   it("reports failed session cleanup after removal and preserves the session for retry", async () => {
     const { cron, job, sessionKey, read } = await setup("transport-session", { enabled: false });
     gatewayTestState.callGateway.mockRejectedValueOnce(new Error("Gateway disconnected"));

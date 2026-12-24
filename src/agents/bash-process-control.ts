@@ -179,7 +179,11 @@ async function drainExecSessions(
     );
   }
   if (failures.length > 0) {
-    throw new AggregateError(failures, `${label} command cleanup is still draining`);
+    const pids = accepted.flatMap(({ exited, pid }) => (exited || !pid ? [] : [pid]));
+    throw new AggregateError(
+      failures,
+      `${label} command cleanup is still draining${pids.length > 0 ? ` (pid ${pids.join(", ")})` : ""}`,
+    );
   }
 }
 

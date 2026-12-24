@@ -691,13 +691,12 @@ void it("keeps a stopped and cleared durable process gone across restart", async
 });
 
 void it(
-  "ends a refused stop unconfirmed and lets Stop try again",
+  "ends a refused stop unconfirmed and lets Stop try again after a restart",
   { timeout: 20_000 },
   async (t) => {
     await scenario(async (state) => {
       await initializeDurableProcesses();
       const { id } = await launch(state, false);
-      const session = getSession(id)!;
       const scope = { agentId: "main", scopeKeys: [sessionKey] };
       const refused = t.mock.method(systemdDurableSupervisor, "stop", async () => {
         throw new Error("user manager unreachable");
@@ -707,11 +706,17 @@ void it(
         /still draining/,
       );
       refused.mock.restore();
+      const stoppable = { status: "running", canStop: true };
+      assert.partialDeepStrictEqual(readBackgroundProcesses(scope).processes[0], stoppable);
+
+      await disposeDurableProcesses();
+      resetProcessRegistryForTests();
+      await initializeDurableProcesses();
       const [row] = readBackgroundProcesses(scope).processes;
-      assert.partialDeepStrictEqual(row, { status: "running", canStop: true });
+      assert.partialDeepStrictEqual(row, stoppable);
 
       assert.deepEqual(stopBackgroundProcess(scope, row!), { requested: true });
-      await waitForExecSession(session);
+      await waitForExecSession(getSession(id)!);
       assert.equal(readBackgroundProcesses(scope).processes[0]?.status, "killed");
     });
   },

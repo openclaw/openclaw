@@ -369,6 +369,7 @@ export async function initializeDurableProcesses(
       truncated: false,
       backgrounded: true,
       independentService: true,
+      cleanupUncertain: record.cancellationRequested === true && !record.result,
       cursorKeyMode: "normal",
     });
     if (record.notificationSettled && !record.result && record.notifyOnExit) {
