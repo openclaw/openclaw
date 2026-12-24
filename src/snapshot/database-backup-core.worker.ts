@@ -326,7 +326,7 @@ async function shouldReportDeferredCapture(
   client: Client,
   schema: string,
   storeId: string,
-  reason: RetirementDeferral,
+  reportIfLocked: boolean,
 ) {
   const table = `"${schema}".openclaw_schema_meta`;
   try {
@@ -337,7 +337,7 @@ async function shouldReportDeferredCapture(
     return rows.length === 1 && rows[0]!.store_id === storeId;
   } catch (error) {
     if (extractErrorCode(error) === "55P03") {
-      return reason === "update";
+      return reportIfLocked;
     }
     throw error;
   } finally {
@@ -348,7 +348,8 @@ async function shouldReportDeferredCapture(
 async function assertCaptureHasNoExternalDependents(client: Client, schema: string) {
   const { rows } = await client.query<{ identity: string }>(
     `WITH sources AS (
-       SELECT 'pg_catalog.pg_class'::regclass AS classid, oid FROM pg_catalog.pg_class WHERE relnamespace = pg_catalog.to_regnamespace($1)
+       SELECT 'pg_catalog.pg_namespace'::regclass AS classid, pg_catalog.to_regnamespace($1)::oid AS oid
+       UNION ALL SELECT 'pg_catalog.pg_class'::regclass, oid FROM pg_catalog.pg_class WHERE relnamespace = pg_catalog.to_regnamespace($1)
        UNION ALL SELECT 'pg_catalog.pg_type'::regclass, oid FROM pg_catalog.pg_type WHERE typnamespace = pg_catalog.to_regnamespace($1)
        UNION ALL SELECT 'pg_catalog.pg_proc'::regclass, oid FROM pg_catalog.pg_proc WHERE pronamespace = pg_catalog.to_regnamespace($1)
        UNION ALL SELECT 'pg_catalog.pg_ts_config'::regclass, oid FROM pg_catalog.pg_ts_config WHERE cfgnamespace = pg_catalog.to_regnamespace($1)
@@ -363,7 +364,7 @@ async function assertCaptureHasNoExternalDependents(client: Client, schema: stri
          CASE WHEN coalesce(rule.ev_class, trig.tgrelid, def.adrelid) IS NULL THEN d.classid ELSE 'pg_catalog.pg_class'::regclass END,
          coalesce(rule.ev_class, trig.tgrelid, def.adrelid, d.objid), d.objsubid
        ) dependent
-      WHERE d.deptype <> 'i' AND dependent.schema <> $1
+      WHERE d.deptype <> 'i' AND dependent.schema IS DISTINCT FROM $1
       LIMIT 1`,
     [schema],
   );
@@ -428,7 +429,9 @@ export async function pruneOrphanedPostgresCaptures(
     protectedSchemas?: readonly string[];
     warn?: (directory: string, error: unknown) => void;
   },
+  singleConnection = false,
 ) {
+  const manualOnly = params.manualOnly ?? (singleConnection ? "capacity" : undefined);
   const assertCurrent = async () => {
     await params.assertCurrent();
     params.signal?.throwIfAborted();
@@ -493,8 +496,9 @@ export async function pruneOrphanedPostgresCaptures(
         cleanupTarget = retired;
       }
       const automatic = Boolean(params.selected || pending) || capture.retiring === true;
-      if (params.manualOnly && (existing || automatic)) {
-        if (await shouldReportDeferredCapture(client, schema, params.storeId, params.manualOnly)) {
+      if (manualOnly && (existing || automatic)) {
+        const reportIfLocked = manualOnly === "update" && !singleConnection;
+        if (await shouldReportDeferredCapture(client, schema, params.storeId, reportIfLocked)) {
           deferred.add(existing && params.retained ? path.dirname(directory) : cleanupTarget);
         }
         continue;
@@ -567,7 +571,7 @@ export async function pruneOrphanedPostgresCaptures(
     }
   }
   if (deferred.size > 0) {
-    const error = new PostgresRetirementDeferredError(params.manualOnly);
+    const error = new PostgresRetirementDeferredError(manualOnly);
     if (!params.warn) {
       throw error;
     }

@@ -1017,6 +1017,34 @@ it
     }),
 );
 
+it.skipIf(!connection)("preserves explicit publication membership when retiring a capture", () =>
+  withSeededWorkboard(async (seeded) => {
+    const { client } = seeded;
+    const old = await captureDoctorServer(seeded);
+    await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
+    const publication = `reporting_${randomUUID().replaceAll("-", "")}`;
+    await client.query(
+      `CREATE PUBLICATION ${publication} FOR TABLE "${old.schema}".workboard_cards`,
+    );
+    const run = () => withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded));
+    try {
+      const saved = await run();
+      const { rows } = await client.query(
+        "SELECT schemaname, tablename FROM pg_publication_tables WHERE pubname = $1",
+        [publication],
+      );
+      expect(rows).toEqual([{ schemaname: old.schema, tablename: "workboard_cards" }]);
+      expect(await present(old.directory)).toBe(true);
+      expect(saved.cleanupWarnings).toEqual([expect.stringContaining(publication)]);
+    } finally {
+      await client.query(`DROP PUBLICATION ${publication}`);
+    }
+    expect((await run()).cleanupWarnings).toEqual([]);
+    expect(await present(old.directory)).toBe(false);
+    expect(await schemaExists(client, old.schema)).toBe(false);
+  }),
+);
+
 it.skipIf(!connection)("retires healthy expired copies despite a broken orphan", () =>
   withSeededWorkboard(async (seeded) => {
     const expired = await captureDoctorServer(seeded);
@@ -1853,10 +1881,10 @@ it.skipIf(!connection)(
         directoryPrefix: prefix,
         assertCurrent() {},
       };
-      const reclaim = (signal?: AbortSignal) =>
+      const reclaim = (signal?: AbortSignal, manualOnly?: "update") =>
         prunePostgresSchemaCaptures(
           { database: { engine: "postgres", postgres: { connection: url.toString() } } },
-          { ...prune, signal, warn },
+          { ...prune, signal, warn, manualOnly },
         );
       await client.connect();
       await expect(reclaim(new AbortController().signal)).rejects.toMatchObject({ code: "53300" });
@@ -1921,6 +1949,8 @@ it.skipIf(!connection)(
       );
       try {
         await expect(reclaim()).resolves.toEqual([]);
+        expect(warn).not.toHaveBeenCalled();
+        await expect(reclaim(undefined, "update")).resolves.toEqual([]);
         expect(warn).not.toHaveBeenCalled();
       } finally {
         await admin.query("ROLLBACK");
