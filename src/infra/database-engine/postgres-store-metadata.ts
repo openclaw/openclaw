@@ -39,21 +39,25 @@ export async function withPostgresConnection<T>(
   let cancellation: Promise<unknown> | undefined;
   let closing: Promise<void> | undefined;
   const close = () => (closing ??= client.end());
+  const interrupt = async () => {
+    if (!backend || !control) {
+      return close();
+    }
+    const result = await control
+      .query<{ cancelled: boolean }>(
+        "SELECT pg_cancel_backend(pid) AS cancelled FROM pg_stat_activity WHERE pid = $1 AND backend_start = $2 AND datname = current_database() AND usename = session_user",
+        [backend.pid, backend.started],
+      )
+      .catch(() => undefined);
+    if (!result?.rows[0]?.cancelled) {
+      return close();
+    }
+    client.once("drain", () => {
+      void close().catch(() => {});
+    });
+  };
   const abort = () => {
-    const request =
-      backend && control
-        ? control.query(
-            "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = $1 AND backend_start = $2 AND datname = current_database() AND usename = session_user",
-            [backend.pid, backend.started],
-          )
-        : close();
-    cancellation = request
-      .catch(() => undefined)
-      .then(() => {
-        client.once("drain", () => {
-          void close().catch(() => {});
-        });
-      });
+    cancellation = interrupt().catch(() => undefined);
   };
   signal?.addEventListener("abort", abort, { once: true });
   try {

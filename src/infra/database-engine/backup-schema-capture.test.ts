@@ -933,13 +933,16 @@ it.skipIf(!connection)("protects the original schema even if its directory was m
   }),
 );
 
-it.skipIf(!connection).each(["openclaw_schema_meta", "workboard_cards", "orphan drop"])(
+it
+  .skipIf(!connection)
+  .each(["openclaw_schema_meta", "workboard_cards", "orphan drop", "lost control"])(
   "interrupts a blocked historical capture operation before releasing the lock (%s)",
   (operation) =>
     withSeededWorkboard(async (seeded) => {
       const old = await captureDoctorServer(seeded);
       await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
-      const orphan = operation === "orphan drop";
+      const lostControl = operation === "lost control";
+      const orphan = operation === "orphan drop" || lostControl;
       if (orphan) {
         await fs.rm(old.directory, { recursive: true });
       }
@@ -951,6 +954,7 @@ it.skipIf(!connection).each(["openclaw_schema_meta", "workboard_cards", "orphan 
         deadlineOwnedByCaller: false,
       });
       await seeded.client.query(`BEGIN; LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
+      const connections = lostControl ? vi.spyOn(Client.prototype, "connect") : undefined;
       let failure: unknown;
       const pending = scope
         .run(() => withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded)))
@@ -966,10 +970,18 @@ it.skipIf(!connection).each(["openclaw_schema_meta", "workboard_cards", "orphan 
         ).rowCount;
       try {
         await expect.poll(waiters, { timeout: 15000 }).toBe(1);
+        if (connections) {
+          const control = connections.mock.contexts.at(-1);
+          assert(control instanceof Client);
+          await control.end();
+        }
         controller.abort(interrupted);
         await expect.poll(() => failure, { timeout: 3000 }).toBe(interrupted);
-        expect(await waiters()).toBe(0);
+        if (!lostControl) {
+          expect(await waiters()).toBe(0);
+        }
       } finally {
+        connections?.mockRestore();
         await seeded.client.query("ROLLBACK");
         await pending;
         await scope.close();
@@ -977,6 +989,11 @@ it.skipIf(!connection).each(["openclaw_schema_meta", "workboard_cards", "orphan 
       }
       expect(await present(old.directory)).toBe(!orphan);
       expect(await schemaExists(seeded.client, old.schema)).toBe(true);
+      if (lostControl) {
+        expect((await seeded.client.query(`SELECT title FROM ${table}`)).rows).toEqual([
+          { title: "Captured" },
+        ]);
+      }
     }),
 );
 
