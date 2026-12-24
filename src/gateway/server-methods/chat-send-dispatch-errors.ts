@@ -470,7 +470,6 @@ export function createChatSendDispatchErrorLifecycle(params: {
     }
   };
 
-  /** Fails only this chat run: its input was accepted and the session keeps running. */
   const publishDeliveryError = (errorMessage: string) => {
     setGatewayDedupeEntry({
       dedupe: context.dedupe,

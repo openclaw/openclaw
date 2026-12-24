@@ -36,7 +36,6 @@ type SteeredConsultReply =
 type Waiter = {
   registeredAt: number;
   activeRunSpeaksFinal: boolean;
-  /** The first text is the reply. The run may add more until it ends, such as after a lookup. */
   addText: (text: string) => void;
   settle: (reply: Exclude<SteeredConsultReply, { kind: "text" }>) => void;
 };
@@ -47,7 +46,6 @@ type ActiveRunWatch = {
   cursor?: { itemId?: string; full: string };
   segment: { start: number; openedAt?: number };
   preambleOpenedAt: Map<string, number>;
-  /** The text that the run was already writing when a consult joined, until it is complete. */
   openText?: { itemId?: string; openedAt: number };
   lastCompleted?: string;
   retryGrace?: ReturnType<typeof setTimeout>;
@@ -85,10 +83,8 @@ function awaitSteeredConsultReply(
   }
   const owner = watch;
   noteOpenText(owner, activeRunId);
-  // The same words can answer the next question again.
   owner.lastCompleted = undefined;
   const { promise: reply, resolve } = createDeferredCore<SteeredConsultReply>();
-  // The client gives up on an open consult, so it ends without a text; later text is still spoken.
   let replied = false;
   const settleReply = (result: SteeredConsultReply) => {
     replied = true;
@@ -243,10 +239,6 @@ function textOpenedAt(watch: ActiveRunWatch, itemId: string | undefined): number
   return open && (open.itemId === undefined || open.itemId === itemId) ? open.openedAt : ++tick;
 }
 
-/**
- * A runtime can hold text back without an event, so a new consult looks for it. Such text belongs
- * to the consults that joined before: they are older than this mark, and the new one is not.
- */
 function noteOpenText(watch: ActiveRunWatch, activeRunId: string): void {
   const open = getAgentRunContext(activeRunId)?.openText;
   if (open && !watch.openText && watch.segment.openedAt === undefined) {
@@ -261,7 +253,6 @@ function resetSegment(watch: ActiveRunWatch): void {
 
 function deliver(watch: ActiveRunWatch, rawText: string, openedAt: number, runEnded = false): void {
   const text = rawText.trim();
-  // One text can arrive twice: streamed and then as a completed item.
   if (!text || text === watch.lastCompleted || isSilentReplyText(text)) {
     return;
   }
@@ -277,7 +268,6 @@ function deliver(watch: ActiveRunWatch, rawText: string, openedAt: number, runEn
 }
 
 export type SteeredConsultReplyHandle = {
-  /** Resolves after the provider took the reply, or with a public message if it refused. */
   submitReply: (abortSignal: AbortSignal) => Promise<string | undefined>;
   cancel: () => void;
 };
@@ -323,20 +313,31 @@ export function beginSteeredConsultReply(params: {
     if (abortSignal.aborted || settled.kind === "ended") {
       return undefined;
     }
-    const submission = submitTalkRealtimeRelayRunResult({
-      calls,
-      signal: abortSignal,
-      result:
-        settled.kind === "text"
-          ? { result: settled.text }
-          : settled.kind === "error"
-            ? { error: settled.errorMessage }
-            : buildRealtimeVoiceAgentCancelProviderResult(),
-      ...(settled.kind === "text" && activeRunSpeaksFinal
-        ? { spoken: { activeRunId: steeredRunId, text: settled.text } }
-        : {}),
-    });
-    // A provider may hold the reply while it reconnects; Stop must not wait for that.
+    const cancelCalls = () =>
+      submitTalkRealtimeRelayRunResult({
+        calls,
+        signal: abortSignal,
+        result: buildRealtimeVoiceAgentCancelProviderResult(),
+      });
+    const submitText = async (text: string) => {
+      const accepted = await submitTalkRealtimeRelayRunResult({
+        calls,
+        signal: AbortSignal.any([abortSignal, laterTextStop.signal]),
+        result: { result: text },
+        ...(activeRunSpeaksFinal ? { spoken: { activeRunId: steeredRunId, text } } : {}),
+      });
+      return laterTextStop.signal.aborted && !abortSignal.aborted ? cancelCalls() : accepted;
+    };
+    const submission =
+      settled.kind === "text"
+        ? submitText(settled.text)
+        : settled.kind === "error"
+          ? submitTalkRealtimeRelayRunResult({
+              calls,
+              signal: abortSignal,
+              result: { error: settled.errorMessage },
+            })
+          : cancelCalls();
     const accepted = await racePromiseWithAbortSignal(submission, abortSignal).catch(
       (error: unknown) => {
         if (abortSignal.aborted) {

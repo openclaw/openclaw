@@ -8,20 +8,17 @@ import {
 const PLAYBACK_ACK_GRACE_MS = 10_000;
 
 type OpenResponse = {
-  /** Responses that the provider still has to end. */
   count: number;
   requestedAtMs: number;
   ended: Promise<void>;
   end: () => void;
 };
 
-/** Lets the relay wait until the provider answered and its client has played the audio so far. */
 export class RelayPlaybackBoundary {
   private estimatedEndMs = 0;
   private response?: OpenResponse;
-  /** The client may still be playing what the relay last asked the provider to say. */
   private unheard = false;
-  /** Calls made since a response last ended. A provider may need their results to end this one. */
+  private readonly unheardTexts = new Set<() => void>();
   private readonly openCalls = new Set<string>();
   private readonly waiting = new Map<string, () => void>();
 
@@ -35,7 +32,6 @@ export class RelayPlaybackBoundary {
     this.estimatedEndMs = Math.max(Date.now(), this.estimatedEndMs) + durationMs;
   }
 
-  /** Resolves on the client's mark; the estimate only bounds a client that never answers. */
   wait(signal?: AbortSignal): void | Promise<void> {
     const timeoutMs = this.estimatedEndMs + PLAYBACK_ACK_GRACE_MS - Date.now();
     if (signal?.aborted) {
@@ -52,7 +48,6 @@ export class RelayPlaybackBoundary {
         clearTimeout(timer);
         signal?.removeEventListener("abort", settle);
         this.waiting.delete(markName);
-        // Audio that came in after the mark still has to be played.
         if (!signal?.aborted && this.estimatedEndMs === estimatedEndMs) {
           this.estimatedEndMs = 0;
           this.heard();
@@ -67,7 +62,6 @@ export class RelayPlaybackBoundary {
     });
   }
 
-  /** Undefined if everything the relay asked the provider to say was answered and played. */
   waitForRequestedSpeech(signal?: AbortSignal): Promise<void> | undefined {
     return this.waitForResponse(signal) ?? ((this.unheard && this.wait(signal)) || undefined);
   }
@@ -76,14 +70,19 @@ export class RelayPlaybackBoundary {
     this.openCalls.add(callId);
   }
 
-  /** True if the response that made this call has not ended, so it may be waiting for the result. */
   isResultAwaited(callId: string): boolean {
     return this.openCalls.has(callId);
   }
 
-  /** A new prompt interrupts a response, even one that has no audio yet. */
-  responseRequested(alreadyResponding: boolean, continuesResponse = false): void {
+  responseRequested(
+    alreadyResponding: boolean,
+    continuesResponse = false,
+    onInterrupted?: () => void,
+  ): void {
     this.unheard = true;
+    if (onInterrupted) {
+      this.unheardTexts.add(onInterrupted);
+    }
     if (this.response) {
       this.response.count += continuesResponse ? 0 : 1;
       this.response.requestedAtMs = Date.now();
@@ -96,10 +95,12 @@ export class RelayPlaybackBoundary {
     this.openCalls.clear();
     if (this.response && --this.response.count <= 0) {
       this.closeResponse();
+      if (this.unheardTexts.size > 0) {
+        void this.wait();
+      }
     }
   }
 
-  /** Undefined if no response is open. A provider that never ends one only delays the caller. */
   waitForResponse(signal?: AbortSignal, responding = false): Promise<void> | undefined {
     if (signal?.aborted || (!this.response && !responding)) {
       return undefined;
@@ -134,6 +135,7 @@ export class RelayPlaybackBoundary {
   private heard(): void {
     if (!this.response) {
       this.unheard = false;
+      this.unheardTexts.clear();
     }
   }
 
@@ -153,12 +155,28 @@ export class RelayPlaybackBoundary {
     return settle !== undefined;
   }
 
-  /** Playback was cleared or the session ended. */
+  interrupted(): void {
+    // Gemini reports the response that a new prompt cut off as interrupted, then answers the prompt.
+    if (this.response && this.response.count > 1) {
+      this.clearAudio();
+    } else {
+      this.release();
+    }
+  }
+
   release(): void {
-    this.estimatedEndMs = 0;
+    for (const onInterrupted of this.unheardTexts) {
+      onInterrupted();
+    }
+    this.unheardTexts.clear();
+    this.unheard = false;
     this.openCalls.clear();
     this.closeResponse();
-    this.unheard = false;
+    this.clearAudio();
+  }
+
+  private clearAudio(): void {
+    this.estimatedEndMs = 0;
     for (const settle of this.waiting.values()) {
       settle();
     }

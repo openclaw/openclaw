@@ -51,7 +51,6 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   projectSessionTerminalObservedAt?: number;
   projectSessionTerminalPersistence?: Promise<void>;
   kind?: "chat-send" | "agent";
-  /** Set while this source still owes a reply after another turn accepted its input. */
   pendingReplyAfterAdoption?: true;
 };
 

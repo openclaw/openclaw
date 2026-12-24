@@ -1152,7 +1152,6 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     > & { heldToolResultDelivery: (callId: string) => Promise<void> | undefined };
     disconnectWithTools();
     const settled = vi.fn();
-    // Voice Call awaits this submission, so it must neither wait for the reconnect nor fail.
     expect(bridge.submitToolResult("call-1", { result: "ok" })).toBeUndefined();
     void expectDefined(bridge.heldToolResultDelivery("call-1"), "held result").then(
       () => settled("resolved"),

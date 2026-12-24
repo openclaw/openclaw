@@ -404,10 +404,8 @@ type GoogleLiveConnectionAttempt = {
   cancel: () => void;
 };
 
-/** The Gateway sets `preferSilent` when the caller already heard all of the result. */
 type GoogleToolResultOptions = RealtimeVoiceToolResultOptions & { preferSilent?: boolean };
 
-/** Tool responses and texts wait here in order while the session reconnects. */
 type GoogleHeldInput = {
   send: (session: Session) => void;
   byteLength: number;
@@ -787,7 +785,6 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         });
       } else {
         const settlement = final ? createDeferred() : undefined;
-        // Only callers that ask for the delivery hear about a dropped result.
         settlement?.promise.catch(() => {});
         this.holdForReconnect({
           send: (target) => target.sendToolResponse({ functionResponses: [normalizedResponse] }),

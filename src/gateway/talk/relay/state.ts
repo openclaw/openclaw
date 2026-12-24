@@ -98,7 +98,6 @@ export type ForcedTerminalProviderResult = {
   epoch: number;
   nativeCallIds?: readonly string[];
   signal?: AbortSignal;
-  /** Takes back a spoken answer that the provider still holds. */
   withdrawSpeech?: () => void;
 };
 
@@ -219,7 +218,6 @@ export class TalkRealtimeRelayOutputOwnership {
   bind(
     provider: RealtimeVoiceProviderPlugin,
     runAgentConsult: RealtimeVoiceAgentConsultRunner | undefined,
-    /** Also runs for responses that were cancelled or that belong to no turn. */
     onResponseEnded?: () => void,
   ): RealtimeVoiceProviderPlugin {
     return {
@@ -279,7 +277,6 @@ export type RelayAgentRunRegistration = {
   release: () => void;
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
-  /** The provider lost the call before it was answered, so no reply can reach the caller. */
   lost?: boolean;
 };
 
@@ -310,7 +307,6 @@ export type RelaySession = {
   toolCalls: RelayToolCallLedger;
   providerToolCallIds: Map<string, string>;
   relayToolCallIdsByProviderId: Map<string, string>;
-  /** Client finals that were acknowledged before the provider took them. */
   acceptedToolResults?: Set<string>;
   pendingFinalToolResults: Map<string, Promise<void>>;
   pendingProviderToolResults: Map<string, Promise<void>>;
@@ -332,7 +328,6 @@ export type RelaySession = {
     runTranscript?: (run: () => boolean) => boolean;
   };
   failSession: (message: string) => void;
-  /** Tells the client about a provider error that leaves the session open. */
   reportError: (error: unknown) => void;
 };
 
@@ -527,7 +522,6 @@ export function retireRelayAgentRuns(session: RelaySession, reason?: string): vo
   session.activeAgentToolCalls.clear();
 }
 
-/** Call before the registrations are retired. Answered and cancelled calls are no longer listed. */
 export function markRelayAgentCallsLost(session: RelaySession): void {
   for (const registration of session.activeAgentToolCalls.values()) {
     registration.lost = true;

@@ -31,7 +31,6 @@ function removeParagraphs(text: string, spoken: string): string {
     const end = at + spoken.length;
     const before = text.slice(0, at);
     const after = text.slice(end);
-    // Only whole code blocks may go; cutting into one would break the remaining Markdown.
     const cutsFence = fences.some(
       (fence) => fence.start < end && fence.end > at && (fence.start < at || fence.end > end),
     );

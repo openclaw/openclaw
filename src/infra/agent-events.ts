@@ -344,7 +344,6 @@ function recordOpenText(
   }
 }
 
-/** For runtimes that hold text back until they know whether it is commentary or an answer. */
 export function markAgentRunTextOpen(runId: string): void {
   const context = getAgentRunContext(runId);
   if (context) {

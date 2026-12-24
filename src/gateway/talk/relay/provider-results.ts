@@ -84,7 +84,6 @@ export function trackToolResultCompletion(
   return tracked;
 }
 
-/** Settles once the provider sent the result, even if it holds it for a reconnect first. */
 function submitAndConfirmProviderToolResult(
   session: RelaySession,
   providerCallId: string,
@@ -98,7 +97,6 @@ function submitAndConfirmProviderToolResult(
   );
 }
 
-/** Submits a result; an abort replaces it with the cancellation while the provider still holds it. */
 function submitReplaceableProviderToolResult(params: {
   session: RelaySession;
   providerCallId: string;
@@ -218,7 +216,6 @@ export function submitFinalProviderToolResult(params: {
       }
     },
     (error: unknown) => {
-      // A provider that lost its context cannot take the reply, but the call goes on without it.
       if (
         relaySessions.get(params.session.id) !== params.session ||
         params.session.toolResultEpoch === epoch ||

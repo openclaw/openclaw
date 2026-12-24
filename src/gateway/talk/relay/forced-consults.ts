@@ -318,16 +318,11 @@ export function submitRealtimeAgentConsultWorkingResponse(
   return trackToolResultCompletion(session.pendingWorkingToolResults, callId, completion);
 }
 
-/** False if a sent text can get lost without notice, or if the provider takes no text at all. */
 export function confirmsRelaySpeech(session: RelaySession): boolean {
   const bridge: InternalRealtimeVoiceBridge = session.bridge.bridge;
   return bridge.submitUserMessage !== undefined;
 }
 
-/**
- * Checked right after the result was submitted. False if the provider may still hold it for a
- * reconnect without telling, so that it can get lost unnoticed.
- */
 export function confirmsRelayToolResult(session: RelaySession, callId: string): boolean {
   const bridge: InternalRealtimeVoiceBridge = session.bridge.bridge;
   const forced = session.harness.forcedConsults.handles().some(({ id }) => id === callId);
@@ -337,7 +332,6 @@ export function confirmsRelayToolResult(session: RelaySession, callId: string): 
   );
 }
 
-/** Settles once the provider sent the text; aborting takes back a text it still holds. */
 function submitRelaySpeech(
   session: RelaySession,
   prompt: string,
@@ -360,7 +354,6 @@ export function speakRelayLaterText(
   return submitRelaySpeech(session, buildLaterTextSpeechPrompt(text), signal);
 }
 
-/** Settles once the provider sent the answer; rejects when a live session refused it. */
 function speakForcedConsultResult(
   session: RelaySession,
   handle: RealtimeVoiceForcedConsultHandle,
@@ -381,7 +374,6 @@ function speakForcedConsultResult(
   terminal.signal?.addEventListener("abort", terminal.withdrawSpeech, { once: true });
   return submitRelaySpeech(session, buildForcedConsultSpeechPrompt(text), withdrawal.signal)?.catch(
     (error: unknown) => {
-      // Like a tool result, an answer that outlived the provider context does not fail the call.
       if (isCurrent() || relaySessions.get(session.id) !== session) {
         throw error;
       }
@@ -477,7 +469,6 @@ export function submitForcedTalkRealtimeRelayToolResult(
       return speakForcedConsultResult(session, forcedConsult, terminal, text);
     }
   };
-  // A matching native call can join while the provider still holds the spoken answer.
   const settleJoinedCalls = () => {
     terminal.result = buildAlreadyDeliveredToolResult();
     terminal.options = providerOptions ?? { preferSilent: true };

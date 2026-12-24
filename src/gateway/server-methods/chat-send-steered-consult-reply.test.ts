@@ -388,16 +388,17 @@ describe("steered realtime Talk consult reply", () => {
         { error: "Provider is busy." },
       ],
       ["blocked end", { phase: "end", livenessState: "blocked", error: "blocked" }, failed],
-    ])("drops unfinished text but keeps finished text on %s", async (_name, data, expected) => {
+    ])("drops unfinished text but keeps accepted text on %s", async (_name, data, expected) => {
       vi.mocked(resolveClientVoiceRunBinding).mockReturnValue(binding);
       steer("consult-finished");
       emitText("m1", "Finished sentence.");
       emit("tool", { phase: "start" });
+      expect(await settledResults("consult-finished")).toEqual([{ result: "Finished sentence." }]);
       steer("consult-partial");
       emitText("m2", "Unfinished sen");
       emit("lifecycle", data);
 
-      expect(await settledResults("consult-finished")).toEqual([{ result: "Finished sentence." }]);
+      expect(submissions("consult-finished")).toHaveLength(1);
       expect(await settledResults("consult-partial")).toEqual([expected]);
     });
   });
@@ -557,6 +558,28 @@ describe("steered realtime Talk consult reply", () => {
     await settledResults("consult-stopped-pending");
     expect(deliveryErrors.get("consult-stopped-pending")).toBeUndefined();
     submission.resolve(false);
+  });
+
+  it.each([
+    { label: "stops", data: { phase: "end", aborted: true }, stopped: true },
+    { label: "ends", data: { phase: "end" }, stopped: false },
+  ])("settles a reply that waits while the active run $label", async ({ data, stopped }) => {
+    const submission = createDeferredCore<boolean>();
+    vi.mocked(submitTalkRealtimeRelayRunResult).mockReturnValueOnce(submission.promise);
+    steer("consult-waiting");
+    emitText("m1", "An answer.");
+    emit("tool", { phase: "start" });
+    await vi.waitFor(() => expect(submissions("consult-waiting")).toHaveLength(1));
+
+    emit("lifecycle", data);
+    expect(submissions("consult-waiting")[0]?.signal.aborted).toBe(stopped);
+    submission.resolve(true);
+    expect(await settledResults("consult-waiting")).toEqual([
+      { result: "An answer." },
+      ...(stopped ? [buildRealtimeVoiceAgentCancelProviderResult()] : []),
+    ]);
+    expect(submissions("consult-waiting").at(-1)?.signal.aborted).toBe(false);
+    expect(deliveryErrors.get("consult-waiting")).toBeUndefined();
   });
 
   it("drops its listener and timer once the active run ends", async () => {

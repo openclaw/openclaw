@@ -137,7 +137,7 @@ export function createTalkRealtimeRelaySession(
   const clearPlayback = (reason?: RelayClearReason) => {
     const turnId = playbackTurnId;
     playbackTurnId = undefined;
-    playback.release();
+    playback.interrupted();
     const audioReason = reason === "session.continuity.reset" ? "clear" : (reason ?? "clear");
     emit(
       { type: "clear", ...(reason ? { reason } : {}) },
@@ -331,6 +331,7 @@ export function createTalkRealtimeRelaySession(
         ready = false;
         currentOutputItemId = undefined;
         outputOwnership.resetContinuity();
+        playback.release();
         const activeTurnId = relay.harness.talk.activeTurnId;
         if (!activeTurnId || (playbackTurnId && playbackTurnId !== activeTurnId)) {
           clearPlayback(activeTurnId ? undefined : event.type);
@@ -341,7 +342,6 @@ export function createTalkRealtimeRelaySession(
         }
         playbackTurnId = undefined;
         if (talkEvent) {
-          playback.release();
           emit({
             type: "clear",
             talkEvent,
