@@ -41,6 +41,7 @@ import { resolveRelativeBundledPluginPublicModuleId } from "../test-utils/bundle
 import * as memoryCore from "./memory-core-bundled-runtime.js";
 import {
   readSessionResetRecallCutoff,
+  sessionPathForFile,
   sessionPathForSessionIdentity,
 } from "./memory-core-host-engine-sessions.js";
 import {
@@ -758,6 +759,17 @@ it("settles a trailing Dreaming exclusion without lessons or checkpoint before c
       expect(f.complete).toHaveBeenCalledTimes(1);
       expect((await f.claims()).total).toBe(1);
       expect((await f.checkpoint()).body).toBe("");
+      const recovery = await withMemoryOperatorRequest(cfg, () =>
+        openMemoryHistoryRecovery({
+          agentId: "main",
+          context: { authority: { kind: "operator", scopes: [] }, assertCurrent() {} },
+        }),
+      );
+      try {
+        await expect(recovery.isEligible(sessionPathForFile(archive))).resolves.toBe(true);
+      } finally {
+        recovery.close();
+      }
     } finally {
       await f.stop();
     }

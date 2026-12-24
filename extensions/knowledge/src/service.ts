@@ -823,7 +823,13 @@ export function createKnowledgeService(
             },
           });
           using _ = { [Symbol.dispose]: () => reader.close() };
-          return resumeHistoryPublication({ runtime, access, requestId, historySource, reader });
+          return await resumeHistoryPublication({
+            runtime,
+            access,
+            requestId,
+            historySource,
+            reader,
+          });
         }),
       revision: call("revision"),
       mutation: call("mutation"),

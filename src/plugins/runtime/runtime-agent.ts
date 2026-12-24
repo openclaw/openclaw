@@ -434,23 +434,27 @@ export function createRuntimeAgent(
               if (memoryImport) {
                 const runImport = () => memoryImportResult.run(memoryImport.onResult, execute);
                 if (memoryImport.selection.sources.includes("sessions")) {
+                  const { requestId } = memoryImport;
+                  const { agentId } = opts;
                   if (
-                    !memoryImport.requestId ||
-                    !opts.agentId ||
+                    !requestId ||
+                    !agentId ||
                     config.current().plugins?.entries?.knowledge?.config?.memoryImportId !==
-                      memoryImport.requestId
+                      requestId
                   ) {
                     throw new Error("Retry the history import from Memory settings.");
                   }
                   const { runWithMemoryHistoryImportAdmission } =
                     await import("../../gateway/server-methods/memory-provider.js");
-                  result = await runWithMemoryHistoryImportAdmission(
-                    {
-                      requestId: memoryImport.requestId,
-                      agentId: opts.agentId,
-                      signal: opts.abortSignal,
-                    },
-                    runImport,
+                  result = await memoryImportResult.run(memoryImport.onResult, () =>
+                    runWithMemoryHistoryImportAdmission(
+                      {
+                        requestId,
+                        agentId,
+                        signal: opts.abortSignal,
+                      },
+                      execute,
+                    ),
                   );
                 } else {
                   result = await runImport();

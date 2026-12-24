@@ -378,7 +378,10 @@ export async function runWithMemoryHistoryImportAdmission<T>(
   };
   const accepted = await (await historyImportAdmissions(assertCurrent)).lookup(params.requestId);
   if (!accepted || !accepted.agents.includes(params.agentId)) {
-    throw new Error("The history import needs permission again. Retry it from Memory settings.");
+    const message = "The history import needs permission again. Retry it from Memory settings.";
+    const { memoryImportResult } = await import("../../agents/knowledge-scribe-scope.js");
+    memoryImportResult.getStore()?.(false, message);
+    throw new Error(message);
   }
   const restored = await restoreGatewayOperatorSource({
     snapshot: accepted.snapshot,

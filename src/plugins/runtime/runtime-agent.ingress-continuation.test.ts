@@ -12,6 +12,7 @@ import {
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
+import { withMemoryOperatorRequest } from "../../gateway/server-methods/memory-provider.test-support.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
 import {
   getActiveGatewayRootWorkCount,
@@ -128,6 +129,43 @@ describe("plugin runtime ingress admission", () => {
         sessionKey: `agent:ops:explicit:${opsId}`,
         storePath,
       });
+    });
+  });
+
+  it("reports missing saved history permission before starting the import", async () => {
+    await withOpenClawTestState({ label: "expired-history-admission" }, async (state) => {
+      const requestId = "00000000-0000-4000-8000-000000000001";
+      const cfg = {
+        agents: { entries: { main: {} } },
+        plugins: { entries: { knowledge: { config: { memoryImportId: requestId } } } },
+      };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      const onResult = vi.fn();
+      await expect(
+        withMemoryOperatorRequest(cfg, () =>
+          withPluginRuntimePluginScope({ pluginId: "knowledge", pluginOrigin: "bundled" }, () =>
+            createRuntimeAgent().runCommandFromIngress(
+              {
+                agentId: "main",
+                message: "Import selected history",
+                deliver: false,
+                allowModelOverride: false,
+                toolBindings: {
+                  knowledge_memory_import_progress: {
+                    requestId,
+                    selection: { kind: "memory", sources: ["sessions"] },
+                    onResult,
+                  },
+                },
+              },
+              createRuntimeEnv(),
+            ),
+          ),
+        ),
+      ).rejects.toThrow("needs permission again");
+      expect(onResult).toHaveBeenCalledWith(false, expect.stringContaining("Memory settings"));
+      expect(agentCommandFromGatewayIngress).not.toHaveBeenCalled();
     });
   });
 

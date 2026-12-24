@@ -206,7 +206,21 @@ async function historyFixture(
   afterTest(() => reader.mockRestore());
   const recoveryReader = vi
     .spyOn(memoryHistory, "openMemoryHistoryRecovery")
-    .mockResolvedValue(sourceReader);
+    .mockImplementation(async () => {
+      let open = true;
+      return {
+        ...sourceReader,
+        close() {
+          open = false;
+        },
+        assertCurrent() {
+          sourceReader.assertCurrent();
+          if (!open) {
+            throw new Error("Memory request ended");
+          }
+        },
+      };
+    });
   afterTest(() => recoveryReader.mockRestore());
   const complete = vi.fn<typeof f.api.runtime.llm.complete>(async (input) => {
     const prompt: { fragments: { text: string }[] } = JSON.parse(input.messages[0]!.content);
@@ -260,6 +274,19 @@ async function historyFixture(
     },
   };
 }
+
+it("keeps history admission alive until manual publication settles", async () => {
+  const f = await historyFixture(["User: The harbor is blue."]);
+  f.state.stop = () => true;
+  await expect(f.run()).rejects.toThrow("interrupted");
+  const requestId = (await f.progress()).pendingRequestId!;
+  await expect(f.service.resume({ requestId }, f.owner)).resolves.toMatchObject({
+    requestId,
+    state: "published",
+  });
+  expect((await f.claims()).records).toHaveLength(1);
+  expect(f.complete).toHaveBeenCalledOnce();
+});
 
 it.each(["text", "provenance"])(
   "rejects changed published %s instead of relearning the source (fake model control flow)",
