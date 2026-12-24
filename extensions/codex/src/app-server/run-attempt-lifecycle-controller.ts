@@ -546,10 +546,9 @@ export function createCodexAttemptLifecycleController(
     if (
       modelResponse &&
       modelResponse.threadId === threadId &&
-      (notification.method === "thread/compacted" ||
-        (notification.method === "rawResponseItem/completed" &&
-          isJsonObject(notificationParams.item) &&
-          notificationParams.item.type === "compaction") ||
+      ((notification.method === "rawResponseItem/completed" &&
+        isJsonObject(notificationParams.item) &&
+        notificationParams.item.type === "compaction") ||
         ((notification.method === "item/started" || notification.method === "item/completed") &&
           isJsonObject(notificationParams.item) &&
           notificationParams.item.type === "contextCompaction"))
