@@ -80,6 +80,7 @@ export type McpLoopbackRequestContext = {
   pinnedWidgetAuthoring?: boolean;
   progressCardVisibleInChat?: boolean;
   currentChannelId?: string;
+  currentMessagingTarget?: string;
   nativeChannelId?: string;
   currentThreadTs?: string;
   currentMessageId?: string;
