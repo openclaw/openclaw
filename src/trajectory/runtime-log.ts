@@ -22,6 +22,7 @@ import { fileLogRevision, fileLogTransport } from "../logging/logger-file-transp
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
 import { readOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
+import { TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES } from "./paths.js";
 import {
   readTrajectoryPayload,
   shouldStoreCompressedTrajectory,
@@ -383,7 +384,8 @@ export async function readRollingSuffix(
     return undefined;
   }
   const { size } = await handle.stat();
-  const length = Math.min(size, Math.max(64 * 1024, Math.floor(budget) + 1));
+  const canCopy = !expired && size <= TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES;
+  const length = canCopy ? size : Math.min(size, Math.max(64 * 1024, Math.floor(budget) + 1));
   const bytes = Buffer.allocUnsafe(length);
   const { bytesRead } = await handle.read(bytes, 0, length, 0);
   if (bytesRead !== length || (length === size && bytes.at(-1) !== 10)) {
@@ -424,10 +426,9 @@ export async function readRollingSuffix(
         return undefined;
       }
       return {
-        replacement:
-          length === size && !expired
-            ? { header: bytes.subarray(0, header + 1), suffix: bytes.subarray(start) }
-            : undefined,
+        replacement: canCopy
+          ? { header: bytes.subarray(0, header + 1), suffix: bytes.subarray(start) }
+          : undefined,
         removed,
         expired: { from, through: row.seq, bytes: dropped },
       };

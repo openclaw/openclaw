@@ -795,12 +795,17 @@ async function maintainLogs(
     const staleBudget = new Error("Trajectory window rolled during budget eviction");
     const expired = new Map<string, Map<string | null, number>>();
     const compact = new Map<string, number>();
+    const overdue = (range: TrajectoryLogRange) =>
+      (range.expired?.oldest ?? Infinity) < now - RETENTION_MAX_AGE_MS;
     const applyBatch = async () => {
       for (const [id, selected] of expired) {
         const file = trajectoryLogPath(database, id);
         await trajectoryLogQueue.enqueue(file, async () => {
           using session = retainTrajectorySession(database, id, assertCurrent);
-          const log = await readTrajectoryLog(file);
+          let reclaim = false;
+          const log = await readTrajectoryLog(file, (_, range) => {
+            reclaim ||= overdue(range);
+          });
           if (!log) {
             refresh = true;
             return;
@@ -821,7 +826,7 @@ async function maintainLogs(
             }
           }
           refresh ||= matched.size !== selected.size;
-          if (!matched.size && selected.size) {
+          if (!matched.size && !reclaim) {
             return;
           }
           log.records = log.records.filter((row) => !matched.has(row.runId));
@@ -878,7 +883,7 @@ async function maintainLogs(
       return true;
     };
     for (const { sessionId, logRange } of runs) {
-      if (logRange?.expired && logRange.expired.oldest < now - RETENTION_MAX_AGE_MS) {
+      if (logRange && overdue(logRange)) {
         compact.set(sessionId, Math.max(compact.get(sessionId) ?? 0, logRange.end));
       }
     }
