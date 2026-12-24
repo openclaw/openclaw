@@ -35,16 +35,16 @@ const collectTelegramSecurityWarnings =
       surface: "Telegram groups",
       openScope: "any member in allowed groups",
       mentionGated: false,
-      groupPolicyPath: "channels.telegram.groupPolicy",
-      groupAllowFromPath: "channels.telegram.groupAllowFrom",
+      groupPolicyPath: "channels.telegram[.accounts.<id>].groupPolicy",
+      groupAllowFromPath: "channels.telegram[.accounts.<id>].groupAllowFrom",
     },
     noRouteAllowlist: {
       surface: "Telegram groups",
-      routeAllowlistPath: "channels.telegram.groups",
+      routeAllowlistPath: "channels.telegram[.accounts.<id>].groups",
       routeScope: "group",
       mentionGated: false,
-      groupPolicyPath: "channels.telegram.groupPolicy",
-      groupAllowFromPath: "channels.telegram.groupAllowFrom",
+      groupPolicyPath: "channels.telegram[.accounts.<id>].groupPolicy",
+      groupAllowFromPath: "channels.telegram[.accounts.<id>].groupAllowFrom",
     },
   });
 const collectTelegramOpenGroupFindings = createConditionalWarningCollector.findings({

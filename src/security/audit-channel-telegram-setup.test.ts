@@ -80,8 +80,8 @@ describe("security audit for Telegram setup", () => {
   });
 
   it.each([
-    [{ "-1001234567890": { requireMention: false } }, "any member in allowed groups to trigger."],
-    [{}, "any group can add + ping."],
+    [{ "-1001234567890": {} }, "to trigger. Set channels.telegram[.accounts.<id>].groupPolicy="],
+    [{}, "add + ping. Set channels.telegram[.accounts.<id>].groupPolicy="],
   ])("does not promise mention gating for open groups %j", async (groups, scope) => {
     expect(await audit({ groupPolicy: "open", groups })).toContainEqual(
       expect.objectContaining({

@@ -51,7 +51,7 @@ export async function collectTelegramSecurityAuditFindings(params: {
         "Telegram sender authorization requires numeric Telegram user IDs. " +
         `Found non-numeric allowFrom entries: ${examples.join(", ")}${more}.`,
       remediation:
-        "Replace @username entries with numeric Telegram user IDs (use setup to resolve), then re-run the audit.",
+        "Replace each listed entry with a numeric Telegram user ID (setup can resolve @username), or fix the access group reference, then re-run the audit.",
     });
   };
   readSenders(telegramCfg.allowFrom);
@@ -117,7 +117,7 @@ export async function collectTelegramSecurityAuditFindings(params: {
       severity: "critical",
       title: "Telegram group allowlist contains wildcard",
       detail: `At least one group or topic of Telegram account "${accountId}" uses a sender allowlist with "*" or an access group that matches every sender; any member there can send messages to the agent.`,
-      remediation: `Remove "*" and access groups that match every sender from ${accountList} and per-group or per-topic allowFrom; prefer explicit numeric Telegram user IDs. ${openGroupRemediation}`,
+      remediation: `Replace "*" and access groups that match every sender with numeric Telegram user IDs in ${accountList} and per-group or per-topic allowFrom. ${openGroupRemediation}`,
     });
   }
 

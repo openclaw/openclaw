@@ -17,43 +17,42 @@ export function isNumericTelegramSenderUserId(raw: string): boolean {
   return /^\d+$/.test(raw);
 }
 
+function readEntries(value: unknown): string[] {
+  const list: unknown[] = Array.isArray(value) ? value : [];
+  return list.filter((v) => ["string", "number"].includes(typeof v)).map((v) => String(v).trim());
+}
+
 export function resolveTelegramSenders(
   accessGroups: OpenClawConfig["accessGroups"],
   allowFrom: unknown,
 ) {
   const entries: string[] = [];
   const invalidEntries: string[] = [];
-  let hasEntries = false;
-  let hasWildcard = false;
-  const add = (value: unknown, source = "") => {
-    const entry = String(value).trim();
+  const list = readEntries(allowFrom);
+  let hasWildcard = list.includes("*");
+  const add = (entry: string, source = "") => {
     const id = entry.replace(/^(telegram|tg):/i, "");
-    hasEntries ||= entry !== "";
-    if (entry === "*") {
-      hasWildcard = true;
-    } else if (isNumericTelegramSenderUserId(id)) {
+    if (isNumericTelegramSenderUserId(id)) {
       entries.push(id);
-    } else if (entry) {
+    } else if (entry && entry !== "*") {
       invalidEntries.push(`${source}${entry}`);
     }
   };
-  for (const entry of Array.isArray(allowFrom) ? allowFrom : []) {
-    const name = parseAccessGroupAllowFromEntry(String(entry));
+  for (const entry of list) {
+    const name = parseAccessGroupAllowFromEntry(entry);
     const group = name ? accessGroups?.[name] : undefined;
     if (group?.type !== "message.senders") {
       add(entry);
       continue;
     }
-    const members = ["*", "telegram"].flatMap((key) => {
-      const ids: unknown = group.members?.[key];
-      return Array.isArray(ids) ? ids.map((id) => ({ key, id: String(id).trim() })) : [];
-    });
+    const members = ["*", "telegram"].flatMap((key) =>
+      readEntries(group.members?.[key]).map((id) => ({ key, id })),
+    );
     for (const { key, id } of members) {
       add(id, `accessGroups.${name}.members.${key}: `);
     }
     const hasOnlyBlankMembers = members.length > 0 && members.every(({ id }) => !id);
-    hasEntries = true;
-    hasWildcard ||= hasOnlyBlankMembers;
+    hasWildcard ||= hasOnlyBlankMembers || members.some(({ id }) => id === "*");
   }
-  return { entries, invalidEntries, hasEntries, hasWildcard };
+  return { entries, invalidEntries, hasEntries: list.some(Boolean), hasWildcard };
 }

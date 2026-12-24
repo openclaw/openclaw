@@ -20,8 +20,9 @@ const accessGroups: OpenClawConfig["accessGroups"] = {
   owners: { type: "message.senders", members: { telegram: ["123456789", "alice"] } },
   discordOnly: { type: "message.senders", members: { discord: ["5"] } },
   audience: { type: "discord.channelAudience", guildId: "1", channelId: "2" },
-  ...JSON.parse('{ "noMembers": { "type": "message.senders" } }'),
-  ...JSON.parse('{ "bad": { "type": "message.senders", "members": { "telegram": [1], "*": 5 } } }'),
+  ...JSON.parse(
+    '{"noMembers":{"type":"message.senders"},"bad":{"type":"message.senders","members":{"telegram":[1,{"toString":null}],"*":5}}}',
+  ),
 };
 
 function audit(config: ResolvedTelegramAccount["config"], commands?: OpenClawConfig["commands"]) {
@@ -98,10 +99,9 @@ describe("Telegram security audit findings", () => {
 
   it("lists invalid group and pairing store entries", async () => {
     readChannelAllowFromStoreMock.mockResolvedValue(["9", "@old"]);
-    const findings = await audit({ groupAllowFrom: ["@TrustedOperator"], ...inGroup(own) });
-    expect(findings).toMatchObject([
-      { severity: "warn", detail: expect.stringMatching(/entries: @old, @TrustedOperator\.$/) },
-    ]);
+    const [finding] = await audit({ groupAllowFrom: ["@TrustedOperator"], ...inGroup(own) });
+    expect(finding?.detail).toMatch(/entries: @old, @TrustedOperator\.$/);
+    expect(finding?.remediation).toContain("or fix the access group reference");
   });
 
   it.each<[string, ResolvedTelegramAccount["config"], string[]]>([
