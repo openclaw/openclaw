@@ -58,6 +58,7 @@ type CheckpointFailure = {
   message: string;
   param?: string;
   code?: string | number;
+  attempts?: { status?: number; details: { error: CheckpointFailure } }[];
   type?: string;
   status?: number;
   streamCode?: string;
@@ -473,6 +474,39 @@ it.each([
   [
     "numeric upstream failure with truncated body",
     { second: { ...longEffortFailure, code: 503 }, outcome: "recovered" },
+  ],
+  [
+    "numeric code in the final proxy attempt",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [{ details: { error: { ...structuredEffort, code: 503 } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "status in the final proxy attempt",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [{ status: 503, details: { error: structuredEffort } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "earlier transient proxy attempt",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [
+          { status: 503, details: { error: { message: "busy" } } },
+          { status: 400, details: { error: structuredEffort } },
+        ],
+      },
+      outcome: "blocked",
+    },
   ],
   [
     "overload type with truncated body",

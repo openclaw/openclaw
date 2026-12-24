@@ -299,6 +299,7 @@ export function parseApiErrorInfo(raw?: string) {
 
 function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
   let payload = initialPayload;
+  let attemptStatus: unknown;
   const httpCode = status === undefined ? undefined : String(status);
   for (let depth = 0; depth < 4; depth++) {
     const attempts: unknown = asOptionalRecord(payload.error)?.attempts;
@@ -308,6 +309,7 @@ function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
       break;
     }
     payload = details;
+    attemptStatus = finalAttempt?.status;
   }
 
   const error = asOptionalRecord(payload.error);
@@ -325,8 +327,12 @@ function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
   // the parameter on the same object as the selected message.
   const message = readStringField(error, "message");
   const param = readStringField(message === undefined ? payload : error, "param");
+  // Keep the selected upstream status separate from the proxy's HTTP status.
+  // Some providers put a numeric status in the selected error's code.
+  const upstreamStatus = [attemptStatus, error?.code, payload.code].find(isErrorStatus);
   return {
     httpCode,
+    ...(upstreamStatus === undefined ? {} : { upstreamStatus }),
     type: type ?? readStringField(payload, "type"),
     ...(code === undefined ? {} : { code }),
     ...(param === undefined ? {} : { param }),
@@ -335,12 +341,22 @@ function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
   };
 }
 
+function isErrorStatus(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 400 && value <= 599;
+}
+
 export type ApiRejection = {
   message: string;
   status?: number;
   errorCode?: string;
   errorType?: string;
-  rejection?: { message: string; param?: string; code?: string; type?: string };
+  rejection?: {
+    message: string;
+    param?: string;
+    code?: string;
+    type?: string;
+    upstreamStatus?: number;
+  };
 };
 
 // SDKs can put the field in a separate body or on a thrown error. Only
@@ -377,13 +393,14 @@ export function captureApiRejection(message = "", details?: unknown): ApiRejecti
     status === undefined || (typeof details === "string" && extractErrorHttpStatus(message))
       ? { message }
       : { message, status };
-  if (!matched || (!info.param && !info.code && !info.type && !proxy)) {
+  if (!matched || (!info.param && !info.code && !info.type && !info.upstreamStatus && !proxy)) {
     return result;
   }
   return {
     ...result,
     rejection: {
       message: matched,
+      ...(info.upstreamStatus === undefined ? {} : { upstreamStatus: info.upstreamStatus }),
       ...(info.param ? { param: info.param } : {}),
       ...(info.code ? { code: info.code } : {}),
       ...(info.type && info.type !== info.code ? { type: info.type } : {}),

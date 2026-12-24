@@ -28,6 +28,7 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
   const code = error?.code ?? params.errorCode;
   const type = error?.type ?? params.errorType;
   if (
+    (error?.upstreamStatus !== undefined && isRetryableProviderHttpStatus(error.upstreamStatus)) ||
     (code && /^[45]\d{2}$/.test(code) && isRetryableProviderHttpStatus(Number(code))) ||
     [raw, code, type].some(
       (value) =>
