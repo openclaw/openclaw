@@ -839,7 +839,7 @@ async function resumeRestartStore(
         }
         if (!marker) {
           summary.record(agentId, sessionKey, skipReason);
-          return;
+          return undefined;
         }
         const pendingShell = selectPendingRestartShellCalls(entry, marker);
         let admissionStage = "principal";
