@@ -10,6 +10,7 @@ Each release has its complete changelog below. Audited contribution records are 
 - [2026.12.21-beta.3](CHANGELOG/2026.12.21-beta.3.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.21-beta.3.md)
 - [2026.12.21-beta.2](CHANGELOG/2026.12.21-beta.2.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.21-beta.2.md)
 - [2026.12.21-beta.1](CHANGELOG/2026.12.21-beta.1.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.21-beta.1.md)
+- [2026.12.20](CHANGELOG/2026.12.20.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.20.md)
 - [2026.12.19](CHANGELOG/2026.12.19.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.19.md)
 - [2026.12.18](CHANGELOG/2026.12.18.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.18.md)
 - [2026.12.17](CHANGELOG/2026.12.17.md) · [Raw](https://github.com/openclaw/openclaw/raw/refs/heads/main/CHANGELOG/2026.12.17.md)
