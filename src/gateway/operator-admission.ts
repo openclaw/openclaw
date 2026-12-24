@@ -692,7 +692,10 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         throw new GatewayOperatorAccessUnavailableError();
       }
       if (context.sharedGatewaySessionGenerationState.requiredGeneration !== sharedGeneration) {
-        if (prepared.ingressAuth.mode === "token" || prepared.ingressAuth.mode === "password") {
+        if (
+          !principal &&
+          (prepared.ingressAuth.mode === "token" || prepared.ingressAuth.mode === "password")
+        ) {
           throw new GatewaySecretChangedRefusal();
         }
         refuse();

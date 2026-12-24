@@ -66,7 +66,11 @@ import {
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
 import { readOperatorRefusalCause, refuseMissingCronPinnedAccount } from "../operator-refusal.js";
-import { pairedOperator, recoveryFixture } from "../operator-run-recovery.test-support.js";
+import {
+  pairedOperator,
+  persistDevices,
+  recoveryFixture,
+} from "../operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -2691,41 +2695,54 @@ it("turns a chat-made automation back on only for its owner after the Gateway se
         });
       };
       setSecret("old-generation");
-      const signIn = (profileId: string, sharedGeneration: string | undefined, scopes: string[]) =>
-        recoveryFixture(state.stateDir, profileId, { config, context, sharedGeneration, scopes });
+      const signIn = (
+        profileId: string,
+        overrides: Partial<Parameters<typeof recoveryFixture>[2]>,
+      ) => recoveryFixture(state.stateDir, profileId, { config, context, ...overrides });
+      type SignIn = Awaited<ReturnType<typeof signIn>>;
       try {
         const sessionKey = "agent:main:recovery-authority";
-        const original = await signIn(ownerId, "old-generation", ["operator.write"]);
-        const saved = await cron.add(
-          {
-            ...jobInput,
-            enabled: true,
-            owner: { sessionKey, agentId: "main", accountId: "default" },
-          },
-          {
-            createdActor: profileActor(ownerId),
-            sourceConversation: {
-              sessionKey,
-              sessionId: original.target.sessionId,
-              lifecycleRevision: original.entry.lifecycleRevision,
+        const createInChat = (original: SignIn) =>
+          cron.add(
+            {
+              ...jobInput,
+              enabled: true,
+              owner: { sessionKey, agentId: "main", accountId: "default" },
             },
-            scheduledToolPolicy: createAccountCronScheduledToolPolicy({
-              ownerSessionKey: sessionKey,
-              ownerAccountId: "default",
-            }),
-            operatorSource: {
-              version: 1,
-              agentId: "main",
-              sessionKey,
-              sourceRunId: "creation",
-              snapshot: original.snapshot,
+            {
+              createdActor: profileActor(ownerId),
+              sourceConversation: {
+                sessionKey,
+                sessionId: original.target.sessionId,
+                lifecycleRevision: original.entry.lifecycleRevision,
+              },
+              scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+                ownerSessionKey: sessionKey,
+                ownerAccountId: "default",
+              }),
+              operatorSource: {
+                version: 1,
+                agentId: "main",
+                sessionKey,
+                sourceRunId: "creation",
+                snapshot: original.snapshot,
+              },
             },
-          },
+          );
+        const removedDevice = await createInChat(
+          await signIn(ownerId, { device: pairedOperator() }),
         );
-        const stored = () => expectDefined(cron.getJob(saved.id), "stored automation");
-        const admit = () =>
+        const saved = await createInChat(
+          await signIn(ownerId, {
+            sharedGeneration: "old-generation",
+            scopes: ["operator.write"],
+            sourceIngress: "internal",
+          }),
+        );
+        const stored = (id = saved.id) => expectDefined(cron.getJob(id), "stored automation");
+        const admit = (id?: string) =>
           restoreCronOperatorSource({
-            job: stored(),
+            job: stored(id),
             context,
             deliveryAttemptFence: null,
             sourceGuard: () => {},
@@ -2741,14 +2758,18 @@ it("turns a chat-made automation back on only for its owner after the Gateway se
           );
         await cron.update(saved.id, { enabled: false });
 
-        const enable = async (profileId: string, generation?: string) => {
-          const { client } = await signIn(profileId, generation, ["operator.admin"]);
+        const enable = async (
+          profileId: string,
+          sharedGeneration: string | undefined,
+          id = saved.id,
+        ) => {
+          const { client } = await signIn(profileId, { sharedGeneration });
           client.internal = { ...client.internal, operatorAccessAuthority: null };
           const device = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
           try {
             await dispatchGatewayRequestInProcess(
               "cron.update",
-              { id: saved.id, patch: { enabled: true } },
+              { id, patch: { enabled: true } },
               { client, context, hasCurrentClientAuthority: device.isCurrent },
             );
           } finally {
@@ -2757,7 +2778,7 @@ it("turns a chat-made automation back on only for its owner after the Gateway se
         };
         await enable(profile("other-admin"), "new-generation");
         expect(stored().operatorSource?.source).toEqual(source);
-        await enable(ownerId);
+        await enable(ownerId, undefined);
         expect(stored().operatorSource?.source).toEqual(source);
         await expect.soft(admit()).rejects.toThrow("OpenClaw's sign-in token or password changed");
 
@@ -2768,8 +2789,17 @@ it("turns a chat-made automation back on only for its owner after the Gateway se
         expect(stored()).toMatchObject({
           enabled: true,
           sourceConversation: saved.sourceConversation,
-          operatorSource: { source: { sessionKey, snapshot: { profileId: ownerId } } },
+          operatorSource: {
+            source: { sessionKey, snapshot: { profileId: ownerId, sourceIngress: "internal" } },
+          },
         });
+
+        expectDefined(await admit(removedDevice.id), "paired device admission").release();
+        persistDevices(state.stateDir, [], "paired");
+        await expect(admit(removedDevice.id)).rejects.toThrow("operator authority");
+        await cron.update(removedDevice.id, { enabled: false });
+        await enable(ownerId, "new-generation", removedDevice.id);
+        await expect(admit(removedDevice.id)).rejects.toThrow("operator authority");
       } finally {
         cron.stop();
         await scheduler.stop();

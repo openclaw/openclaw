@@ -43,7 +43,11 @@ import {
   getCronManagementAuthority,
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
-import { cronDeviceSignInEnded, retainCronControlSource } from "../cron-operator-source.js";
+import {
+  cronDeviceSignInEnded,
+  cronGatewaySecretChanged,
+  retainCronControlSource,
+} from "../cron-operator-source.js";
 import {
   AutomationEditError,
   CronPermissionRefusal,
@@ -598,9 +602,9 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed.executionRevision === operatorSourceExecutionRevision &&
         isDirectGatewayUserClient(client) &&
         human.profileId === sealed.source.snapshot.profileId &&
-        (sealed.source.snapshot.sharedGeneration === undefined ||
-          client?.usesSharedGatewayAuth === true) &&
-        (await cronDeviceSignInEnded({
+        client?.usesSharedGatewayAuth === true &&
+        !client.internal?.remoteIngressPrincipal &&
+        (await cronGatewaySecretChanged({
           snapshot: sealed.source.snapshot,
           context,
           assertCurrent: sessionMutationCommitGuard,

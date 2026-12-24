@@ -768,7 +768,7 @@ describe("CronService failure alerts", () => {
   it("gives only the sign-in step when a changed Gateway secret stops a run from starting", () =>
     withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
       const job = await addJob("Weekly report", {
-        delivery: telegramRoute,
+        delivery: { mode: "announce", ...telegramRoute },
         failureAlert: { channel: "discord", to: "alerts" },
       });
       await runJob(job, 1, {

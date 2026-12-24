@@ -23,6 +23,7 @@ import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.
 import { assertProfileSignInRemains } from "./operator-admission.js";
 import {
   AutomationEditError,
+  GatewaySecretChangedRefusal,
   OperatorRefusalError,
   operatorRefusalText,
 } from "./operator-refusal.js";
@@ -174,11 +175,11 @@ export async function assertCronOwnerSignIn(
   }
 }
 
-export async function cronDeviceSignInEnded(params: {
+async function readCronSourceRefusal(params: {
   snapshot: OperatorRunRecoverySnapshot;
   context: GatewayRequestContext;
   assertCurrent: () => void;
-}): Promise<boolean> {
+}): Promise<OperatorRefusalError | undefined> {
   try {
     const restored = await restoreScheduledAutomationOperator({
       source: { kind: "gateway", snapshot: params.snapshot },
@@ -186,13 +187,29 @@ export async function cronDeviceSignInEnded(params: {
       assertCurrent: params.assertCurrent,
     });
     restored.release();
-    return false;
+    return undefined;
   } catch (error) {
-    if (error instanceof OperatorRefusalError && error.refusal === "sign-in-ended") {
-      return true;
+    if (error instanceof OperatorRefusalError) {
+      return error;
     }
     throw error;
   }
+}
+
+export async function cronDeviceSignInEnded(
+  params: Parameters<typeof readCronSourceRefusal>[0],
+): Promise<boolean> {
+  const refusal = await readCronSourceRefusal(params);
+  if (refusal && refusal.refusal !== "sign-in-ended") {
+    throw refusal;
+  }
+  return refusal !== undefined;
+}
+
+export async function cronGatewaySecretChanged(
+  params: Parameters<typeof readCronSourceRefusal>[0],
+): Promise<boolean> {
+  return (await readCronSourceRefusal(params)) instanceof GatewaySecretChangedRefusal;
 }
 
 export async function restoreCronScriptOperatorSource(
@@ -308,6 +325,11 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
           scopes,
           modelPolicy: previous.source.snapshot.modelPolicy,
           localOperator: previous.source.snapshot.localOperator && fresh.snapshot.localOperator,
+          ...(params.renewSignIn &&
+          previous.source.snapshot.sourceIngress !== "principal" &&
+          fresh.snapshot.sourceIngress !== "principal"
+            ? { sourceIngress: previous.source.snapshot.sourceIngress }
+            : {}),
           ...(fresh.snapshot.sourceIngress !== "principal"
             ? {
                 automationAdmin:
