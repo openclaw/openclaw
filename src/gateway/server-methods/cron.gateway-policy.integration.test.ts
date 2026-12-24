@@ -1822,7 +1822,9 @@ it("offers account recovery only after a member’s saved device sign-in ends", 
 });
 
 it("preserves an already-current administrator’s app grant on a control-only account save", async () => {
-  await withSharedOwner(async ({ cron, rpc, admin, source, readJobs }) => {
+  await withSharedOwner(async ({ cron, rpc, admin, context, source, readJobs }) => {
+    const connectionId = expectDefined(admin.connId, "administrator connection");
+    context.getClientConnIds = (filter) => new Set(!filter || filter(admin) ? [connectionId] : []);
     const { authProfileId } = connectUserModelAccount({
       ownerProfileId: "gateway-owner",
       credential: { type: "api_key", provider: "fixture", key: "synthetic-account" },
