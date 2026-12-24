@@ -280,44 +280,72 @@ describe("heartbeat cadence Doctor cutover", () => {
     expect(await fs.readdir(f.root)).toEqual([]);
   });
 
-  it("keeps unresolved cron partition selection advisory without changing state", async () => {
-    const f = fixture();
-    const retainedKey = path.join(f.root, "previous-state", "cron", "jobs.json");
-    await saveCronStore(retainedKey, {
-      version: 1,
-      jobs: [createReloadCronJob({ id: "retained-job", agentId: "main" })],
-    });
-    const db = openOpenClawStateDatabase({ env: f.env }).db;
-    db.prepare("DELETE FROM config_machine_state WHERE state_key = 'cron.defaultStoreKey'").run();
-    const snapshot = () => ({
-      jobs: db
-        .prepare("SELECT store_key, job_id, job_json FROM cron_jobs ORDER BY store_key, job_id")
-        .all(),
-      selection: db
-        .prepare(
-          "SELECT state_key, value_json FROM config_machine_state WHERE state_key = 'cron.defaultStoreKey'",
-        )
-        .all(),
-    });
-    const before = {
-      config: structuredClone(f.cfg),
-      state: snapshot(),
-    };
+  it.each([undefined, "work", "default"] as const)(
+    "keeps unresolved cron partition selection advisory without changing state (profile=%s)",
+    async (profile) => {
+      const f = fixture();
+      const retainedKey = path.join(f.root, "previous-state", "cron", "jobs.json");
+      await saveCronStore(retainedKey, {
+        version: 1,
+        jobs: [createReloadCronJob({ id: "retained-job", agentId: "main" })],
+      });
+      const db = openOpenClawStateDatabase({ env: f.env }).db;
+      db.prepare("DELETE FROM config_machine_state WHERE state_key = 'cron.defaultStoreKey'").run();
+      const snapshot = () => ({
+        jobs: db
+          .prepare("SELECT store_key, job_id, job_json FROM cron_jobs ORDER BY store_key, job_id")
+          .all(),
+        selection: db
+          .prepare(
+            "SELECT state_key, value_json FROM config_machine_state WHERE state_key = 'cron.defaultStoreKey'",
+          )
+          .all(),
+      });
+      const before = {
+        config: structuredClone(f.cfg),
+        state: snapshot(),
+      };
+      vi.stubEnv("OPENCLAW_PROFILE", "other");
+      f.env.OPENCLAW_PROFILE = profile;
+      const recovery = `openclaw${profile ? ` --profile ${profile}` : ""} doctor --fix`;
 
-    expect(await collectHeartbeatCadenceMigrationFindings(f.cfg, f.env)).toEqual([
-      expect.objectContaining({
-        severity: "warning",
-        requirement: "heartbeat-migration-deferred",
-        message: expect.stringContaining(
-          "Default cron partition selection is unresolved; cron is paused.",
-        ),
-        fixHint:
-          "Run openclaw doctor --fix in an interactive terminal and complete Select the default cron partition. --yes does not choose a partition.",
-      }),
-    ]);
-    expect(f.cfg).toEqual(before.config);
-    expect(snapshot()).toEqual(before.state);
-  });
+      expect(await collectHeartbeatCadenceMigrationFindings(f.cfg, f.env)).toEqual([
+        expect.objectContaining({
+          severity: "warning",
+          requirement: "heartbeat-migration-deferred",
+          message: expect.stringContaining(
+            `Default cron partition selection is unresolved; cron is paused. Run ${recovery} in an interactive terminal`,
+          ),
+          fixHint: `Run ${recovery} in an interactive terminal and complete Select the default cron partition. --yes does not choose a partition.`,
+        }),
+      ]);
+      expect(f.cfg).toEqual(before.config);
+      expect(snapshot()).toEqual(before.state);
+
+      const broken = fixture();
+      broken.env.OPENCLAW_PROFILE = profile;
+      const monitor = (
+        await ensureHeartbeatMonitorJobs(broken.cfg, broken.storePath, broken.env)
+      ).get("main")!;
+      runOpenClawStateWriteTransaction(
+        ({ db: writeDb }) => {
+          writeDb
+            .prepare(
+              "UPDATE cron_jobs SET payload_kind = 'heartbeat', job_json = '{' WHERE job_id = ?",
+            )
+            .run(monitor.id);
+        },
+        { env: broken.env },
+      );
+      expect(await collectHeartbeatCadenceMigrationFindings(broken.cfg, broken.env)).toEqual([
+        expect.objectContaining({
+          severity: "error",
+          requirement: "heartbeat-retirement-inspection",
+          fixHint: `Resolve the state error and rerun ${recovery}.`,
+        }),
+      ]);
+    },
+  );
 
   it.each(["removed-owner-receipt", "invalid-legacy-row"])(
     "preserves automatic admission semantics for %s",

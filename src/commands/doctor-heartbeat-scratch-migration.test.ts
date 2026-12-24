@@ -277,12 +277,17 @@ describe("HEARTBEAT.md cron scratch migration", () => {
     const content = `# Operations\n\ntasks:\n  - name: inbox\n    interval: 1h\n    prompt: Check inbox\n`;
     const fixture = await createFixture(content);
 
-    const findings = await collectHeartbeatScratchMigrationFindings(fixture.cfg);
+    const findings = await collectHeartbeatScratchMigrationFindings(fixture.cfg, {
+      ...process.env,
+      OPENCLAW_PROFILE: "work",
+    });
     expect(findings).toEqual([
       expect.objectContaining({
         checkId: "core/doctor/heartbeat-scratch-migration",
         requirement: "legacy-heartbeat-file",
         target: "main",
+        fixHint:
+          "Run openclaw --profile work doctor --fix to migrate HEARTBEAT.md into cron scratch.",
       }),
     ]);
     await migrate(fixture.cfg, false);
@@ -525,11 +530,17 @@ describe("HEARTBEAT.md cron scratch migration", () => {
       "utf8",
     );
 
-    const findings = await collectHeartbeatScratchMigrationFindings(fixture.cfg);
+    const findings = await collectHeartbeatScratchMigrationFindings(fixture.cfg, {
+      ...process.env,
+      OPENCLAW_PROFILE: "work",
+    });
     expect(findings).toEqual([
       expect.objectContaining({ requirement: "heartbeat-file-migration-blocked" }),
     ]);
     expect(findings[0]!.message).toContain("interrupted migration claim");
+    expect(findings[0]!.message).toContain(
+      "run openclaw --profile work doctor --fix to restore it",
+    );
 
     const result = await migrate(fixture.cfg);
 

@@ -297,10 +297,10 @@ export function resolveInitialDoctorHealthContributions(params: {
         healthChecks: {
           description: "Stale plugin-runtime symlinks are represented as findings.",
           defaultEnabled: false,
-          async detect() {
+          async detect(ctx) {
             const { collectStalePluginRuntimeSymlinkHealthFindings } =
               await import("../commands/doctor/shared/plugin-runtime-symlinks.js");
-            return collectStalePluginRuntimeSymlinkHealthFindings();
+            return collectStalePluginRuntimeSymlinkHealthFindings({ env: ctx.env });
           },
         },
         run: async () => {},
@@ -321,7 +321,7 @@ export function resolveInitialDoctorHealthContributions(params: {
             } = await import("../commands/doctor/shared/missing-configured-plugin-install.js");
             return (
               await detectConfiguredPluginInstallHealthIssues({ cfg: ctx.cfg, env: process.env })
-            ).map(configuredPluginInstallIssueToHealthFinding);
+            ).map((issue) => configuredPluginInstallIssueToHealthFinding(issue, process.env));
           },
           repair: legacyOwnedRepair(async (ctx) => {
             const {

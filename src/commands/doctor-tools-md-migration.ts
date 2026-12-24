@@ -8,7 +8,7 @@ import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { resolveBootstrapMaxChars } from "../agents/embedded-agent-helpers/bootstrap.js";
 import { DEFAULT_AGENTS_FILENAME, DEFAULT_TOOLS_FILENAME } from "../agents/workspace.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
@@ -125,10 +125,11 @@ type ToolsMdMigrationWorkspaceTarget = {
 
 function resolveToolsMdMigrationWorkspaceTargets(
   cfg: OpenClawConfig,
+  env?: NodeJS.ProcessEnv,
 ): ToolsMdMigrationWorkspaceTarget[] {
   const targets = new Map<string, ToolsMdMigrationWorkspaceTarget>();
   for (const agentId of listAgentIds(cfg)) {
-    const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
+    const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId, env);
     const key = path.resolve(workspaceDir);
     const target = targets.get(key) ?? { primaryAgentId: agentId, agentIds: [], workspaceDir };
     target.agentIds.push(agentId);
@@ -342,14 +343,15 @@ function ensureLocalNotesHeading(content: string): string {
 
 export async function collectToolsMdMigrationFindings(
   cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<readonly HealthFinding[]> {
   const MIGRATION_FINDING_DEFAULTS = {
     checkId: "core/doctor/tools-md-migration",
     severity: "warning",
-    fixHint: `Run ${formatCliCommand("openclaw doctor --fix")} to merge TOOLS.md into AGENTS.md.`,
+    fixHint: `Run ${formatRecoveryCommand("openclaw doctor --fix", env)} to merge TOOLS.md into AGENTS.md.`,
   } as const;
   const findings: HealthFinding[] = [];
-  for (const target of resolveToolsMdMigrationWorkspaceTargets(cfg)) {
+  for (const target of resolveToolsMdMigrationWorkspaceTargets(cfg, env)) {
     try {
       const source = await readToolsMd(target.workspaceDir);
       if (source) {
@@ -395,8 +397,9 @@ export async function collectToolsMdMigrationFindings(
 
 export async function checkToolsMdMigrationPending(
   cfg: OpenClawConfig,
+  env?: NodeJS.ProcessEnv,
 ): Promise<DoctorMaintenancePending> {
-  for (const target of resolveToolsMdMigrationWorkspaceTargets(cfg)) {
+  for (const target of resolveToolsMdMigrationWorkspaceTargets(cfg, env)) {
     if (await readToolsMd(target.workspaceDir)) {
       return "work";
     }
@@ -412,7 +415,7 @@ export async function maybeMigrateToolsMd(params: {
   const env = params.env ?? process.env;
   const changes: string[] = [];
   const warnings: string[] = [];
-  for (const target of resolveToolsMdMigrationWorkspaceTargets(params.cfg)) {
+  for (const target of resolveToolsMdMigrationWorkspaceTargets(params.cfg, env)) {
     try {
       const source = await readToolsMd(target.workspaceDir);
       if (!source) {

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { closeAuthProfileReadPool } from "../agents/auth-profiles/sqlite.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import type { HealthFinding } from "../flows/health-checks.js";
@@ -152,7 +153,7 @@ async function prepareReadOnlyPluginStateSnapshot(
         if (!cleanupWarnings) {
           throw new Error(message);
         }
-        recordSnapshotCleanupWarning(cleanupWarnings);
+        recordSnapshotCleanupWarning(cleanupWarnings, sourceEnv);
       }
     });
   try {
@@ -193,13 +194,16 @@ async function prepareReadOnlyPluginStateSnapshot(
   };
 }
 
-export function recordSnapshotCleanupWarning(warnings: HealthFinding[]): void {
+export function recordSnapshotCleanupWarning(
+  warnings: HealthFinding[],
+  env?: NodeJS.ProcessEnv,
+): void {
   warnings.push({
     checkId: "core/doctor/lint-state-inspection",
     severity: "warning",
     requirement: "temporary-snapshot-cleanup",
     message: "Temporary doctor lint state snapshot cleanup did not complete.",
-    fixHint: "Rerun `openclaw doctor --lint` after the update to check snapshot cleanup.",
+    fixHint: `Rerun \`${formatRecoveryCommand("openclaw doctor --lint", env)}\` after the update to check snapshot cleanup.`,
   });
 }
 

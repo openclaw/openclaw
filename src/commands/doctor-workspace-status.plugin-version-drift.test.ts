@@ -22,39 +22,47 @@ vi.mock("../plugins/status.js", async (importOriginal) => ({
   },
 }));
 
-function findings(pluginVersionReadiness: PluginVersionRestartReadiness) {
-  return collectWorkspaceStatusHealthFindings({}, { pluginVersionReadiness });
+function findings(pluginVersionReadiness: PluginVersionRestartReadiness, env?: NodeJS.ProcessEnv) {
+  return collectWorkspaceStatusHealthFindings({}, { pluginVersionReadiness, env });
 }
 
 it("reports unresolved restart readiness", () => {
   expect(
-    findings({ status: "unresolved", reason: "Gateway service package version is unavailable." }),
+    findings(
+      { status: "unresolved", reason: "Gateway service package version is unavailable." },
+      { ...process.env, OPENCLAW_PROFILE: "work" },
+    ),
   ).toEqual([
     expect.objectContaining({
       requirement: "plugin-version-restart-readiness",
       message: expect.stringContaining("Gateway service package version is unavailable"),
+      fixHint: expect.stringContaining("rerun openclaw --profile work doctor before restarting"),
     }),
   ]);
 });
 
 it.each([
-  ["2026.5.30", "plugin-version-gateway-restart"],
-  ["2026.6.1-1", undefined],
+  ["2026.5.30", "work", "openclaw --profile work gateway restart"],
+  ["2026.5.30", "dev", "openclaw --profile dev gateway restart"],
+  ["2026.6.1-1", undefined, undefined],
 ] as const)(
-  "reports restart readiness for running Gateway %s",
-  (runningGatewayVersion, requirement) => {
-    const result = findings({
-      status: "resolved",
-      runningGatewayVersion,
-      report: { gatewayVersion: "2026.6.1", drifts: [] },
-    });
+  "reports restart readiness for running Gateway %s (%s)",
+  (runningGatewayVersion, profile, fixHint) => {
+    const result = findings(
+      {
+        status: "resolved",
+        runningGatewayVersion,
+        report: { gatewayVersion: "2026.6.1", drifts: [] },
+      },
+      profile ? { ...process.env, OPENCLAW_PROFILE: profile } : undefined,
+    );
     expect(result).toEqual(
-      requirement
+      fixHint
         ? [
             expect.objectContaining({
-              requirement,
-              message: expect.stringContaining("running Gateway is 2026.5.30"),
-              fixHint: "openclaw gateway restart",
+              requirement: "plugin-version-gateway-restart",
+              message: expect.stringContaining(`running Gateway is ${runningGatewayVersion}`),
+              fixHint,
             }),
           ]
         : [],

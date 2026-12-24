@@ -105,8 +105,20 @@ it.each([
     await fs.mkdir(packageDirectory);
     await fs.symlink(missingTarget, nestedLink, "dir");
 
-    expect(await collectStalePluginRuntimeSymlinkHealthFindings({ packageRoot })).toEqual(
-      hostOwned ? [] : [expect.objectContaining({ path: staleLink })],
+    expect(
+      await collectStalePluginRuntimeSymlinkHealthFindings({
+        packageRoot,
+        env: { ...process.env, OPENCLAW_PROFILE: "work" },
+      }),
+    ).toEqual(
+      hostOwned
+        ? []
+        : [
+            expect.objectContaining({
+              path: staleLink,
+              fixHint: expect.stringContaining("openclaw --profile work doctor --fix"),
+            }),
+          ],
     );
     await expectSymlinksPresent(staleLink, liveLink);
     expect(await removeStalePluginRuntimeSymlinks(packageRoot)).toEqual({

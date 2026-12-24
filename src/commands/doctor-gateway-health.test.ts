@@ -152,26 +152,33 @@ describe("checkGatewayHealth", () => {
     expect(readServiceCommand).not.toHaveBeenCalled();
   });
 
-  it("reports the offline service state directory", async () => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", "/tmp/doctor-cli-state");
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/tmp/doctor-cli-state/openclaw.json");
-    vi.stubEnv("OPENCLAW_HOME", "/tmp/doctor-cli-home");
-    callGateway.mockRejectedValueOnce(new Error("ECONNREFUSED"));
-    readServiceCommand.mockResolvedValueOnce({
-      programArguments: ["/usr/bin/openclaw", "gateway", "run"],
-      environment: { OPENCLAW_STATE_DIR: "/tmp/doctor-service-state" },
-    });
+  it.each([
+    { container: undefined, expected: "openclaw gateway install --force" },
+    { container: "oc-box", expected: "openclaw --container oc-box gateway install --force" },
+  ])(
+    "reports the offline service state directory (container=$container)",
+    async ({ container, expected }) => {
+      vi.stubEnv("OPENCLAW_STATE_DIR", "/tmp/doctor-cli-state");
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", "/tmp/doctor-cli-state/openclaw.json");
+      vi.stubEnv("OPENCLAW_HOME", "/tmp/doctor-cli-home");
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+      callGateway.mockRejectedValueOnce(new Error("ECONNREFUSED"));
+      readServiceCommand.mockResolvedValueOnce({
+        programArguments: ["/usr/bin/openclaw", "gateway", "run"],
+        environment: { OPENCLAW_STATE_DIR: "/tmp/doctor-service-state" },
+      });
 
-    await expectFailed();
+      await expectFailed();
 
-    const warning = note.mock.calls.find(
-      ([, title]) => title === "Gateway state directory mismatch",
-    )?.[0];
-    expect(warning).toContain("CLI and installed Gateway service use different");
-    expect(warning).toContain("doctor-cli-state");
-    expect(warning).toContain("doctor-service-state");
-    expect(warning).toContain("openclaw gateway install --force");
-  });
+      const warning = note.mock.calls.find(
+        ([, title]) => title === "Gateway state directory mismatch",
+      )?.[0];
+      expect(warning).toContain("CLI and installed Gateway service use different");
+      expect(warning).toContain("doctor-cli-state");
+      expect(warning).toContain("doctor-service-state");
+      expect(warning).toContain(expected);
+    },
+  );
 
   it.each(["connection details", "service environment"] as const)(
     "reports unavailable offline %s without replacing the health failure or exposing errors",

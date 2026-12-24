@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { listAgentIds } from "../agents/agent-scope-config.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   createDefaultProactiveJob,
@@ -468,7 +469,7 @@ export async function collectHeartbeatCadenceMigrationFindings(
         path: storePath,
         message: "Legacy heartbeat state must become ordinary editable automations.",
         requirement: "heartbeat-retirement",
-        fixHint: "Run openclaw doctor --fix before starting the Gateway.",
+        fixHint: `Run ${formatRecoveryCommand("openclaw doctor --fix", env)} before starting the Gateway.`,
       },
     ];
   } catch (error) {
@@ -481,8 +482,8 @@ export async function collectHeartbeatCadenceMigrationFindings(
         message: formatErrorMessage(error),
         requirement: deferred ? "heartbeat-migration-deferred" : "heartbeat-retirement-inspection",
         fixHint: deferred
-          ? "Run openclaw doctor --fix in an interactive terminal and complete Select the default cron partition. --yes does not choose a partition."
-          : "Resolve the state error and rerun openclaw doctor --fix.",
+          ? `Run ${formatRecoveryCommand("openclaw doctor --fix", env)} in an interactive terminal and complete Select the default cron partition. --yes does not choose a partition.`
+          : `Resolve the state error and rerun ${formatRecoveryCommand("openclaw doctor --fix", env)}.`,
       },
     ];
   }

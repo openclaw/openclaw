@@ -606,6 +606,7 @@ vi.mock("../utils.js", async (importOriginal) => {
 
 vi.mock("../cli/command-format.js", () => ({
   formatCliCommand: mocks.formatCliCommand,
+  formatRecoveryCommand: mocks.formatCliCommand,
 }));
 
 function requireDoctorContribution(id: string) {
@@ -2381,7 +2382,10 @@ describe("doctor health contributions", () => {
   });
 
   it("keeps legacy cron store opt-in for default lint selection", async () => {
-    const ctx = createDoctorLintFixture({ cron: { store: "/tmp/openclaw-cron/jobs.json" } });
+    const ctx = createDoctorLintFixture(
+      { cron: { store: "/tmp/openclaw-cron/jobs.json" } },
+      { env: { OPENCLAW_PROFILE: "work" } },
+    );
 
     mocks.collectLegacyCronStoreHealthFindings.mockResolvedValueOnce([
       {
@@ -2395,7 +2399,9 @@ describe("doctor health contributions", () => {
     await expectOptInLintFindings(ctx, "core/doctor/legacy-cron-store", [
       expect.objectContaining({ checkId: "core/doctor/legacy-cron-store" }),
     ]);
-    expect(mocks.collectLegacyCronStoreHealthFindings.mock.calls).toEqual([[{ cfg: ctx.cfg }]]);
+    expect(mocks.collectLegacyCronStoreHealthFindings.mock.calls).toEqual([
+      [{ cfg: ctx.cfg, env: ctx.env }],
+    ]);
   });
 
   it("defers channel package-state loading only until post-core plugin convergence", async () => {

@@ -354,22 +354,26 @@ async function collectLocalDeviceAuthFindings(
   return findings;
 }
 
-async function collectLegacyPairingStoreFindings(cfg: OpenClawConfig): Promise<HealthFinding[]> {
+async function collectLegacyPairingStoreFindings(
+  cfg: OpenClawConfig,
+  env?: NodeJS.ProcessEnv,
+): Promise<HealthFinding[]> {
   if (cfg.gateway?.mode === "remote") {
     return [];
   }
   const { listLegacyPairingStoreFiles } = await import("../infra/pairing-files.js");
-  return (await listLegacyPairingStoreFiles()).map((filePath): HealthFinding => ({
-    checkId: DEVICE_PAIRING_CHECK_ID,
-    severity: "warning",
-    category: "fix-now",
-    docsUrl: "https://docs.openclaw.ai/cli/devices",
-    message: `Legacy pairing store ${filePath} has not been imported into SQLite. Stop the Gateway and run openclaw doctor --fix. Unreadable sources remain in place for repair.`,
-    path: "devices.legacy-store",
-    requirement: "pairing-store-legacy-file",
-    fixHint:
-      "Stop the Gateway and run openclaw doctor --fix to import and archive the legacy pairing stores.",
-  }));
+  return (await listLegacyPairingStoreFiles(resolveStateDir(env))).map(
+    (filePath): HealthFinding => ({
+      checkId: DEVICE_PAIRING_CHECK_ID,
+      severity: "warning",
+      category: "fix-now",
+      docsUrl: "https://docs.openclaw.ai/cli/devices",
+      message: `Legacy pairing store ${filePath} has not been imported into SQLite. Stop the Gateway and run ${formatRecoveryCommand("openclaw doctor --fix", env)}. Unreadable sources remain in place for repair.`,
+      path: "devices.legacy-store",
+      requirement: "pairing-store-legacy-file",
+      fixHint: `Stop the Gateway and run ${formatRecoveryCommand("openclaw doctor --fix", env)} to import and archive the legacy pairing stores.`,
+    }),
+  );
 }
 
 export async function collectDevicePairingHealthFindings(params: {
@@ -377,7 +381,7 @@ export async function collectDevicePairingHealthFindings(params: {
   healthOk?: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<HealthFinding[]> {
-  const legacyStoreFindings = await collectLegacyPairingStoreFindings(params.cfg);
+  const legacyStoreFindings = await collectLegacyPairingStoreFindings(params.cfg, params.env);
   const { detectLegacyDeviceAuth } = await import("../infra/state-migrations.device-auth.js");
   const deviceAuth = detectLegacyDeviceAuth({ stateDir: resolveStateDir(params.env) });
   if (deviceAuth.sourcePresent) {

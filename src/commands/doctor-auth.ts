@@ -30,7 +30,7 @@ import { withAuthProfileReaderCleanup } from "../agents/auth-profiles/reader-cle
 import { prepareAgentAuthProfileRowsRead } from "../agents/auth-profiles/sqlite-read.js";
 import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
 import { buildProviderAuthRecoveryHint } from "../agents/provider-auth-recovery-hint.js";
-import { formatNonDevRecoveryCommand } from "../cli/command-format.js";
+import { formatNonDevRecoveryCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
@@ -107,8 +107,7 @@ export async function collectCopilotAmbientTokenFindings(
         severity: "info",
         category: "recommended",
         message: "GitHub Copilot is no longer enabled by GH_TOKEN/GITHUB_TOKEN.",
-        fixHint:
-          "To use Copilot, run openclaw models auth login --provider github-copilot or set COPILOT_GITHUB_TOKEN. No action needed if you do not use Copilot.",
+        fixHint: `To use Copilot, run ${formatRecoveryCommand("openclaw models auth login --provider github-copilot", env)} or set COPILOT_GITHUB_TOKEN. No action needed if you do not use Copilot.`,
         docsUrl: "https://docs.openclaw.ai/providers/github-copilot",
       },
     ];
@@ -145,8 +144,7 @@ export async function collectSharedAuthStoreFindings(
       severity: "warning",
       category: "recommended",
       message: "Shared auth profiles still live in the main agent database.",
-      fixHint:
-        "Run openclaw doctor --fix to move them into shared SQLite state and make the main agent deletable.",
+      fixHint: `Run ${formatRecoveryCommand("openclaw doctor --fix", env)} to move them into shared SQLite state and make the main agent deletable.`,
       docsUrl: "https://docs.openclaw.ai/concepts/oauth",
     },
   ];

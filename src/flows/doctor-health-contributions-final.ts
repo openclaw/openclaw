@@ -1,3 +1,4 @@
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { DoctorOptions } from "../commands/doctor-prompter.js";
 import { shouldManageGatewayService } from "../commands/doctor-service-repair-policy.js";
 import { shouldDeferConfiguredPluginInstallRepair } from "../commands/doctor/shared/update-phase.js";
@@ -178,7 +179,7 @@ export function resolveFinalDoctorHealthContributions(params: {
               message: `Plugin ${failure.pluginId} declared ${failure.metadataKey}, but its checker failed to load: ${failure.detail}`,
               target: failure.pluginId,
               requirement: "declared-channel-package-state-capability-loadable",
-              fixHint: `Rebuild or reinstall plugin ${failure.pluginId}, then rerun \`openclaw doctor\`.`,
+              fixHint: `Rebuild or reinstall plugin ${failure.pluginId}, then rerun \`${formatRecoveryCommand("openclaw doctor", ctx.env)}\`.`,
             }));
           },
         },
@@ -361,6 +362,7 @@ export function resolveFinalDoctorHealthContributions(params: {
             return collectWorkspaceStatusHealthFindings(ctx.cfg, {
               pluginVersionReadiness,
               ...(runWithPluginMetadataSnapshot ? { runWithPluginMetadataSnapshot } : {}),
+              env: ctx.env,
             });
           },
         },
@@ -378,6 +380,7 @@ export function resolveFinalDoctorHealthContributions(params: {
           ...(ctx.runWithPluginMetadataSnapshot
             ? { runWithPluginMetadataSnapshot: ctx.runWithPluginMetadataSnapshot }
             : {}),
+          env: ctx.env,
         });
         return () => {
           recordDoctorHealthWarnings(ctx, findings);
@@ -502,13 +505,13 @@ export function resolveFinalDoctorHealthContributions(params: {
         async detect(ctx) {
           const { collectToolsMdMigrationFindings } =
             await import("../commands/doctor-tools-md-migration.js");
-          return collectToolsMdMigrationFindings(ctx.cfg);
+          return collectToolsMdMigrationFindings(ctx.cfg, ctx.env);
         },
       },
       async pending(ctx) {
         const { checkToolsMdMigrationPending } =
           await import("../commands/doctor-tools-md-migration.js");
-        return ctx.prompter.shouldRepair ? checkToolsMdMigrationPending(ctx.cfg) : "none";
+        return ctx.prompter.shouldRepair ? checkToolsMdMigrationPending(ctx.cfg, ctx.env) : "none";
       },
       async run(ctx) {
         const { maybeMigrateToolsMd } = await import("../commands/doctor-tools-md-migration.js");

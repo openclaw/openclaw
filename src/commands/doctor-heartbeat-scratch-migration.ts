@@ -5,7 +5,7 @@ import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readDefaultProactiveJobReceiptInDatabase } from "../cron/proactive-job-receipt.js";
@@ -106,7 +106,7 @@ async function readHeartbeatSource(
     }
     if (!options?.recoverClaims) {
       throw new Error(
-        `an interrupted migration claim exists at ${staleClaim}; run openclaw doctor --fix to restore it`,
+        `an interrupted migration claim exists at ${staleClaim}; run ${formatRecoveryCommand("openclaw doctor --fix", options?.env)} to restore it`,
         { cause: error },
       );
     }
@@ -380,7 +380,7 @@ export async function collectHeartbeatScratchMigrationFindings(
   const MIGRATION_FINDING_DEFAULTS = {
     checkId: "core/doctor/heartbeat-scratch-migration",
     severity: "warning",
-    fixHint: `Run ${formatCliCommand("openclaw doctor --fix")} to migrate HEARTBEAT.md into cron scratch.`,
+    fixHint: `Run ${formatRecoveryCommand("openclaw doctor --fix", env)} to migrate HEARTBEAT.md into cron scratch.`,
   } as const;
   const findings: HealthFinding[] = [];
   const storePath = resolveCronJobsStorePathFromConfig(cfg, env);

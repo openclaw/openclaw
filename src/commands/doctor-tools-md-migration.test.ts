@@ -101,8 +101,17 @@ async function expectUnchanged(
 describe("TOOLS.md migration", () => {
   it("previews the migration without mutating or archiving workspace files", async () => {
     const fixture = await createFixture();
-    await expect(collectToolsMdMigrationFindings(fixture.cfg)).resolves.toMatchObject([
-      { checkId: "core/doctor/tools-md-migration", requirement: "legacy-tools-md" },
+    await expect(
+      collectToolsMdMigrationFindings(fixture.cfg, {
+        ...fixture.env,
+        OPENCLAW_PROFILE: "work",
+      }),
+    ).resolves.toMatchObject([
+      {
+        checkId: "core/doctor/tools-md-migration",
+        requirement: "legacy-tools-md",
+        fixHint: "Run openclaw --profile work doctor --fix to merge TOOLS.md into AGENTS.md.",
+      },
     ]);
     await expect(fixture.migrate(false)).resolves.toEqual({ changes: [], warnings: [] });
     await expectUnchanged(fixture, DEFAULT_AGENTS, DEFAULT_TOOLS);
@@ -115,6 +124,12 @@ describe("TOOLS.md migration", () => {
   it("reports pending work without touching files until the migration runs", async () => {
     const fixture = await createFixture();
     await expect(checkToolsMdMigrationPending(fixture.cfg)).resolves.toBe("work");
+    const tildeCfg = {
+      agents: { entries: { main: { workspace: "~/workspace" } } },
+    } as OpenClawConfig;
+    await expect(
+      checkToolsMdMigrationPending(tildeCfg, { ...fixture.env, HOME: fixture.root }),
+    ).resolves.toBe("work");
     await expectUnchanged(fixture, DEFAULT_AGENTS, DEFAULT_TOOLS);
     await expectMissing(fixture.stateDir);
 

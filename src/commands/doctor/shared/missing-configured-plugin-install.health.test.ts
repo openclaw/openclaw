@@ -1,7 +1,7 @@
 import "./missing-configured-plugin-install.suite.test-support.js";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.js";
 import { channelPluginEntry } from "./missing-configured-plugin-install.test-helpers.js";
 
@@ -29,9 +29,14 @@ async function detect(cfg: OpenClawConfig, env = testEnv) {
 describe("configured plugin install health findings", () => {
   setupPluginInstallSuite();
 
-  it.each([false, true])(
+  it.each([
+    [false, undefined],
+    [true, undefined],
+    [false, "work"],
+    [false, "default"],
+  ] as const)(
     "reports install health without mutation (deferred=%s)",
-    async (deferred) => {
+    async (deferred, profile) => {
       const pluginId = deferred ? "discord" : "matrix";
       const npmSpec = deferred ? "@openclaw/discord" : "@openclaw/plugin-matrix";
       const installPath = path.resolve("/missing/discord");
@@ -74,14 +79,38 @@ describe("configured plugin install health findings", () => {
           ? { kind: "deferred-package-manager-repair", pluginId, installPath }
           : { kind: "missing-install-record", pluginId, installSpec: npmSpec },
       );
-      expect(configuredPluginInstallIssueToHealthFinding(issue)).toMatchObject({
-        checkId: "core/doctor/configured-plugin-installs",
-        severity: "warning",
-        target: pluginId,
-        ...(deferred
-          ? { path: installPath }
-          : { fixHint: "Run `openclaw doctor --fix` to install @openclaw/plugin-matrix." }),
-      });
+      const recovery = `openclaw${profile ? ` --profile ${profile}` : ""} doctor --fix`;
+      vi.stubEnv("OPENCLAW_PROFILE", "other");
+      try {
+        expect(
+          configuredPluginInstallIssueToHealthFinding(issue, { OPENCLAW_PROFILE: profile }),
+        ).toMatchObject({
+          checkId: "core/doctor/configured-plugin-installs",
+          severity: "warning",
+          target: pluginId,
+          ...(deferred
+            ? {
+                path: installPath,
+                fixHint: `Rerun \`${recovery}\` after the package update completes.`,
+              }
+            : {
+                fixHint: `Run \`${recovery}\` to install @openclaw/plugin-matrix.`,
+              }),
+        });
+        for (const [kind, action] of [
+          ["stale-version-bound-runtime", "refresh the configured runtime plugin."],
+          ["stale-channel-config-descriptor", "repair the configured plugin install metadata."],
+        ] as const) {
+          expect(
+            configuredPluginInstallIssueToHealthFinding(
+              { kind, pluginId },
+              { OPENCLAW_PROFILE: profile },
+            ),
+          ).toMatchObject({ fixHint: `Run \`${recovery}\` to ${action}` });
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
       expect(configuredPluginInstallIssueToRepairEffect(issue)).toEqual({
         kind: "package",
         action: deferred
@@ -96,12 +125,14 @@ describe("configured plugin install health findings", () => {
   const clawhub = "clawhub:demo@1.2.3",
     npm = "@example/demo@1.2.3";
   it.each([
-    ["clawhub", "clawhub:demo@latest", clawhub, clawhub, clawhub],
-    ["npm", npm, undefined, npm, `npm:${npm}`],
-    ["clawhub", undefined, undefined, undefined, undefined],
+    ["clawhub", "clawhub:demo@latest", clawhub, clawhub, clawhub, undefined],
+    ["npm", npm, undefined, npm, `npm:${npm}`, undefined],
+    ["clawhub", undefined, undefined, undefined, undefined, undefined],
+    ["npm", npm, undefined, npm, `npm:${npm}`, "work"],
+    ["clawhub", undefined, undefined, undefined, undefined, "default"],
   ] as const)(
     "preserves empty-project identity: %s %s",
-    async (source, spec, resolvedSpec, installSpec, command) => {
+    async (source, spec, resolvedSpec, installSpec, command, profile) => {
       const installPath = tempDirs.make("openclaw-doctor-empty-plugin-");
       mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValue({
         demo: {
@@ -121,13 +152,21 @@ describe("configured plugin install health findings", () => {
       });
 
       const issue = expectDefined(issues[0], "missing payload issue");
-      expect(configuredPluginInstallIssueToHealthFinding(issue)).toMatchObject({
-        target: "demo",
-        source,
-        fixHint: command
-          ? `Run \`openclaw plugins install ${command} --force\` to reinstall the configured plugin package.`
-          : "Run `openclaw doctor --fix` to repair the configured plugin install. An exact reinstall command is unavailable because the install record has no package spec.",
-      });
+      const prefix = `openclaw${profile ? ` --profile ${profile}` : ""}`;
+      vi.stubEnv("OPENCLAW_PROFILE", "other");
+      try {
+        expect(
+          configuredPluginInstallIssueToHealthFinding(issue, { OPENCLAW_PROFILE: profile }),
+        ).toMatchObject({
+          target: "demo",
+          source,
+          fixHint: command
+            ? `Run \`${prefix} plugins install ${command} --force\` to reinstall the configured plugin package.`
+            : `Run \`${prefix} doctor --fix\` to repair the configured plugin install. An exact reinstall command is unavailable because the install record has no package spec.`,
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
       expect(issues).toEqual([
         {
           kind: "missing-installed-payload",

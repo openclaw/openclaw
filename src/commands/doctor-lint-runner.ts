@@ -328,7 +328,7 @@ async function prepareDoctorLintExecution(
     if (!snapshotExecution || !cleanupWarnings || !(error instanceof SqliteSnapshotCleanupError)) {
       throw error;
     }
-    recordSnapshotCleanupWarning(cleanupWarnings);
+    recordSnapshotCleanupWarning(cleanupWarnings, sourceEnv);
     return snapshotExecution;
   }
 }

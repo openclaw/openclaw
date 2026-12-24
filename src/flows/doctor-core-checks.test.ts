@@ -17,6 +17,14 @@ const mocks = vi.hoisted(() => ({
   detectUnavailableSkills: vi.fn<() => Promise<SkillStatusEntry[]>>(async () => []),
   collectSecurityWarnings: vi.fn<() => Promise<SecurityAuditFinding[]>>(async () => []),
   collectWorkspaceSuggestionNotes: vi.fn<() => string[]>(() => []),
+  detectTelegramGeneralTopicConversationRepairs: vi.fn<() => Promise<Array<{ agentId: string }>>>(
+    async () => [],
+  ),
+}));
+
+vi.mock("../commands/doctor-telegram-general-topic-conversations.js", () => ({
+  detectTelegramGeneralTopicConversationRepairs:
+    mocks.detectTelegramGeneralTopicConversationRepairs,
 }));
 
 vi.mock("./doctor-core-checks.runtime.js", () => ({
@@ -91,16 +99,24 @@ describe("CORE_HEALTH_CHECKS", () => {
     mocks.detectUnavailableSkills.mockReset();
     mocks.collectSecurityWarnings.mockReset();
     mocks.collectWorkspaceSuggestionNotes.mockReset();
+    mocks.detectTelegramGeneralTopicConversationRepairs.mockReset();
+    mocks.detectTelegramGeneralTopicConversationRepairs.mockResolvedValue([]);
     tmp = undefined;
   });
 
   it.each(["work", "default"])(
-    "keeps the checked profile in Gateway mode repairs (%s)",
+    "keeps the checked profile in core-check repair commands (%s)",
     async (profile) => {
       const check = getCheck(CORE_HEALTH_CHECKS, "core/doctor/gateway-config");
       const findings = await withEnvAsync(
         { OPENCLAW_PROFILE: "other", OPENCLAW_CONTAINER_HINT: "other-container" },
-        () => check.detect({ ...context({}), env: { OPENCLAW_PROFILE: profile } }),
+        () =>
+          check.detect({
+            ...context({
+              gateway: { auth: { token: "synthetic-token", password: "synthetic-password" } },
+            }),
+            env: { OPENCLAW_PROFILE: profile },
+          }),
       );
       const commands = [...(findings[0]?.fixHint?.matchAll(/`([^`]+)`/g) ?? [])].map(
         (match) => match[1],
@@ -109,6 +125,19 @@ describe("CORE_HEALTH_CHECKS", () => {
         `openclaw --profile ${profile} configure`,
         `openclaw --profile ${profile} config set gateway.mode local`,
       ]);
+      expect(findings[1]?.fixHint).toContain(
+        `openclaw --profile ${profile} config set gateway.auth.mode token`,
+      );
+      mocks.detectTelegramGeneralTopicConversationRepairs.mockResolvedValue([{ agentId: "main" }]);
+      const telegram = await withEnvAsync({ OPENCLAW_PROFILE: "other" }, () =>
+        getCheck(CORE_HEALTH_CHECKS, "core/doctor/telegram-general-topic-conversations").detect({
+          ...context({}),
+          env: { OPENCLAW_PROFILE: profile },
+        }),
+      );
+      expect(telegram[0]?.fixHint).toContain(
+        `Run openclaw --profile ${profile} doctor --fix to merge the stale topic-qualified identity.`,
+      );
     },
   );
 
@@ -187,12 +216,27 @@ describe("CORE_HEALTH_CHECKS", () => {
       fixHint:
         "Enable plugins.entries.codex and plugin loading, and remove codex from plugins.deny; or set the affected OpenAI models to an OpenClaw runtime policy.",
     });
+    const repairable = await withEnvAsync({ OPENCLAW_PROFILE: "other" }, () =>
+      check.detect({
+        ...context({
+          plugins: { allow: ["matrix"], entries: { codex: { config: codex.config } } },
+          agents: { defaults: { model: "openai-codex/gpt-5.5" } },
+        } as unknown as OpenClawConfig),
+        env: { OPENCLAW_PROFILE: "work" },
+      }),
+    );
+    expect(repairable[0]?.fixHint).toContain(
+      "Run openclaw --profile work doctor --fix: it enables plugins.entries.codex,",
+    );
   });
 
   it("uses the read-only model catalog for hooks.gmail.model checks", async () => {
     const cfg: OpenClawConfig = { hooks: { gmail: { model: "openai/gpt-5.5" } } };
     const check = getCheck(createCoreHealthChecks(), "core/doctor/hooks-model");
-    await check.detect(context(cfg));
+    const findings = await withEnvAsync({ OPENCLAW_PROFILE: "other" }, () =>
+      check.detect({ ...context(cfg), env: { OPENCLAW_PROFILE: "work" } }),
+    );
+    expect(findings[0]?.fixHint).toContain("`openclaw --profile work models list`");
     expect(mocks.loadModelCatalog).toHaveBeenCalledWith({
       config: cfg,
       readOnly: true,

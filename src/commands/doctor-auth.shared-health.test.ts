@@ -135,7 +135,7 @@ describe("Doctor shared auth health", () => {
 
   it.each([
     [undefined, undefined, "openclaw"],
-    [undefined, "demo", "openclaw"],
+    [undefined, "demo", "openclaw --container demo"],
     ["work", undefined, "openclaw --profile work"],
     ["default", undefined, "openclaw --profile default"],
   ])("keeps account inspection scoped (%s, %s)", async (profile, hint, cli) => {
@@ -248,11 +248,13 @@ describe("Doctor shared auth health", () => {
 
 it("reports ambient Copilot activation once", async () => {
   await withFleet(async (state) => {
-    const env = { ...state.env, GITHUB_TOKEN: "github-test-token" };
+    const env = { ...state.env, GITHUB_TOKEN: "github-test-token", OPENCLAW_PROFILE: "work" };
     expect(await collectCopilotAmbientTokenFindings({}, env)).toEqual([
       expect.objectContaining({
         category: "recommended",
-        fixHint: expect.stringContaining("No action needed if you do not use Copilot"),
+        fixHint: expect.stringContaining(
+          "run openclaw --profile work models auth login --provider github-copilot",
+        ),
       }),
     ]);
     expect(await collectCopilotAmbientTokenFindings({}, env)).toEqual([]);
@@ -295,10 +297,12 @@ it("reports legacy shared auth until its owner is relocated", async () => {
       { "openai:default": { type: "api_key", provider: "openai", key: "test-key" } },
       resolveSharedMainAuthAgentDir(state.env),
     );
-    expect(await collectSharedAuthStoreFindings(state.env)).toEqual([
+    expect(
+      await collectSharedAuthStoreFindings({ ...state.env, OPENCLAW_PROFILE: "work" }),
+    ).toEqual([
       expect.objectContaining({
         category: "recommended",
-        fixHint: expect.stringContaining("openclaw doctor --fix"),
+        fixHint: expect.stringContaining("Run openclaw --profile work doctor --fix to move them"),
       }),
     ]);
     const env = { ...state.env, OPENCLAW_STATE_DIR: state.statePath("relocated") };

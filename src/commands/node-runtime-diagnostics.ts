@@ -4,7 +4,7 @@ import {
   formatUnsupportedNodeVersionMessage,
   SUPPORTED_NODE_VERSIONS,
 } from "../../node-version.mjs";
-import { formatRecoveryCommand } from "../cli/command-format.js";
+import { formatNonDevRecoveryCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { resolveNodeRuntimeInfo } from "../daemon/runtime-paths.js";
@@ -84,7 +84,7 @@ export async function collectNodeRuntimeFindings(
               : [
                   ...(runtime.capabilityError ? [runtime.capabilityError] : []),
                   formatUnsupportedNodeVersionMessage(runtime.version),
-                  "After switching Node, refresh a managed Gateway with `openclaw gateway install --force`; for an externally managed service, have its deployment owner update the launcher.",
+                  `After switching Node, refresh a managed Gateway with \`${formatNonDevRecoveryCommand("openclaw gateway install --force", env)}\`; for an externally managed service, have its deployment owner update the launcher.`,
                 ].join("\n"),
         });
       }
@@ -95,7 +95,7 @@ export async function collectNodeRuntimeFindings(
       severity: "warning",
       source: "gateway-service",
       message: "The recorded Gateway service Node runtime could not be inspected.",
-      fixHint: "Run `openclaw gateway status --deep` and check access to its recorded executable.",
+      fixHint: `Run \`${formatNonDevRecoveryCommand("openclaw gateway status --deep", env)}\` and check access to its recorded executable.`,
     });
   }
   return findings;

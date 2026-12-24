@@ -624,35 +624,56 @@ describe("doctor gateway runtime checks", () => {
     expect(mocks.callGateway).not.toHaveBeenCalled();
   });
 
-  it("prepares the target but skips the RPC for active exec credentials unless execution is allowed", async () => {
-    const cfg = {
-      gateway: {
-        mode: "local" as const,
-        auth: {
-          mode: "token" as const,
-          token: { source: "exec" as const, provider: "vault", id: "PRIVATE_REF_ID" },
+  it.each([
+    {
+      label: "empty profile",
+      env: {},
+      fixHint:
+        "Rerun `openclaw doctor --lint --only core/doctor/gateway-health --allow-exec` to permit configured secret execution.",
+    },
+    {
+      label: "inherited dev profile",
+      env: { OPENCLAW_PROFILE: "dev" },
+      fixHint:
+        "Rerun `openclaw doctor --lint --only core/doctor/gateway-health --allow-exec` to permit configured secret execution.",
+    },
+    {
+      label: "container-only selector",
+      env: { OPENCLAW_CONTAINER_HINT: "oc-box" },
+      fixHint:
+        "Rerun `openclaw --container oc-box doctor --lint --only core/doctor/gateway-health --allow-exec` to permit configured secret execution.",
+    },
+  ])(
+    "prepares the target but skips the RPC for active exec credentials ($label)",
+    async ({ env, fixHint }) => {
+      const cfg = {
+        gateway: {
+          mode: "local" as const,
+          auth: {
+            mode: "token" as const,
+            token: { source: "exec" as const, provider: "vault", id: "PRIVATE_REF_ID" },
+          },
         },
-      },
-    };
+      };
 
-    const findings = await collectGatewayHealthFindings({ cfg, env: {} });
+      const findings = await collectGatewayHealthFindings({ cfg, env });
 
-    expect(findings).toEqual([
-      findingMatching("gateway-health", "warning", {
-        message: expect.stringContaining("intentionally skipped"),
-        fixHint:
-          "Rerun `openclaw doctor --lint --only core/doctor/gateway-health --allow-exec` to permit configured secret execution.",
-      }),
-    ]);
-    expectNoText(findings, "PRIVATE_REF_ID");
-    expect(mocks.connectionDetails).toHaveBeenCalledOnce();
-    expect(mocks.callGateway).not.toHaveBeenCalled();
+      expect(findings).toEqual([
+        findingMatching("gateway-health", "warning", {
+          message: expect.stringContaining("intentionally skipped"),
+          fixHint,
+        }),
+      ]);
+      expectNoText(findings, "PRIVATE_REF_ID");
+      expect(mocks.connectionDetails).toHaveBeenCalledOnce();
+      expect(mocks.callGateway).not.toHaveBeenCalled();
 
-    await expect(
-      collectGatewayHealthFindings({ cfg, env: {}, allowExecSecretRefs: true }),
-    ).resolves.toEqual([]);
-    expect(mocks.callGateway).toHaveBeenCalledOnce();
-  });
+      await expect(
+        collectGatewayHealthFindings({ cfg, env, allowExecSecretRefs: true }),
+      ).resolves.toEqual([]);
+      expect(mocks.callGateway).toHaveBeenCalledOnce();
+    },
+  );
 
   it("redacts sensitive remote gateway URLs from health finding targets", async () => {
     mocks.connectionDetails.mockResolvedValueOnce({

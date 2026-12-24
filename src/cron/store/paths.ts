@@ -1,10 +1,12 @@
 import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { expandHomePrefix } from "../../infra/home-dir.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import {
+  type CronStorePartitionInventory,
   readCronDefaultStoreBindingInDatabase,
   readCronStorePartitionInventoryInDatabase,
   resolveUnboundCronDefaultStoreKey,
@@ -45,6 +47,16 @@ export function requireCronStoreSelection(selection: CronStoreSelection) {
   return selection;
 }
 
+function formatUnresolvedCronSelectionMessage(
+  partitions: readonly CronStorePartitionInventory[],
+  env: NodeJS.ProcessEnv,
+): string {
+  const inventory = partitions.length
+    ? partitions.map((partition) => JSON.stringify(partition)).join("; ")
+    : "(no persisted cron partitions)";
+  return `Default cron partition selection is unresolved; cron is paused. Run ${formatRecoveryCommand("openclaw doctor --fix", env)} in an interactive terminal and complete the "Select the default cron partition" selection step. Partition inventory: ${inventory}`;
+}
+
 export function resolveCronStoreSelectionInDatabase(
   db: EngineConnection,
   storePath: string | undefined,
@@ -67,14 +79,11 @@ export function resolveCronStoreSelectionInDatabase(
       return { status: "ready", storeKey, storePath: displayPath };
     }
   }
-  const inventory = partitions.length
-    ? partitions.map((partition) => JSON.stringify(partition)).join("; ")
-    : "(no persisted cron partitions)";
   return {
     status: "unresolved",
     storePath: displayPath,
     partitions,
-    message: `Default cron partition selection is unresolved; cron is paused. Run openclaw doctor --fix in an interactive terminal and complete the "Select the default cron partition" selection step. Partition inventory: ${inventory}`,
+    message: formatUnresolvedCronSelectionMessage(partitions, env),
   };
 }
 
@@ -104,12 +113,18 @@ export async function resolveCronStoreSelectionAsync(
     context.admission.assertCurrent();
     return { status: "ready", storeKey: explicitPath, storePath: explicitPath };
   }
+  // The worker renders with the captured state env (no CLI selector), and cached
+  // selections carry the first caller's rendering; re-render with this caller's env.
+  const withCallerSelector = (selection: CronStoreSelection): CronStoreSelection =>
+    selection.status === "unresolved"
+      ? { ...selection, message: formatUnresolvedCronSelectionMessage(selection.partitions, env) }
+      : selection;
   let prepared = preparedDefaultSelections.get(context.admission);
   const previous = explicitPath ? prepared?.get(defaultStorePath) : undefined;
   if (previous) {
     const selection = await previous;
     context.admission.assertCurrent();
-    return selection;
+    return withCallerSelector(selection);
   }
   const resolve = async (): Promise<CronStoreSelection> => {
     const reply = await executeExistingOpenClawStateRead(
@@ -127,7 +142,7 @@ export async function resolveCronStoreSelectionAsync(
     if (!reply.ok || reply.type !== "automationProactive.storeSelection") {
       throw new Error("Cron selection did not return its admitted snapshot");
     }
-    return reply.selection;
+    return withCallerSelector(reply.selection);
   };
   const pending = resolve();
   if (explicitPath) {

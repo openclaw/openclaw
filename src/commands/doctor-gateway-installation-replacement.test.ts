@@ -75,13 +75,13 @@ beforeEach(async () => {
 
 describe("Doctor installation replacement diagnostics", () => {
   it.each([
-    { ageMs: 0, count: 1, warns: true },
+    { ageMs: 0, count: 1, warns: true, profile: "work" },
     { ageMs: 8 * 24 * 60 * 60_000, count: 1, warns: false },
-    { ageMs: 2 * 24 * 60 * 60_000, count: 3, warns: true },
-    { ageMs: 0, count: 1, warns: true, remote: true },
+    { ageMs: 2 * 24 * 60 * 60_000, count: 3, warns: true, profile: "dev" },
+    { ageMs: 0, count: 1, warns: true, remote: true, profile: "work" },
   ])(
     "reports recent or repeated crashes without marking the successor unhealthy ($ageMs/$count)",
-    async ({ ageMs, count, warns, remote }) => {
+    async ({ ageMs, count, warns, remote, profile }) => {
       const detectedAtMs = Date.now() - ageMs;
       for (let index = 0; index < count; index++) {
         await beginGatewayBootLifecycle(process.env, detectedAtMs + index);
@@ -94,13 +94,18 @@ describe("Doctor installation replacement diagnostics", () => {
           recentCrashes: await readGatewayRecentCrashesAsync(),
         });
       }
-      const findings = await collectGatewayHealthFindings({ cfg, env: process.env });
+      const findings = await collectGatewayHealthFindings({
+        cfg,
+        env: profile ? { ...process.env, OPENCLAW_PROFILE: profile } : process.env,
+      });
       const crashFindings = findings.filter((finding) =>
         finding.message.startsWith("Gateway ended unexpectedly"),
       );
       expect(crashFindings).toHaveLength(warns ? 1 : 0);
       if (warns) {
         expect(crashFindings[0]).toMatchObject({ severity: "warning" });
+        const cli = profile && profile !== "dev" ? `openclaw --profile ${profile}` : "openclaw";
+        expect(crashFindings[0]?.fixHint).toContain(`Inspect \`${cli} gateway status\``);
         const ctx = { runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() } };
         const result = await checkGatewayHealth({
           cfg,
@@ -175,7 +180,7 @@ describe("Doctor installation replacement diagnostics", () => {
     },
   );
 
-  it.each(["offline", "unprepared", "exec", "replaced"])(
+  it.each(["offline", "unprepared", "exec", "replaced"] as const)(
     "preserves lint history when the current probe is %s",
     async (probe) => {
       if (probe === "replaced") {
@@ -196,7 +201,18 @@ describe("Doctor installation replacement diagnostics", () => {
         mocks.hasActiveGatewayExecCredential.mockResolvedValue(true);
       }
 
-      const findings = await collectGatewayHealthFindings({ cfg: {}, env: process.env });
+      const findings = await collectGatewayHealthFindings({
+        cfg: {},
+        env: { ...process.env, OPENCLAW_PROFILE: "work" },
+      });
+      expect(findings.map((finding) => finding.fixHint).join("\n")).toContain(
+        {
+          offline: "openclaw --profile work gateway status --deep",
+          unprepared: "openclaw --profile work doctor --lint --only core/doctor/gateway-health",
+          exec: "openclaw --profile work doctor --lint --only core/doctor/gateway-health --allow-exec",
+          replaced: "openclaw --profile work gateway run",
+        }[probe],
+      );
 
       expectFinding(findings, { severity: "info", message: historyMessage });
       if (probe === "replaced") {

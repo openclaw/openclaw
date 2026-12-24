@@ -92,11 +92,18 @@ describe("collectWorkspaceStatusHealthFindings", () => {
       }),
     });
     mocks.buildPluginCompatibilityNotices.mockReturnValue([]);
-    expect(collectWorkspaceStatusHealthFindings({})).toEqual([
+    expect(
+      collectWorkspaceStatusHealthFindings(
+        {},
+        { env: { ...process.env, OPENCLAW_PROFILE: "work" } },
+      ),
+    ).toEqual([
       expect.objectContaining({
         target: "broken",
         category: "fix-now",
-        fixHint: expect.stringContaining("openclaw plugins inspect broken --runtime"),
+        fixHint: expect.stringContaining(
+          "openclaw --profile work plugins inspect broken --runtime",
+        ),
       }),
     ]);
   });

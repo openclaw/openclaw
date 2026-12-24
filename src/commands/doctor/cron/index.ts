@@ -1,7 +1,7 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../../../packages/terminal-core/src/note.js";
-import { formatCliCommand } from "../../../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../../../cli/command-format.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isJobEnabled } from "../../../cron/service/jobs-scheduling.js";
 import { resolveCronJobsStorePath } from "../../../cron/store.js";
@@ -143,7 +143,10 @@ function dockerStreamInventory(state: LegacyCronRepairState): HealthFinding[] {
   }));
 }
 
-async function dockerStreamCleanupFindings(selectedStoreKey?: string): Promise<HealthFinding[]> {
+async function dockerStreamCleanupFindings(
+  selectedStoreKey?: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<HealthFinding[]> {
   const source = {
     checkId: LEGACY_CRON_STORE_CHECK_ID,
     severity: "warning" as const,
@@ -181,7 +184,7 @@ async function dockerStreamCleanupFindings(selectedStoreKey?: string): Promise<H
         ...source,
         requirement: "cron-sandbox-stream-cleanup-readable",
         message: `Doctor could not read the Docker stream cleanup records. ${errorMessage(err)}`,
-        fixHint: `Check read access to the Gateway state database and rerun ${formatCliCommand("openclaw doctor --lint --only core/doctor/legacy-cron-store")}. If the read still fails, report the error.`,
+        fixHint: `Check read access to the Gateway state database and rerun ${formatRecoveryCommand("openclaw doctor --lint --only core/doctor/legacy-cron-store", env)}. If the read still fails, report the error.`,
       },
     ];
   }
@@ -193,6 +196,7 @@ function legacyCronStoreFinding(params: {
   readonly requirement: string;
   readonly fixHint?: string;
   readonly details?: HealthFinding["details"];
+  readonly env?: NodeJS.ProcessEnv;
 }): HealthFinding {
   return {
     checkId: LEGACY_CRON_STORE_CHECK_ID,
@@ -203,19 +207,21 @@ function legacyCronStoreFinding(params: {
     ...(params.details && { details: params.details }),
     fixHint:
       params.fixHint ??
-      `Run ${formatCliCommand("openclaw doctor --fix")} to normalize legacy cron storage.`,
+      `Run ${formatRecoveryCommand("openclaw doctor --fix", params.env)} to normalize legacy cron storage.`,
   };
 }
 
 export async function collectLegacyCronStoreHealthFindings(params: {
   cfg: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
 }): Promise<readonly HealthFinding[]> {
   let state: LegacyCronRepairState | null;
   let cleanup: HealthFinding[] = [];
   try {
-    const selection = await readCronStoreSelectionForDoctor(params.cfg);
+    const selection = await readCronStoreSelectionForDoctor(params.cfg, params.env);
     cleanup = await dockerStreamCleanupFindings(
       selection.status === "ready" ? selection.storeKey : undefined,
+      params.env,
     );
     if (selection.status === "unresolved") {
       return [
@@ -224,8 +230,8 @@ export async function collectLegacyCronStoreHealthFindings(params: {
           message: selection.message,
           path: selection.storePath,
           requirement: "cron-default-partition-selected",
-          fixHint:
-            "Run openclaw doctor --fix in an interactive terminal and complete Select the default cron partition. --yes does not choose a partition.",
+          env: params.env,
+          fixHint: `Run ${formatRecoveryCommand("openclaw doctor --fix", params.env)} in an interactive terminal and complete the "Select the default cron partition" selection step. --yes does not choose a partition.`,
         }),
       ];
     }
@@ -242,8 +248,9 @@ export async function collectLegacyCronStoreHealthFindings(params: {
         message: `Unable to read cron job store at ${shortenHomePath(storePath)}.`,
         path: storePath,
         requirement: "cron-store-readable",
+        env: params.env,
         fixHint: [
-          `Fix the file's permissions or contents and re-run ${formatCliCommand("openclaw doctor")}.`,
+          `Fix the file's permissions or contents and re-run ${formatRecoveryCommand("openclaw doctor", params.env)}.`,
           "Later health checks will continue.",
           `Details: ${errorMessage(err)}`,
         ].join(" "),
@@ -254,9 +261,9 @@ export async function collectLegacyCronStoreHealthFindings(params: {
   const { legacyQuarantine, rawJobs } = state;
   const sqliteStorePath = resolveOpenClawStateSqlitePath();
   const recordFinding = (
-    finding: Omit<Parameters<typeof legacyCronStoreFinding>[0], "path">,
+    finding: Omit<Parameters<typeof legacyCronStoreFinding>[0], "path" | "env">,
     path = sqliteStorePath,
-  ) => findings.push(legacyCronStoreFinding({ ...finding, path }));
+  ) => findings.push(legacyCronStoreFinding({ ...finding, path, env: params.env }));
 
   if (state.persistedQuarantine.length > 0) {
     recordFinding({

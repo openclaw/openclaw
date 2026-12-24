@@ -84,8 +84,8 @@ function pairedDevice(overrides: Partial<GatewayPairedDevice> = {}) {
 describe("collectDevicePairingHealthFindings", () => {
   const unreadablePath = path.join(os.homedir(), ".openclaw", "client", "credentials.sqlite");
   let collectDevicePairingHealthFindings: typeof import("./doctor-device-pairing.js").collectDevicePairingHealthFindings;
-  const collect = (mode: "local" | "remote", healthOk = false) =>
-    collectDevicePairingHealthFindings({ cfg: { gateway: { mode } }, healthOk });
+  const collect = (mode: "local" | "remote", healthOk = false, env?: NodeJS.ProcessEnv) =>
+    collectDevicePairingHealthFindings({ cfg: { gateway: { mode } }, healthOk, env });
   const withState = (run: Parameters<typeof withOpenClawTestState>[1]) =>
     withOpenClawTestState(
       { prefix: "openclaw-doctor-device-pairing-", env: { OPENCLAW_TEST_FAST: "1" } },
@@ -179,8 +179,24 @@ describe("collectDevicePairingHealthFindings", () => {
           testCase.requirement === "pairing-store-legacy-file"
             ? "{not-json}"
             : legacyDeviceAuthContents;
-        const sourcePath = await state.writeText(testCase.file, content);
-        const findings = await collect(testCase.mode);
+        const legacyDir =
+          testCase.requirement === "pairing-store-legacy-file"
+            ? path.join(state.stateDir, "env-only")
+            : undefined;
+        const sourcePath = legacyDir
+          ? path.join(legacyDir, testCase.file)
+          : state.statePath(testCase.file);
+        if (legacyDir) {
+          await fs.mkdir(path.dirname(sourcePath), { recursive: true });
+          await fs.writeFile(sourcePath, content);
+        } else {
+          await state.writeText(testCase.file, content);
+        }
+        const findings = await collect(testCase.mode, false, {
+          ...process.env,
+          ...(legacyDir ? { OPENCLAW_STATE_DIR: legacyDir } : {}),
+          OPENCLAW_PROFILE: "work",
+        });
         expect.soft(findings).toEqual([
           expect.objectContaining({
             severity: "warning",
@@ -192,7 +208,7 @@ describe("collectDevicePairingHealthFindings", () => {
                 ? "has not been imported"
                 : "is still present",
             ),
-            fixHint: expect.stringContaining("openclaw doctor --fix"),
+            fixHint: expect.stringContaining("openclaw --profile work doctor --fix"),
           }),
         ]);
         expect(findings[0]?.message).toContain(path.basename(sourcePath));

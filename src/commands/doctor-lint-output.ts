@@ -119,7 +119,10 @@ export function createDeferredInspectionExecution(
       } else {
         for (const finding of warnings) {
           runtime.log(`[warning] ${finding.checkId} [${finding.errorCode}]: ${finding.message}`);
-          runtime.log(finding.fixHint ?? "Run `openclaw doctor` after activation.");
+          runtime.log(
+            finding.fixHint ??
+              `Run \`${formatRecoveryCommand("openclaw doctor")}\` after activation.`,
+          );
         }
       }
     },

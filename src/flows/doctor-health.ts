@@ -554,7 +554,7 @@ async function runDoctorHealthFlowWithResult(
     if (diagnostics.length > 0) {
       const { collectPluginLoadHealthFindings } =
         await import("../commands/doctor-workspace-status.js");
-      const findings = collectPluginLoadHealthFindings(diagnostics);
+      const findings = collectPluginLoadHealthFindings(diagnostics, ctx.env);
       renderStructuredHealthFindings(ctx, findings);
       pluginWarnings.push(...findings.map((finding) => `${finding.checkId}: ${finding.message}`));
       pluginLoadFailed = findings.some((finding) => finding.severity === "error");

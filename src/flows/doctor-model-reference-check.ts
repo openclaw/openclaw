@@ -1,5 +1,6 @@
 import { buildModelCatalogMergeKey } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveKnownModelRefMigrationTarget } from "../commands/doctor/shared/codex-route-warnings.js";
 import { getModelCatalogWarnings, readModelCatalog } from "../commands/models/catalog-warnings.js";
 import {
@@ -31,7 +32,7 @@ export const modelReferenceCheck: HealthCheck = {
         ? {
             message: `Configured model "${inspection.ref}" is a legacy reference. Doctor can migrate it to "${migrationTarget}".`,
             requirement: `full model reference "${migrationTarget}"`,
-            fixHint: `Run \`openclaw doctor --fix\` to migrate this model reference to "${migrationTarget}".`,
+            fixHint: `Run \`${formatRecoveryCommand("openclaw doctor --fix", ctx.env)}\` to migrate this model reference to "${migrationTarget}".`,
           }
         : undefined;
       const unknownProvider = inspection.status === "unknown-provider";
@@ -76,7 +77,7 @@ export const modelReferenceCheck: HealthCheck = {
         source: "doctor",
         message:
           "Server catalog inspection skipped because the selected Gateway uses an exec SecretRef.",
-        fixHint: "Run openclaw doctor --allow-exec to permit configured secret execution.",
+        fixHint: `Run ${formatRecoveryCommand("openclaw doctor --allow-exec", ctx.env)} to permit configured secret execution.`,
       });
       return findings;
     }

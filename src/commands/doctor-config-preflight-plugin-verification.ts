@@ -95,7 +95,7 @@ export async function runDoctorPluginConvergence(params: {
         configuredPluginInstallIssueToHealthFinding,
       } = await import("./doctor/shared/missing-configured-plugin-install.js");
       for (const issue of await detectConfiguredPluginInstallHealthIssues(params)) {
-        const finding = configuredPluginInstallIssueToHealthFinding(issue);
+        const finding = configuredPluginInstallIssueToHealthFinding(issue, params.env);
         warnings.push(`${finding.message} ${finding.fixHint ?? ""}`.trim());
       }
       if (warnings.length > 0) {

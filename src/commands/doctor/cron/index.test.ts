@@ -619,8 +619,17 @@ describe("maybeRepairLegacyCronStore", () => {
     ];
     const historicalBytes = JSON.stringify({ version: 1, jobs: historicalJobs });
     await fs.writeFile(quarantinePath, historicalBytes);
-    expect(await collectLegacyCronStoreHealthFindings({ cfg: createCronConfig() })).toEqual([
-      expect.objectContaining({ path: quarantinePath, requirement: "legacy-cron-quarantine" }),
+    expect(
+      await collectLegacyCronStoreHealthFindings({
+        cfg: createCronConfig(),
+        env: { ...process.env, OPENCLAW_PROFILE: "default" },
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        path: quarantinePath,
+        requirement: "legacy-cron-quarantine",
+        fixHint: expect.stringContaining("openclaw --profile default doctor --fix"),
+      }),
     ]);
     await expect(fs.stat(resolveOpenClawStateSqlitePath())).rejects.toMatchObject({
       code: "ENOENT",
@@ -1036,6 +1045,7 @@ it("reports a moved partition, refuses --yes guessing, and binds only an explici
   vi.stubEnv("OPENCLAW_STATE_DIR", tempRoot!);
   const configPath = path.join(tempRoot!, "openclaw.json");
   vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
   await fs.writeFile(configPath, "{}");
   const retainedKey = path.join(tempRoot!, "old-machine", "cron", "jobs.json");
   await saveCronStore(retainedKey, { version: 1, jobs: [createCurrentCronJob() as never] });
@@ -1049,7 +1059,7 @@ it("reports a moved partition, refuses --yes guessing, and binds only an explici
     expect.objectContaining({
       requirement: "cron-default-partition-selected",
       message: expect.stringContaining(retainedKey),
-      fixHint: expect.stringContaining("Select the default cron partition"),
+      fixHint: expect.stringContaining("openclaw --profile work doctor --fix"),
     }),
   ]);
   const options = { yes: true };

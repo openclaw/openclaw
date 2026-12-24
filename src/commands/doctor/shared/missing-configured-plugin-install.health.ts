@@ -1,3 +1,4 @@
+import { formatRecoveryCommand } from "../../../cli/command-format.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import type { HealthFinding, HealthRepairEffect } from "../../../flows/health-checks.js";
@@ -180,7 +181,7 @@ const CONFIGURED_PLUGIN_INSTALL_ISSUE_DETAILS = {
   },
   "stale-version-bound-runtime": {
     message: "is older than this OpenClaw version.",
-    fixHint: "Run `openclaw doctor --fix` to refresh the configured runtime plugin.",
+    fixHint: null,
     action: "would-refresh-configured-runtime-plugin",
   },
   "source-checkout-copy": {
@@ -191,18 +192,19 @@ const CONFIGURED_PLUGIN_INSTALL_ISSUE_DETAILS = {
   },
   "stale-channel-config-descriptor": {
     message: "has stale channel config metadata.",
-    fixHint: "Run `openclaw doctor --fix` to repair the configured plugin install metadata.",
+    fixHint: null,
     action: "would-repair-configured-plugin-install",
   },
   "deferred-package-manager-repair": {
     message: "package repair is deferred until the package update finishes.",
-    fixHint: "Rerun `openclaw doctor --fix` after the package update completes.",
+    fixHint: null,
     action: "would-defer-configured-plugin-install-repair",
   },
 } as const;
 
 export function configuredPluginInstallIssueToHealthFinding(
   issue: ConfiguredPluginInstallHealthIssue,
+  env: NodeJS.ProcessEnv = process.env,
 ): HealthFinding {
   const detail = CONFIGURED_PLUGIN_INSTALL_ISSUE_DETAILS[issue.kind];
   const installSpec = "installSpec" in issue ? issue.installSpec : undefined;
@@ -210,6 +212,13 @@ export function configuredPluginInstallIssueToHealthFinding(
     "installSource" in issue && issue.installSource === "npm" ? `npm:${installSpec}` : installSpec;
   const subject = issue.kind === "stale-version-bound-runtime" ? "runtime plugin" : "plugin";
   const message = `Configured ${subject} ${issue.pluginId} ${detail.message}`;
+  const doctorFix = formatRecoveryCommand("openclaw doctor --fix", env);
+  const scopedFixHints: Partial<Record<ConfiguredPluginInstallHealthIssue["kind"], string>> = {
+    "missing-install-record": `Run \`${doctorFix}\` to install ${installSpec}.`,
+    "stale-version-bound-runtime": `Run \`${doctorFix}\` to refresh the configured runtime plugin.`,
+    "stale-channel-config-descriptor": `Run \`${doctorFix}\` to repair the configured plugin install metadata.`,
+    "deferred-package-manager-repair": `Rerun \`${doctorFix}\` after the package update completes.`,
+  };
   return {
     checkId: CONFIGURED_PLUGIN_INSTALLS_CHECK_ID,
     severity: "warning",
@@ -221,12 +230,11 @@ export function configuredPluginInstallIssueToHealthFinding(
     ...("installSource" in issue ? { source: issue.installSource } : {}),
     ...("installPath" in issue && issue.installPath ? { path: issue.installPath } : {}),
     fixHint:
-      issue.kind === "missing-install-record"
-        ? `Run \`openclaw doctor --fix\` to install ${issue.installSpec}.`
-        : (detail.fixHint ??
-          (installSpec
-            ? `Run \`openclaw plugins install ${installTarget} --force\` to reinstall the configured plugin package.`
-            : "Run `openclaw doctor --fix` to repair the configured plugin install. An exact reinstall command is unavailable because the install record has no package spec.")),
+      scopedFixHints[issue.kind] ??
+      detail.fixHint ??
+      (installSpec
+        ? `Run \`${formatRecoveryCommand(`openclaw plugins install ${installTarget} --force`, env)}\` to reinstall the configured plugin package.`
+        : `Run \`${doctorFix}\` to repair the configured plugin install. An exact reinstall command is unavailable because the install record has no package spec.`),
   };
 }
 
