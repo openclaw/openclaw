@@ -2236,3 +2236,8 @@ button.chat-reply-attribution__target:disabled {
     height: 15px;
   }
 }
+
+.chat-spoken-response .agent-chat__voice-turn-text .agent-chat__voice-turn-stream {
+  inset-block-start: 15px;
+  inset-inline: auto 13px;
+}

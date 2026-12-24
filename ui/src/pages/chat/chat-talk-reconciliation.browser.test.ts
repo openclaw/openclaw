@@ -227,6 +227,11 @@ it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (widt
   await expect.poll(() => speech()[0]?.textContent).toContain("The trail opens");
   const live = speech()[0]!;
   const initial = live.getBoundingClientRect();
+  const dot = live.querySelector(".agent-chat__voice-turn-stream")!;
+  const label = live.querySelector(".chat-spoken-response__label")!;
+  expect(dot.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    label.getBoundingClientRect().bottom,
+  );
   expect(live.textContent).toContain("Spoken response");
   expect(getComputedStyle(live).borderTopStyle).toBe("dashed");
   await expect.poll(() => fixture!.querySelectorAll(".chat-text a").length).toBe(2);
@@ -880,6 +885,71 @@ it.each(["direct", "gateway", "other", "ambiguous"])(
     await expect.poll(caption).toBe("Here is what I found.");
   },
 );
+
+it("keeps a saved acknowledgement ahead of progress that arrived while it was speaking", async () => {
+  await page.viewport(390, 844);
+  fixture = createComposerContainer();
+  fixture.style.cssText = "display:block;height:844px;width:100%";
+  document.body.append(fixture);
+  const runId = "talk-realtime-consult-42";
+  const progress = "Searching for sources.";
+  const props = createChatProps({
+    paneId: "talk-ack-save",
+    transcript: createChatTranscript(() => "talk-ack-save", { canFollowEnd: () => true }),
+    realtimeTalkActive: true,
+    messages: [
+      { role: "user", content: "Fetch me all news items", __openclaw: { id: "q" } },
+      {
+        role: "assistant",
+        content: progress,
+        openclawStreamFallback: { source: "segment", itemId: "step", replacementText: progress },
+        __openclaw: { id: "step", runId },
+      },
+    ],
+    readRealtimeTalkConversation: () => [
+      {
+        role: "assistant",
+        id: "a",
+        text: "I'll check.",
+        isStreaming: false,
+        afterMessageId: "q",
+        transcriptId: "voice:call:2",
+      },
+    ],
+  });
+  const order = () =>
+    [...fixture!.querySelectorAll(".agent-chat__voice-turn-text, .chat-text")].map((el) =>
+      el.textContent?.trim(),
+    );
+  renderChatPropsInto(fixture, props);
+  await expect.poll(order).toEqual(["Fetch me all news items", "I'll check.", progress]);
+  props.messages = [
+    ...props.messages,
+    { role: "assistant", content: "I'll check.", __openclaw: { id: "voice:call:2" } },
+    {
+      role: "assistant",
+      content: "Four reports.",
+      __openclaw: { id: "reply", runId, runTerminal: true },
+    },
+  ];
+  renderChatPropsInto(fixture, props);
+  await expect
+    .poll(order)
+    .toEqual(["Fetch me all news items", "I'll check.", progress, "Four reports."]);
+  props.realtimeTalkActive = false;
+  props.readRealtimeTalkConversation = () => [];
+  props.messages = [...props.messages, { role: "user", content: "Next question." }];
+  renderChatPropsInto(fixture, props);
+  await expect
+    .poll(order)
+    .toEqual([
+      "Fetch me all news items",
+      "I'll check.",
+      progress,
+      "Four reports.",
+      "Next question.",
+    ]);
+});
 
 it.each(["stop", undefined])(
   "keeps the spoken acknowledgement visible and folds only Talk progress (%s)",

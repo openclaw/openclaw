@@ -1,16 +1,86 @@
-import { createMemo } from "solid-js";
+import { createMemo, untrack } from "solid-js";
+import { TALK_CLIENT_CONSULT_RUN_PREFIX } from "../../../../../src/talk/agent-consult-identity.js";
+import { resolveMessageRole } from "../../../lib/chat/message-normalizer.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
+import { assistantMessageCanOwnTurnActions } from "../chat-assistant-reply.ts";
 import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { transcriptRunId } from "../chat-thread-run-identity.ts";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
-import type { ChatThreadProps } from "./chat-thread-interactions.ts";
+import type { ChatThreadProps, ChatThreadState } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
 import { createTranscriptMemo, transcriptArraysEqual } from "./chat-transcript-memo.ts";
 
 const linkedSpeech = createTranscriptMemo<Map<string, RealtimeTalkConversationEntry>>();
 const persistedMessageIds = createTranscriptMemo<Set<string | null>>();
 const visibleSuccessors = createTranscriptMemo<Map<string | null, string>>();
+
+const orderedTalkHistory = createTranscriptMemo<unknown[]>();
+
+// An acknowledgement can finish saving in the middle of tool activity. Keep
+// it where its live caption started without changing the stored transcript.
+export function placeTalkAcknowledgements(
+  props: Pick<ChatThreadProps, "messages" | "readRealtimeTalkConversation">,
+  state: ChatThreadState,
+) {
+  const { messages, readRealtimeTalkConversation } = props;
+  // Reconcile at history refresh, not for every speech delta.
+  const captions = readRealtimeTalkConversation && untrack(readRealtimeTalkConversation);
+  // End Talk clears the call owner. Keep only row IDs for this session so
+  // the next history update does not undo a placement the user already saw.
+  for (const entry of captions ?? []) {
+    if (
+      entry.role === "assistant" &&
+      entry.transcriptId &&
+      !entry.findConsultReply &&
+      entry.afterMessageId !== undefined
+    ) {
+      (state.talkAcknowledgements ??= new Map()).set(entry.transcriptId, entry.afterMessageId);
+    }
+  }
+  const anchors = state.talkAcknowledgements;
+  if (!anchors?.size) {
+    return messages;
+  }
+  return orderedTalkHistory(messages, [...anchors].flat(), () => {
+    let result = messages;
+    for (let from = 1; from < result.length; from++) {
+      const id = persistedMessageEntryId(result[from]);
+      const anchor = id ? anchors.get(id) : undefined;
+      if (anchor === undefined) {
+        continue;
+      }
+      let to = from;
+      const runId = transcriptRunId(result[from - 1]);
+      if (!runId?.startsWith(`${TALK_CLIENT_CONSULT_RUN_PREFIX}-`)) {
+        continue;
+      }
+      while (
+        to > 0 &&
+        persistedMessageEntryId(result[to - 1]) !== anchor &&
+        transcriptRunId(result[to - 1]) === runId
+      ) {
+        const previous = result[to - 1];
+        const role = resolveMessageRole(previous);
+        if (
+          role === "user" ||
+          (role === "assistant" && assistantMessageCanOwnTurnActions(previous))
+        ) {
+          break;
+        }
+        to--;
+      }
+      if (to !== from) {
+        if (result === messages) {
+          result = messages.slice();
+        }
+        result.splice(to, 0, ...result.splice(from, 1));
+      }
+    }
+    return result;
+  });
+}
 
 export function projectRealtimeTalkConversation(
   props: Pick<
