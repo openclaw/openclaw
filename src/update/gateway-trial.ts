@@ -153,7 +153,6 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
         };
       }
       const { lastRun } = await getUpdateRunStatusAsync();
-      await reconcileBootPlugins(listEnabledPluginsNotLoaded(), step);
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
       if (
         lastRun?.after?.version === VERSION &&
@@ -165,6 +164,7 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
       } else if (step.detail || step.failureFacts) {
         log.warn([step.detail, step.failureFacts?.[0]?.message].filter(Boolean).join("\n"));
       }
+      await reconcileBootPlugins(listEnabledPluginsNotLoaded(), step);
     }, getAsyncWorkSignal()).finally(() => {
       observer.pluginMaintenanceRunning = false;
     });

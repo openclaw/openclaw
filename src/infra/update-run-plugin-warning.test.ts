@@ -1,11 +1,12 @@
 import { expect, it } from "vitest";
+import { VERSION } from "../version.js";
 import { selectEarlierPluginWarnings } from "./update-run-plugin-warning.js";
 import { createUpdateRunRecordFixture } from "./update-run-record.test-support.js";
 
 const detail = "Plugin alpha did not load after the update.";
 const serving = createUpdateRunRecordFixture("serving", {
   status: "succeeded",
-  after: { version: "2026.12.21" },
+  after: { version: VERSION },
   steps: [
     { step: "warning:plugin-not-loaded:alpha", status: "completed", detail },
     { step: "warning:plugin-not-loaded:beta", status: "skipped", detail: "The plugin loaded." },
@@ -13,19 +14,43 @@ const serving = createUpdateRunRecordFixture("serving", {
 });
 
 it.each([
-  { name: "already current", status: "skipped", version: "2026.12.21", expected: [detail] },
-  { name: "failed", status: "failed", version: "2026.12.21", expected: [detail] },
-  { name: "succeeded", status: "succeeded", version: "2026.12.21", expected: [] },
-  { name: "started from another version", status: "skipped", version: "2026.12.20", expected: [] },
-] as const)("keeps unresolved plugin warnings visible after a $name attempt", (attempt) => {
+  { name: "already-current update", attempt: { status: "skipped" }, expected: [detail] },
+  { name: "failed update", attempt: { status: "failed" }, expected: [detail] },
+  {
+    name: "standalone repair",
+    attempt: {
+      status: "succeeded",
+      after: { version: VERSION },
+      steps: [{ step: "repairing", status: "completed" }],
+    },
+    expected: [detail],
+  },
+  {
+    name: "successful update",
+    attempt: { status: "succeeded", after: { version: VERSION } },
+    expected: [],
+  },
+] as const)("projects unresolved plugin warnings after a newer $name", ({ attempt, expected }) => {
   const latest = createUpdateRunRecordFixture("latest", {
-    status: attempt.status,
-    before: { version: attempt.version },
+    ...attempt,
+    steps: "steps" in attempt ? [...attempt.steps] : [],
   });
 
-  expect(selectEarlierPluginWarnings([latest, serving])).toEqual(attempt.expected);
+  expect(selectEarlierPluginWarnings([latest, serving], "latest")).toEqual(expected);
 });
 
-it("leaves the serving update's own warnings to its own record", () => {
-  expect(selectEarlierPluginWarnings([serving])).toEqual([]);
+it("does not repeat warnings when a dry run is newer than the displayed update", () => {
+  const preview = createUpdateRunRecordFixture("preview", {
+    status: "skipped",
+    reason: "dry-run",
+    before: { version: VERSION },
+  });
+
+  expect(selectEarlierPluginWarnings([preview, serving], "serving")).toEqual([]);
+});
+
+it("ignores warnings of another release", () => {
+  const other = { ...serving, after: { version: "0.0.1" } };
+
+  expect(selectEarlierPluginWarnings([other], "latest")).toEqual([]);
 });

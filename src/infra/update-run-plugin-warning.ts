@@ -24,7 +24,11 @@ function activePluginWarnings(run: UpdateRunRecord): UpdateRunStep[] {
 }
 
 function findServingUpdateRun(runs: readonly UpdateRunRecord[]): UpdateRunRecord | undefined {
-  return runs.find((run) => run.status === "succeeded" && !isUpdateRepairRun(run));
+  const run = runs.find((entry) => entry.status === "succeeded" && !isUpdateRepairRun(entry));
+  return run?.after.version === VERSION &&
+    (!run.after.buildId || run.after.buildId === resolveRuntimeServiceBuildId())
+    ? run
+    : undefined;
 }
 
 async function recordPluginStep(runId: string, step: UpdateRunStep): Promise<void> {
@@ -52,12 +56,13 @@ export async function reconcileBootPlugins(
   pluginsNotLoaded: readonly string[],
   maintenance: UpdateRunStepInput,
 ): Promise<void> {
-  const runs = await listUpdateRunsAsync({ limit: UPDATE_OWED_STEP_HISTORY });
+  const runs = await listUpdateRunsAsync(
+    { limit: UPDATE_OWED_STEP_HISTORY },
+    {},
+    { current: true },
+  );
   const run = findServingUpdateRun(runs);
-  if (
-    run?.after.version !== VERSION ||
-    (run.after.buildId && run.after.buildId !== resolveRuntimeServiceBuildId())
-  ) {
+  if (!run) {
     return;
   }
   for (const { step } of activePluginWarnings(run)) {
@@ -80,10 +85,12 @@ export async function reconcileBootPlugins(
   }
 }
 
-export function selectEarlierPluginWarnings(runs: readonly UpdateRunRecord[]): string[] {
-  const [latest] = runs;
+export function selectEarlierPluginWarnings(
+  runs: readonly UpdateRunRecord[],
+  displayedRunId: string,
+): string[] {
   const run = findServingUpdateRun(runs);
-  return latest && run && run !== latest && run.after.version === latest.before.version
+  return run && run.runId !== displayedRunId
     ? activePluginWarnings(run).flatMap(({ detail }) => detail ?? [])
     : [];
 }

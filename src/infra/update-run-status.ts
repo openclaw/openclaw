@@ -40,7 +40,10 @@ export async function readUpdateRunStatusWithOwedSteps(
     { current: healed },
   ).catch(() => []);
   const owedSteps = selectUpdateOwedSteps(runs);
-  const pluginWarnings = selectEarlierPluginWarnings(runs);
+  const pluginWarnings = selectEarlierPluginWarnings(
+    runs,
+    (status.activeRun ?? status.lastRun).runId,
+  );
   return {
     ...status,
     ...(owedSteps.length ? { owedSteps } : {}),

@@ -1739,8 +1739,8 @@ it.each([
         `Plugin ${id} did not load after the update. Run \`openclaw plugins doctor\` to see why.`,
     );
     expect(updateRunWarningMessages((await getUpdateRunAsync(run.runId))!.steps)).toEqual(expected);
-    expect(selectEarlierPluginWarnings(await listUpdateRunsAsync({ limit: 10 }))).toEqual(
-      test.noop ? expected : [],
+    expect(selectEarlierPluginWarnings(await listUpdateRunsAsync({ limit: 10 }), "noop")).toEqual(
+      test.version || test.buildId ? [] : expected,
     );
   } finally {
     resetPluginRuntimeStateForTest();
@@ -1753,9 +1753,12 @@ it.each([
   { broken: false, activated: true, maintained: false },
   { broken: true, activated: true, maintained: true },
   { broken: false, activated: true, maintained: true },
+  { broken: true, activated: true, maintained: false, newer: true },
+  { broken: false, activated: true, maintained: false, newer: true },
+  { broken: false, activated: true, maintained: true, newer: true },
 ])(
-  "settles plugin convergence only once enabled plugins load ($broken, $activated, $maintained)",
-  async ({ broken, activated, maintained }) => {
+  "settles plugin convergence only once enabled plugins load ($broken, $activated, $maintained, $newer)",
+  async ({ broken, activated, maintained, newer }) => {
     await useState("openclaw-trial-plugin-owed-");
     openOpenClawStateDatabase({ env: process.env });
     const registry = createEmptyPluginRegistry();
@@ -1764,14 +1767,19 @@ it.each([
     );
     setActivePluginRegistry(registry);
     try {
-      const run = await writes.createUpdateRunAsync({ trigger: "cli" });
-      await writes.finishUpdateRunAsync(run.runId, {
-        status: "succeeded",
-        after: { version: VERSION },
-      });
-      recordUpdateRunOwedStep(run.runId, "plugin-convergence", "plugin update failed");
+      const finishRun = async () => {
+        const { runId } = await writes.createUpdateRunAsync({ trigger: "cli" });
+        await writes.finishUpdateRunAsync(runId, {
+          status: "succeeded",
+          after: { version: VERSION },
+        });
+        return runId;
+      };
+      const owing = await finishRun();
+      recordUpdateRunOwedStep(owing, "plugin-convergence", "plugin update failed");
+      const latest = newer ? await finishRun() : owing;
       if (maintained) {
-        await writes.recordUpdateRunStepAsync(run.runId, { step: "plugins", status: "completed" });
+        await writes.recordUpdateRunStepAsync(latest, { step: "plugins", status: "completed" });
       }
       vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
         stdout: JSON.stringify(createPostCorePluginUpdateResult({ status: "ok", changed: false })),
@@ -1783,12 +1791,21 @@ it.each([
       });
       await bootReady();
       await Promise.all(backgroundWork);
-      expect((await getUpdateRunAsync(run.runId))?.steps).toContainEqual(
+      expect((await getUpdateRunAsync(latest))?.steps).toContainEqual(
         expect.objectContaining({ step: "plugins", status: "completed" }),
       );
+      const runs = await listUpdateRunsAsync({ limit: 2 });
+      expect(selectUpdateOwedSteps(runs).map(({ id }) => id)).toEqual(
+        broken ? ["plugin-convergence"] : [],
+      );
       expect(
-        selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 1 })).map(({ id }) => id),
-      ).toEqual(broken ? ["plugin-convergence"] : []);
+        runs
+          .flatMap(({ steps }) => steps)
+          .filter(
+            ({ step, status }) =>
+              step === "finalize:owed:plugin-convergence" && status === "completed",
+          ),
+      ).toHaveLength(broken ? 0 : 1);
     } finally {
       resetPluginRuntimeStateForTest();
     }
