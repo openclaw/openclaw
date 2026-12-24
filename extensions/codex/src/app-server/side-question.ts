@@ -787,16 +787,16 @@ export async function runCodexAppServerSideQuestion(
                     request: <T>(
                       method: string,
                       requestParams?: unknown,
-                      options?: { timeoutMs?: number; signal?: AbortSignal },
+                      readinessOptions?: { timeoutMs?: number; signal?: AbortSignal },
                     ) => {
                       if (method === "thread/unsubscribe") {
-                        return forkClient.request<T>(method, requestParams, options);
+                        return forkClient.request<T>(method, requestParams, readinessOptions);
                       }
                       const scoped = currentRequestOptions();
                       return forkClient.request<T>(method, requestParams, {
                         ...scoped,
                         timeoutMs: Math.min(
-                          options?.timeoutMs ?? scoped.timeoutMs,
+                          readinessOptions?.timeoutMs ?? scoped.timeoutMs,
                           scoped.timeoutMs,
                         ),
                       });
