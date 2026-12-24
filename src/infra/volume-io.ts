@@ -14,13 +14,14 @@ type Slot = { volume: string; start: () => void };
 
 const volumeIo = resolveGlobalSingleton(Symbol.for("openclaw.volumeIo"), () => {
   const threads = Number(process.env.UV_THREADPOOL_SIZE) || DEFAULT_IO_THREADS;
+  const mountPoints: string[] = [];
   return {
     perVolume: Math.max(1, Math.floor(threads / 2)),
     total: Math.max(1, threads - 1),
     running: new Set<Slot>(),
     waiting: new Set<Slot>(),
     stateVolumeDirectories: new LruCache<true>(1_024),
-    mountPoints: [] as string[],
+    mountPoints,
     stateVolume: "",
     readAt: Number.NEGATIVE_INFINITY,
   };
