@@ -1507,7 +1507,8 @@ async function captureMessage(
   Object.assign(context.params, options.params);
   mockCaptureSpawn((input, captureKey) => {
     for (let i = 0; i < (options.count ?? 1); i++) {
-      recordToolOutcome(captureKey, "message", args, options.outcome ?? "completed", response);
+      const current = typeof response === "function" ? response(i) : response;
+      recordToolOutcome(captureKey, "message", args, options.outcome ?? "completed", current);
     }
     input.onStdout?.("done");
   });
@@ -1554,16 +1555,16 @@ it("retains confirmed implicit reply current-target evidence", async () => {
   });
 });
 it.each([
-  { change: "rewritten", arrives: true },
-  { change: "unchanged", arrives: false },
+  { change: "rewritten", sent: ["first"], final: "second", arrives: true },
+  { change: "unchanged", sent: ["first"], final: "first", arrives: false },
+  { change: "rewritten and resent", sent: ["first", "second"], final: "second", arrives: false },
 ])(
   "delivers a repeated $change file from the final answer: $arrives",
-  async ({ change, arrives }) => {
+  async ({ sent, final, arrives }) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cli-sent-media-"));
     onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
     const file = path.join(dir, "report.txt");
-    await fs.writeFile(file, "first version\n");
-    const digest = createHash("sha256").update("first version\n").digest("hex");
+    await fs.writeFile(file, final);
     const result = await captureMessage(
       {
         action: "send",
@@ -1572,21 +1573,21 @@ it.each([
         message: "Here is the report.",
         media: file,
       },
-      {
+      (call: number) => ({
         ok: true,
         details: {
           messageDelivery: {
             status: "settled",
             partialDelivery: false,
             createdThreadIds: [],
-            [Symbol.for("openclaw.messageDelivery.sentMediaDigests")]: new Map([[file, digest]]),
+            [Symbol.for("openclaw.messageDelivery.sentMediaDigests")]: new Map([
+              [file, createHash("sha256").update(sent[call]!).digest("hex")],
+            ]),
           },
         },
-      },
+      }),
+      { count: sent.length },
     );
-    if (change === "rewritten") {
-      await fs.writeFile(file, "second version\n");
-    }
     const { replyPayloads } = await buildReplyPayloads({
       payloads: [{ text: "Here is the report.", mediaUrls: [file] }],
       blockStreamingEnabled: false,
