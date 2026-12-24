@@ -101,7 +101,9 @@ test.each(["runtime", "operator", "detectors"] as const)(
     }
     const spans = exported.mock.calls.flatMap(([batch]) => batch);
     const browser = spans.find((span) => span.name === "ui.click")?.resource.attributes;
+    const gateway = spans.find((span) => span.name === "openclaw.run")?.resource.attributes;
     for (const key of [
+      "host.id",
       "process.command_args",
       "process.command",
       "process.executable.path",
@@ -115,15 +117,14 @@ test.each(["runtime", "operator", "detectors"] as const)(
     if (source === "detectors") {
       expect(metricId).toEqual(expect.any(String));
       expect(metricId).not.toBe("shared");
-      expect.soft(browser?.["host.id"]).toBe("fallback");
+      expect(gateway?.["host.id"]).toBe("fallback");
     } else if (source === "operator") {
       expect(metricId).toBe("blue");
     } else {
       expect.soft(metricId).toBeUndefined();
       expect.soft(metricResource?.["service.version"]).toBeUndefined();
-      const gateway = spans.find((span) => span.name === "openclaw.run")?.resource.attributes;
       expect(browser?.["host.name"]).toEqual(expect.any(String));
-      expect(browser?.["host.id"]).toBe(gateway?.["host.id"]);
+      expect(browser?.["host.name"]).toBe(gateway?.["host.name"]);
     }
     for (const [name, serviceName] of [
       ["openclaw.run", "gateway"],

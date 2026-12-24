@@ -121,7 +121,6 @@ const CONTROL_UI_RESOURCE_KEYS = [
   ATTR_SERVICE_NAMESPACE,
   ATTR_DEPLOYMENT_ENVIRONMENT_NAME,
   "host.name",
-  "host.id",
   "process.pid",
 ];
 
