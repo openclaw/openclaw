@@ -896,7 +896,7 @@ src/gateway/server-methods/session-change-event.ts	2
 src/gateway/server-methods/session-create-durable.ts	6
 src/gateway/server-methods/session-create-project.ts	5
 src/gateway/server-methods/session-discovery-access.ts	4
-src/gateway/server-methods/session-processes.ts	8
+src/gateway/server-methods/session-processes.ts	6
 src/gateway/server-methods/session-repository-workspace-access.ts	6
 src/gateway/server-methods/session-rewind-repository-entries.ts	4
 src/gateway/server-methods/session-unread-ack.ts	4

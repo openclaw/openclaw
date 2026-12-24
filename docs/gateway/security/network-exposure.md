@@ -115,7 +115,8 @@ Changing the token or password does not stop work that is already running, even 
 
 1. Check your chats, including ones you know. Where a reply you didn't start is running, select **Stop**. Then open **Processes** from the **Panels** menu and stop anything you don't recognize.
 2. On the **Automations** page, disable each automation you don't recognize. This stops its current run. If an automation is already paused but still running, use `openclaw automations disable <jobId>`.
-3. Commands started by an automation, directly or by its agent, can keep running without being listed in **Processes**. If you suspect any are left, restart the computer that runs the Gateway. Restarting only the Gateway can leave [background services](/gateway/background-process#durable-processes) running.
+3. Commands an automation's agent started can keep running after you disable it. Above the chat list, select **Filter & sort** and turn on **Show automation sessions**, open the automation's chat, and stop anything left in **Processes**. Do this before you delete the automation, because its chat goes with it.
+4. **Processes** can't show everything. It leaves out commands started by a script automation or by an automation you already deleted, and commands from runs you can't open. If you suspect any are left, restart the computer that runs the Gateway. Restarting only the Gateway can leave [background services](/gateway/background-process#durable-processes) running.
 
 ### Tailscale Serve identity headers
 
