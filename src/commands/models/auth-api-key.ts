@@ -9,7 +9,6 @@ import {
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
   externalCliDiscoveryForProviderAuth,
   isProfileInCooldown,
-  resolveAuthProfileOrder,
   resolvePersistedAuthProfileOwnerAgentDirAsync,
 } from "../../agents/auth-profiles.js";
 import {
@@ -158,9 +157,10 @@ export async function saveModelProviderApiKey(params: {
   const connectionBinding =
     connectionId === undefined ? undefined : configuredBinding(config, connectionId);
   const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
+  const accounts = resolveAuthProfileOrderWithMetadata({ cfg: config, store, provider });
   const replaceableIds = connectionId
     ? []
-    : resolveAuthProfileOrder({ cfg: config, store, provider }).filter((id) => {
+    : accounts.profileIds.filter((id) => {
         const credential = store.profiles[id];
         return credential?.type === "api_key" && !credential.keyRef;
       });
@@ -183,25 +183,31 @@ export async function saveModelProviderApiKey(params: {
     configuredReference?.kind === "profile" || configuredReference?.kind === "profile-incompatible"
       ? configuredReference.profileId
       : undefined;
-  const profileId =
+  const existingId =
     params.profileId ??
     configuredProfileId ??
     replacementId ??
     resolveDefaultTokenProfileId(provider);
-  if (isUserModelAuthProfileId(profileId)) {
+  if (isUserModelAuthProfileId(existingId)) {
     throw new Error(
       "Personal model accounts are managed in Settings → Profile → Connected accounts.",
     );
   }
   const ownerDir = connectionId
     ? undefined
-    : store.profiles[profileId]
+    : store.profiles[existingId]
       ? await resolvePersistedAuthProfileOwnerAgentDirAsync({
           agentDir: params.agentDir,
-          profileId,
+          profileId: existingId,
         })
       : params.agentDir;
   const overridesSharedKey = agentOnly && ownerDir === undefined;
+  const unlisted =
+    agentOnly && store.profiles[existingId] !== undefined && !config.auth?.profiles?.[existingId];
+  const hasOtherAccounts =
+    !accounts.hasExplicitOrder && accounts.profileIds.some((id) => id !== existingId);
+  const profileId =
+    unlisted && hasOtherAccounts ? `${provider}:agent-${params.agentId}` : existingId;
   const agentDir = agentOnly ? params.agentDir : ownerDir;
   const localCandidates = connectionId
     ? (await listCandidateAuthProfileStores({ cfg: config })).filter(
@@ -291,12 +297,15 @@ export async function saveModelProviderApiKey(params: {
             "The provider connection changed during the key update. Reopen the connection and save the key again",
           );
         }
-        let next = applyAuthProfileConfig(current, {
-          ...current.auth?.profiles?.[profileId],
-          profileId,
-          provider,
-          mode: "api_key",
-        });
+        let next =
+          unlisted && profileId === existingId
+            ? current
+            : applyAuthProfileConfig(current, {
+                ...current.auth?.profiles?.[profileId],
+                profileId,
+                provider,
+                mode: "api_key",
+              });
         if (id && next.models?.providers?.[id]) {
           next = {
             ...next,
@@ -330,9 +339,7 @@ export async function saveModelProviderApiKey(params: {
       ? `API key saved, but the Gateway has not confirmed applying the provider settings. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply them.`
       : undefined;
   const warning = [
-    overridesSharedKey
-      ? `Saved for ${params.agentId} only. Other agents keep the shared key.`
-      : undefined,
+    overridesSharedKey ? `Saved for ${params.agentId} only.` : undefined,
     agentOnly
       ? await describeAccountsBeforeKey(savedConfig, params, provider, profileId)
       : undefined,

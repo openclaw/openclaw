@@ -415,7 +415,7 @@ it.each<[string, OpenClawConfig]>([
   await seedKey("sample:default", "shared-key");
   expect(await save("writer-key", undefined, { keepSharedKey: true })).toMatchObject({
     profileId: "sample:default",
-    warning: expect.stringContaining("Saved for writer only. Other agents keep the shared key."),
+    warning: expect.stringContaining("Saved for writer only."),
   });
   const shared = loadPersistedAuthProfileStore()!;
   shared.usageStats = {
@@ -425,7 +425,7 @@ it.each<[string, OpenClawConfig]>([
   const sharedBefore = loadPersistedAuthProfileStore();
   expect(await keyUsedBy("writer")).toBe("writer-key");
   const rotated = await save("writer-key-2", undefined, { keepSharedKey: true });
-  expect(rotated.warning ?? "").not.toContain("shared key");
+  expect(rotated.warning ?? "").not.toContain("Saved for writer only.");
 
   expect(await keyUsedBy("writer")).toBe("writer-key-2");
   expect(await keyUsedBy("reader")).toBe("shared-key");
@@ -467,6 +467,34 @@ it("replaces one agent's own key when a shared key is next in line", async () =>
   await save("writer-key-2", undefined, { keepSharedKey: true });
   expect(profiles()).toEqual({ [profileId]: keyCredential("writer-key-2") });
 });
+
+it.each(["shared sign-in", "shared sign-in and own order", "reader's own sign-in"])(
+  "leaves other agents' unlisted accounts alone when saving one agent's key: %s",
+  async (setup) => {
+    severalAgents();
+    const signInOwner = setup === "reader's own sign-in" ? "reader" : undefined;
+    const signIn = { type: "token", provider: "sample", token: "plan" } as const;
+    await replaceCredential("sample:plan", signIn, signInOwner);
+    await seedKey("sample:default", "shared-key");
+    if (setup === "shared sign-in and own order") {
+      const target = { agentDir: agentDir("writer"), provider: "sample" };
+      await setAuthProfileOrder({ ...target, order: ["sample:default"] });
+    }
+    const accounts = async (id: string) => {
+      const store = ensureAuthProfileStoreWithoutExternalProfiles(agentDir(id));
+      return resolveAuthProfileOrder({ cfg: await readConfig(), store, provider: "sample" }).map(
+        (profileId) => store.profiles[profileId],
+      );
+    };
+    const before = [await accounts("main"), await accounts("reader")];
+    expect(before[1]).toEqual([signIn, keyCredential("shared-key")]);
+    for (const key of ["writer-key", "writer-key-2"]) {
+      await save(key, undefined, { keepSharedKey: true });
+      expect(await accounts("writer")).toEqual([keyCredential(key)]);
+      expect([await accounts("main"), await accounts("reader")]).toEqual(before);
+    }
+  },
+);
 
 it("saves nothing for one agent when config binds the provider to a shared key", async () => {
   severalAgents(boundConfig("sample:existing"));
