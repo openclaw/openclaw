@@ -474,7 +474,11 @@ export async function pruneOrphanedPostgresCaptures(
     params.signal?.throwIfAborted();
   };
   const commit = async (automatic: boolean, change: () => Promise<unknown>) => {
-    await client.query(automatic ? "BEGIN; SET LOCAL synchronous_commit = on" : "BEGIN");
+    await client.query(
+      automatic
+        ? "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL synchronous_commit = on"
+        : "BEGIN",
+    );
     try {
       await assertCurrent();
       await change();

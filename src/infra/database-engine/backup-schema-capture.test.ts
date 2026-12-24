@@ -1049,17 +1049,22 @@ it.skipIf(!connection)("preserves explicit publication membership when retiring 
   }),
 );
 
-it.skipIf(!connection)(
-  "rolls back retirement if a publication adds the schema just before its drop",
-  (context) =>
+it.skipIf(!connection).for(["table", "schema"])(
+  "rolls back retirement if a publication adds the %s just before its drop",
+  (target, context) =>
     withSeededWorkboard(async (seeded) => {
       const { client } = seeded;
-      if ((await client.query("SHOW is_superuser")).rows[0].is_superuser !== "on") {
+      if (
+        target === "schema" &&
+        (await client.query("SHOW is_superuser")).rows[0].is_superuser !== "on"
+      ) {
         context.skip("Publishing a whole schema requires a PostgreSQL superuser");
       }
       const old = await captureDoctorServer(seeded);
       const staged = expectedRetirementPath(old.directory, old.schema);
       await fs.rename(old.directory, staged);
+      await markRetiring(client, old.schema);
+      await client.query("SET default_transaction_isolation = 'repeatable read'");
       const publisher = new Client({ connectionString: connection });
       const publication = `reporting_${randomUUID().replaceAll("-", "")}`;
       const warn = vi.fn();
@@ -1072,23 +1077,27 @@ it.skipIf(!connection)(
           storeId: seeded.storeId,
           directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
           async assertCurrent() {
-            if (
-              !published &&
-              !(
-                await client.query("SELECT to_regclass($1) AS rel", [
-                  `${old.schema}.workboard_cards`,
-                ])
-              ).rows[0].rel
-            ) {
-              await publisher.query(
-                `ALTER PUBLICATION ${publication} ADD TABLES IN SCHEMA "${old.schema}"`,
-              );
+            if (published) {
+              return;
+            }
+            const { rows } = await client.query("SELECT to_regclass($1) IS NOT NULL AS present", [
+              `${old.schema}.workboard_cards`,
+            ]);
+            if (rows[0].present === (target === "table")) {
+              const subject =
+                target === "table"
+                  ? `TABLE "${old.schema}".workboard_cards`
+                  : `TABLES IN SCHEMA "${old.schema}"`;
+              await publisher.query(`ALTER PUBLICATION ${publication} ADD ${subject}`);
               published = true;
             }
           },
           warn,
         });
         expect(published).toBe(true);
+        expect(
+          (await client.query("SHOW transaction_isolation")).rows[0].transaction_isolation,
+        ).toBe("repeatable read");
         expect(
           (
             await publisher.query(
