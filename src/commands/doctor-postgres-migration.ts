@@ -25,6 +25,7 @@ import {
   classifyDoctorMigrationBackupPath,
   doctorMigrationBackupPath,
 } from "./doctor-migration-backup-names.js";
+import { isUpdateDoctorLintPass } from "./doctor/shared/update-phase.js";
 
 const DAY_MS = 86_400_000;
 
@@ -182,6 +183,8 @@ export async function backupDoctorPostgresMigration(
   const captureId = randomUUID();
   const directory = doctorMigrationBackupPath(sourcePath, captureId, "postgres");
   const config = { database: { engine: "postgres" as const, postgres: input } };
+  const capturedUpdate = hasUpdateDoctorMigrationCapture();
+  const update = capturedUpdate || isUpdateDoctorLintPass(process.env);
   const cleanupWarnings: string[] = [];
   const pruned: string[] = [];
   let deferred = false;
@@ -193,12 +196,14 @@ export async function backupDoctorPostgresMigration(
     }
     const deferral = retirementDeferral(error);
     deferred ||= deferral !== undefined;
+    const retry = update ? "standalone Doctor" : "Doctor";
     cleanupWarnings.push(
-      `PostgreSQL recovery cleanup pending for ${target}: ${deferral ?? formatErrorMessage(error)}. The next Doctor capture of this store retries it.`,
+      `PostgreSQL recovery cleanup pending for ${target}: ${deferral ?? formatErrorMessage(error)}. The next ${retry} capture of this store retries it.`,
     );
   };
   const retention = input.serverRecoveryCaptures ? ensureDoctorPostgresRetention() : undefined;
   const retained =
+    !update &&
     retention &&
     (retention.limits.maxEntries !== undefined || retention.limits.maxAgeDays !== undefined)
       ? new Map<string, string>()
@@ -210,6 +215,7 @@ export async function backupDoctorPostgresMigration(
       directoryPrefix: prefix,
       signal,
       assertCurrent,
+      manualOnly: update ? "update" : undefined,
       dropped: pruned,
       retired,
       retained: selected ? undefined : retained,
@@ -223,9 +229,7 @@ export async function backupDoctorPostgresMigration(
     await assertCurrent();
   };
   await prune();
-  const before = hasUpdateDoctorMigrationCapture()
-    ? undefined
-    : await fingerprintPostgresBackup(sourcePath, config);
+  const before = capturedUpdate ? undefined : await fingerprintPostgresBackup(sourcePath, config);
   const manifest = await capturePostgresBackup({
     sourcePath,
     directory,

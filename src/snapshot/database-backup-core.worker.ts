@@ -309,10 +309,14 @@ export async function syncPostgresCaptureParent(parent: string) {
   }
 }
 
+type RetirementDeferral = "capacity" | "update";
+
 export class PostgresRetirementDeferredError extends Error {
-  constructor() {
+  constructor(reason: RetirementDeferral = "capacity") {
     super(
-      "Automatic PostgreSQL retirement deferred: a second connection is required for cancellation",
+      reason === "update"
+        ? "Automatic PostgreSQL retirement deferred during an update"
+        : "Automatic PostgreSQL retirement deferred: a second connection is required for cancellation",
     );
   }
 }
@@ -325,7 +329,7 @@ export async function pruneOrphanedPostgresCaptures(
     directoryPrefix: string;
     signal?: AbortSignal;
     assertCurrent: () => void | Promise<void>;
-    manualOnly?: boolean;
+    manualOnly?: RetirementDeferral;
     selected?: ReadonlyMap<string, string>;
     dropped?: string[];
     retired?: string[];
@@ -463,7 +467,7 @@ export async function pruneOrphanedPostgresCaptures(
     }
   }
   if (deferred.size > 0) {
-    const error = new PostgresRetirementDeferredError();
+    const error = new PostgresRetirementDeferredError(params.manualOnly);
     if (!params.warn) {
       throw error;
     }

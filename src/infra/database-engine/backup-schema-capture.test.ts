@@ -37,6 +37,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
 import * as durability from "../directory-durability.js";
@@ -49,6 +50,7 @@ import {
   type DoctorPostgresRetention,
   ensureDoctorPostgresRetention,
 } from "../update-doctor-migration-context.js";
+import { createUpdateDoctorDatabaseWriteCapture } from "../update-doctor-result.js";
 import {
   createUpdateRun,
   finishUpdateRun,
@@ -1209,6 +1211,71 @@ it
       await admin.end();
     }
   },
+);
+
+it.skipIf(!connection).each(["supervised", "environment"])(
+  "defers interrupted retirement during updates with two connections (%s)",
+  (mode) =>
+    withSeededWorkboard(async (seeded) => {
+      const capture = () => captureDoctorServer(seeded);
+      const interrupted = await capture();
+      const marked = await capture();
+      const manual = await capture();
+      const staged = databaseBackup.retiringPostgresCapturePath(
+        interrupted.directory,
+        interrupted.schema,
+      );
+      await fs.rename(interrupted.directory, staged);
+      await fs.rm(manual.directory, { recursive: true });
+      await fs.rm(marked.directory, { recursive: true });
+      const { rows } = await seeded.client.query<{ note: string }>(
+        "SELECT jsonb_set(obj_description(to_regnamespace($1), 'pg_namespace')::jsonb, '{openclawCapture,retiring}', 'true')::text AS note",
+        [marked.schema],
+      );
+      await seeded.client.query(
+        `COMMENT ON SCHEMA "${marked.schema}" IS ${seeded.client.escapeLiteral(rows[0]!.note)}`,
+      );
+      const update = createUpdateDoctorDatabaseWriteCapture(
+        {},
+        {
+          env: seeded.state.env,
+          signal: new AbortController().signal,
+          warn: (message) => {
+            throw new Error(message);
+          },
+        },
+      );
+      assert(update);
+      const saved =
+        mode === "supervised"
+          ? await update.run(capture)
+          : await withEnvAsync({ OPENCLAW_UPDATE_IN_PROGRESS: "1" }, capture);
+      expect(await fs.readdir(staged).then((files) => files.toSorted())).toEqual([
+        "anchor.sqlite",
+        "manifest.json",
+      ]);
+      expect(saved.cleanupWarnings).toEqual([expect.stringContaining(staged)]);
+      expect(saved.cleanupWarnings[0]).toContain(marked.directory);
+      expect(saved.cleanupWarnings[0]).toContain("update");
+      expect(saved.cleanupWarnings[0]).toContain("standalone Doctor");
+      expect(saved.changes).toEqual([
+        expect.stringContaining(manual.schema),
+        expect.stringContaining("Saved pre-migration PostgreSQL backup"),
+      ]);
+      expect(await schemaExists(seeded.client, manual.schema)).toBe(false);
+      for (const copy of [interrupted, marked, saved]) {
+        expect(await schemaExists(seeded.client, copy.schema)).toBe(true);
+      }
+      const retried = await capture();
+      expect(retried.cleanupWarnings).toEqual([]);
+      expect(await present(staged)).toBe(false);
+      for (const copy of [interrupted, marked]) {
+        expect(await schemaExists(seeded.client, copy.schema)).toBe(false);
+      }
+      for (const schema of [seeded.namespace, saved.schema, retried.schema]) {
+        expect(await schemaExists(seeded.client, schema)).toBe(true);
+      }
+    }),
 );
 
 it.skipIf(!connection)("reclaims a manually removed capture without directory sync support", () =>
