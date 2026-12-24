@@ -1,6 +1,6 @@
 import { WebClient, type WebClientOptions } from "@slack/web-api";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSlackWriteClient, resolveSlackWriteClientOptions } from "./client.js";
 import { appendSlackStream, startSlackStream, stopSlackStream } from "./streaming.js";
 
@@ -196,5 +196,50 @@ describe("Slack explicit rate-limit recovery", () => {
     const client = createSlackWriteClient("synthetic-reused-fixture", options);
     await expect(send(client)).rejects.toThrow();
     expect(responses).toHaveLength(3);
+  });
+});
+
+describe("Slack unconfirmed posts", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ["ends an unconfirmed post once", undefined, "chat.postMessage", "failed"],
+    ["leaves a live preview post pending", 0, "chat.postMessage", "pending"],
+    ["leaves upload completion pending", undefined, "files.completeUploadExternal", "pending"],
+  ] as const)("%s", async (_name, timeout, method, expected) => {
+    vi.useFakeTimers();
+    const fetch = vi.fn<SlackFetch>(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        }),
+    );
+    const client = createSlackWriteClient("xoxb-unconfirmed", { fetch, timeout });
+    let outcome = "pending";
+    let failure: unknown;
+    void client.apiCall(method, { channel: "CFIXTURE", text: "answer" }).catch((error: unknown) => {
+      outcome = "failed";
+      failure = error;
+    });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(outcome).toBe("pending");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(outcome).toBe(expected);
+    expect(fetch).toHaveBeenCalledOnce();
+    if (expected === "failed") {
+      expect(String(failure)).toContain("do not resend");
+    }
+  });
+
+  it("does not count a requested rate-limit wait against the confirmation deadline", async () => {
+    vi.useFakeTimers();
+    const fetch = vi
+      .fn<SlackFetch>()
+      .mockResolvedValueOnce(rateLimited("60"))
+      .mockResolvedValueOnce(success());
+    const posted = send(createSlackWriteClient("xoxb-rate-limited", { fetch }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(posted).resolves.toMatchObject({ ok: true });
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });

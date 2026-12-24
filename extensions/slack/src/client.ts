@@ -21,7 +21,7 @@ const slackListenerWriteClientCache = new WeakMap<
   { teamId: string | undefined; client: WebClient }
 >();
 
-type SlackWriteClientCacheOptions = Pick<WebClientOptions, "slackApiUrl" | "teamId">;
+type SlackWriteClientCacheOptions = Pick<WebClientOptions, "slackApiUrl" | "teamId" | "timeout">;
 type SlackFetch = NonNullable<WebClientOptions["fetch"]>;
 
 export {
@@ -102,7 +102,8 @@ function slackWriteClientCacheKey(token: string, options: SlackWriteClientCacheO
   const tokenKey = createSlackTokenCacheKey(token);
   const apiScope = options.slackApiUrl ? `:api:${options.slackApiUrl}` : "";
   const teamScope = options.teamId ? `:team:${options.teamId.trim().toLowerCase()}` : "";
-  return `${tokenKey}${apiScope}${teamScope}`;
+  const timeoutScope = options.timeout === undefined ? "" : `:timeout:${options.timeout}`;
+  return `${tokenKey}${apiScope}${teamScope}${timeoutScope}`;
 }
 
 export function getSlackWriteClient(

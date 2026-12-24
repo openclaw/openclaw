@@ -128,6 +128,7 @@ export function createSlackDraftStream(params: {
             threadTs,
             identity: params.identity,
             eventScope: params.eventScope,
+            livePreview: true,
             ...(visibleUpdate.textIsSlackMrkdwn ? { textIsSlackMrkdwn: true } : {}),
             ...(params.metadata ? { metadata: params.metadata } : {}),
             ...(visibleUpdate.blocks ? { blocks: visibleUpdate.blocks } : {}),

@@ -130,6 +130,7 @@ type SlackSendOpts = {
   blocks?: (Block | KnownBlock)[];
   metadata?: MessageMetadata;
   deliveryQueueId?: string;
+  livePreview?: boolean;
   onPlatformSendDispatch?: () => Promise<void>;
   assertDirectAdapterHandoff?: () => void;
   onDeliveryResult?: (result: SlackSendResult) => Promise<void> | void;
@@ -318,9 +319,11 @@ function resolveSlackDelivery(params: {
         ? params.account.userTokenSource
         : params.account.botTokenSource,
   });
-  const cachedClient = params.recipient.teamId
-    ? getSlackWriteClient(credential, { teamId: params.recipient.teamId })
-    : (params.opts.client ?? getSlackWriteClient(credential));
+  const cachedClient = params.opts.livePreview
+    ? getSlackWriteClient(credential, { teamId: params.recipient.teamId, timeout: 0 })
+    : params.recipient.teamId
+      ? getSlackWriteClient(credential, { teamId: params.recipient.teamId })
+      : (params.opts.client ?? getSlackWriteClient(credential));
   const client = params.opts.assertDirectAdapterHandoff
     ? createSlackWriteClient(
         credential,

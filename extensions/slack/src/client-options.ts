@@ -33,6 +33,7 @@ export const SLACK_WRITE_RETRY_OPTIONS: RetryOptions = {
 };
 
 const SLACK_READ_TIMEOUT_MS = 30_000;
+const SLACK_POST_MESSAGE_TIMEOUT_MS = 30_000;
 
 const SLACK_LOOKUP_RETRY_OPTIONS: RetryOptions = {
   retries: 0,
@@ -156,6 +157,30 @@ function fenceSlackReadFetch(
   };
 }
 
+function boundSlackPostMessageFetch(
+  slackFetch: NonNullable<WebClientOptions["fetch"]>,
+): NonNullable<WebClientOptions["fetch"]> {
+  return (input, init) => {
+    if (!new URL(input).pathname.endsWith("/chat.postMessage")) {
+      return slackFetch(input, init);
+    }
+    const deadline = new AbortController();
+    setTimeout(
+      () =>
+        deadline.abort(
+          new Error(
+            "Slack did not confirm this message within 30 seconds. It may already be visible; do not resend it.",
+          ),
+        ),
+      SLACK_POST_MESSAGE_TIMEOUT_MS,
+    ).unref();
+    return slackFetch(input, {
+      ...init,
+      signal: init?.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal,
+    });
+  };
+}
+
 function resolveSlackClientOptions(
   input: WebClientOptions,
   dispatcher: SlackProxyDispatcher | undefined,
@@ -206,6 +231,9 @@ export function resolveSlackWriteClientOptions(
 ): WebClientOptions {
   const resolved = resolveSlackClientOptions(options, dispatcher, assertDirectAdapterHandoff);
   resolved.retryConfig ??= SLACK_WRITE_RETRY_OPTIONS;
+  if (resolved.fetch && resolved.timeout === undefined) {
+    resolved.fetch = boundSlackPostMessageFetch(resolved.fetch);
+  }
   if (resolved.rejectRateLimitedCalls !== true && resolved.retryConfig.retries === 0) {
     const slackFetch = resolved.fetch ?? buildSlackFetch(dispatcher);
     if (slackFetch) {

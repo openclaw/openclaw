@@ -127,6 +127,12 @@ describe("createSlackDraftStream", () => {
     },
   );
 
+  it("posts the preview without the final-answer confirmation deadline", async () => {
+    const { stream, send } = createDraftStreamHarness();
+    await publish(stream, "Partial answer");
+    expect(send.mock.calls[0]?.[2]).toMatchObject({ livePreview: true });
+  });
+
   it("routes replies to a settled progress preview as ordinary thread replies", async () => {
     const accountId = "settled-progress";
     const { stream } = createDraftStreamHarness({ accountId, replyRootSessionKey: "channel" });
