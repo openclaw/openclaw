@@ -310,6 +310,7 @@ it.each([true, false])(
         ],
       },
       listedAt: stamp,
+      recoverOnly: false,
     });
     await expect(f.run()).resolves.toEqual({ complete: true });
     const prompt: { fragments: { text: string }[] } = JSON.parse(
