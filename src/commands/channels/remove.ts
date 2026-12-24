@@ -1,6 +1,7 @@
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
+  listAgentIds,
   tryResolveAgentOperationAgentId,
   tryResolveAmbientOwnerAgentId,
 } from "../../agents/agent-scope-config.js";
@@ -76,11 +77,14 @@ export async function channelsRemoveCommand(
       const deleteConfig = Boolean(opts.delete);
       const requestedAgent = normalizeOptionalString(opts.agent);
       const ambientOwner = tryResolveAmbientOwnerAgentId(cfg);
-      // No system agent: `channels remove` needs an explicit owner until the caller names one.
-      const ownerRequired =
-        requestedAgent === undefined && tryResolveAgentOperationAgentId(cfg) === undefined;
-      const agentFlag = requestedAgent
-        ? ` --agent ${requestedAgent}`
+      // An unknown selector fails channel discovery, so treat it like an absent flag and
+      // point the caller at `agents list` instead of echoing a `--agent` that cannot resolve.
+      const requestedAgentId = requestedAgent ? normalizeAgentId(requestedAgent) : undefined;
+      const knownAgent = requestedAgentId ? listAgentIds(cfg).includes(requestedAgentId) : false;
+      // No usable owner named and no sole ambient owner: `channels remove` needs `--agent <id>`.
+      const ownerRequired = !knownAgent && tryResolveAgentOperationAgentId(cfg) === undefined;
+      const agentFlag = knownAgent
+        ? ` --agent ${requestedAgentId}`
         : ownerRequired
           ? " --agent <id>"
           : "";
@@ -88,7 +92,7 @@ export async function channelsRemoveCommand(
         ? ` This profile has several explicit agents and no system agent, so replace <id> with one from ${formatRecoveryCommand("openclaw agents list")}.`
         : "";
       // `channels list` scopes to the ambient owner's workspace, which may differ from `--agent`.
-      const removalAgentId = requestedAgent ? normalizeAgentId(requestedAgent) : ambientOwner;
+      const removalAgentId = knownAgent ? requestedAgentId : ambientOwner;
       const listScopeHint =
         ambientOwner === undefined || ambientOwner !== removalAgentId
           ? ` (it can omit channels that are installed only in another agent's workspace)`

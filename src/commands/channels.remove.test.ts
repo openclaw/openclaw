@@ -361,7 +361,7 @@ describe("channelsRemoveCommand", () => {
     vi.stubEnv("OPENCLAW_PROFILE", "default");
     terminalMocks.isTerminalInteractive.mockReturnValue(false);
     prompterMocks.intro.mockClear();
-    await channelsRemoveCommand({ agent: "ops" }, runtime, { hasFlags: false });
+    await channelsRemoveCommand({ agent: "main" }, runtime, { hasFlags: false });
     expect(prompterMocks.intro).not.toHaveBeenCalled();
     expect(prompterMocks.select).not.toHaveBeenCalled();
     expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
@@ -371,7 +371,7 @@ describe("channelsRemoveCommand", () => {
     expect(wizardRefusal).toContain("requires a TTY");
     expect(wizardRefusal).toContain("openclaw --profile default channels list");
     expect(wizardRefusal).toContain(
-      "openclaw --profile default channels remove --agent ops --channel <id> --account <id>",
+      "openclaw --profile default channels remove --agent main --channel <id> --account <id>",
     );
     expect(wizardRefusal).toContain("interactive terminal");
     expect(wizardRefusal).toContain("--delete");
@@ -467,6 +467,14 @@ describe("channelsRemoveCommand", () => {
     const blankRefusal = runtime.error.mock.calls[0]?.[0];
     expect(blankRefusal).toContain("channels remove --agent <id> --channel <id> --account <id>");
     expect(blankRefusal).toContain("openclaw --profile default agents list");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({ agent: "oops" }, runtime, { hasFlags: false });
+    const unknownRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(unknownRefusal).toContain("channels remove --agent <id> --channel <id> --account <id>");
+    expect(unknownRefusal).toContain("openclaw --profile default agents list");
+    expect(unknownRefusal).not.toContain("--agent oops");
   });
 
   it("qualifies the list hint when the system agent differs from the removal agent", async () => {
