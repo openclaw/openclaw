@@ -35,6 +35,7 @@ import {
   sharedWorkspaceFilesMigrated,
   writeSharedWorkspaceFilesMigration,
 } from "./registry.js";
+import type { SharedWorkspaceFilesMigration } from "./shared-workspace-migration.types.js";
 import { captureSharedWorkspaceProgress } from "./shared-workspace-progress.js";
 
 const log = createSubsystemLogger("sandbox");
@@ -92,15 +93,16 @@ function fileRecoveryWarning(migration: {
     : `OpenClaw left ${migration.skipped.length} ${migration.skipped.length === 1 ? "item" : "items"} at ${migration.rootDir}. Recover any files you need into ${migration.workspaceDir}. Retained items: ${migration.skipped.slice(0, 10).join(", ")}${migration.skipped.length > 10 ? ", and more" : ""}.`;
 }
 
-export async function sharedWorkspaceFilesRecoveryWarning(params: {
-  rootDir: string;
-  workspaceDir: string;
-}): Promise<string | undefined> {
+export async function sharedWorkspaceFilesRecoveryWarning(
+  params: { rootDir: string; workspaceDir: string },
+  migrations?: readonly SharedWorkspaceFilesMigration[],
+): Promise<string | undefined> {
   const migration = await readSharedWorkspaceFilesMigration(
     migrationTarget(
       resolveSandboxHostPathViaExistingAncestor(params.rootDir),
       resolveSandboxHostPathViaExistingAncestor(params.workspaceDir),
     ),
+    migrations,
   );
   return migration && migration.phase !== "pending" ? fileRecoveryWarning(migration) : undefined;
 }

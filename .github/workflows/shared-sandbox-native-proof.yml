@@ -183,20 +183,20 @@ jobs:
           set -euo pipefail
           product_commit="$(git rev-parse HEAD^2)"
           test -z "$(git diff --name-only "$product_commit" HEAD -- . ':(exclude).github/workflows/shared-sandbox-native-proof.yml' ':(exclude)scripts/ci/shared-sandbox-native-proof.mjs' ':(exclude)scripts/ci/shared-sandbox-native-upgrade.py')"
-          recovery_sources=(src/agents/sandbox/shared.ts src/agents/sandbox/shared-workspace-progress.ts src/agents/sandbox/workspace-layout.ts)
+          recovery_sources=(src/agents/sandbox/registry.kernel.ts src/agents/sandbox/registry.ts src/agents/sandbox/shared.ts src/agents/sandbox/shared-workspace-files.ts src/agents/sandbox/shared-workspace-progress.ts src/agents/sandbox/workspace-layout.ts)
           recovery_baseline=53f77231f7add95b706005bcf41a600932a17537
           git cat-file -e "$recovery_baseline^{commit}" || git fetch --no-tags --depth=1 origin "$recovery_baseline"
           git restore --source="$recovery_baseline" --worktree -- "${recovery_sources[@]}"
           set +e
-          NO_COLOR=1 FORCE_COLOR=0 node scripts/run-vitest.mjs src/agents/sandbox/workspace-layout.repair.test.ts --maxWorkers=1 -t 'includes retained files in the first completed report' > "$RUNNER_TEMP/recovery-before.log" 2>&1
+          NO_COLOR=1 FORCE_COLOR=0 node scripts/run-vitest.mjs src/agents/sandbox/workspace-layout.repair.test.ts --maxWorkers=1 -t 'includes retained files in the first completed report|rebuilds retained file recovery across roots' > "$RUNNER_TEMP/recovery-before.log" 2>&1
           recovery_status=$?
           set -e
           git restore --source=HEAD --worktree -- "${recovery_sources[@]}"
           cat "$RUNNER_TEMP/recovery-before.log"
           test "$recovery_status" = 1
           grep -F 'notes.md' "$RUNNER_TEMP/recovery-before.log"
-          grep -F '3 failed' "$RUNNER_TEMP/recovery-before.log"
-          node scripts/run-vitest.mjs src/agents/sandbox/workspace-layout.repair.test.ts --maxWorkers=1 -t 'includes retained files in the first completed report'
+          grep -F '4 failed' "$RUNNER_TEMP/recovery-before.log"
+          node scripts/run-vitest.mjs src/agents/sandbox/workspace-layout.repair.test.ts --maxWorkers=1 -t 'includes retained files in the first completed report|rebuilds retained file recovery across roots'
           work_sources=(src/agents/sandbox/shared-workspace-files.ts src/agents/sandbox/workspace-layout.ts)
           baseline=b49dc67f2629d23c81c0f83ead9dca3653e2124c
           git cat-file -e "$baseline^{commit}" || git fetch --no-tags --depth=1 origin "$baseline"
