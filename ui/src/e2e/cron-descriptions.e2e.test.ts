@@ -80,9 +80,13 @@ suite.define(() => {
         const definition = action === "clone" ? params : requireDurationRecord(params.patch);
         const schedule =
           action === "reschedule" ? { kind: "at", at: "2030-03-10T07:10:00.000Z" } : job.schedule;
-        expect(definition.name).toBe("Updated museum reminder");
+        const title =
+          action === "clone"
+            ? { name: "Updated museum reminder" }
+            : { displayName: "Updated museum reminder" };
+        expect(definition).toMatchObject(title);
         expect(definition.schedule).toEqual(action === "rename" ? undefined : schedule);
-        await gateway.resolveDeferred(method, { ...job, name: definition.name, schedule });
+        await gateway.resolveDeferred(method, { ...job, ...title, schedule });
       });
     },
   );

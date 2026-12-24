@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
-import { operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { AutomationEditError, operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
@@ -14,6 +14,7 @@ import {
   isCronScriptClonerSource,
 } from "../human-owner.js";
 import {
+  cronOperatorSourceMatchesOwner,
   cronOperatorSourcesHaveSameRequester,
   retainCronOperatorSource,
 } from "../operator-source-retention.js";
@@ -142,6 +143,38 @@ function cronRecipientSource(job: CronStoredJob, recipient: string | undefined) 
     : undefined;
 }
 
+export function cronJobUsesCurrentOwnerAccount(
+  job: CronStoredJob,
+  fresh: NonNullable<CronStoredJob["operatorSource"]>["source"] | undefined,
+): boolean {
+  const sealed = job.operatorSource;
+  if (
+    !fresh ||
+    fresh.kind !== "gateway" ||
+    sealed?.source.kind !== "gateway" ||
+    job.ownerProfileId !== fresh.snapshot.profileId ||
+    sealed.source.agentId !== fresh.agentId ||
+    !isDeepStrictEqual(sealed.source.snapshot, fresh.snapshot) ||
+    sealed.executionRevision !== resolveCronOperatorExecutionRevision(job) ||
+    job.pendingOwnerProfileId ||
+    job.ownerTransferPending ||
+    job.inferenceBinding ||
+    job.systemEventAccount ||
+    job.toolsAllowProvenance?.channelRequester ||
+    job.scheduledToolPolicy?.mode === "account" ||
+    !job.useTransferredOwnerAccount
+  ) {
+    return false;
+  }
+  return (
+    job.payload.kind !== "agentTurn" ||
+    [job.payload.model, ...(job.payload.fallbacks ?? [])].every((ref) => {
+      const pin = ref && splitTrailingAuthProfile(ref).profile;
+      return !pin || parseUserModelAuthProfileId(pin)?.ownerProfileId === job.ownerProfileId;
+    })
+  );
+}
+
 export function canRetainCronRecipientSource(
   job: CronStoredJob,
   recipient: string | undefined,
@@ -164,18 +197,12 @@ export function isCronReceivingOwnerSource(
   job: CronStoredJob,
   patch?: CronJobPatch,
 ): boolean {
-  const principal = source?.snapshot.openclawIdPrincipal;
-  return Boolean(
-    recipient &&
+  return (
     source?.kind === "gateway" &&
-    source.snapshot.profileId === recipient &&
+    cronOperatorSourceMatchesOwner(source, recipient) &&
     operatorScopeSatisfied("operator.write", source.snapshot.scopes) &&
     (!cronJobRequiresHostAdmin(job, patch) ||
-      operatorScopeSatisfied("operator.admin", source.snapshot.scopes)) &&
-    (recipient !== GATEWAY_OWNER_PROFILE_ID ||
-      (principal?.kind === "owner" &&
-        principal.authority &&
-        operatorScopeSatisfied("operator.admin", source.snapshot.scopes))),
+      operatorScopeSatisfied("operator.admin", source.snapshot.scopes))
   );
 }
 
@@ -396,9 +423,7 @@ export function reconcileCronOperatorSource(params: {
       (!previousJob?.requiresOperatorSource ||
         previous?.executionRevision !== resolveCronScriptCopyEditRevision(previousJob, job))
     ) {
-      throw new TypeError(
-        operatorRefusalText("automation-execution-source-required", "save this automation edit"),
-      );
+      throw new AutomationEditError("requester");
     }
     if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {
       if (!job.enabled && previous && !executionChanged && retainsPreviousSource) {
@@ -443,9 +468,7 @@ export function reconcileCronOperatorSource(params: {
       "Participant automation edits must retain authenticated execution authority.",
     );
   } else if (previous) {
-    throw new TypeError(
-      operatorRefusalText("automation-execution-source-required", "save this automation edit"),
-    );
+    throw new AutomationEditError("requester");
   } else {
     delete job.operatorSource;
   }

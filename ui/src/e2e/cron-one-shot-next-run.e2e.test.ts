@@ -50,7 +50,7 @@ suite.define(() => {
             "cron.get": job,
             "cron.runs": cronRuns([]),
             "cron.status": { enabled: true, jobs: 1, triggersEnabled: true },
-            "cron.update": { ...job, name: "Check the fictional build again" },
+            "cron.update": { ...job, displayName: "Check the fictional build again" },
           },
         });
         await page.goto(suite.server.baseUrl + "cron");

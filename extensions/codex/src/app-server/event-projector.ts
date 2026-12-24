@@ -22,7 +22,7 @@ import {
 } from "./event-projector-values.js";
 import type { CodexNativePreToolUseFailure } from "./native-hook-relay.js";
 import { CODEX_APP_SERVER_OPT_OUT_NOTIFICATION_METHODS } from "./notification-policy.js";
-import type { CodexApprovalKind } from "./plugin-approval-roundtrip.js";
+import { codexApprovalTimeoutText, type CodexApprovalKind } from "./plugin-approval-roundtrip.js";
 import {
   isJsonObject,
   type CodexPreparedServerNotification,
@@ -80,7 +80,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     return true;
   }
 
-  getActiveMcpToolCall(serverName: string, scope?: "approval-origin") {
+  getActiveMcpToolCall(serverName: string, scope?: "approval-origin" | "approval-tool") {
     if (this.projectionClosed || this.aborted) {
       return undefined;
     }
@@ -131,8 +131,26 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
   ): void {
     this.nativeToolLifecycleProjector.recordApprovalFailureDisposition(toolCallId, disposition);
     if (disposition === "timed_out" && approvalKind) {
-      this.toolProgressProjection.approvalTimeoutKinds.set(toolCallId, approvalKind);
+      this.toolProgressProjection.approvalFailures.set(toolCallId, {
+        message: codexApprovalTimeoutText(approvalKind),
+        timedOut: true,
+      });
     }
+  }
+
+  recordNativeToolPolicyRefusal(toolCallId: string | undefined, message: string): void {
+    if (toolCallId) {
+      this.toolProgressProjection.approvalFailures.set(toolCallId, { message });
+    }
+    this.emitAgentEvent({
+      stream: "notice",
+      data: {
+        phase: "warning",
+        code: "approval_policy_refusal",
+        message,
+        ...(toolCallId ? { toolCallId } : {}),
+      },
+    });
   }
 
   recordNativeToolPreToolUseFailure(failure: CodexNativePreToolUseFailure): void {
@@ -642,7 +660,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
       this.toolProgressProjection.emitToolResultSummary(item);
       this.toolProgressProjection.emitToolResultOutput(item);
     }
-    this.toolProgressProjection.approvalTimeoutKinds.clear();
+    this.toolProgressProjection.approvalFailures.clear();
     for (const delivery of unsettledAsyncDeliveries) {
       if (this.projectionClosed) {
         return;

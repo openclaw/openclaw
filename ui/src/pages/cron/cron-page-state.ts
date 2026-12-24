@@ -133,7 +133,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     cron.cronEditingJob ? canManageJob(cron.cronEditingJob) : canCreateCron();
   const canUseOwnAccount = (): boolean => {
     const job = cron.cronEditingJob;
-    return Boolean(job?.configRevision && job.canUseOwnAccount === true && canCreateCron());
+    return Boolean(job?.configRevision && job.canUseOwnAccount === true && canManageJob(job));
   };
   const deliveryDirectory = createDeliveryConversations({
     context,

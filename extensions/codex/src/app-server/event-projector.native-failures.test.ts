@@ -224,6 +224,30 @@ it("persists an approval timeout as failed tool evidence without aborting the tu
   expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, timedOut: false });
 });
 
+it("records automatic approval refusal as policy evidence in the tool transcript", async () => {
+  const projector = await createProjector();
+  const item = command("cmd-policy-refusal", undefined);
+  const message =
+    "OpenClaw declined this request because saved automations cannot request interactive Codex plugin or app approval.";
+  await notify(projector, { ...item, status: "inProgress", durationMs: null }, true);
+  projector.recordNativeToolPolicyRefusal(item.id, message);
+  await notify(projector, { ...item, status: "declined", durationMs: 1 });
+  const result = projector.buildResult(buildEmptyToolTelemetry());
+  expect(
+    result.messagesSnapshot.find(
+      (entry) => entry.role === "toolResult" && entry.toolCallId === item.id,
+    ),
+  ).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: message }],
+  });
+  expect(result.lastToolError).toMatchObject({
+    error: message,
+    errorCode: "approval_policy_refusal",
+  });
+  expect(result.lastToolError?.timedOut).toBeUndefined();
+});
+
 it("finalizes a native pre-tool failure when no item arrives", async () => {
   const runAbortController = new AbortController();
   const projector = await createProjector(undefined, {

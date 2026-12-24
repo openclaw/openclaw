@@ -27,6 +27,7 @@ import {
 import { patchSessionEntry, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { codexAppInventoryResponse } from "./app-inventory.test-helpers.js";
 import * as clientCleanup from "./attempt-client-cleanup.js";
 import { codexTestTurnIds, nativeCommandItem } from "./codex-app-server.test-fixtures.js";
 import { unavailableStatus } from "./computer-use-status.js";
@@ -39,8 +40,15 @@ import * as elicitationBridge from "./elicitation-bridge.js";
 import { CodexEphemeralTurn } from "./ephemeral-turn.js";
 import { CodexNativeToolLifecycleProjector } from "./event-projector-native-tool-lifecycle.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
-import { pluginInstalled, pluginSummary } from "./plugin-inventory.test-helpers.js";
-import { isJsonObject, type JsonValue } from "./protocol.js";
+import {
+  appInfo,
+  appSummary,
+  curatedPlugin,
+  pluginDetail,
+  pluginInstalled,
+  pluginSummary,
+} from "./plugin-inventory.test-helpers.js";
+import { isJsonObject, type CodexAppServerRequestParams, type JsonValue } from "./protocol.js";
 import { createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
 import { createCodexTestBindingStore } from "./session-binding.test-helpers.js";
 import {
@@ -656,9 +664,45 @@ describe("runCodexAppServerSideQuestion", () => {
     }
   });
 
+  it.each(["none", "requirements", "legacy"] as const)(
+    "enforces current hosted-app denial for a binding without saved app policy (%s)",
+    async (pin) => {
+      const client = useClient();
+      const featureConfig = { features: { apps: true } };
+      const origin = {
+        name: { type: "legacyManagedConfigTomlFromFile", file: "/synthetic/managed.toml" },
+        version: "managed",
+      };
+      scriptRequests(client, {
+        "config/read":
+          pin === "legacy"
+            ? {
+                config: featureConfig,
+                origins: { "features.apps": origin },
+                layers: [{ ...origin, config: featureConfig }],
+              }
+            : { config: {}, layers: [] },
+        "configRequirements/read": {
+          requirements: pin === "requirements" ? { featureRequirements: { apps: true } } : null,
+        },
+      });
+      const run = runSide({}, { pluginConfig: { codexPlugins: { enabled: false } } });
+      if (pin === "none") {
+        await expect(run).resolves.toEqual({ text: "Side answer." });
+        expect(requestedParams(client, "thread/fork")).toMatchObject({
+          config: { "features.apps": false, apps: { _default: { enabled: false } } },
+        });
+      } else {
+        await expect(run).rejects.toThrow(/cannot override (required|managed) feature apps/);
+        expect(requestedParams(client, "thread/fork")).toBeUndefined();
+      }
+    },
+  );
+
   it.each([
     { state: "admitted", expected: "accept" },
     { state: "disabled", expected: "decline" },
+    { state: "plugin-disabled", expected: "decline" },
     { state: "current-deny", expected: "decline" },
     { state: "bound-deny", expected: "decline" },
     { state: "new-server", expected: "decline" },
@@ -702,10 +746,27 @@ describe("runCodexAppServerSideQuestion", () => {
             }),
           ]);
         },
+        "plugin/read": () => {
+          const detail = pluginDetail("calendar", [appSummary("calendar-app")], {
+            mcpServers: ["calendar-mcp"],
+          });
+          detail.plugin.summary.id = pluginId;
+          return detail;
+        },
+        "app/installed": () =>
+          codexAppInventoryResponse("app/installed", [appInfo("calendar-app", true)]),
+        "app/read": (requestParams) =>
+          codexAppInventoryResponse(
+            "app/read",
+            [appInfo("calendar-app", true)],
+            requestParams as CodexAppServerRequestParams<"app/read">,
+          ),
+        "config/read": { config: {}, layers: [] },
       });
       const current = {
         marketplaceName: saved.marketplaceName,
         pluginName: saved.pluginName,
+        enabled: state !== "plugin-disabled",
         allow_destructive_actions: state !== "current-deny",
       };
       const run = runSide(
@@ -715,6 +776,7 @@ describe("runCodexAppServerSideQuestion", () => {
             appServer: { mode: "yolo" },
             codexPlugins: {
               enabled: state !== "disabled",
+              allow_all_plugins: state === "plugin-disabled",
               plugins: {
                 calendar: current,
                 ...(state === "duplicate-id" ? { alias: current } : {}),
@@ -725,6 +787,36 @@ describe("runCodexAppServerSideQuestion", () => {
       );
       await waitForTurn(turnStarted.promise, run);
       try {
+        if (
+          state === "admitted" ||
+          state === "disabled" ||
+          state === "plugin-disabled" ||
+          state === "inactive" ||
+          state === "missing-inventory"
+        ) {
+          const fork = requestedParams(client, "thread/fork") as
+            | { config?: { apps?: Record<string, { enabled?: boolean }> } }
+            | undefined;
+          expect(fork?.config?.apps?.["calendar-app"]?.enabled).toBe(state === "admitted");
+          await expect(
+            client.handleRequest({
+              id: "legacy-hosted-approval",
+              method: "mcpServer/elicitation/request",
+              params: {
+                ...codexTestTurnIds("side-thread"),
+                serverName: "codex_apps",
+                mode: "form",
+                message: "Approve this write?",
+                _meta: {
+                  codex_approval_kind: "mcp_tool_call",
+                  source: "connector",
+                  app_id: "calendar-app",
+                },
+                requestedSchema: { type: "object", properties: {} },
+              },
+            }),
+          ).resolves.toMatchObject({ action: state === "admitted" ? "accept" : "decline" });
+        }
         const server = state === "new-server" ? "new-calendar-mcp" : "calendar-mcp";
         emitItem(client, "started", {
           type: "mcpToolCall",
@@ -1094,36 +1186,37 @@ describe("runCodexAppServerSideQuestion", () => {
     };
     const savedAppConfig = structuredClone(nativeAppConfig);
     const { client, turnStarted } = pendingSide();
+    const names = ["ask", "true", "false", "auto", "unbound"];
+    const apps = names.map((name) => ({
+      ...appInfo(`${name}-app`, true),
+      ...(name === "ask"
+        ? {
+            toolSummaries: [false, true].map((readOnly) => ({
+              name: readOnly ? "read" : "write",
+              title: null,
+              description: "",
+              isEnabled: readOnly,
+              disabledReason: null,
+              isReadOnly: readOnly,
+            })),
+          }
+        : {}),
+    }));
     scriptRequests(client, {
-      "app/installed": {
-        apps: ["ask-app", "unbound-app"].map((id) => ({
-          id,
-          runtimeName: id,
-          enabled: true,
-          callable: true,
-        })),
+      "plugin/installed": pluginInstalled(
+        names.map((name) => pluginSummary(name, { installed: true, enabled: true })),
+      ),
+      "plugin/read": (requestParams) => {
+        const name = (requestParams as { pluginName: string }).pluginName;
+        return pluginDetail(name, [appSummary(`${name}-app`)]);
       },
-      "app/read": async (requestParams) => {
-        expect(requestParams).toEqual({ appIds: ["ask-app"], includeTools: true });
-        return {
-          apps: [
-            {
-              id: "ask-app",
-              name: "Ask",
-              pluginDisplayNames: [],
-              toolSummaries: [false, true].map((readOnly) => ({
-                name: readOnly ? "read" : "write",
-                title: null,
-                description: null,
-                isEnabled: readOnly,
-                disabledReason: null,
-                isReadOnly: readOnly,
-              })),
-            },
-          ],
-          missingAppIds: [],
-        };
-      },
+      "app/installed": () => codexAppInventoryResponse("app/installed", apps),
+      "app/read": (requestParams) =>
+        codexAppInventoryResponse(
+          "app/read",
+          apps,
+          requestParams as CodexAppServerRequestParams<"app/read">,
+        ),
       "config/read": { config: { apps: { "ask-app": nativeAppConfig } }, layers: [] },
       "config/batchWrite": async () => {
         throw new Error("side-question admission cannot write saved app settings");
@@ -1153,7 +1246,7 @@ describe("runCodexAppServerSideQuestion", () => {
             `${name}-app`,
             {
               configKey: name,
-              marketplaceName: "openai",
+              marketplaceName: "openai-curated",
               pluginName: name,
               allowDestructiveActions: mode !== "deny",
               destructiveApprovalMode: mode,
@@ -1172,7 +1265,24 @@ describe("runCodexAppServerSideQuestion", () => {
       updatedAt: new Date(0).toISOString(),
     });
 
-    const run = runSide({}, { pluginConfig: { appServer: { mode: "guardian" } } });
+    const run = runSide(
+      {},
+      {
+        pluginConfig: {
+          appServer: { mode: "guardian" },
+          codexPlugins: {
+            enabled: true,
+            plugins: {
+              ask: curatedPlugin("ask", { allow_destructive_actions: "ask" }),
+              true: curatedPlugin("true", { allow_destructive_actions: true }),
+              false: curatedPlugin("false", { allow_destructive_actions: false }),
+              auto: curatedPlugin("auto", { allow_destructive_actions: "auto" }),
+              unbound: curatedPlugin("unbound", { allow_destructive_actions: true }),
+            },
+          },
+        },
+      },
+    );
     await waitForTurn(turnStarted.promise, run);
     try {
       const response = await client.handleRequest(elicitationRequest("side-approval-policy"));
@@ -1217,6 +1327,7 @@ describe("runCodexAppServerSideQuestion", () => {
       "auto-app": { enabled: true, destructive_enabled: true, open_world_enabled: true },
       "false-app": { enabled: true, destructive_enabled: false, open_world_enabled: true },
       "true-app": { enabled: true, destructive_enabled: true, open_world_enabled: true },
+      "unbound-app": { enabled: false },
     });
   });
 

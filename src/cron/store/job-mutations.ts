@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import {
   sessionCreatorProfileId,
   sessionIsolationProfileId,
@@ -34,6 +35,8 @@ import {
   canRetainCronRecipientSource,
   clearCronInferenceBinding,
   cronPendingAssignmentChangesExecution,
+  cronJobUsesCurrentOwnerAccount,
+  resolveCronExecutionChanges,
   isCronReceivingOwnerSource,
   reconcileCronChannelRequesterAuthority,
   reconcileCronOperatorSource,
@@ -76,7 +79,11 @@ function applyCronStreamOperatorSource(params: {
 type CronJobMutationContext = Pick<
   CronSchedulerConfig,
   "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone"
-> & { nowMs: number; runtimeAuthorityPending?: boolean };
+> & {
+  nowMs: number;
+  runtimeAuthorityPending?: boolean;
+  resolveProfileId?: (profileId: string) => string | undefined;
+};
 
 function commandDeclarationDefinition(job: CronStoredJob): unknown {
   const {
@@ -194,6 +201,7 @@ export function planCronJobMutation(
     let previousJob: CronStoredJob | undefined;
     let nextJob: CronStoredJob;
     let requestedExecutionRevision: string | undefined;
+    let preservingOwnAccount = false;
     if (mutation.kind === "add") {
       if (Object.hasOwn(mutation.input, "pluginCommand")) {
         throw new Error("plugin command schedules require private creation options");
@@ -425,6 +433,16 @@ export function planCronJobMutation(
       const destination = mutation.patch.ownerProfileId;
       const changingOwner = destination !== undefined && destination !== previousJob.ownerProfileId;
       if (options.executionAccount === "self") {
+        const owner = previousJob.ownerProfileId;
+        const canReplaceAccount =
+          operatorScopeSatisfied("operator.admin", options.operatorSource?.snapshot.scopes ?? []) ||
+          Boolean(
+            owner &&
+            destination &&
+            owner !== GATEWAY_OWNER_PROFILE_ID &&
+            destination !== GATEWAY_OWNER_PROFILE_ID &&
+            (owner === destination || snapshot.resolveProfileId?.(owner) === destination),
+          );
         if (
           !options.operatorSourceCaptured ||
           !isCronReceivingOwnerSource(
@@ -433,9 +451,11 @@ export function planCronJobMutation(
             previousJob,
             mutation.patch,
           ) ||
-          !operatorScopeSatisfied("operator.admin", options.operatorSource?.snapshot.scopes ?? [])
+          !canReplaceAccount
         ) {
-          throw new TypeError("The signed-in administrator must authorize this automation.");
+          throw new TypeError(
+            "The signed-in personal owner or an administrator must authorize this automation.",
+          );
         }
       }
       let patch = previousJob.openClawIdSuspension
@@ -467,7 +487,13 @@ export function planCronJobMutation(
         nextJob.sourceConversation = options.sourceConversation;
       }
       if (options.executionAccount === "self") {
-        replaceCronOwnerAccountAuthority(nextJob);
+        assertCronOwnerAccountReplacementSupported(nextJob);
+        preservingOwnAccount =
+          cronJobUsesCurrentOwnerAccount(previousJob, options.operatorSource) &&
+          !resolveCronExecutionChanges(previousJob, nextJob, defaultAgentId).executionChanged;
+        if (!preservingOwnAccount) {
+          replaceCronOwnerAccountAuthority(nextJob);
+        }
       }
       if (
         options.executionAccount !== "self" &&
@@ -597,7 +623,10 @@ export function planCronJobMutation(
     if (options.executionAccount === "self") {
       reconcileCronOperatorSource({
         job: nextJob,
-        captured: options.operatorSource,
+        ...(preservingOwnAccount ? { previousJob } : {}),
+        captured: preservingOwnAccount
+          ? previousJob?.operatorSource?.source
+          : options.operatorSource,
         capturedFresh: true,
         directGatewayCapture: options.directGatewayCapture,
         requestedExecutionRevision,

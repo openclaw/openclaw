@@ -40,6 +40,7 @@ import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
 import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
+import { createCronRunDiagnosticsFromError, mergeCronRunDiagnostics } from "../run-diagnostics.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
 import { pickLastCronTextErrorPayload } from "./helpers.js";
@@ -160,6 +161,7 @@ export function createCronPromptExecutor(
     workspaceNotice?: string,
   ): Promise<CronCompletedPromptRun> => {
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
+    let toolDiagnostics: CronCompletedPromptRun["toolDiagnostics"];
     let canReusePreparedSession = preparedSessionAvailable;
     preparedSessionAvailable = false;
     params.lifecycle.beginAttempt();
@@ -589,7 +591,19 @@ export function createCronPromptExecutor(
               }
             : undefined,
           deferTerminalLifecycle: true,
-          onAgentEvent: params.lifecycle.note,
+          onAgentEvent: (event) => {
+            params.lifecycle.note(event);
+            if (
+              event.stream === "notice" &&
+              event.data.code === "approval_policy_refusal" &&
+              typeof event.data.message === "string"
+            ) {
+              toolDiagnostics = mergeCronRunDiagnostics(
+                toolDiagnostics,
+                createCronRunDiagnosticsFromError("tool", event.data.message, { severity: "warn" }),
+              );
+            }
+          },
           disableMessageTool: !sourceDelivery.messageTool.enabled,
           forceMessageTool: sourceDelivery.messageTool.force,
           allowTransientCooldownProbe: runOptions.allowTransientCooldownProbe,
@@ -654,6 +668,7 @@ export function createCronPromptExecutor(
     });
     const completed = {
       runResult: fallbackResult.result,
+      ...(toolDiagnostics ? { toolDiagnostics } : {}),
       currentContextSnapshot,
       fallbackProvider: fallbackResult.provider,
       fallbackModel: fallbackResult.model,

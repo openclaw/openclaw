@@ -29,7 +29,7 @@ execution authority compatible with its recorded requester. A channel-backed job
 without saved operator authority can instead use an authorized editor's authority;
 that change can replace its requester and require connected-app reauthorization.
 Follow the [executable-edit rules](/automation/cron-jobs/managing-jobs#conversational-management)
-or use the [ownership transfer and administrator account-recovery routes](/automation/cron-jobs/managing-jobs#control-ui-automations-page).
+or use the [ownership transfer and account-recovery routes](/automation/cron-jobs/managing-jobs#control-ui-automations-page).
 
 If a tool policy disables automations in that chat, use **Edit** on the
 **Automations** page. If the job is not yours, ask its owner or creator.

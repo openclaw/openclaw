@@ -160,6 +160,28 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     },
   );
 
+  it("keeps automatic tool approval refusal in history when the agent finishes successfully", async () => {
+    await useRealOutcome();
+    harness.mockRunCronFallbackPassthrough();
+    const message =
+      "OpenClaw declined this request because saved automations cannot request interactive Codex plugin or app approval.";
+    harness.runEmbeddedAgentMock.mockImplementationOnce(async (params) => {
+      params.onAgentEvent({
+        stream: "notice",
+        data: { phase: "warning", code: "approval_policy_refusal", message },
+      });
+      return {
+        payloads: [{ text: "Completed the other tasks." }],
+        meta: { finalAssistantVisibleText: "Completed the other tasks." },
+      };
+    });
+    const result = await runTurn();
+    expect(result.status).toBe("ok");
+    expect(result.diagnostics?.entries).toContainEqual(
+      expect.objectContaining({ source: "tool", severity: "warn", message }),
+    );
+  });
+
   it("publishes a failed recovery's error over the precheck's overflow and keeps it as the run error when delivery is pending", async () => {
     harness.mockRunCronFallbackPassthrough();
     const message = "Auto-compaction could not reach the model provider.";

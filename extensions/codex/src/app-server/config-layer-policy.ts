@@ -126,8 +126,10 @@ export function describeCodexDeniedFeatureRecovery(
   depthLimitedFeatures: ReadonlySet<string>,
   scheduledAppsDenied = false,
 ): string {
-  if (feature === "apps" && scheduledAppsDenied) {
-    return "reauthorize the automation from a fresh owner turn";
+  if (feature === "apps") {
+    return scheduledAppsDenied
+      ? "reauthorize the automation from a fresh owner turn"
+      : "choose an OpenClaw tool and plugin policy that allows hosted apps";
   }
   return depthLimitedFeatures.has(feature)
     ? "raise agents.defaults.subagents.maxSpawnDepth so this subagent is below the nesting limit"

@@ -5,6 +5,7 @@ import { withPluginStatePublication } from "../../plugin-state/plugin-state-publ
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { readResidentUserProfileId } from "../../state/user-profile-list.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
 import { captureCronMutationCommit } from "../mutation-completion.js";
 import { normalizeCronJobInput } from "../normalize.js";
@@ -387,6 +388,7 @@ export async function prepareCronJobMutation(
       ...snapshot.scheduler?.config,
       nowMs: snapshot.nowMs,
       runtimeAuthorityPending,
+      resolveProfileId: readResidentUserProfileId,
     },
     prepareDelivery,
   );

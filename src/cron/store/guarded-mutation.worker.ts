@@ -26,6 +26,7 @@ import { replacePluginStateNamespace } from "../../plugin-state/plugin-state-sto
 import { prepareRegisterParams } from "../../plugin-state/plugin-state-store.validation.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { selectResolvedUserProfileMetadataById } from "../../state/user-profiles-internal.js";
 import { CronAgentDeletionBlockedError } from "../agent-availability.js";
 import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
 import {
@@ -356,7 +357,11 @@ export function mutateCronJobsInWorker(
             expectedCurrent !== undefined &&
             input.jobMutation.kind !== "remove" &&
             restoreLegacyTimedEnds(db, input.storeKey, [expectedCurrent]);
-          const plan = planCronJobMutation(previous, input.jobMutation, mutationSnapshot);
+          const plan = planCronJobMutation(previous, input.jobMutation, {
+            ...mutationSnapshot,
+            resolveProfileId: (profileId) =>
+              selectResolvedUserProfileMetadataById(db, profileId)?.id,
+          });
           const streamSecurity = input.streamSecurity;
           const unchangedDeclaration =
             input.jobMutation.kind === "add" && plan.created === false && plan.updated === false;

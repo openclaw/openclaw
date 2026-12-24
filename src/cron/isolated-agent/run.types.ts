@@ -6,6 +6,7 @@ import type {
   CronResolvedDeliveryState,
   CronNextCheckProposal,
   CronRunOutcome,
+  CronRunDiagnostics,
   CronRunTelemetry,
 } from "../types.js";
 
@@ -38,6 +39,7 @@ export type CronRunnerStartedInfo = {
 
 export type CronCompletedPromptRun = {
   runResult: EmbeddedAgentRunResult;
+  toolDiagnostics?: CronRunDiagnostics;
   currentContextSnapshot?: CompactionAccountingFact["currentContextSnapshot"];
   fallbackProvider: string;
   fallbackModel: string;

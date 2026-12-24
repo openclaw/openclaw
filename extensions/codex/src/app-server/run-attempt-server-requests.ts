@@ -133,6 +133,8 @@ export function createCodexAttemptServerRequestController(
           projectedMcpServers: runtime.bundleMcpThreadConfig.configPatch?.mcp_servers,
           getActiveMcpToolCall: (serverName, lookupScope) =>
             projector?.getActiveMcpToolCall(serverName, lookupScope),
+          onPolicyRefusal: (toolCallId, message) =>
+            projector?.recordNativeToolPolicyRefusal(toolCallId, message),
           pluginAppPolicyContext: resourceState.thread.pluginAppPolicyContext,
           computerUse: resourceState.computerUse,
           signal,

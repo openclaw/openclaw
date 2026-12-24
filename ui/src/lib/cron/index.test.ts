@@ -76,9 +76,7 @@ it.each(["imperative", "declarative"] as const)(
 
     expect((await submit()).result).toEqual({ saved: true, jobId: job.id });
     expect(state.cronNotice).toContain("Reauthorization required");
-    expect(state.cronNotice).toContain(
-      "recorded session and account are still authorized for the current requester",
-    );
+    expect(state.cronNotice).toContain("If you can still use the original chat and account");
     expect(state.cronNotice).toContain("Keep the original paused when you enable the replacement");
     expect(state.cronNotice).not.toContain("Codex");
     expect(state.cronNotice).toContain(warning);
@@ -378,7 +376,7 @@ it("commits authoritative toggle state and advances an open editor revision", as
   const updateCalls = request.mock.calls.filter(([method]) => method === "cron.update");
   expect(updateCalls[1]?.[1]).toMatchObject({
     expectedConfigRevision: "revision-toggled",
-    patch: { name: "Unsaved rename" },
+    patch: { displayName: "Unsaved rename" },
   });
 });
 

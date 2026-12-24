@@ -80,12 +80,14 @@ import { resolveCodexAppServerThreadModelSelection } from "./thread-model-select
 import { assertAdoptedCodexThreadResumeAllowed } from "./thread-policy.js";
 import { prepareCodexThreadPrompt, resolveCodexOpenClawBaseInstructions } from "./thread-prompt.js";
 import {
-  assertCodexManagedRequirementsDoNotOverrideToolPolicy,
+  assertCodexHostedAppsCanBeDisabled,
+  assertCodexManagedRequirementsAllowToolPolicy,
   buildCodexRingZeroThreadConfigPatch,
   buildThreadResumeParams,
   CODEX_RING_ZERO_BASE_INSTRUCTIONS,
   CODEX_RING_ZERO_RESTRICTED_FEATURES,
   readCodexInheritedMcpServerNames,
+  readCodexManagedRequirements,
 } from "./thread-requests.js";
 import { mergeCodexNativeShellEnvironment } from "./thread-shell-environment.js";
 import { resolveCodexWebSearchPlan } from "./web-search.js";
@@ -633,30 +635,42 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     restrictedToolSurface ||
     additionalDeniedFeatures.length > 0 ||
     webSearchDenied ||
-    params.nativeCodeModeEnabled !== false
+    params.nativeCodeModeEnabled !== false ||
+    params.pluginThreadConfig
   ) {
-    await lifecycleTiming.measure("tool-policy-config-requirements-read", () =>
-      assertCodexManagedRequirementsDoNotOverrideToolPolicy(
-        params.client,
-        {
-          restrictedToolSurface,
-          requiredNativeShell: params.nativeCodeModeEnabled !== false,
-          additionalDeniedFeatures:
-            additionalDeniedFeatures.length > 0 ? additionalDeniedFeatures : undefined,
-          depthLimitedFeatures: depthLimitedFeatures.length > 0 ? depthLimitedFeatures : undefined,
-          scheduledAppsDenied,
-          denyWebSearch: webSearchDenied,
-          allowedManagedRequirementsFingerprint:
-            params.params.requireWorkspaceOnly === true
-              ? undefined
-              : readScheduledCodexAppManagedRequirementsFingerprint(
-                  params.params.scheduledRuntimeAuthority,
-                ),
-          allowConfiguredManagedHooks,
-        },
-        params.signal,
-      ),
+    const requirements = await lifecycleTiming.measure("tool-policy-config-requirements-read", () =>
+      readCodexManagedRequirements(params.client, params.signal),
     );
+    assertCodexManagedRequirementsAllowToolPolicy(requirements, {
+      restrictedToolSurface,
+      requiredNativeShell: params.nativeCodeModeEnabled !== false,
+      additionalDeniedFeatures:
+        additionalDeniedFeatures.length > 0 ? additionalDeniedFeatures : undefined,
+      depthLimitedFeatures: depthLimitedFeatures.length > 0 ? depthLimitedFeatures : undefined,
+      scheduledAppsDenied,
+      denyWebSearch: webSearchDenied,
+      allowedManagedRequirementsFingerprint:
+        params.params.requireWorkspaceOnly === true
+          ? undefined
+          : readScheduledCodexAppManagedRequirementsFingerprint(
+              params.params.scheduledRuntimeAuthority,
+            ),
+      allowConfiguredManagedHooks,
+    });
+    const pluginThreadConfig = params.pluginThreadConfig;
+    if (pluginThreadConfig) {
+      const nativeConfig = effectiveConfig;
+      params.pluginThreadConfig = {
+        ...pluginThreadConfig,
+        build: async (...args) => {
+          const config = await pluginThreadConfig.build(...args);
+          if (config.configPatch?.["features.apps"] === false) {
+            assertCodexHostedAppsCanBeDisabled(nativeConfig, requirements);
+          }
+          return config;
+        },
+      };
+    }
   }
   const features = effectiveConfig?.config.features;
   if (

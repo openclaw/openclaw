@@ -129,8 +129,8 @@ For setup completed outside an active sign-in prompt, run
 `/codex plugins refresh`, then `/new` or `/reset`, and inspect status in the new
 conversation.
 
-New conversations pick up `codexPlugins` changes automatically. Run `/new` or
-`/reset` to refresh the current one. No gateway restart is needed to enable or
+New conversations pick up `codexPlugins` changes automatically. Side questions recheck current permissions before exposing apps retained by the parent thread. Run `/new` or
+`/reset` to refresh the current conversation. No gateway restart is needed to enable or
 disable a plugin.
 
 ## Scheduled automations
@@ -140,6 +140,7 @@ apps and approval limits. Scheduled runs use those limits and your current polic
 
 - **Unattended calls:** hosted apps require approval-free access at creation and execution.
   Registered native MCP calls with `allow_destructive_actions: true` can proceed independently.
+  Interactive approval requests for native plugins and hosted apps are declined on every saved run, including **Run now**. The run history records the reason.
 - **Access loss:** a changed account or runtime, revoked app, narrower policy, or
   unavailable inventory stops app actions and reports how to restore access.
 - **`toolsAllow`:** a finite list must match the creator's available tools. If an

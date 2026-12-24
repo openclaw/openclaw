@@ -14,6 +14,7 @@ import {
 } from "./collaboration-policy.js";
 import {
   CODEX_SESSION_OVERRIDABLE_LAYER_TYPES,
+  assertCodexManagedConfigDoesNotPinDeniedSettings,
   describeCodexDeniedFeatureRecovery,
   joinCodexRecoverySteps,
   readCodexAuthoredConfigValue,
@@ -609,25 +610,52 @@ export async function readCodexInheritedMcpServerNames(
   return Object.keys(configuredServers).toSorted();
 }
 
+export function assertCodexHostedAppsCanBeDisabled(
+  effectiveConfig: CodexConfigReadResponse,
+  requirements: JsonObject | null,
+): void {
+  if (!Array.isArray(effectiveConfig.layers)) {
+    throw new Error(
+      "Codex config/read omitted effective config layers while disabling hosted apps",
+    );
+  }
+  assertCodexManagedRequirementsAllowToolPolicy(requirements, {
+    restrictedToolSurface: false,
+    additionalDeniedFeatures: ["apps"],
+  });
+  assertCodexManagedConfigDoesNotPinDeniedSettings(effectiveConfig, { deniedFeatures: ["apps"] });
+}
+
 /** Administrator requirements forbid the requested tool limits. Invalid responses are not conflicts. */
 export class CodexManagedPolicyConflictError extends Error {}
 
+type CodexManagedToolPolicyOptions = {
+  restrictedToolSurface: boolean;
+  requiredNativeShell?: boolean;
+  additionalDeniedFeatures?: readonly string[];
+  depthLimitedFeatures?: readonly string[];
+  scheduledAppsDenied?: boolean;
+  denyWebSearch?: boolean;
+  allowedManagedRequirementsFingerprint?: string;
+  allowConfiguredManagedHooks?: boolean;
+  privateManagedHooksPresent?: boolean;
+};
+
 export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
   client: Pick<CodexAppServerClient, "request">,
-  options: {
-    restrictedToolSurface: boolean;
-    requiredNativeShell?: boolean;
-    additionalDeniedFeatures?: readonly string[];
-    depthLimitedFeatures?: readonly string[];
-    scheduledAppsDenied?: boolean;
-    denyWebSearch?: boolean;
-    allowedManagedRequirementsFingerprint?: string;
-    allowConfiguredManagedHooks?: boolean;
-    privateManagedHooksPresent?: boolean;
-  },
+  options: CodexManagedToolPolicyOptions,
   signal?: AbortSignal,
 ): Promise<{ enableManagedHooks: boolean }> {
-  const requirements = await readCodexManagedRequirements(client, signal);
+  return assertCodexManagedRequirementsAllowToolPolicy(
+    await readCodexManagedRequirements(client, signal),
+    options,
+  );
+}
+
+export function assertCodexManagedRequirementsAllowToolPolicy(
+  requirements: JsonObject | null,
+  options: CodexManagedToolPolicyOptions,
+): { enableManagedHooks: boolean } {
   const managedRequirementsFingerprint = buildCodexManagedRequirementsFingerprint(requirements);
   const managedRequirementsMatch =
     options.allowedManagedRequirementsFingerprint !== undefined &&
@@ -750,7 +778,7 @@ export async function readCodexManagedRequirementsFingerprint(
   );
 }
 
-async function readCodexManagedRequirements(
+export async function readCodexManagedRequirements(
   client: Pick<CodexAppServerClient, "request">,
   signal?: AbortSignal,
 ): Promise<JsonObject | null> {

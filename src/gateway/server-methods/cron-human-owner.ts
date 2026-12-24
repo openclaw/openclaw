@@ -4,6 +4,7 @@ import {
   hasGatewayClientCap,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { captureScheduledOperatorSource } from "../../agents/operator-run-recovery-source.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
@@ -15,7 +16,10 @@ import {
   cronJobRequiresHostAdmin,
   resolveCronOwnerAccountReplacementRefusal,
 } from "../../cron/human-owner.js";
-import { cronJobNameEntersPrompt } from "../../cron/service/jobs-tool-policy.js";
+import {
+  cronJobNameEntersPrompt,
+  cronJobUsesCurrentOwnerAccount,
+} from "../../cron/service/jobs-tool-policy.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
@@ -32,6 +36,7 @@ import {
 } from "../openclaw-id/tunnel-principal.js";
 import { CronPermissionRefusal } from "../operator-refusal.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { authorizePreparedSessionMutation } from "../session-sharing-policy.js";
 import {
   prepareSessionMutationFacts,
@@ -43,7 +48,7 @@ import {
   prepareSessionSharingProfiles,
 } from "../session-sharing-read.js";
 import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js";
-import type { GatewayClient } from "./types.js";
+import type { GatewayClient, GatewayRequestHandlerOptions } from "./types.js";
 
 export function isHumanCronMutation(method: string): boolean {
   return (
@@ -93,8 +98,10 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
   const scopes = client?.connect?.scopes ?? [];
   const admin = scopes.includes("operator.admin");
   const directWriter = Boolean(owner) && operatorScopeSatisfied("operator.write", scopes);
-  const canReplaceAccount =
-    client?.internal?.authenticatedOperator === true && admin && directWriter;
+  const canSupplyAccount =
+    client?.internal?.authenticatedOperator === true &&
+    directWriter &&
+    (admin || owner?.profileId !== GATEWAY_OWNER_PROFILE_ID);
   const canManageAny = !client?.connect || Boolean(client.internal?.agentRuntimeIdentity) || admin;
   const owns = (job: CronStoredJob) => {
     if (!owner || !job.ownerProfileId) {
@@ -110,6 +117,8 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
       ownerId === readResidentUserProfileId(owner.profileId),
     );
   };
+  const canReplaceAccount = (job: CronStoredJob) =>
+    canSupplyAccount && (admin || (job.ownerProfileId !== GATEWAY_OWNER_PROFILE_ID && owns(job)));
   const transferRecipient = (job: CronJob) =>
     directWriter &&
     owner &&
@@ -121,13 +130,20 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
     profileId: client?.authenticatedUserProfile?.profileId,
     admin,
     directWriter,
+    canSupplyAccount,
     canReplaceAccount,
     supportsOwnAccount: hasGatewayClientCap(
       client?.connect?.caps,
       GATEWAY_CLIENT_CAPS.CRON_ACCOUNT_ELIGIBILITY,
     ),
     canUseOwnAccount: (job: CronStoredJob) =>
-      canReplaceAccount && resolveCronOwnerAccountReplacementRefusal(job) === undefined,
+      canReplaceAccount(job) &&
+      resolveCronOwnerAccountReplacementRefusal(job) === undefined &&
+      (admin ||
+        job.ownerProfileId !== owner?.profileId ||
+        (job.operatorSource !== undefined &&
+          job.operatorSource.source.snapshot.profileId !== owner?.profileId) ||
+        job.useTransferredOwnerAccount === true),
     canAuthorizeOwnerExecution: (job: CronStoredJob) =>
       Boolean(
         directWriter &&
@@ -151,10 +167,45 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
 
 export type HumanCronAccess = ReturnType<typeof captureHumanCronAccess>;
 
+export async function prepareCronAccountViewer(options: GatewayRequestHandlerOptions) {
+  const human = captureHumanCronAccess(options.client);
+  if (!human.supportsOwnAccount || !human.canSupplyAccount || !options.hasCurrentClientAuthority) {
+    return undefined;
+  }
+  const prepared = await prepareGatewayOperatorRunAuthority(options).catch(() => undefined);
+  if (!prepared) {
+    return undefined;
+  }
+  return {
+    release: prepared.release,
+    usesCurrentAccount(job: CronStoredJob) {
+      try {
+        if (prepared.authority.signal?.aborted || !human.owns(job)) {
+          return false;
+        }
+        return cronJobUsesCurrentOwnerAccount(
+          job,
+          captureScheduledOperatorSource({
+            authority: prepared.authority,
+            agentId: resolveCronJobEffectiveAgentId(job, options.context.cron.getDefaultAgentId()),
+            sourceRunId: "cron-account-view",
+            independent: true,
+          }),
+        );
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+export type CronAccountViewer = Awaited<ReturnType<typeof prepareCronAccountViewer>>;
+
 export function cronViewerAccess(
   human: HumanCronAccess,
   view: Record<string, unknown>,
   job?: CronStoredJob,
+  accountViewer?: CronAccountViewer,
 ) {
   const current =
     job && job.id === view.id && job.ownerProfileId === view.ownerProfileId ? job : undefined;
@@ -168,7 +219,9 @@ export function cronViewerAccess(
     resolveCronJobConfigRevision(current) === view.configRevision;
   const ownAccount = human.supportsOwnAccount
     ? {
-        canUseOwnAccount: Boolean(eligible && currentRevision),
+        canUseOwnAccount: Boolean(
+          eligible && currentRevision && current && !accountViewer?.usesCurrentAccount(current),
+        ),
         ...(current &&
         currentRevision &&
         current.ownerTransferPending &&

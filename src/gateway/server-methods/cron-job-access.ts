@@ -21,6 +21,8 @@ import {
 } from "./cron-caller-scope.js";
 import {
   captureHumanCronAccess,
+  prepareCronAccountViewer,
+  type CronAccountViewer,
   type HumanCronAccess,
   isHumanCronMutation,
 } from "./cron-human-owner.js";
@@ -199,6 +201,7 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
       jobId: string;
       callerScope: CronCallerScope | undefined;
       job: CronStoredJob;
+      accountViewer?: CronAccountViewer;
     },
   ) => ReturnType<GatewayRequestHandler>,
   scope: {
@@ -220,38 +223,44 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
     });
     const admitted = isHumanCronMutation(method) ? readAccess() : undefined;
     const visibilityRead = createCronSessionVisibility(client, context);
-    const loaded = await context.cron.readJob(jobId);
-    const prepareVisibility = scope.checkVisibility && visibilityRead.resolve() !== undefined;
-    if (prepareVisibility) {
-      await visibilityRead.prepare();
+    const accountViewer =
+      method === "cron.get" ? await prepareCronAccountViewer(options) : undefined;
+    try {
+      const loaded = await context.cron.readJob(jobId);
+      const prepareVisibility = scope.checkVisibility && visibilityRead.resolve() !== undefined;
+      if (prepareVisibility) {
+        await visibilityRead.prepare();
+      }
+      if (scope.checkVisibility) {
+        assertCronReadCurrent(options);
+      }
+      const { human, callerScope } = admitted ?? readAccess();
+      const job = prepareVisibility ? context.cron.getJob(jobId) : loaded;
+      const visibility = scope.checkVisibility ? visibilityRead.resolve() : undefined;
+      const personalRead = method === "cron.get" && job && cronPersonalJobMatches(job, callerScope);
+      if (
+        !job ||
+        (admitted && !human.canManage(job)) ||
+        (scope.checkVisibility &&
+          !personalRead &&
+          !(method === "cron.get" && human.transferRecipient(job)) &&
+          !((method === "cron.get" || method === "cron.acknowledgeFailure") && human.owns(job)) &&
+          !cronJobIsVisible(job, visibility, context.cron.getDefaultAgentId())) ||
+        (!personalRead &&
+          !cronJobMatchesCallerScope({
+            job,
+            callerScope,
+            defaultAgentId: context.cron.getDefaultAgentId(),
+            allowCurrentJob: scope.allowCurrentJob,
+            allowPersonalRun: method === "cron.run",
+          }))
+      ) {
+        respondCronJobNotFound(respond, jobId, scope);
+        return;
+      }
+      return await run(options, { human, jobId, callerScope, job, accountViewer });
+    } finally {
+      accountViewer?.release();
     }
-    if (scope.checkVisibility) {
-      assertCronReadCurrent(options);
-    }
-    const { human, callerScope } = admitted ?? readAccess();
-    const job = prepareVisibility ? context.cron.getJob(jobId) : loaded;
-    const visibility = scope.checkVisibility ? visibilityRead.resolve() : undefined;
-    const personalRead = method === "cron.get" && job && cronPersonalJobMatches(job, callerScope);
-    if (
-      !job ||
-      (admitted && !human.canManage(job)) ||
-      (scope.checkVisibility &&
-        !personalRead &&
-        !(method === "cron.get" && human.transferRecipient(job)) &&
-        !((method === "cron.get" || method === "cron.acknowledgeFailure") && human.owns(job)) &&
-        !cronJobIsVisible(job, visibility, context.cron.getDefaultAgentId())) ||
-      (!personalRead &&
-        !cronJobMatchesCallerScope({
-          job,
-          callerScope,
-          defaultAgentId: context.cron.getDefaultAgentId(),
-          allowCurrentJob: scope.allowCurrentJob,
-          allowPersonalRun: method === "cron.run",
-        }))
-    ) {
-      respondCronJobNotFound(respond, jobId, scope);
-      return;
-    }
-    return await run(options, { human, jobId, callerScope, job });
   });
 }

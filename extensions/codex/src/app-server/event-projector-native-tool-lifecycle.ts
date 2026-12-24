@@ -127,7 +127,7 @@ export class CodexNativeToolLifecycleProjector {
 
   getActiveMcpToolCall(
     serverName: string,
-    scope?: "approval-origin",
+    scope?: "approval-origin" | "approval-tool",
   ): CodexActiveMcpToolCall | undefined {
     if (
       this.finalized ||
@@ -148,8 +148,8 @@ export class CodexNativeToolLifecycleProjector {
         typeof mcpToolCall.tool !== "string" ||
         !mcpToolCall.tool.trim() ||
         mcpToolCall.arguments === undefined ||
-        (scope !== "approval-origin" &&
-          (candidate || mcpToolCall.appContext != null || mcpToolCall.pluginId != null)) ||
+        (candidate && scope !== "approval-origin") ||
+        (!scope && (mcpToolCall.appContext != null || mcpToolCall.pluginId != null)) ||
         (mcpToolCall.pluginId != null &&
           (typeof mcpToolCall.pluginId !== "string" || !mcpToolCall.pluginId.trim())) ||
         (candidate && candidate.pluginId !== mcpToolCall.pluginId)

@@ -21,6 +21,7 @@ import { createCodexManagedThreadStore } from "./managed-thread-store.js";
 import { prepareTestNativeExecutionPolicy } from "./native-execution-policy.test-support.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import type { CodexPluginThreadConfig } from "./plugin-thread-config.js";
+import { preparePluginThreadConfigForTest } from "./plugin-thread-config.test-helpers.js";
 import { buildCodexProjectDocThreadConfig } from "./project-doc-thread-config.js";
 import { CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE } from "./protocol.js";
 import { resolveCodexAppServerReasoningEffort } from "./reasoning-effort.js";
@@ -1009,6 +1010,57 @@ describe("Codex plugin binding recovery", () => {
       "thread/resume",
     ]);
   });
+
+  it.each(["requirements", "legacy"] as const)(
+    "refuses a managed hosted-app conflict before starting or reusing a plugin-disabled thread (%s)",
+    async (pin) => {
+      const params = createThreadLifecycleParams();
+      let pinned = true;
+      const respond = createLifecycleRequest(async (method) => {
+        if (method === "thread/start" || method === "thread/resume") {
+          return threadStartResult("thread-disabled-apps");
+        }
+        throw new Error(`unexpected method: ${method}`);
+      });
+      const fallback = respond.getMockImplementation()!;
+      respond.mockImplementation(async (method, requestParams) => {
+        if (pinned && pin === "requirements" && method === "configRequirements/read") {
+          return { requirements: { featureRequirements: { apps: true } } };
+        }
+        if (pinned && pin === "legacy" && method === "config/read") {
+          const config = { features: { apps: true } };
+          const origin = {
+            name: { type: "legacyManagedConfigTomlFromFile", file: "/synthetic/managed.toml" },
+            version: "managed",
+          };
+          return {
+            config,
+            origins: { "features.apps": origin },
+            layers: [{ ...origin, config }],
+          };
+        }
+        return fallback(method, requestParams);
+      });
+      const { common, request, endTurn } = await createLeasedThreadSession(params, respond);
+      const pluginThreadConfig = preparePluginThreadConfigForTest(
+        { codexPlugins: { enabled: false } },
+        "managed-apps",
+      )({ client: common.client, requestTimeoutMs: 4_000, signal: common.signal });
+      const start = () => startOrResumeThread({ ...common, pluginThreadConfig });
+      await expect(start()).rejects.toThrow(/cannot override (required|managed) feature apps/);
+      pinned = false;
+      await start();
+      await endTurn("thread-disabled-apps");
+      pinned = true;
+      await expect(start()).rejects.toThrow(/cannot override (required|managed) feature apps/);
+      expect(request.mock.calls.filter(([method]) => method === "thread/start")).toHaveLength(1);
+      expect(request.mock.calls.filter(([method]) => method === "thread/resume")).toHaveLength(0);
+      expect(request.mock.calls.filter(([method]) => method === "config/read")).toHaveLength(3);
+      expect(
+        request.mock.calls.filter(([method]) => method === "configRequirements/read"),
+      ).toHaveLength(3);
+    },
+  );
 
   it("rotates warm bindings across scheduled authority changes and resumes after store restart", async () => {
     const sessionFile = path.join(tempDir, "session-authority.jsonl");

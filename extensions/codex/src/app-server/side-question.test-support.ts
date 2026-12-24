@@ -463,6 +463,8 @@ function sideRequestResult(method: string) {
       return turnStartResult("turn-1");
     case "config/read":
       return { config: {}, layers: [] };
+    case "configRequirements/read":
+      return { requirements: null };
     case "thread/inject_items":
     case "thread/unsubscribe":
       return {};

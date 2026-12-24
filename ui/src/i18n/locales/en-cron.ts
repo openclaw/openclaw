@@ -116,7 +116,7 @@ const enCron = {
       autoDisabledTitle: "Automatically stopped",
       reauthorizationRequired: "Reauthorization required",
       reauthorizationNotice:
-        "Reauthorization required. If the recorded session and account are still authorized for the current requester, ask the agent there to save the tool permissions again. Otherwise, pause this automation, then recreate it from a fresh authenticated turn using the account that should run it. Keep the original paused when you enable the replacement.",
+        "Reauthorization required. If you can still use the original chat and account, ask the agent there to save the tool permissions again. If the chat or account belongs to someone else, or you’ve lost access, pause this automation and recreate it in a new chat using your account. Keep the original paused when you enable the replacement.",
       causeUnknown:
         "There’s no error message here. Check Activity history to see if the run is listed.",
       nextRun: "Next run is scheduled for {time}.",
@@ -210,9 +210,10 @@ const enCron = {
         "The owner needs administrator access to authorize future runs. The owner or an administrator can assign this automation to another profile.",
       authorizeOwnerExecution: "Authorize future runs",
       saveUsingOwnAccountHelp:
-        "You’ll own this automation. Future runs use your account and permissions. Connected apps may need reauthorization. Use Run now for an immediate run.",
-      saveUsingOwnAccountReauthorize:
-        "Saved using your account. If the recorded session and account are still authorized for you, ask Codex there to save the tool permissions again. Otherwise, pause this automation, then recreate it from a fresh authenticated Codex turn using your account. Keep the original paused when you enable the replacement.",
+        "You’ll own this automation. Future runs use your account and permissions. Saving replaces any existing connected-app approval. Use Run now for an immediate run.",
+      saveUsingCurrentOwnerAccountHelp:
+        "Future runs use your account and permissions. Saving replaces any existing connected-app approval. Use Run now for an immediate run.",
+      saveUsingOwnAccountReauthorize: "Saved using your account.",
       cancelTransfer: "Cancel transfer",
       transferDraft: "Save or discard your edits before accepting or canceling the transfer.",
       authorizeOwnerDraft: "Save or discard your edits before authorizing future runs.",

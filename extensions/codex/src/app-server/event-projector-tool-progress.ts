@@ -43,7 +43,6 @@ import {
   TOOL_PROGRESS_ECHO_SIGNATURE_CAP,
   toolOutputRawEchoSignature,
 } from "./event-projector-tool-output.js";
-import { codexApprovalTimeoutText, type CodexApprovalKind } from "./plugin-approval-roundtrip.js";
 import type {
   CodexDynamicToolCallOutputContentItem,
   CodexThreadItem,
@@ -110,7 +109,7 @@ export class CodexToolProgressProjection {
   private readonly sideEffectingNativeIds = new Set<string>();
   private hasDynamicSideEffects = false;
   private readonly transcriptProgressCallIds = new Set<string>();
-  readonly approvalTimeoutKinds = new Map<string, CodexApprovalKind>();
+  readonly approvalFailures = new Map<string, { message: string; timedOut?: true }>();
   private lastNativeToolError: EmbeddedRunAttemptResult["lastToolError"];
 
   constructor(
@@ -144,9 +143,8 @@ export class CodexToolProgressProjection {
     return this.sideEffectingNativeIds.size > 0 || this.hasDynamicSideEffects;
   }
 
-  approvalTimeoutExplanation(itemId: string, status: NativeToolStatus): string | undefined {
-    const kind = isNonSuccessItemStatus(status) && this.approvalTimeoutKinds.get(itemId);
-    return kind ? codexApprovalTimeoutText(kind) : undefined;
+  approvalFailureExplanation(itemId: string, status: NativeToolStatus): string | undefined {
+    return isNonSuccessItemStatus(status) ? this.approvalFailures.get(itemId)?.message : undefined;
   }
 
   setLastToolError(error: EmbeddedRunAttemptResult["lastToolError"]): void {
@@ -295,22 +293,25 @@ export class CodexToolProgressProjection {
     meta?: string;
     status: NativeToolStatus;
   }): void {
+    const isFailure = isNonSuccessItemStatus(params.status);
+    const approvalFailure = isFailure ? this.approvalFailures.get(params.item.id) : undefined;
     const executionStarted = params.status !== "blocked";
     const mutatingAction = executionStarted && isMutatingNativeToolItem(params.item);
-    const isFailure = isNonSuccessItemStatus(params.status);
-    const approvalTimeoutExplanation = this.approvalTimeoutExplanation(
-      params.item.id,
-      params.status,
-    );
     const error = isFailure
-      ? (approvalTimeoutExplanation ??
+      ? (approvalFailure?.message ??
         itemToolError(params.item, params.status, this.output.textByItem))
       : undefined;
     const failure = error
       ? {
-          ...(approvalTimeoutExplanation ? { errorCode: "approval_timeout" as const } : {}),
+          ...(approvalFailure
+            ? {
+                errorCode: approvalFailure.timedOut
+                  ? "approval_timeout"
+                  : "approval_policy_refusal",
+              }
+            : {}),
           error,
-          ...(approvalTimeoutExplanation ? { timedOut: true } : {}),
+          ...(approvalFailure?.timedOut ? { timedOut: true } : {}),
         }
       : {};
     const terminalResolution = this.params.observeToolTerminal?.({

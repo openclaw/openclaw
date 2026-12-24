@@ -232,6 +232,7 @@ export async function finalizeCronRun(params: {
       replyDisposition,
       diagnostics: mergeCronRunDiagnostics(
         prepared.preflightDiagnostics,
+        ...execution.completedPromptRuns.map((run) => run.toolDiagnostics),
         createCronRunDiagnosticsFromAgentResult(finalRunResult, { finalStatus: "error" }),
         createCronRunDiagnosticsFromError("cron-setup", params.abortReason()),
       ),
@@ -267,6 +268,7 @@ export async function finalizeCronRun(params: {
       replyDisposition,
       diagnostics: mergeCronRunDiagnostics(
         prepared.preflightDiagnostics,
+        ...execution.completedPromptRuns.map((run) => run.toolDiagnostics),
         createCronRunDiagnosticsFromAgentResult(finalRunResult, { finalStatus: "error" }),
         createCronRunDiagnosticsFromError("agent-run", error),
       ),
@@ -305,6 +307,7 @@ export async function finalizeCronRun(params: {
     .map((session) => session.id);
   const runDiagnostics = mergeCronRunDiagnostics(
     prepared.preflightDiagnostics,
+    ...execution.completedPromptRuns.map((run) => run.toolDiagnostics),
     agentDiagnostics,
     runningCommandIds.length > 0
       ? createCronRunDiagnosticsFromError(

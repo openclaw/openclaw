@@ -635,13 +635,13 @@ it.each([
 
 it.each([false, true])("preserves valid pacing when editing (once: %s)", async (once) => {
   const source = pacedJob("paced-edit");
-  const saved: CronJob = {
+  const saved = {
     ...source,
-    name: "Edited task",
+    displayName: "Edited task",
     schedule: once ? { kind: "at", at: "2099-01-01T12:00:00.000Z" } : source.schedule,
     pacing: once ? undefined : source.pacing,
     configRevision: "saved-revision",
-  };
+  } satisfies CronJob;
   const request = cronRpc({
     "cron.list": () => harness.cronListResponse([source]),
     "cron.update": () => saved,
@@ -649,7 +649,7 @@ it.each([false, true])("preserves valid pacing when editing (once: %s)", async (
   const { page } = mountCronPage(request);
   await harness.editJob(page, source.id);
   await dom.waitForElement(page, "#cron-name");
-  dom.fillInput(page, "#cron-name", saved.name);
+  dom.fillInput(page, "#cron-name", saved.displayName);
   await page.settle();
   if (once) {
     await chooseOneTime(page);
@@ -660,13 +660,13 @@ it.each([false, true])("preserves valid pacing when editing (once: %s)", async (
   submit.click();
   await waitFor(() => expect(page.cron.cronEditingJob?.configRevision).toBe("saved-revision"));
   await waitFor(() => expect(page.cron.cronMutations.size).toBe(0));
-  expect(page.cron.cronEditingJob?.name).toBe(saved.name);
+  expect(page.cron.cronEditingJob?.displayName).toBe(saved.displayName);
   await waitFor(() => expect(page.querySelector('.cron-page[data-view="detail"]')).not.toBeNull());
   const submitted = request.mock.calls.find(([method]) => method === "cron.update")?.[1];
   expect(submitted).toMatchObject({
     id: source.id,
     expectedConfigRevision: "config-revision-paced-edit",
-    patch: { name: saved.name },
+    patch: { displayName: saved.displayName },
   });
   if (once) {
     expect(submitted).toHaveProperty("patch.schedule.kind", "at");

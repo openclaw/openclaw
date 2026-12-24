@@ -303,9 +303,13 @@ describe("Codex app-server elicitation bridge", () => {
     expectNoApproval();
   });
 
-  it.each(["allow", "deny", "auto", "ask"] as const)(
-    "applies %s native MCP policy with scheduled hosted-app authority",
-    async (mode) => {
+  it.each(
+    (["allow", "deny", "auto", "ask"] as const).flatMap((mode) =>
+      [true, false].map((withGrant) => ({ mode, withGrant })),
+    ),
+  )(
+    "applies $mode native MCP policy to a saved automation (hosted grant=$withGrant)",
+    async ({ mode, withGrant }) => {
       const context = createConnectorAppPolicyContext({ allowDestructiveActions: true });
       const pluginId = "notes@openai-curated";
       const serverName = "notes-mcp";
@@ -325,8 +329,14 @@ describe("Codex app-server elicitation bridge", () => {
           ],
         },
       };
+      const onPolicyRefusal = vi.fn();
+      const paramsForRun = createParams(true);
+      if (!withGrant) {
+        delete paramsForRun.scheduledRuntimeAuthority;
+      }
       const common = {
-        paramsForRun: createParams(true),
+        paramsForRun,
+        onPolicyRefusal,
         pluginAppPolicyContext,
         autoApproveMcpTools: true,
         getActiveMcpToolCall: (server: string) => ({
@@ -346,6 +356,12 @@ describe("Codex app-server elicitation bridge", () => {
         content: null,
         _meta: null,
       });
+      if (mode !== "allow") {
+        expect(onPolicyRefusal).toHaveBeenCalledWith(
+          "native",
+          expect.stringContaining("saved automations cannot request interactive"),
+        );
+      }
       const hosted = await handleCodexAppServerElicitationRequest({
         ...common,
         requestParams: buildConnectorPluginApprovalElicitation(),

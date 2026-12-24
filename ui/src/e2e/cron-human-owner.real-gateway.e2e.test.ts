@@ -2,13 +2,15 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import type { ViteDevServer } from "vite";
 import { expect, it } from "vitest";
 import { summarizeMockInferenceRequest } from "../../../scripts/e2e/lib/mock-inference-facts.ts";
+import { resolveCronOperatorExecutionRevision } from "../../../src/cron/service/jobs-tool-policy.ts";
 import { loadCronStore, saveCronStore } from "../../../src/cron/store.ts";
 import type { CronStoredJob } from "../../../src/cron/types.ts";
 import { writeToolCall } from "../../../src/gateway/gateway-provider-fixture.test-support.ts";
+import { operatorRecoverySnapshotFixture } from "../../../src/gateway/server/client-fixtures.test-support.ts";
 import { closeOpenClawStateDatabaseForTest } from "../../../src/state/openclaw-state-db.ts";
 import { connectUserModelAccount } from "../../../src/state/user-model-accounts.ts";
 import {
@@ -28,7 +30,11 @@ import type { CronJob } from "../api/types.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
-import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import {
+  takeControlUiScreenshotFrame,
+  waitForControlUiFrameLayout,
+  waitForControlUiProofSurface,
+} from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { selectChatModel, selectPickerValue } from "../test-helpers/select-picker-e2e.ts";
 import {
@@ -60,6 +66,7 @@ let legacyCalls = 0;
 let legacyWitness = "";
 const legacyModels: unknown[] = [];
 const chatEditJobId = "legacy-chat-edit";
+const memberRecoveryJobId = "member-account-recovery";
 const chatEditRequest = "Change the morning garden reminder to check the soil first.";
 const chatEditPrompt = "Check the soil before watering.";
 const chatEditOriginalPrompt = "Check the water level in the garden.";
@@ -354,6 +361,39 @@ const suite = createControlUiE2eSuite({
             delivery: { mode: "none" },
             state: {},
           });
+          const memberRecovery: CronStoredJob = {
+            id: memberRecoveryJobId,
+            name: "Member garden reminder",
+            agentId: "main",
+            ownerProfileId: profiles[1],
+            enabled: false,
+            createdAtMs: 1,
+            updatedAtMs: 1,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            sessionTarget: "isolated",
+            wakeMode: "now",
+            payload: {
+              kind: "agentTurn",
+              message: handoffPrompt,
+              model: "handoff/echo@" + handoffAccounts[0],
+              toolsAllow: [],
+            },
+            delivery: { mode: "none" },
+            state: {},
+          };
+          memberRecovery.operatorSource = {
+            source: {
+              version: 1,
+              kind: "gateway",
+              agentId: "main",
+              sourceRunId: "member-recovery-fixture",
+              snapshot: operatorRecoverySnapshotFixture(profiles[0]!, "member-recovery-fixture", {
+                scopes: ["operator.admin"],
+              }),
+            },
+            executionRevision: resolveCronOperatorExecutionRevision(memberRecovery),
+          };
+          jobs.push(memberRecovery);
           await saveCronStore(instance.state.statePath("cron", "jobs.json"), { version: 1, jobs });
         } finally {
           closeOpenClawStateDatabaseForTest();
@@ -385,6 +425,24 @@ async function rpc<T>(page: Page, method: string, params: unknown): Promise<T> {
     },
     { method, params },
   );
+}
+
+async function captureAccountProof(page: Page, target: Locator, name: string) {
+  if (process.env.OPENCLAW_CAPTURE_UI_PROOF !== "1") {
+    return;
+  }
+  await target.evaluate((element) =>
+    element.scrollIntoView({ behavior: "instant", block: "center", inline: "center" }),
+  );
+  await waitForControlUiProofSurface(target, [target]);
+  await waitForControlUiFrameLayout([target]);
+  const bounds = await target.boundingBox();
+  expect(bounds).not.toBeNull();
+  const frame = await page.screenshot({ animations: "disabled", caret: "hide", scale: "device" });
+  expect(await target.boundingBox()).toEqual(bounds);
+  const artifacts = createControlUiE2eArtifactDir("automation-" + name);
+  await writeFile(path.join(artifacts, name + ".png"), frame);
+  await writeFile(path.join(artifacts, name + ".bounds.json"), JSON.stringify(bounds));
 }
 
 suite.define(() => {
@@ -559,7 +617,10 @@ suite.define(() => {
   }, 100_000);
 
   it("saves another owner’s automation using the administrator’s account", async () => {
-    const c = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const c = await suite.newBrowserContext({
+      ...createControlUiE2eContextOptions(),
+      viewport: { width: 1440, height: 1000 },
+    });
     const admin = await c.newPage();
     const alice = await c.newPage();
     await admin.goto(new URL("automations", urls[0]).toString());
@@ -601,6 +662,25 @@ suite.define(() => {
     await waitForControlUiGatewayReady(admin);
     const prompt = admin.locator("#cron-payload-text");
     await prompt.waitFor();
+    const label = "Garden schedule";
+    await admin.locator("#cron-name").fill(label);
+    await admin.locator('[data-test-id="cron-submit"]').click();
+    await expect
+      .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: created.id })).displayName)
+      .toBe(label);
+    const renamed = await rpc<CronJob>(admin, "cron.get", { id: created.id });
+    expect(renamed).toMatchObject({
+      ownerProfileId: profiles[1],
+      name: before.name,
+      payload: before.payload,
+      enabled: false,
+    });
+    await admin.goto(
+      new URL("automations?job=" + created.id + "&tab=settings", urls[0]).toString(),
+    );
+    await waitForControlUiGatewayReady(admin);
+    await prompt.waitFor();
+    expect(await admin.locator("#cron-name").inputValue()).toBe(label);
     await prompt.fill(handoffPrompt + " Report only changes.");
     const saveUsingOwnAccount = admin.locator('[data-test-id="cron-save-own-account"]');
     expect(await saveUsingOwnAccount.textContent()).toContain("Save using my account");
@@ -610,6 +690,17 @@ suite.define(() => {
     expect(await admin.locator(".cron-account-save").textContent()).toContain(
       "Use Run now for an immediate run.",
     );
+    await captureAccountProof(admin, admin.locator(".cron-account-save"), "account-action");
+    await admin.locator('[data-test-id="cron-submit"]').click();
+    const refusal = admin.getByRole("alert").filter({ hasText: "original requester" });
+    await refusal.waitFor({ state: "visible" });
+    expect(await refusal.textContent()).toContain("Save using my account");
+    expect(await refusal.textContent()).not.toContain("invalid cron.update params");
+    expect(await prompt.inputValue()).toBe(handoffPrompt + " Report only changes.");
+    expect((await rpc<CronJob>(admin, "cron.get", { id: created.id })).payload).toEqual(
+      before.payload,
+    );
+    await captureAccountProof(admin, refusal, "requester-refusal");
     await saveUsingOwnAccount.click();
     await expect
       .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: created.id })).ownerProfileId)
@@ -626,13 +717,81 @@ suite.define(() => {
       },
     });
     expect(handoffRequests).toHaveLength(requestsBefore);
+    expect(saved.canUseOwnAccount).toBe(false);
+    await admin.goto(
+      new URL("automations?job=" + created.id + "&tab=settings", urls[0]).toString(),
+    );
+    await waitForControlUiGatewayReady(admin);
+    await prompt.waitFor();
+    await expect.poll(() => saveUsingOwnAccount.count()).toBe(0);
+    await captureAccountProof(
+      admin,
+      admin.locator('[data-test-id="cron-advanced"]'),
+      "current-account",
+    );
+    await admin.locator('[data-test-id="cron-cancel"]').click();
+    const runNow = admin.locator('[data-test-id="cron-run-now"]');
+    await runNow.waitFor();
+    expect(await runNow.textContent()).toContain("Run now");
+    await runNow.click();
+    await expect.poll(() => handoffRequests.slice(requestsBefore)).toEqual(["Administrator"]);
+  });
+
+  it("lets a member recover their own automation from another account", async () => {
+    const c = await suite.newBrowserContext({
+      ...createControlUiE2eContextOptions(),
+      viewport: { width: 1440, height: 1000 },
+    });
+    const member = await c.newPage();
+    await member.goto(
+      new URL("automations?job=" + memberRecoveryJobId + "&tab=settings", urls[1]).toString(),
+    );
+    await waitForControlUiGatewayReady(member);
+    const prompt = member.locator("#cron-payload-text");
+    await prompt.waitFor();
+    const before = await rpc<CronJob>(member, "cron.get", { id: memberRecoveryJobId });
+    const requestsBefore = handoffRequests.length;
+    const revised = handoffPrompt + " Report the member’s findings.";
+    await prompt.fill(revised);
+    const account = member.locator('[data-test-id="cron-save-own-account"]');
+    await account.waitFor();
+    const help = member.locator(".cron-account-save");
+    expect(await help.textContent()).toContain("Future runs use your account and permissions.");
+    expect(await help.textContent()).not.toContain("You’ll own this automation.");
+    await member.locator('[data-test-id="cron-submit"]').click();
+    const refusal = member.getByRole("alert").filter({ hasText: "original requester" });
+    await refusal.waitFor({ state: "visible" });
+    expect(await refusal.textContent()).toContain("Save using my account");
+    expect(await prompt.inputValue()).toBe(revised);
+    expect((await rpc<CronJob>(member, "cron.get", { id: memberRecoveryJobId })).payload).toEqual(
+      before.payload,
+    );
+    await captureAccountProof(member, help, "member-recovery");
+    await account.click();
     await expect
-      .poll(() => admin.locator('[data-test-id="cron-run-now"]').textContent())
-      .toContain("Run now");
-    expect(
-      await rpc(admin, "cron.run", { id: created.id, mode: "force", waitTimeoutMs: 30_000 }),
-    ).toMatchObject({ run: { status: "ok" } });
-    expect(handoffRequests.slice(requestsBefore)).toEqual(["Administrator"]);
+      .poll(
+        async () => (await rpc<CronJob>(member, "cron.get", { id: memberRecoveryJobId })).payload,
+      )
+      .toMatchObject({ message: revised, model: "handoff/echo" });
+    const saved = await rpc<CronJob>(member, "cron.get", { id: memberRecoveryJobId });
+    expect(saved).toMatchObject({
+      ownerProfileId: profiles[1],
+      enabled: false,
+      schedule: before.schedule,
+      canUseOwnAccount: false,
+    });
+    expect(handoffRequests).toHaveLength(requestsBefore);
+    await member.goto(
+      new URL("automations?job=" + memberRecoveryJobId + "&tab=settings", urls[1]).toString(),
+    );
+    await waitForControlUiGatewayReady(member);
+    await prompt.waitFor();
+    await expect.poll(() => account.count()).toBe(0);
+    await member.locator('[data-test-id="cron-cancel"]').click();
+    const runNow = member.locator('[data-test-id="cron-run-now"]');
+    await runNow.waitFor();
+    await runNow.click();
+    await expect.poll(() => handoffRequests.slice(requestsBefore)).toEqual(["Alice Owner"]);
   });
 
   it("explains and recovers a paused host command assigned to a member", async () => {
@@ -800,7 +959,7 @@ suite.define(() => {
     await alice.locator("#cron-name").fill("Hourly ping edited by Alice");
     await alice.locator('[data-test-id="cron-submit"]').click();
     await expect
-      .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: job.id })).name)
+      .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: job.id })).displayName)
       .toBe("Hourly ping edited by Alice");
     await alice.locator('[data-test-id="cron-edit"]').click();
     await alice.locator('[data-test-id="cron-advanced"]').click();
@@ -823,8 +982,18 @@ suite.define(() => {
     await bob.locator("#cron-name").fill("Hourly ping edited by Bob");
     await bob.locator('[data-test-id="cron-submit"]').click();
     await expect
-      .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: job.id })).name)
+      .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: job.id })).displayName)
       .toBe("Hourly ping edited by Bob");
+    expect(await rpc<CronJob>(bob, "cron.get", { id: job.id })).toMatchObject({
+      enabled: false,
+      pendingOwnerAuthorization: { canAuthorize: true },
+    });
+    await bob.locator('[data-test-id="cron-authorize-owner-execution"]').click();
+    await expect
+      .poll(
+        async () => (await rpc<CronJob>(bob, "cron.get", { id: job.id })).pendingOwnerAuthorization,
+      )
+      .toBeUndefined();
     await expect(rpc(alice, "cron.run", { id: job.id, mode: "force" })).rejects.toThrow();
     const sharedSession = "agent:main:owner-transfer-provider-proof";
     await rpc(bob, "sessions.create", { key: sharedSession, agentId: "main" });

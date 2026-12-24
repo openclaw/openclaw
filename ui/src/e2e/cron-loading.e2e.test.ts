@@ -1,7 +1,9 @@
+import { writeFileSync } from "node:fs";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { CronJob } from "../api/types.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { cronListResponseFixture } from "../test-helpers/cron.ts";
 import {
@@ -47,6 +49,90 @@ function run(ts: number, jobId: string, summary: string) {
 }
 
 suite.define(() => {
+  it.each([
+    { name: "desktop", viewport: { width: 1280, height: 1000 } },
+    { name: "phone", viewport: { width: 400, height: 1000 } },
+  ])(
+    "keeps an account save visible and prevents duplicate submission at $name width",
+    async ({ name, viewport }) => {
+      await suite.withPage(
+        { ...contextOptions, viewport, colorScheme: "light" },
+        async ({ page }) => {
+          const job = cronJob("garden-schedule", "Garden schedule", {
+            enabled: false,
+            configRevision: "garden-original",
+            canUseOwnAccount: true,
+            sessionTarget: "isolated",
+            payload: { kind: "agentTurn", message: "Review the garden schedule." },
+          });
+          const saved = {
+            ...job,
+            configRevision: "garden-saved",
+            canUseOwnAccount: false,
+            payload: {
+              kind: "agentTurn" as const,
+              message: "Review the garden schedule tomorrow.",
+            },
+          };
+          const gateway = await installCronGateway(page, {
+            "cron.get": job,
+            "cron.list": cronListResponseFixture(cronList([job], "garden-original")),
+          });
+          await page.goto(`${suite.server.baseUrl}automations?job=${job.id}&tab=settings`);
+          await page.locator("#cron-payload-text").fill(saved.payload.message);
+          const account = page.locator('[data-test-id="cron-save-own-account"]');
+          const row = page.locator(".cron-account-save");
+          const submit = page.locator('[data-test-id="cron-submit"]');
+          const capture = async (state: string) => {
+            if (!process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+              return;
+            }
+            await row.scrollIntoViewIfNeeded();
+            const frame = await takeControlUiScreenshotFrame(page, row, [row], {
+              elements: [row],
+              animations: "disabled",
+            });
+            const filename = `${suite.artifactDir}/account-${state}-${name}`;
+            writeFileSync(filename + ".png", frame.png);
+            writeFileSync(filename + ".bounds.json", JSON.stringify(frame.elements[0]!.bounds));
+          };
+          expect(await account.isEnabled()).toBe(true);
+          expect(await row.textContent()).toContain(
+            "Saving replaces any existing connected-app approval.",
+          );
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(viewport.width);
+          await capture("ready");
+          await gateway.deferNext("cron.update");
+          await account.click();
+          const request = await gateway.waitForRequest("cron.update");
+          expect(request.params).toMatchObject({
+            id: job.id,
+            expectedConfigRevision: job.configRevision,
+            executionAccount: "self",
+            patch: { payload: { message: saved.payload.message } },
+          });
+          await expect.poll(() => account.isDisabled()).toBe(true);
+          expect(await submit.textContent()).toContain("Saving");
+          expect(await submit.getAttribute("aria-disabled")).toBe("true");
+          await submit.focus();
+          await page.keyboard.press("Enter");
+          expect(await gateway.getRequests("cron.update")).toHaveLength(1);
+          await capture("pending");
+          await gateway.setMethodResponse("cron.get", saved);
+          await gateway.setMethodResponse(
+            "cron.list",
+            cronListResponseFixture(cronList([saved], "garden-saved")),
+          );
+          await gateway.resolveDeferred("cron.update", saved);
+          await page.locator('[data-test-id="cron-edit"]').waitFor();
+          expect(await gateway.getRequests("cron.update")).toHaveLength(1);
+        },
+      );
+    },
+  );
+
   it("reopens the same automation link after a failed read and page reload", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const job = cronJob("garden-inventory", "Weekly garden inventory");
@@ -87,7 +173,7 @@ suite.define(() => {
         });
       const a = job("garden-a", "Garden A");
       const b = job("garden-b", "Garden B");
-      const saved = { ...a, name: "Garden A saved", configRevision: "revision-a-saved" };
+      const saved = { ...a, displayName: "Garden A saved", configRevision: "revision-a-saved" };
       const exactJobs = (first: CronJob) => ({
         cases: [
           { match: { id: a.id }, response: first },
@@ -140,14 +226,14 @@ suite.define(() => {
         await openEditor();
         await expect.poll(() => name.inputValue()).toBe(a.name);
         expect((await observe()).samePage).toBe(true);
-        await name.fill(saved.name);
+        await name.fill(saved.displayName);
         await gateway.deferNext("cron.update");
         await page.locator('[data-test-id="cron-submit"]').click();
         const request = await gateway.waitForRequest("cron.update");
         expect(request.params).toMatchObject({
           id: a.id,
           expectedConfigRevision: a.configRevision,
-          patch: { name: saved.name },
+          patch: { displayName: saved.displayName },
         });
         await expect.poll(() => editor.getAttribute("aria-busy")).toBe("true");
         expect(page.url()).toBe(aEditorUrl);
@@ -176,14 +262,14 @@ suite.define(() => {
           expect(await editor.count()).toBe(0);
           await expect
             .poll(async () => (await page.locator(".cron-detail-title").textContent())?.trim())
-            .toBe(saved.name);
+            .toBe(saved.displayName);
           expect(page.url()).toBe(aUrl);
         } else {
           await expect.poll(() => editor.getAttribute("aria-busy")).toBe("false");
           const settled = await observe();
           expect(settled).toMatchObject({
             url: goBack ? bEditorUrl : aEditorUrl,
-            name: goBack ? b.name : saved.name,
+            name: goBack ? b.name : saved.displayName,
             title: "Edit automation",
             samePage: true,
           });
@@ -244,7 +330,7 @@ suite.define(() => {
             "cron.update": (params) => {
               updates.push(params);
               if (isRecord(params) && params.expectedConfigRevision === latest.configRevision) {
-                return { ...latest, configRevision: "revision-saved", name: draft };
+                return { ...latest, configRevision: "revision-saved", displayName: draft };
               }
               readsUnavailable = readFails;
               return {
@@ -278,7 +364,7 @@ suite.define(() => {
         expect.objectContaining({
           id: initial.id,
           expectedConfigRevision: initial.configRevision,
-          patch: expect.objectContaining({ name: draft }),
+          patch: expect.objectContaining({ displayName: draft }),
         }),
       ]);
       expect(await name.inputValue()).toBe(readFails ? draft : latest.name);
@@ -298,7 +384,7 @@ suite.define(() => {
       expect(updates[1]).toMatchObject({
         id: initial.id,
         expectedConfigRevision: latest.configRevision,
-        patch: { name: draft, description: latest.description },
+        patch: { displayName: draft, description: latest.description },
       });
       expect(message).toBe(
         readFails

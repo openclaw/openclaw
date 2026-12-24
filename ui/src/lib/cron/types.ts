@@ -142,7 +142,6 @@ export type CronJobsState<Row = CronJob> = {
 export type CronState<Row = CronJob> = CronJobsState<Row> & {
   canRefreshRuns?: () => boolean;
   canExecuteJob?: (job: CronJob) => boolean;
-  cronEditingDisplayName?: boolean;
   cronTransferConflict?: {
     job: CronJob;
     status: "current" | "unavailable" | "missing";

@@ -26,6 +26,7 @@ import {
   toCodexPluginOwnedAccountApp,
   type CodexPluginInventory,
   type CodexPluginInventoryDiagnostic,
+  type CodexPluginOwnedApp,
   type CodexPluginRuntimeRequest,
 } from "./plugin-inventory.js";
 import type {
@@ -77,6 +78,7 @@ type BuildCodexPluginThreadConfigParams = {
   pluginConfig?: unknown;
   policy?: ResolvedCodexPluginsPolicy;
   hostedAppsEnabled?: boolean;
+  parentPolicyContext?: PluginAppPolicyContext;
   request: CodexPluginRuntimeRequest;
   configCwd?: string;
   threadId?: string;
@@ -146,10 +148,14 @@ export async function buildCodexPluginThreadConfig(
     hostedAppsEnabled: params.hostedAppsEnabled,
   });
   if (!policy.enabled) {
+    const configPatch = buildDisabledAppsConfigPatch(
+      Object.keys(params.parentPolicyContext?.apps ?? {}),
+    );
     return finishPluginThreadConfig({
       enabled: false,
       inputFingerprint,
-      configPatch: buildDisabledAppsConfigPatch(),
+      configPatch,
+      policyContext: buildPluginAppPolicyContext({}, {}, params.parentPolicyContext?.nativeMcp),
     });
   }
 
@@ -187,7 +193,8 @@ export async function buildCodexPluginThreadConfig(
     });
     inventory = await readInventory();
   };
-  const activationRequired = inventory.records.some((record) => record.activationRequired);
+  const activationRequired =
+    !params.parentPolicyContext && inventory.records.some((record) => record.activationRequired);
   const appInventoryMissing =
     params.hostedAppsEnabled !== false &&
     shouldRefreshMissingAppInventory(params, policy, inventory);
@@ -202,7 +209,7 @@ export async function buildCodexPluginThreadConfig(
   const activationResults = new Map<string, CodexPluginActivationResult>();
   let postInstallRefreshRequired = false;
   for (const record of inventory.records) {
-    if (!record.activationRequired) {
+    if (params.parentPolicyContext || !record.activationRequired) {
       continue;
     }
     const activation = await ensureCodexPluginActivation({
@@ -259,7 +266,7 @@ export async function buildCodexPluginThreadConfig(
   ];
   let runtimeTools: ReturnType<typeof readCodexAppRuntimeTools> | undefined;
   const getRuntimeTools = () => (runtimeTools ??= readReadOnlyRuntimeTools(params, diagnostics));
-  const provisionalAppIds = new Set<string>();
+  const provisionalApps = new Map<string, CodexPluginOwnedApp>();
   const { apps } = buildDisabledAppsConfigPatch();
   const policyApps: Record<string, CodexAppPolicyContextEntry> = {};
   const pluginAppIds: Record<string, string[]> = {};
@@ -348,7 +355,7 @@ export async function buildCodexPluginThreadConfig(
         });
         continue;
       }
-      provisionalAppIds.add(app.id);
+      provisionalApps.set(app.id, app);
       const readOnlyPolicy =
         record.policy.readOnly || policyApps[app.id]?.readOnlyTools !== undefined
           ? {
@@ -387,7 +394,7 @@ export async function buildCodexPluginThreadConfig(
       continue;
     }
     const accountApp = toCodexPluginOwnedAccountApp(app);
-    provisionalAppIds.add(app.id);
+    provisionalApps.set(app.id, accountApp);
     apps[app.id] = buildEnabledAppConfig(
       policy,
       policy.destructiveApprovalMode === "ask"
@@ -404,7 +411,65 @@ export async function buildCodexPluginThreadConfig(
     };
   }
 
-  const nativeMcp: PluginAppPolicyContext["nativeMcp"] = { plugins: nativeMcpPlugins };
+  const parent = params.parentPolicyContext;
+  const nativeMcp = parent ? parent.nativeMcp : { plugins: nativeMcpPlugins };
+  if (parent) {
+    for (const [id, current] of Object.entries(policyApps)) {
+      const bound = parent.apps[id];
+      const app = provisionalApps.get(id);
+      if (
+        !bound ||
+        !app ||
+        (current.source === "account"
+          ? bound.source !== "account"
+          : bound.source === "account" ||
+            bound.configKey !== current.configKey ||
+            bound.marketplaceName !== current.marketplaceName ||
+            bound.pluginName !== current.pluginName)
+      ) {
+        delete policyApps[id];
+        provisionalApps.delete(id);
+        apps[id] = { enabled: false };
+        continue;
+      }
+      const admissionConfig = await getAdmissionConfig();
+      const mode = stricterApprovalMode(
+        bound.destructiveApprovalMode ?? (bound.allowDestructiveActions ? "allow" : "deny"),
+        current.destructiveApprovalMode ?? (current.allowDestructiveActions ? "allow" : "deny"),
+      );
+      const effective = {
+        ...current,
+        allowDestructiveActions: current.allowDestructiveActions && bound.allowDestructiveActions,
+        allowOpenWorld: current.allowOpenWorld !== false && bound.allowOpenWorld !== false,
+        destructiveApprovalMode: mode,
+        ...(current.readOnlyTools !== undefined || bound.readOnlyTools !== undefined
+          ? {
+              readOnlyTools: buildCodexAppReadOnlyTools(
+                admissionConfig.config,
+                app,
+                (await getRuntimeTools()).get(id),
+                bound.readOnlyTools,
+              ),
+            }
+          : {}),
+      };
+      policyApps[id] = effective;
+      apps[id] = buildEnabledAppConfig(
+        effective,
+        mode === "ask" ? buildCodexAppApprovalOverrides(admissionConfig.config, app) : undefined,
+      );
+    }
+    for (const id of Object.keys(parent.apps)) {
+      if (!Object.hasOwn(policyApps, id)) {
+        apps[id] = { enabled: false };
+      }
+    }
+    for (const [key, ids] of Object.entries(pluginAppIds)) {
+      pluginAppIds[key] = ids.filter(
+        (id) => parent.pluginAppIds[key]?.includes(id) && Object.hasOwn(policyApps, id),
+      );
+    }
+  }
   if (params.hostedAppsEnabled === false) {
     return finishPluginThreadConfig({
       enabled: true,
@@ -416,14 +481,14 @@ export async function buildCodexPluginThreadConfig(
   }
   const configPatch =
     Object.keys(policyApps).length === 0
-      ? buildDisabledAppsConfigPatch()
+      ? { ...buildDisabledAppsConfigPatch(), apps }
       : disableUnlistedCodexApps({ apps }, (await getAdmissionConfig()).config);
   const policyContext = buildPluginAppPolicyContext(policyApps, pluginAppIds, nativeMcp);
   return finishPluginThreadConfig({
     enabled: true,
     configPatch,
-    ...(provisionalAppIds.size > 0
-      ? { provisionalAppIds: Array.from(provisionalAppIds).toSorted() }
+    ...(provisionalApps.size > 0
+      ? { provisionalAppIds: Array.from(provisionalApps.keys()).toSorted() }
       : {}),
     inputFingerprint,
     policyContext,
@@ -484,7 +549,9 @@ function finishPluginThreadConfig(
   };
 }
 
-export function buildDisabledAppsConfigPatch(): JsonObject & { apps: JsonObject } {
+export function buildDisabledAppsConfigPatch(
+  appIds: readonly string[] = [],
+): JsonObject & { apps: JsonObject } {
   return {
     "features.apps": false,
     apps: {
@@ -493,6 +560,7 @@ export function buildDisabledAppsConfigPatch(): JsonObject & { apps: JsonObject 
         destructive_enabled: false,
         open_world_enabled: false,
       },
+      ...Object.fromEntries(appIds.map((id) => [id, { enabled: false }])),
     },
   };
 }
@@ -569,6 +637,7 @@ async function readReadOnlyRuntimeTools(
 
 export async function refreshCodexPluginAppApprovalPolicy(params: {
   policyContext: PluginAppPolicyContext;
+  policy: ResolvedCodexPluginsPolicy;
   request: CodexPluginRuntimeRequest;
   configCwd?: string;
 }): Promise<
@@ -581,76 +650,33 @@ export async function refreshCodexPluginAppApprovalPolicy(params: {
       diagnostics: [],
     };
   }
-  const targetApps = Object.entries(params.policyContext.apps)
-    .filter(([, app]) => app.destructiveApprovalMode === "ask" || app.readOnlyTools !== undefined)
-    .toSorted(([left], [right]) => left.localeCompare(right));
-  const targetAppIds = targetApps.map(([id]) => id);
-  const diagnostics: CodexPluginThreadConfigDiagnostic[] = [];
-  const readParams = { ...params, appCacheKey: "approval-policy-replay" };
-  const [inventory, admissionConfig, runtimeTools] = await Promise.all([
-    targetAppIds.length > 0
-      ? refreshCodexPluginAppInventory(readParams, new CodexAppInventoryCache(), { targetAppIds })
-      : undefined,
-    readCodexConfigForAppAdmission(readParams),
-    targetApps.some(([, policy]) => policy.readOnlyTools !== undefined)
-      ? readReadOnlyRuntimeTools(params, diagnostics)
-      : undefined,
-  ]);
-  const configPatch = disableUnlistedCodexApps(
-    buildCodexPluginAppsConfigPatchFromPolicyContext(params.policyContext),
-    admissionConfig.config,
-  );
-  const currentApps = new Map(
-    inventory?.apps.map((app) => [app.id, toCodexPluginOwnedAccountApp(app)]),
-  );
-  const apps = { ...params.policyContext.apps };
-  for (const [id, policy] of targetApps) {
-    const app = currentApps.get(id);
-    if (!app) {
-      diagnostics.push({
-        code: "app_not_ready",
-        message: `Could not verify current Codex app approval policy for ${id}; the app was not exposed.`,
-      });
-    } else {
-      const currentPolicy = {
-        ...policy,
-        ...(policy.readOnlyTools !== undefined
-          ? {
-              readOnlyTools: buildCodexAppReadOnlyTools(
-                admissionConfig.config,
-                app,
-                runtimeTools?.get(id),
-                policy.readOnlyTools,
-              ),
-            }
-          : {}),
-      };
-      apps[id] = currentPolicy;
-      configPatch.apps[id] = buildEnabledAppConfig(
-        currentPolicy,
-        policy.destructiveApprovalMode === "ask"
-          ? buildCodexAppApprovalOverrides(admissionConfig.config, app)
-          : undefined,
-      );
-      continue;
-    }
-    delete apps[id];
-    configPatch.apps[id] = { enabled: false };
+  try {
+    const current = await buildCodexPluginThreadConfig({
+      parentPolicyContext: params.policyContext,
+      policy: params.policy,
+      request: params.request,
+      configCwd: params.configCwd,
+      appCache: new CodexAppInventoryCache(),
+      appCacheKey: "side-question",
+    });
+    return {
+      policyContext: current.policyContext,
+      configPatch: current.configPatch ?? buildDisabledAppsConfigPatch(),
+      diagnostics: current.diagnostics,
+    };
+  } catch {
+    return {
+      policyContext: buildPluginAppPolicyContext({}, {}, params.policyContext.nativeMcp),
+      configPatch: buildDisabledAppsConfigPatch(Object.keys(params.policyContext.apps)),
+      diagnostics: [
+        {
+          code: "app_not_ready",
+          message:
+            "Could not verify current Codex app policy. Hosted apps were disabled for this side question.",
+        },
+      ],
+    };
   }
-  return {
-    policyContext: buildPluginAppPolicyContext(
-      apps,
-      Object.fromEntries(
-        Object.entries(params.policyContext.pluginAppIds).map(([key, ids]) => [
-          key,
-          ids.filter((id) => Object.hasOwn(apps, id)),
-        ]),
-      ),
-      params.policyContext.nativeMcp,
-    ),
-    configPatch,
-    diagnostics,
-  };
 }
 
 const APPROVAL_RANK: Record<CodexPluginDestructiveApprovalMode, number> = {

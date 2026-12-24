@@ -73,6 +73,57 @@ describe("scheduled tool policy provenance", () => {
   );
 
   it.each(["update", "declarative"] as const)(
+    "only accepts the first operator sign-in from a recorded owner through %s",
+    async (mode) => {
+      const { storePath } = await makeStorePath();
+      const state = createOkIsolatedCronState({ storePath, now: Date.now() });
+      const source = (profileId: string): NonNullable<CronAddOptions["operatorSource"]> => ({
+        version: 1,
+        kind: "gateway",
+        agentId: "main",
+        sourceRunId: profileId,
+        snapshot: operatorRecoverySnapshotFixture(profileId, "fixture", {
+          scopes: ["operator.write"],
+        }),
+      });
+      const input = {
+        ...jobInput,
+        agentId: "main",
+        ...(mode === "declarative" ? { declarationKey: "fixture:first-operator-sign-in" } : {}),
+      };
+      const created = await add(state, input, {
+        createdActor: { type: "human", source: "profile", id: "owner" },
+      });
+      const mutate = async (profileId: string, message?: string) => {
+        const patch = {
+          displayName: "Updated label",
+          ...(message ? { payload: { kind: "agentTurn" as const, message } } : {}),
+        };
+        const next = structuredClone((await loadCronStore(storePath)).jobs[0]!);
+        applyJobPatch(next, patch);
+        const options = {
+          operatorSource: source(profileId),
+          operatorSourceCaptured: true,
+          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(next),
+        } satisfies CronUpdateOptions;
+        return mode === "update"
+          ? update(state, created.id, patch, options)
+          : add(state, { ...input, ...patch }, options);
+      };
+      await mutate("other");
+      const before = await loadCronStore(storePath);
+      expect(before.jobs[0]?.displayName).toBe("Updated label");
+      expect(before.jobs[0]?.operatorSource).toBeUndefined();
+      await expect(mutate("other", "Different instructions")).rejects.toThrow("original requester");
+      expect(await loadCronStore(storePath)).toEqual(before);
+      await mutate("owner", "Reviewed instructions");
+      const saved = (await loadCronStore(storePath)).jobs[0];
+      expect(saved?.operatorSource?.source.snapshot.profileId).toBe("owner");
+      expect(saved?.payload).toMatchObject({ message: "Reviewed instructions" });
+    },
+  );
+
+  it.each(["update", "declarative"] as const)(
     "requires the saved requester before replacing an app grant through %s",
     async (mode) => {
       const { storePath } = await makeStorePath();

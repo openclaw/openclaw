@@ -196,7 +196,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
     const metadataCache = configuredMetadataCache ?? defaultCodexPluginMetadataCache;
     return {
       enabled: true,
-      requiresCurrentPolicyCheck: Boolean(policy.enabled || params.scheduledRuntimeAuthority),
+      requiresCurrentPolicyCheck: true,
       inputFingerprint,
       enabledPluginConfigKeys,
       accountAppRecoveryEnabled: prepared.hostedAppsEnabled !== false && policy.allowAllPlugins,

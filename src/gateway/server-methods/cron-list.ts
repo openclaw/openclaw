@@ -13,7 +13,12 @@ import {
   readCronCallerScope,
 } from "./cron-caller-scope.js";
 import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js";
-import { captureHumanCronAccess, cronViewerAccess } from "./cron-human-owner.js";
+import {
+  captureHumanCronAccess,
+  cronViewerAccess,
+  prepareCronAccountViewer,
+  type CronAccountViewer,
+} from "./cron-human-owner.js";
 import { assertCronReadCurrent, respondInvalidCronParams } from "./cron-job-access.js";
 import { startCronListDiagnostics } from "./cron-list-diagnostics.js";
 import { projectCronListJobs } from "./cron-list-projection.js";
@@ -21,13 +26,14 @@ import { createCronSessionVisibility, cronJobIsVisible } from "./cron-visibility
 import { createPreparedReadHandler } from "./prepared-read.js";
 import { assertValidParams } from "./validation.js";
 
-export const cronListHandler = createPreparedReadHandler((options) => {
+export const cronListHandler = createPreparedReadHandler(async (options) => {
   const { params, respond: originalRespond, context, client } = options;
   const diagnostics = startCronListDiagnostics(context.logGateway, originalRespond);
   const respondToCaller = diagnostics?.respond ?? originalRespond;
   const visibilityRead = createCronSessionVisibility(client, context);
   let handlerOutcome: "returned" | "threw" = "returned";
   let prepared = false;
+  let accountViewer: CronAccountViewer;
   try {
     if (!assertValidParams(params, validateCronListParams, "cron.list", respondToCaller)) {
       return undefined;
@@ -62,6 +68,7 @@ export const cronListHandler = createPreparedReadHandler((options) => {
       return undefined;
     }
     const release = (outcome: "returned" | "threw") => {
+      accountViewer?.release();
       diagnostics?.finish(outcome);
     };
     const shareable = !callerScope && !visibilityRead.resolve();
@@ -70,6 +77,7 @@ export const cronListHandler = createPreparedReadHandler((options) => {
       previewsRequested: p.compact !== true && p.includeDeliveryPreviews !== false,
       scopeApplied: !shareable,
     });
+    accountViewer = p.compact ? undefined : await prepareCronAccountViewer(options);
     prepared = true;
     return {
       shareable,
@@ -98,7 +106,7 @@ export const cronListHandler = createPreparedReadHandler((options) => {
         for (const job of context.cron.getLoadedJobs() ?? []) {
           const view = visible.get(job.id);
           if (view) {
-            Object.assign(view, cronViewerAccess(human, view, job));
+            Object.assign(view, cronViewerAccess(human, view, job, accountViewer));
             visible.delete(job.id);
           }
           if (!visible.size) {

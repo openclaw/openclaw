@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { CodexAppInventoryCache } from "./app-inventory-cache.js";
 import { codexAppInventoryResponse } from "./app-inventory.test-helpers.js";
 import type { CodexPluginDestructivePolicy } from "./config-contracts.shared.js";
+import { resolveCodexPluginsPolicy } from "./config.js";
 import {
   appInfo,
   appSummary,
@@ -126,7 +127,16 @@ function fixture(
     }
     throw new Error(`Unexpected request ${method}`);
   };
+  const pluginConfig = codexPluginConfig({
+    plugins: Object.fromEntries(
+      owners.map(([name, read_only, allow_destructive_actions]) => [
+        name,
+        curatedPlugin(name, { read_only, allow_destructive_actions }),
+      ]),
+    ),
+  });
   return {
+    policy: resolveCodexPluginsPolicy(pluginConfig),
     request,
     nativeConfig,
     setNativeTools(value: Record<string, { enabled?: boolean; approval_mode?: string }>) {
@@ -140,14 +150,7 @@ function fixture(
     },
     build: () =>
       buildCodexPluginThreadConfig({
-        pluginConfig: codexPluginConfig({
-          plugins: Object.fromEntries(
-            owners.map(([name, read_only, allow_destructive_actions]) => [
-              name,
-              curatedPlugin(name, { read_only, allow_destructive_actions }),
-            ]),
-          ),
-        }),
+        pluginConfig,
         request,
         appCache: new CodexAppInventoryCache(),
         appCacheKey: "read-only",
@@ -295,6 +298,7 @@ describe("plugin read_only policy", () => {
     f.setRuntime(new Error("hosted MCP inventory unavailable"));
     const replay = await refreshCodexPluginAppApprovalPolicy({
       policyContext: initial.policyContext,
+      policy: f.policy,
       request: f.request,
     });
     expect(replay.diagnostics).toContainEqual(expect.objectContaining({ code: "app_not_ready" }));
@@ -321,12 +325,14 @@ describe("plugin read_only policy", () => {
     f.setTools([tool("browse", false), tool("new_read", true)]);
     const updated = await refreshCodexPluginAppApprovalPolicy({
       policyContext: initial.policyContext,
+      policy: f.policy,
       request: f.request,
     });
     expectApp(updated.configPatch, readOnlyTools(["new_read"], ["browse", "stale"]));
     f.setTools(undefined);
     const missing = await refreshCodexPluginAppApprovalPolicy({
       policyContext: updated.policyContext,
+      policy: f.policy,
       request: f.request,
     });
     expectApp(missing.configPatch, readOnlyTools([], ["browse", "new_read", "manage", "stale"]));

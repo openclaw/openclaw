@@ -76,7 +76,9 @@ import {
   resolveCodexNativeModelInputTools,
 } from "./native-model-input-tools.js";
 import { createCodexNativePreToolUseFailureBuffer } from "./native-pre-tool-use-failures.js";
+import { resolveCodexPluginThreadConfigStartupPolicy } from "./plugin-thread-config-deadline.js";
 import {
+  buildPluginAppPolicyContext,
   refreshCodexNativeMcpPolicyContext,
   refreshCodexPluginAppApprovalPolicy,
 } from "./plugin-thread-config.js";
@@ -94,6 +96,7 @@ import {
   resolveCodexAppServerReasoningEffort,
 } from "./reasoning-effort.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
+import { isCodexResponsesOAuth } from "./responses-oauth.js";
 import { runCodexCleanupStep } from "./run-attempt-lifecycle.js";
 import type { CodexRunAttemptOptions } from "./run-attempt-types.js";
 import {
@@ -143,6 +146,10 @@ import {
   CodexThreadPolicyHandoffError,
   refreshCodexThreadPolicy,
 } from "./thread-policy.js";
+import {
+  assertCodexHostedAppsCanBeDisabled,
+  readCodexManagedRequirements,
+} from "./thread-requests.js";
 import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reason.js";
 import { buildCodexTemporalAdditionalContext } from "./turn-params.js";
 import type { CodexAppServerServerRequest, CodexThreadRouteScope } from "./turn-router.js";
@@ -392,7 +399,12 @@ export async function runCodexAppServerSideQuestion(
       params.opts?.abortSignal?.addEventListener("abort", abortFromUpstream, { once: true });
     }
     let childThreadId: string | undefined;
-    const nativePluginPolicy = resolveCodexPluginsPolicy(pluginConfig);
+    const nativePluginPolicy =
+      resolveCodexPluginThreadConfigStartupPolicy({
+        pluginConfig,
+        nativeToolSurfaceEnabled,
+        hostedAppsSupported: !isCodexResponsesOAuth(startupPreparedAuth),
+      }).resolvedPluginPolicy ?? resolveCodexPluginsPolicy();
     let pluginAppPolicyContext = binding.pluginAppPolicyContext;
     let computerUse: CodexComputerUseStatus | undefined;
     let childClient: CodexAppServerClient | undefined;
@@ -583,6 +595,13 @@ export async function runCodexAppServerSideQuestion(
             projectedMcpServers,
             getActiveMcpToolCall: (serverName, scope) =>
               nativeToolLifecycleProjector?.getActiveMcpToolCall(serverName, scope),
+            onPolicyRefusal: (_toolCallId, message) => {
+              try {
+                void Promise.resolve(
+                  params.opts?.onToolResult?.({ text: message, isError: true }),
+                ).catch(() => {});
+              } catch {}
+            },
             pluginAppPolicyContext,
             computerUse,
             signal,
@@ -786,14 +805,25 @@ export async function runCodexAppServerSideQuestion(
                   request: pluginRequest,
                 }).finally(assertCurrentBinding);
               }
+              if (!denyToolCalls && !pluginAppPolicyContext && nativePluginPolicy.configured) {
+                pluginAppPolicyContext = buildPluginAppPolicyContext({}, {});
+              }
               if (!denyToolCalls && pluginAppPolicyContext) {
                 const refreshed = await refreshCodexPluginAppApprovalPolicy({
                   policyContext: pluginAppPolicyContext,
+                  policy: nativePluginPolicy,
                   configCwd: executionCwd,
                   request: pluginRequest,
                 }).finally(assertCurrentBinding);
                 pluginAppPolicyContext = refreshed.policyContext;
                 pluginAppsConfigPatch = refreshed.configPatch;
+                if (pluginAppsConfigPatch["features.apps"] === false) {
+                  const [effectiveConfig, requirements] = await Promise.all([
+                    readCodexEffectiveConfig(forkClient, executionCwd, currentRequestOptions()),
+                    readCodexManagedRequirements(forkClient, runAbortController.signal),
+                  ]).finally(assertCurrentBinding);
+                  assertCodexHostedAppsCanBeDisabled(effectiveConfig, requirements);
+                }
                 for (const diagnostic of refreshed.diagnostics) {
                   embeddedAgentLog.warn(diagnostic.message);
                 }

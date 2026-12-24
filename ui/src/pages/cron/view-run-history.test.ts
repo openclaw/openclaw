@@ -152,6 +152,30 @@ describe("cron view run history", () => {
     ).toEqual(["Show details"]);
   });
 
+  it("shows distinct tool warnings alongside the outcome without repeating visible messages", async () => {
+    const refusal = "The scheduled tool needs interactive approval.";
+    const container = await renderView({
+      runs: [
+        createRun({
+          summary: "Report prepared",
+          diagnostics: {
+            entries: [
+              { ts: 1, source: "tool", severity: "warn", message: refusal },
+              { ts: 1, source: "tool", severity: "warn", message: refusal },
+              { ts: 1, source: "tool", severity: "error", message: "Report prepared" },
+              { ts: 1, source: "tool", severity: "info", message: "Routine information" },
+            ],
+          },
+        }),
+      ],
+    });
+    const entry = container.querySelector(".cron-run-entry");
+    expect(entryText(entry ?? undefined, "status")).toBe("Completed");
+    expect(entry?.textContent?.split(refusal)).toHaveLength(2);
+    expect(entry?.textContent?.split("Report prepared")).toHaveLength(2);
+    expect(entry?.textContent).not.toContain("Routine information");
+  });
+
   it("keeps distinct delivery explanations and drops copies of the run error", async () => {
     const container = await renderView({
       runs: [

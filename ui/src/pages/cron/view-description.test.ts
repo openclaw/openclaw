@@ -20,15 +20,15 @@ it.each([
     const state = createInitialCronState();
     startCronEdit(state, job);
     expect(state.cronEditingJob).toEqual(job);
-    expect(state.cronForm.name).toBe("cron:ops:weekday-health");
+    expect(state.cronForm.name).toBe(expected);
     const props = {
       editingJob: state.cronEditingJob,
-      form: { ...state.cronForm, name: "Unsaved stable name" },
+      form: { ...state.cronForm, name: "Unsaved title" },
       onRun,
     };
     const editor = await renderCronView(props);
     expect(text(editor, ".cron-detail-title")).toBe("Edit automation");
-    expect(inputValue(editor, "#cron-name")).toBe("Unsaved stable name");
+    expect(inputValue(editor, "#cron-name")).toBe("Unsaved title");
     const detail = await renderCronView({ ...props, detailTab: "history" });
     expect(text(detail, ".cron-detail-title")).toBe(expected);
     getElement(detail, '[data-test-id="cron-run-now"]', HTMLButtonElement).click();

@@ -63,7 +63,8 @@ An automation created from a Codex turn without an explicit `toolsAllow` list sa
 
 - With a ChatGPT profile, app access stays tied to that profile and account.
 - Without one, access is tied to the configured WebSocket app-server. If you sign that endpoint in to another account, later runs use the new account within the saved limits.
-- When a tool chooses the account at call time, the strictest combination of account and default policies applies. It can ask for approval even if one account allows the action.
+- When a tool chooses the account at call time, the strictest combination of account and default policies applies. An approval requirement can block the action even if one account allows it.
+- Saved automations, including **Run now**, decline interactive native plugin and hosted-app approval requests. A registered native plugin can proceed when its policy already permits the request. Run the action in a chat for interactive approval. The automation’s activity history records policy refusals.
 
 A run fails before it uses any app if you remove the endpoint, change its connection settings or managed requirements, or lose access to a saved app. The error appears in the automation's run history. Restore the connection, or recreate the automation from a new signed-in owner turn.
 

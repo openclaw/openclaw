@@ -280,7 +280,7 @@ export function jobToForm(job: CronJob, prev: CronFormState): CronFormState {
       : undefined;
   const next: CronFormState = {
     ...prev,
-    name: job.name,
+    name: job.displayName ?? job.name,
     description: job.description ?? "",
     agentId: job.agentId ?? "",
     ownerProfileId: job.ownerProfileId ?? "",

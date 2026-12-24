@@ -2743,17 +2743,19 @@ describe("Codex native app approval settings", () => {
       }
       throw new Error(`unexpected request ${method}`);
     };
+    const pluginConfig = codexPluginConfig({
+      allow_all_plugins: true,
+      allow_destructive_actions: "auto",
+    });
     const config = await buildCodexPluginThreadConfig({
-      pluginConfig: codexPluginConfig({
-        allow_all_plugins: true,
-        allow_destructive_actions: "auto",
-      }),
+      pluginConfig,
       appCache: new CodexAppInventoryCache(),
       appCacheKey: "native-approval",
       request,
     });
     const replay = await refreshCodexPluginAppApprovalPolicy({
       policyContext: config.policyContext,
+      policy: resolveCodexPluginsPolicy(pluginConfig),
       request,
     });
 

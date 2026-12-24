@@ -170,7 +170,8 @@ const refusalCauses = {
   },
   "automation-execution-source-required": {
     why: "Changing this automation's execution requires authenticated authority from its original requester.",
-    nextStep: "Retry from the original signed-in account.",
+    nextStep:
+      "Retry from the original signed-in account, or choose “Save using my account” in Automations if that action is available to you.",
   },
   "automation-owner-removed": {
     why: "The automation's human owner no longer exists.",
@@ -261,6 +262,10 @@ function isOperatorRefusalCause(cause: string): cause is OperatorRefusalCause {
 }
 
 const automationEditMessages = {
+  requester: operatorRefusalText(
+    "automation-execution-source-required",
+    "save this automation edit",
+  ),
   reviewHere:
     "This automation is paused because your previous sign-in ended. Choose Edit to review and save it on this device.",
   askOwner:

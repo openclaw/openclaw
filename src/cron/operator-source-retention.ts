@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { sameScheduleLineage } from "../gateway/openclaw-id/schedule-lineage.js";
 import { isSameOpenClawIdTunnelPrincipal } from "../gateway/openclaw-id/tunnel-principal.js";
-import { AutomationEditError, operatorRefusalText } from "../gateway/operator-refusal.js";
+import { AutomationEditError } from "../gateway/operator-refusal.js";
 import {
   hasAutomationAdminDelegation,
   type OperatorRunRecoverySnapshot,
@@ -35,6 +35,22 @@ export function cronOperatorSourcesHaveSameRequester(
     a.kind === b.kind &&
     sameScheduleLineage(a.authority, b.authority) &&
     (a.kind !== "member" || (b.kind === "member" && a.accountId === b.accountId))
+  );
+}
+
+export function cronOperatorSourceMatchesOwner(
+  source: RestartRecoveryOperatorSource | undefined,
+  ownerProfileId: string | undefined,
+): boolean {
+  const snapshot = source?.snapshot;
+  const principal = snapshot?.openclawIdPrincipal;
+  return Boolean(
+    ownerProfileId &&
+    snapshot?.profileId === ownerProfileId &&
+    (ownerProfileId !== GATEWAY_OWNER_PROFILE_ID ||
+      (principal?.kind === "owner" &&
+        principal.authority &&
+        operatorScopeSatisfied("operator.admin", snapshot.scopes))),
   );
 }
 
@@ -78,6 +94,16 @@ export function retainCronOperatorSource(params: {
     !params.job.requiresOperatorSource &&
     !params.executionChanged;
   if (!previous) {
+    if (
+      fresh &&
+      params.job.ownerProfileId &&
+      !cronOperatorSourceMatchesOwner(fresh, params.job.ownerProfileId)
+    ) {
+      if (!controlOnly) {
+        throw new AutomationEditError("requester");
+      }
+      return { operatorSource: undefined, retention: "original" };
+    }
     return controlOnly && resolveCronAuthenticatedChannelRequester(params.job)
       ? { operatorSource: undefined, retention: "original" }
       : { operatorSource: fresh, retention: "fresh" };
@@ -108,9 +134,7 @@ export function retainCronOperatorSource(params: {
   const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
   if (!controlOnly && !fresh) {
     if (params.executionChanged) {
-      throw new TypeError(
-        operatorRefusalText("automation-execution-source-required", "save this automation edit"),
-      );
+      throw new AutomationEditError("requester");
     }
     return { operatorSource: fresh, retention: "fresh" };
   }
@@ -202,9 +226,7 @@ export function retainCronOperatorSource(params: {
     };
   }
   if (!controlOnly) {
-    throw new TypeError(
-      operatorRefusalText("automation-execution-source-required", "save this automation edit"),
-    );
+    throw new AutomationEditError("requester");
   }
   return { operatorSource: previous.source, retention: "original" };
 }

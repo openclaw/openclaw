@@ -664,6 +664,20 @@ function Run(props: {
     const text = formatUiExternalText(props.entry.deliveryError);
     return text === error() ? "" : text;
   };
+  const toolWarnings = createMemo(() => {
+    const warnings = new Set<string>();
+    const visible = [summary(), error(), deliveryError()];
+    for (const entry of props.entry.diagnostics?.entries ?? []) {
+      if (entry.source !== "tool" || entry.severity === "info") {
+        continue;
+      }
+      const message = formatUiExternalText(entry.message);
+      if (message && !visible.some((text) => text?.includes(message))) {
+        warnings.add(message);
+      }
+    }
+    return [...warnings];
+  });
   const suppressionReason = () => formatUiExternalText(props.entry.deliverySuppressionReason);
   const facts = createMemo(() =>
     [
@@ -686,7 +700,8 @@ function Run(props: {
   const expanded = () => userExpanded() ?? Boolean(highlighted());
   const toggle = () => setUserExpanded(!expanded());
   let row!: HTMLDivElement;
-  onSettled(() => props.onRunMount?.(row, () => props.entry));
+  const readEntry = () => props.entry;
+  onSettled(() => props.onRunMount?.(row, readEntry));
   return (
     <div
       ref={(element) => {
@@ -758,6 +773,13 @@ function Run(props: {
           </div>
         )}
       </Show>
+      <For each={toolWarnings()}>
+        {(warning) => (
+          <div class="cron-run-entry__body">
+            <RunError error={warning} />
+          </div>
+        )}
+      </For>
       <div id={detailsId} class="cron-run-entry__details" hidden={!expanded()}>
         {props.entry.runAtMs !== undefined || props.entry.nextRunAtMs !== undefined ? (
           <div class="cron-run-entry__meta">

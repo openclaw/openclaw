@@ -34,6 +34,7 @@ import {
   canRetainCronRecipientSource,
   clearCronInferenceBinding,
   cronPendingAssignmentChangesExecution,
+  cronJobUsesCurrentOwnerAccount,
   isCronReceivingOwnerSource,
   reconcileRuntimeAuthority,
   resolveCronExecutionChanges,
@@ -140,12 +141,12 @@ export const cronHandlers: GatewayRequestHandlers = {
   "cron.get": scopedCronJobHandler(
     "cron.get",
     validateCronGetParams,
-    ({ respond, client, context }, { human, job }) => {
+    ({ respond, client, context }, { human, job, accountViewer }) => {
       const view = cronJobReadView(job);
       if (isDirectGatewayUserClient(client)) {
         const current =
           job.pendingOwnerProfileId || job.ownerTransferPending ? context.cron.getJob(job.id) : job;
-        Object.assign(view, cronViewerAccess(human, view, current));
+        Object.assign(view, cronViewerAccess(human, view, current, accountViewer));
       }
       respond(true, view, undefined);
     },
@@ -213,11 +214,11 @@ export const cronHandlers: GatewayRequestHandlers = {
       return;
     }
     if (useOwnAccount) {
-      if (callerScope || !human.canReplaceAccount || !human.profileId) {
+      if (callerScope || !human.canSupplyAccount || !human.profileId) {
         respondInvalidCronParams(
           respond,
           "cron.update",
-          "Sign in as an administrator with your own profile to use your account.",
+          "Sign in with your own profile to use your account. Shared owner requires administrator access.",
         );
         return;
       }
@@ -441,8 +442,14 @@ export const cronHandlers: GatewayRequestHandlers = {
       | undefined;
     let deliveryPreview: CronDeliveryPreview | undefined;
     let acceptingPendingOwner = false;
+    let preservingOwnAccount = false;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(human, jobToUpdate, acceptingOwner);
+      if (useOwnAccount && !human.canReplaceAccount(jobToUpdate)) {
+        throw new TypeError(
+          "Only the automation’s personal owner or an administrator can use their own account.",
+        );
+      }
       if (
         !useOwnAccount &&
         changingOwner &&
@@ -481,7 +488,26 @@ export const cronHandlers: GatewayRequestHandlers = {
       });
       if (useOwnAccount) {
         assertCronOwnerAccountReplacementSupported(jobToUpdate);
-        replaceCronOwnerAccountAuthority(nextJob);
+        assertCronOwnerAccountReplacementSupported(nextJob);
+        operatorCapture ??= await captureCronCreatorSession(
+          nextJob,
+          creatorScope,
+          {
+            client,
+            context,
+            signal,
+            hasCurrentClientAuthority,
+            captureIndependentOperatorSource: true,
+          },
+          cfg,
+        );
+        preservingOwnAccount =
+          cronJobUsesCurrentOwnerAccount(jobToUpdate, operatorCapture.operatorSource) &&
+          !resolveCronExecutionChanges(jobToUpdate, nextJob, context.cron.getDefaultAgentId())
+            .executionChanged;
+        if (!preservingOwnAccount) {
+          replaceCronOwnerAccountAuthority(nextJob);
+        }
       }
       await assertHumanCronTargetAccess(
         client,
@@ -833,7 +859,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         !transferredCreator &&
         (!keepExecutionSource || captureNativeStreamSource)
       ) {
-        operatorCapture = await captureCronCreatorSession(
+        operatorCapture ??= await captureCronCreatorSession(
           nextJob,
           creatorScope,
           {
@@ -886,6 +912,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         }
         if (
           !ownerDeviceAction &&
+          !preservingOwnAccount &&
           !operatorCapture.usesStandingAuthority &&
           (operatorCapture.operatorSource || creatorScope) &&
           operatorCapture.sourceConversation

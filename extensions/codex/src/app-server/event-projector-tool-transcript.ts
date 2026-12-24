@@ -228,12 +228,12 @@ export class CodexToolTranscriptProjection {
       return;
     }
     const status = itemStatus(item);
-    const approvalTimeoutExplanation = this.progress.approvalTimeoutExplanation(item.id, status);
+    const approvalFailureExplanation = this.progress.approvalFailureExplanation(item.id, status);
     this.recordToolResult({
       id: item.id,
       name,
       text:
-        approvalTimeoutExplanation ??
+        approvalFailureExplanation ??
         this.rawNativeToolOutputByCallId.get(item.id) ??
         itemTranscriptResultText(item, this.progress.outputTextByItem),
       isError: isNonSuccessItemStatus(status),
@@ -245,7 +245,7 @@ export class CodexToolTranscriptProjection {
       details,
       ...(item.type === "webSearch" ? { resultContentSource: "network" } : {}),
     });
-    this.progress.approvalTimeoutKinds.delete(item.id);
+    this.progress.approvalFailures.delete(item.id);
   }
 
   private nativeTranscriptCall(item: CodexThreadItem): ToolTranscriptCallInput | undefined {
@@ -521,7 +521,7 @@ export class CodexToolTranscriptProjection {
     }
     const toolResult = itemToolResult(params.item);
     const output =
-      this.progress.approvalTimeoutExplanation(params.item.id, params.status) ??
+      this.progress.approvalFailureExplanation(params.item.id, params.status) ??
       itemOutputText(params.item, this.progress.outputTextByItem);
     const status =
       params.status === "running" ? "running" : auditNativeToolTerminalStatus(params.item);
@@ -556,7 +556,7 @@ export class CodexToolTranscriptProjection {
     this.afterToolCallObservedItemIds.add(item.id);
     const result = itemToolResult(item);
     const error =
-      this.progress.approvalTimeoutExplanation(item.id, status) ??
+      this.progress.approvalFailureExplanation(item.id, status) ??
       itemToolError(item, status, this.progress.outputTextByItem);
     const startedAt = resolveStartedAtFromDurationMs(item.durationMs);
     const hookParams = {

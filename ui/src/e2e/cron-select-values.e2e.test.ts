@@ -64,7 +64,7 @@ suite.define(() => {
         sessions: [held, other],
         methodResponses: {
           ...cronResponses([job], "garden-target"),
-          "cron.update": { ...job, name: "Garden handoff" },
+          "cron.update": { ...job, displayName: "Garden handoff" },
           "cron.scratch.get": { scratch: null, currentRevision: 0, maxBytes: 262144 },
           "cron.scratch.set": {
             ok: true,
@@ -121,8 +121,9 @@ suite.define(() => {
       const request = await gateway.waitForRequest("cron.update");
       expect(request.params).toMatchObject({
         id: job.id,
-        patch: { name: "Garden handoff", sessionTarget: job.sessionTarget },
+        patch: { displayName: "Garden handoff" },
       });
+      expect(request.params).not.toHaveProperty("patch.sessionTarget");
       expect(await gateway.getRequests("sessions.describe")).toHaveLength(0);
       expect(
         await gateway.getRequests("sessions.list", { limit: 50, includeDerivedTitles: true }),
@@ -204,7 +205,7 @@ suite.define(() => {
             ...cronResponses([job], "garden-legacy-list"),
             "cron.update": {
               ...job,
-              name: "Renamed garden summary",
+              displayName: "Renamed garden summary",
               configRevision: "garden-corrected-revision",
               delivery: { mode: "none" },
             },
@@ -239,7 +240,7 @@ suite.define(() => {
         expect(request.params).toMatchObject({
           id: job.id,
           expectedConfigRevision: "garden-legacy-revision",
-          patch: { name: "Renamed garden summary", delivery: { mode: "none" } },
+          patch: { displayName: "Renamed garden summary", delivery: { mode: "none" } },
         });
         expect(await gateway.getRequests("cron.update")).toHaveLength(1);
       },

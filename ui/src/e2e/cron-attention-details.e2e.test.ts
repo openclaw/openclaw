@@ -32,8 +32,8 @@ const proofWidths = [
   { name: "narrow", viewport: { width: 400, height: 900 } },
 ] as const;
 const recoveryLabel = "Reauthorization required";
-const recoveryInstruction =
-  "recorded session and account are still authorized for the current requester";
+const recoveryInstruction = "ask the agent there to save the tool permissions again";
+const replacementInstruction = "recreate it in a new chat using your account";
 const failureReason = "The automation has no recorded creator channel.";
 
 suite.define(() => {
@@ -65,12 +65,18 @@ suite.define(() => {
           await notice.waitFor({ state: "visible" });
           if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
             const frame = await takeControlUiScreenshotFrame(page, notice, [notice], {
+              elements: [notice],
               animations: "disabled",
             });
             writeFileSync(suite.artifactDir + `/saved-${name}.png`, frame.png);
+            writeFileSync(
+              suite.artifactDir + `/saved-${name}.bounds.json`,
+              JSON.stringify(frame.elements[0]!.bounds),
+            );
           }
           expect(await notice.textContent()).toContain(recoveryLabel);
           expect(await notice.textContent()).toContain(recoveryInstruction);
+          expect(await notice.textContent()).toContain(replacementInstruction);
           expect(
             await page.evaluate(() => document.documentElement.scrollWidth),
           ).toBeLessThanOrEqual(viewport.width);
@@ -141,9 +147,14 @@ suite.define(() => {
           if (artifactDir) {
             const surface = afterReload ? recovery : header;
             const frame = await takeControlUiScreenshotFrame(page, surface, [surface], {
+              elements: [surface],
               animations: "disabled",
             });
             writeFileSync(artifactDir + `/ended-one-shot-${name}.png`, frame.png);
+            writeFileSync(
+              artifactDir + `/ended-one-shot-${name}.bounds.json`,
+              JSON.stringify(frame.elements[0]!.bounds),
+            );
           }
           expect(
             await page.evaluate(() => document.documentElement.scrollWidth),
@@ -175,6 +186,7 @@ suite.define(() => {
           }
           expect(beforeRun).toContain(recoveryInstruction);
           expect(afterReload).toContain(recoveryInstruction);
+          expect(afterReload).toContain(replacementInstruction);
           expect(sidebarLabel).toContain(recoveryLabel);
 
           const recovered = {
@@ -223,6 +235,57 @@ suite.define(() => {
       }
     },
   );
+
+  it("shows saved-run tool approval refusals alongside the completed outcome", async () => {
+    const refusal =
+      "OpenClaw declined this request because saved automations cannot request interactive Codex plugin or app approval. Run the action in a chat to review it.";
+    const job = cronJob("garden-calendar", "Review the garden calendar", {
+      sessionTarget: "isolated",
+      payload: { kind: "agentTurn", message: "Review the garden calendar." },
+    });
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: desktop, colorScheme: "light" },
+      async ({ page }) => {
+        await page.clock.setFixedTime(startedAt + 60_000);
+        await installMockGateway(page, {
+          featureMethods: cronSidebarFeatureMethods,
+          methodResponses: singleJobRunHistoryResponses(
+            job,
+            [
+              {
+                jobId: job.id,
+                ts: startedAt,
+                action: "finished",
+                status: "ok",
+                summary: "Reviewed the garden schedule.",
+                diagnostics: {
+                  entries: [{ ts: startedAt, source: "tool", severity: "warn", message: refusal }],
+                },
+                deliveryStatus: "not-requested",
+              },
+            ],
+            "garden-tool-refusal",
+          ),
+        });
+        await page.goto(suite.server.baseUrl + "cron?job=" + job.id + "&tab=history");
+        const entry = page.locator(".cron-run-entry").first();
+        await entry.waitFor({ state: "visible" });
+        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          const frame = await takeControlUiScreenshotFrame(page, entry, [entry], {
+            elements: [entry],
+            animations: "disabled",
+          });
+          writeFileSync(suite.artifactDir + "/tool-refusal.png", frame.png);
+          writeFileSync(
+            suite.artifactDir + "/tool-refusal.bounds.json",
+            JSON.stringify(frame.elements[0]!.bounds),
+          );
+        }
+        expect(await entry.textContent()).toContain("Reviewed the garden schedule.");
+        expect(await entry.textContent()).toContain(refusal);
+      },
+    );
+  });
 
   it.each([
     { name: "desktop", viewport: desktop, colorScheme: "light" as const, maxHeight: 96 },

@@ -160,7 +160,6 @@ function clearCronEditState(state: CronState) {
   state.cronNotice = null;
   state.cronEditingJob = null;
   state.cronTransferConflict = undefined;
-  state.cronEditingDisplayName = false;
   state.cronCloningJob = null;
   state.cronFormEdited = false;
 }
@@ -420,7 +419,7 @@ export async function addCronJob(
     const hostCommand = editingJob && !canExecuteCronJob(null, editingJob);
     const name = form.name.trim() || undefined;
     const controls = {
-      ...(editingJob && state.cronEditingDisplayName
+      ...(editingJob
         ? name === (editingJob.displayName ?? editingJob.name)
           ? {}
           : { displayName: !name || name === editingJob.name ? null : name }
@@ -480,6 +479,7 @@ export async function addCronJob(
       const controlsOnly =
         !executionAccount &&
         (hostCommand ||
+          Object.hasOwn(controls, "displayName") ||
           (editingJob.enabled && controls.ownerProfileId === GATEWAY_OWNER_PROFILE_ID)) &&
         !schedule &&
         cronSettingsUnchanged(form, editingJob);
@@ -789,12 +789,6 @@ function setCronEditState(state: CronState, job: CronJob, form: CronFormState, e
 
 export function startCronEdit(state: CronState, job: CronJob) {
   const form = jobToForm(job, state.cronForm);
-  state.cronEditingDisplayName =
-    !isReadOnlyCronPayload(job.payload) &&
-    !(state.canExecuteJob?.(job) ?? canExecuteCronJob(null, job));
-  if (state.cronEditingDisplayName) {
-    form.name = job.displayName ?? job.name;
-  }
   setCronEditState(state, job, form);
 }
 
@@ -814,10 +808,10 @@ export function startCronClone(state: CronState, job: CronJob) {
   state.cronCloningJob = job;
   state.cronRunsJobId = job.id;
   const existingNames = new Set(
-    state.cronJobs.map((entry) => normalizeLowercaseStringOrEmpty(entry.name)),
+    state.cronJobs.map((entry) => normalizeLowercaseStringOrEmpty(entry.displayName ?? entry.name)),
   );
   const cloned = jobToForm(job, state.cronForm);
-  cloned.name = buildCloneName(job.name, existingNames);
+  cloned.name = buildCloneName(job.displayName ?? job.name, existingNames);
   if (cloned.payloadKind === "script") {
     cloned.enabled = false;
   } else if (cloned.payloadKind === "command") {

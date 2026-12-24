@@ -106,8 +106,9 @@ export async function routeCodexAppServerElicitationRequest(params: {
   projectedMcpServers?: NonNullable<CodexBundleMcpThreadConfig["configPatch"]>["mcp_servers"];
   getActiveMcpToolCall?: (
     serverName: string,
-    scope?: "approval-origin",
+    scope?: "approval-origin" | "approval-tool",
   ) => CodexActiveMcpToolCall | undefined;
+  onPolicyRefusal?: (toolCallId: string | undefined, message: string) => void;
   signal?: AbortSignal;
 }): Promise<CodexApprovalElicitationResult> {
   const requestParams = isJsonObject(params.requestParams) ? params.requestParams : undefined;
@@ -124,6 +125,12 @@ export async function routeCodexAppServerElicitationRequest(params: {
     serverName && serverName !== CODEX_APPS_SERVER_NAME
       ? params.getActiveMcpToolCall?.(serverName, "approval-origin")?.pluginId
       : undefined;
+  const recordPolicyRefusal = (message: string) => {
+    const toolCallId = serverName
+      ? params.getActiveMcpToolCall?.(serverName, "approval-tool")?.id
+      : undefined;
+    params.onPolicyRefusal?.(toolCallId, message);
+  };
   const isComputerUseServer =
     activePluginId !== null &&
     params.computerUse !== undefined &&
@@ -148,6 +155,9 @@ export async function routeCodexAppServerElicitationRequest(params: {
   if (pluginResolution.kind === "matched" || pluginResolution.kind === "decline") {
     if (pluginResolution.kind === "decline") {
       logPluginElicitationDecline(pluginResolution.reason, requestParams);
+      recordPolicyRefusal(
+        "OpenClaw declined this request because the plugin or app is unavailable under the current policy.",
+      );
       return handled(createCodexElicitationResponse("decline"));
     }
     if (requestTurnId !== params.turnId) {
@@ -160,6 +170,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
         registeredNativeMcp: typeof activePluginId === "string",
         requestParams,
         paramsForRun: params.paramsForRun,
+        recordPolicyRefusal,
         signal: params.signal,
       }),
     );
@@ -443,22 +454,25 @@ async function buildPluginPolicyElicitationResponse(params: {
   registeredNativeMcp: boolean;
   requestParams: JsonObject;
   paramsForRun: CodexRunAttemptParams;
+  recordPolicyRefusal: (message: string) => void;
   signal?: AbortSignal;
 }): Promise<CodexElicitationResponse> {
   const mode =
     params.entry.destructiveApprovalMode ??
     (params.entry.allowDestructiveActions ? "allow" : "deny");
-  if (
-    params.paramsForRun.trigger === "cron" &&
-    params.paramsForRun.scheduledRuntimeAuthority &&
-    (!params.registeredNativeMcp || mode !== "allow")
-  ) {
+  if (params.paramsForRun.trigger === "cron" && (!params.registeredNativeMcp || mode !== "allow")) {
     logPluginElicitationDecline("scheduled_authority_non_interactive", params.requestParams);
+    params.recordPolicyRefusal(
+      "OpenClaw declined this request because saved automations cannot request interactive Codex plugin or app approval. Run the action in a chat to review it.",
+    );
     return createCodexElicitationResponse("decline");
   }
   const meta = isJsonObject(params.requestParams._meta) ? params.requestParams._meta : {};
   if (mode === "deny" && !isCodexConnectorApprovalElicitation(params.requestParams, meta)) {
     logPluginElicitationDecline("destructive_actions_disabled", params.requestParams);
+    params.recordPolicyRefusal(
+      "OpenClaw declined this request because the plugin policy disallows destructive actions.",
+    );
     return createCodexElicitationResponse("decline");
   }
   const approvalPrompt = readApprovalElicitation(params.requestParams, {

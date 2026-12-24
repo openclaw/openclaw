@@ -20,7 +20,7 @@ Codex turns get OpenClaw's instructions as Codex developer instructions. Codex's
 
 ### Side questions
 
-`/btw` runs in a temporary copy of the thread, so the main session's usage and context don't change. It keeps the thread's native tools and has a ten-minute limit. Its token use appears in reply usage hooks and, with diagnostics, in `model.usage` events. See [BTW side questions](/tools/btw).
+`/btw` runs in a temporary copy of the thread, so the main session's usage and context don't change. It keeps the thread's native tools within current permissions and has a ten-minute limit. Disabling a native plugin or hosted app also removes its access from the next side question. Newly enabled apps require a normal turn before a side question can use them. Its token use appears in reply usage hooks and, with diagnostics, in `model.usage` events. See [BTW side questions](/tools/btw).
 
 ### GitHub credentials
 

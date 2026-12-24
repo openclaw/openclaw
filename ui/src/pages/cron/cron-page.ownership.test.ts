@@ -45,6 +45,30 @@ it.each([true, false, undefined])(
   },
 );
 
+it.each([true, false])(
+  "shows account recovery for an eligible member owner (%s)",
+  async (eligible) => {
+    const job = scheduledJob("member-owned", {
+      configRevision: "reviewed-revision",
+      ownerProfileId: "alice",
+      canManage: true,
+      canUseOwnAccount: eligible,
+    });
+    const request = cronRpc({ "cron.list": () => cronListResponse([job]), "cron.get": () => job });
+    const { page } = await mountOwner(request, "alice", 1, ["operator.read", "operator.write"]);
+    page.selectJob(job);
+    await page.settle();
+    page.querySelector<HTMLButtonElement>('[data-test-id="cron-edit"]')!.click();
+    await page.settle();
+    expect(page.querySelector('[data-test-id="cron-save-own-account"]') !== null).toBe(eligible);
+    if (eligible) {
+      const help = page.querySelector(".cron-account-save")?.textContent;
+      expect(help).toContain("Future runs use your account and permissions.");
+      expect(help).not.toContain("You’ll own this automation.");
+    }
+  },
+);
+
 it("refreshes account eligibility after a toggle and a same-revision viewer change", async () => {
   const initial = scheduledJob("eligibility", {
     ownerProfileId: "alice",
@@ -1150,6 +1174,8 @@ it.each(["verified", "unavailable"])(
 );
 
 it.each([
+  ["every", "agentTurn", true],
+  ["every", "agentTurn", false],
   ["on-exit", "agentTurn", false],
   ["stream", "agentTurn", false],
   ["on-exit", "systemEvent", false],
@@ -1169,7 +1195,9 @@ it.each([
             streamExecutionHost: "gateway",
             state: { streamRestartExhausted: true },
           }
-        : { schedule: { kind: "on-exit", command: "fixture" } }),
+        : kind === "on-exit"
+          ? { schedule: { kind, command: "fixture" } }
+          : { schedule: { kind, everyMs: 86_400_000 } }),
       ...(payload === "systemEvent"
         ? {
             sessionTarget: "main" as const,
@@ -1177,10 +1205,9 @@ it.each([
           }
         : {}),
     });
-    const labelOnly = !admin;
     const saved = {
       ...job,
-      ...(labelOnly ? { displayName: "Renamed" } : { name: "Renamed" }),
+      displayName: "Renamed",
       configRevision: "saved",
     };
     let current = job;
@@ -1206,30 +1233,28 @@ it.each([
     page.selectJob(saved, undefined, true);
     await page.settle();
     expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe("Renamed");
-    expect(patch).toHaveProperty(labelOnly ? "patch.displayName" : "patch.name", "Renamed");
-    if (labelOnly) {
-      expect(patch).not.toHaveProperty("patch.name");
-      page.patchForm({ name: kind === "stream" ? job.name : "  " });
-      if (kind === "stream") {
-        gateway.emitSnapshot({ hello: operatorHello(["operator.admin"]) });
-        await page.settle();
-      }
-      page.submitForm();
-      await waitForCronPage(() =>
-        expect(request).toHaveBeenCalledWith("cron.update", {
-          id: job.id,
-          expectedConfigRevision: "saved",
-          patch: expect.objectContaining({ displayName: null }),
-        }),
-      );
-      const cleared = request.mock.calls.filter(([method]) => method === "cron.update")[1]?.[1];
-      expect(JSON.stringify(cleared)).toContain('"displayName":null');
-      expect(cleared).not.toHaveProperty("patch.name");
-      await waitForCronPage(() => expect(page.cron.cronEditingJob?.configRevision).toBe("cleared"));
-      page.selectJob(current, undefined, true);
+    expect(patch).toHaveProperty("patch.displayName", "Renamed");
+    expect(patch).not.toHaveProperty("patch.name");
+    page.patchForm({ name: kind === "stream" ? job.name : "  " });
+    if (kind === "stream") {
+      gateway.emitSnapshot({ hello: operatorHello(["operator.admin"]) });
       await page.settle();
-      expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe(job.name);
     }
+    page.submitForm();
+    await waitForCronPage(() =>
+      expect(request).toHaveBeenCalledWith("cron.update", {
+        id: job.id,
+        expectedConfigRevision: "saved",
+        patch: expect.objectContaining({ displayName: null }),
+      }),
+    );
+    const cleared = request.mock.calls.filter(([method]) => method === "cron.update")[1]?.[1];
+    expect(JSON.stringify(cleared)).toContain('"displayName":null');
+    expect(cleared).not.toHaveProperty("patch.name");
+    await waitForCronPage(() => expect(page.cron.cronEditingJob?.configRevision).toBe("cleared"));
+    page.selectJob(current, undefined, true);
+    await page.settle();
+    expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe(job.name);
     expect(patch).not.toHaveProperty("patch.enabled");
     expect(patch).not.toHaveProperty("patch.payload");
     expect(patch).not.toHaveProperty("patch.delivery");
@@ -1276,7 +1301,6 @@ it.each(["edited", "unchanged", "systemEvent"])(
         expectedConfigRevision: "initial",
         patch: {
           ownerProfileId: "gateway-owner",
-          name: job.name,
           description: "",
           failureAlert: false,
         },

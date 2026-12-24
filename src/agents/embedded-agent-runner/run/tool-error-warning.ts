@@ -81,7 +81,10 @@ function buildFailureWarning(params: {
     return `⚠️ ${toolLabel} failed (${reason})${errorSuffix}.`;
   }
 
-  const includeError = includeDetails || params.lastToolError.errorCode === "approval_timeout";
+  const includeError =
+    includeDetails ||
+    params.lastToolError.errorCode === "approval_timeout" ||
+    params.lastToolError.errorCode === "approval_policy_refusal";
   const errorSuffix =
     includeError && params.lastToolError.error
       ? `: ${params.lastToolError.error}`

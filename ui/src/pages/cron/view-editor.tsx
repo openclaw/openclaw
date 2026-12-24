@@ -7,6 +7,7 @@ import { MarkdownHtml } from "../../components/solid/markdown-html.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { listSelectableAgents, normalizeAgentLabel } from "../../lib/agents/display.ts";
+import { profileDirectory } from "../../lib/profile-directory.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { CronScratchEditor } from "./scratch-editor.tsx";
@@ -113,6 +114,19 @@ export function EditorActions(props: EditorProps & { onCancel: () => void }) {
 export function Editor(props: EditorProps & { phoneLayout: boolean; selectedJob?: CronJob }) {
   const { payloadLocked, isAgentTurn, supportsAnnounce, selectedDeliveryMode } =
     payloadFacts(props);
+  const alreadyOwnsJob = () => {
+    const owner = props.selectedJob?.ownerProfileId;
+    const gateway = props.gateway;
+    return (
+      props.canCreate === false ||
+      Boolean(
+        owner &&
+        gateway &&
+        gateway.snapshot.selfUser?.identity?.id ===
+          (profileDirectory(gateway).get(owner)?.id ?? owner),
+      )
+    );
+  };
   const { blockingFields, blockedByValidation } = createSubmitState(props);
   const formDisabled = () => props.busy || !props.canManage;
   const editableJob = () => (props.phoneLayout && props.canManage ? props.selectedJob : undefined);
@@ -197,7 +211,13 @@ export function Editor(props: EditorProps & { phoneLayout: boolean; selectedJob?
           <div class="settings-group cron-editor-card">
             <div class="settings-row settings-row--stacked-on-narrow cron-account-save">
               <div class="settings-row__text">
-                <span class="settings-row__desc">{t("cron.form.saveUsingOwnAccountHelp")}</span>
+                <span class="settings-row__desc">
+                  {t(
+                    alreadyOwnsJob()
+                      ? "cron.form.saveUsingCurrentOwnerAccountHelp"
+                      : "cron.form.saveUsingOwnAccountHelp",
+                  )}
+                </span>
               </div>
               <div class="settings-row__control">
                 <button
