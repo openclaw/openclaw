@@ -802,21 +802,21 @@ function readAcceptedPropertyValue(
   persist: "always" | "session" | undefined,
   persistHintsMode: "legacy" | "explicit",
 ): JsonValue | undefined {
-  if (
-    outcome === "approved-once" &&
-    (!/^(approve|approval|allow|accept|decision)$/i.test(property.name) || isPersistField(property))
-  ) {
+  const oneTime = outcome === "approved-once";
+  if (oneTime && !/^(approve|approval|allow|accept|decision)$/i.test(property.name)) {
     return undefined;
   }
   if (isApprovalField(property)) {
+    const persistenceField = isPersistField(property);
     if (readNonBlankString(property.schema.type) === "boolean") {
-      return true;
+      return oneTime && persistenceField ? undefined : true;
     }
     const options = readEnumOptions(property.schema);
     const choice =
       (outcome === "approved-session"
         ? options.find((option) => isPersistentApprovalOption(option, persist))
-        : undefined) ?? options.find(isOneTimeApprovalOption);
+        : undefined) ??
+      options.find((option) => isOneTimeApprovalOption(option, oneTime && persistenceField));
     return choice?.value;
   }
   if (!isPersistField(property)) {
@@ -841,7 +841,7 @@ function isApprovalField(property: ApprovalPropertyContext): boolean {
 
 function isPersistField(property: ApprovalPropertyContext): boolean {
   const haystack = propertyText(property).toLowerCase();
-  return /\b(persist|persistent|permanent|remember|session|always|scope)\b|\bfuture (?:calls|requests|actions|operations)\b|\bdon't ask (?:me )?again\b/.test(
+  return /\b(persist|persistent|permanent|permanently|remember|session|always|scope|future|subsequent|ongoing|forever|unlimited|duration|later)\b|\b(?:all|every) (?:tool )?(?:calls?|requests?|actions?|operations?|time)\b|\bdon't ask (?:me )?again\b/.test(
     haystack,
   );
 }
@@ -914,18 +914,23 @@ function readEnumOptions(schema: JsonObject): Array<{ value: string; label: stri
   return [];
 }
 
-function isOneTimeApprovalOption(option: { value: string; label: string }): boolean {
+function isOneTimeApprovalOption(
+  option: { value: string; label: string },
+  requireExplicitScope: boolean,
+): boolean {
   const oneTime =
     /^(?:(?:allow|approve|accept|yes|continue|proceed|true)(?: (?:once|one time|(?:only )?(?:for )?this (?:time|call|tool call|request|action|operation)))?|once|one time)$/;
-  return [option.value, option.label].every((text) =>
-    oneTime.test(
-      text
-        .trim()
-        .replace(/([a-z])([A-Z])/g, "$1 $2")
-        .replace(/[_-]+/g, " ")
-        .toLowerCase(),
-    ),
-  );
+  return [option.value, option.label].every((text) => {
+    const normalized = text
+      .trim()
+      .replace(/([a-z])([A-Z])/g, "$1 $2")
+      .replace(/[_-]+/g, " ")
+      .toLowerCase();
+    return (
+      oneTime.test(normalized) &&
+      (!requireExplicitScope || /\b(once|one time|this)\b/.test(normalized))
+    );
+  });
 }
 
 function isPersistentApprovalOption(

@@ -362,10 +362,32 @@ describe("Codex app-server elicitation bridge", () => {
       content: undefined,
     },
     {
-      name: "approval of future calls",
-      schema: objectSchema({ approve: { type: "boolean", title: "Allow future calls" } }, [
+      name: "approval of future tool calls",
+      schema: objectSchema({ approve: { type: "boolean", title: "Allow future tool calls" } }, [
         "approve",
       ]),
+      content: undefined,
+    },
+    {
+      name: "explicit one-time choice in a mixed-scope field",
+      schema: objectSchema(
+        {
+          decision: {
+            type: "string",
+            title: "Approval scope",
+            enum: ["Allow always", "Allow once", "Deny"],
+          },
+        },
+        ["decision"],
+      ),
+      content: { decision: "Allow once" },
+    },
+    {
+      name: "only generic affirmation on a persistence field",
+      schema: objectSchema(
+        { decision: { type: "string", title: "Remember approval", enum: ["Yes", "No"] } },
+        ["decision"],
+      ),
       content: undefined,
     },
     {
