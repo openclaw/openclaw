@@ -1540,7 +1540,7 @@ it.skipIf(!connection)(
         directoryPrefix: prefix,
         assertCurrent() {},
       };
-      const reclaim = (signal: AbortSignal) =>
+      const reclaim = (signal?: AbortSignal) =>
         prunePostgresSchemaCaptures(
           { database: { engine: "postgres", postgres: { connection: url.toString() } } },
           { ...prune, signal, warn },
@@ -1578,6 +1578,9 @@ it.skipIf(!connection)(
       expect(await schemaExists(admin, schemas.manual)).toBe(true);
       warn.mockClear();
       await expect(reclaim(new AbortController().signal)).resolves.toEqual([schemas.manual]);
+      expect(warn).toHaveBeenCalledTimes(2);
+      warn.mockClear();
+      await expect(reclaim()).resolves.toEqual([]);
       expect(warn).toHaveBeenCalledTimes(2);
       expect(await fs.readFile(manifest, "utf8")).toBe("retained");
       expect(await schemaExists(admin, schemas.staged)).toBe(true);

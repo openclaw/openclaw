@@ -26,13 +26,14 @@ export async function withPostgresConnection<T>(
     ...connectionOptions,
   });
   client.on("error", () => undefined);
-  const control = signal
-    ? new Client({
-        connectionString: input.connection,
-        connectionTimeoutMillis: 3000,
-        query_timeout: 3000,
-      })
-    : undefined;
+  const control =
+    signal || onSingleConnection
+      ? new Client({
+          connectionString: input.connection,
+          connectionTimeoutMillis: 3000,
+          query_timeout: 3000,
+        })
+      : undefined;
   control?.on("error", () => undefined);
   type Backend = { pid: number; started: string };
   let backend: Backend | undefined;
@@ -71,12 +72,12 @@ export async function withPostgresConnection<T>(
   try {
     await racePromiseWithAbortSignal(() => client.connect(), signal);
     signal?.throwIfAborted();
-    if (control && signal) {
+    if (control) {
       const result = await client.query<Backend>(
         "SELECT pid, backend_start::text AS started, set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false) FROM pg_stat_activity WHERE pid = pg_backend_pid()",
         [`${POSTGRES_LOCK_TIMEOUT_MS}ms`, `${POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS}ms`],
       );
-      signal.throwIfAborted();
+      signal?.throwIfAborted();
       const work = result.rows[0];
       if (!work) {
         throw new DatabasePortDataError("Cannot identify the PostgreSQL backend for cancellation.");
@@ -84,12 +85,12 @@ export async function withPostgresConnection<T>(
       try {
         await racePromiseWithAbortSignal(async () => {
           await control.connect();
-          signal.throwIfAborted();
+          signal?.throwIfAborted();
           await control.query("SELECT 1");
         }, signal);
         backend = work;
       } catch (error) {
-        signal.throwIfAborted();
+        signal?.throwIfAborted();
         if (!onSingleConnection) {
           throw error;
         }
@@ -97,7 +98,7 @@ export async function withPostgresConnection<T>(
         singleConnection = true;
         onSingleConnection();
       }
-      signal.throwIfAborted();
+      signal?.throwIfAborted();
     }
     const result = await run(client);
     signal?.throwIfAborted();
