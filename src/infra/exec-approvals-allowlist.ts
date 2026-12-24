@@ -241,6 +241,7 @@ type ExecAllowlistContext = {
   remotePaths?: "caller" | "node";
   preparedPatterns?: readonly AllowAlwaysPattern[];
   windowsPosixParent?: boolean;
+  windowsNativeArgv?: boolean;
 };
 
 function normalizeSkillBinResolvedPath(value: string | undefined): string | null {
@@ -854,7 +855,7 @@ async function evaluateShellWrapperInlineCommand(params: {
   for (const group of analysis.chains ?? [analysis.segments]) {
     const result = await evaluateSegments(
       group,
-      { ...params.context, windowsPosixParent: params.posix },
+      { ...params.context, windowsPosixParent: params.posix, windowsNativeArgv: false },
       params.inlineDepth,
     );
     if (!result.allowlistSatisfied) {
@@ -1268,7 +1269,13 @@ async function isTrustedSystemExecutable(
 
 type ShellScriptContext = Pick<
   ExecAllowlistContext,
-  "cwd" | "env" | "platform" | "enforcePlannedArgv" | "transportArgv" | "windowsPosixParent"
+  | "cwd"
+  | "env"
+  | "platform"
+  | "enforcePlannedArgv"
+  | "transportArgv"
+  | "windowsPosixParent"
+  | "windowsNativeArgv"
 >;
 
 async function matchRetainedShellLaunchers(
@@ -1361,6 +1368,7 @@ async function resolveShellScriptCandidate(
   const nativeWindowsEntry =
     posix &&
     isWindowsPlatform(context.platform ?? process.platform) &&
+    !context.windowsNativeArgv &&
     !(
       context.windowsPosixParent &&
       source.argv[0] === interpreter?.rawExecutable &&
@@ -1716,6 +1724,7 @@ export async function evaluateShellAllowlistWithAuthorization(
     const evaluation = await evaluateExecAllowlist({
       ...params,
       analysis,
+      windowsNativeArgv: windows && params.enforcePlannedArgv === true && !params.transportArgv,
       allowlist: shellGrant ? (exact ? [exact] : []) : params.allowlist,
       shellGrant,
       allowShellBuiltins: windows,

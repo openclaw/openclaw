@@ -140,6 +140,17 @@ it("uses POSIX literal words when installed Git Bash delegates an inline grant",
         ).toBe(word === "ok");
         expect(
           (
+            await evaluateShellAllowlistWithAuthorization({
+              ...context,
+              command: `& ${inner.map((arg) => `"${arg}"`).join(" ")}`,
+              enforcePlannedArgv: true,
+              allowlist: [scriptRule],
+            })
+          ).allowlistSatisfied,
+          JSON.stringify(inner),
+        ).toBe(true);
+        expect(
+          (
             await evaluateExecAllowlist({
               ...context,
               analysis: direct,
