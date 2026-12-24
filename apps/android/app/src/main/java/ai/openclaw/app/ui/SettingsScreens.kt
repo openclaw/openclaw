@@ -126,6 +126,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
@@ -2241,6 +2242,7 @@ private fun AppearanceSettingsScreen(
   val themeMode by viewModel.appearanceThemeMode.collectAsState()
   val themeFamily by viewModel.appearanceThemeFamily.collectAsState()
   val accentArgb by viewModel.appearanceAccentArgb.collectAsState()
+  val chatEnterSends by viewModel.chatEnterSends.collectAsState()
   val context = LocalContext.current
   var appLanguage by remember { mutableStateOf(currentAppLanguage()) }
   val systemLanguageTag = currentSystemLanguageTag(context)
@@ -2308,6 +2310,18 @@ private fun AppearanceSettingsScreen(
         optionLabel = { "${it.percent}%" },
       )
     }
+    SettingsTogglePanel(
+      rows =
+        listOf(
+          SettingsToggleRow(
+            nativeString("Enter Sends"),
+            nativeString("On-screen keyboards and voice input send the chat message instead of adding a new line."),
+            Icons.AutoMirrored.Filled.Send,
+            chatEnterSends,
+            viewModel::setChatEnterSends,
+          ),
+        ),
+    )
     ClawPanel(
       modifier = Modifier.selectableGroup(),
       verticalArrangement = Arrangement.spacedBy(4.dp),
