@@ -13753,6 +13753,7 @@
 ["usage.breakdown.cacheWrite","Cache write","Ghi bộ nhớ đệm","2026-11-04T16:55:25.856Z"]
 ["usage.breakdown.costByType","Cost by type","Chi phí theo loại","2026-11-04T16:55:25.856Z"]
 ["usage.breakdown.input","Input","Đầu Vào","2026-09-04T10:31:57.715Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","Chi phí đã biết theo loại","2026-12-24T10:27:53.978Z"]
 ["usage.breakdown.output","Output","Đầu Ra","2026-09-04T10:31:57.715Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","Token theo loại","2026-11-04T16:55:25.856Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","Dữ liệu sử dụng có thể chưa đầy đủ. Đã tạm dừng kiểm tra tự động; chọn Làm mới để kiểm tra lại.","2026-09-04T10:31:50.256Z"]

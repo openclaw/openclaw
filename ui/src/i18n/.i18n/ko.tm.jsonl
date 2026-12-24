@@ -13733,6 +13733,7 @@
 ["usage.breakdown.cacheWrite","Cache write","캐시 쓰기","2026-11-04T16:24:12.650Z"]
 ["usage.breakdown.costByType","Cost by type","유형별 비용","2026-11-04T16:24:12.650Z"]
 ["usage.breakdown.input","Input","입력","2026-09-04T08:12:21.064Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","유형별 확인된 비용","2026-12-24T10:27:42.126Z"]
 ["usage.breakdown.output","Output","출력","2026-09-04T08:12:21.064Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","유형별 토큰","2026-11-04T16:24:12.650Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","사용량 데이터가 불완전할 수 있습니다. 자동 확인이 일시 중지되었습니다; 다시 확인하려면 새로고침을 선택하세요.","2026-09-04T08:12:14.470Z"]

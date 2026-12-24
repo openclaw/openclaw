@@ -13746,6 +13746,7 @@
 ["usage.breakdown.cacheWrite","Cache write","快取寫入","2026-11-04T16:16:18.216Z"]
 ["usage.breakdown.costByType","Cost by type","依類型統計費用","2026-11-04T16:16:18.216Z"]
 ["usage.breakdown.input","Input","輸入","2026-09-04T07:29:17.059Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","依類型分類的已知費用","2026-12-24T10:27:36.851Z"]
 ["usage.breakdown.output","Output","輸出","2026-09-04T07:29:17.059Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","依類型統計詞元","2026-11-04T16:16:18.216Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","用量資料可能不完整。 自動檢查已暫停; 請選取「重新整理」以再次檢查。","2026-09-04T07:29:10.334Z"]

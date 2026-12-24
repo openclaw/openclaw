@@ -13817,6 +13817,7 @@
 ["usage.breakdown.cacheWrite","Cache write","Escriptura a la memòria cau","2026-11-04T17:05:39.933Z"]
 ["usage.breakdown.costByType","Cost by type","Cost per tipus","2026-11-04T17:05:39.933Z"]
 ["usage.breakdown.input","Input","Entrada","2026-10-31T20:57:51.660Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","Cost conegut per tipus","2026-12-24T10:28:01.745Z"]
 ["usage.breakdown.output","Output","Sortida","2026-10-31T20:57:51.660Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","Tokens per tipus","2026-11-04T17:05:39.933Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","Les dades d'ús poden ser incompletes. Les comprovacions automàtiques estan en pausa; selecciona Actualitza per tornar-ho a comprovar.","2026-10-31T20:57:48.021Z"]

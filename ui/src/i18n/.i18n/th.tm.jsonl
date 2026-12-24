@@ -13755,6 +13755,7 @@
 ["usage.breakdown.cacheWrite","Cache write","การเขียนแคช","2026-11-04T16:47:34.588Z"]
 ["usage.breakdown.costByType","Cost by type","ค่าใช้จ่ายตามประเภท","2026-11-04T16:47:34.588Z"]
 ["usage.breakdown.input","Input","ข้อมูลขาเข้า","2026-09-04T09:54:13.185Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","ค่าใช้จ่ายที่ทราบแยกตามประเภท","2026-12-24T10:27:52.073Z"]
 ["usage.breakdown.output","Output","ข้อมูลขาออก","2026-09-04T09:54:13.185Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","โทเคนตามประเภท","2026-11-04T16:47:34.588Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","ข้อมูลการใช้งานอาจไม่ครบถ้วน. การตรวจสอบอัตโนมัติหยุดชั่วคราว; เลือกรีเฟรชเพื่อตรวจสอบอีกครั้ง.","2026-09-04T09:54:06.037Z"]

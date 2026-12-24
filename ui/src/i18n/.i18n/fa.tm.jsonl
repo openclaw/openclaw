@@ -13743,6 +13743,7 @@
 ["usage.breakdown.cacheWrite","Cache write","نوشتن در حافظهٔ نهان","2026-11-04T16:56:11.335Z"]
 ["usage.breakdown.costByType","Cost by type","هزینه به تفکیک نوع","2026-11-04T16:56:11.335Z"]
 ["usage.breakdown.input","Input","ورودی","2026-09-04T10:41:22.080Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","هزینهٔ مشخص به تفکیک نوع","2026-12-24T10:27:59.060Z"]
 ["usage.breakdown.output","Output","خروجی","2026-09-04T10:41:22.080Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","توکن‌ها به تفکیک نوع","2026-11-04T16:56:11.335Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","داده‌های مصرف ممکن است ناقص باشند. بررسی‌های خودکار متوقف شده‌اند؛ برای بررسی مجدد، تازه‌سازی را انتخاب کنید.","2026-09-04T10:41:15.260Z"]

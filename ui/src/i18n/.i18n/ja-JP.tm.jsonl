@@ -13760,6 +13760,7 @@
 ["usage.breakdown.cacheWrite","Cache write","キャッシュ書き込み","2026-11-04T16:26:05.549Z"]
 ["usage.breakdown.costByType","Cost by type","種類別のコスト","2026-11-04T16:26:05.549Z"]
 ["usage.breakdown.input","Input","入力","2026-09-04T08:14:19.354Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","種類別の確定コスト","2026-12-24T10:27:41.115Z"]
 ["usage.breakdown.output","Output","出力","2026-09-04T08:14:19.354Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","種類別のトークン数","2026-11-04T16:26:05.549Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","使用状況データが不完全な可能性があります。自動確認は一時停止中です。再確認するには「更新」を選択してください。","2026-09-04T08:14:12.418Z"]

@@ -13759,6 +13759,7 @@
 ["usage.breakdown.cacheWrite","Cache write","Запись в кэш","2026-11-04T16:57:33.111Z"]
 ["usage.breakdown.costByType","Cost by type","Затраты по типам","2026-11-04T16:57:33.111Z"]
 ["usage.breakdown.input","Input","Ввод","2026-09-04T10:45:23.371Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","Известная стоимость по типам","2026-12-24T10:27:59.911Z"]
 ["usage.breakdown.output","Output","Вывод","2026-09-04T10:45:23.371Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","Токены по типам","2026-11-04T16:57:33.111Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","Данные об использовании могут быть неполными. Автоматические проверки приостановлены; нажмите «Обновить», чтобы проверить снова.","2026-09-04T10:45:16.492Z"]

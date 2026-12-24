@@ -13713,6 +13713,7 @@
 ["usage.breakdown.cacheWrite","Cache write","Önbelleğe yazma","2026-11-04T16:35:31.072Z"]
 ["usage.breakdown.costByType","Cost by type","Türe göre maliyet","2026-11-04T16:35:31.072Z"]
 ["usage.breakdown.input","Input","Girdi","2026-09-04T09:01:59.381Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","Türe göre bilinen maliyet","2026-12-24T10:27:47.681Z"]
 ["usage.breakdown.output","Output","Çıktı","2026-09-04T09:01:59.381Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","Türe göre token sayısı","2026-11-04T16:35:31.072Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","Kullanım verileri eksik olabilir. Otomatik kontroller duraklatıldı; tekrar kontrol etmek için Yenile'yi seçin.","2026-09-04T09:01:52.371Z"]

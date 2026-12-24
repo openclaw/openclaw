@@ -13769,6 +13769,7 @@
 ["usage.breakdown.cacheWrite","Cache write","कैश लेखन","2026-11-04T16:35:27.427Z"]
 ["usage.breakdown.costByType","Cost by type","प्रकार के अनुसार लागत","2026-11-04T16:35:27.427Z"]
 ["usage.breakdown.input","Input","इनपुट","2026-09-04T08:58:39.242Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","प्रकार के अनुसार ज्ञात लागत","2026-12-24T10:27:44.090Z"]
 ["usage.breakdown.output","Output","आउटपुट","2026-09-04T08:58:39.242Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","प्रकार के अनुसार टोकन","2026-11-04T16:35:27.427Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","उपयोग डेटा अधूरा हो सकता है. स्वचालित जाँच रोकी गई है; फिर से जाँचने के लिए रीफ़्रेश करें चुनें.","2026-09-04T08:58:31.538Z"]

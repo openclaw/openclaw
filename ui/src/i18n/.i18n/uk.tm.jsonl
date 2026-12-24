@@ -13747,6 +13747,7 @@
 ["usage.breakdown.cacheWrite","Cache write","Запис у кеш","2026-11-04T16:44:46.388Z"]
 ["usage.breakdown.costByType","Cost by type","Витрати за типом","2026-11-04T16:44:46.388Z"]
 ["usage.breakdown.input","Input","Введення","2026-09-04T09:48:07.587Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","Відома вартість за типом","2026-12-24T10:27:48.818Z"]
 ["usage.breakdown.output","Output","Виведення","2026-09-04T09:48:07.587Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","Токени за типом","2026-11-04T16:44:46.388Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","Дані про використання можуть бути неповними. Автоматичні перевірки призупинено; виберіть Оновити, щоб перевірити ще раз.","2026-09-04T09:48:00.121Z"]

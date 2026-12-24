@@ -13757,6 +13757,7 @@
 ["usage.breakdown.cacheWrite","Cache write","الكتابة إلى ذاكرة التخزين المؤقت","2026-11-04T16:34:07.330Z"]
 ["usage.breakdown.costByType","Cost by type","التكلفة حسب النوع","2026-11-04T16:34:07.330Z"]
 ["usage.breakdown.input","Input","الإدخال","2026-09-04T08:58:13.212Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","التكلفة المعروفة حسب النوع","2026-12-24T10:27:45.178Z"]
 ["usage.breakdown.output","Output","الإخراج","2026-09-04T08:58:13.212Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","الرموز حسب النوع","2026-11-04T16:34:07.330Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","قد تكون بيانات الاستخدام غير مكتملة. عمليات التحقق التلقائية متوقفة مؤقتًا؛ اختر تحديث للتحقق مرة أخرى.","2026-09-04T08:58:06.461Z"]

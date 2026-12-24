@@ -13724,6 +13724,7 @@
 ["usage.breakdown.cacheWrite","Cache write","Penulisan cache","2026-11-04T16:44:58.215Z"]
 ["usage.breakdown.costByType","Cost by type","Biaya berdasarkan jenis","2026-11-04T16:44:58.215Z"]
 ["usage.breakdown.input","Input","Masukan","2026-09-04T09:44:14.812Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","Biaya yang diketahui menurut jenis","2026-12-24T10:27:49.872Z"]
 ["usage.breakdown.output","Output","Keluaran","2026-09-04T09:44:14.812Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","Token berdasarkan jenis","2026-11-04T16:44:58.215Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","Data penggunaan mungkin tidak lengkap. Pemeriksaan otomatis dijeda; pilih Muat Ulang untuk memeriksa lagi.","2026-09-04T09:44:07.787Z"]

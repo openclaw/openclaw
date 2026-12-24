@@ -13733,6 +13733,7 @@
 ["usage.breakdown.cacheWrite","Cache write","Écriture dans le cache","2026-11-04T16:27:00.280Z"]
 ["usage.breakdown.costByType","Cost by type","Coût par type","2026-11-04T16:27:00.280Z"]
 ["usage.breakdown.input","Input","Entrée","2026-09-04T08:14:56.057Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","Coût connu par type","2026-12-24T10:27:43.163Z"]
 ["usage.breakdown.output","Output","Sortie","2026-09-04T08:14:56.057Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","Jetons par type","2026-11-04T16:27:00.280Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","Les données d’utilisation peuvent être incomplètes. Vérifications automatiques en pause ; sélectionnez Actualiser pour vérifier à nouveau.","2026-09-04T08:14:49.482Z"]

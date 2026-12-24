@@ -13716,6 +13716,7 @@
 ["usage.breakdown.cacheWrite","Cache write","Schrijven naar cache","2026-11-04T16:54:46.192Z"]
 ["usage.breakdown.costByType","Cost by type","Kosten per type","2026-11-04T16:54:46.192Z"]
 ["usage.breakdown.input","Input","Invoer","2026-09-04T10:36:58.938Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","Bekende kosten per type","2026-12-24T10:27:54.802Z"]
 ["usage.breakdown.output","Output","Uitvoer","2026-09-04T10:36:58.938Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","Tokens per type","2026-11-04T16:54:46.192Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","Gebruiksgegevens zijn mogelijk onvolledig. Automatische controles zijn gepauzeerd; selecteer Vernieuwen om opnieuw te controleren.","2026-09-04T10:36:52.562Z"]

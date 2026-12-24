@@ -13797,6 +13797,7 @@
 ["usage.breakdown.cacheWrite","Cache write","Cacheskrivning","2026-11-04T17:04:42.402Z"]
 ["usage.breakdown.costByType","Cost by type","Kostnad efter typ","2026-11-04T17:04:42.402Z"]
 ["usage.breakdown.input","Input","Indata","2026-10-19T23:49:32.423Z","templatesDraft.input"]
+["usage.breakdown.knownCostByType","Known cost by type","Känd kostnad per typ","2026-12-24T10:28:00.801Z"]
 ["usage.breakdown.output","Output","Utdata","2026-10-19T23:49:32.423Z","templatesDraft.output"]
 ["usage.breakdown.tokensByType","Tokens by type","Token efter typ","2026-11-04T17:04:42.402Z"]
 ["usage.cacheStatus.paused","Usage data may be incomplete. Automatic checks paused; select Refresh to check again.","Användningsdata kan vara ofullständiga. Automatiska kontroller har pausats. Välj Uppdatera för att kontrollera igen.","2026-10-19T23:49:26.321Z"]
