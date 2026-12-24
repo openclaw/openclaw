@@ -138,6 +138,49 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
+  it("keeps the scheduled reply receipt pending until ClawHub has resolved the offer", async () => {
+    const gate = createLookupGate();
+    const order: string[] = [];
+    clawhub.detail.mockImplementationOnce(async () => {
+      order.push("lookup");
+      gate.entered.resolve();
+      await gate.release.promise;
+      return {
+        packageName: "@maker/calendar",
+        displayName: "Calendar",
+        family: "code-plugin",
+        isOfficial: true,
+        categories: [],
+      };
+    });
+    const deliveryAttempt = {
+      prepare: async () => {
+        order.push("admit");
+      },
+      beforeAttempt: async () => {
+        order.push("receipt");
+      },
+      assertCurrent: () => {},
+    };
+    const send = runMessageAction({
+      cfg: {},
+      action: "send",
+      sessionKey: "agent:main:otherchat:direct:123",
+      sourceReplyDeliveryMode: "message_tool_only",
+      toolContext: { currentChannelProvider: "otherchat", currentChannelId: "channel:123" },
+      messageActionAuthorization: {
+        deliveryAttempt,
+        scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
+      },
+      params: { clawhub: { plugin: "@maker/calendar" } },
+    });
+    await Promise.race([gate.entered.promise, send]);
+    const pending = [...order];
+    gate.release.resolve();
+    await expect(send).resolves.toMatchObject({ handledBy: "internal-source" });
+    expect(pending).toEqual(["admit", "lookup"]);
+    expect(order).toEqual(["admit", "lookup", "receipt"]);
+  });
   it.each(["route", "delivery", "source reply"] as const)(
     "checks %s admission before a channel ClawHub lookup",
     async (gate) => {

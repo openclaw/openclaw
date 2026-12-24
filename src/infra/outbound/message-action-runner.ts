@@ -337,7 +337,7 @@ async function handleInternalSourceReplySendAction(
     | undefined;
   if (params.clawhub !== undefined) {
     if (!dryRun) {
-      await beforeMessageDeliveryAttempt(input);
+      await beforeMessageDeliveryAttempt(input, "lookup");
     }
     recommendations = await resolveClawHubReply(
       input,
@@ -440,8 +440,8 @@ async function handleInternalSourceReplySendAction(
   const sourceReplyMessage = sourceReplyPayload.text ?? sourceReply.message;
   const idempotencyKey = normalizeOptionalString(params.idempotencyKey);
   let persistedTranscriptOwner = false;
-  if (!dryRun && !recommendations) {
-    await beforeMessageDeliveryAttempt(input);
+  if (!dryRun) {
+    await beforeMessageDeliveryAttempt(input, recommendations ? "after-lookup" : "send");
   }
   if (!dryRun && input.sessionId) {
     const sessionKey = input.sourceReplySessionKey;
@@ -731,7 +731,7 @@ export async function runMessageAction(
         input.abortSignal,
       );
       if (!context.dryRun && !isFencedProviderReadAction(action)) {
-        await beforeMessageDeliveryAttempt(context.input);
+        await beforeMessageDeliveryAttempt(context.input, offer === undefined ? "send" : "lookup");
         if (
           context.input.messageActionAuthorization?.scheduled ||
           context.input.messageActionAuthorization?.deliveryAttempt
@@ -752,6 +752,9 @@ export async function runMessageAction(
                 offer,
                 "links",
               );
+        if (recommendations && !context.dryRun) {
+          await beforeMessageDeliveryAttempt(context.input, "after-lookup");
+        }
         return executeMessageSend(context, recommendations?.notice ?? recommendations?.text);
       }
       if (action === "poll") {
