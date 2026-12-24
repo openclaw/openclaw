@@ -598,6 +598,11 @@ async function assertPreserved(saved, retainedIds = []) {
     assert(row, "Private runtime registration disappeared");
     assert.equal(row.sessionKey, old.sessionKey, "Private runtime session registration changed");
     assert.equal(row.workspaceDir, old.workspaceDir);
+    assert.equal(
+      row.workspaceSource,
+      old.workspaceSource,
+      "Private runtime workspace source changed",
+    );
     if (old.workspaceSource === "managed-worktree") {
       const marker = workspaceMarker(old);
       assert((await fs.lstat(marker)).isFile(), "Managed workspace marker changed type");

@@ -70,13 +70,15 @@ it("counts health responses only after receiving their complete bodies", async (
   try {
     await once(worker, "message");
     await request;
+    await once(server, "request");
     const completed = once(worker, "message");
     worker.postMessage("stop", []);
     const [result] = await completed;
-    expect(result).toMatchObject({
-      type: "complete",
-      samples: [expect.objectContaining({ status: 0, error: expect.any(String) })],
-    });
+    expect(result.type).toBe("complete");
+    expect(result.samples.length).toBeGreaterThanOrEqual(2);
+    for (const sample of result.samples) {
+      expect(sample).toMatchObject({ status: 0, error: expect.any(String) });
+    }
   } finally {
     await worker.terminate();
     server.closeAllConnections();
