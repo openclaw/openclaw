@@ -63,6 +63,16 @@ export async function stageReleaseService(params: {
   ) {
     return;
   }
+  if (
+    process.platform === "linux" &&
+    !isNamedProfile(params.env) &&
+    command.managedOverrides?.launcher === "command"
+  ) {
+    const { inspectSystemdLauncherDropIn } = await import("../daemon/systemd-launcher-drop-in.js");
+    if (await inspectSystemdLauncherDropIn(params.runningRoot, params.env)) {
+      return;
+    }
+  }
   const seal = await service.readDefinitionMutationCapability?.({ env: params.env });
   if (seal?.kind === "sealed" && !isNamedProfile(params.env)) {
     return params.warn("Sealed service definition left unchanged; it starts the new release.");

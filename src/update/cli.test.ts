@@ -8,6 +8,7 @@ import * as terminal from "../cli/terminal-interactivity.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
 import * as prompts from "../commands/configure.shared.js";
 import type * as ConfigMutate from "../config/mutate.js";
+import * as systemdLauncher from "../daemon/systemd-launcher-drop-in.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
@@ -1011,6 +1012,70 @@ it("refuses --no-restart from another checkout before preparation or creating a 
   await expect(fs.stat(path.join(resolvePrefix(), "releases", ".trial"))).rejects.toThrow();
   expect(prepared).toEqual([]);
 });
+
+it.runIf(process.platform === "linux").each([
+  { json: false, yes: false, downgrade: false },
+  { json: true, yes: false, downgrade: false },
+  { json: false, yes: true, downgrade: false },
+  { json: false, yes: false, downgrade: true },
+])(
+  "updates the serving installation without an installation prompt ($json/$yes/$downgrade)",
+  async ({ json, yes, downgrade }) => {
+    const installed = path.join(home.home, "installation-a");
+    await fs.mkdir(installed);
+    await fs.writeFile(
+      path.join(installed, "package.json"),
+      JSON.stringify({ version: "2026.12.2" }),
+    );
+    packageTarget.version = "2026.12.3";
+    if (downgrade) {
+      packageTarget.version = "2026.11.1";
+      confirmDowngrade.mockResolvedValueOnce("cancelled");
+    }
+    const launcherDropIn = {
+      node: "/usr/bin/node",
+      port: 18789,
+      identity: {
+        scope: "user" as const,
+        unitName: "openclaw-gateway.service",
+        unitPath: "/home/user/.config/systemd/user/openclaw-gateway.service",
+        bus: { address: "unix:path=/run/user/1000/bus" },
+        busId: "bus",
+        managerOwner: ":1.1",
+        managerUid: 1000,
+        serviceUser: "user",
+      },
+      fingerprint: "fingerprint",
+    };
+    vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockRejectedValueOnce(
+      new installationIdentity.UpdateInstallationMismatchError(installed, "install mismatch"),
+    );
+    vi.spyOn(systemdLauncher, "inspectSystemdLauncherDropIn").mockResolvedValue(launcherDropIn);
+    await runReleaseUpdateCli({ json, yes, restart: true, runningRoot: root });
+    if (downgrade) {
+      expect(confirmDowngrade).toHaveBeenCalledWith(
+        expect.objectContaining({
+          currentVersion: "2026.12.2",
+          targetVersion: packageTarget.version,
+        }),
+      );
+      expect(prepared).toEqual([]);
+      expect(createRun).not.toHaveBeenCalled();
+    } else {
+      expect(confirmDowngrade).not.toHaveBeenCalled();
+      expect(prepared).toEqual([
+        expect.objectContaining({
+          runningRoot: installed,
+          runningVersion: "2026.12.2",
+          tag: undefined,
+          launcherDropIn,
+          expectedTargetVersion: yes ? undefined : packageTarget.version,
+        }),
+      ]);
+    }
+    expect(sent).toEqual([]);
+  },
+);
 
 it("lets an accessible Gateway take over an opaque first-conversion owner", async () => {
   vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockRejectedValueOnce(

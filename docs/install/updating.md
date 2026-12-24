@@ -157,9 +157,13 @@ Without a service manager, for example on Linux without systemd, the update cont
 with a warning and skips the restart. Restart the Gateway yourself. If an update rolls
 back and leaves your terminal Gateway stopped, retry the update before starting it.
 
-If a service override keeps the Gateway on a different installation, only that
-installation is updated. Use the Gateway's CLI, or update your shell CLI to the
-same version. To change a systemd `ExecStart` override:
+If an OpenClaw-managed systemd user service starts from a different
+installation, `openclaw update` updates the Gateway's installation, not the
+CLI on your PATH. Supported package entrypoints forward to the selected
+release without rewriting the unit or its drop-ins. For an unrecognized or
+deployment-managed launcher, use the service owner's update process.
+
+To change a systemd `ExecStart` override:
 
 1. Run `openclaw gateway status --deep` to find the service.
 2. Inspect it with `systemctl --user cat openclaw-gateway.service`.
