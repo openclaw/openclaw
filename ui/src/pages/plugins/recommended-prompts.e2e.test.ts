@@ -868,18 +868,33 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
-  it.each([400, 1280])(
-    "keeps a visible installed example stationary when the README arrives at %ipx",
-    async (width) => {
+  it.each([
+    [400, false],
+    [1280, false],
+    [400, true],
+    [1280, true],
+  ] as const)(
+    "keeps a visible installed example stationary when the README arrives at %ipx (long description: %s)",
+    async (width, expands) => {
       const context = await newContext({ width, height: 1100 });
       const page = await context.newPage();
-      const plugin = cachedInstalled([prompts[1]]);
+      const verified = cachedInstalled([prompts[1]]);
+      const plugin = expands
+        ? { ...verified, clawhubRelease: undefined, clawhubFamily: "bundle-plugin" as const }
+        : verified;
+      const longDescription =
+        "Find shared calendar availability for a project review, compare working hours across time zones, and suggest times when everyone on the team can join.";
       const remote = publishedRelease(plugin.version, [prompts[1]]);
       const gateway = await installMockGateway(page, {
         featureMethods: methods,
         methodResponses: {
           ...responses(plugin),
           "plugins.list": inventory([plugin]),
+          "plugins.inspect": {
+            ...calendarInspection,
+            plugin,
+            source: { ...calendarInspection.source, integrity: "a".repeat(64) },
+          },
           "plugins.catalog.get": {
             ...remote,
             detail: {
@@ -904,7 +919,9 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         expect(before).not.toBeNull();
         const readme = page.getByText("Calendar workflows", { exact: true });
         expect(await readme.count()).toBe(0);
-        const dir = capture ? createControlUiE2eArtifactDir(`late-readme-${width}`) : undefined;
+        const dir = capture
+          ? createControlUiE2eArtifactDir(`late-${expands ? "summary" : "readme"}-${width}`)
+          : undefined;
         const frame = async (stage: string) => {
           if (dir) {
             const shot = await takeControlUiScreenshotFrame(
@@ -917,7 +934,17 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
           }
         };
         await frame("pending");
+        if (expands) {
+          await gateway.setMethodResponse("plugins.inspect", {
+            ...calendarInspection,
+            plugin: { ...verified, description: longDescription },
+            source: { ...calendarInspection.source, integrity: "a".repeat(64) },
+          });
+        }
         await gateway.resolveDeferred("plugins.catalog.get");
+        if (expands) {
+          await page.getByText(longDescription, { exact: true }).waitFor({ timeout: 5000 });
+        }
         await readme.waitFor();
         await settleLaunch(page);
         const after = await example.boundingBox();

@@ -345,12 +345,13 @@ export function renderPluginSettingsDetail(props: DetailProps): JSX.Element {
   );
 }
 function PluginOverview(props: DetailProps): JSX.Element {
-  const plugin = createMemo(() =>
-    presentedInstalledPlugin(
-      props.result!.plugins.find((entry) => entry.id === props.pluginId)!,
-      props.release,
-    ),
+  const inventoryPlugin = createMemo(() =>
+    props.result!.plugins.find((entry) => entry.id === props.pluginId)!,
   );
+  const plugin = createMemo(() => presentedInstalledPlugin(inventoryPlugin(), props.release));
+  // Keep the initial content first: neither late examples nor a longer summary
+  // should push existing controls down during release recovery.
+  const examplesFirst = () => Boolean(inventoryPlugin().recommendedPrompts?.length);
   const catalog = createMemo(() => props.catalog ?? props.inspection?.catalog);
   const components = createMemo(() => props.inspection?.components);
   const installedCatalogFallback = () =>
@@ -367,6 +368,9 @@ function PluginOverview(props: DetailProps): JSX.Element {
     detailDescription() ||
     plugin().description ||
     installedCatalogFallback()?.plugin.catalog.summary;
+  const renderSummary = () => (
+    <Show when={summary()}>{(text) => <p class="plugin-catalog-detail__summary">{text()}</p>}</Show>
+  );
   const catalogIcon = () => {
     const url = installedCatalogFallback()?.plugin.catalog.imageUrl;
     return {
@@ -493,9 +497,7 @@ function PluginOverview(props: DetailProps): JSX.Element {
         identity={renderPluginPublisher(catalog(), props.inspection?.overview?.publisherName)}
         footer={
           <>
-            <Show when={summary()}>
-              {(text) => <p class="plugin-catalog-detail__summary">{text()}</p>}
-            </Show>
+            {examplesFirst() ? undefined : renderSummary()}
             <PluginRecommendedPrompts
               id={plugin().id}
               name={plugin().name}
@@ -508,6 +510,7 @@ function PluginOverview(props: DetailProps): JSX.Element {
               disabledReason={props.promptBlockedReason}
               onSelect={props.onSelectPrompt}
             />
+            {examplesFirst() ? renderSummary() : undefined}
           </>
         }
         titleAction={
