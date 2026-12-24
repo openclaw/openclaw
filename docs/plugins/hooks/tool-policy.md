@@ -376,6 +376,9 @@ These keys are dropped:
 - `LD_*`, `DYLD_*`, and `NODE_OPTIONS`
 - proxy variables: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`
 - TLS overrides such as `NODE_TLS_REJECT_UNAUTHORIZED` and `SSL_CERT_FILE`
+- On Gateway and node hosts only, `PYTHONPLATLIBDIR`. Move this setting from
+  the hook to [trusted startup settings](/tools/exec#python-environments-uv)
+  or select a Python interpreter packaged for the required library layout.
 
 The remaining variables appear in approval and audit records and are sent to node hosts.
 

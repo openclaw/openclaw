@@ -83,7 +83,11 @@ export function getEnvAssignmentError(argv: string[]): string | undefined {
     blockPathOverrides: true,
   });
   if (envAssignmentDiagnostics.rejectedOverrideBlockedKeys.length > 0) {
-    return `SYSTEM_RUN_DENIED: command env assignment rejected (blocked env assignment keys: ${envAssignmentDiagnostics.rejectedOverrideBlockedKeys.join(", ")})`;
+    const keys = envAssignmentDiagnostics.rejectedOverrideBlockedKeys;
+    const guidance = keys.some((key) => key.toUpperCase() === "PYTHONPLATLIBDIR")
+      ? " Remove the assignment and retry with a Python interpreter packaged for your library layout."
+      : "";
+    return `SYSTEM_RUN_DENIED: command env assignment rejected (blocked env assignment keys: ${keys.join(", ")})${guidance}`;
   }
   return undefined;
 }

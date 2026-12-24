@@ -697,7 +697,9 @@ describe("node host invoke", () => {
       expect(result).toMatchObject({
         ok: false,
         error: {
-          message: expect.stringContaining("blocked env assignment keys: PYTHONPLATLIBDIR"),
+          message: expect.stringContaining(
+            "blocked env assignment keys: PYTHONPLATLIBDIR) Remove the assignment and retry",
+          ),
         },
       });
     },
