@@ -349,7 +349,7 @@ export async function migrateSharedWorkspaceFiles(params: {
       }
       const protectedIdentity = (
         kind: "directory" | "file",
-        identity: { dev: bigint | string; ino: bigint | string },
+        identity: { dev: bigint; ino: bigint },
       ) =>
         (kind === "directory" ? protectedDirectories : protectedFiles).has(
           getSandboxHostIdentityKey(identity),

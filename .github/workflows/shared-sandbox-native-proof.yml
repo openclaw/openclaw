@@ -40,6 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/ci/shared-sandbox-native-proof.mjs "$GITHUB_WORKSPACE" "$RUNNER_TEMP/fs-safe"
+          pnpm runtime:scripts:gen
           node scripts/package-openclaw-for-docker.mjs --source-dir "$GITHUB_WORKSPACE" \
             --allow-unreleased-changelog --runtime-only --output-dir "$RUNNER_TEMP/package" \
             --output-name openclaw-candidate.tgz

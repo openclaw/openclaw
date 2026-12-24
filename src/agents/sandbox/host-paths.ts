@@ -71,21 +71,43 @@ export function getSandboxHostPathPolicyKey(raw: string): string {
   return normalized;
 }
 
-export async function readSandboxHostPathIdentity(value: string) {
+export async function readSandboxHostPathIdentity(value: string, allowInaccessible = false) {
   if (!path.isAbsolute(value)) {
     return undefined;
   }
-  return await fs.stat(value, { bigint: true }).catch((error: unknown) => {
-    if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
+  try {
+    const first = await fs.stat(value, { bigint: true });
+    if (process.platform !== "win32" || (first.dev !== 0n && first.ino !== 0n)) {
+      return first;
+    }
+    const second = await fs.stat(value, { bigint: true });
+    if (
+      second.dev !== 0n &&
+      second.ino !== 0n &&
+      (first.dev === 0n || first.dev === second.dev) &&
+      (first.ino === 0n || first.ino === second.ino)
+    ) {
+      return second;
+    }
+    if (allowInaccessible) {
+      return undefined;
+    }
+    throw new Error(`Cannot verify the filesystem identity of ${value}.`);
+  } catch (error) {
+    if (
+      hasErrnoCode(error, "ENOENT") ||
+      hasErrnoCode(error, "ENOTDIR") ||
+      (allowInaccessible && (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")))
+    ) {
       return undefined;
     }
     throw error;
-  });
+  }
 }
 
 export function getSandboxHostIdentityKey(identity: {
-  dev: bigint | string;
-  ino: bigint | string;
+  dev: bigint;
+  ino: bigint;
 }): string {
   return `${identity.dev}:${identity.ino}`;
 }
@@ -95,25 +117,25 @@ export async function sameSandboxHostPath(left: string, right: string): Promise<
     return true;
   }
   const [first, second] = await Promise.all([
-    readSandboxHostPathIdentity(left),
-    readSandboxHostPathIdentity(right),
+    readSandboxHostPathIdentity(left, true),
+    readSandboxHostPathIdentity(right, true),
   ]);
   if (first && second) {
     return first.dev === second.dev && first.ino === second.ino;
   }
-  return getSandboxHostPathPolicyKey(left) === getSandboxHostPathPolicyKey(right);
+  return false;
 }
 
 export async function isSandboxHostPathInside(root: string, value: string): Promise<boolean> {
   if (isPathInside(root, value)) {
     return true;
   }
-  const expected = await readSandboxHostPathIdentity(root);
+  const expected = await readSandboxHostPathIdentity(root, true);
   if (!expected?.isDirectory() || !path.isAbsolute(value)) {
     return false;
   }
   for (let current = value; ; current = path.dirname(current)) {
-    const observed = await readSandboxHostPathIdentity(current);
+    const observed = await readSandboxHostPathIdentity(current, true);
     if (observed?.dev === expected.dev && observed.ino === expected.ino) {
       return true;
     }
@@ -130,7 +152,7 @@ function resolveLinuxSandboxPathSpelling(canonical: string): string {
     try {
       descriptor = fsSync.openSync(current, O_PATH);
       const physical = fsSync.readlinkSync(`/proc/self/fd/${descriptor}`);
-      if (physical === current || !path.isAbsolute(physical) || physical.endsWith(" (deleted)")) {
+      if (physical === current || !path.isAbsolute(physical)) {
         return canonical;
       }
       if (fsSync.statfsSync("/proc/self/fd").type !== 0x9fa0) {
