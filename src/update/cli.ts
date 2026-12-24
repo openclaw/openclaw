@@ -34,6 +34,7 @@ import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
+import { updateRunWarningMessages } from "../infra/update-run-step.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
@@ -529,7 +530,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         }
       }
     } else {
-      defaultRuntime.log(summary);
+      const warnings = updateRunWarningMessages(record.steps).map((w) => `Warning: ${w}`);
+      defaultRuntime.log([summary, ...warnings].join("\n"));
     }
   }
   process.exitCode =

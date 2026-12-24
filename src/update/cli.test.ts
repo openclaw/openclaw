@@ -1410,6 +1410,25 @@ it("logs phases once and deduplicates preparation progress across the restart", 
   expect(json).not.toHaveBeenCalled();
 });
 
+it("prints recorded warnings after a successful update", async () => {
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  const detail = "Plugins not loaded after the update: broken.";
+  runsGet.push(() => ({
+    run: {
+      status: "succeeded",
+      phase: "finished",
+      after: { version: VERSION },
+      origin: {},
+      steps: [{ step: "warning:plugins-not-loaded", status: "completed", detail }],
+    },
+  }));
+
+  await runReleaseUpdateCli({ json: false, restart: true, runningRoot: root });
+
+  expect(String(log.mock.calls.at(-1)?.[0]).split("\n").at(-1)).toBe(`Warning: ${detail}`);
+  expect(process.exitCode).toBe(0);
+});
+
 it("does not log preparation progress for --tag --json", async () => {
   install.kind = "package";
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});

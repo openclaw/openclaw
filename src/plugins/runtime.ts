@@ -515,6 +515,13 @@ export function getActivePluginRegistry(): PluginRegistry | null {
   return state.activeRegistry;
 }
 
+/** Enabled plugins that failed to load in the serving registry. */
+export function listFailedActivePluginIds(): string[] {
+  return (getActivePluginRegistry()?.plugins ?? []).flatMap((plugin) =>
+    plugin.status === "error" && plugin.activated === true ? [plugin.id] : [],
+  );
+}
+
 export function getActivePluginRegistryWorkspaceDir(): string | undefined {
   return state.workspaceDir ?? undefined;
 }

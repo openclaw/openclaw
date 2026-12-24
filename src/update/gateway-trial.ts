@@ -1,6 +1,7 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import { settleOwedServiceDefinition } from "../cli/update-cli/update-command-owed.js";
 import { resolveIsNixMode } from "../config/paths.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
@@ -17,6 +18,7 @@ import {
 } from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { listFailedActivePluginIds } from "../plugins/runtime.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
@@ -90,7 +92,7 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
           timeoutMs: 10 * 60_000,
         });
         step = result.step;
-        // A Gateway that just booted serves every installed plugin; reload targets must confirm.
+        // A Gateway that just booted has tried every installed plugin; reload targets must confirm.
         step.settlePluginConvergence = pluginConvergenceSettled(result.plugins);
         const targets = result.plugins?.reloadTargets ?? [];
         pluginIds = targets.map((target) => target.pluginId);
@@ -125,6 +127,7 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
             );
           }
         }
+        step.settlePluginConvergence &&= listFailedActivePluginIds().length === 0;
         getAsyncWorkSignal()?.throwIfAborted();
         step.endedAtMs = Date.now();
       } catch (error) {
@@ -165,18 +168,14 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
 }
 
 async function attachInstallerGitWrapper(previous: string, prefix: string): Promise<void> {
-  try {
-    const { error } = await retireStandaloneGitWrapper({
-      previousRoot: path.resolve(prefix, previous),
-      replacementRoot: path.join(prefix, "openclaw"),
-    });
-    if (error) {
-      log.warn(error);
-    }
-  } catch (error) {
-    log.warn(
-      `Could not attach the installer Git wrapper to the release launcher: ${String(error)}`,
-    );
+  const { error } = await retireStandaloneGitWrapper({
+    previousRoot: path.resolve(prefix, previous),
+    replacementRoot: path.join(prefix, "openclaw"),
+  }).catch((e: unknown) => ({
+    error: `Could not attach the installer Git wrapper to the release launcher: ${String(e)}`,
+  }));
+  if (error) {
+    log.warn(error);
   }
 }
 
@@ -201,6 +200,14 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       );
       await attachInstallerGitWrapper(trial.previous, prefix);
       await settleOwedServiceDefinition(trial.runId);
+      const failedPlugins = listFailedActivePluginIds();
+      if (failedPlugins.length > 0) {
+        await recordUpdateRunStepAsync(trial.runId, {
+          step: "warning:plugins-not-loaded",
+          status: "completed",
+          detail: `Plugins not loaded after the update: ${failedPlugins.join(", ")}. Run \`${formatCliCommand("openclaw plugins doctor")}\` to see why.`,
+        }).catch((e: unknown) => log.warn(`Could not record failed plugins: ${String(e)}`));
+      }
     }
     if (!trial.reported) {
       trial.reported = true;

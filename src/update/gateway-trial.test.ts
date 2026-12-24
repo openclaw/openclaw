@@ -56,6 +56,9 @@ import { updateRunWarningMessages } from "../infra/update-run-step.js";
 import { recordUpdateRestartFence, settleTrialHistory } from "../infra/update-run-trial.js";
 import * as writes from "../infra/update-run-write.async.js";
 import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import type * as ProcessExec from "../process/exec.js";
 import type { SpawnResult } from "../process/exec.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -1608,5 +1611,81 @@ it.each([
     expect(status.owedSteps?.map(({ id, reason }) => ({ id, reason }))).toEqual(
       owed ? [{ id: "service-definition", reason: denied }] : undefined,
     );
+  },
+);
+
+it.each(["succeeded", "rolled-back"] as const)(
+  "names enabled plugins that did not load after a %s update",
+  async (status) => {
+    await useState("openclaw-trial-plugin-errors-");
+    openOpenClawStateDatabase({ env: process.env });
+    const registry = createEmptyPluginRegistry();
+    registry.plugins.push(
+      createPluginRecord({ id: "broken", status: "error", activated: true, error: "boom" }),
+      createPluginRecord({ id: "off", status: "error", activated: false, error: "boom" }),
+      createPluginRecord({ id: "working", status: "loaded", activated: true }),
+    );
+    setActivePluginRegistry(registry);
+    try {
+      const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+      await writeTrial({
+        ...trialFor(run.runId, status === "succeeded" ? "committed" : "rolled-back"),
+        outcome: { status, at: Date.now() },
+      });
+      const work = new AsyncWorkScope();
+      await work.run(bootReady);
+      await Promise.all(backgroundWork);
+      await work.drain();
+      const finished = await getUpdateRunAsync(run.runId);
+      expect(finished?.status).toBe(status === "succeeded" ? "succeeded" : "failed");
+      expect(updateRunWarningMessages(finished!.steps)).toEqual(
+        status === "succeeded"
+          ? [
+              "Plugins not loaded after the update: broken. Run `openclaw plugins doctor` to see why.",
+            ]
+          : [],
+      );
+    } finally {
+      resetPluginRuntimeStateForTest();
+    }
+  },
+);
+
+it.each([true, false])(
+  "keeps plugin convergence owed while an enabled plugin is not loaded (broken=%s)",
+  async (broken) => {
+    await useState("openclaw-trial-plugin-owed-");
+    openOpenClawStateDatabase({ env: process.env });
+    const registry = createEmptyPluginRegistry();
+    registry.plugins.push(
+      createPluginRecord({ id: "example", status: broken ? "error" : "loaded", activated: true }),
+    );
+    setActivePluginRegistry(registry);
+    try {
+      const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+      await writes.finishUpdateRunAsync(run.runId, {
+        status: "succeeded",
+        after: { version: VERSION },
+      });
+      recordUpdateRunOwedStep(run.runId, "plugin-convergence", "plugin update failed");
+      vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+        stdout: JSON.stringify(createPostCorePluginUpdateResult({ status: "ok", changed: false })),
+        stderr: "",
+        code: 0,
+        signal: null,
+        killed: false,
+        termination: "exit",
+      });
+      await bootReady();
+      await Promise.all(backgroundWork);
+      expect((await getUpdateRunAsync(run.runId))?.steps).toContainEqual(
+        expect.objectContaining({ step: "plugins", status: "completed" }),
+      );
+      expect(
+        selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 1 })).map(({ id }) => id),
+      ).toEqual(broken ? ["plugin-convergence"] : []);
+    } finally {
+      resetPluginRuntimeStateForTest();
+    }
   },
 );
