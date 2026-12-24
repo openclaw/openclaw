@@ -693,6 +693,9 @@ export function settleSqliteWorkerJob(
     job.transfer = undefined;
     job.detach();
     if (failure !== undefined) {
+      if (job.observation.postgresStatements) {
+        job.observation.postgresStatements.failed = true;
+      }
       job.reject(failure);
     } else {
       job.resolve(value);

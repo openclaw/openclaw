@@ -99,9 +99,10 @@ it.skipIf(!connection)(
             { ...statement, operation: "ROLLBACK" },
           ],
         },
-        { statements: [{ ...statement, outcome: "error" }] },
+        { failed: true, statements: [{ ...statement, outcome: "error" }] },
       ]);
       expect(events[3]?.statements).toHaveLength(1024);
+      expect(events[4]).not.toHaveProperty("failed");
       expect(JSON.stringify(events)).not.toMatch(
         /current_query|pg_prepared_statements|private-value|not;a;command/,
       );
@@ -112,7 +113,12 @@ it.skipIf(!connection)(
       expect(await traced(false, "sqlite")).toBe(1);
       await waitForDiagnosticEventsDrained();
       expect(events).toEqual([
-        { traceparent: `00-${exported.traceId}-${exported.spanId}-01`, statements: [], dropped: 0 },
+        {
+          traceparent: `00-${exported.traceId}-${exported.spanId}-01`,
+          statements: [],
+          dropped: 0,
+          failed: true,
+        },
         undefined,
       ]);
       await store.close();

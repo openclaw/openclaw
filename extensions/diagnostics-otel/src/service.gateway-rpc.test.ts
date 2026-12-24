@@ -1030,6 +1030,32 @@ test("counts PostgreSQL overflow on the RPC without exporting history or broker 
   expect(spans.filter((span) => span.name === "SELECT agent")).toHaveLength(8192);
 });
 
+test("marks failed PostgreSQL requests even when no statement was submitted", async () => {
+  const { rpc, worker, traceparent } = await startPostgresRpc();
+  const postgres = { traceparent, statements: [], dropped: 0, failed: true as const };
+  emitTrustedDiagnosticEventWithPrivateData(worker, { postgres });
+  emitTrustedDiagnosticEventWithPrivateData(
+    {
+      type: "diagnostic.phase.completed",
+      name: "session.history.read",
+      trace: rpc.trace,
+      startedAt: Date.now(),
+      durationMs: 1,
+      details: { interval: true, read: "rpc", outcome: "error" },
+    },
+    { postgres },
+  );
+  emit({ ...rpc, ...dispatched(5) });
+  await waitForDiagnosticEventsDrained();
+  const requests = sdk.exporter
+    .getFinishedSpans()
+    .filter((span) => span.name === "openclaw.postgresql.request");
+  expect(requests.map((span) => span.status)).toEqual([
+    { code: SpanStatusCode.ERROR },
+    { code: SpanStatusCode.ERROR },
+  ]);
+});
+
 test("links fast PostgreSQL statements to the RPC without exporting SQL or error text", async () => {
   const { rpc, worker, traceparent } = await startPostgresRpc();
   const postgres: NonNullable<DiagnosticEventPrivateData["postgres"]> = {
@@ -1064,6 +1090,7 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
   expect(database.parentSpanContext?.isRemote).toBe(false);
   expect(database.attributes["db.system.name"]).toBe("postgresql");
   expect(database.attributes["openclaw.postgresql.statements_dropped"]).toBe(2);
+  expect(database.status).toEqual({ code: SpanStatusCode.UNSET });
   for (const { operation, outcome } of postgres.statements) {
     const summary = operation + " agent";
     const span = spanNamed(spans, summary)!;

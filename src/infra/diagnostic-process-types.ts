@@ -72,6 +72,7 @@ type PostgresStatementTiming = {
 };
 
 export type PostgresStatementBatch = {
+  failed?: true;
   statements: PostgresStatementTiming[];
   dropped: number;
 };

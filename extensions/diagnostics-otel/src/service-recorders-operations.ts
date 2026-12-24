@@ -85,6 +85,9 @@ export function recordDatabaseRequest(
     postgres && request.isRecording()
       ? trace.setSpanContext(parentContext, request.spanContext())
       : undefined;
+  if (postgres?.failed) {
+    request.setStatus({ code: SpanStatusCode.ERROR });
+  }
   request.end(endTimeMs);
   if (postgres && parent) {
     for (const statement of postgres.statements) {

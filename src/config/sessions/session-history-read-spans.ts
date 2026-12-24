@@ -77,7 +77,11 @@ export function observeSessionHistoryRead(
         timing.endedAt,
         outcome,
         ownsRead && postgresTrace && timing.postgres
-          ? { ...timing.postgres, traceparent: postgresTrace.traceparent }
+          ? {
+              ...timing.postgres,
+              traceparent: postgresTrace.traceparent,
+              ...(outcome === "error" && { failed: true as const }),
+            }
           : undefined,
       );
       emit("wait_after", timing.endedAt, receivedAt, outcome);

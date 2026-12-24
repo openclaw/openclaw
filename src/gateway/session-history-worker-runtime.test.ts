@@ -776,7 +776,7 @@ it.each([
 
 it("gives joined readers their own waits and marks a read the worker never answered", async () => {
   const phases: Array<[string, unknown, number]> = [];
-  const statements: string[] = [];
+  const batches: Array<{ traceparent: string; failed?: true }> = [];
   const unregister = registerDiagnosticTracePropagationBridge({
     resolveTraceContext: (trace) => trace,
   });
@@ -784,7 +784,7 @@ it("gives joined readers their own waits and marks a read the worker never answe
     markTrustedOtelDiagnosticListener((event: DiagnosticEventPayload, _metadata, data) => {
       if (event.type === "diagnostic.phase.completed") {
         if (data.postgres) {
-          statements.push(data.postgres.traceparent);
+          batches.push(data.postgres);
         }
         phases.push([event.name, event.details?.outcome, event.durationMs ?? -1]);
       }
@@ -824,7 +824,10 @@ it("gives joined readers their own waits and marks a read the worker never answe
     queued[0]!.result.resolve(page("joined"));
     await Promise.all(joined);
     await waitForDiagnosticEventsDrained();
-    expect(statements).toEqual([dispatched.postgresTrace?.traceparent]);
+    expect(batches.map((batch) => batch.traceparent)).toEqual([
+      dispatched.postgresTrace?.traceparent,
+    ]);
+    expect(batches[0]?.failed).toBeUndefined();
     expect(phases.map(([name]) => name).toSorted()).toEqual([
       "session.history.read",
       "session.history.read",
@@ -861,6 +864,24 @@ it("gives joined readers their own waits and marks a read the worker never answe
     await refused;
     await waitForDiagnosticEventsDrained();
     expect(phases).toEqual([["session.history.wait_before", "unanswered", expect.any(Number)]]);
+
+    const failed = expect(read()).rejects.toThrow("connection failed");
+    await waitForReaderAdmission(6);
+    const cold = queued[3]!.prepare();
+    runWorker.mock.calls[3]![2]({
+      startedAt: readSharedClockMs(),
+      endedAt: readSharedClockMs(),
+      postgres: { statements: [], dropped: 0 },
+    });
+    queued[3]!.result.reject(new Error("connection failed"));
+    await failed;
+    await waitForDiagnosticEventsDrained();
+    expect(batches[1]).toEqual({
+      traceparent: cold.postgresTrace?.traceparent,
+      statements: [],
+      dropped: 0,
+      failed: true,
+    });
   } finally {
     unregister();
     stop();
