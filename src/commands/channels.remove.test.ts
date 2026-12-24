@@ -475,13 +475,29 @@ describe("channelsRemoveCommand", () => {
     expect(unknownRefusal).toContain("channels remove --agent <id> --channel <id> --account <id>");
     expect(unknownRefusal).toContain("openclaw --profile default agents list");
     expect(unknownRefusal).not.toContain("--agent oops");
+  });
 
-    runtime.error.mockClear();
-    runtime.exit.mockClear();
+  it("does not fall back to `main` for an unrepresentable --agent when main is in the roster", async () => {
+    configMocks.readConfigFileSnapshot.mockResolvedValue(
+      createTestConfigSnapshot({
+        agents: {
+          ownership: "explicit",
+          entries: { main: {}, ops: {} },
+        },
+        channels: { telegram: { botToken: "123:abc", enabled: true } },
+      }),
+    );
+
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    terminalMocks.isTerminalInteractive.mockReturnValue(false);
+    prompterMocks.intro.mockClear();
     await channelsRemoveCommand({ agent: "???" }, runtime, { hasFlags: false });
-    const garbageRefusal = runtime.error.mock.calls[0]?.[0];
-    expect(garbageRefusal).toContain("channels remove --agent <id> --channel <id> --account <id>");
-    expect(garbageRefusal).not.toContain("--agent main");
+
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+    const refusal = runtime.error.mock.calls[0]?.[0];
+    expect(refusal).toContain("channels remove --agent <id> --channel <id> --account <id>");
+    expect(refusal).toContain('"???" is not a configured agent');
+    expect(refusal).not.toContain("--agent main");
   });
 
   it("qualifies the list hint when the system agent differs from the removal agent", async () => {
