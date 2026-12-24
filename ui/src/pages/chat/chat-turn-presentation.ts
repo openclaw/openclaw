@@ -172,7 +172,7 @@ function isFinalReplyGroup(item: TurnRenderItem): item is MessageGroup {
     !item.isStreaming &&
     assistantGroupCanOwnActiveRunStatus(item) &&
     assistantMessageKind(item.messages[0]?.message, item.visibleContent) !== "commentary" &&
-    !item.messages.some(({ message }) => assistantMessageIsInterrupted(message))
+    !groupEndsRunInFailure(item)
   );
 }
 
@@ -227,6 +227,7 @@ function splitReasoningContent(
     const rest = { ...metadata };
     delete rest.mirrorOrigin;
     delete rest.runTerminal;
+    delete rest.media;
     reasoning["__openclaw"] = rest;
   }
   const visible = { ...record, content: visibleBlocks };
