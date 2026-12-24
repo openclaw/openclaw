@@ -2,9 +2,11 @@ import {
   DEFAULT_LLAMA_CPP_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+  LLAMA_CPP_EMBEDDING_MEDIA_ID,
 } from "./defaults.js";
 import { LLAMA_CPP_MODEL_RECIPES, type LlamaCppDraftRecipe } from "./model-catalog.js";
 
+const EMBEDDING_MEDIA_MARKER = "; OpenClaw managed media embeddings";
 const CATALOG_DRAFT_MARKER = "; OpenClaw managed draft companion";
 const CATALOG_DRAFT_END_MARKER = "; End of OpenClaw managed draft companion";
 
@@ -28,6 +30,7 @@ export type LlamaServerPresetOptions = {
   chatModel: ManagedLlamaChatModel;
   configuredChatModelIds?: readonly string[];
   embeddingModelPath?: string;
+  embeddingProjectorPath?: string;
   defaultEmbeddingModelPath?: string;
   mediaModels?: readonly ManagedLlamaModel[];
   serviceSettings?: {
@@ -398,6 +401,21 @@ export function buildLlamaServerPreset(
   // A requested model outside the inventory gets its section rebuilt below. The section
   // llama.cpp reads for it keeps its load settings.
   const rebuilt = new Set(models.map((model) => resolveModelSectionName(sections, model.id)));
+  const mediaId = LLAMA_CPP_EMBEDDING_MEDIA_ID;
+  const mediaSection = sections.get(mediaId);
+  const managedMedia = mediaSection?.split(/\r?\n/u).includes(EMBEDDING_MEDIA_MARKER);
+  if (
+    params.embeddingProjectorPath &&
+    ((mediaSection && !managedMedia) ||
+      resolveModelSectionName(sections, mediaId) !== mediaId ||
+      configuredIds?.has(normalizePresetName(mediaId)) ||
+      rebuilt.has(mediaId))
+  ) {
+    throw new Error("The managed media embedding model ID conflicts with a configured model.");
+  }
+  if (managedMedia) {
+    sections.delete(mediaId);
+  }
   const carried = new Map<string, string>();
   for (const [id, section] of sections) {
     if (
@@ -510,6 +528,38 @@ export function buildLlamaServerPreset(
       },
       newline,
     );
+  }
+  // Keep the text route untouched, including when another agent shares this router.
+  if (params.embeddingProjectorPath && embeddingPath) {
+    sections.set(
+      mediaId,
+      mediaSection ?? `[${mediaId}]${newline}${EMBEDDING_MEDIA_MARKER}${newline}`,
+    );
+    updateModelSection(
+      sections,
+      mediaId,
+      {
+        model: assertIniValue(embeddingPath, "llama.cpp embedding model path"),
+        mmproj: assertIniValue(params.embeddingProjectorPath, "llama.cpp embedding projector path"),
+        // Keep the unproven projector off accelerators without changing the text worker.
+        device: "none",
+        "mmproj-device": "none",
+        "split-mode": "none",
+        embedding: "true",
+        parallel: "1",
+        "ctx-size": String(DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE),
+        "ubatch-size": String(DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE),
+        "load-on-startup": "false",
+      },
+      newline,
+    );
+  } else if (
+    managedMedia &&
+    mediaSection &&
+    !sections.has(mediaId) &&
+    (!embeddingPath || readSetting(mediaSection, "model") === embeddingPath)
+  ) {
+    sections.set(mediaId, mediaSection);
   }
   const embeddingSection = sections.get(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID);
   if (!embeddingSection && params.mediaModels === undefined) {

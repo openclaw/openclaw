@@ -430,6 +430,23 @@ describe("memory search config", () => {
     });
   });
 
+  it("checks a local provider's selected file rather than the adapter default", () => {
+    registerEmbeddingProvider({
+      id: "local",
+      transport: "local",
+      defaultModel: "media.gguf",
+      mediaModalities: ({ model }) => (model === "media.gguf" ? ["image"] : []),
+      create: async () => ({ provider: null }),
+    });
+    const config = multimodalSearch({
+      provider: "local",
+      model: "media.gguf",
+      fallback: "none",
+      local: { modelPath: "legacy.gguf" },
+    });
+    expect(() => resolve(config)).toThrow("Unsupported modalities: image");
+  });
+
   it.each(["gemini-embedding-2-preview", "gemini-embedding-001"])(
     "rejects a fallback with configured media even if %s skips them",
     (model) => {

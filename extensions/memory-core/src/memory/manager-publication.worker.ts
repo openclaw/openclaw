@@ -55,6 +55,7 @@ import {
   type MemoryEmbeddingCacheSize,
 } from "./manager-embedding-cache.js";
 import {
+  expandMemoryIndexMediaScope,
   upgradeMemoryIndexProviderKey,
   writeMemoryEmbeddingRefusal,
   writeMemoryIndexMetadata,
@@ -452,6 +453,11 @@ function createPublicationBackend(
             db.exec(`PRAGMA foreign_keys = ${input.pragmas.foreign_keys}`);
           }
         }
+      }
+      if (command.type === "index.expandMediaScope") {
+        return withFacts(
+          writeSingleStatement(() => expandMemoryIndexMediaScope(db, command.input)),
+        );
       }
       if (command.type === "index.upgradeProviderKey") {
         return withFacts(

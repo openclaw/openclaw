@@ -2,6 +2,7 @@ import type { AcquireConfiguredProviderLocalService } from "../agents/provider-l
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretInput } from "../config/types.secrets.js";
 import type {
+  EmbeddingInput,
   EmbeddingProvider,
   EmbeddingProviderIndexIdentity,
   EmbeddingProviderRuntime,
@@ -27,6 +28,13 @@ export type EmbeddingProviderCreateOptions = {
   };
   dimensions?: number;
   taskType?: string;
+  /** Resolved opt-in, after checking the selected model and agent overrides. */
+  mediaModalities?: readonly EmbeddingMediaModality[];
+  /** A provider can supply its own inline media format to the compatible transport. */
+  openAICompatibleMedia?: {
+    model: string;
+    serialize: (input: Exclude<EmbeddingInput, string>) => Record<string, unknown>;
+  };
 };
 
 export type EmbeddingProviderCreateResult = {

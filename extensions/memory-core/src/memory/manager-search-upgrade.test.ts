@@ -353,6 +353,160 @@ it("rebuilds a persisted v2026.11.5 CJK scope hash on normal search", async () =
   await closeManager(reopened);
 });
 
+it.each(["enable", "force", "change paths", "interrupt", "media folder"] as const)(
+  "reuses text only for additive media indexing: %s",
+  async (mode) => {
+    const media = path.join(fixture.paths.workspace, "media");
+    await fs.mkdir(media);
+    await fs.writeFile(path.join(media, "diagram.png"), "png");
+    await fs.writeFile(path.join(media, "meeting.wav"), "wav");
+    await fs.writeFile(path.join(media, "unsupported.webp"), "webp");
+    registerEmbeddingProvider({
+      id: "gemini",
+      mediaModalities: () => ["image", "audio"],
+      create: async () => ({ provider: null }),
+    });
+    const folder = mode === "media folder";
+    if (folder) {
+      await fixture.seedSessionTranscript({
+        sessionId: "media-upgrade",
+        messages: [
+          {
+            role: "user",
+            timestamp: 1,
+            content: "Existing conversation about beta.",
+            senderIsOwner: true,
+          },
+        ],
+      });
+    }
+    const reports = { path: path.join(fixture.paths.workspace, "reports"), pattern: "*.md" };
+    const config = (enabled: boolean) =>
+      fixture.createConfig({
+        provider: "gemini",
+        model: "both",
+        cacheEnabled: false,
+        fallback: "none",
+        ...(folder ? { sources: ["memory", "sessions"], sessionMemory: true } : {}),
+        extraPaths: folder
+          ? [reports, ...(enabled ? [{ path: media, pattern: "**/*.{png,wav}" }] : [])]
+          : !enabled && mode === "change paths"
+            ? []
+            : [media],
+        multimodal: { enabled },
+      });
+    const dbPath = await publishIndex(config(false));
+    const note = "memory/2026-01-12.md";
+    const before = withDatabase(dbPath, (db) => {
+      db.prepare("UPDATE memory_index_chunks SET updated_at = 17 WHERE path = ?").run(note);
+      if (folder) {
+        expect(
+          db
+            .prepare("UPDATE memory_index_chunks SET updated_at = 23 WHERE source = 'sessions'")
+            .run().changes,
+        ).toBeGreaterThan(0);
+      }
+      return readMeta(db);
+    });
+    const create = embeddings.createEmbeddingProvider;
+    const spy = vi
+      .spyOn(embeddings, "createEmbeddingProvider")
+      .mockImplementation(async (options) => {
+        const result = await create(options);
+        if (result.runtime && options.mediaModalities?.length) {
+          result.runtime.inlineMedia = {
+            mimeTypes: ["image/png", "audio/wav", "audio/x-wav"],
+            preservesTextEmbeddings: true,
+          };
+        }
+        return result;
+      });
+    try {
+      const textCalls = provider.embedBatchCalls;
+      const cfg = config(true);
+      const manager = await fixture.getFreshManager(cfg, "default");
+      if (mode === "interrupt") {
+        provider.beforeEmbedBatch = async () => {
+          throw new Error("interrupted media indexing");
+        };
+        try {
+          await expect(manager.sync({ reason: "cli" })).rejects.toThrow(
+            "interrupted media indexing",
+          );
+        } finally {
+          provider.beforeEmbedBatch = null;
+          await closeManager(manager);
+        }
+        const retry = await fixture.getFreshManager(cfg, "default");
+        await retry.sync({ reason: "cli" });
+        await closeManager(retry);
+        const recovered = withDatabase(dbPath, (db) =>
+          db.prepare("SELECT path, updated_at FROM memory_index_chunks ORDER BY path").all(),
+        );
+        expect(recovered.map((row) => row.path)).toEqual([
+          "media/diagram.png",
+          "media/meeting.wav",
+          note,
+        ]);
+        expect(recovered.at(-1)?.updated_at).toBe(17);
+        const disabled = await fixture.getFreshManager(config(false), "default");
+        await disabled.sync({ reason: "cli" });
+        await closeManager(disabled);
+        expect(
+          withDatabase(dbPath, (db) => db.prepare("SELECT path FROM memory_index_chunks").all()),
+        ).toEqual([{ path: note }]);
+        return;
+      }
+      if (folder) {
+        expect(await manager.search("alpha")).toEqual(alphaResult);
+        await closeManager(manager);
+        const rows = withDatabase(dbPath, (db) =>
+          db
+            .prepare("SELECT path, source, updated_at FROM memory_index_chunks ORDER BY path")
+            .all(),
+        );
+        expect(
+          rows.filter((row) => row.source === "sessions").map((row) => row.updated_at),
+        ).toEqual([23]);
+        expect(rows.find((row) => row.path === note)?.updated_at).toBe(17);
+        expect(rows.filter((row) => row.source === "memory").map((row) => row.path)).toEqual([
+          "media/diagram.png",
+          "media/meeting.wav",
+          note,
+        ]);
+        expect(provider.embedBatchCalls).toBe(textCalls);
+        return;
+      }
+      await manager.sync({ reason: "cli", force: mode === "force" });
+      await closeManager(manager);
+      expect(spy).toHaveBeenCalledWith(
+        expect.objectContaining({ mediaModalities: ["image", "audio"] }),
+      );
+      const after = withDatabase(dbPath, (db) => ({
+        meta: readMeta(db),
+        rows: db.prepare("SELECT path, updated_at FROM memory_index_chunks ORDER BY path").all(),
+      }));
+      expect(after.rows.map((row) => row.path)).toEqual([
+        "media/diagram.png",
+        "media/meeting.wav",
+        note,
+      ]);
+      expect(after.rows.at(-1)?.updated_at === 17).toBe(mode === "enable");
+      expect(after.meta.scopeHash).not.toBe(before.scopeHash);
+      expect(after.meta.providerKey).toBe(before.providerKey);
+      if (mode === "enable") {
+        expect(provider.embedBatchCalls).toBe(textCalls);
+        const reopened = await fixture.getFreshManager(cfg, "default");
+        expect(await reopened.search("alpha")).toEqual(alphaResult);
+        await closeManager(reopened);
+        expect(provider.embedBatchCalls).toBe(textCalls);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  },
+);
+
 it("keeps an existing media index until partial indexing is explicitly enabled", async () => {
   const media = path.join(fixture.paths.workspace, "media");
   await fs.mkdir(media);

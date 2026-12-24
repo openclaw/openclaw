@@ -44,6 +44,8 @@ export type EmbeddingProviderRuntime = {
   inlineQueryTimeoutMs?: number;
   inlineBatchTimeoutMs?: number;
   inlineIndexConcurrency?: number;
+  /** Media accepted inline; only opt in to incremental expansion for identical text vectors. */
+  inlineMedia?: { mimeTypes: readonly string[]; preservesTextEmbeddings: boolean };
 } & Partial<EmbeddingProviderBatchRuntime>;
 
 export type EmbeddingProviderIndexIdentity = {

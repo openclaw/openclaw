@@ -210,6 +210,7 @@ const coreCommands = new Set([
   "forget.purge",
   "hasPending",
   "index.facts",
+  "index.expandMediaScope",
   "index.upgradeProviderKey",
   "index.writeEmbeddingRefusal",
   "index.writeMetadata",

@@ -355,7 +355,7 @@ const fetchWithCallerDeadline: typeof fetchWithRuntimeDispatcher = (url, init) =
 
 async function postEmbeddingRequest(params: {
   client: OpenAICompatibleEmbeddingClient;
-  input: string[];
+  input: Array<string | Record<string, unknown>>;
   callOptions?: EmbeddingProviderCallOptions;
 }): Promise<number[][]> {
   const { client, input, callOptions } = params;
@@ -523,9 +523,18 @@ export const openAICompatibleEmbeddingProviderAdapter: EmbeddingProviderAdapter 
       if (inputs.length === 0) {
         return [];
       }
+      const media = options.openAICompatibleMedia;
+      const input = inputs.map((item) =>
+        media && typeof item !== "string" && item.parts?.some((part) => part.type === "inline-data")
+          ? media.serialize(item)
+          : embeddingInputToText(item),
+      );
       return await postEmbeddingRequest({
-        client,
-        input: inputs.map(embeddingInputToText),
+        client:
+          media && input.some((item) => typeof item !== "string")
+            ? { ...client, model: media.model }
+            : client,
+        input,
         callOptions,
       });
     };

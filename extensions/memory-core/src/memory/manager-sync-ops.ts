@@ -1,4 +1,5 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { classifyMemoryMultimodalPath } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import {
   createSubsystemLogger,
   resolveAgentDir,
@@ -169,6 +170,32 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     );
   }
 
+  private matchesTextScope(scopeHash: string): boolean {
+    const { multimodal, extraPaths } = this.settings;
+    const text = { enabled: false, modalities: [], maxFileBytes: multimodal.maxFileBytes };
+    if (scopeHash === this.resolveConfiguredMemoryScopeHash(text)) {
+      return true;
+    }
+    // A user with only Markdown globs needs to add a media root at opt-in.
+    // Recognize simple positive extension lists, never guess about arbitrary globs.
+    const previous = extraPaths.filter((entry) => {
+      if (typeof entry === "string" || !entry.pattern) {
+        return true;
+      }
+      const match = /^(?:\*\*\/)?\*\.(?:([a-z0-9]+)|\{([a-z0-9]+(?:,[a-z0-9]+)+)\})$/iu.exec(
+        entry.pattern,
+      );
+      const suffixes = match?.[1] ?? match?.[2];
+      return !suffixes
+        ?.split(",")
+        .every((ext) => classifyMemoryMultimodalPath(`file.${ext}`, multimodal));
+    });
+    return (
+      previous.length !== extraPaths.length &&
+      scopeHash === this.resolveConfiguredMemoryScopeHash(text, previous)
+    );
+  }
+
   protected async runSync(params?: MemorySyncParams): Promise<MemorySyncOutcome> {
     this.cliSignal?.throwIfAborted();
     const hasTargetSessionRequest = hasTargetedSessionSyncParams(params);
@@ -237,7 +264,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       const syncProviderIdentities =
         this.syncProviderGeneration?.identities ?? this.resolveProviderIndexIdentities();
       const hasIndexedChunks = this.database.facts.hasIndexedChunks;
-      const indexIdentity = resolveMemoryIndexIdentityState({
+      const identityParams = {
         meta,
         provider: syncProvider,
         providerKey: syncProviderKey ?? undefined,
@@ -255,7 +282,50 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         vectorReady,
         hasIndexedChunks,
         ftsTokenizer: this.settings.store.fts.tokenizer,
-      });
+      };
+      let indexIdentity = resolveMemoryIndexIdentityState(identityParams);
+      const media =
+        this.syncProviderGeneration?.kind === "semantic"
+          ? this.syncProviderGeneration.runtime?.inlineMedia
+          : undefined;
+      if (
+        indexIdentity.status === "mismatched" &&
+        indexIdentity.code === "scope" &&
+        media?.preservesTextEmbeddings &&
+        this.settings.multimodal.enabled &&
+        this.settings.multimodal.modalities.length > 0 &&
+        this.sources.has("memory") &&
+        !params?.force &&
+        !hasTargetSessionRequest &&
+        !this.memoryFullRetryDirty &&
+        !this.sessionsFullRetryDirty &&
+        hasIndexedChunks &&
+        meta?.providerKey &&
+        meta.providerKey === syncProviderKey &&
+        meta.model === syncProvider?.model &&
+        meta.scopeHash &&
+        this.matchesTextScope(meta.scopeHash) &&
+        resolveMemoryIndexIdentityState({
+          ...identityParams,
+          configuredScopeHash: meta.scopeHash,
+        }).status === "valid"
+      ) {
+        // Admit the wider scope before the first incremental write. If interrupted,
+        // a text-only reader must never see media rows under the old identity.
+        const database = this.database;
+        const expanded = await database.updateIndexStructure(
+          {
+            type: "index.expandMediaScope",
+            input: { meta, scopeHash: identityParams.configuredScopeHash },
+          },
+          () => this.assertDatabaseMutationCurrent(database),
+        );
+        if (!expanded) {
+          return MEMORY_SYNC_DEFERRED;
+        }
+        this.dirty = true;
+        indexIdentity = { status: "valid" };
+      }
       if (
         meta &&
         syncProviderKey &&

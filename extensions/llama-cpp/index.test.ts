@@ -23,6 +23,7 @@ import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  sha256: vi.fn(async () => "a".repeat(64)),
   discoverServer: vi.fn(),
   ensureModel: vi.fn(),
   ensureRuntime: vi.fn(),
@@ -42,7 +43,7 @@ vi.mock("./src/hardware.js", async (importOriginal) => ({
 vi.mock("./src/llama-server-install.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./src/llama-server-install.js")>()),
   ensureLlamaServerInstalled: mocks.ensureRuntime,
-  sha256File: async () => "a".repeat(64),
+  sha256File: mocks.sha256,
 }));
 vi.mock("openclaw/plugin-sdk/embedding-providers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/embedding-providers")>()),
@@ -72,6 +73,9 @@ import llamaCppPlugin from "./index.js";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE as CACHE_FILE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL as DEFAULT_MODEL,
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256,
+  LLAMA_CPP_EMBEDDING_PROJECTOR,
+  LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
   DEFAULT_LLAMA_CPP_MODEL_REVISION,
   DEFAULT_LLAMA_CPP_MODEL_URI,
   LLAMA_CPP_PROVIDER_ID as PROVIDER_ID,
@@ -345,6 +349,60 @@ describe("llama.cpp provider plugin", () => {
     expect(mocks.ensureModel).not.toHaveBeenCalled();
     expect(mocks.prepareServer).not.toHaveBeenCalled();
   });
+  it("only equips verified EmbeddingGemma 2 with requested inline modalities", async () => {
+    const { mediaModalities } = llamaCppEmbeddingProviderAdapter;
+    expect(mediaModalities?.({ model: DEFAULT_MODEL })).toEqual(["image", "audio"]);
+    expect(mediaModalities?.({ model: LEGACY_LLAMA_CPP_EMBEDDING_MODEL.source })).toEqual([]);
+    expect(mediaModalities?.({ model: "/custom.gguf" })).toEqual([]);
+    const plain = await createEmbedding(fixture.options);
+    expect(mocks.ensureModel).toHaveBeenCalledTimes(1);
+    expect(plain.runtime?.inlineMedia).toBeUndefined();
+    mocks.sha256.mockResolvedValueOnce(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+    mocks.ensureModel.mockResolvedValueOnce("/text.gguf").mockResolvedValueOnce("/media.gguf");
+    const result = await createEmbedding({
+      ...fixture.options,
+      mediaModalities: ["image", "audio"],
+    });
+    expect(mocks.ensureModel).toHaveBeenLastCalledWith(
+      expect.objectContaining({ source: LLAMA_CPP_EMBEDDING_PROJECTOR }),
+    );
+    expect(mocks.prepareServer).toHaveBeenLastCalledWith(
+      expect.objectContaining({ embeddingProjectorPath: "/media.gguf" }),
+    );
+    expect(result.runtime?.cacheKeyData).toEqual(plain.runtime?.cacheKeyData);
+    expect(result.runtime?.inlineMedia?.preservesTextEmbeddings).toBe(true);
+    const media = mocks.genericCreate.mock.lastCall?.[0].openAICompatibleMedia;
+    expect(media.model).toBe("embeddinggemma-2-media");
+    const serialize = (mimeType: string) =>
+      media.serialize({
+        text: "label",
+        parts: [
+          { type: "text", text: "label" },
+          { type: "inline-data", data: "AA==", mimeType },
+        ],
+      }).content;
+    expect(serialize("image/png")).toEqual([
+      { type: "text", text: "label" },
+      { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } },
+    ]);
+    expect(serialize("audio/mpeg")[1]).toEqual({
+      type: "input_audio",
+      input_audio: { data: "AA==", format: "mp3" },
+    });
+    expect(() => serialize("image/heic")).toThrow("Unsupported");
+  });
+  it("refuses media on unverified weights and external servers before fetching a projector", async () => {
+    await expect(
+      createEmbedding({ ...fixture.options, mediaModalities: ["image"] }),
+    ).rejects.toThrow("verified");
+    fixture.providerConfig.baseUrl = "https://example.com:8080/v1";
+    await expect(
+      createEmbedding({ ...fixture.options, mediaModalities: ["image"] }),
+    ).rejects.toThrow("loopback");
+    expect(mocks.ensureModel).toHaveBeenCalledTimes(1);
+    expect(mocks.prepareServer).not.toHaveBeenCalled();
+  });
+
   it("requires an explicit embedding model for direct-model services", async () => {
     const service = expectDefined(fixture.providerConfig.localService, "local service");
     const modelPath = "/models/previous-embedding.gguf";

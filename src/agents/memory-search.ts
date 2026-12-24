@@ -243,12 +243,15 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
   const outputDimensionality =
     overrides?.outputDimensionality ?? providerDefaults?.outputDimensionality;
   const model = overrides?.model ?? providerDefaults?.model ?? primaryAdapter?.defaultModel ?? "";
+  const modelPath = overrides?.local?.modelPath ?? defaults?.local?.modelPath;
   const configuredMultimodal = indexConfig.multimodal;
   const configuredMediaActive = isMemoryMultimodalEnabled(configuredMultimodal);
   const supportedMedia =
     configuredMediaActive &&
     primaryAdapter &&
-    (primaryAdapter.mediaModalities?.({ model }) ??
+    (primaryAdapter.mediaModalities?.({
+      model: primaryAdapter.transport === "local" ? (modelPath ?? model) : model,
+    }) ??
       (primaryAdapter.supportsMultimodalEmbeddings?.({ model }) ? ["image", "audio"] : []));
   const skippedModalities = supportedMedia
     ? configuredMultimodal.modalities.filter((modality) => !supportedMedia.includes(modality))
@@ -287,7 +290,7 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
       (overrides?.queryInstruction ?? providerDefaults?.queryInstruction) || undefined,
     documentInputType,
     outputDimensionality,
-    local: { modelPath: overrides?.local?.modelPath ?? defaults?.local?.modelPath },
+    local: { modelPath },
     store: {
       driver: "sqlite" as const,
       databasePath: resolveOpenClawAgentSqlitePath({ agentId, env: process.env }),

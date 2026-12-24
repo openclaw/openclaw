@@ -27,6 +27,7 @@ import {
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES,
   LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
+  LLAMA_CPP_EMBEDDING_PROJECTOR,
   LLAMA_CPP_DEFAULT_PORT,
   LLAMA_CPP_HF_PREFIX,
   resolveCachedLlamaCppModelPath,
@@ -256,6 +257,14 @@ export function resolveKnownLlamaCppModelArtifact(source: string): ModelArtifact
       url: `https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/${DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_REVISION}/embeddinggemma-2-Q8_0.gguf?download=true`,
       expectedSize: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES,
       expectedSha256: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256,
+    };
+  }
+  if (source === LLAMA_CPP_EMBEDDING_PROJECTOR) {
+    return {
+      fileName: "hf_ggml-org_mmproj-embeddinggemma-2-Q8_0.gguf",
+      url: `https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/${DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_REVISION}/mmproj-embeddinggemma-2-Q8_0.gguf?download=true`,
+      expectedSize: 554_821_056,
+      expectedSha256: "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8",
     };
   }
   if (source === LEGACY_LLAMA_CPP_EMBEDDING_MODEL.source) {
@@ -693,6 +702,7 @@ export async function prepareManagedLlamaServer(params: {
   chatModel: ManagedLlamaChatModel;
   configuredChatModelIds?: readonly string[];
   embeddingModelPath?: string;
+  embeddingProjectorPath?: string;
   embeddingSha256?: string;
   defaultEmbeddingModelPath?: string;
   port?: number;
@@ -824,6 +834,7 @@ export async function prepareManagedLlamaServer(params: {
       chatModel: params.chatModel,
       configuredChatModelIds: params.configuredChatModelIds,
       embeddingModelPath: params.embeddingModelPath,
+      embeddingProjectorPath: params.embeddingProjectorPath,
       embeddingSha256: params.embeddingSha256,
       defaultEmbeddingModelPath: params.defaultEmbeddingModelPath,
       reconcileOrigin: params.isolated ? undefined : reconcileOrigin,

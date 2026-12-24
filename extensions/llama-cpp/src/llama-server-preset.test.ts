@@ -107,6 +107,29 @@ it("removes or keeps only the managed companion lines it wrote after the model k
   expect(kept).toContain("n-gpu-layers = all");
 });
 
+it("adds an on-demand media route without changing the existing text preset", () => {
+  const text = refreshEmbedding(undefined);
+  const options = { embeddingProjectorPath: "/models/media.gguf" };
+  const media = refreshEmbedding(text, options);
+  expect(text).not.toContain("mmproj");
+  expect(media).toContain(text.slice(text.indexOf(EMBEDDING)));
+  expect(media).toContain("[embeddinggemma-2-media]");
+  expect(media).toContain("\ndevice = none\nmmproj-device = none\n");
+  expect(media.slice(media.indexOf(EMBEDDING))).not.toContain("device =");
+  const tuned = media.replace("load-on-startup = false", "threads = 3\nload-on-startup = false");
+  expect(refreshEmbedding(tuned, options)).toBe(tuned);
+  expect(media).toContain("mmproj = /models/media.gguf");
+  expect(media).toContain("load-on-startup = false");
+  expect(refreshEmbedding(media, options)).toBe(media);
+  expect(refreshEmbedding(media)).toBe(media);
+  expect(refreshEmbedding(media, { embeddingModelPath: "/models/legacy.gguf" })).not.toContain(
+    "mmproj",
+  );
+  expect(() =>
+    refreshEmbedding(text + "\n[embeddinggemma-2-media]\nmodel = mine.gguf\n", options),
+  ).toThrow("conflicts");
+});
+
 describe("managed embedding capacity defaults", () => {
   it.each([{ label: "np alias", global: "", section: "np = 2\n" }])(
     "keeps a preset $label slot count without shrinking its context",

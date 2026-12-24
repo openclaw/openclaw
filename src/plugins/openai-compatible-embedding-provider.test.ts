@@ -512,6 +512,25 @@ it("maps configured memory input_type labels onto query and document requests", 
   ]);
 });
 
+it("uses the supplied media route only for batches containing inline data", async () => {
+  const { provider, requests } = await embeddingFixture(
+    { respond: (request) => textEmbeddings(request) },
+    {
+      openAICompatibleMedia: { model: "media", serialize: (input) => ({ content: input.parts }) },
+    },
+  );
+  const image = {
+    text: "image",
+    parts: [{ type: "inline-data" as const, mimeType: "image/png", data: "AA==" }],
+  };
+  await provider.embedBatch(["label", image]);
+  await provider.embed("question");
+  expect(requests.map(({ body }) => body)).toEqual([
+    { model: "media", input: ["label", { content: image.parts }] },
+    { model: "text-embedding-bge-m3", input: ["question"] },
+  ]);
+});
+
 it("coerces structured text inputs and rejects inline data", async () => {
   const { provider } = await embeddingFixture({
     respond: ({ body }) => {

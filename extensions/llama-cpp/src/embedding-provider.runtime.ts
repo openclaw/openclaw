@@ -1,5 +1,7 @@
 import {
   getEmbeddingProvider,
+  type EmbeddingInput,
+  type EmbeddingMediaModality,
   type AcquireConfiguredProviderLocalService,
   type EmbeddingProvider,
   type EmbeddingProviderCreateOptions,
@@ -8,9 +10,14 @@ import {
 } from "openclaw/plugin-sdk/embedding-providers";
 import { sanitizeAndNormalizeEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import { isLoopbackHost } from "openclaw/plugin-sdk/request-url";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256,
+  LLAMA_CPP_EMBEDDING_MEDIA_ID,
+  LLAMA_CPP_EMBEDDING_PROJECTOR,
   LLAMA_CPP_PROVIDER_ID,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
@@ -28,6 +35,37 @@ import { resolveLlamaCppMediaModels } from "./media-config.js";
 import { formatLlamaServerRuntimeError } from "./runtime-error.js";
 
 const LOCAL_EMBEDDING_RUNTIME_FACTS = Symbol.for("openclaw.localEmbeddingRuntimeFacts");
+
+const audioFormats = new Map([
+  ["audio/wav", "wav"],
+  ["audio/x-wav", "wav"],
+  ["audio/mpeg", "mp3"],
+  ["audio/mp3", "mp3"],
+  ["audio/flac", "flac"],
+]);
+const imageFormats = ["image/jpeg", "image/png", "image/gif"];
+
+function embeddingMedia(modalities: readonly EmbeddingMediaModality[]) {
+  const mimeTypes = [
+    ...(modalities.includes("image") ? imageFormats : []),
+    ...(modalities.includes("audio") ? audioFormats.keys() : []),
+  ];
+  const serialize = (input: Exclude<EmbeddingInput, string>) => ({
+    content: input.parts?.map((part) => {
+      if (part.type === "text") {
+        return part;
+      }
+      if (!mimeTypes.includes(part.mimeType)) {
+        throw new Error("Unsupported or disabled llama.cpp embedding media type.");
+      }
+      const format = audioFormats.get(part.mimeType);
+      return format
+        ? { type: "input_audio", input_audio: { data: part.data, format } }
+        : { type: "image_url", image_url: { url: `data:${part.mimeType};base64,${part.data}` } };
+    }),
+  });
+  return { model: LLAMA_CPP_EMBEDDING_MEDIA_ID, mimeTypes, serialize };
+}
 
 function resolveProviderPort(provider: ModelProviderConfig): number {
   const port = Number(new URL(provider.baseUrl ?? "").port);
@@ -49,6 +87,17 @@ async function prepareEmbeddingServer(
       "Direct-model llama.cpp services require memory.search.local.modelPath to identify the model actually loaded by the service. Set it to that model, or rerun managed llama.cpp setup before using the default embedding model.",
     );
   }
+  const media = options.mediaModalities?.length
+    ? embeddingMedia(options.mediaModalities)
+    : undefined;
+  if (
+    media &&
+    (!preset ||
+      canonicalSource !== DEFAULT_LLAMA_CPP_EMBEDDING_MODEL ||
+      !isLoopbackHost(new URL(provider.baseUrl ?? "").hostname))
+  ) {
+    throw new Error("Local media embeddings require the managed loopback EmbeddingGemma 2 preset.");
+  }
   const mediaModels = resolveLlamaCppMediaModels(provider);
   const cacheDir = resolveLlamaCppModelCacheDir(provider);
   const embeddingModelPath = await ensureLlamaCppModel({
@@ -61,17 +110,32 @@ async function prepareEmbeddingServer(
     preset && (pin || !/^(?:hf|huggingface):/iu.test(embeddingSource))
       ? await sha256File(embeddingModelPath)
       : undefined;
+  if (media && sha256 !== DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256) {
+    throw new Error("Local media embeddings require the verified EmbeddingGemma 2 Q8_0 weights.");
+  }
+  const embeddingProjectorPath = media
+    ? await ensureLlamaCppModel({
+        source: LLAMA_CPP_EMBEDDING_PROJECTOR,
+        cacheDir,
+        download: true,
+      })
+    : undefined;
   const server = await prepareManagedLlamaServer({
     chatModel: { mode: "preserve" },
     configuredChatModelIds: provider.models.map((model) => model.id),
     ...(mediaModels ? { mediaModels: [] } : {}),
     embeddingModelPath,
     embeddingSha256: sha256,
+    embeddingProjectorPath,
     port: resolveProviderPort(provider),
     reconcileBaseUrl: provider.baseUrl,
     localService: provider.localService,
   });
-  return { sha256: sha256 === pin ? undefined : sha256, changed: server.embeddingWeightsChanged };
+  return {
+    media,
+    sha256: sha256 === pin ? undefined : sha256,
+    changed: server.embeddingWeightsChanged,
+  };
 }
 
 export async function createLlamaCppEmbeddingProvider(
@@ -96,6 +160,7 @@ export async function createLlamaCppEmbeddingProvider(
     provider: LLAMA_CPP_PROVIDER_ID,
     model: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
     remote: undefined,
+    openAICompatibleMedia: weights.media,
     dimensions: undefined,
     ...(acquireLocalService
       ? {
@@ -184,6 +249,9 @@ export async function createLlamaCppEmbeddingProvider(
       inlineQueryTimeoutMs: 5 * 60_000,
       inlineBatchTimeoutMs: 10 * 60_000,
       inlineIndexConcurrency: 1,
+      ...(weights.media
+        ? { inlineMedia: { mimeTypes: weights.media.mimeTypes, preservesTextEmbeddings: true } }
+        : {}),
       cacheKeyData: identity.cacheKeyData,
       ...((identity.aliases?.length ?? 0) > 0 ? { indexIdentityAliases: identity.aliases } : {}),
     },
