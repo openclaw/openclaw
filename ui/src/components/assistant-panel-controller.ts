@@ -30,7 +30,6 @@ import type { CustodianSessionStore } from "../pages/custodian/custodian-session
 import { subscribePluginHelp } from "../pages/custodian/plugin-help-state.ts";
 import { ASSISTANT_SHEET_MAX_WIDTH, createDockLayout } from "./dock-layout.ts";
 import { assistantPanelLayout } from "./dock-panel-layout.ts";
-import { activeElement } from "./focus-navigation.ts";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT, HOME_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import "../styles/rail-header.css";
 import "../styles/assistant-panel.css";
@@ -51,6 +50,7 @@ export type AssistantPanelProps = {
   firstUse: boolean;
   pageSessionKey: string;
   onNavigate?: ApplicationContext["navigate"];
+  onSheetOpen?: () => () => void;
   getPrimaryChatPane?: (sessionKey: string) => ChatPaneElement | undefined;
   pageAgentId: string;
   pageRouteId: RouteId;
@@ -88,7 +88,7 @@ export function createAssistantPanel(
   const sheet = document.documentElement.hasAttribute("data-ipad-browser");
   const homeAsPage = () => !sheet && props.pageRouteId === "chat" && narrowDock.matches;
   let surface: HTMLElement;
-  let returnFocus: HTMLElement | null = null;
+  let returnFocus: (() => void) | undefined;
   let targetScope = "";
   let refreshing = false;
   let homeDefaults: {
@@ -176,7 +176,7 @@ export function createAssistantPanel(
       startHomeAfterPrimaryChat();
       dockLayout.syncReservation();
       if (sheet) {
-        element.parentElement?.toggleAttribute("data-assistant-sheet", dockLayout.open);
+        element.toggleAttribute("data-assistant-sheet", dockLayout.open);
       }
       if (mounted) {
         subscribeSources();
@@ -241,10 +241,6 @@ export function createAssistantPanel(
         listen(window, CUSTODIAN_PANEL_TOGGLE_EVENT, handleToggleRequest),
         listen(window, HOME_PANEL_TOGGLE_EVENT, handleToggleRequest),
       ];
-      const shell = element.parentElement;
-      if (sheet && shell) {
-        stops.push(() => shell.removeAttribute("data-assistant-sheet"));
-      }
       refresh();
       return detach;
     });
@@ -433,7 +429,7 @@ export function createAssistantPanel(
     if (activation && (typeof destination === "string" || destination.activation !== activation)) {
       return;
     }
-    returnFocus = null;
+    returnFocus = undefined;
     setOpen(false);
   }
 
@@ -573,7 +569,7 @@ export function createAssistantPanel(
     persistTarget();
     const entering = sheet && open && !dockLayout.open;
     if (entering) {
-      returnFocus = activeElement(element);
+      returnFocus = props.onSheetOpen?.();
     }
     dockLayout.setOpen(open);
     claimInput(open ? "dock" : "page");
@@ -585,8 +581,8 @@ export function createAssistantPanel(
     if (entering) {
       scheduleAfterRender(() => surface.focus({ preventScroll: true }));
     } else if (!open) {
-      returnFocus?.focus({ preventScroll: true });
-      returnFocus = null;
+      returnFocus?.();
+      returnFocus = undefined;
     }
   }
 
@@ -640,7 +636,7 @@ export function createAssistantPanel(
     dockLayout,
     availableFor,
     claimInput,
-    surfaceRef(node: HTMLElement) {
+    surfaceRef: (node: HTMLElement) => {
       surface = node;
     },
     openSession,

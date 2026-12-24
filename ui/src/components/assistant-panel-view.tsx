@@ -51,15 +51,8 @@ export function AssistantPanelView(props: {
     const destination = state().destination();
     return typeof destination === "string" ? destination : "session";
   };
-  const style = () => {
-    if (dock() === "sheet") {
-      return "inset:0";
-    }
-    if (phone() && dock() === "right") {
-      return "inset-inline:0;bottom:0";
-    }
-    return `${dock() === "bottom" ? "height" : "width"}:${frame().size}`;
-  };
+  const style = () =>
+    dock() === "sheet" ? "inset:0" : `${dock() === "bottom" ? "height" : "width"}:${frame().size}`;
   return (
     <section
       ref={state().surfaceRef}

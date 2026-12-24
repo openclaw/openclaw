@@ -74,8 +74,17 @@ openclaw-assistant-panel {
   flex: none;
 }
 
-[data-assistant-sheet]
-  > :has(~ openclaw-assistant-panel):not(.nav-drawer, .shell-nav-backdrop, .sr-only) {
+@media (max-width: 640px) {
+  .assistant-panel--right {
+    inset-inline: 0;
+    bottom: 0;
+    width: auto !important;
+  }
+}
+
+[data-ipad-browser]
+  .shell
+  > :has(~ [data-assistant-sheet]):not(.nav-drawer, .shell-nav-backdrop, .sr-only) {
   display: none;
 }
 

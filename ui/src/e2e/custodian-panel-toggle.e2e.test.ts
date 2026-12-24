@@ -370,10 +370,12 @@ suite.define(() => {
       await close.press("Enter");
       await draft.waitFor();
       expect(await draft.evaluate((node) => node === document.activeElement)).toBe(true);
-      await navigationDrawerToggle(page).tap();
-      await page.getByRole("button", { name: "Talk to your Home agent" }).tap();
+      const drawer = navigationDrawerToggle(page);
+      await drawer.press("Enter");
+      await page.getByRole("button", { name: "Talk to your Home agent" }).press("Enter");
       await sheet.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
       await close.tap();
+      expect(await drawer.evaluate((node) => node === document.activeElement)).toBe(true);
       expect(await draft.inputValue()).toBe("Keep the original schedule");
       const skip = page.getByRole("link", { name: "Skip to main content" });
       expect(await skip.count()).toBe(1);
