@@ -423,8 +423,7 @@ export function readCompactedModelContextNavigation(
         }
       };
       loadRows(window.filter((row) => row.event_seq !== seq));
-      // Before the first reply after a compaction, the model (and a fork's latest message)
-      // is still named by an earlier row. Walk back to it instead of reading everything.
+      // Before the first reply after a compaction, only earlier rows name the model or message.
       const earlier = new Map(pending);
       const isMessage = (entry: ContextEntry) => entry.type === "message";
       for (const matches of [isModelContextSource, ...(kind === "fork" ? [isMessage] : [])]) {
@@ -440,6 +439,7 @@ export function readCompactedModelContextNavigation(
           const [candidate] = readRows(row.event_seq - 1, row.event_seq);
           if (candidate && matches(candidate.entry)) {
             earlier.set(row.event_id!, row);
+            rows.set(row.event_seq, candidate);
             break;
           }
         }
@@ -447,7 +447,7 @@ export function readCompactedModelContextNavigation(
       const carried = [...(thinking ? [thinking] : []), ...earlier.values()].toSorted(
         (left, right) => left.active_position - right.active_position,
       );
-      loadRows(carried);
+      loadRows(carried.filter((row) => !rows.has(row.event_seq)));
       const retained = [...carried, ...window];
       const fenceParent = fence ? rows.get(window.at(-1)!.event_seq)?.entry : undefined;
       if (
