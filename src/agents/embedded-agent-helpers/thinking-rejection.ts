@@ -33,7 +33,7 @@ function withoutSummaryConstraints(message: string) {
       return (
         control > 0 &&
         control < summary &&
-        /\b(?:unsupported|invalid|unrecognized)\s+["']?$/i.test(part.slice(0, control))
+        /\b(?:unsupported|invalid|unrecognized)\b/i.test(part.slice(0, control))
       );
     })
     .join(" ");

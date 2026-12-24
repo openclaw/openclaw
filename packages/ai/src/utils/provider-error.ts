@@ -105,59 +105,69 @@ function previewErrorBody(body: string): string {
   if (body.length <= limit) {
     return body;
   }
-  // Clip a redacted proxy history at an attempt boundary when possible.
-  // A prefix alone can hide the final upstream status and rejected field.
+  // Keep the matching failure from a redacted diagnostic. Clipping JSON in
+  // the middle can turn a summary error or a 503 into an effort rejection.
   const payload = safeParseJsonRecord(body);
-  const nested = asOptionalRecord(payload?.error);
-  const error = nested ?? payload;
-  const attempts = error?.attempts;
+  const wrapper = asOptionalRecord(payload?.error);
+  const outer = wrapper ?? payload;
+  const attempts = outer?.attempts;
   const last = Array.isArray(attempts) ? asOptionalRecord(attempts.at(-1)) : undefined;
-  if (last && (last.status !== undefined || last.details !== undefined)) {
-    const { status, details } = last;
-    const encode = (selected?: unknown) => {
-      // stableStringify emits a literal undefined. Omit missing keys so
-      // even a status-only response stays valid JSON.
-      const attempt = {
-        ...(status === undefined ? {} : { status }),
-        ...(selected === undefined ? {} : { details: selected }),
-      };
-      // Only the wrapper message is needed to pair this attempt with the
-      // displayed failure. A trace on either envelope can exhaust the budget.
-      const preview = {
-        ...(typeof error?.message === "string" ? { message: error.message } : {}),
-        attempts: [attempt],
-      };
-      return stableStringify(nested ? { error: preview } : preview);
+  const encode = (selected?: unknown) => {
+    if (!last) {
+      return stableStringify(selected);
+    }
+    // Only the wrapper message is needed to match a proxy failure. A trace
+    // on either envelope can otherwise displace the final upstream status.
+    const preview = {
+      ...(typeof outer?.message === "string" ? { message: outer.message } : {}),
+      attempts: [
+        {
+          ...(last.status === undefined ? {} : { status: last.status }),
+          ...(selected === undefined ? {} : { details: selected }),
+        },
+      ],
     };
-    const compact = encode(details);
+    return stableStringify(wrapper ? { error: preview } : preview);
+  };
+  if (last) {
+    const compact = encode(last.details);
     if (compact.length <= limit) {
       return compact;
     }
-    // Drop unrelated metadata before the failure message. Even if the message
-    // alone is too large, a provider code can rule out a retry independently.
-    const detail = asOptionalRecord(details);
-    const nestedError = asOptionalRecord(detail?.error);
-    const source = nestedError ?? detail;
-    const labels = Object.fromEntries(
-      Object.entries(source ?? {}).filter(
-        ([name, value]) =>
-          (name === "code" || name === "type" || name === "param") &&
-          (typeof value === "string" || typeof value === "number"),
+  }
+
+  // Apply the same field budget to ordinary errors and proxy details.
+  // A provider code can rule out a retry even if the message is too long.
+  const detail = last ? asOptionalRecord(last.details) : payload;
+  const nested = asOptionalRecord(detail?.error);
+  const source = nested ?? detail;
+  const keepLabels = (value: Record<string, unknown> | undefined) =>
+    Object.fromEntries(
+      Object.entries(value ?? {}).filter(
+        ([key, field]) =>
+          ["code", "type", "param", "status", "statusCode"].includes(key) &&
+          (typeof field === "string" || typeof field === "number"),
       ),
     );
-    const candidates =
-      typeof source?.message === "string" && source.message.length <= limit
-        ? [{ ...labels, message: source.message }, labels]
-        : [labels];
-    for (const fields of candidates) {
-      if (!Object.keys(fields).length) {
-        continue;
-      }
-      const labeled = encode(nestedError ? { error: fields } : fields);
-      if (labeled.length <= limit) {
-        return labeled;
-      }
+  const labels = keepLabels(source);
+  const envelope = nested ? keepLabels(detail) : {};
+  if (!last && !Object.keys(labels).length && !Object.keys(envelope).length) {
+    return truncateField(body, limit);
+  }
+  const candidates =
+    typeof source?.message === "string" && source.message.length <= limit
+      ? [{ ...labels, message: source.message }, labels]
+      : [labels];
+  for (const fields of candidates) {
+    if (!Object.keys(fields).length || (!last && !("message" in fields))) {
+      continue;
     }
+    const labeled = encode(nested ? { ...envelope, error: fields } : fields);
+    if (labeled.length <= limit) {
+      return labeled;
+    }
+  }
+  if (last) {
     const statusOnly = encode();
     if (statusOnly.length <= limit) {
       return statusOnly;

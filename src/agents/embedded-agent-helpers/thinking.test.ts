@@ -1,8 +1,10 @@
+import { projectProviderError } from "@openclaw/ai/internal/shared";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { prepareThinkingPolicy } from "../../auto-reply/thinking.js";
 import { captureApiRejection } from "../../shared/assistant-error-format.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
-import { pickFallbackThinkingLevel } from "./thinking.js";
+import { pickFallbackThinkingLevel, resolveThinkingRetry } from "./thinking.js";
 
 const example = makeProviderModelFixture<"openai-completions">({
   provider: "example",
@@ -13,6 +15,45 @@ const example = makeProviderModelFixture<"openai-completions">({
 });
 
 describe("pickFallbackThinkingLevel", () => {
+  it("preserves the rejected field and status independently of unrelated metadata", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom("reasoning.effort", "reasoning.summary", "service_tier"),
+        fc.constantFrom(400, 422, 429, 503),
+        fc.boolean(),
+        fc.boolean(),
+        fc.integer({ min: 0, max: 1_024 }),
+        (param, status, proxy, nested, length) => {
+          const trace = "x".repeat(length);
+          const detail = {
+            param,
+            message: "Reasoning is required. Supported values are: low.",
+            trace,
+          };
+          const error = proxy
+            ? {
+                message: "Proxy rejected request.",
+                trace,
+                attempts: [{ status, details: { error: detail } }],
+              }
+            : detail;
+          const projection = projectProviderError({
+            status: proxy ? 400 : status,
+            message: error.message,
+            body: nested ? { error, trace } : error,
+          });
+          const decision = resolveThinkingRetry({
+            ...captureApiRejection(projection.errorMessage, projection),
+            attempted: new Set(["off"]),
+          });
+          const retry = param === "reasoning.effort" && (status === 400 || status === 422);
+          expect(decision).toEqual(retry ? { level: "low" } : undefined);
+        },
+      ),
+      { numRuns: 256, seed: 25122026 },
+    );
+  });
+
   it.each([
     [{ status: 429 }, undefined],
     [{ statusCode: 503 }, undefined],
@@ -256,6 +297,7 @@ describe("pickFallbackThinkingLevel", () => {
     "Reasoning is required. Reasoning summaries are optional.",
     "Reasoning is required, while reasoning summaries are optional.",
     "Reasoning is required, even when reasoning summaries are disabled. Unsupported reasoning effort 'off'.",
+    "Invalid value for 'reasoning.effort' with reasoning summaries enabled.",
   ])("keeps an explicit effort offer alongside a summary reference (%s)", (prefix) => {
     const error = {
       param: "reasoning",
