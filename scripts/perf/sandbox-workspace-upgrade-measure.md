@@ -11,7 +11,9 @@ and restarts the Gateway against the same state.
 
 Run only on a disposable Linux proof host with a task-owned Docker daemon,
 Node 24 or newer, npm, Git, tar, and sufficient disk for the two packages and
-images. The installed candidate receives the daemon's privileges. Set
+images. Non-root users need passwordless `sudo rm -rf` permission for the
+workload's sample directories. The workload verifies that permission for each
+sample path before starting. The installed candidate receives the daemon's privileges. Set
 `DOCKER_HOST` to a dedicated, nondefault Unix socket and supply the expected
 daemon ID and data root from provisioning. The workload verifies the endpoint
 and requires an empty container inventory before launching any fixtures. It
@@ -23,7 +25,8 @@ Both workloads use task-owned Docker client configuration and restricted environ
 for package installation and Gateway processes. Both use the same published
 Gateway RPC client in both arms. Files and chat timings start after connection.
 The Files client runs in the Gateway's network namespace and records each
-request from dispatch until its response arrives. The native Docker and rootless
+request from dispatch until its response arrives. Every timed Files response
+must identify the expected workspace root and contain the seeded file. The native Docker and rootless
 Podman chat timing ends when the run settles. Response history
 is verified outside the timed interval.
 It records both verified package digests, checks a seeded file in every managed

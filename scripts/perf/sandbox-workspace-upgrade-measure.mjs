@@ -15,7 +15,10 @@ import {
   resolveSandboxBenchmarkDockerSocket,
   verifySandboxBenchmarkDockerDaemon,
 } from "./sandbox-benchmark-docker.mjs";
-import { assertSandboxUpgradeProjectFiles } from "./sandbox-workspace-upgrade-integrity.mjs";
+import {
+  assertSandboxUpgradeFilesResponse,
+  assertSandboxUpgradeProjectFiles,
+} from "./sandbox-workspace-upgrade-integrity.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -108,6 +111,16 @@ try {
       expected.after.commit,
       "Select distinct exact package builds",
     );
+  }
+  if (process.getuid?.() !== 0) {
+    for (let index = 0; index < pairs; index++) {
+      for (const arm of arms) {
+        await removeFixtureDirectory(path.join(root, `${arm}-${index}`));
+      }
+    }
+    if (!values["skip-interruption"]) {
+      await removeFixtureDirectory(path.join(root, "after-interruption"));
+    }
   }
 } catch (error) {
   await fs.rm(root, { recursive: true, force: true });
@@ -318,9 +331,9 @@ async function stopFilesPeer() {
     removeOwnedContainer(peer.id);
   }
 }
-async function measuredFiles() {
+async function measuredFiles(expectedRoot) {
   const result = await filesCall("get", { sessionKey: sessionKey("main"), path: "notes.md" });
-  assert.equal(result.response.file.content, "shared-notes");
+  assertSandboxUpgradeFilesResponse(result.response, expectedRoot);
   return result;
 }
 const list = () => json(cli(["sandbox", "list", "--json"])).containers;
@@ -528,6 +541,14 @@ function commandCounts(records = commandRecords()) {
   }
   return counts;
 }
+async function removeFixtureDirectory(directory) {
+  assert.equal(path.dirname(directory), root);
+  if (process.getuid?.() === 0) {
+    await fs.rm(directory, { recursive: true, force: true });
+  } else {
+    run("sudo", ["-n", "rm", "-rf", "--", directory]);
+  }
+}
 async function cleanupSample() {
   const runtimeIds = new Set(owned);
   if (activeHealthSampler) {
@@ -570,13 +591,7 @@ async function cleanupSample() {
     removeOwnedContainer(container);
   }
   if (data) {
-    const directory = path.dirname(data);
-    assert.equal(path.dirname(directory), root);
-    if (process.getuid?.() === 0) {
-      await fs.rm(directory, { recursive: true, force: true });
-    } else {
-      run("sudo", ["rm", "-rf", "--", directory]);
-    }
+    await removeFixtureDirectory(path.dirname(data));
     data = undefined;
     proof = undefined;
   }
@@ -817,6 +832,8 @@ function assertPrivateRuntimes(privateRuntimes, stage, lastUsedSince) {
 }
 async function runSample(arm, sampleIndex, interrupt = false) {
   const legacyBaseline = arm === "before";
+  const workspaceLeaf = legacyBaseline ? "" : "shared-a4d26868";
+  const expectedFilesRoot = path.posix.join("/data/sandboxes", workspaceLeaf);
   const beforeLoad = os.loadavg();
   const fixtureState = await fixture(arm, sampleIndex);
   const { old, privateRuntimes, privatePath, source, sourceIdentity } = fixtureState;
@@ -848,7 +865,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     readyMs = await launchGateway(`${arm} candidate`);
     readyAtMs = Date.now();
     await filesCall("connect");
-    const firstFiles = await measuredFiles();
+    const firstFiles = await measuredFiles(expectedFilesRoot);
     firstFilesStartedAtMs = firstFiles.startedAtMs;
     firstFilesMs = firstFiles.ms;
     firstFilesFinishedAtMs = firstFiles.finishedAtMs;
@@ -901,7 +918,6 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       request.startedAtMs < firstFilesFinishedAtMs &&
       request.finishedAtMs > firstFilesStartedAtMs,
   );
-  const workspaceLeaf = legacyBaseline ? "" : "shared-a4d26868";
   const workspacePath = path.join(data, "sandboxes", workspaceLeaf);
   const assertWorkspace = async (stage) => {
     const replacement = inspect((await admit("main")).containerName);
@@ -984,7 +1000,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   let preparedHealthRecords;
   try {
     for (let index = 0; index < 5; index++) {
-      const { ms, startedAtMs, finishedAtMs } = await measuredFiles();
+      const { ms, startedAtMs, finishedAtMs } = await measuredFiles(expectedFilesRoot);
       preparedFilesMs.push(ms);
       preparedFilesIntervals.push({ startedAtMs, finishedAtMs });
     }
@@ -1008,7 +1024,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   await stopGateway();
   const restartMs = await launchGateway(`${arm} restart`);
   await filesCall("connect");
-  const restartFilesMs = (await measuredFiles()).ms;
+  const restartFilesMs = (await measuredFiles(expectedFilesRoot)).ms;
   await assertWorkspace("restart");
   let workspacePreparation;
   if (arm === "after" && values["assert-preparation-status"]) {
@@ -1242,11 +1258,10 @@ async function cleanupAll() {
     }
   }
   assert(path.basename(root).startsWith("openclaw-sandbox-upgrade-measure-"));
-  if (process.getuid?.() === 0) {
-    await fs.rm(root, { recursive: true, force: true });
-  } else {
-    run("sudo", ["rm", "-rf", "--", root]);
+  if (data) {
+    await removeFixtureDirectory(path.dirname(data));
   }
+  await fs.rm(root, { recursive: true, force: true });
   if (failures.length) {
     throw new AggregateError(failures, "Task-owned cleanup had failures");
   }

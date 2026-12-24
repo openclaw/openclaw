@@ -7,11 +7,27 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { expect, it } from "vitest";
-import { assertSandboxUpgradeProjectFiles } from "../../scripts/perf/sandbox-workspace-upgrade-integrity.mjs";
+import {
+  assertSandboxUpgradeFilesResponse,
+  assertSandboxUpgradeProjectFiles,
+} from "../../scripts/perf/sandbox-workspace-upgrade-integrity.mjs";
 import { runNodeScript } from "../helpers/run-node-script.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
 const { createTempDir } = createScriptTestHarness();
+
+it("rejects a timed Files response from the wrong workspace with matching contents", () => {
+  const legacy = "/data/sandboxes";
+  const prepared = `${legacy}/shared-a4d26868`;
+  const file = { content: "shared-notes" };
+  expect(() => assertSandboxUpgradeFilesResponse({ root: legacy, file }, prepared)).toThrow(
+    "Files served a different workspace root",
+  );
+  expect(() => assertSandboxUpgradeFilesResponse({ root: prepared, file }, legacy)).toThrow(
+    "Files served a different workspace root",
+  );
+  expect(() => assertSandboxUpgradeFilesResponse({ root: prepared, file }, prepared)).not.toThrow();
+});
 
 it("checks every generated project filename and payload", async () => {
   const directory = createTempDir("sandbox-upgrade-integrity-");
@@ -192,6 +208,29 @@ else if (!process.argv.at(-1).startsWith("openclaw@")) {
         expect(await fs.readFile(trace, "utf8")).toBe("info\nps\n");
       }
       await fs.rm(inventory);
+      await fs.writeFile(
+        path.join(directory, "sudo"),
+        "#!/bin/sh\necho 'fixture cleanup denied' >&2\nexit 75\n",
+        { mode: 0o755 },
+      );
+      await fs.writeFile(trace, "");
+      const cleanupDenied = await runNodeScript(
+        ["scripts/perf/sandbox-workspace-upgrade-measure.mjs", ...common, "--after-only"],
+        environment,
+        15_000,
+      );
+      expect(cleanupDenied.error).toBeUndefined();
+      expect(cleanupDenied.status).not.toBe(0);
+      expect(cleanupDenied.stderr).toContain("fixture cleanup denied");
+      expect(await fs.readFile(trace, "utf8")).toBe("info\nps\n");
+      await expect(fs.stat(path.join(directory, "result.jsonl"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(
+        (await fs.readdir(directory)).filter((entry) =>
+          entry.startsWith("openclaw-sandbox-upgrade-measure-"),
+        ),
+      ).toEqual([]);
       const result = await runNodeScript(
         ["scripts/perf/sandbox-native-admission-measure.mjs", ...common, ...native],
         environment,
