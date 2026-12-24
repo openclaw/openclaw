@@ -4118,16 +4118,19 @@ it("renews a chat-made automation turned on directly by the same person after th
         });
         const saved = await createInChat(original);
         const agentSaved = await createInChat(original);
-        const direct = await cron.add(
-          { ...jobInput, enabled: true },
-          ownedBy(ownerId, {
-            version: 1,
-            kind: "gateway",
-            agentId: "main",
-            sourceRunId: "direct-creation",
-            snapshot: original.snapshot,
-          }),
-        );
+        const createDirect = () =>
+          cron.add(
+            { ...jobInput, enabled: true },
+            ownedBy(ownerId, {
+              version: 1,
+              kind: "gateway",
+              agentId: "main",
+              sourceRunId: "direct-creation",
+              snapshot: original.snapshot,
+            }),
+          );
+        const direct = await createDirect();
+        const agentDirect = await createDirect();
         const stored = (id = saved.id) => expectDefined(cron.getJob(id), "stored automation");
         const admit = (id?: string) =>
           restoreCronOperatorSource({
@@ -4248,37 +4251,58 @@ it("renews a chat-made automation turned on directly by the same person after th
         const toolClient = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
         toolClient.internal = { ...toolClient.internal, operatorRunAuthority: sourceAuthority };
         try {
-          const response = await runWithCronCreatorAuthorityCapability(scope, async () => {
-            const identity: AgentRuntimeIdentity = {
-              kind: "agentRuntime",
-              agentId: "main",
-              sessionKey,
-              operationalRunInstance,
-              delegatedAuthority: { kind: "local", ...authority },
-              cronCreatorAuthorityGrant: mintCronCreatorAuthorityGrant(
-                scope,
-                undefined,
-                undefined,
-                undefined,
-                "requester",
-              ),
-              cronManagementGrant: mintCronCreatorAuthorityGrant(scope, undefined, undefined, {
-                method: "cron.update",
-                authority,
-              }),
-            };
-            return await withGatewayToolCallerIdentity(
-              { ...identity, approvalAuthority: authority },
-              () =>
-                invoke(
-                  "cron.update",
-                  { id: agentSaved.id, patch: { enabled: true } },
-                  identity,
+          const enableFrom = (id: string, callerSessionKey: string) =>
+            runWithCronCreatorAuthorityCapability(scope, async () => {
+              const identity: AgentRuntimeIdentity = {
+                kind: "agentRuntime",
+                agentId: "main",
+                sessionKey: callerSessionKey,
+                operationalRunInstance,
+                delegatedAuthority: { kind: "local", ...authority },
+                cronCreatorAuthorityGrant: mintCronCreatorAuthorityGrant(
+                  scope,
                   undefined,
-                  toolClient,
+                  undefined,
+                  undefined,
+                  "requester",
                 ),
-            );
+                cronManagementGrant: mintCronCreatorAuthorityGrant(scope, undefined, undefined, {
+                  method: "cron.update",
+                  authority,
+                }),
+              };
+              return await withGatewayToolCallerIdentity(
+                { ...identity, approvalAuthority: authority },
+                () =>
+                  invoke(
+                    "cron.update",
+                    { id, patch: { enabled: true } },
+                    identity,
+                    undefined,
+                    toolClient,
+                  ),
+              );
+            });
+          const otherSession = "agent:main:another-owner-conversation";
+          const unrelated = await enableFrom(agentSaved.id, otherSession);
+          expect(unrelated[0], unrelated[2]?.message).toBe(true);
+          await expect(admit(agentSaved.id)).rejects.toThrow(
+            "OpenClaw's sign-in token or password changed",
+          );
+          const independent = await enableFrom(agentDirect.id, otherSession);
+          expect(independent[0], independent[2]?.message).toBe(true);
+          const renewedIndependent = expectDefined(
+            await admit(agentDirect.id),
+            "independent renewal",
+          );
+          expect(renewedIndependent.authority.scopes).toEqual(["operator.write"]);
+          renewedIndependent.release();
+          expect(stored(agentDirect.id).operatorSource?.source).toMatchObject({
+            kind: "gateway",
+            sourceRunId: "direct-creation",
+            snapshot: { profileId: ownerId, sharedGeneration: "new-generation" },
           });
+          const response = await enableFrom(agentSaved.id, sessionKey);
           expect(response[0], response[2]?.message).toBe(true);
           const renewedAgentJob = expectDefined(await admit(agentSaved.id), "agent renewal");
           expect(renewedAgentJob.authority.scopes).toEqual(["operator.write"]);
