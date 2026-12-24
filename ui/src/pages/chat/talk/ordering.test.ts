@@ -652,12 +652,14 @@ describe("browser Talk provider item ordering", () => {
     final(call.peer, "a1", "assistant", "known answer");
     expect(call.close).not.toHaveBeenCalled();
     expect(call.writes()).toEqual([]);
+    expect(call.texts()).toEqual(["next answer", "known answer"]);
     void call.session.stop();
     await waitForFast(() => expect(call.requests.at(-1)?.method).toBe("talk.client.close"));
     expect(call.saved()).toEqual(["known answer", "next answer"]);
+    // The late order determines storage IDs without swapping captions already on screen.
     expect(call.entryStates().map(({ text, transcriptId }) => [text, transcriptId])).toEqual([
-      ["known answer", "voice:voice-1:1"],
       ["next answer", "voice:voice-1:2"],
+      ["known answer", "voice:voice-1:1"],
     ]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("unfinished transcript"));
     item(call.peer, "missing-user", "user", null);

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 // @vitest-environment node
 import { createRealtimeTalkConversationState } from "./conversation-state.ts";
-import { updateRealtimeTalkConversation } from "./conversation.ts";
+import { orderRealtimeTalkConversation, updateRealtimeTalkConversation } from "./conversation.ts";
 
 describe("realtime Talk conversation", () => {
   let state = createRealtimeTalkConversationState();
@@ -42,6 +42,17 @@ describe("realtime Talk conversation", () => {
       text: "The card says Mango sixty-four.",
       isStreaming: false,
     });
+  });
+
+  it("grows the existing caption without moving it past an interruption", () => {
+    update("assistant", "The", false, { itemId: "a" });
+    update("user", "Wait", false, { itemId: "u" });
+    update("assistant", " story", false, { itemId: "a" });
+    expect(state.entries.map(({ text }) => text)).toEqual(["The story", "Wait"]);
+    state = orderRealtimeTalkConversation(state, [{ itemId: "u", order: 2 }]);
+    expect(state.entries.map(({ text }) => text)).toEqual(["The story", "Wait"]);
+    update("assistant", "The story continues.", true, { itemId: "a", order: 1 });
+    expect(state.entries.map(({ text }) => text)).toEqual(["The story continues.", "Wait"]);
   });
 
   it("removes a withdrawn keyed interim while keeping finalized speech", () => {
