@@ -334,7 +334,7 @@ describe("findOcPaths — Markdown", () => {
   const md = parseMd("## Tools\n\n- foo: a\n- foo: b\n- bar: c\n");
 
   it("quotes empty Markdown slugs in reusable expanded paths", () => {
-    const raw = "## 日本語\n- !!!: old\n- plain: keep\n";
+    const raw = "## ???\n- !!!: old\n- plain: keep\n";
     const ast = parseMd(raw);
     const address = 'oc://notes.md/""/""/!!!';
     for (const pattern of [
@@ -407,6 +407,191 @@ describe("findOcPaths — Markdown", () => {
     }
     expect(resolveOcPath(ast, parseOcPath('oc://notes.md/"[frontmatter]"/name'))).toBeNull();
     expect(ast.raw).toBe(raw);
+  });
+
+  it("finds and edits every section with a non-English heading", () => {
+    const raw =
+      "## 客服\n- 时间: 9-17\n- name: Anna\n\n## 会计\n- 时间: 10-12\n- name: Ben\n\n## Re\u0301sume\u0301\n- name: Cy\n";
+    const ast = parseMd(raw);
+    const out = find(ast, "oc://AGENTS.md/*/*/name");
+    expect(formattedPaths(out)).toEqual([
+      "oc://AGENTS.md/客服/name/name",
+      "oc://AGENTS.md/会计/name/name",
+      "oc://AGENTS.md/re\u0301sume\u0301/name/name",
+    ]);
+    expect(leafValues(out)).toEqual(["Anna", "Ben", "Cy"]);
+    expect(leafValues(find(ast, "oc://AGENTS.md/会计/时间/时间"))).toEqual(["10-12"]);
+    expect(setOcPath(ast, parseOcPath("oc://AGENTS.md/会计/name/name"), "Dan").raw).toBe(
+      raw.replace("Ben", "Dan"),
+    );
+  });
+
+  it.each([
+    ["r\u00e9sum\u00e9", "R\u00e9sum\u00e9", "r-sum", "R Sum"],
+    ["re\u0301sume\u0301", "Re\u0301sume\u0301", "re-sume", "Re Sume"],
+    ["客服", "客服", '""', "???"],
+  ])("keeps the released target of an address next to %s", (address, heading, released, other) => {
+    const raw = `## ${heading}\n- name: Anna\n\n## ${other}\n- name: Ben\n`;
+    const ast = parseMd(raw);
+    for (const section of [released, address, address.normalize("NFC"), address.normalize("NFD")]) {
+      const uri = `oc://notes.md/${section}/name/name`;
+      expect(leafValues(find(ast, uri))).toEqual(["Anna"]);
+      expect(setOcPath(ast, parseOcPath(uri), "Carl").raw).toBe(raw.replace("Anna", "Carl"));
+    }
+    expect(formattedPaths(find(ast, "oc://notes.md/*/*/name"))).toEqual([
+      `oc://notes.md/${address}/name/name`,
+    ]);
+  });
+
+  it("keeps the released target of an item address and lists the other item by position", () => {
+    const raw = "## Tools\n- r\u00e9sum\u00e9: a\n- R Sum: b\n- 部署: c\n";
+    const ast = parseMd(raw);
+    expect(leafValues(find(ast, "oc://AGENTS.md/tools/r-sum/r\u00e9sum\u00e9"))).toEqual(["a"]);
+    const out = find(ast, "oc://AGENTS.md/tools/*/*");
+    expect(out.map(({ path }) => path.item)).toEqual(["r\u00e9sum\u00e9", "#1", "部署"]);
+    expect(leafValues(out)).toEqual(["a", "b", "c"]);
+  });
+
+  it("lists sections and items whose Unicode addresses are equivalent", () => {
+    const names = ["R\u00e9sum\u00e9", "Re\u0301sume\u0301"];
+    const sections = parseMd(names.map((name, i) => `## ${name}\n- name: ${i}\n`).join("\n"));
+    const foundSections = find(sections, "oc://notes.md/*/*/name");
+    expect(foundSections.map(({ path }) => path.section)).toEqual([
+      "r\u00e9sum\u00e9",
+      "re\u0301sume\u0301",
+    ]);
+    expect(leafValues(foundSections)).toEqual(["0", "1"]);
+
+    const items = parseMd(`## Tools\n${names.map((name, i) => `- ${name}: ${i}\n`).join("")}`);
+    const foundItems = find(items, "oc://notes.md/tools/*/*");
+    expect(foundItems.map(({ path }) => path.item)).toEqual([
+      "r\u00e9sum\u00e9",
+      "re\u0301sume\u0301",
+    ]);
+    expect(leafValues(foundItems)).toEqual(["0", "1"]);
+  });
+
+  it.each([false, true])("edits only the exact Unicode spelling (reversed: %s)", (reversed) => {
+    const headings = ["## Résumé\n- name: Anna\n", "## Re\u0301sume\u0301\n- name: Ben\n"];
+    const raw = (reversed ? headings.toReversed() : headings).join("\n");
+    const ast = parseMd(raw);
+    const set = (section: string) =>
+      setOcPath(ast, parseOcPath("oc://notes.md/" + section + "/name/name"), "Carl").raw;
+    expect(set("re\u0301sume\u0301")).toBe(raw.replace("Ben", "Carl"));
+    expect(set("résumé")).toBe(raw.replace("Anna", "Carl"));
+    expect(set("re-sume")).toBe(raw.replace("Ben", "Carl"));
+    expect(set("r-sum")).toBe(raw.replace("Anna", "Carl"));
+    expect(resolveOcPath(ast, parseOcPath("oc://notes.md/résume\u0301/name/name"))).toBeNull();
+  });
+
+  it("formats only resolved recursive Markdown targets", () => {
+    const ast = parseMd("## Tools\n- __OPENCLAW_REDACTED__: example\n");
+    expect(formattedPaths(find(ast, "oc://notes.md/tools/**"))).toEqual([
+      "oc://notes.md/tools",
+      "oc://notes.md/tools/openclaw-redacted",
+    ]);
+    expect(() => find(ast, "oc://notes.md/tools/*/*")).toThrow(/sentinel literal/);
+  });
+
+  it("uses an unambiguous NFC item slug when its ordinal exceeds the byte limit", () => {
+    const section = "a".repeat(4074);
+    const raw =
+      "## " + section + "\n- 客服: Anna\n" + "- test: ignored\n".repeat(9) + "- α\u0301: Ben\n";
+    const ast = parseMd(raw);
+    const address = "oc://notes.md/" + section + "/ά/α\u0301";
+    expect(formattedPaths(find(ast, "oc://notes.md/*/*/α\u0301"))).toEqual([address]);
+    expect(setOcPath(ast, parseOcPath(address), "Carl").raw).toBe(raw.replace("Ben", "Carl"));
+  });
+
+  it("skips oversized frontmatter addresses without losing usable keys", () => {
+    const raw = "---\n" + "a".repeat(4096) + ": Keep\nname: Ben\n---\n";
+    const ast = parseMd(raw);
+    const address = "oc://notes.md/[frontmatter]/name";
+    expect(formattedPaths(find(ast, "oc://notes.md/[frontmatter]/*"))).toEqual([address]);
+    expect(setOcPath(ast, parseOcPath(address), "Carl").raw).toBe(raw.replace("Ben", "Carl"));
+  });
+
+  it("uses the exact duplicate slug only for its own item when the ordinal is too long", () => {
+    const section = "a".repeat(4074);
+    const key = "e\u0301";
+    const raw =
+      "## " +
+      section +
+      "\n- e: Keep\n" +
+      "- plain: ignore\n".repeat(99) +
+      "- e\u0301: Ben\n- e\u0301: Cy\n";
+    const ast = parseMd(raw);
+    const address = "oc://notes.md/" + section + "/" + key + "/" + key;
+    const out = find(ast, "oc://notes.md/*/*/" + key);
+    expect(formattedPaths(out)).toEqual([address]);
+    expect(leafValues(out)).toEqual(["Ben"]);
+    expect(setOcPath(ast, parseOcPath(address), "Carl").raw).toBe(raw.replace("Ben", "Carl"));
+  });
+
+  it("prints one address for a target matched by its old and new address", () => {
+    const ast = parseMd("## R\u00e9sum\u00e9\n- caf\u00e9: Anna\n");
+    for (const pattern of [
+      "oc://notes.md/{*,r-sum}/{*,caf}/*",
+      "oc://notes.md/{r-sum,r\u00e9sum\u00e9}/{caf,caf\u00e9}/*",
+    ]) {
+      expect(formattedPaths(find(ast, pattern))).toEqual([
+        "oc://notes.md/r\u00e9sum\u00e9/caf\u00e9/caf\u00e9",
+      ]);
+    }
+  });
+
+  it("lists each Markdown item once across slugs and ordinals", () => {
+    const ast = parseMd("## Tools\n- 客服: Anna\n- 会计: Ben\n");
+    for (const selector of ["{*,#0}", "{#0,*}", "{*,#1}"]) {
+      expect(leafValues(find(ast, `oc://notes.md/tools/${selector}/*`))).toEqual(["Anna", "Ben"]);
+    }
+  });
+
+  it("keeps expanded paths reusable within the byte limit", () => {
+    const heading = "客".repeat(1360);
+    const raw = `## ${heading}\n- name: Anna\n## Tools\n- name: Ben\n`;
+    const ast = parseMd(raw);
+    const out = find(ast, "oc://notes.md/*/*/name");
+    expect(formattedPaths(out)).toEqual([
+      'oc://notes.md/""/name/name',
+      "oc://notes.md/tools/name/name",
+    ]);
+    expect(leafValues(out)).toEqual(["Anna", "Ben"]);
+    expect(setOcPath(ast, parseOcPath('oc://notes.md/""/name/name'), "Carl").raw).toBe(
+      raw.replace("Anna", "Carl"),
+    );
+  });
+
+  it("never redirects an oversized Unicode section to a claimed alias", () => {
+    const ast = parseMd(
+      "## 客服\n- name: Anna\n## " + "计".repeat(1400) + "\n- name: Ben\n## Tools\n- name: Cy\n",
+    );
+    expect(leafValues(find(ast, "oc://notes.md/*/*/name"))).toEqual(["Anna", "Cy"]);
+  });
+
+  it("uses the shorter NFC section when another heading owns the ASCII alias", () => {
+    const raw = "## 客服\n- name: Anna\n## " + "α\u0301".repeat(1100) + "\n- name: Ben\n";
+    const ast = parseMd(raw);
+    const out = find(ast, "oc://notes.md/*/*/name");
+    const address = "oc://notes.md/" + "ά".repeat(1100) + "/name/name";
+    expect(formattedPaths(out)).toEqual(["oc://notes.md/客服/name/name", address]);
+    expect(setOcPath(ast, parseOcPath(address), "Carl").raw).toBe(raw.replace("Ben", "Carl"));
+  });
+
+  it("falls back to an ordinal when repeating an item key exceeds the byte limit", () => {
+    const key = "会".repeat(700);
+    const ast = parseMd("## Tools\n- " + key + ": Ben\n");
+    const out = find(ast, "oc://notes.md/tools/*/*");
+    expect(out.map(({ path }) => path.item)).toEqual(["#0"]);
+    expect(leafValues(out)).toEqual(["Ben"]);
+  });
+
+  it("keeps a released item alias at the byte limit", () => {
+    const key = "a" + "计".repeat(1359);
+    const ast = parseMd("## T\n- " + key + ": Ben\n");
+    const out = find(ast, "oc://notes.md/t/*/*");
+    expect(formattedPaths(out)).toEqual(["oc://notes.md/t/a/" + key]);
+    expect(leafValues(out)).toEqual(["Ben"]);
   });
 
   it("uses ordinals to distinguish duplicate slugs", () => {

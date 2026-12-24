@@ -16,7 +16,10 @@ import {
 } from "../config/sessions/transcript-entry-anchor.js";
 import { getOwnedSessionTranscriptWriterFence } from "../config/sessions/transcript-write-context.js";
 import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
-import { getUserTurnTranscriptAdmissionOwner } from "./user-turn-transcript-admission.js";
+import {
+  getUserTurnTranscriptAdmissionOwner,
+  type RewriteAdmittedUserTurn,
+} from "./user-turn-transcript-admission.js";
 import { prepareUserTurnTranscriptAnnotation } from "./user-turn-transcript-annotation-message.js";
 import {
   prepareModelPromptProjection,
@@ -41,7 +44,14 @@ export function bindUserTurnTranscriptAnnotation(params: {
   const owner = getUserTurnTranscriptAdmissionOwner(params.recorder);
   const receipt = owner?.receipt();
   const message = owner?.message();
-  if (!owner || !receipt || !message || owner.blocked() || message.excludeFromContext === true) {
+  if (
+    !owner ||
+    !receipt ||
+    !message ||
+    owner.blocked() ||
+    (message.excludeFromContext === true &&
+      (owner.sentToProvider() || !message["__openclaw"]?.chatSendRuntime?.recordingRevision))
+  ) {
     return undefined;
   }
   let admission = snapshotTranscriptTurnAdmission(receipt);
@@ -88,14 +98,12 @@ export function bindUserTurnTranscriptAnnotation(params: {
       throw new Error("current user admission is no longer available for native annotation");
     }
   };
-  return async (annotation) => {
-    const capturedAnnotation = {
-      mirrorIdentity: annotation.mirrorIdentity,
-      upstreamUserText: annotation.upstreamUserText,
-      mirrorOrigin: annotation.mirrorOrigin,
-      mirrorSourceFingerprint: annotation.mirrorSourceFingerprint,
+  const rewrite: RewriteAdmittedUserTurn = async (prepare, assertCurrent) => {
+    const assertWritable = () => {
+      assertCurrent?.();
+      assertLive();
     };
-    assertLive();
+    assertWritable();
     const entryAuthority = await captureSessionEntryCurrentCheckAsyncInternal({
       agentId: target.agentId,
       sessionKey: target.sessionKey,
@@ -135,7 +143,7 @@ export function bindUserTurnTranscriptAnnotation(params: {
         throw new Error("current user admission is no longer available for native annotation");
       }
       const assertNativeCurrent = () => {
-        assertLive();
+        assertWritable();
         entryAuthority.source();
         const { logicalTurnId: _logicalTurnId, role: _role, ...anchor } = admission;
         if (!sameExactTranscriptEntryAnchor(readActiveTranscriptEntryAnchor(admission), anchor)) {
@@ -147,19 +155,12 @@ export function bindUserTurnTranscriptAnnotation(params: {
       const rewritten = await rewritePreparedTranscriptMessageAtAnchor(
         anchor,
         (current) => {
-          assertLive();
+          assertWritable();
           if (!isDeepStrictEqual(current, admittedMessage)) {
             throw new Error("native prompt annotation cannot replace an edited admission");
           }
-          const annotatedMessage = prepareUserTurnTranscriptAnnotation(
-            admittedMessage,
-            capturedAnnotation,
-            params.runId,
-          );
           verified = true;
-          return isDeepStrictEqual(annotatedMessage, admittedMessage)
-            ? undefined
-            : annotatedMessage;
+          return prepare(admittedMessage);
         },
         {
           active: "exact",
@@ -167,31 +168,54 @@ export function bindUserTurnTranscriptAnnotation(params: {
             lifecycleRevision: expectedLifecycleRevision,
             activeWriterRunId: expectedWriterRunId ?? selected.activeWriterRunId ?? null,
           },
-          assertCurrent: assertLive,
+          assertCurrent: assertWritable,
           assertNativeCurrent,
         },
       );
       if (!verified) {
         throw new Error("native prompt admission disappeared before annotation");
       }
-      if (rewritten) {
-        admission = { ...admission, generation: rewritten.generation };
-        admittedMessage = structuredClone(rewritten.message);
-        owner.refresh({ ...admission }, rewritten.message);
-        await waitForSessionTranscriptProjection(admission, params.abortSignal);
-      }
-      assertLive();
-      if (rewritten) {
-        await publishTranscriptUpdate(admission, {
-          message: rewritten.message,
-          messageId: admission.entryId,
-          messageSeq: admission.activeMessagePosition + 1,
-          anchor: admission,
-        });
-        assertLive();
-      }
+      return rewritten;
     } finally {
       entryAuthority.release();
+    }
+  };
+  return async (annotation) => {
+    const capturedAnnotation = {
+      mirrorIdentity: annotation.mirrorIdentity,
+      upstreamUserText: annotation.upstreamUserText,
+      mirrorOrigin: annotation.mirrorOrigin,
+      mirrorSourceFingerprint: annotation.mirrorSourceFingerprint,
+    };
+    if (admittedMessage.excludeFromContext && !owner.sentToProvider()) {
+      if (owner.rewriteRecording && owner.rewriteRecording !== rewrite) {
+        assertLive();
+      }
+      owner.rewriteRecording = rewrite;
+    }
+    const rewritten = await rewrite((current) => {
+      const annotatedMessage = prepareUserTurnTranscriptAnnotation(
+        current,
+        capturedAnnotation,
+        params.runId,
+      );
+      return isDeepStrictEqual(annotatedMessage, current) ? undefined : annotatedMessage;
+    });
+    if (rewritten) {
+      admission = { ...admission, generation: rewritten.generation };
+      admittedMessage = structuredClone(rewritten.message);
+      owner.refresh({ ...admission }, rewritten.message);
+      await waitForSessionTranscriptProjection(admission, params.abortSignal);
+    }
+    assertLive();
+    if (rewritten) {
+      await publishTranscriptUpdate(admission, {
+        message: rewritten.message,
+        messageId: admission.entryId,
+        messageSeq: admission.activeMessagePosition + 1,
+        anchor: admission,
+      });
+      assertLive();
     }
   };
 }

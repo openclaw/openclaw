@@ -100,6 +100,7 @@ export async function prepareChatSendSteerDocumentContext(input: {
 
 export function createChatSendMessageInjectionStarter(params: {
   target: ReplyMessageInjectionTarget | undefined;
+  finishDecision?: () => void;
   sourceRef: RpcSourceRef;
   abortSignal: AbortSignal;
   request: Pick<
@@ -138,18 +139,18 @@ export function createChatSendMessageInjectionStarter(params: {
     !activeSteer &&
     !isInternalTextSlashCommandTurn &&
     (!ctx.InputProvenance || ctx.InputProvenance.kind === "external_user");
+  const inputChannel = ctx.OriginatingChannel ?? ctx.Provider ?? INTERNAL_MESSAGE_CHANNEL;
   const waitsForAutomation = (target: ReplyMessageInjectionTarget | undefined) =>
     !activeSteer &&
-    shouldWaitForAutomation(
-      target?.runId,
-      ctx.OriginatingChannel ?? ctx.Provider ?? INTERNAL_MESSAGE_CHANNEL,
-    );
+    shouldWaitForAutomation(target?.runId, inputChannel, input.mailbox.owner.active);
   input.steer = {
     timing: chatInput ? "after-tool" : undefined,
+    waitsForAutomation: () => waitsForAutomation(undefined),
     requestedAtSequence:
       chatInput &&
       input.policy.mode === "steer" &&
       p.queueMode === "steer" &&
+      !(inputChannel === INTERNAL_MESSAGE_CHANNEL && input.scheduledAtAdmission) &&
       !waitsForAutomation(params.target)
         ? input.sequence
         : undefined,
@@ -158,7 +159,14 @@ export function createChatSendMessageInjectionStarter(params: {
       return followup ? start(assertCurrent, target, followup) : undefined;
     },
   };
-  return start;
+  const { finishDecision } = params;
+  return finishDecision
+    ? () => {
+        const starting = start();
+        void starting.then((attempt) => attempt?.acceptance).then(finishDecision, finishDecision);
+        return starting;
+      }
+    : start;
 
   function start(
     assertRetryCurrent: () => void,
@@ -404,7 +412,6 @@ export function createChatSendMessageInjectionStarter(params: {
               },
             }),
           ),
-          orchestratorProfileId: params.sourceRef.adapter.createSessionsAsUser?.profileId,
           inboundAudio: hasInboundAudio(ctx),
           steeringMode: "all",
           steeringTiming: input.steer?.timing,

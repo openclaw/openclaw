@@ -4,7 +4,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerListener } from "../shared/listeners.js";
 import { hasErrnoCode } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
-import { readProcessClockNs } from "./process-clock.js";
+import { readProcessClockNs, readProcessTimeMs } from "./process-clock.js";
 import { normalizeSqliteNumber, readFiniteSqliteNumber } from "./sqlite-number.js";
 import {
   readSqliteReaderDiagnosticsForPath,
@@ -153,11 +153,11 @@ export function sqliteWalCheckpointOverlapMs(posted: number, received: number): 
 }
 
 function checkpoint(database: DatabaseSync, mode: SqliteWalCheckpointMode) {
-  const start = performance.now();
+  const start = readProcessTimeMs();
   try {
     return database.prepare(`PRAGMA wal_checkpoint(${mode});`).get(); // sqlite-allow-raw -- WAL checkpoint primitive under caller-owned admission.
   } finally {
-    recentCheckpoints.push({ start, end: performance.now() });
+    recentCheckpoints.push({ start, end: readProcessTimeMs() });
     if (recentCheckpoints.length > MAX_RECENT_CHECKPOINTS) {
       recentCheckpoints.shift();
     }

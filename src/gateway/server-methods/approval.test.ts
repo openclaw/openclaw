@@ -173,7 +173,9 @@ describe("unified approval handlers", () => {
       id: first.record.id,
       kind: "plugin",
       decision: "allow-once",
+      note: "Reviewed",
     });
+    await expect(first.decision).resolves.toBe("allow-once");
     expect((await request("approval.get", read)).result).not.toHaveProperty("reviewEvidence");
     expect(
       (

@@ -98,7 +98,7 @@ export async function runCodexAppServerAttempt(
 
           const turnRuntime = createCodexAttemptTurnState(startedResources);
           try {
-            const lifecycle = createCodexAttemptLifecycleController(startedResources, turnRuntime);
+            using lifecycle = createCodexAttemptLifecycleController(startedResources, turnRuntime);
             const notifications = createCodexAttemptNotificationController(
               startedResources,
               turnRuntime,

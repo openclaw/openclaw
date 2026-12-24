@@ -190,6 +190,7 @@ function createSessionPatchHandler(
         operatorAuthority: preparingOperator,
         followSharingRegistration: sessionMutationAuthorization?.followRegistration,
         readSessionSharing: sessionMutationAuthorization?.readTargetSharing,
+        onLabelCommitted: request.many ? undefined : options.onSessionLabelCommitted,
         onCreatedSessionCommitted: request.many
           ? undefined
           : sessionMutationAuthorization?.recordCreatedSession,
@@ -216,6 +217,7 @@ function createSessionPatchHandler(
       }
       archivedSessionsCommitted = executed.archivedSessionsCommitted;
       if (request.many) {
+        options.onSessionLabelCommitted?.();
         if (archive.caller) {
           assertCurrent();
           archive.caller.assertCurrent();

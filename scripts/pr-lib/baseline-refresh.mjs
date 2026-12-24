@@ -402,6 +402,16 @@ async function materialize(source, baseline, resolutions, manifestPath) {
   }
   const [baseTree, sourceTree, baselineTree] = [forkBase, source, baseline].map(tree);
   const allPaths = new Set([...baseTree.keys(), ...sourceTree.keys(), ...baselineTree.keys()]);
+  const overlaps = new Set();
+  for (const path of allPaths) {
+    for (let end = path.indexOf("/"); end !== -1; end = path.indexOf("/", end + 1)) {
+      const ancestor = path.slice(0, end);
+      if (allPaths.has(ancestor)) {
+        overlaps.add(ancestor);
+        overlaps.add(path);
+      }
+    }
+  }
   for (const path of changed) {
     for (const entries of [baseTree, sourceTree, baselineTree]) {
       const value = entries.get(path);
@@ -409,9 +419,7 @@ async function materialize(source, baseline, resolutions, manifestPath) {
         throw new Error(`Unsupported product mode at ${path}.`);
       }
     }
-    if (
-      [...allPaths].some((other) => other.startsWith(`${path}/`) || path.startsWith(`${other}/`))
-    ) {
+    if (overlaps.has(path)) {
       throw new Error(`Directory/file overlap requires a separate source repair: ${path}.`);
     }
   }

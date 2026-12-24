@@ -72,8 +72,22 @@ If the server is silent for four minutes, OpenClaw reconnects.
 
 ## Outbound text
 
-Markdown is sent as plain text that keeps code and link URLs. `textChunkLimit` and
-`streaming.chunkMode` control how long replies are split.
+Markdown is sent as plain text that keeps code and link URLs.
+
+Formatting settings under `channels.irc`:
+
+- `textChunkLimit` and `streaming.chunkMode` control how long replies are split.
+  The default `"length"` mode splits at the text limit; `"newline"` prefers
+  blank-line paragraph boundaries and falls back to length splitting.
+- `markdown.tables` selects `"code"` (default), `"bullets"`, `"off"`, or `"block"`.
+  IRC has no native table support, so `"block"` falls back to `"code"`. See
+  [table handling](/concepts/markdown-formatting#table-handling).
+- `responsePrefix` adds a prefix to reply text. Set `""` to disable an inherited
+  prefix; see [reply prefixes](/concepts/messages#prefixes-threading-and-replies)
+  for `"auto"` and template values.
+
+Named accounts can override these settings under
+`channels.irc.accounts.<accountId>`.
 
 Send directly to a channel or nick with the message CLI:
 

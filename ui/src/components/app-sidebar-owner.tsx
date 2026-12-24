@@ -92,7 +92,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   override readonly sessionOrganizer = new SessionOrganizer(this, () => this.invalidate());
   override readonly sidebarMenus = createSidebarMenus({
     host: this,
-    element: this.hostElement,
     commit: () => {
       this.invalidate();
       return this.updateComplete;

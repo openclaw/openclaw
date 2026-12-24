@@ -53,12 +53,14 @@ async function listDiscordDirectoryLive(
         if (!name) {
           continue;
         }
-        if (channelQuery && !normalizeDiscordDisplaySlug(name).includes(channelQuery)) {
+        const id = `channel:${channel.id}`;
+        const byId = query === channel.id || query === id;
+        if (channelQuery && !byId && !normalizeDiscordDisplaySlug(name).includes(channelQuery)) {
           continue;
         }
         rows.push({
           kind: "group",
-          id: `channel:${channel.id}`,
+          id,
           name,
           handle: `#${name}`,
           raw: channel,

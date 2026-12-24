@@ -131,7 +131,7 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "gateway.openclawId.enabled":
     "Turns on experimental OpenClaw ID remote access (default: false). Turning it on or off applies without a restart; changing protocols or editing other OpenClaw ID settings while it is enabled requires a Gateway restart. Remote access also needs relayUrl or relayUrls; linking a claw additionally needs issuerUrl, discoveryUrl and loaderDomain.",
   "gateway.openclawId.protocol":
-    "Protocol offered for new setups and upgrades (default: v1). Offering v2 keeps a linked v1 claw on v1 until the local owner upgrades it. Changing this setting cannot downgrade an active v2 claw or enable remote access.",
+    "Protocol for new setups and upgrades (default: v2). A linked v1 claw stays on v1 until the local owner upgrades it. Set v1 to keep new setups on v1 and hide the upgrade. Changing this setting cannot downgrade an active v2 claw or enable remote access.",
   "gateway.openclawId.issuerUrl":
     "OpenClaw ID issuer used to sign in for identity only while linking a claw. It is never trusted for membership, device approval or which server a client dials.",
   "gateway.openclawId.clientId":
@@ -414,6 +414,8 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Per-agent override for max characters of each workspace bootstrap file injected into this agent's system prompt. Omit to inherit agents.defaults.bootstrapMaxChars.",
   "agents.entries.*.bootstrapTotalMaxChars":
     "Per-agent override for max total characters across all workspace bootstrap files injected into this agent's system prompt. Omit to inherit agents.defaults.bootstrapTotalMaxChars.",
+  "agents.entries.*.sharedAgentsDir":
+    "Directory holding an AGENTS.md to load along with this agent's workspace AGENTS.md, for example ~/.agents. It reaches the same sessions as the workspace AGENTS.md, including group chats and subagents. Omit to load only the workspace AGENTS.md.",
   "agents.entries.*.sharedUserDir":
     "Directory holding a USER.md that several agents share. When set, this agent loads that USER.md in place of its workspace's own; personal USER.md overlays still apply. The directory stays outside the workspace path guard, so workspace file tools neither read nor edit it. Omit to keep the workspace USER.md.",
   "agents.entries.*.experimental":

@@ -57,12 +57,13 @@ export function PickerOptionContent<Option extends PickerOption>(props: {
 }
 
 export function PickerTriggerContent<Option extends PickerOption>(props: {
+  triggerRef: (element: HTMLButtonElement) => void;
   attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>;
   selected: Accessor<Option | undefined>;
   params: PickerParams<Option>;
 }) {
   return (
-    <button {...props.attributes()}>
+    <button ref={props.triggerRef} {...props.attributes()}>
       <Show when={props.params.variant === "submenu"}>
         <span class="picker-select__name">{props.params.label}</span>
       </Show>

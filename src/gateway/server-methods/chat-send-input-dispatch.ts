@@ -9,20 +9,18 @@ import {
   mutateSessionGoal,
   type SessionGoalOperationResult,
 } from "../../config/sessions/goals-operations.js";
-import { isOwnerOrchestratorSession } from "../../config/sessions/session-entry-provenance.js";
 import { resolveRestartResumeScope } from "../../config/sessions/session-restart-resume-scope.js";
 import {
   composeSessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   emitDiagnosticsTimelineEvent,
   withDiagnosticsTimelineObserver,
 } from "../../infra/diagnostics-timeline.js";
-import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
@@ -72,7 +70,6 @@ import { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
 import { createChatSendPendingInputAdmission } from "./chat-send-work-admission.js";
 import { prepareChatSendAckTiming } from "./chat-server-timing.js";
 import { createGatewayChatUserTurnController } from "./chat-user-turn-recorder.js";
-import { isDirectGatewayChatUserTurn } from "./cron-creator-authority-admission.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { publishCommittedSessionGoalChange } from "./session-goal-change.js";
@@ -119,10 +116,12 @@ export async function handleChatSendWithStorage(
   const { request, session, admission } = setup;
   const requestAuthority = readGatewayRequestMutationAuthority(handlerOptions);
   admission.setPendingInputCleanup(() => releaseSessionAuthorization?.());
+  const finishDecision = handlerOptions.takeSessionInterventionDecision?.();
   using admittedCleanup = {
     dispatched: false,
     [Symbol.dispose]() {
       if (!this.dispatched) {
+        finishDecision?.();
         admission.cleanupAdmittedRun();
       }
     },
@@ -140,6 +139,8 @@ export async function handleChatSendWithStorage(
     messageInjectionTarget,
     replaceQuestion,
   } = admission;
+  const queuedInputAdmission = readQueuedChatInputAdmission(clientRunId);
+  queuedInputAdmission?.onAdmitted?.();
   diagnostics.setRunIdentity(admittedSessionId, clientRunId);
   const phase = diagnostics.scope("attachments");
   const preparedAttachments = await prepareChatSendAttachments({
@@ -272,7 +273,6 @@ export async function handleChatSendWithStorage(
       replyContextFieldsPromise,
     } = userTurn;
     let needsSessionCreationBinding = !entry;
-    let ownerSession: SessionEntry | undefined = admission.admittedSessionEntry;
     const withUserTurnInputPublication = <T>(run: () => Promise<T>) =>
       admission.withInputCommitPublication(run, (source, committedEntry) => {
         committedInput = {
@@ -290,7 +290,6 @@ export async function handleChatSendWithStorage(
             readSource: source,
             entry: committedEntry,
           });
-          ownerSession = committedEntry;
           needsSessionCreationBinding = false;
         }
         assertAcceptedInputCurrent = pendingAdmission.assertAdmittedCurrent;
@@ -317,7 +316,6 @@ export async function handleChatSendWithStorage(
       userTurn,
     });
     const { ctx, isInternalTextSlashCommandTurn } = preparedUserTurn;
-    const queuedInputAdmission = readQueuedChatInputAdmission(clientRunId);
     commitFreshInput =
       !queuedInputAdmission &&
       ((commitInitialInput && !requiresRuntimeApprovedChatInput(client)) ||
@@ -445,6 +443,9 @@ export async function handleChatSendWithStorage(
     }
     if (commitFreshInput) {
       inputAdmissionAttempted = true;
+      if (!isInternalTextSlashCommandTurn) {
+        admission.sourceRef.adapter.sessionLifecycleState = "started";
+      }
       using transcriptPhase = diagnostics.scope("detail.persist.transcript");
       const persistedUserTurn = await persistGatewayUserTurnTranscript({
         sessionLifecyclePatch: isInternalTextSlashCommandTurn
@@ -556,6 +557,7 @@ export async function handleChatSendWithStorage(
     }
     const beginCapturedMessageInjection = createChatSendMessageInjectionStarter({
       diagnostics,
+      finishDecision,
       operatorAuthority: admission.operatorAuthority,
       target: messageInjectionTarget,
       sourceRef: admission.sourceRef,
@@ -616,61 +618,6 @@ export async function handleChatSendWithStorage(
       ...(chatSendTiming ? { chatSendTiming } : {}),
       senderConnId: client?.connId,
     });
-    const owner = admission.operatorAuthority;
-    const workerSource = client?.internal?.sessionCreation?.workerSource;
-    if (
-      options?.stageCreatedInput &&
-      workerSource &&
-      ownerSession &&
-      owner?.grant.owner &&
-      client?.internal?.agentToolCaller?.workerMessageOwner === owner.profileId
-    ) {
-      admission.sourceRef.adapter.workerAssignment = {
-        profileId: owner.profileId,
-        source: workerSource,
-        target: {
-          agentId: session.agentId,
-          sessionKey,
-          sessionId: ownerSession.sessionId,
-          lifecycleRevision: ownerSession.lifecycleRevision,
-        },
-      };
-    }
-    let bindOwnerSession: ((source: SessionEntry) => void) | undefined;
-    if (
-      context.isSessionOrchestrator?.(session.agentId) &&
-      externalAuthorityAdmission &&
-      owner?.grant.owner &&
-      !owner.participationCeiling &&
-      !isIncognitoSessionKey(sessionKey) &&
-      isDirectGatewayChatUserTurn({
-        ...externalAdmissionParams,
-        resolvedSessionKey: sessionKey,
-        isDirectExternalUser: true,
-        isIncognito: false,
-      })
-    ) {
-      bindOwnerSession = (source) => {
-        if (isOwnerOrchestratorSession(source, owner.profileId)) {
-          admission.sourceRef.adapter.createSessionsAsUser = {
-            profileId: owner.profileId,
-            source: {
-              agentId: session.agentId,
-              sessionKey,
-              sessionId: source.sessionId,
-              lifecycleRevision: source.lifecycleRevision,
-            },
-            assertCurrent: composeSessionSourceAssertion([
-              admission.assertWorkAdmissionCurrent,
-              assertInputAdmissionCurrent,
-            ]),
-          };
-        }
-      };
-      if (ownerSession) {
-        bindOwnerSession(ownerSession);
-      }
-    }
     const receipt = userTurnRecorder.getAdmissionReceipt?.();
     const ackPayload = {
       ...goalResult,
@@ -724,11 +671,11 @@ export async function handleChatSendWithStorage(
         agentId: session.agentId,
         authorization: sessionMutationAuthorization,
         needsCreationBinding: needsSessionCreationBinding,
-        bindOwnerSession,
         getSessionInitializationOptions: userTurn.getSessionInitializationOptions,
       }),
       externalAuthorityAdmission,
       injection: {
+        finishDecision,
         beginCapturedMessageInjection,
         replyContextFieldsPromise,
       },
@@ -755,6 +702,7 @@ export async function handleChatSendWithStorage(
     dispatchHandoff?.finish();
     admittedCleanup.dispatched = true;
   } catch (err) {
+    finishDecision?.();
     setupFailure = err;
     dashboardAuthority?.release();
     releaseBeforeDispatch?.();

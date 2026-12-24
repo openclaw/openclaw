@@ -10,12 +10,9 @@ import {
   createConfigRecoverySourceGuard,
 } from "./io.observe-recovery-effects.js";
 import { recoverConfigFromLastKnownGoodCore } from "./io.observe-recovery.js";
-import {
-  createConfigHealthFingerprint,
-  readConfigFingerprintForPath,
-  readConfigHealthEntry,
-} from "./io.observe-state.js";
+import { createConfigHealthFingerprint, readConfigHealthEntry } from "./io.observe-state.js";
 import { resolveConfigObserveSuspiciousReasons } from "./io.observe-suspicious.js";
+import { readConfigComparisonCopy } from "./io.observe.js";
 import { recoverConfigFromJsonRootSuffixWithContext } from "./io.recovery.js";
 import {
   prepareConfigRecoveryFromContext,
@@ -52,9 +49,7 @@ async function inspectConfigHealth({ deps }: ConfigIoContext, snapshot: ConfigFi
     observedAt,
   });
   const lastGoodPath = `${configPath}.last-good`;
-  const lastGood = await readConfigFingerprintForPath(deps, lastGoodPath);
-  const copyPath = lastGood?.bytes ? lastGoodPath : `${configPath}.bak`;
-  const copy = lastGood?.bytes ? lastGood : await readConfigFingerprintForPath(deps, copyPath);
+  const { path: copyPath, fingerprint: copy } = await readConfigComparisonCopy(deps, configPath);
   const entry = readConfigHealthEntry(healthSnapshot.state, configPath);
   const lastKnownGood = { bytes: 0, gatewayMode: null, ...copy, ...entry.lastKnownGood };
   const before = lastKnownGood.bytes;
@@ -68,7 +63,7 @@ async function inspectConfigHealth({ deps }: ConfigIoContext, snapshot: ConfigFi
     !exists ||
     !valid ||
     !suspicious.length ||
-    (current.gatewayMode && lastGood?.hash === current.hash)
+    (current.gatewayMode && copyPath === lastGoodPath && copy?.hash === current.hash)
       ? null
       : `Your config ${current.bytes < before ? "shrank" : "changed"} from ${before} to ${current.bytes} bytes: ${configPath}.${copy ? ` Compare it with ${copyPath}.` : ""}`;
   return { health, healthSnapshot, stat, current, lastGoodPath, suspicious, notice };
@@ -211,4 +206,19 @@ export async function readConfigSnapshotBeforeEngineSelection(
     snapshot = await read();
   }
   return snapshot;
+}
+
+export async function mayConfigureLocalGateway(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<boolean> {
+  try {
+    const { config, valid } = await createConfigIO({
+      env,
+      observe: false,
+      pluginValidation: "skip",
+    }).readConfigFileSnapshot();
+    return !valid || config.gateway?.mode === "local";
+  } catch {
+    return true;
+  }
 }

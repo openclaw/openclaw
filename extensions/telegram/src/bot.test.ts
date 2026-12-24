@@ -79,6 +79,7 @@ import type {
   TelegramInteractiveHandlerContext,
   TelegramInteractiveHandlerRegistration,
 } from "./interactive-dispatch.js";
+import { createTelegramLinkCode } from "./link-code.js";
 import { buildTelegramOpaqueCallbackData } from "./native-command-callback-data.js";
 import { recordTelegramPollRegistryEntry } from "./poll-registry.js";
 import {
@@ -1737,6 +1738,32 @@ describe("createTelegramBot", () => {
       "Available models changed. Open /models and choose again.",
     );
     expect(answerCallbackQuerySpy).toHaveBeenCalledWith("cbq-model-compact-2");
+  });
+
+  it("keeps setup Start messages out of replies and later DM context", async () => {
+    const config = makeDirectTelegramConfig(createTelegramTestStorePath("dm-setup-link"));
+    loadConfig.mockReturnValue(config);
+    const handler = await createMessageHandler({ config });
+    const code = createTelegramLinkCode();
+    await handler(
+      makeDirectTelegramMessageContext({
+        message_id: 100,
+        text: `/start ${code}`,
+        date: 1778474800,
+      }),
+    );
+    expect(replySpy).not.toHaveBeenCalled();
+
+    await handler(
+      makeDirectTelegramMessageContext({
+        message_id: 101,
+        text: "/start campaign",
+        date: 1778474850,
+      }),
+    );
+    expect(replySpy).toHaveBeenCalledOnce();
+    expect(JSON.stringify(replyContext())).toContain("campaign");
+    expect(JSON.stringify(replyContext())).not.toContain(code);
   });
 
   it("keeps direct Telegram media context when transcript context exists", async () => {
