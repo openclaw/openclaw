@@ -639,6 +639,19 @@ describe("approved OpenClaw ID account menu", () => {
     expect(menu(current).text).not.toContain("Invited by");
   });
 
+  it("shows this browser's own account before a v2 claw is linked", async () => {
+    const current = status({
+      protocol: { active: null, offered: "v2" },
+      connection: { kind: "local", accountEmail: null, accountName: null },
+    });
+    expect(openClawIdMenuIdentity(current)?.name).toBe("Local access");
+    await signIn(current);
+    expect(openClawIdMenuIdentity(current)).toEqual({
+      name: account.name,
+      detail: `${account.email} · Local access`,
+    });
+  });
+
   it("does not claim Owner when tunnel identity is unavailable", () => {
     const current = status({ channel: "tunnel", owner: false, connection: { kind: "none" } });
     expect(openClawIdMenuIdentity(current)).toEqual({
@@ -865,6 +878,10 @@ describe("approved OpenClaw ID account menu", () => {
     expect(member.text).toContain("Only an admin can turn on remote access for this claw.");
     const unconfigured = menu(v2({ channel: "local_operator", status: { state: "unconfigured" } }));
     expect(unconfigured.text).toContain("Remote access is not set up for this claw");
+    const missing = { state: "unconfigured" as const, missing: ["discoveryUrl", "relayUrl"] };
+    expect(menu(v2({ channel: "local_operator", status: missing })).text).toContain(
+      "An admin needs to add these OpenClaw ID settings first: discovery URL, relay URL.",
+    );
   });
 
   it("offers Turn on remote access to an admin on a personal sign-in, not to other people", async () => {

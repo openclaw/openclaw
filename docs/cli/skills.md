@@ -87,6 +87,13 @@ larger than `skills.limits.maxSkillFileBytes`. The source must not contain the
 destination `skills/` directory; if `SKILL.md` is at your workspace root, move the
 skill into its own folder first. npm packages and zip files are not supported.
 
+`--as` sets the name you use in chat, slash commands, and agent allowlists. Skills
+installed with `--as` by an older version keep the name from their `SKILL.md`, even when
+you reinstall them. If another skill in the same directory has that name, rerun the
+install with `--as <slug> --force` to separate them, then add the new name to any agent
+allowlist that needs it. To rename one that has no conflict, remove its directory and
+install it again.
+
 ### Install policy warnings
 
 When `security.installPolicy` returns `warn`, an interactive terminal shows the
@@ -105,6 +112,13 @@ policy to return `allow`.
 openclaw skills update @owner/<slug>
 openclaw skills update --all --global
 ```
+
+Pass `--json` before or after `update` to get `{ ok, results }` without prompts.
+When `--all` finds no tracked skills, `results` is empty. A single untracked skill
+produces a failed entry, a local-change refusal includes `code: "force_required"`
+with a `--force` recovery `hint`, and an interrupted batch reports
+`{ ok: false, interrupted: true, results }` while keeping the signal exit code.
+Command-level errors return `{ ok: false, error }`.
 
 It stops when installed files have local changes. `--force` replaces the skill
 and discards those changes, and `--all --force` does so for every skill. Skills
