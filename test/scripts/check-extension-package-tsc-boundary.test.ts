@@ -16,8 +16,7 @@ import {
 import {
   fixturePidBeforeSettlement,
   fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
+  useFixtureReceipts,
 } from "../helpers/fixture-receipts.js";
 import { isProcessAlive } from "../helpers/process-wait.js";
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
@@ -28,13 +27,7 @@ import { resolveNativeDeclarationFixtureSources } from "./native-declaration-fix
 import { fixtureGit } from "./release-publish.test-support.js";
 
 const tempRoots = createTempDirTracker();
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 async function waitForFixtureExit(pid: number, signal: AbortSignal) {
   while (isProcessAlive(pid)) {
@@ -64,7 +57,7 @@ async function failedStep(label: string, source: string) {
 
 function descendantScript(childPidPath: string, atomic = false) {
   return [
-    fixtureReceiptClientSource(receipts.endpoint),
+    fixtureReceiptClientSource(getReceipts().endpoint),
     "import fs from 'node:fs';",
     "process.on('SIGTERM', () => {});",
     `const pidPath = ${JSON.stringify(childPidPath)};`,
@@ -99,7 +92,7 @@ async function runningGroup(
     }
   });
   childPid = await withinTest(
-    fixturePidBeforeSettlement(receipts, path.join(root, "child.pid"), operation),
+    fixturePidBeforeSettlement(getReceipts(), path.join(root, "child.pid"), operation),
     context.signal,
   );
   expect(isProcessAlive(childPid)).toBe(true);

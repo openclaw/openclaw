@@ -220,17 +220,14 @@ admission.
 only reconciles that outcome, even if the original body file was removed; it
 never dispatches another request or changes an accepted message.
 
-### Fix failed tests locally
+<a id="fix-failed-tests-locally" />
 
-PR CI runs the broad suites to completion and publishes a failure table comparing
-failed jobs with scheduled `main` CI. After a run fails:
+### Fix failed PR tests
 
-1. Run `pnpm test:ci-failed <pr>` to read the failed jobs, their
-   pre-existing/new/unknown classification, failed test files, and one local
-   rerun command.
-2. Fix new failures and investigate unknown ones. Use
-   `pnpm test:ci-failed <pr> --run` until the selected tests pass locally.
-3. Push the repair once. Let the new head's PR CI provide broad proof.
+PR CI publishes a failure table comparing failed jobs with scheduled `main` CI.
+Run `pnpm test:ci-failed <pr>` to inspect the classification, files and rerun
+command. Follow [CI failure handling](../../.agents/skills/openclaw-testing/SKILL.md#ci-failures)
+for host selection, investigation and repair. PR CI checks the repaired head.
 
 Each invocation revalidates run and job metadata. It also accepts colored job
 logs for parsing when the installed GitHub CLI supports that option.

@@ -1,5 +1,5 @@
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
-import { OpenClawIdSetupError } from "./authority-result.js";
+import { DISCOVERY_V2_UNSUPPORTED, OpenClawIdSetupError } from "./authority-result.js";
 import type { OpenClawIdAuthority } from "./authority.js";
 import { emptyRecord, remotePaused, type StoredClaw, type UpgradeMember } from "./claw-store.js";
 import { advance } from "./client-recovery-operations.js";
@@ -43,26 +43,53 @@ function registeredOwner(record: StoredClaw | undefined) {
     : null;
 }
 
+/**
+ * Whether Discovery runs without its v2 routes. Unauthenticated, the v2 account list answers 401
+ * whenever v2 is mounted and Discovery's catch-all 404 otherwise. Other failures stay undecided.
+ */
+async function discoveryLacksV2(discoveryUrl: string) {
+  try {
+    const response = await fetch(new URL("/v2/account/claws", discoveryUrl), {
+      redirect: "error",
+      signal: AbortSignal.timeout(5_000),
+    });
+    await response.body?.cancel();
+    return response.status === 404;
+  } catch {
+    return false;
+  }
+}
+
 export async function describeProtocol(
   record: StoredClaw | undefined,
   offered: "v1" | "v2",
   scheduler: ResetScheduler | undefined,
   localAdmin?: OpenClawIdAuthority,
   hold?: string,
+  probeDiscoveryUrl?: string,
 ) {
   const active: "v1" | "v2" | null = record?.client_trust ? "v2" : record?.authority ? "v1" : null;
   const pending = Boolean(record?.pending_unlinks?.length);
+  const hostname =
+    record?.authority && (offered === "v2" || record.upgrade) ? record.hostname : undefined;
   const blocked = pending
     ? "Finish pending unlinks before upgrading remote access."
     : !registeredOwner(record)
       ? "Finish v1 registration with Discovery before upgrading remote access."
       : undefined;
-  const state = record?.upgrade?.state ?? (blocked ? "failed" : "available");
+  const unavailable =
+    !blocked &&
+    hostname &&
+    probeDiscoveryUrl &&
+    !record?.upgrade &&
+    (await discoveryLacksV2(probeDiscoveryUrl));
+  const state =
+    record?.upgrade?.state ?? (blocked ? "failed" : unavailable ? "unavailable" : "available");
   const upgrade =
-    record?.authority && record.hostname && (offered === "v2" || record.upgrade)
+    record && hostname
       ? {
           state,
-          hostname: record.hostname,
+          hostname,
           impact: await upgradeImpact(record, scheduler),
           ...(localAdmin &&
           (state === "available" || state === "preparing" || state === "confirmed")
@@ -73,6 +100,7 @@ export async function describeProtocol(
           (state === "available" || state === "switching" || state === "retiring")
             ? { reason: hold }
             : {}),
+          ...(state === "unavailable" ? { reason: DISCOVERY_V2_UNSUPPORTED } : {}),
           ...(state === "failed"
             ? {
                 reason:

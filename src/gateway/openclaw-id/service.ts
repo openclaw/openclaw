@@ -1291,16 +1291,18 @@ export function createOpenClawIdService(params: {
 
   return {
     refreshBrowserChannels,
-    async protocolStatus(includeMembers = false) {
+    async protocolStatus(includeMembers = false, checkDiscovery = false) {
       const { describeProtocol } = await import("./service-upgrade.js");
       const owner = enabled() ? await startupAuthority() : undefined;
       const record = await owner?.load();
+      const config = params.getConfig();
       return describeProtocol(
         record,
-        params.getConfig()?.protocol ?? "v1",
+        config?.protocol ?? "v1",
         params.resetScheduler?.(),
         includeMembers ? owner : undefined,
         upgradeHold,
+        checkDiscovery ? config?.discoveryUrl : undefined,
       );
     },
     async formerPeople(dismiss: boolean, guard: () => void) {
@@ -1317,7 +1319,7 @@ export function createOpenClawIdService(params: {
         ? formerPeopleProgress(record.formerPeople, record.client_trust)
         : null;
     },
-    async localSetup() {
+    async localSetup(firstSetupOnly = false) {
       const lifetime = authorityLifetime.signal;
       if (!enabled()) {
         return null;
@@ -1326,6 +1328,9 @@ export function createOpenClawIdService(params: {
       if (v2 === "production") {
         await getAuthority();
         return !lifetime.aborted && enabled() ? production?.setup : null;
+      }
+      if (firstSetupOnly) {
+        return null;
       }
       const config = params.getConfig();
       if (v2 || config?.protocol !== "v2" || unconfiguredProductionStatus(config)) {

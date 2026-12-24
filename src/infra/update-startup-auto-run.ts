@@ -88,6 +88,7 @@ export async function runAutoUpdateCommand(
       ...(params.devTarget ? { sha: params.devTarget.upstreamSha } : {}),
       tag: params.packageTargetVersion,
       timeoutMs: params.timeoutMs,
+      signal: params.signal,
     });
     if (outcome.status === "current") {
       if (outcome.pluginsChanged) {

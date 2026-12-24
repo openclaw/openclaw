@@ -4,7 +4,7 @@ import { RememberInput, RememberItem } from "./remember-contract.js";
 const MemoryImportPath = Type.String({ minLength: 1, maxLength: 4096 });
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
-const relativeDate = Type.Object(
+export const relativeDate = Type.Object(
   {
     quote: Type.String({ minLength: 1, maxLength: 4000 }),
     expression: Type.String({ minLength: 1, maxLength: 500 }),

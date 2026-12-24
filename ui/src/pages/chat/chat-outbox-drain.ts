@@ -77,6 +77,7 @@ export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-fail
 export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
+  userInitiated?: boolean;
   refreshTarget?: ChatRefreshSendTarget;
   queueModePendingHistory?: boolean;
   canDispatch?: () => boolean;

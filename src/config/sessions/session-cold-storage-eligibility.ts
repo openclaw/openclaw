@@ -78,7 +78,7 @@ export function readSessionColdNodeProtection(
             ),
           ]);
           return !previousPage
-            ? eb.or([eb("has_optional_references", "=", 1), owners])
+            ? eb.or([eb("has_optional_references", "=", eb.lit(1)), owners])
             : eb.and([eb("has_optional_references", "!=", 1), owners]);
         }),
       ),

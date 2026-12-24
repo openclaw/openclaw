@@ -28,6 +28,7 @@ export type WorkerTaskPoolOptions<Output> = {
 export type WorkerTaskPoolOwnerOptions = {
   retainedTransport?: true;
   retainOneIdleWorker?: true;
+  stalledTasks?: { afterMs: number; extraWorkers: number };
   decodeResourceError?: (error: unknown) => Error;
 };
 
@@ -132,6 +133,7 @@ export type Slot<Input, Output> = {
   creating?: boolean;
   releaseResources?: () => Promise<void>;
   task?: Task<Input, Output>;
+  occupiedSince?: number;
   idleTimer?: NodeJS.Timeout;
   idleSince?: number;
   retiring?: RetainedOperation<void>;

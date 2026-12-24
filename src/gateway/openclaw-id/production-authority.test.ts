@@ -297,7 +297,10 @@ it("requires local sign-in and account confirmation for the exact binding before
     expect(await run({ ...commit, reinvite: { members: [] } })).toBeNull();
     expect(await run({ ...commit, bindingDigest: "x".repeat(43) })).toBeNull();
     expect(network).not.toHaveBeenCalled();
-    expect(await run(commit)).toBeNull();
+    await expect(run(commit)).rejects.toMatchObject({
+      step: "discovery_confirm",
+      httpStatus: 403,
+    });
     expect(await readStoredClaw()).toBeUndefined();
     approved = true;
     expect(await run(commit)).toEqual({ published: true, clawId: context.clawId });

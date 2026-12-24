@@ -3,7 +3,7 @@ import { Type } from "typebox";
 import type { ResearchRequest } from "./contract.js";
 import type { ResearchExecution } from "./execution.js";
 import type { ResearchMemo } from "./jobs.js";
-import { runPortableResearch, type ResearchIO } from "./portable.js";
+import { runPortableResearch, SearchRefused, type ResearchIO } from "./portable.js";
 import { parseValue } from "./validation.js";
 
 const fetchSchema = Type.Object(
@@ -32,6 +32,7 @@ const searchSchema = Type.Union([
 const toolEnvelopeSchema = Type.Object(
   {
     ok: Type.Boolean(),
+    error: Type.Optional(Type.Object({ code: Type.String() }, { additionalProperties: true })),
     retrievedAt: Type.Optional(Type.String()),
     output: Type.Optional(Type.Object({ details: Type.Unknown() }, { additionalProperties: true })),
   },
@@ -75,6 +76,19 @@ export async function executePortableResearch(
       }),
     );
     assertCurrent();
+    if (
+      !response.ok &&
+      name === "web_search" &&
+      (response.error?.code === "forbidden" ||
+        response.error?.code === "not_found" ||
+        response.error?.code === "requires_approval")
+    ) {
+      throw new SearchRefused(
+        response.error.code === "requires_approval"
+          ? "Web search needs approval. Provide source links to continue without searching."
+          : "Web search isn’t available in this conversation. Check your search settings or provide source links.",
+      );
+    }
     if (!response.ok || !response.output) {
       throw new Error(`${name} unavailable under current tool policy`);
     }

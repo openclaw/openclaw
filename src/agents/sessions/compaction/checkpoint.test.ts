@@ -83,6 +83,26 @@ function run(options: {
 }
 
 describe("checkpoint compaction", () => {
+  it("keeps each failed summary request paired with its responding API", async () => {
+    const warm = async () => ({
+      ...reply("", "error"),
+      api: "openai-completions",
+      errorMessage: "busy",
+    });
+    const cold = async () => ({
+      ...reply("", "error"),
+      api: "openai-responses",
+      errorMessage: "try xhigh",
+    });
+    await expect(run({ warm, cold })).rejects.toMatchObject({
+      hasRequestFailure: true,
+      requestFailures: [
+        { message: "busy", responseApi: "openai-completions" },
+        { message: "try xhigh", responseApi: "openai-responses" },
+      ],
+    });
+  });
+
   it("replays merged file operations even when successive model replies omit them", async () => {
     const fileOps = createFileOps();
     fileOps.edited.add("src/first.ts");
@@ -713,6 +733,11 @@ describe("checkpoint compaction", () => {
     [
       "text-only",
       { supportsTools: false },
+      ["user", "assistant", "assistant", "toolResult", "user"],
+    ],
+    [
+      "strict message keys",
+      { strictMessageKeys: true },
       ["user", "assistant", "assistant", "toolResult", "user"],
     ],
   ] as const)(

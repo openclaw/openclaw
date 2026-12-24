@@ -36,6 +36,5 @@ them; run `openclaw models list --provider gmi` to check.
 | `gmi/openai/gpt-5.6-sol`           | text + image | 1,050,000 | 128,000    |
 | `gmi/zai-org/GLM-5.2-FP8`          | text         | 1,048,576 | 128,000    |
 
-OpenAI tool turns send `reasoning_effort: "none"` for GPT-5.6 and omit it for
-GPT-5.5 and GPT-5.4 mini. Use the direct vendor provider when you need
+GPT-5.6 turns that use tools run without reasoning. Use the direct vendor provider when you need
 vendor-native features that GMI does not expose.

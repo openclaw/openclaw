@@ -47,6 +47,7 @@ import {
   resolveSqliteSessionTranscriptReadFence,
   runWithSessionTranscriptReadFence,
 } from "./session-transcript-read-fence.js";
+import { transcriptWriteScopeIsCurrent } from "./session-transcript-write-scope-match.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readInheritedTranscriptEntrySource } from "./transcript-header.js";
@@ -68,7 +69,7 @@ export type SessionTranscriptAnchorSelection = {
   contextAuthority?: true | { permissionMode: InternalSessionEntry["permissionMode"] };
   replayValidation?: Pick<
     SessionTranscriptWriteScope,
-    "expectedLifecycleRevision" | "expectedWriterRunId"
+    "expectedLifecycleRevision" | "expectedWriterRunId" | "expectedOwner"
   > & { allowInitial: boolean; admission?: UserTurnTranscriptAdmissionReceipt };
 };
 
@@ -202,14 +203,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         readTranscriptHeaderFromDatabase(database, resolved.sessionId) === undefined
       ) {
         replayValidated = "initial";
-      } else if (
-        !entry ||
-        entry.sessionId !== resolved.sessionId ||
-        (replay.expectedLifecycleRevision !== undefined &&
-          entry.lifecycleRevision !== replay.expectedLifecycleRevision) ||
-        (replay.expectedWriterRunId !== undefined &&
-          entry.activeWriterRunId !== replay.expectedWriterRunId)
-      ) {
+      } else if (!transcriptWriteScopeIsCurrent(entry, resolved.sessionId, replay)) {
         throw new SessionTranscriptWriterClaimReboundError();
       } else {
         replayValidated = "current";

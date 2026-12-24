@@ -71,7 +71,7 @@ export function bindOwnerApproval(
         return;
       }
       const upgrading = Boolean(
-        status.upgrade && status.upgrade.state !== "available" && status.upgrade.state !== "failed",
+        status.upgrade && !["available", "unavailable", "failed"].includes(status.upgrade.state),
       );
       const retired = status.protocol?.active === "v2" || status.link.version === 2;
       onSuppressed?.(upgrading || retired);

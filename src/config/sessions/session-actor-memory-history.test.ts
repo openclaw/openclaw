@@ -5,7 +5,11 @@ import type {
   SessionActorMemoryHistoryQuery,
   SessionActorMemoryHistoryReads,
 } from "./session-actor-memory-history-contract.js";
-import { mutateMemory, readMemory } from "./session-actor-memory-publication.test-support.js";
+import {
+  commitMemory,
+  mutateMemory,
+  readMemory,
+} from "./session-actor-memory-publication.test-support.js";
 import { createMemorySessionActorOwner } from "./session-actor-memory.js";
 import { transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
 import type { InternalSessionEntry } from "./types.js";
@@ -114,6 +118,98 @@ async function fixture(events: unknown[], entry: Partial<InternalSessionEntry> =
 }
 
 describe("memory actor history", () => {
+  const appendAnchor = async (events: unknown[], event: ReturnType<typeof message>) => {
+    const { storage } = await fixture(events);
+    const { message: payload, ...envelope } = event;
+    const outcome = await mutateMemory(storage, "session.metadata.append", {
+      scope: { agentId: "main", storePath, sessionKey, sessionId },
+      event: envelope,
+      message: { messageJson: JSON.stringify(payload), cwd: "/synthetic", validateTurn: false },
+      options: {},
+    });
+    assert(outcome.kind === "committed" && outcome.value.snapshot.ok);
+    const result = outcome.value.snapshot.value.result;
+    return result && "anchor" in result ? result.anchor : undefined;
+  };
+  const plainHistory = [
+    message("first", null, "user", "First"),
+    message("second", "first", "assistant", "Second"),
+  ];
+
+  it("stamps the display seq when every visible history row is a message", async () => {
+    expect(
+      await appendAnchor(plainHistory, message("third", "second", "user", "Third")),
+    ).toMatchObject({ activeMessagePosition: 2, displaySeq: 3 });
+  });
+
+  it.each([
+    {
+      name: "a visible compaction",
+      events: [...plainHistory, compaction("second", "first")],
+      next: message("third", "compact", "user", "Third"),
+      expected: { activeMessagePosition: 2, displaySeq: 4 },
+    },
+    {
+      name: "a reset",
+      events: [
+        ...plainHistory,
+        {
+          type: "reset",
+          id: "reset",
+          parentId: "second",
+          reason: "new",
+          timestamp: "2026-10-11T00:00:01.000Z",
+        },
+      ],
+      next: message("third", "reset", "user", "Third"),
+      expected: { activeMessagePosition: 2, displaySeq: 2 },
+    },
+  ])("stamps the history seq after $name", async ({ events, next, expected }) => {
+    const anchor = await appendAnchor(events, next);
+    expect(anchor).toMatchObject(expected);
+    const { read } = await fixture([...events, next]);
+    expect(await read("count", {})).toBe(expected.displaySeq);
+  });
+
+  it("returns the append anchor with each fresh worker transcript row", async () => {
+    const { storage } = await fixture(plainHistory);
+    const workerInput = {
+      role: "user" as const,
+      content: "Worker input",
+      timestamp: 3,
+      idempotencyKey: "worker-input",
+    };
+    const { result } = await commitMemory(storage, "session.workerTranscript.commit", {
+      scope: { agentId: "main", storePath, sessionKey, sessionId },
+      receipt: {
+        environmentId: "worker-env",
+        sessionId,
+        runEpoch: 1,
+        seq: 1,
+        requestHash: "a".repeat(64),
+      },
+      batch: {
+        lifecycleRevision: undefined,
+        requestedBaseLeafId: "second",
+        recoverPersistedBatch: false,
+        messages: [workerInput],
+        cwd: "/synthetic",
+      },
+      preparedMessages: [workerInput],
+    });
+    assert(result.ok, "Expected the worker batch to commit");
+    expect(result.messages).toEqual([
+      expect.objectContaining({
+        appended: true,
+        anchor: expect.objectContaining({
+          entryId: result.messages[0]?.messageId,
+          activeMessagePosition: 2,
+          displaySeq: 3,
+        }),
+      }),
+    ]);
+  });
+
   it("selects retained message owners across memory branches and keeps an empty selection empty", async () => {
     const { read } = await fixture([
       message("root", null, "user", "Question"),
