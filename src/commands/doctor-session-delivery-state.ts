@@ -170,6 +170,9 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
     const scope = { agentId: target.agentId, env: params.env, storePath: target.sqlitePath };
     const scan = async () => {
       const identity = readDatabasePathIdentitySync(target.sqlitePath);
+      if (isConfirmedEmptyFile(target.sqlitePath)) {
+        throw new Error("SQLite agent database is empty (0 bytes)");
+      }
       if (params.source === "raw") {
         await scanDoctorSessionEntryRecords(
           scope,

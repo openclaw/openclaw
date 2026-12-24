@@ -744,7 +744,7 @@ it.each(["corrupt", "empty"] as const)(
       "openclaw --profile P doctor --session-sqlite recover --session-sqlite-agent main",
     );
     expect((refusal as Error).message).toContain(
-      kind === "empty" ? "Session metadata unavailable" : "not a database",
+      kind === "empty" ? "SQLite agent database is empty (0 bytes)" : "not a database",
     );
     const refusalError = refusal as DoctorStateMigrationRefusalError;
     const receipt = refusalError.stepReceipts.find((step) => step.id === "session-entry-state");
@@ -756,10 +756,62 @@ it.each(["corrupt", "empty"] as const)(
     expect(receipt?.notices?.[0]).toContain("Recover this agent database with");
     expect(receipt?.notices?.join("\n")).not.toContain(pathname);
     expect(refusalError.failureFacts[0]?.message).toContain(
-      kind === "empty" ? "Session metadata unavailable" : "not a database",
+      kind === "empty" ? "SQLite agent database is empty (0 bytes)" : "not a database",
     );
   },
 );
+
+it("keeps a real non-empty WAL when the session-entry repair refuses an empty agent database", async () => {
+  const legacy = seedEntry("empty-database-wal", { pendingFinalDelivery: true });
+  const pathname = legacy.databasePath;
+  const walPath = `${pathname}-wal`;
+  const shmPath = `${pathname}-shm`;
+  const walBytes = fs.readFileSync(walPath);
+  const shmBytes = fs.existsSync(shmPath) ? fs.readFileSync(shmPath) : undefined;
+  expect(walBytes.length).toBeGreaterThan(0);
+  closeOpenClawAgentDatabasesForTest();
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    fs.rmSync(`${pathname}${suffix}`, { force: true });
+  }
+  fs.writeFileSync(pathname, Buffer.alloc(0));
+  fs.writeFileSync(walPath, walBytes);
+  if (shmBytes) {
+    fs.writeFileSync(shmPath, shmBytes);
+  }
+  const refusal = await repairLegacySessionEntryStates({
+    apply: false,
+    cfg: {},
+    env: { ...state.env, OPENCLAW_PROFILE: "P" },
+  }).catch((error: unknown) => error);
+  expect(refusal).toBeInstanceOf(DoctorStateMigrationRefusalError);
+  expect((refusal as Error).message).toContain("SQLite agent database is empty (0 bytes)");
+  expect((refusal as Error).message).toContain(
+    "openclaw --profile P doctor --session-sqlite recover --session-sqlite-agent main",
+  );
+  const receipt = (refusal as DoctorStateMigrationRefusalError).stepReceipts.find(
+    (step) => step.id === "session-entry-state",
+  );
+  expect(receipt?.notices?.[0]).toContain(
+    "back up this agent database together with its SQLite sidecars (-wal, -journal)",
+  );
+  expect(fs.readFileSync(walPath)).toEqual(walBytes);
+  expect(fs.readFileSync(pathname)).toEqual(Buffer.alloc(0));
+
+  const report = await recover(pathname, "main");
+  expect(report.totals.issues).toBe(1);
+  expect(report.targets[0]?.issues[0]).toMatchObject({
+    code: "sqlite_empty_database_sidecars_present",
+    message: expect.stringContaining(walPath),
+  });
+  expect(fs.readFileSync(pathname)).toEqual(Buffer.alloc(0));
+  expect(fs.readFileSync(walPath)).toEqual(walBytes);
+  if (shmBytes) {
+    expect(fs.readFileSync(shmPath)).toEqual(shmBytes);
+  }
+  expect(
+    fs.readdirSync(path.dirname(pathname)).filter((entry) => entry.includes(".corrupt-")),
+  ).toEqual([]);
+});
 
 it("keeps a long profile and agent recovery command intact in the refusal", async () => {
   const profile = "p".repeat(64);
