@@ -113,45 +113,111 @@ function withCliHistory(
   });
 }
 
-it("keeps delivered replies and only omits the acknowledgement after a final source send", () =>
-  withCliHistory(async ({ scope, timestamp, native, append, write }) => {
-    const text = "No response requested.";
+it("keeps delivered replies and omits the closing note after a final source send", () =>
+  withCliHistory(async ({ scope, cliSessionId, timestamp, native, append, write }) => {
+    const text = "Reviewed: I posted the answer in the chat. No work remains.";
     const blocks = (value: string) => [{ type: "text", text: value }];
-    const sourceSend = (id: string, time: number, final?: boolean) => {
+    const sourceSend = (
+      id: string,
+      time: number,
+      final?: boolean,
+      { isError = false, narration = "" } = {},
+    ) => {
       const input = { action: "send", message: "Delivered answer", final };
       const call = { type: "tool_use", id, name: "mcp__openclaw__message", input };
       const content = blocks(
         "Sent visible reply to the current source conversation via internal-ui.",
       );
-      const result = { type: "tool_result", tool_use_id: id, content };
-      const ack = native(id + "-ack", "assistant", blocks(text), time + 2, id + "-result");
+      const result = { type: "tool_result", tool_use_id: id, content, is_error: isError };
+      const thinking = [{ type: "thinking", thinking: "", signature: "synthetic" }];
+      const note = native(id + "-note", "assistant", blocks(text), time + 3, id + "-thinking");
       return [
-        native(id, "assistant", [call], time),
-        native(id + "-result", "user", [result], time + 1, id),
-        {
-          ...ack,
-          message: { ...ack.message, model: "claude-sonnet-4-6", stop_reason: "end_turn" },
-        },
+        native(id + "-prompt", "user", "Question " + id, time),
+        native(
+          id,
+          "assistant",
+          [...(narration ? blocks(narration) : []), call],
+          time + 1,
+          id + "-prompt",
+        ),
+        native(id + "-result", "user", [result], time + 2, id),
+        native(id + "-thinking", "assistant", thinking, time + 3, id + "-result"),
+        { ...note, message: { ...note.message, stop_reason: "end_turn" } },
       ];
     };
     await append(
       "assistant",
       "Delivered answer",
-      timestamp + 1,
+      timestamp + 2,
       { model: "delivery-mirror" },
       "mirror",
     );
+    await append(
+      "assistant",
+      blocks(text),
+      timestamp + 13,
+      {
+        __openclaw: { importedFrom: "claude-cli", cliSessionId, externalId: "recorded-note" },
+      },
+      "recorded",
+    );
     await write([
-      ...sourceSend("sent", timestamp),
-      native("human", "user", text, timestamp + 3),
-      native("quoted", "assistant", blocks(text), timestamp + 4, "human"),
-      ...sourceSend("progress", timestamp + 5, false),
+      ...sourceSend("sent", timestamp, true),
+      native("human", "user", text, timestamp + 4),
+      native("quoted", "assistant", blocks(text), timestamp + 5, "human"),
+      ...sourceSend("recorded", timestamp + 10),
+      ...sourceSend("resumed", timestamp + 15, true),
+      native(
+        "lookup",
+        "assistant",
+        [
+          ...blocks("Closing text before the search."),
+          { type: "server_tool_use", id: "search", name: "WebSearch", input: { query: "notes" } },
+          { type: "web_search_tool_result", tool_use_id: "search", content: [] },
+        ],
+        timestamp + 19,
+        "resumed-note",
+      ),
+      native("correction", "assistant", blocks(text), timestamp + 19, "lookup"),
+      ...sourceSend("progress", timestamp + 20, false),
+      ...sourceSend("mixed", timestamp + 25, true, { narration: "Sending the answer." }),
+      ...sourceSend("failed", timestamp + 30, true, { isError: true }),
+      native("read-prompt", "user", "Read and answer", timestamp + 35),
+      native("read", "assistant", [{ type: "tool_use", id: "read", name: "Read" }], timestamp + 36),
+      ...sourceSend("interleaved", timestamp + 37, true)
+        .slice(1)
+        .toSpliced(
+          1,
+          0,
+          native(
+            "read-result",
+            "user",
+            [{ type: "tool_result", tool_use_id: "read", content: "Notes" }],
+            timestamp + 38,
+          ),
+        ),
     ]);
     const page = await (await historyReader(scope.sessionKey))({});
-    expect(ids(page)).toEqual(
-      expect.arrayContaining(["mirror", "human", "quoted", "progress-ack"]),
+    const visible = ids(page);
+    expect(visible).toEqual(
+      expect.arrayContaining([
+        "mirror",
+        "human",
+        "quoted",
+        "recorded",
+        "correction",
+        "mixed",
+        "progress-note",
+        "failed-note",
+        "interleaved-note",
+      ]),
     );
-    expect(ids(page)).not.toContain("sent-ack");
+    for (const note of ["sent-note", "resumed-note", "mixed-note"]) {
+      expect(visible).not.toContain(note);
+    }
+    const lookup = JSON.stringify(messageWithId(page, "lookup"));
+    expect(lookup).toContain("WebSearch");
+    expect(lookup).not.toContain("Closing text before the search.");
   }));
 
 it("keeps an imported command visible when its delivery is on an earlier page", () =>
