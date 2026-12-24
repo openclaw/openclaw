@@ -279,7 +279,12 @@ it("imports unread retained windows without relearning the current window's cove
       audit: { caller: { kind: "plugin", id: "knowledge" } },
       stopReason: "stop",
     }));
-    f.api.runtime.llm.complete = complete;
+    f.api.runtime.llm = {
+      complete,
+      acquireLocalService: async () => {
+        throw new Error("unused");
+      },
+    };
     try {
       await f.service.save_page(
         {
