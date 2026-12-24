@@ -897,8 +897,10 @@ it.each([
   ["relationship", "active", 2],
 ])("offers earlier versions of a %s (%s) with %i saved", async (kind, lifecycle, count) => {
   const saved = { id: "fictional_garden", path: "fictional-garden.md", provenance: "agent" };
-  const current = "<!-- Dec\n-->\n## State\nTwelve beds.\n## No\n## Yes\n- Ada\n";
-  const older = "<!-- Nov\n-->\n## State\nEight beds.\n## No\n- Ada\n## Yes\n";
+  const current =
+    "<!-- Dec\n-->\n## State\nTwelve beds.\n## No\n## Yes\n- Ada\n## Allergies\n- None\n## Likes\n- Peanuts\n## Guests\n- Confirmed\n  - Bob\n";
+  const older =
+    "<!-- Nov\n-->\n## State\nEight beds.\n## No\n- Ada\n## Yes\n## Allergies\n- Peanuts\n## Guests\n- Declined\n  - Bob\n";
   const failing = ["history"];
   const { calls, request, host, update } = mount(
     [],
@@ -996,8 +998,8 @@ it.each([
       expect(
         [...document.querySelectorAll("dialog section")].map((node) => node.textContent),
       ).toEqual([
-        "Will be removedFictional garden\n<!-- Dec\nTwelve beds.\n## Yes\n- Ada",
-        "Will come backOld garden\n<!-- Nov\nEight beds.\n## No\n- Ada",
+        "Will be removedFictional garden\n<!-- Dec\nTwelve beds.\n## Yes\n- Ada\n- None\n## Likes\n- Peanuts\n## Guests\n- Confirmed\n  - Bob",
+        "Will come backOld garden\n<!-- Nov\nEight beds.\n## No\n- Ada\n## Allergies\n- Peanuts\n## Guests\n- Declined\n  - Bob",
       ]);
       update({ record: "" });
       expect($("dialog")).toBeNull();

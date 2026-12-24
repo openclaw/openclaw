@@ -25,40 +25,59 @@ type Revision = FeatureOutput<FullOutputContract, "revision">;
 type Version = History["entries"][number] & { title: string; raw: string; body: string };
 
 const lines = (body: string) => body.split(/\r?\n/).filter((line) => line.trim());
-const isHeading = (line: string) => /^#{1,6}\s/.test(line);
+function outline(body: string) {
+  const rows: { text: string; level: number; above: number[]; key: string }[] = [];
+  let above: number[] = [],
+    fenced = false;
+  for (const text of lines(body)) {
+    const fence = /^\s*(?:```|~~~)/.test(text),
+      heading = fenced || fence ? null : /^(#{1,6})\s/.exec(text),
+      level = heading ? heading[1]!.length : 10 + text.search(/\S/);
+    fenced = fenced !== fence;
+    above = above.filter((at) => rows[at]!.level < level);
+    const key = [...above.map((at) => rows[at]!.text), text].join("\n");
+    rows.push({ text, level, above, key });
+    if (level > 1 || rows.length > 1) {
+      above = [...above, rows.length - 1];
+    }
+  }
+  return rows;
+}
 
-function changedLines(before: string[], after: string[]) {
+function changedLines(current: string, saved: string) {
+  const before = outline(current),
+    after = outline(saved);
   const shared = Array.from({ length: before.length + 1 }, () => new Uint16Array(after.length + 1));
   for (let i = before.length - 1; i >= 0; i--) {
     for (let j = after.length - 1; j >= 0; j--) {
       shared[i]![j] =
-        before[i] === after[j]
-          ? shared[i + 1]![j + 1]! + (isHeading(before[i]!) ? 2 : 1)
+        before[i]!.key === after[j]!.key
+          ? shared[i + 1]![j + 1]! + 1
           : Math.max(shared[i + 1]![j]!, shared[i]![j + 1]!);
     }
   }
-  const removed = new Set<number>(),
-    returned = new Set<number>();
+  const removed: number[] = [],
+    returned: number[] = [];
   for (let i = 0, j = 0; i < before.length || j < after.length;) {
-    if (before[i] === after[j]) {
+    if (before[i]?.key === after[j]?.key) {
       i++;
       j++;
     } else if (j === after.length || (shared[i + 1]?.[j] ?? -1) >= shared[i]![j + 1]!) {
-      removed.add(i++);
+      removed.push(i++);
     } else {
-      returned.add(j++);
+      returned.push(j++);
     }
   }
-  const gone = new Set([...removed].map((at) => before[at])),
-    moved = new Set([...returned].map((at) => after[at]).filter((line) => gone.has(line)));
-  const changes = (text: string[], changed: Set<number>) => {
-    const heading = (at: number) => text.findLastIndex((line, i) => i <= at && isHeading(line));
-    return [
-      ...new Set([...changed].flatMap((at) => (moved.has(text[at]) ? [heading(at), at] : [at]))),
+  const gone = new Set(removed.map((at) => before[at]!.text)),
+    moved = new Set(returned.map((at) => after[at]!.text).filter((text) => gone.has(text)));
+  const changes = (rows: typeof before, changed: number[]) =>
+    [
+      ...new Set(
+        changed.flatMap((at) => (moved.has(rows[at]!.text) ? [...rows[at]!.above, at] : at)),
+      ),
     ]
-      .filter((at) => at >= 0)
-      .map((at) => text[at]!);
-  };
+      .toSorted((a, b) => a - b)
+      .map((at) => rows[at]!.text);
   return [changes(before, removed), changes(after, returned)] as const;
 }
 
@@ -66,7 +85,7 @@ function restoreDialog({ s, feature, load }: Page, at: string, current: Version,
   const { dialog, body, feedback, footer, close } = dialogFrame(
     t("knowledge.record.restore.title", { date: versionDate(at) }),
   );
-  const [removed, returned] = changedLines(lines(current.body), lines(saved.body));
+  const [removed, returned] = changedLines(current.body, saved.body);
   if (current.title !== saved.title) {
     removed.unshift(current.title);
     returned.unshift(saved.title);
