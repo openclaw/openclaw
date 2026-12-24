@@ -586,7 +586,9 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
   function aggregateUsage(): AssistantUsageSnapshot | undefined {
     const calls = [...usageByApiCallId.values()];
     if (calls.length === 0) {
-      return usage;
+      return assistantApiCallIds.size > 0
+        ? { ...usage, usageReport: { state: "unavailable" } }
+        : usage;
     }
     const result: AssistantUsageSnapshot = {};
     for (const field of ["input", "output", "cacheRead", "cacheWrite", "total"] as const) {
