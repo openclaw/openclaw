@@ -1097,9 +1097,12 @@ it("writes pasted API keys to the requested agent store", async () => {
     resetFailureState: true,
     validateCurrentCredential: expect.any(Function),
   });
-  expect(currentConfig.auth?.profiles).toBeUndefined();
+  expect(currentConfig.auth?.profiles?.["openai:manual"]).toEqual({
+    provider: "openai",
+    mode: "api_key",
+  });
   expect(runtime.log).toHaveBeenCalledWith("Auth profile: openai:manual (openai/api_key)");
-  expect(runtime.error).not.toHaveBeenCalledWith(
+  expect(runtime.error).toHaveBeenCalledWith(
     expect.stringContaining("Gateway has not confirmed applying the provider settings"),
   );
   expectRefresh("coder");

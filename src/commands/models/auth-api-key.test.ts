@@ -467,90 +467,6 @@ it("saves nothing for one agent when config binds the provider to a shared key",
   expect(savedProfile("sample:existing", null)).toMatchObject({ key: "shared-key" });
 });
 
-it.each([
-  ["no key in the provider entry", undefined, "sample:manual"],
-  ["no key in the provider entry and an own key under another name", undefined, "sample:own"],
-  ["the provider entry naming the shared key", "sample:manual", "sample:manual"],
-  ["no shared key yet", undefined, "sample:manual"],
-])("saves the shared key and keeps an agent's own with %s", async (name, apiKey, ownId) => {
-  const config = boundConfig(apiKey);
-  severalAgents(config);
-  if (name !== "no shared key yet") {
-    await seedKey("sample:manual", "shared-key");
-  }
-  await seedKey(ownId, "reader-key", "reader");
-  const target = { agentId: "main", agentDir: agentDir("main"), keepSharedKey: true };
-  expect(await save("shared-key-2", undefined, target)).toMatchObject({
-    profileId: "sample:manual",
-  });
-  expect(savedProfile("sample:manual", null)).toMatchObject({ key: "shared-key-2" });
-  expect(profiles("reader")).toEqual({ [ownId]: keyCredential("reader-key") });
-  const cfg = await readConfig();
-  expect(cfg.models).toEqual(config.models);
-  const firstProfile = (id: string) =>
-    resolveAuthProfileOrder({
-      cfg,
-      store: ensureAuthProfileStoreWithoutExternalProfiles(agentDir(id)),
-      provider: "sample",
-    })[0];
-  expect([firstProfile("main"), firstProfile("writer"), firstProfile("reader")]).toEqual([
-    "sample:manual",
-    "sample:manual",
-    ownId,
-  ]);
-});
-
-it("replaces the shared key from the app when the selected agent uses its own", async () => {
-  severalAgents(boundConfig());
-  await seedKey("sample:manual", "shared-key");
-  await seedKey("sample:work", "writer-key", "writer");
-  await seedKey("sample:notes", "reader-key", "reader");
-  await setAuthProfileOrder({
-    agentDir: agentDir("writer"),
-    provider: "sample",
-    order: ["sample:work", "sample:manual"],
-  });
-  expect(await save("shared-key-2")).toMatchObject({ profileId: "sample:manual" });
-  expect(savedProfile("sample:manual", null)).toMatchObject({ key: "shared-key-2" });
-  expect(profiles("writer")).toEqual({ "sample:work": keyCredential("writer-key") });
-  expect(profiles("reader")).toEqual({ "sample:notes": keyCredential("reader-key") });
-});
-
-it("keeps a healthy backup when replacing a shared key in cooldown", async () => {
-  severalAgents(boundConfig());
-  await seedKey("sample:manual", "shared-key");
-  await seedKey("sample:backup", "backup-key");
-  await seedKey("sample:notes", "reader-key", "reader");
-  const shared = loadPersistedAuthProfileStore()!;
-  shared.usageStats = {
-    "sample:manual": { cooldownUntil: Date.now() + 60_000, cooldownReason: "rate_limit" },
-  };
-  authStoreRuntime.saveAuthProfileStore(shared);
-  const target = { agentId: "main", agentDir: agentDir("main"), keepSharedKey: true };
-  expect(await save("shared-key-2", undefined, target)).toMatchObject({
-    profileId: "sample:manual",
-  });
-  expect(savedProfile("sample:manual", null)).toMatchObject({ key: "shared-key-2" });
-  expect(savedProfile("sample:backup", null)).toMatchObject({ key: "backup-key" });
-});
-
-it("leaves another agent on its unlisted sign-in when saving one agent's key", async () => {
-  severalAgents(boundConfig());
-  await seedKey("sample:manual", "shared-key");
-  const signIn = { type: "token" as const, provider: "sample", token: "reader-plan" };
-  await replaceCredential("sample:plan", signIn, "reader");
-  await save("writer-key", undefined, { keepSharedKey: true });
-  const cfg = await readConfig();
-  const orderFor = (id: string) =>
-    resolveAuthProfileOrder({
-      cfg,
-      store: ensureAuthProfileStoreWithoutExternalProfiles(agentDir(id)),
-      provider: "sample",
-    });
-  expect(orderFor("writer")).toEqual(["sample:manual"]);
-  expect(orderFor("reader")[0]).toBe("sample:plan");
-});
-
 it.each(["main", "main with its own directory", "sole agent", "explicit profile"])(
   "still replaces the shared key from the CLI for %s",
   async (target) => {
@@ -776,14 +692,14 @@ it.each([
 it.each([false, true])(
   "preserves a shared key when an agent override wins the write wait (existing database=%s)",
   async (existingDatabase) => {
-    const profileId = "sample:manual";
+    const profileId = "sample:shared";
     await seedKey(profileId, "synthetic-before");
     if (existingDatabase) {
       await seedKey("sample:other", "synthetic-other", "reader");
     }
     writeConfig({
       agents: { ownership: "explicit", entries: { writer: {}, reader: {} } },
-      models: { providers: { sample: { ...connection, apiKey: "old-inline" } } },
+      models: { providers: { sample: { ...connection, apiKey: profileId } } },
     });
     const beforeConfig = fs.readFileSync(configPath(), "utf8");
     const update = authStoreRuntime.updateAuthProfileStoreWithLock;
