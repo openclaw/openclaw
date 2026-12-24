@@ -53,30 +53,32 @@ const suite = createControlUiE2eSuite({
   resources,
   async startServer() {
     proofProvider = await startUsageCostProofProvider();
-    instance = await createChatGatewayInstance({
-      name: "usage-cost-proof",
-      provider: "proof-model",
-      identity: "Proof assistant",
-      model: PROOF_LARGE_MODEL,
-      baseUrl: `${proofProvider.origin}/v1`,
-      apiKey: "synthetic-unused-key",
-      models: usageCostProofModels,
-      agents: {
-        entries: {
-          main: { identity: { name: "Proof assistant" } },
-          "proof-other": { model: { primary: `proof-model/${PROOF_SMALL_MODEL}` } },
-        },
-      },
-      entrypoint: ["dist/index.js"],
-      config: { update: { checkOnStart: false }, browser: { enabled: false } },
-    });
+    let gateway: OpenClawTestInstance | undefined;
     try {
-      await instance.startGateway();
+      gateway = await createChatGatewayInstance({
+        name: "usage-cost-proof",
+        provider: "proof-model",
+        identity: "Proof assistant",
+        model: PROOF_LARGE_MODEL,
+        baseUrl: `${proofProvider.origin}/v1`,
+        apiKey: "synthetic-unused-key",
+        models: usageCostProofModels,
+        agents: {
+          entries: {
+            main: { identity: { name: "Proof assistant" } },
+            "proof-other": { model: { primary: `proof-model/${PROOF_SMALL_MODEL}` } },
+          },
+        },
+        entrypoint: ["dist/index.js"],
+        config: { update: { checkOnStart: false }, browser: { enabled: false } },
+      });
+      instance = gateway;
+      await gateway.startGateway();
       return {
-        baseUrl: `http://127.0.0.1:${instance.port}/`,
+        baseUrl: `http://127.0.0.1:${gateway.port}/`,
         close: async () => {
           await proofProvider?.stop();
-          return instance.cleanup();
+          return gateway?.cleanup();
         },
       };
     } catch (error) {
@@ -85,7 +87,7 @@ const suite = createControlUiE2eSuite({
         async () => {
           throw error;
         },
-        () => instance.cleanup(),
+        () => gateway?.cleanup(),
       );
     }
   },

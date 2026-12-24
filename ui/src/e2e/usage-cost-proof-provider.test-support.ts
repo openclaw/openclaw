@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { writeReply } from "../../../test/helpers/fake-model-transports.ts";
 
 export const PROOF_LARGE_MODEL = "proof-large";
 export const PROOF_SMALL_MODEL = "proof-small";
@@ -7,7 +8,6 @@ export const PROOF_SMALL_MODEL = "proof-small";
 const LARGE_INPUT_TOKENS = 250_000;
 const SMALL_INPUT_TOKENS = 50_000;
 const DEFAULT_INPUT_TOKENS = 1_000;
-const OUTPUT_TOKENS = 5;
 
 function readRequestModel(body: string): string {
   try {
@@ -50,38 +50,10 @@ export async function startUsageCostProofProvider(): Promise<UsageCostProofProvi
       const model = readRequestModel(body);
       const inputTokens = inputTokensForModel(model);
       ordinal += 1;
-      const item = {
-        type: "message",
-        id: `msg_proof_${ordinal}`,
-        role: "assistant",
-        status: "completed",
-        content: [{ type: "output_text", text: "Usage proof reply.", annotations: [] }],
-      };
-      response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
-      response.end(
-        [
-          { type: "response.output_item.added", output_index: 0, item },
-          { type: "response.output_item.done", output_index: 0, item },
-          {
-            type: "response.completed",
-            response: {
-              id: `resp_proof_${ordinal}`,
-              object: "response",
-              status: "completed",
-              model,
-              output: [item],
-              usage: {
-                input_tokens: inputTokens,
-                input_tokens_details: { cached_tokens: 0 },
-                output_tokens: OUTPUT_TOKENS,
-                total_tokens: inputTokens + OUTPUT_TOKENS,
-              },
-            },
-          },
-        ]
-          .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
-          .join(""),
-      );
+      writeReply("openai-responses", response, { text: "Usage proof reply." }, ordinal, {
+        inputTokens,
+        model,
+      });
     });
   });
   await new Promise<void>((resolve) => {
