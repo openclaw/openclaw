@@ -3,6 +3,7 @@ import { normalizeMcpToolDenials } from "../config/sessions/session-tool-overrid
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
+import type { InstalledPluginIndex } from "../plugins/installed-plugin-index-types.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { loadEmbeddedAgentMcpConfig } from "./embedded-agent-mcp.js";
@@ -20,6 +21,7 @@ export function loadSessionMcpConfig(params: {
   loaded?: LoadedMcpConfig;
   logDiagnostics?: boolean;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
+  installedPluginIndex?: InstalledPluginIndex;
   includeServerNames?: ReadonlySet<string>;
   excludeServerNames?: ReadonlySet<string>;
   redactConnectionServerNames?: ReadonlySet<string>;
@@ -37,6 +39,7 @@ export function loadSessionMcpConfig(params: {
       workspaceDir: params.workspaceDir,
       cfg: params.cfg,
       manifestRegistry: params.manifestRegistry,
+      installedPluginIndex: params.installedPluginIndex,
       toolOverrides: params.toolOverrides,
     });
   if (params.logDiagnostics !== false) {
@@ -115,6 +118,7 @@ export function resolveSessionMcpConfigSummary(params: {
   workspaceDir: string;
   cfg?: OpenClawConfig;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
+  installedPluginIndex?: InstalledPluginIndex;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
 }): { fingerprint: string; serverNames: string[]; pluginIdsByServer: ReadonlyMap<string, string> } {

@@ -10,6 +10,7 @@ import type {
   BundleMcpServerConfig,
   EnabledBundleMcpConfigResult,
 } from "../plugins/bundle-mcp.types.js";
+import type { InstalledPluginIndex } from "../plugins/installed-plugin-index-types.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
 
@@ -86,12 +87,14 @@ export function loadMergedBundleMcpConfig(params: {
   workspaceDir: string;
   cfg?: OpenClawConfig;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
+  installedPluginIndex?: InstalledPluginIndex;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers">;
 }): MergedBundleMcpConfig {
   const bundleMcp = loadEnabledBundleMcpConfig({
     workspaceDir: params.workspaceDir,
     cfg: params.cfg,
     manifestRegistry: params.manifestRegistry,
+    installedPluginIndex: params.installedPluginIndex,
   });
   return mergeConfiguredBundleMcpServers(bundleMcp, params);
 }

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, assert, describe, expect, it as baseIt } from "vitest";
+import { loadMergedBundleMcpConfig } from "../agents/bundle-mcp-config.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { PluginAcceptedDeclaredSurface } from "../config/types.plugins.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
@@ -22,7 +23,9 @@ import type { BundleMcpConfig, EnabledBundleMcpConfigResult } from "./bundle-mcp
 import { setGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import { clearCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
 import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
+import { resolveOperatorMcpOAuthConnection } from "./mcp-auth-status.js";
 import { loadPluginMetadataSnapshotForRegistry } from "./plugin-metadata-snapshot.js";
+import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import { createPluginManifestRecordFixture } from "./plugin-metadata.test-support.js";
 import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 
@@ -368,7 +371,9 @@ describe("loadEnabledBundleMcpConfig", () => {
     await writeBundleTextFiles(rootDir, {
       ".cursor-plugin/plugin.json": JSON.stringify({ name: pluginId }),
       ".mcp.json": JSON.stringify({ mcpServers: { shared: remote() } }),
-      "mcp.json": JSON.stringify({ mcpServers: { added: stdio(), extra: remote() } }),
+      "mcp.json": JSON.stringify({
+        mcpServers: { added: stdio(), extra: remote("streamable-http", "mcp", { auth: "oauth" }) },
+      }),
     });
     const record = createPluginManifestRecordFixture({
       id: pluginId,
@@ -435,12 +440,32 @@ describe("loadEnabledBundleMcpConfig", () => {
       expectActive({}, [diagnostic]);
     }
     await persist(fullyAccepted);
-    const allFallbacks = { added, extra: expectedRemote() };
+    const allFallbacks = {
+      added,
+      extra: expectedRemote("streamable-http", "mcp", { auth: "oauth" }),
+    };
     expectActive(allFallbacks, [], load(false));
 
+    const expectSnapshotView = (
+      metadata: PluginMetadataSnapshot,
+      fallback: BundleMcpConfig["mcpServers"],
+      diagnostics: EnabledBundleMcpConfigResult["diagnostics"],
+    ) => {
+      setGatewayPluginMetadataSnapshot(metadata, { config: cfg, workspaceDir });
+      const registryOnly = { workspaceDir, cfg, manifestRegistry: metadata.manifestRegistry };
+      const paired = { ...registryOnly, installedPluginIndex: metadata.index };
+      const loaded = loadEnabledBundleMcpConfig(paired);
+      expectActive(fallback, diagnostics, loaded);
+      expect(load(false)).toEqual(loaded);
+      expect(loadEnabledBundleMcpConfig(registryOnly)).toEqual(loaded);
+      expect(loadMergedBundleMcpConfig(paired)).toEqual(loaded);
+      expect(loadMergedBundleMcpConfig(registryOnly)).toEqual(loaded);
+      expect(
+        resolveOperatorMcpOAuthConnection({ config: cfg, metadata, serverName: "extra" })?.server,
+      ).toEqual(fallback.extra);
+    };
     try {
-      setGatewayPluginMetadataSnapshot({ ...snapshot }, { config: cfg, workspaceDir });
-      expectActive({ added }, [diagnostic], load(false));
+      expectSnapshotView({ ...snapshot }, { added }, [diagnostic]);
       expectActive(allFallbacks, []);
       for (const integrityFields of [
         { clawpackSha256: "clawpack-fixture", acceptedSurfaceIntegrity: "clawpack-fixture" },
@@ -458,8 +483,7 @@ describe("loadEnabledBundleMcpConfig", () => {
             },
           },
         };
-        setGatewayPluginMetadataSnapshot({ ...snapshot, index }, { config: cfg, workspaceDir });
-        expectActive(allFallbacks, [], load(false));
+        expectSnapshotView({ ...snapshot, index }, allFallbacks, []);
       }
     } finally {
       clearCurrentPluginMetadataSnapshot();

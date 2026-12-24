@@ -591,12 +591,15 @@ export function createGatewayReloadHandlers(
 
       if (plan.disposeMcpRuntimes) {
         await disposeMcpRuntimesWithTimeout({
-          dispose: () =>
-            reloadSessionMcpRuntimes({
+          dispose: () => {
+            const metadata = params.getPluginMetadataSnapshot?.();
+            return reloadSessionMcpRuntimes({
               cfg: nextConfig,
-              manifestRegistry: params.getPluginMetadataSnapshot?.()?.manifestRegistry,
+              manifestRegistry: metadata?.manifestRegistry,
+              installedPluginIndex: metadata?.index,
               reloadPlugins: plan.reloadPlugins,
-            }),
+            });
+          },
           timeoutMs: MCP_RUNTIME_RELOAD_DISPOSE_TIMEOUT_MS,
           onWarn: params.logReload.warn,
         });

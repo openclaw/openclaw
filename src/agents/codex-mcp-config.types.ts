@@ -1,6 +1,7 @@
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BundleMcpDiagnostic } from "../plugins/bundle-mcp.types.js";
+import type { InstalledPluginIndex } from "../plugins/installed-plugin-index-types.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 
 export type CodexMcpServersConfig = Record<string, Record<string, unknown>>;
@@ -31,5 +32,6 @@ export type LoadCodexBundleMcpThreadConfigParams = {
   disableTools?: boolean;
   toolsAllow?: string[];
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
+  installedPluginIndex?: InstalledPluginIndex;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
 };

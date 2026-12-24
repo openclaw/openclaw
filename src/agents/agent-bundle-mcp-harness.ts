@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { InstalledPluginIndex } from "../plugins/installed-plugin-index-types.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -145,6 +146,7 @@ type MaterializeRequesterScopedMcpToolsForHarnessRunParams = {
   agentDir?: string;
   cfg?: OpenClawConfig;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
+  installedPluginIndex?: InstalledPluginIndex;
   metadata?: PluginMetadataSnapshot;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   requesterSenderId?: string | null;
@@ -178,6 +180,25 @@ function notConnectedToolResult(serverName: string, toolName: string, hasRequest
   };
 }
 
+function resolveHarnessInstalledPluginIndex(
+  params: Pick<
+    MaterializeRequesterScopedMcpToolsForHarnessRunParams,
+    "installedPluginIndex" | "manifestRegistry" | "metadata"
+  >,
+): InstalledPluginIndex | undefined {
+  if (params.installedPluginIndex) {
+    return params.installedPluginIndex;
+  }
+  if (
+    params.metadata?.pluginIds === undefined &&
+    (params.manifestRegistry === undefined ||
+      params.manifestRegistry === params.metadata?.manifestRegistry)
+  ) {
+    return params.metadata?.index;
+  }
+  return undefined;
+}
+
 function buildSenderlessConnectCatalog(
   params: MaterializeRequesterScopedMcpToolsForHarnessRunParams,
 ): McpToolCatalog | undefined {
@@ -185,6 +206,7 @@ function buildSenderlessConnectCatalog(
     workspaceDir: params.workspaceDir,
     cfg: params.cfg,
     manifestRegistry: params.manifestRegistry,
+    installedPluginIndex: resolveHarnessInstalledPluginIndex(params),
     toolOverrides: params.toolOverrides,
     logDiagnostics: false,
   });
@@ -253,6 +275,7 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
     agentDir: params.agentDir,
     cfg: params.cfg,
     manifestRegistry: params.manifestRegistry,
+    installedPluginIndex: resolveHarnessInstalledPluginIndex(params),
     toolOverrides: params.toolOverrides,
     toolDenylist: conversationCapabilityProfile?.policy.explicitToolDenylist,
   });
@@ -373,6 +396,7 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
     agentDir: params.agentDir,
     cfg: params.cfg,
     manifestRegistry: params.manifestRegistry,
+    installedPluginIndex: resolveHarnessInstalledPluginIndex(params),
     toolOverrides: params.toolOverrides,
     requesterSenderId: params.requesterSenderId,
     agentAccountId: params.agentAccountId,

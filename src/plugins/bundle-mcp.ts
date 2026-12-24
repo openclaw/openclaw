@@ -634,7 +634,15 @@ export function loadEnabledBundleMcpConfig(params: {
     const record = registry?.plugins.find((candidate) => candidate.id === pluginId);
     let acceptedNames: string[] | undefined;
     if (record?.origin !== "bundled" && !record?.trustedOfficialInstall) {
-      index ??= loadInstalledPluginIndex(registryParams);
+      if (!index) {
+        const matchedMetadata = params.manifestRegistry
+          ? loadPluginMetadataSnapshotForRegistry(registryParams)
+          : undefined;
+        index =
+          matchedMetadata && matchedMetadata.manifestRegistry === registry
+            ? matchedMetadata.index
+            : loadInstalledPluginIndex(registryParams);
+      }
       const indexEntry = index.plugins.find((candidate) => candidate.pluginId === pluginId);
       const isManaged =
         (indexEntry !== undefined &&

@@ -1,6 +1,24 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { requesterMcpOAuthStoreKeyPrefix } from "../agents/mcp-oauth-identity.js";
+import {
+  operatorMcpOAuthIdentity,
+  requesterMcpOAuthStoreKeyPrefix,
+} from "../agents/mcp-oauth-identity.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginAcceptedDeclaredSurface } from "../config/types.plugins.js";
+import * as bundleMcp from "../plugins/bundle-mcp.js";
+import {
+  createBundleMcpTempHarness,
+  resolveBundlePluginRoot,
+  withBundleHomeEnv,
+  writeBundleTextFiles,
+} from "../plugins/bundle-mcp.test-support.js";
+import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
+import { clearCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
+import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
+import { recordInstalledPluginIndexInstallOwner } from "../plugins/installed-plugin-index-install-owner.js";
+import * as installedIndex from "../plugins/installed-plugin-index.js";
+import * as metadataLoader from "../plugins/plugin-metadata-snapshot.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   complete: vi.fn(),
@@ -92,6 +110,103 @@ it("completes the requester row selected by exact OAuth state", async () => {
     undefined,
     mocks.context,
   );
+});
+
+it("uses the Gateway snapshot's paired index for bundled OAuth servers", async () => {
+  const tempHarness = createBundleMcpTempHarness();
+  try {
+    await withBundleHomeEnv(
+      tempHarness,
+      "openclaw-mcp-callback",
+      async ({ homeDir, workspaceDir }) => {
+        const pluginId = "cursor-oauth";
+        const rootDir = resolveBundlePluginRoot(homeDir, pluginId);
+        const shared = { type: "streamable-http", url: SERVER_URL, auth: "oauth" };
+        await writeBundleTextFiles(rootDir, {
+          ".cursor-plugin/plugin.json": JSON.stringify({ name: pluginId }),
+          "mcp.json": JSON.stringify({ mcpServers: { snapshot: shared, disk: shared } }),
+        });
+        const config: OpenClawConfig = { plugins: { entries: { [pluginId]: { enabled: true } } } };
+        const snapshot = createPluginMetadataSnapshotFixture({
+          plugins: [
+            { id: pluginId, rootDir, origin: "global", format: "bundle", bundleFormat: "cursor" },
+          ],
+        });
+        const indexFor = (serverName: string) => {
+          const acceptedSurface: PluginAcceptedDeclaredSurface = {
+            channels: [],
+            providers: [],
+            tools: [],
+            contracts: [],
+            hooks: [],
+            mcpServers: [serverName],
+            cliCommands: [],
+            cliBackends: [],
+            skills: [],
+            dangerousConfigFlags: [],
+          };
+          return {
+            ...snapshot.index,
+            plugins: snapshot.index.plugins.map((record) =>
+              recordInstalledPluginIndexInstallOwner({ ...record }, pluginId),
+            ),
+            installRecords: {
+              [pluginId]: {
+                source: "npm" as const,
+                installPath: rootDir,
+                integrity: "sha512-cursor-fixture",
+                acceptedSurface,
+                acceptedSurfaceHash: computeDeclaredSurfaceHash(acceptedSurface),
+                acceptedSurfaceIntegrity: "sha512-cursor-fixture",
+              },
+            },
+          };
+        };
+        const index = indexFor("snapshot");
+        const metadata = { ...snapshot, workspaceDir, index, registryIndex: index };
+        using readIndex = vi
+          .spyOn(installedIndex, "loadInstalledPluginIndex")
+          .mockReturnValue(indexFor("disk"));
+        using readMetadata = vi
+          .spyOn(metadataLoader, "loadPluginMetadataSnapshotForRegistry")
+          .mockReturnValue(metadata);
+        const disk = bundleMcp.loadEnabledBundleMcpConfig({
+          cfg: config,
+          workspaceDir,
+          manifestRegistry: { plugins: metadata.manifestRegistry.plugins },
+        });
+        expect(Object.keys(disk.config.mcpServers)).toEqual(["disk"]);
+        readIndex.mockClear();
+        readMetadata.mockClear();
+
+        setGatewayPluginMetadataSnapshot(metadata, { config, workspaceDir });
+        using load = vi.spyOn(bundleMcp, "loadEnabledBundleMcpConfig");
+        mocks.readStore.mockResolvedValue({
+          lastAuthorizationUrl: AUTHORIZATION_URL,
+          redirectUrl: "http://localhost/oauth/mcp/callback",
+        });
+        mocks.readPending.mockResolvedValue(
+          operatorMcpOAuthIdentity("snapshot", SERVER_URL).storeKey,
+        );
+        expectPage(await dispatch(undefined, { config }), 200, "You’re connected");
+
+        const firstCall = load.mock.calls[0]?.[0];
+        expect(firstCall?.manifestRegistry).toBe(metadata.manifestRegistry);
+        expect(firstCall?.installedPluginIndex).toBe(metadata.index);
+        expect(Object.keys(load.mock.results[0]?.value.config.mcpServers)).toEqual(["snapshot"]);
+
+        mocks.complete.mockClear();
+        mocks.readPending.mockResolvedValue(operatorMcpOAuthIdentity("disk", SERVER_URL).storeKey);
+        expectPage(await dispatch(undefined, { config }));
+        expect(mocks.complete).not.toHaveBeenCalled();
+        expect(readIndex).not.toHaveBeenCalled();
+        expect(readMetadata).not.toHaveBeenCalled();
+      },
+    );
+  } finally {
+    clearCurrentPluginMetadataSnapshot();
+    await tempHarness.cleanup();
+  }
 });
 
 it("rejects ambiguous issuer parameters without consuming authorization", async () => {

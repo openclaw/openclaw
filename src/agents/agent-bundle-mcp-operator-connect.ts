@@ -46,6 +46,8 @@ async function createOperatorMcpConnect(
     workspaceDir: runtime.workspaceDir,
     manifestRegistry:
       context.metadata?.pluginIds === undefined ? context.metadata?.manifestRegistry : undefined,
+    installedPluginIndex:
+      context.metadata?.pluginIds === undefined ? context.metadata?.index : undefined,
     logDiagnostics: false,
   });
   const configured = listOAuthServers(Object.keys(loaded.mcpServers), loaded.mcpServers, "shared");

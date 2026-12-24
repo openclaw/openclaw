@@ -82,6 +82,7 @@ export async function handleMcpOAuthCallback(
         cfg: params.config,
         workspaceDir: metadata.workspaceDir ?? "",
         manifestRegistry: metadata.manifestRegistry,
+        installedPluginIndex: metadata.index,
       }).config.mcpServers
     : {};
   const sharedServers = [

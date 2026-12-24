@@ -7,6 +7,7 @@ import type {
 import type { SessionMcpStoreSource } from "../config/sessions/session-mcp-store-admission.js";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { InstalledPluginIndex } from "../plugins/installed-plugin-index-types.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.types.js";
 import type { McpToolCatalog, McpToolCatalogDiagnostic } from "./agent-bundle-mcp-catalog.types.js";
 import type { AnyAgentTool } from "./tools/common.js";
@@ -14,6 +15,7 @@ import type { AnyAgentTool } from "./tools/common.js";
 export type SessionMcpConfigReload = {
   cfg: OpenClawConfig;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
+  installedPluginIndex?: InstalledPluginIndex;
   reloadPlugins?: boolean;
 };
 
@@ -126,6 +128,7 @@ export type SessionMcpRuntimeManager = {
     agentDir?: string;
     cfg?: OpenClawConfig;
     manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
+    installedPluginIndex?: InstalledPluginIndex;
     requesterSenderId?: string | null;
     assertRequesterCurrent?: () => void;
     agentAccountId?: string | null;

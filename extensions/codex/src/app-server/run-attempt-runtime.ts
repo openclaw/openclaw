@@ -219,6 +219,8 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
   const metadataSnapshot = params.preparedModelRuntime?.metadataSnapshot;
   const bundleManifestRegistry =
     metadataSnapshot?.pluginIds === undefined ? metadataSnapshot?.manifestRegistry : undefined;
+  const bundleInstalledPluginIndex =
+    metadataSnapshot?.pluginIds === undefined ? metadataSnapshot?.index : undefined;
   const toolsAllow = params.exactToolGrant?.allow ?? params.toolsAllow;
   const bundleMcpThreadConfig = await loadCodexBundleMcpThreadConfig({
     workspaceDir: effectiveWorkspace,
@@ -228,6 +230,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     disableTools: params.disableTools || params.requireWorkspaceOnly === true,
     toolsAllow,
     manifestRegistry: bundleManifestRegistry,
+    installedPluginIndex: bundleInstalledPluginIndex,
     toolOverrides: codexMcpToolOverrides,
   });
   const authenticatedScheduledMode =
@@ -418,6 +421,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       startupEnvApiKeyCacheKey,
       bundleMcpThreadConfig,
       bundleManifestRegistry,
+      bundleInstalledPluginIndex,
       authenticatedScheduledMode,
       configuredMcpSurface,
       canResolveScheduledConfiguredMcpCreatorAuthority:
