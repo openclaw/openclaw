@@ -847,7 +847,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       opts.client?.connect?.scopes?.includes("operator.admin") === true;
     const { protocol, upgrade, setupProblem } = await service.protocolStatus(
       localAdmin,
-      owner || setup !== undefined,
+      owner || (setup !== undefined && !link.linked),
     );
     const remoteAdmin = setup !== undefined && isCurrent(setup);
     opts.respond(true, {

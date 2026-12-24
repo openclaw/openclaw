@@ -190,6 +190,11 @@ it("keeps local account sign-in when remote access services are missing", async 
       kind: "local",
       accountName: "Pat",
     });
+    settings.enabled = false;
+    expect(owner.unlinkedLocalAccount()).toEqual({ accountEmail: null, accountName: null });
+    await owner.reconcileRuntimePolicy();
+    settings.enabled = true;
+    expect(owner.unlinkedLocalAccount()).toEqual({ accountEmail: null, accountName: null });
   } finally {
     await owner.stop();
   }
