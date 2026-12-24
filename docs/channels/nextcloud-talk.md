@@ -35,7 +35,7 @@ Inbound attachments need an OpenClaw host that provides `runtime.channel.media.d
 
    Replies require `--feature response`. Fix 401s with `./occ talk:bot:state --feature webhook --feature response --feature reaction <botId> 1`.
 
-2. Enable the bot in each target room's settings.
+2. Enable the bot in each target room's settings, then [set up room access and mentions](#rooms-groups).
 3. Configure OpenClaw (aliases: `nc-talk`, `nc`):
 
    ```bash
@@ -109,23 +109,26 @@ Path rules:
 
 ## Rooms (groups)
 
-`channels.nextcloud-talk.groupPolicy` defaults to `"allowlist"` (mention-gated). Allow rooms by room token; `"*"` sets a wildcard default:
+`channels.nextcloud-talk.groupPolicy` defaults to `"allowlist"` (mention-gated). Allow each room by room token (`"*"` sets a wildcard default) and its senders by [user ID](#access-control-dms), and set a [mention pattern](/channels/groups#mention-gating-default):
 
 ```json5
 {
+  messages: { groupChat: { mentionPatterns: ["@openclaw"] } },
   channels: {
     "nextcloud-talk": {
       rooms: {
-        "room-token": { requireMention: true },
+        "room-token": { requireMention: true, allowFrom: ["alice"] },
       },
     },
   },
 }
 ```
 
+- Use a mention pattern that matches the text people type to address your bot. `mentionPatterns` is global and can affect group chats on other channels, so keep patterns you already use. Restart the Gateway after changing only this setting.
 - Per-room keys: `requireMention` (default true), `enabled` (false disables the room), `allowFrom` (sender allowlist), `tools` (allow/deny overrides), `skills` (limit loaded skills), `systemPrompt`.
 - A room with its own non-empty `allowFrom` admits only those senders, even under `groupPolicy: "open"`. Otherwise `"open"` admits every sender.
-- To allow no rooms, keep the allowlist empty or set `groupPolicy: "disabled"`.
+- Under `"allowlist"`, a non-empty `groupAllowFrom` (or `allowFrom` when it is unset or empty) applies to every room; senders must also match a room's non-empty `allowFrom`.
+- To block all room messages, set `groupPolicy: "disabled"`.
 
 ## Quoted replies
 
