@@ -179,13 +179,18 @@ extension OpenClawChatViewModel {
         self.preparingAttachments[index].failureIsTransient = transient
     }
 
+    /// `inline`: every attachment travels in the request itself, so videos get no separate upload allowance.
     func validateAttachmentBudgetForSend(
         _ draftAttachments: [OpenClawPendingAttachment],
-        session: SessionSnapshot) async -> Bool
+        session: SessionSnapshot,
+        inline: Bool = false) async -> Bool
     {
         guard !draftAttachments.isEmpty else { return self.isCurrentSession(session) }
-        let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
+        var limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
         guard self.isCurrentSession(session) else { return false }
+        if inline {
+            limits = GatewayAttachmentLimits(maxBytes: limits.maxBytes, maxImageBytes: limits.maxImageBytes)
+        }
         return self.validateAttachmentBudget(draftAttachments, limits: limits)
     }
 

@@ -56,7 +56,7 @@ struct ChatSideChatTests {
         #expect(request.params["incognito"] == nil)
     }
 
-    @Test func `the first message forks the parent in the same request`() throws {
+    @Test func `the first message forks the parent in the same request`() {
         let key = ChatSideChat.draftKey(agentID: "design")
         let turn = OpenClawChatOpeningTurn(
             message: "@Ana what changed?",
@@ -107,6 +107,67 @@ struct ChatSideChatTests {
         #expect(throws: CocoaError.self) {
             try opened(["key": "agent:main:dashboard:other", "runStarted": true])
         }
+    }
+
+    @Test @MainActor func `an unconfirmed create is repeated exactly instead of forking again`() async throws {
+        let opening = ChatSideChatOpening(key: "agent:main:dashboard:side")
+        let target = OpenClawChatSessionTarget(sessionKey: "agent:main:main", agentID: "main")
+        func turn(_ message: String) -> OpenClawChatOpeningTurn {
+            OpenClawChatOpeningTurn(message: message, mentions: [], attachments: [], idempotencyKey: UUID().uuidString)
+        }
+        func request(_ turn: OpenClawChatOpeningTurn) -> OpenClawChatGatewayRequest {
+            ChatSideChat.request(target: target, running: false, incognito: false, key: opening.key, turn: turn)
+        }
+        let created = Data(#"{"ok":true,"key":"agent:main:dashboard:side","runStarted":true,"runId":"r1"}"#.utf8)
+        var sent: [String] = []
+        func record(_ request: OpenClawChatGatewayRequest) -> String {
+            let id = request.params["idempotencyKey"]?.value as? String ?? ""
+            sent.append(id)
+            return id
+        }
+
+        let first = turn("What changed?")
+        await #expect(throws: URLError.self) {
+            try await opening.open(first) { request(first) } send: {
+                _ = record($0)
+                throw URLError(.timedOut)
+            }
+        }
+        let retry = turn("What changed?")
+        let response = try await opening.open(retry) { request(retry) } send: {
+            _ = record($0)
+            return created
+        }
+        #expect(response.runId == "r1")
+        #expect(sent == [first.idempotencyKey, first.idempotencyKey])
+
+        let edited = ChatSideChatOpening(key: opening.key)
+        let original = turn("Original")
+        await #expect(throws: URLError.self) {
+            try await edited.open(original) { request(original) } send: { _ in throw URLError(.networkConnectionLost) }
+        }
+        let rewrite = turn("Rewritten")
+        await #expect(throws: OpenClawChatOpeningTurnRejected.self) {
+            try await edited.open(rewrite) { request(rewrite) } send: {
+                _ = record($0)
+                return created
+            }
+        }
+        #expect(sent.last == original.idempotencyKey)
+
+        let refused = ChatSideChatOpening(key: opening.key)
+        let denied = turn("Denied")
+        await #expect(throws: GatewayResponseError.self) {
+            try await refused.open(denied) { request(denied) } send: { _ in
+                throw GatewayResponseError(method: "sessions.create", code: "FORBIDDEN", message: "no", details: nil)
+            }
+        }
+        let again = turn("Denied")
+        _ = try await refused.open(again) { request(again) } send: {
+            _ = record($0)
+            return created
+        }
+        #expect(sent.last == again.idempotencyKey)
     }
 
     @Test func `a partial incognito row stays private without a flag`() throws {

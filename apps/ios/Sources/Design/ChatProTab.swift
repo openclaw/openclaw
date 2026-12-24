@@ -108,18 +108,24 @@ struct ChatProTab: View {
         target: OpenClawChatSessionTarget,
         supported: (generation: UInt64, route: GatewayNodeSessionRoute))
     {
-        let key = ChatSideChat.draftKey(agentID: agentID)
-        let visit = ChatSideChatVisit(key: key, appModel: self.appModel, incognito: false)
+        let opening = ChatSideChatOpening(key: ChatSideChat.draftKey(agentID: agentID))
+        let visit = ChatSideChatVisit(key: opening.key, appModel: self.appModel, incognito: false)
         visit.model.opensSessionOnFirstSend { turn in
             guard supported.generation == self.sideChatGeneration else {
                 throw OpenClawChatTransportSendError.notDispatched
             }
-            let running = model.activeSessionEntry()?.hasActiveRun == true || model.isSending
-            let request = ChatSideChat.request(
-                target: target, running: running, incognito: false, key: key, turn: turn)
             do {
-                let data = try await self.appModel.operatorSession.request(request, ifCurrentRoute: supported.route)
-                return try ChatSideChat.openedTurn(data, key: key, turn: turn)
+                return try await opening.open(turn) {
+                    ChatSideChat.request(
+                        target: target,
+                        running: model.activeSessionEntry()?.hasActiveRun == true || model.isSending,
+                        incognito: false,
+                        key: opening.key,
+                        turn: turn)
+                } send: { request in
+                    try await self.appModel.operatorSession.request(
+                        request, ifCurrentRoute: supported.route, distinguishPreDispatchRouteChange: true)
+                }
             } catch let rejected as OpenClawChatOpeningTurnRejected {
                 self.appModel.toasts.post(.failure(rejected.message))
                 throw rejected

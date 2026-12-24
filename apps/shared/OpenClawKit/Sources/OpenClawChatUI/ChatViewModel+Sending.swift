@@ -444,7 +444,7 @@ extension OpenClawChatViewModel {
         }
 
         if let opener = self.sessionOpener, opener.key == draft.session.key {
-            guard await self.validateAttachmentBudgetForSend(draft.attachments, session: draft.session),
+            guard await self.validateAttachmentBudgetForSend(draft.attachments, session: draft.session, inline: true),
                   self.isCurrentSession(draft.session), self.isAwaitingSessionOpen
             else { return false }
             return await self.deliverOpeningSend(self.beginLiveSend(draft), open: opener.open)
@@ -623,7 +623,8 @@ extension OpenClawChatViewModel {
                     ? defaultFollowUpMode : nil),
             composerSessionKey: visibleComposerKey,
             composerRevision: composerRevision(for: sessionKey),
-            optimisticMessageID: localSessionCommands.contains(trimmed.lowercased()) ? nil : UUID(),
+            optimisticMessageID: localSessionCommands.contains(trimmed.lowercased()) && !self.isAwaitingSessionOpen
+                ? nil : UUID(),
             isDraftStored: composerDraftKey != nil)
         let workingDraft = self.inputHistoriesBySession[draft.composerSessionKey]?.stashedDraft
         draft.isRecalled = workingDraft != nil

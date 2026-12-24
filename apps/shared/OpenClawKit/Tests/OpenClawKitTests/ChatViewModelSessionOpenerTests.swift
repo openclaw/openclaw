@@ -16,6 +16,41 @@ private actor SessionOpenerRecorder {
     }
 }
 
+/// Allows videos far beyond the inline budget through a separate upload.
+private struct VideoUploadTransport: OpenClawChatTransport {
+    func attachmentLimits() async -> GatewayAttachmentLimits? {
+        GatewayAttachmentLimits(maxBytes: 16, maxImageBytes: 16, maxVideoUploadBytes: 4096)
+    }
+
+    func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
+        OpenClawChatHistoryPayload(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: "off")
+    }
+
+    func sendMessage(
+        sessionKey _: String,
+        message _: String,
+        thinking _: String,
+        idempotencyKey: String,
+        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
+    {
+        OpenClawChatSendResponse(runId: idempotencyKey, status: "started")
+    }
+
+    func requestHealth(timeoutMs _: Int) async throws -> Bool {
+        true
+    }
+
+    func listSessions(limit _: Int?, search _: String?, archived _: Bool) async throws
+        -> OpenClawChatSessionsListResponse
+    {
+        OpenClawChatSessionsListResponse(ts: nil, path: nil, count: 0, defaults: nil, sessions: [])
+    }
+
+    func events() -> AsyncStream<OpenClawChatTransportEvent> {
+        AsyncStream { _ in }
+    }
+}
+
 @Suite(.timeLimit(.minutes(1)))
 @MainActor
 struct ChatViewModelSessionOpenerTests {
@@ -123,5 +158,46 @@ struct ChatViewModelSessionOpenerTests {
 
         #expect(messages == ["/compact"])
         #expect(await recorder.compactedKeys.isEmpty)
+        #expect(vm.input.isEmpty)
+    }
+
+    @Test func `connection events read nothing for an unopened chat`() async {
+        let recorder = SessionOpenerRecorder()
+        let (_, vm) = Self.unopenedChat(recorder)
+        defer { vm.detachTransport() }
+        vm.opensSessionOnFirstSend { turn in OpenClawChatSendResponse(runId: turn.idempotencyKey, status: "ok") }
+
+        let events: [OpenClawChatTransportEvent] = [.tick, .health(ok: true), .reconnected, .routeChanged, .seqGap]
+        for event in events {
+            await vm.handleTransportEvent(event)?.value
+        }
+        await vm.resumeFromForeground().value
+
+        #expect(!vm.healthOK)
+        #expect(await recorder.historyKeys.isEmpty)
+    }
+
+    @Test func `a first-send video must fit the request because it isn't uploaded separately`() async throws {
+        let vm = OpenClawChatViewModel(sessionKey: Self.key, transport: VideoUploadTransport(), activeAgentId: "main")
+        defer { vm.detachTransport() }
+        var opened = 0
+        vm.opensSessionOnFirstSend { turn in
+            opened += 1
+            return OpenClawChatSendResponse(runId: turn.idempotencyKey, status: "started")
+        }
+        vm.attachments = [OpenClawPendingAttachment(
+            url: nil,
+            data: Data(repeating: 7, count: 256),
+            fileName: "clip.mp4",
+            mimeType: "video/mp4",
+            type: "file",
+            preview: nil)]
+
+        let send = try #require(vm.send())
+        await send.value
+
+        #expect(opened == 0)
+        #expect(vm.attachments.count == 1)
+        #expect(vm.isAwaitingSessionOpen)
     }
 }

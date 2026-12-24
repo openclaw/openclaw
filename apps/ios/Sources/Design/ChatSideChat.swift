@@ -95,6 +95,57 @@ enum ChatSideChat {
     }
 }
 
+/// Sends the request that creates one side chat. When a create may have landed without a reply, the next send
+/// repeats that exact request, so the Gateway answers from its stored result instead of forking again.
+@MainActor
+final class ChatSideChatOpening {
+    let key: String
+    private var unconfirmed: (request: OpenClawChatGatewayRequest, turn: OpenClawChatOpeningTurn)?
+
+    init(key: String) {
+        self.key = key
+    }
+
+    func open(
+        _ turn: OpenClawChatOpeningTurn,
+        request makeRequest: () -> OpenClawChatGatewayRequest,
+        send: (OpenClawChatGatewayRequest) async throws -> Data) async throws -> OpenClawChatSendResponse
+    {
+        let replay = self.unconfirmed
+        let request = replay?.request ?? makeRequest()
+        let sent = replay?.turn ?? turn
+        let response: OpenClawChatSendResponse
+        do {
+            response = try ChatSideChat.openedTurn(try await send(request), key: self.key, turn: sent)
+        } catch let rejected as OpenClawChatOpeningTurnRejected {
+            self.unconfirmed = nil
+            throw rejected
+        } catch {
+            self.unconfirmed = Self.reachedGateway(error) ? (request, sent) : nil
+            throw error
+        }
+        self.unconfirmed = nil
+        if let replay, !Self.sameContent(replay.turn, turn) {
+            throw OpenClawChatOpeningTurnRejected(message: String(
+                localized: "Side chat started with your earlier message. Send this one again."))
+        }
+        return response
+    }
+
+    /// The request may have created the side chat: anything but a Gateway refusal or a send that never left.
+    private static func reachedGateway(_ error: Error) -> Bool {
+        if error is GatewayResponseError || error is GatewayNodeSessionRequestError { return false }
+        if case .notDispatched? = error as? OpenClawChatTransportSendError { return false }
+        return true
+    }
+
+    private static func sameContent(_ lhs: OpenClawChatOpeningTurn, _ rhs: OpenClawChatOpeningTurn) -> Bool {
+        lhs.message == rhs.message && lhs.mentions == rhs.mentions &&
+            lhs.attachments.map { [$0.type, $0.mimeType, $0.fileName, $0.content] } ==
+            rhs.attachments.map { [$0.type, $0.mimeType, $0.fileName, $0.content] }
+    }
+}
+
 @MainActor
 struct ChatSideChatVisit: Identifiable {
     let id = UUID()

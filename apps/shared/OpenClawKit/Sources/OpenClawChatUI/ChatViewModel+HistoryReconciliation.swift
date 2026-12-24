@@ -811,6 +811,7 @@ extension OpenClawChatViewModel {
     }
 
     private func refreshRunStateAfterForeground() async {
+        guard !self.isAwaitingSessionOpen else { return }
         if self.usesWebConversation { self.loadWebConversationChrome()
             return
         }

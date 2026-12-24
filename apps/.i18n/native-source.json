@@ -3095,6 +3095,7 @@
     {"path":"apps/ios/Sources/Design/ChatSideChat.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.18b282438241f78f","source":"Side chat"},
     {"path":"apps/ios/Sources/Design/ChatSideChat.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.b6d4075c856ca5b8","source":"Side chat is temporarily unavailable. Try again in a moment."},
     {"path":"apps/ios/Sources/Design/ChatSideChat.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.f20b357a7d1f554b","source":"Side chat needs write access. Ask the session owner for permission."},
+    {"path":"apps/ios/Sources/Design/ChatSideChat.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.1f7009389b4bab6d","source":"Side chat started with your earlier message. Send this one again."},
     {"path":"apps/ios/Sources/Design/ChatSideChat.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.37f799f3318f10e2","source":"Side chat started, but your message wasn’t sent. Try sending it again."},
     {"path":"apps/ios/Sources/Design/ChatSideChat.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a767e0a8020234f3","source":"This conversation can’t start a side chat. Try a new chat instead."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/GatewayExecApprovals.kt","kind":"ui-call","surface":"android","id":"native.android.3d49fbc4f4671e06","source":"A prior response already allowed this command and saved the choice."},
