@@ -113,9 +113,19 @@ it("keeps independent lessons when a date fails and checkpoints only after repai
   await expect(
     f.stopAt("after-accept").finishConversation(window("fact"), accessFor(f.owner, true), through),
   ).rejects.toThrow("interrupted");
-  await expect(f.service.finish_conversation(window("fact"), f.owner)).rejects.toThrow(
-    "invalid-temporal",
-  );
+  const blocked = await f.service
+    .plan_conversations({ sources: [{ sessionKey, updatedAt: through }] }, f.owner)
+    .then(
+      () => "",
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+  const requestId = /\b[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\b/.exec(blocked)?.[0];
+  expect(requestId).toBeDefined();
+  expect(
+    (await f.service.mutation({ requestId: requestId!, includeFiles: false }, f.owner)).receipt
+      ?.state,
+  ).toBe("accepted");
+  expect((await f.resume(requestId!)).state).toBe("published");
   const claims = await f.service.records_detail({ kind: "claim" }, f.owner);
   expect(claims.total).toBe(1);
   expect((await f.record(claims.records[0]!.id)).record?.body).toBe(preference.text);

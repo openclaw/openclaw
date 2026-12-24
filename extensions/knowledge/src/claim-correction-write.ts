@@ -5,11 +5,7 @@ import { claimTitle } from "./remember.js";
 import { expandEvidence } from "./source-descriptors.js";
 import { readSourceDescriptor } from "./source-records.js";
 
-export function missingClaimFields(
-  before: Envelope,
-  after: Envelope,
-  change?: ClaimCorrectionWrite,
-) {
+export function missingClaimFields(before: Envelope, after: Envelope, quoted = false) {
   const missing = new Set<string>();
   for (const [key, value] of Object.entries(before)) {
     if (
@@ -21,7 +17,7 @@ export function missingClaimFields(
       missing.add(key);
     }
   }
-  if (change && "userExcerpt" in change) {
+  if (quoted) {
     for (const key of ["source_page", "source_event", "attribution_confidence", "continuity"]) {
       missing.delete(key);
     }
@@ -36,7 +32,7 @@ export function checkClaimReplacement(
   after: Envelope,
   change: ClaimCorrectionWrite,
 ) {
-  const missing = missingClaimFields(before, after, change);
+  const missing = missingClaimFields(before, after, "userExcerpt" in change);
   const clear = "clear" in change ? (change.clear ?? []) : [];
   const invalid = clear.filter((key) => !missing.delete(key));
   if (missing.size || invalid.length) {

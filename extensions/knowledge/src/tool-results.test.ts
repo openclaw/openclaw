@@ -421,7 +421,7 @@ it.each(["page", "dated claim", "excerpt", "attribution"] as const)(
   },
 );
 
-async function seeded(claimFields: Record<string, unknown> = {}) {
+async function seeded(claimFields: Record<string, unknown> = {}, fromMeeting = true) {
   const t = await registered();
   const status = await t.tool("knowledge_status");
   const retained = await t.attach(
@@ -453,8 +453,7 @@ async function seeded(claimFields: Record<string, unknown> = {}) {
     title: "Option B decision",
     body: "Alex chose option B. <!-- project: path:/tmp/garden -->",
     entities: [project.id, person.id],
-    source_page: meeting.id,
-    occurred_at: "2026-09-23",
+    ...(fromMeeting ? { source_page: meeting.id, occurred_at: "2026-09-23" } : {}),
     ...claimFields,
   });
   const edge = await t.write("knowledge_create_relationship", {
@@ -802,6 +801,53 @@ it("binds a correction reference to the selected active record and its search sc
   expect(current.correctionRef).not.toBe(hit.correctionRef);
 });
 
+it.each(["decision", "event"] as const)(
+  "retains the verified correction passage when identical %s lessons share an outcome",
+  async (kind) => {
+    const s = await seeded(
+      { claim_kind: kind, ...(kind === "event" ? { source_event: true } : {}) },
+      kind === "event",
+    );
+    const [hit] = (await s.tool("knowledge_grep", { query: "option B", kind: "claim" })).hits;
+    const quote = (await s.detail(hit.id)).body;
+    const confirmed = "I approved option C instead of option B.";
+    const lesson = { kind, text: "The team chose option C.", subject: "Garden Pilot" };
+    s.context.toolBindings = {
+      knowledge_scribe: "conversations",
+      knowledge_finish_conversation: () => 2000,
+    };
+    const receipt = await s.tool("knowledge_finish_conversation", {
+      sessionKey: "agent:main:materials",
+      through: 2000,
+      lessons: [
+        { ...lesson, excerpt: "The supplier offered option C." },
+        {
+          ...lesson,
+          excerpt: confirmed,
+          replaces: [{ correctionRef: hit.correctionRef, quote }],
+        },
+      ],
+    });
+    const saved = receipt.items.filter((item: { key: string }) => item.key !== "checkpoint");
+    expect(saved).toHaveLength(1);
+    const current = await s.tool("knowledge_record", { id: saved[0].id, includeEvidence: true });
+    expect(current.evidence[0].excerpt).toBe(confirmed);
+    expect((await s.detail(hit.id)).metadata.superseded_by).toBe(saved[0].id);
+    const metadata = (await s.detail(saved[0].id)).metadata;
+    expect(metadata.entities).toEqual([s.project.id, s.person.id]);
+    expect(metadata.source_page).toBeUndefined();
+    expect(metadata.source_event).toBeUndefined();
+    expect(metadata.occurred_at).toBeUndefined();
+    if (kind === "event") {
+      expect((await s.detail(hit.id)).metadata).toMatchObject({
+        source_page: s.meeting.id,
+        source_event: true,
+        occurred_at: "2026-09-23",
+      });
+    }
+  },
+);
+
 it("keeps a promise linked through rescheduling and delivery", async () => {
   const s = await seeded();
   const fields = {
@@ -846,6 +892,50 @@ it("keeps a promise linked through rescheduling and delivery", async () => {
   expect(sent).toMatchObject(fields);
   expect(sent.owner).toBeUndefined();
   expect(sent.due_at).toBeUndefined();
+
+  const drawingSource = await s.attach(
+    "Alex will deliver the drawings.\nAlex delivered the drawings.",
+    "Delivery chat",
+  );
+  const drawingPromise = await s.saveClaim({
+    title: "Drawing delivery",
+    body: "Alex will deliver the drawings.",
+    claim_kind: "commitment",
+    entities: fields.entities,
+    attribution: "Delivery chat",
+    evidence: [{ ...drawingSource, start_line: 1, end_line: 1 }],
+  });
+  const completed = "Alex delivered the drawings.";
+  const partialOutcome = await s.saveClaim({
+    title: "Drawings delivered",
+    body: completed,
+    claim_kind: "event",
+    entities: [s.project.id],
+    attribution: "Delivery chat",
+    evidence: [{ ...drawingSource, start_line: 2, end_line: 2 }],
+  });
+  const hit = (await s.tool("knowledge_grep", { query: "drawings", kind: "claim" })).hits.find(
+    (row: { id: string }) => row.id === drawingPromise.id,
+  );
+  await expect(
+    s.tool("knowledge_finish_conversation", {
+      sessionKey: "agent:main:drawings",
+      through: 2000,
+      lessons: [
+        {
+          kind: "event",
+          text: completed,
+          excerpt: completed,
+          subject: "Garden Pilot",
+          replaces: [
+            { correctionRef: hit.correctionRef, quote: "Alex will deliver the drawings." },
+          ],
+        },
+      ],
+    }),
+  ).rejects.toThrow("missing subject links");
+  expect((await s.detail(drawingPromise.id)).lifecycle).toBe("active");
+  expect((await s.detail(partialOutcome.id)).metadata.entities).toEqual([s.project.id]);
 });
 
 it("corrects a deadline from retained source lines and replays the generated receipt", async () => {

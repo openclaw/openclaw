@@ -655,7 +655,12 @@ export class StorageIngestion extends StorageLifecycle {
         ) {
           problems.push("The claims appear unrelated. Check the subject and claim kind.");
         }
-        const missing = missingClaimFields(before.metadata, replacement.metadata);
+        if (
+          (before.metadata.entities ?? []).some((id) => !next.includes(redirects.get(id) ?? id))
+        ) {
+          problems.push("The replacement is missing subject links from the old claim.");
+        }
+        const missing = missingClaimFields(before.metadata, replacement.metadata, true);
         if (fulfilled) {
           missing.delete("owner");
           missing.delete("due_at");

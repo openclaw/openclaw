@@ -219,6 +219,26 @@ function publishedWindow(
 }
 
 export class StorageConversations extends StorageIngestion {
+  private assertConversationReadable(access: VaultAccess) {
+    try {
+      this.assertReadable();
+    } catch (error) {
+      let pending: Receipt | undefined;
+      try {
+        [pending] = this.history(access, { limit: 1 }).mutations;
+      } catch {
+        throw error;
+      }
+      if (pending?.state !== "accepted") {
+        throw error;
+      }
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)} Inspect request ${pending.requestId} with knowledge_mutation. Resolve any reported conflict or store-identity error, then resume this accepted request with knowledge_resume before planning or repairing the window. Do not resubmit different lessons to recover it.`,
+        { cause: error },
+      );
+    }
+  }
+
   async planConversations(
     input: ConversationPlanInput | import("typebox").Static<typeof ConversationInventory>,
     access: VaultAccess,
@@ -230,7 +250,7 @@ export class StorageConversations extends StorageIngestion {
     ) {
       throw new Error("Expected scoped conversation candidates and a private checkpoint.");
     }
-    this.assertReadable();
+    this.assertConversationReadable(access);
     return this.run(access, async (vault) => {
       const data = await vault.scan();
       const withdrawn = this.store.withDatabase((db) =>
@@ -371,7 +391,7 @@ export class StorageConversations extends StorageIngestion {
     }
     const when = new Date(input.through).toISOString();
     const attribution = input.sessionKey + " through " + when;
-    this.assertReadable();
+    this.assertConversationReadable(access);
     const { parts, excerpts, fingerprint, corrections } = await this.run(access, async (vault) => {
       const data = await vault.scan();
       return this.store.withDatabase((db) => {
@@ -417,7 +437,10 @@ export class StorageConversations extends StorageIngestion {
           if (duplicate && !pending) {
             return [];
           }
-          const lesson = input.lessons[n]!;
+          const lesson =
+            input.lessons.find(
+              (entry, index) => entry.replaces?.length && (plan[index]!.sameAs ?? index) === n,
+            ) ?? input.lessons[n]!;
           const inherited: Partial<ClaimPayload> = {};
           const priorClaims = plannedCorrections
             .filter(({ by }) => by === "@lesson" + n)

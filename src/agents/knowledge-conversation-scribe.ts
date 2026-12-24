@@ -3,6 +3,7 @@ import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import { conversationReadActivity, scribeStatusLine } from "./knowledge-scribe-scope.js";
+import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 type ConversationWindow = {
   updatedAt: number | undefined;
@@ -721,7 +722,18 @@ export function createConversationScribeToolBindings(
     },
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,
-    knowledge_finish_conversation: (key: string, through: number, corrections?: string[]) =>
-      getWork()?.publicationWindow(key, through, corrections),
+    knowledge_finish_conversation: (key: string, through: number, corrections?: string[]) => {
+      const observed = getWork()?.publicationWindow(key, through, corrections);
+      if (corrections?.length && observed !== "covered") {
+        const assertAllowed = getGatewayToolCallerIdentity()?.assertToolAllowed;
+        if (!assertAllowed) {
+          throw new Error(
+            "Claim retirement requires the run's admitted tool permissions. Nothing was published.",
+          );
+        }
+        assertAllowed("knowledge_supersede");
+      }
+      return observed;
+    },
   };
 }

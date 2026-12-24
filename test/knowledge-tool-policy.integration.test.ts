@@ -1864,7 +1864,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
   const copies = await hits("acrylic");
   expect(copies).toHaveLength(2);
   const promise = (await hits("send")).find((hit) => hit.id !== saved.items[0].id)!;
-  const src = "agent:main:readable";
+  let src = "agent:main:readable";
   const msgs = [
     "We chose glass for underwater legibility. The travel plan is open. It is still pending approval.",
     preference,
@@ -1921,9 +1921,10 @@ it("persists observed listing activity through the plugin-harness tool surface",
       })),
     ),
   };
-  const open = async (runId: string, extra?: Record<string, unknown>) => {
+  const open = async (runId: string, extra?: Record<string, unknown>, deny: string[] = []) => {
+    const runBase = { ...base, config: { ...config, tools: { deny } } };
     const { attempt } = await admittedAttempt(runId, {
-      ...base,
+      ...runBase,
       sessionKey: "agent:main:scribe",
       prompt: "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
       toolBindings: { knowledge_scribe: "conversations" },
@@ -1931,7 +1932,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
     const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
     onTestFinished(host.close);
     const tools = await host.capabilities.createToolSurfaceAsync!({
-      ...base,
+      ...runBase,
       agentId: "main",
       sessionKey: attempt.sessionKey,
       toolBindings: { knowledge_scribe: "conversations", ...extra },
@@ -1951,18 +1952,21 @@ it("persists observed listing activity through the plugin-harness tool surface",
   const fin = (c: Awaited<ReturnType<typeof open>>, lessons: unknown[]) =>
     c("knowledge_finish_conversation", { sessionKey: src, through: 1003, lessons });
 
-  const s1 = await open("codex-scribe-1");
-  const finishTool = expectDefined(
-    f.registeredTools().find((t) => t.name === "knowledge_finish_conversation"),
-    "Conversation save tool",
-  );
+  src = "agent:main:restricted";
+  const restricted = await open("codex-scribe-restricted", undefined, [
+    "knowledge_correct",
+    "knowledge_supersede",
+  ]);
+  await plan(restricted);
+  await hist(restricted, { offset: 0, limit: msgs.length });
+  await expect(fin(restricted, [lesson])).rejects.toThrow("knowledge_supersede is not allowed");
+  expect(await hits("acrylic")).toHaveLength(2);
+  expect(await hits("glass")).toHaveLength(0);
   expect(
-    Check(finishTool.parameters, {
-      sessionKey: src,
-      through: 1003,
-      lessons: [{ ...outcome, excerpt: sent }],
-    }),
-  ).toBe(true);
+    await fin(restricted, [{ kind: "preference", text: preference, excerpt: preference }]),
+  ).toMatchObject({ state: "published" });
+  src = "agent:main:readable";
+  const s1 = await open("codex-scribe-1");
   expect(await plan(s1)).toEqual({ pending: [src], covered: [] });
   for (const a of [
     { offset: 1, limit: 1 },
@@ -2025,7 +2029,16 @@ it("persists observed listing activity through the plugin-harness tool surface",
     covered: [{ sessionKey: src, updatedAt: listedAt, through: 1003, requestId: pub.requestId }],
   });
 
-  expect(await plan(await open("codex-scribe-2"))).toEqual(cov());
+  const replay = await open("codex-scribe-2", undefined, [
+    "knowledge_correct",
+    "knowledge_supersede",
+  ]);
+  expect(await plan(replay)).toEqual(cov());
+  expect(await fin(replay, [lesson, fulfilled])).toMatchObject({
+    requestId: pub.requestId,
+    items: pub.items,
+    alreadyPublished: true,
+  });
 
   listedAt += 1;
   const s3 = await open("codex-scribe-3", { knowledge_finish_conversation: () => 999_999 });
