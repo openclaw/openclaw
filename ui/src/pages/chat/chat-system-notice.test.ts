@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { operatorRefusalGuidance } from "../../../../src/gateway/operator-refusal.ts";
 import { t } from "../../i18n/index.ts";
 import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
 import {
@@ -311,6 +312,13 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
       ),
     },
   ]);
+  const stopped = operatorRefusalGuidance("automation-gateway-secret-changed");
+  expect(
+    render(
+      [{ ...alert, content: `Automation "Daily digest" failed\nCause: refused\n${stopped}` }],
+      [],
+    ),
+  ).toMatchObject([{ description: stopped }]);
   const incomplete = {
     ...alert,
     content: 'Automation "Daily digest" couldn’t complete these checks: replies_internal.',

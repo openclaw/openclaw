@@ -420,6 +420,158 @@ function isShortClusterPrefixAllowed(clusterFlag: ShortClusterFlagSpec, prefix: 
   return true;
 }
 
+export function resolveProgramFile(
+  argv: string[],
+  executable: string,
+  context: {
+    sourceArgv: string[];
+    resolvedExecutable?: string;
+    env?: NodeJS.ProcessEnv;
+    unknownInheritedEnv?: boolean;
+    prelude?: string;
+    changedAwkPath?: boolean;
+    expands?: (index: number) => boolean;
+  },
+): { index: number; file: string } | null | "ambiguous" | "search" | "multiple" {
+  const spec = POSITIONAL_INTERPRETER_INLINE_EVAL_SPECS.find(
+    (entry) => entry.flag === "<program>" && entry.names.includes(executable),
+  );
+  if (!spec) {
+    return null;
+  }
+  const awk = spec.names.includes("awk");
+  const searchesAwkPath = awk && (executable !== "mawk" || context.resolvedExecutable !== "mawk");
+  let program: { index: number; file: string } | null = null;
+  let backupSuffix = -1;
+  let multiple = false;
+  for (let index = 1; index < argv.length; index++) {
+    const token = argv[index] ?? "";
+    if (token === "--") {
+      if (index === backupSuffix) {
+        return "ambiguous";
+      }
+      break;
+    }
+    if (/^[-*?[{^]/u.test(token) && context.expands?.(index)) {
+      return "ambiguous";
+    }
+    if (!token.startsWith("-")) {
+      continue;
+    }
+    let flag = token;
+    let value: string | undefined;
+    if (token.startsWith("--")) {
+      const equals = token.indexOf("=");
+      if (equals !== -1) {
+        flag = token.slice(0, equals);
+        value = token.slice(equals + 1);
+      }
+    } else {
+      for (let offset = 1; offset < token.length; offset++) {
+        flag = "-" + token[offset];
+        if (awk ? /^-[dDLop]$/u.test(flag) : flag === "-i") {
+          if (executable === "sed" && offset + 1 === token.length) {
+            backupSuffix = index + 1;
+          }
+          break;
+        }
+        if (flag === "-e" || (awk && flag === "-E") || spec.exactValueFlags?.has(flag)) {
+          if (
+            offset > 1 &&
+            (flag === "-f" || flag === "-E") &&
+            (awk || !/^[EHabnrsuz]+$/u.test(token.slice(1, offset)))
+          ) {
+            return "ambiguous";
+          }
+          if (executable === "sed" && flag === "-l" && token.slice(offset + 1).includes("f")) {
+            return "ambiguous";
+          }
+          value = token.slice(offset + 1) || undefined;
+          break;
+        }
+      }
+    }
+    if (
+      flag.startsWith("--") &&
+      [
+        ...(spec.exactValueFlags ?? []),
+        ...(awk ? ["--exec", "--source", "--debug"] : ["--expression"]),
+      ].some((name) => name !== flag && name.startsWith(flag))
+    ) {
+      return "ambiguous";
+    }
+    const library = awk && (flag === "-i" || flag === "--include");
+    if (
+      awk &&
+      (["-W", "-l", "--load", "-D", "--debug"].includes(flag) || (library && executable !== "gawk"))
+    ) {
+      return "ambiguous";
+    }
+    const last = awk && (flag === "-E" || flag === "--exec");
+    if (last && executable !== "gawk") {
+      return "ambiguous";
+    }
+    const separateValue =
+      value === undefined &&
+      (flag === "-e" ||
+        flag === (awk ? "--source" : "--expression") ||
+        spec.exactValueFlags?.has(flag));
+    if (
+      separateValue &&
+      argv[index + 1]?.startsWith("-") &&
+      (index === backupSuffix ||
+        (executable === "sed" && flag === "-l") ||
+        (awk && executable !== "gawk" && token !== "-F" && token !== "-v" && token !== "-f"))
+    ) {
+      return "ambiguous";
+    }
+    if (!library && !last && !spec.fileFlags?.has(flag)) {
+      if (separateValue) {
+        index++;
+        if (context.expands?.(index)) {
+          return "ambiguous";
+        }
+      }
+      continue;
+    }
+    const file = value ?? argv[++index];
+    if (
+      !file ||
+      file === "-" ||
+      ((program || multiple || library) && context.expands?.(index)) ||
+      (program && context.expands?.(program.index))
+    ) {
+      return "ambiguous";
+    }
+    if (
+      searchesAwkPath &&
+      !file.includes("/") &&
+      (context.changedAwkPath ||
+        context.unknownInheritedEnv ||
+        (context.env ?? process.env).AWKPATH ||
+        /(?:^|\s)AWKPATH\+?=/u.test(context.prelude ?? "") ||
+        context.sourceArgv
+          .slice(0, context.sourceArgv.length - argv.length)
+          .some((arg) => arg.startsWith("AWKPATH=")))
+    ) {
+      return "search";
+    }
+    if (library) {
+      multiple = true;
+      continue;
+    }
+    multiple ||= program !== null;
+    program = { index, file };
+    if (last) {
+      break;
+    }
+  }
+  if (multiple && !program) {
+    return "ambiguous";
+  }
+  return multiple ? "multiple" : program;
+}
+
 export function detectInterpreterInlineEvalArgv(
   argv: string[] | undefined | null,
 ): InterpreterInlineEvalHit | null {
@@ -512,6 +664,9 @@ export function detectInterpreterInlineEvalArgv(
 export function describeInterpreterInlineEval(hit: InterpreterInlineEvalHit): string {
   if (hit.flag === "<command>") {
     return `${hit.normalizedExecutable} inline command`;
+  }
+  if (hit.normalizedExecutable === "trap" && hit.flag === "<program>") {
+    return "a trap handler that could not be fully inspected";
   }
   if (hit.flag === "<program>") {
     return `${hit.normalizedExecutable} inline program`;

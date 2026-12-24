@@ -181,6 +181,7 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
             context: readContext.list,
             sessionEntries: await readSubagentListSessionEntries(cfg, readContext.list),
           });
+          const pending = readContext.pendingResults;
           return jsonResult({
             status: "ok",
             action,
@@ -188,9 +189,10 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
             callerSessionKey: controller.callerSessionKey,
             callerIsSubagent: controller.callerIsSubagent,
             total: list.total,
+            ...pending?.counts,
             active: list.active.map(({ line: _line, ...view }) => view),
             recent: list.recent.map(({ line: _line, ...view }) => view),
-            text: list.text,
+            text: pending ? `${list.text}\n\n${pending.note}` : list.text,
           });
         }
         if (action === "cancel") {

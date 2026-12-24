@@ -96,6 +96,25 @@ describe("usage-pricing", () => {
   const firstRates = { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0.2 };
   const laterRates = { input: 7, output: 8, cacheRead: 0.7, cacheWrite: 0.8 };
 
+  it("never fills route-bound missing rates from another model, but honors authored zero", async () => {
+    const provider = "route-fixture";
+    const model = "route-bound";
+    const runtimeCost = { ...firstRates, cacheWrite: 0, unpriced: ["cacheWrite" as const] };
+    const resolve = (rows: SourceModel[]) =>
+      resolveModelCostConfig({
+        provider,
+        model,
+        agentDir,
+        runtimeCost,
+        config: sourceConfig(provider, rows),
+      });
+    expect(await resolve([{ id: "other", cost: laterRates }])).toEqual(runtimeCost);
+    expect(await resolve([{ id: model, cost: { cacheWrite: 0 } }])).toEqual({
+      ...firstRates,
+      cacheWrite: 0,
+    });
+  });
+
   it("refreshes duplicate model prices and fingerprints with replacement config snapshots", async () => {
     const partial = { output: 0 };
     let previousFingerprint: string | undefined;

@@ -270,4 +270,44 @@ describe("createTelegramSendChatActionHandler", () => {
 
     expect(logger.mock.calls.filter(([msg]) => String(msg).includes("CRITICAL"))).toEqual([]);
   });
+
+  it("reports remaining coalescing and transient cooldown delays per scope", async () => {
+    const pending = createDeferred<true>();
+    const fn = vi
+      .fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(makeTelegramError("Too Many Requests", 429, { retry_after: 10 }));
+    const { handler, send } = setup(fn);
+
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBeUndefined();
+
+    const first = send(-100, 7);
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBeUndefined();
+    pending.resolve(true);
+    await first;
+
+    now = 1_150;
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBe(3_850);
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 8 })).toBeUndefined();
+
+    now = 4_999;
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBe(1);
+
+    now = 5_000;
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBeUndefined();
+
+    await send(-100, 7);
+    now = 5_100;
+    handler.noteMessageDelivered(-100, 7);
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBeUndefined();
+
+    now = 10_000;
+    await expect(send(-100, 8)).rejects.toThrow("Too Many Requests");
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBe(4_000);
+    now = 18_500;
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBe(1_500);
+    now = 20_000;
+    expect(handler.getNextAllowedDelayMs(-100, "typing", { message_thread_id: 7 })).toBeUndefined();
+  });
 });

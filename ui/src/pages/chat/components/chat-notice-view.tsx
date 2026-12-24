@@ -2,7 +2,7 @@ import { createMemo, Show } from "solid-js";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { ChatFailedReply } from "../chat-failed-reply-loader.ts";
 import { ChatNoticeDetails, type ChatNoticeProps } from "./chat-divider.tsx";
-import { readRetiredChatFailureTitle } from "./chat-failure-text.ts";
+import { readChatFallbackFailureText, readRetiredChatFailureTitle } from "./chat-failure-text.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatRunFailureHeading } from "./chat-run-failure-heading.tsx";
 
@@ -13,6 +13,11 @@ export function ChatNotice(props: ChatNoticeProps) {
   };
   const retired = () => retirement() !== undefined;
   const fallbackTitle = createMemo(() => {
+    if (props.item.fallbackRunError) {
+      return props.item.fallbackRunError.failureCause
+        ? t("chat.recovery.failedTitle")
+        : readChatFallbackFailureText(props.item.fallbackRunError.summary).title;
+    }
     if (props.item.failure) {
       return props.item.text;
     }
@@ -42,7 +47,9 @@ export function ChatNotice(props: ChatNoticeProps) {
   );
   return (
     <Show
-      when={props.item.runError?.runId || props.item.failure}
+      when={
+        props.item.runError?.runId || props.item.failure || Boolean(props.item.fallbackRunError)
+      }
       keyed
       fallback={<ChatNoticeDetails {...props} />}
     >
