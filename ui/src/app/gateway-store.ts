@@ -320,7 +320,13 @@ export function createApplicationGateway(
     notifyGatewayObservers(eventLogListeners, entries, "event", ownsEventLog);
   };
 
-  const connect = (overrides: ApplicationGatewayConnectOptions = {}) => {
+  const accessWithdrawn = (previous: GatewayHelloOk["auth"], next: GatewayHelloOk["auth"]) =>
+    previous.recoveryScope !== next.recoveryScope ||
+    previous.role !== next.role ||
+    previous.sessionCap !== next.sessionCap ||
+    previous.scopes?.some((scope) => !next.scopes?.includes(scope)) === true;
+
+  const connect = (overrides: ApplicationGatewayConnectOptions = {}, replaceClient = false) => {
     const nextGatewayUrl = overrides.gatewayUrl ?? connection.gatewayUrl;
     if (configuredUiDevGateway() && !isConfiguredUiDevGateway(nextGatewayUrl)) {
       gateway.stop();
@@ -373,6 +379,7 @@ export function createApplicationGateway(
     if (
       client &&
       everConnected &&
+      !replaceClient &&
       !credentialsChanged &&
       requestedSessionKey === undefined &&
       (snapshot.phase === "connected" || snapshot.phase === "reconnecting")
@@ -423,6 +430,7 @@ export function createApplicationGateway(
       });
     };
     let presenceRequested = false;
+    let acceptedAuth: GatewayHelloOk["auth"] | undefined;
     const waitingForReply = (): boolean =>
       client === nextClient &&
       snapshot.phase === "reconnecting" &&
@@ -464,6 +472,11 @@ export function createApplicationGateway(
         if (client !== nextClient) {
           return;
         }
+        if (acceptedAuth && accessWithdrawn(acceptedAuth, hello.auth)) {
+          connect({}, true);
+          return;
+        }
+        acceptedAuth = hello.auth;
         if (earlyCatalog) {
           metadataObserver.captureTarget(earlyCatalog);
         }
@@ -703,7 +716,7 @@ export function createApplicationGateway(
     get eventLogRevision() {
       return eventLog.revision;
     },
-    connect,
+    connect: (overrides) => connect(overrides),
     defer: deferredIntents.defer,
     setSessionKey: (sessionKey) => {
       const nextSessionKey = sessionKey.trim();

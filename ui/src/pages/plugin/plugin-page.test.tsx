@@ -235,7 +235,7 @@ it("renews external plugin auth before the route-bound grant expires", async () 
   expect(refresh).toHaveBeenCalledTimes(2);
 });
 
-it("keeps an external plugin frame open through a reconnect", async () => {
+it("keeps an external plugin frame open through a reconnect until sign-in is refused", async () => {
   const fixture = createExternalPluginPage();
   await waitForSolid(() => expect(fixture.page.querySelector("iframe")).not.toBeNull());
   const frame = fixture.page.querySelector("iframe");
@@ -247,6 +247,10 @@ it("keeps an external plugin frame open through a reconnect", async () => {
   }
   await waitForSolid(() => expect(probeCalls).toHaveLength(2));
   expect(fixture.page.querySelector("iframe")).toBe(frame);
+  Object.assign(fixture.snapshot, { phase: "reconnecting", hello: null });
+  fixture.notify();
+  await settle();
+  expect(fixture.page.querySelector("iframe")).toBeNull();
 });
 
 it.each(["expiry", "resume"] as const)("serially replaces a hung renewal on %s", async (mode) => {
@@ -269,6 +273,8 @@ it.each(["expiry", "resume"] as const)("serially replaces a hung renewal on %s",
     flush();
     expect(refresh.mock.calls.length).toBeGreaterThan(2);
   }
+  await vi.advanceTimersByTimeAsync(10_000);
+  flush();
   expect(page.querySelector("iframe")).toBeNull();
   expect(maxActiveRefreshes()).toBe(1);
 });

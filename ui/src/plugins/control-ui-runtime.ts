@@ -23,7 +23,6 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { readOfflineStorageScope } from "../app/boot-record.ts";
 import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { pluginRecoveryAccountPrefix } from "../app/plugin-recovery-storage.ts";
 import { hasSameOriginGatewayTransport } from "../dev-gateway.ts";
 import { i18n } from "../i18n/lib/translate.ts";
@@ -102,7 +101,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private client: GatewayBrowserClient | null = null;
   private connectionId: string | null = null;
   private recoveryScope: string | undefined;
-  private presentationKey: number | undefined;
   private refreshGeneration = 0;
   private disposed = false;
   private readonly settingsLifetimes = new Set<AbortController>();
@@ -250,16 +248,12 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   }
 
   private syncConnection(): void {
-    const { gateway } = this.getContext();
-    const snapshot = gateway.snapshot;
-    const presentationKey = gatewayPresentationScope(gateway).key;
-    const samePerson = this.presentationKey === presentationKey;
-    this.presentationKey = presentationKey;
+    const snapshot = this.getContext().gateway.snapshot;
     if (
-      samePerson &&
       this.client &&
       this.client === snapshot.client &&
-      (snapshot.phase === "connecting" || snapshot.phase === "reconnecting")
+      snapshot.phase === "reconnecting" &&
+      snapshot.hello
     ) {
       return;
     }
@@ -274,7 +268,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     });
     const previousScope = this.recoveryScope;
     if (
-      samePerson &&
       client &&
       this.client === client &&
       this.connectionId !== connectionId &&
@@ -285,7 +278,8 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.reloadAfterReconnect(client);
       return;
     }
-    this.recoveryScope = recoveryScope ?? (samePerson && client ? previousScope : undefined);
+    this.recoveryScope =
+      recoveryScope ?? (client && this.client === client ? previousScope : undefined);
     const sameConnection = this.client === client && this.connectionId === connectionId;
     const firstScopeDuringLoad =
       previousScope === undefined && this.loadingCatalog === "pending" && !this.hasPlugins;

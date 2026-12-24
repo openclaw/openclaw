@@ -995,7 +995,7 @@ it("clears a plugin view when a Gateway module replaces its bundled owner", asyn
   expect(selected()?.key).toBe("review/standard");
 });
 
-it("keeps a plugin's page through a reconnect of the same person", async () => {
+it("keeps a plugin's page through a reconnect until sign-in is refused", async () => {
   const request = vi.fn(async (method: string) =>
     method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
   );
@@ -1027,6 +1027,10 @@ it("keeps a plugin's page through a reconnect of the same person", async () => {
   );
   expect(runtime.registrations("navigation")).toEqual([page]);
   expect(abort?.signal.aborted).toBe(false);
+  Object.assign(snapshot, { phase: "reconnecting", hello: null });
+  onConnection(snapshot);
+  expect(runtime.registrations("navigation")).toEqual([]);
+  expect(abort?.signal.aborted).toBe(true);
 });
 
 it("keeps an explicit Built-in workspace until the client is replaced", async () => {
