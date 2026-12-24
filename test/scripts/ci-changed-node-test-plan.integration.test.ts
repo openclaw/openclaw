@@ -306,8 +306,9 @@ it.each([
   ],
   ["packages/ai/src/transports/anthropic-messages.ts", ["cache"]],
   ["src/gateway/server-methods/agent-subagent-registration.ts", ["cancellation"]],
-  ["src/agents/tools/message-tool-schema.ts", ["toolBudget"]],
-  ["src/agents/bash-tools.schemas.ts", ["toolBudget"]],
+  ["src/agents/tools/message-tool-schema.ts", ["promptBudget"]],
+  ["src/agents/bash-tools.schemas.ts", ["promptBudget"]],
+  ["src/agents/system-prompt.ts", ["promptBudget"]],
   ["src/agents/tools/message-tool-schema.test.ts", []],
   ["src/agents/subagents/spawn/subagent-system-prompt.ts", []],
 ] as const)("selects only owned cross-boundary proofs when %s changes", (source, proofs) => {
@@ -316,7 +317,7 @@ it.each([
     fallback: "src/auto-reply/reply/agent-runner-compaction-fallback.test.ts",
     accounting: "src/cron/session-context-accounting.gateway.integration.test.ts",
     cancellation: "src/agents/subagents/registry/subagent-control.native-cancellation.test.ts",
-    toolBudget: "src/agents/embedded-agent-runner/run/attempt-prompt-budget.test.ts",
+    promptBudget: "src/agents/embedded-agent-runner/run/attempt-prompt-budget.test.ts",
   };
   const declared = new Set<string>();
   const selected = new Set(
