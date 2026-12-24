@@ -288,7 +288,10 @@ describe("installSkillFromSource", () => {
     const { name: _name, ...olderOrigin } = JSON.parse(await fs.readFile(marker, "utf8"));
     await fs.writeFile(marker, JSON.stringify(olderOrigin));
     if (sibling) {
-      await writeSkill(path.join(workspaceDir, "skills", "release-notes"), { description: "App" });
+      await writeSkill(path.join(workspaceDir, "skills", "team", "sdk-notes"), {
+        name: "release-notes",
+        description: "App",
+      });
     } else {
       expect(runnableSkill("release-notes")?.description).toBe("SDK");
     }

@@ -20,6 +20,7 @@ import {
 import { readSkillSourceInstall } from "../loading/skill-entry-metadata.js";
 import { resolveSkillDiscoveryLimits } from "../loading/skill-root-discovery.js";
 import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
+import { tryRealpath } from "../loading/symlink-targets.js";
 import { installExtractedSkillRoot } from "./archive-install.js";
 import { resolveWorkspaceSkillInstallDir, validateRequestedSkillSlug } from "./install-paths.js";
 import { recordSkillSourceInstall, type SkillSourceOrigin } from "./source-install-metadata.js";
@@ -67,7 +68,7 @@ function keepsOriginalSkillName(params: {
     onDiagnostic: () => {},
   }).some(
     ({ skill }) =>
-      skill.name === params.originalName && path.basename(skill.baseDir) !== params.slug,
+      skill.name === params.originalName && tryRealpath(skill.baseDir) !== tryRealpath(targetDir),
   );
 }
 
