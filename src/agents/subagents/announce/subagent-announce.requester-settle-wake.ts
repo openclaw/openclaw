@@ -70,6 +70,7 @@ import {
   needsRequesterSettleFindings,
   captureRequesterRunOwner,
   isRequesterSettleDeliveryClosed,
+  isStaleRequesterWake,
   resolveRequesterSettlePolicy,
   waitForRequesterDescendants,
   type RequesterSettleWakeParams,
@@ -344,6 +345,15 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     const requesterEntry = requester.entry;
     if (!hasUsableSessionEntry(requesterEntry)) {
       return false;
+    }
+    if (params.recovering) {
+      const stale = settledBatch.filter((member) => isStaleRequesterWake(member, requesterEntry));
+      if (stale.length > 0) {
+        if (params.isSourceCurrent() && isBatchCurrent()) {
+          await completeBatch(stale, selectedState);
+        }
+        return false;
+      }
     }
 
     const completionRows = currentCompletionRows(settledBatch);

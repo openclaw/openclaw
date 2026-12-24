@@ -1,4 +1,9 @@
 import { resumeParkedGoal } from "../../../auto-reply/reply/goal-continuation.js";
+import {
+  isRestartResumeEntryOutOfScope,
+  restartResumeMarkerMatchesRun,
+} from "../../../config/sessions/session-restart-resume-scope.js";
+import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.shared.js";
 import { isSubagentDeliveryClosed } from "../registry/subagent-delivery-state.js";
 import type {
@@ -12,6 +17,22 @@ import type { SubagentAnnounceDeliveryResult } from "./subagent-announce-dispatc
 
 export function needsRequesterSettleFindings(entry: SubagentRunRecord): boolean {
   return entry.delivery?.status !== "delivered";
+}
+
+export function isStaleRequesterWake(
+  entry: SubagentRunRecord,
+  requester: InternalSessionEntry,
+): boolean {
+  if (!requester.abortedLastRun || requester.status === "interrupted") {
+    return false;
+  }
+  const runId = entry.requesterSettleWake?.requesterRunId ?? entry.requesterTurnRunId;
+  const marker = requester.resumeAfterRestart;
+  return (
+    !marker ||
+    isRestartResumeEntryOutOfScope(requester) ||
+    !restartResumeMarkerMatchesRun(marker, runId ?? requester.lastRunId)
+  );
 }
 
 type RequesterSettleWakeBatchCallbacks = {
@@ -78,6 +99,7 @@ export function createRequesterSettleBatchCompletion(params: {
 }
 
 export type RequesterSettleWakeParams = RequesterSettleWakeBatchCallbacks & {
+  recovering?: boolean;
   requesterSessionKey: string;
   requesterOrigin?: DeliveryContext;
   settledEntry: SubagentRunRecord;

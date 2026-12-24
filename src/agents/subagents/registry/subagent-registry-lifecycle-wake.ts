@@ -463,6 +463,7 @@ export function scheduleRequesterSettleWake(
   const requesterSessionKey = entry.requesterSessionKey?.trim();
   if (
     entry.collect ||
+    entry.killIntent ||
     !requesterSessionKey ||
     entry.execution.status === "running" ||
     !hasSubagentRunEnded(entry) ||
@@ -573,6 +574,7 @@ export function scheduleRequesterSettleWake(
               const observedBatch = admittedBatch.map((member) => params.runs.get(member.runId));
               try {
                 await params.maybeWakeRequesterAfterAllChildrenSettled({
+                  recovering: resume,
                   requesterSessionKey,
                   requesterOrigin: entry.requesterOrigin,
                   settledEntry: entry,
