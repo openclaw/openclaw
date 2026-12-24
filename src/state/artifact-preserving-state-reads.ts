@@ -15,7 +15,13 @@ type ArtifactReadScope = {
   agentDatabases: boolean;
   readers: Set<() => void>;
   privateRoots: Set<string>;
-  snapshots: Map<string, PreparedSqliteReadOnlyLocation & { sourceIdentity: DatabasePathIdentity }>;
+  snapshots: Map<
+    string,
+    PreparedSqliteReadOnlyLocation & {
+      sourceIdentity: DatabasePathIdentity;
+      bestEffortCleanup: boolean;
+    }
+  >;
   pendingAgentImage?: {
     pathname: string;
     identity: DatabasePathIdentity;
@@ -79,7 +85,7 @@ export function withArtifactPreservingStateReads(
   };
   function* ownedImages() {
     if (scope.pendingAgentImage) {
-      yield scope.pendingAgentImage.prepared;
+      yield { ...scope.pendingAgentImage.prepared, bestEffortCleanup: true };
     }
     yield* scope.snapshots.values();
   }
@@ -96,7 +102,7 @@ export function withArtifactPreservingStateReads(
     closeReaders(errors);
     for (const snapshot of ownedImages()) {
       try {
-        if (!snapshot.cleanup()) {
+        if (!snapshot.cleanup() && !snapshot.bestEffortCleanup) {
           throw new SqliteSnapshotCleanupError("SQLite inspection snapshot cleanup failed.");
         }
       } catch (error) {
@@ -110,7 +116,7 @@ export function withArtifactPreservingStateReads(
     closeReaders(errors);
     for (const snapshot of ownedImages()) {
       try {
-        if (!(await snapshot.cleanupAsync())) {
+        if (!(await snapshot.cleanupAsync()) && !snapshot.bestEffortCleanup) {
           throw new SqliteSnapshotCleanupError("SQLite inspection snapshot cleanup failed.");
         }
       } catch (error) {

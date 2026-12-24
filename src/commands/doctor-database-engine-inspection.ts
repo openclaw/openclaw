@@ -69,11 +69,7 @@ function prepareAgentInspection(input: DoctorDatabaseEngineInspectionInput) {
     }
     return undefined;
   }
-  const prepared = adoptPreparedLocation(
-    path.join(directory, "database.sqlite"),
-    directory,
-    "defer-retired-directory",
-  );
+  const prepared = adoptPreparedLocation(path.join(directory, "database.sqlite"), directory);
   return {
     scope,
     target: { source: identity.canonicalPath, directory },

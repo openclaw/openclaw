@@ -621,10 +621,19 @@ export function publishPreparedCopy(
   return { ...adoptPreparedLocation(location, directory), journalFreeContent };
 }
 
+export function assertSqliteSnapshotPayloadRetired(prepared: PreparedSqliteReadOnlyLocation): void {
+  const owner = snapshotDirectories.get(prepared.cleanupRoot ?? path.dirname(prepared.location));
+  if (!owner?.retired) {
+    throw new SqliteSnapshotCleanupError("SQLite inspection snapshot cleanup failed.", {
+      cause: owner?.cleanupFailure,
+    });
+  }
+}
+
 export function adoptPreparedLocation(
   location: string,
   ownedRoot?: string,
-  requireCleanup: boolean | "defer-retired-directory" = false,
+  requireCleanup = false,
   onCleanupFailure?: (report: CleanupFailureReport) => void,
 ): PreparedSqliteReadOnlyLocation & RetainedPreparedSqliteReadOnlyLocation {
   const tempDir = ownedRoot ?? path.dirname(location);
@@ -634,7 +643,7 @@ export function adoptPreparedLocation(
   let retainedCleanup: RetainedOperation<boolean> | undefined;
   let reported = false;
   const reportFailure = (error: unknown) => {
-    if (!reported) {
+    if (!requireCleanup && !reported) {
       reported = true;
       emitSnapshotCleanupFailure(
         { cleanupRoot: tempDir, operation: "rm", code: extractErrorCode(error) },
@@ -642,23 +651,14 @@ export function adoptPreparedLocation(
       );
     }
   };
-  const onFailure = requireCleanup ? undefined : reportFailure;
   const complete = (removed: boolean) => {
     if (removed) {
       active = false;
       snapshotDirectories.delete(tempDir);
     } else if (requireCleanup) {
-      const owner = snapshotDirectories.get(tempDir);
-      const cause = owner?.cleanupFailure;
-      if (requireCleanup === "defer-retired-directory" && owner?.retired) {
-        if (!deferSqliteSnapshotCleanupAfterRead(cause, tempDir)) {
-          reportFailure(cause);
-        }
-        return true;
-      }
       throw new SqliteSnapshotCleanupError(
         `SQLite read-only worker snapshot cleanup failed: ${tempDir}`,
-        { cause },
+        { cause: snapshotDirectories.get(tempDir)?.cleanupFailure },
       );
     }
     return removed;
@@ -673,7 +673,7 @@ export function adoptPreparedLocation(
       return (retainedCleanup = retained.operation);
     }
     return (retainedCleanup = mapRetainedOperation(
-      startRemoveTempDirectory(tempDir, onFailure),
+      startRemoveTempDirectory(tempDir, reportFailure),
       complete,
     ));
   };
@@ -687,7 +687,7 @@ export function adoptPreparedLocation(
       if (!active) {
         return complete(true);
       }
-      return complete(removeTempDirectory(tempDir, onFailure));
+      return complete(removeTempDirectory(tempDir, reportFailure));
     },
     cleanupAsync: () => {
       if (snapshotDirectories.get(tempDir)?.releaseRetained || retainedCleanup) {
@@ -700,7 +700,7 @@ export function adoptPreparedLocation(
         return Promise.resolve(complete(true));
       }
       pending = Promise.resolve()
-        .then(() => removeTempDirectoryAsync(tempDir, onFailure))
+        .then(() => removeTempDirectoryAsync(tempDir, reportFailure))
         .then(complete)
         .finally(() => {
           pending = undefined;

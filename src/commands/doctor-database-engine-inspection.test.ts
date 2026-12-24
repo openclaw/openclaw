@@ -199,7 +199,7 @@ describe("Doctor physical engine inspection", () => {
       ),
   );
 
-  it.each(["EBUSY", "EACCES"])("keeps the report on retired directory %s", (code) =>
+  it.each(["EBUSY", "EACCES", "payload", "stale"])("keeps results on %s failure", (failure) =>
     withOpenClawTestState(
       { label: "doctor-engine-busy", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
       async ({ env, stateDir }) => {
@@ -209,26 +209,42 @@ describe("Doctor physical engine inspection", () => {
         fs.utimesSync(source, aged, aged);
         using allocate = vi.spyOn(staging, "createSqliteSnapshotStagingDirectorySync");
         const remove = fs.promises.rm;
+        const payload = failure === "payload" || failure === "stale";
         try {
           using _ = vi.spyOn(fs.promises, "rm").mockImplementation(async (target, options) => {
-            if (target === allocate.mock.results[0]?.value) {
-              throw Object.assign(new Error("directory removal failed"), {
-                code,
-                syscall: "rmdir",
+            const directory = allocate.mock.results[0]?.value;
+            if (
+              directory &&
+              target === (payload ? path.join(directory, "database.sqlite") : directory)
+            ) {
+              throw Object.assign(new Error("snapshot removal failed"), {
+                code: payload ? "EBUSY" : failure,
+                syscall: payload ? "unlink" : "rmdir",
               });
             }
             return remove(target, options);
           });
           const report = await withSqliteSnapshotReuse(() =>
             withArtifactPreservingStateReads(
-              () => inspectDoctorDatabaseEngines({ config: {}, env, stateDir }),
+              async () => {
+                const result = await inspectDoctorDatabaseEngines({ config: {}, env, stateDir });
+                if (failure === "stale") {
+                  fs.utimesSync(source, new Date(), new Date());
+                  using stage = vi.spyOn(staging, "createSqliteSnapshotStagingDirectory");
+                  await expect(prepareArtifactPreservingSqliteRead(source)).rejects.toThrow(
+                    /cleanup failed/,
+                  );
+                  expect(stage).not.toHaveBeenCalled();
+                }
+                return result;
+              },
               { agentDatabases: true },
             ),
           );
           expect(report.observed.agent).toEqual(["sqlite"]);
           const directory = allocate.mock.results[0]!.value;
           expect(fs.existsSync(directory)).toBe(true);
-          expect(fs.existsSync(path.join(directory, "database.sqlite"))).toBe(false);
+          expect(fs.existsSync(path.join(directory, "database.sqlite"))).toBe(payload);
         } finally {
           await cleanupSnapshotOperations();
         }
