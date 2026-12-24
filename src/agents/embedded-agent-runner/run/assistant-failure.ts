@@ -158,6 +158,8 @@ export async function handleEmbeddedAssistantFailure(input: {
       ? undefined
       : pickFallbackThinkingLevel({
           message: failedAssistant?.errorMessage,
+          errorCode: failedAssistant?.errorCode,
+          errorType: failedAssistant?.errorType,
           responseApi: failedAssistant?.api,
           thinkingExplicit: runInput.runParams.thinkingExplicit,
           attempted: runtime.attemptedThinking,

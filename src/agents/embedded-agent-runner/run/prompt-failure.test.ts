@@ -317,6 +317,19 @@ describe("handleEmbeddedPromptFailure", () => {
     });
   });
 
+  it.each([{ code: "server_error" }, { type: "overloaded_error" }])(
+    "preserves normal failover for a transient prompt offer (%j)",
+    async (labels) => {
+      const message = "400 Unsupported reasoning_effort. Supported values are: low.";
+      const input = makeParams({
+        promptError: Object.assign(new Error(message), labels),
+        attemptedThinking: new Set(["high"]),
+        failover: { advanceAuthProfile: vi.fn(async () => false) },
+      });
+      await expect(handleEmbeddedPromptFailure(input)).rejects.toMatchObject({ message });
+    },
+  );
+
   it.each(["401 invalid API key", "Reasoning is mandatory for this endpoint"])(
     "does not recover a recorded terminal failure despite provider-shaped text: %s",
     async (message) => {

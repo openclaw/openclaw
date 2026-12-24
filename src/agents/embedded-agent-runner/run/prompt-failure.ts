@@ -275,41 +275,42 @@ export async function handleEmbeddedPromptFailure(input: {
   if (markFailedProfilePromise) {
     await markFailedProfilePromise;
   }
-  const fallbackThinking =
-    recordedTerminalStop || runtime.thinking?.kind === "native"
-      ? undefined
-      : pickFallbackThinkingLevel({
-          message: errorText,
-          thinkingExplicit: runInput.runParams.thinkingExplicit,
-          attempted: runtime.attemptedThinking,
-          model: runtime.effectiveModel,
-          canRetry: runtime.canRetryThinkingLevel,
-          retryOnLevel: runtime.retryOnLevel,
-        });
-  if (fallbackThinking) {
-    // Keep the bounded provider projection, never the thrown SDK error or its request.
-    const { errorBody, errorCode, errorType } = projectProviderError(terminal.promptError);
-    markRejectedThinkingRequest({
-      errorBody,
-      errorCode,
-      errorType,
-      runId: runInput.runParams.runId,
-      level: fallbackThinking,
-      route: runtime.attemptedThinking,
+  if (!recordedTerminalStop && runtime.thinking?.kind !== "native") {
+    // Use the same bounded provider projection for retry selection and replay.
+    const projection = projectProviderError(terminal.promptError);
+    const fallbackThinking = pickFallbackThinkingLevel({
       message: errorText,
+      errorCode: projection.errorCode,
+      errorType: projection.errorType,
+      thinkingExplicit: runInput.runParams.thinkingExplicit,
+      attempted: runtime.attemptedThinking,
+      model: runtime.effectiveModel,
+      canRetry: runtime.canRetryThinkingLevel,
+      retryOnLevel: runtime.retryOnLevel,
     });
-    log.warn(
-      `unsupported thinking level for ${preparedRuntime.provider}/${preparedRuntime.modelId}; retrying with ${fallbackThinking}`,
-    );
-    logFailoverDecision("retry_thinking_level", {
-      retryCount: input.failover.transientRetryCount,
-    });
-    return {
-      action: "retry",
-      thinkLevel: fallbackThinking,
-      authRetryPending: false,
-      lastRetryFailoverReason: input.previousRetryFailoverReason,
-    };
+    if (fallbackThinking) {
+      markRejectedThinkingRequest({
+        errorBody: projection.errorBody,
+        errorCode: projection.errorCode,
+        errorType: projection.errorType,
+        runId: runInput.runParams.runId,
+        level: fallbackThinking,
+        route: runtime.attemptedThinking,
+        message: errorText,
+      });
+      log.warn(
+        `unsupported thinking level for ${preparedRuntime.provider}/${preparedRuntime.modelId}; retrying with ${fallbackThinking}`,
+      );
+      logFailoverDecision("retry_thinking_level", {
+        retryCount: input.failover.transientRetryCount,
+      });
+      return {
+        action: "retry",
+        thinkLevel: fallbackThinking,
+        authRetryPending: false,
+        lastRetryFailoverReason: input.previousRetryFailoverReason,
+      };
+    }
   }
   const retryExhaustionFailure =
     input.rateLimitRetriesExhausted !== undefined && promptFailoverReason === "rate_limit"

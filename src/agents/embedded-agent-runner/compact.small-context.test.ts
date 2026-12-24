@@ -57,7 +57,7 @@ beforeEach(async () => {
 type CheckpointFailure = {
   message: string;
   param?: string;
-  code?: string;
+  code?: string | number;
   type?: string;
   status?: number;
   streamCode?: string;
@@ -469,6 +469,10 @@ it.each([
   [
     "server code with truncated body",
     { second: { ...longEffortFailure, code: "server_error" }, outcome: "recovered" },
+  ],
+  [
+    "numeric upstream failure with truncated body",
+    { second: { ...longEffortFailure, code: 503 }, outcome: "recovered" },
   ],
   [
     "overload type with truncated body",

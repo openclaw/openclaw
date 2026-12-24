@@ -11,6 +11,7 @@ import {
   isTimeoutErrorMessage,
   isUnsupportedReasoningEffortParameterError,
 } from "../failover/message-patterns.js";
+import { isRetryableProviderHttpStatus } from "../failover/retry-evidence.js";
 
 export function readThinkingRejection(params: Partial<ApiRejection>) {
   const envelope = params.message?.trim() ?? "";
@@ -23,10 +24,12 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
   const error = parseApiErrorInfo(envelope) ?? params.rejection;
   const raw = error ? (error.message ?? "") : envelope;
   // A bounded body can truncate before the code or type. Use the projected
-  // labels only when no parsed attempt owns the message.
-  const signals = error ? [raw, error.code, error.type] : [raw, params.errorCode, params.errorType];
+  // labels for missing signals, never to infer an effort or an offer.
+  const code = error?.code ?? params.errorCode;
+  const type = error?.type ?? params.errorType;
   if (
-    signals.some(
+    (code && /^[45]\d{2}$/.test(code) && isRetryableProviderHttpStatus(Number(code))) ||
+    [raw, code, type].some(
       (value) =>
         value &&
         (isRateLimitErrorMessage(value) ||
