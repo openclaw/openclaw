@@ -4,7 +4,6 @@ import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { logWarn } from "../logger.js";
-import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import {
@@ -889,7 +888,7 @@ function createServerMcpRuntime(
         return await followed.settle({ signal });
       } catch (error) {
         if (signal?.aborted) {
-          await runInDetachedAsyncContext(() => requestTask("tasks/cancel")).catch(() => undefined);
+          await followed.cancel().catch(() => undefined);
         }
         throw error;
       }

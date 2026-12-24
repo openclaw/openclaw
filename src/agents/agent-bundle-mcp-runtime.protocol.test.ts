@@ -8,7 +8,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpHandler, inputRequired, McpServer } from "@modelcontextprotocol/server";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -23,6 +23,7 @@ import { followMcpTask } from "./mcp-task-background.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const task of cleanup.splice(0).toReversed()) {
     await task();
   }
@@ -266,7 +267,7 @@ async function connectTaskServer(seen: string[]) {
   const handler = createMcpHandler(
     () => {
       const server = new McpServer({ name: "task-fixture", version: "1.0.0" });
-      for (const name of ["finishes", "endless", "asks", "refuses", "ordinary"]) {
+      for (const name of ["finishes", "endless", "silent", "asks", "refuses", "ordinary"]) {
         server.registerTool(name, {}, async () => ({ content: [] }));
       }
       return server;
@@ -287,6 +288,10 @@ async function connectTaskServer(seen: string[]) {
       if (method === "tasks/get" && target === "refuses") {
         return new Response("no access", { status: 403 });
       }
+      if (method === "tasks/cancel" && target === "silent") {
+        return await new Promise<Response>(() => {});
+      }
+      const cancelled = seen.includes(`tasks/cancel ${target}`);
       const outcome =
         method === "tools/call"
           ? target === "ordinary"
@@ -302,13 +307,13 @@ async function connectTaskServer(seen: string[]) {
                 status: "completed",
                 result: { content: [{ type: "text", text: "done" }] },
               }
-            : target === "asks" && !seen.includes("tasks/cancel asks")
+            : target === "asks" && !cancelled
               ? {
                   ...task,
                   status: "input_required",
                   inputRequests: { name: { method: "elicitation/create" } },
                 }
-              : { ...task, status: target === "asks" ? "cancelled" : "working" };
+              : { ...task, status: cancelled ? "cancelled" : "working" };
       return Response.json({ jsonrpc: "2.0", id, result: { resultType: "complete", ...outcome } });
     },
   });
@@ -327,13 +332,17 @@ it("follows a call the server turns into a task and cancels it when the caller s
   });
   await expect(runtime.callTool("fixture", "refuses", {})).rejects.toThrow(/lost track/);
   await expect(runtime.callTool("fixture", "ordinary", {})).resolves.toMatchObject({ content: [] });
-  const abort = new AbortController();
-  const stopped = expect(
-    runWithSessionMcpRequestSignal(abort.signal, () => runtime.callTool("fixture", "endless", {})),
-  ).rejects.toThrow();
-  await expect.poll(() => seen).toContain("tasks/get endless");
-  abort.abort(new Error("stop"));
-  await stopped;
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => timeout(Math.min(ms, 50)));
+  for (const tool of ["endless", "silent"]) {
+    const abort = new AbortController();
+    const stopped = expect(
+      runWithSessionMcpRequestSignal(abort.signal, () => runtime.callTool("fixture", tool, {})),
+    ).rejects.toThrow();
+    await expect.poll(() => seen).toContain(`tasks/get ${tool}`);
+    abort.abort(new Error("stop"));
+    await stopped;
+  }
   expect(seen.filter((entry) => !entry.startsWith("tasks/get"))).toEqual([
     "tools/call finishes",
     "tools/call asks",
@@ -342,8 +351,10 @@ it("follows a call the server turns into a task and cancels it when the caller s
     "tools/call ordinary",
     "tools/call endless",
     "tasks/cancel endless",
+    "tools/call silent",
+    "tasks/cancel silent",
   ]);
-});
+}, 20_000);
 
 it("keeps a personal server's job in the turn and stops asking when the requester changes", async () => {
   const seen: string[] = [];

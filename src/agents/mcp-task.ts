@@ -97,10 +97,22 @@ export function createFollowedMcpTask(params: {
 }): McpFollowedTask<CallToolResult> {
   const stop = async () => {
     const signal = AbortSignal.timeout(CANCEL_CONFIRMATION_MS);
+    let task: McpTask = { ...params.handle, status: "working" };
     try {
       await params.cancel(signal).catch(() => undefined);
-      while (["working", "input_required"].includes((await params.get(signal)).status)) {
-        await sleepWithAbort(MIN_POLL_INTERVAL_MS, signal);
+      for (;;) {
+        try {
+          task = await params.get(signal);
+        } catch (error) {
+          if (signal.aborted || isRefusal(error)) {
+            throw error;
+          }
+        }
+        if (!["working", "input_required"].includes(task.status)) {
+          return;
+        }
+        const pace = Math.max(task.pollIntervalMs ?? 0, MIN_POLL_INTERVAL_MS);
+        await sleepWithAbort(Math.min(pace, CANCEL_CONFIRMATION_MS / 2), signal);
       }
     } catch (error) {
       throw signal.aborted

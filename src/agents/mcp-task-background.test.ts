@@ -253,20 +253,30 @@ it.each(["answers", "unconfirmed"] as const)(
   },
 );
 
-it.each(["reports the end", "keeps working", "does not answer"] as const)(
+it.each(["reports the end", "limits the pace", "keeps working", "does not answer"] as const)(
   "takes a cancelled job as stopped only when the server %s",
   async (server) => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => timeout(50));
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(() =>
+      timeout(server === "limits the pace" ? 5_000 : 50),
+    );
+    let asked = Date.now();
     const task = createFollowedMcpTask({
-      handle: { taskId: "job", status: "working" },
+      handle: { taskId: "job", status: "working", pollIntervalMs: 800 },
       get: async (signal) => {
         if (server === "does not answer") {
           await new Promise((_, reject) => {
             signal?.addEventListener("abort", () => reject(new Error("aborted")));
           });
         }
-        return { taskId: "job", status: server === "reports the end" ? "cancelled" : "working" };
+        if (server === "limits the pace") {
+          const early = Date.now() - asked < 750;
+          asked = Date.now();
+          if (early) {
+            throw new Error("Too many requests");
+          }
+        }
+        return { taskId: "job", status: server === "keeps working" ? "working" : "cancelled" };
       },
       cancel: async () => {
         throw new Error("already ended");
@@ -274,7 +284,7 @@ it.each(["reports the end", "keeps working", "does not answer"] as const)(
       retired: new AbortController().signal,
     });
     const outcome = expect(task.cancel());
-    await (server === "reports the end"
+    await (server === "reports the end" || server === "limits the pace"
       ? outcome.resolves.toBeUndefined()
       : outcome.rejects.toThrow(/did not report in time/));
   },
