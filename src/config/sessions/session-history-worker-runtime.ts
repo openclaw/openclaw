@@ -128,12 +128,7 @@ function readQueuedHistory(
 ): Promise<ForegroundHistoryResult> {
   signal?.throwIfAborted();
   const observation =
-    input.kind === "history-page" &&
-    (input.request.kind === "rpc" ||
-      input.request.kind === "delta" ||
-      input.request.kind === "transcript-binding")
-      ? observeSessionHistoryRead(input.request.kind)
-      : undefined;
+    input.kind === "history-page" ? observeSessionHistoryRead(input.request.kind) : undefined;
   const existing = queuedHistoryReads.get(key);
   if (existing) {
     if (observation && !existing.observer?.postgresTrace) {

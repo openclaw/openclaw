@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { readChatHistoryPage } from "../../gateway/server-methods/chat-history-pages.js";
+import {
+  readChatHistoryPage,
+  readChatHistoryMessageById,
+} from "../../gateway/server-methods/chat-history-pages.js";
 import { historyParams, messageEvent } from "../../gateway/session-history-events.test-support.js";
 import { readSessionHistoryRequest } from "../../gateway/session-history-worker-reader.js";
 import {
@@ -243,7 +246,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
     expect(rollbacks()).toHaveLength(1);
   });
 
-  it("returns sampled statement metadata for a saved chat.history page through the transcript worker", async () => {
+  it("traces saved chat.history pages and both chat.message.get paths through the transcript worker", async () => {
     const database = openOpenClawAgentDatabase({ agentId: "main" });
     const sessionId = randomUUID();
     const scope = {
@@ -265,6 +268,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
     );
     const trace = createDiagnosticTraceContext();
     const exported = createDiagnosticTraceContext();
+    const reads: unknown[] = [];
     const batches: NonNullable<DiagnosticEventPrivateData["postgres"]>[] = [];
     const stop = onTrustedInternalDiagnosticEvent(
       markTrustedOtelDiagnosticListener((event, _metadata, privateData) => {
@@ -273,6 +277,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
           event.name === "session.history.read" &&
           privateData.postgres
         ) {
+          reads.push(event.details?.read);
           batches.push(privateData.postgres);
         }
       }),
@@ -287,13 +292,24 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
       const read = () => readChatHistoryPage(historyParams(scope, entry));
       const page = await runWithDiagnosticTraceContext(trace, read);
       expect(page.pagination?.totalMessages).toBe(1);
+      for (const binding of [undefined, { "claude-cli": { sessionId: "saved-cli" } }]) {
+        const lookup = () =>
+          readChatHistoryMessageById({
+            ...historyParams(scope, { ...entry, cliSessionBindings: binding }),
+            messageId: "saved",
+          });
+        expect(await runWithDiagnosticTraceContext(trace, lookup)).toMatchObject({ found: true });
+        await lookup();
+      }
       await read();
       await waitForDiagnosticEventsDrained();
-      expect(batches).toHaveLength(1);
-      expect(batches[0]?.traceparent).toBe(formatDiagnosticTraceparent(exported));
-      expect(batches[0]?.statements).toContainEqual(
-        expect.objectContaining({ operation: "SELECT", store: "agent", outcome: "ok" }),
-      );
+      expect(reads).toEqual(["rpc", "message-by-id", "rpc-message"]);
+      for (const batch of batches) {
+        expect(batch.traceparent).toBe(formatDiagnosticTraceparent(exported));
+        expect(batch.statements).toContainEqual(
+          expect.objectContaining({ operation: "SELECT", store: "agent", outcome: "ok" }),
+        );
+      }
       expect(JSON.stringify(batches)).not.toContain("private saved page");
       expect(JSON.stringify(page)).not.toContain(exported.traceId);
     } finally {

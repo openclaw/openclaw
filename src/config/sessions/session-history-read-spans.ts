@@ -1,3 +1,4 @@
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import {
   createQueuedDiagnosticPhaseEmitter,
   type DiagnosticEventPrivateData,
@@ -24,6 +25,14 @@ export function observeSessionHistoryRead(read: SessionHistoryWorkerRequest["kin
     return undefined;
   }
   const postgresTrace = capturePostgresTrace(trace);
+  if (
+    read !== "rpc" &&
+    read !== "delta" &&
+    read !== "transcript-binding" &&
+    !(postgresTrace && getDatabaseEngineInput("agent"))
+  ) {
+    return undefined;
+  }
   const queuedAt = readSharedClockMs();
   let epochOffset = 0;
   const emit = (
