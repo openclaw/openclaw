@@ -30,7 +30,10 @@ import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-suppor
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
-import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import {
+  commitCurrentChatHistorySnapshot,
+  type ChatHistoryResult,
+} from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { historyBudget, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { removeQueuedMessage, keepVolatileQueuedMessage } from "./chat-queue.ts";
@@ -67,7 +70,11 @@ import {
 } from "./queued-message-edit.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
-import { setChatHistoryCursor } from "./session-message-cache.ts";
+import {
+  readChatHistoryCursor,
+  readChatSessionSnapshot,
+  setChatHistoryCursor,
+} from "./session-message-cache.ts";
 import { createHost as createToolStreamHost } from "./tool-stream.test-helpers.ts";
 
 function textMessage(text: string, role = "assistant") {
@@ -806,6 +813,50 @@ describe("canonical session message recovery", () => {
     }
   });
 
+  it("refreshes a loaded reply outside the latest page without moving the chat cursor", async () => {
+    const answer = { ...textMessage("Linked answer"), __openclaw: { id: "early", seq: 1 } };
+    const newer = Array.from({ length: 85 }, (_, index) => ({
+      ...textMessage("Later reply"),
+      __openclaw: { id: `later-${index}`, seq: index + 2 },
+    }));
+    const { state, request } = createSessionEventState({
+      connected: true,
+      chatMessages: [answer, ...newer],
+      chatHistoryPagination: { hasMore: true },
+      chatRunId: "active-run",
+    });
+    const refreshed = {
+      ...answer,
+      __openclaw: { ...answer["__openclaw"], spokenResponse: "Spoken only" },
+    };
+    request.mockResolvedValueOnce({ ok: true, message: refreshed });
+    commitCurrentChatHistorySnapshot(state, "latest-page");
+    emitGatewayEvent(state, "sessions.changed", {
+      sessionKey: state.sessionKey,
+      agentId: "main",
+      phase: "message",
+      reason: "message.refresh",
+      messageId: "early",
+    });
+    await vi.waitFor(() => expect(state.chatMessages[0]).toEqual(refreshed));
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "chat.message.get",
+      expect.objectContaining({
+        sessionKey: state.sessionKey,
+        sessionId: state.currentSessionId,
+        messageId: "early",
+      }),
+    );
+    expect(state.chatMessages.slice(1)).toEqual(newer);
+    expect(state.chatRunId).toBe("active-run");
+    expect(readChatHistoryCursor(state)).toBe("latest-page");
+    const cached = readChatSessionSnapshot(state.chatMessagesBySession!, state, {
+      sessionKey: state.sessionKey,
+    });
+    expect(cached?.messages[0]).toEqual(refreshed);
+    expect(cached?.deltaCursor).toBe("latest-page");
+  });
+
   it.each([
     {
       name: "disconnected pending transcript",
@@ -833,7 +884,7 @@ describe("canonical session message recovery", () => {
       phase: "message",
       ...(identified
         ? { messageId: "already-authoritative-user", messageSeq: 3 }
-        : { reason: "message.refresh" }),
+        : { reason: "message.refresh", messageId: "not-loaded" }),
     });
     if (!connected) {
       expect(state.chatMessages).toEqual([selectedUser]);

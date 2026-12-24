@@ -280,7 +280,7 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
     });
   });
 
-  it("requests a full refresh for a changed message without sending its body", async () => {
+  it("identifies a changed message without sending its body", async () => {
     loadAccessorSessionEntryReadOnlyMock.mockReturnValue(sessionEntry());
     const { broadcastToConnIds, handler } = createHandler(false);
     await handler({
@@ -293,10 +293,11 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
         sessionKey: "agent:main:main",
         phase: "message",
         reason: "message.refresh",
+        messageId: "existing-answer",
       },
       "sessions.changed",
     );
-    expectAbsentFields(broadcastToConnIds.mock.calls[0]?.[1], "message messageId messageSeq");
+    expectAbsentFields(broadcastToConnIds.mock.calls[0]?.[1], "message messageSeq");
   });
 
   it("invalidates broad and targeted subscribers once for an identity-only commit", async () => {
