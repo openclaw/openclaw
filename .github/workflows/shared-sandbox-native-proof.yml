@@ -232,6 +232,17 @@ jobs:
           test "$resume_status" = 1
           grep -F '2 removed, 1 failed' "$RUNNER_TEMP/recreate-before.log"
           grep -F 'settles an interrupted published link' "$RUNNER_TEMP/resume-link-before.log"
+          status_sources=(src/commands/sandbox.ts src/agents/sandbox/manage.ts)
+          git cat-file -e "83af9fd346d06582d97250adaf90b5e3ee9fe234^{commit}" || git fetch --no-tags --depth=1 origin 83af9fd346d06582d97250adaf90b5e3ee9fe234
+          git restore --source=83af9fd346d06582d97250adaf90b5e3ee9fe234 --worktree -- "${status_sources[@]}"
+          set +e
+          NO_COLOR=1 FORCE_COLOR=0 node scripts/run-vitest.mjs src/commands/sandbox-recreate-targets.test.ts --maxWorkers=1 -t 'recreates only all-selected runtimes' > "$RUNNER_TEMP/status-before.log" 2>&1
+          inspect_status=$?
+          set -e
+          git restore --source=HEAD --worktree -- "${status_sources[@]}"
+          cat "$RUNNER_TEMP/status-before.log"
+          test "$inspect_status" = 1
+          grep -F 'active Podman connection changed' "$RUNNER_TEMP/status-before.log"
       - name: Check the focused source and dependency contracts
         shell: bash
         run: |

@@ -43,6 +43,7 @@ import {
   admitSandboxWorkspaceLayout,
   createSharedSandboxWorkspacePruneAdmission,
   inspectSharedSandboxWorkspaceRepair,
+  protectSandboxWorkspaceBeforePrune,
   runSharedSandboxWorkspaceRepair,
 } from "./workspace-layout.js";
 
@@ -979,6 +980,16 @@ it.each([
   const privateWorkspace = path.join(root, "custom-private");
   await fs.mkdir(privateWorkspace);
   await fs.writeFile(path.join(privateWorkspace, "secret.txt"), "private work");
+  const earlierWorkspace = path.join(root, "earlier-private");
+  if (!overlap) {
+    await fs.mkdir(earlierWorkspace);
+    await fs.writeFile(path.join(earlierWorkspace, "secret.txt"), "earlier private work");
+    await protectSandboxWorkspaceBeforePrune({
+      config,
+      entry: { sessionKey: "agent:earlier:main", workspaceDir: earlierWorkspace },
+      assertCurrent: owner.assertCurrent,
+    });
+  }
   await registerLegacy("agent:private:main", backend, false, { workspaceDir: privateWorkspace });
   if (historicalRoot) {
     config.agents!.defaults!.sandbox!.workspaceRoot = path.join(state.root, "current-root");
@@ -1021,6 +1032,14 @@ it.each([
     );
     await expect(
       fs.lstat(path.join(prepared!.workspaceDir, "custom-private")),
+    ).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(await fs.readFile(path.join(earlierWorkspace, "secret.txt"), "utf8")).toBe(
+      "earlier private work",
+    );
+    await expect(
+      fs.lstat(path.join(prepared!.workspaceDir, "earlier-private")),
     ).rejects.toMatchObject({
       code: "ENOENT",
     });

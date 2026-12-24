@@ -228,6 +228,26 @@ describe("sandboxRecreateCommand", () => {
     expect(createDisjointLegacySandboxRecreation).not.toHaveBeenCalled();
   });
 
+  it("continues recreation when a legacy runtime cannot be inspected", async () => {
+    const unavailable = createContainer({
+      containerName: "unavailable",
+      workspaceLayoutVersion: undefined,
+    });
+    mocks.listSandboxContainers.mockImplementation(async ({ onStatusError }) => {
+      onStatusError(unavailable, new Error("Docker is unavailable"));
+      return [unavailable, createContainer({ containerName: "verified", backendId: "podman" })];
+    });
+    await recreate({ all: true, force: true });
+    expectOutput(
+      "error",
+      "Failed to inspect unavailable",
+      "sandbox recreate --runtime unavailable",
+    );
+    expectOutput("log", "1 removed, 1 failed");
+    expect(mocks.removeSandboxContainer.mock.calls).toEqual([["verified"]]);
+    expect(removeLegacy).not.toHaveBeenCalled();
+  });
+
   it("should cancel on clack cancel symbol", async () => {
     mocks.listSandboxContainers.mockResolvedValue([createContainer()]);
     clackConfirm.mockResolvedValue(CANCEL_SYMBOL);

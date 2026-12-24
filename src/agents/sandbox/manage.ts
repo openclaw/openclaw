@@ -37,6 +37,7 @@ export type SandboxBrowserInfo = ListedRuntime<SandboxBrowserRegistryEntry>;
 type ListOptions = {
   matches?: (entry: SandboxRegistryEntry) => boolean;
   requireLiveStatus?: boolean;
+  onStatusError?: (entry: SandboxRegistryEntry, error: unknown) => void;
 };
 
 function toBrowserDockerRuntimeEntry(entry: SandboxBrowserRegistryEntry): SandboxRegistryEntry {
@@ -54,7 +55,7 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
     manager: SandboxBackendManager | null;
     entry: SandboxRegistryEntry;
   },
-  { matches, requireLiveStatus }: ListOptions,
+  { matches, requireLiveStatus, onStatusError }: ListOptions,
 ): Promise<ListedRuntime<T>[]> {
   const config = getRuntimeConfig();
   const registry = await read();
@@ -74,7 +75,9 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
           })
         : { running: false, configLabelMatch: true };
     } catch (error) {
-      if (
+      if (onStatusError) {
+        onStatusError(entry, error);
+      } else if (
         requireLiveStatus ||
         !(error instanceof SandboxContainerEngineNotFoundError) ||
         error.engineId !== "docker"
