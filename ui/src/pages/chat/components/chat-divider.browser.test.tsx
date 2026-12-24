@@ -3,6 +3,7 @@ import { page, userEvent } from "vitest/browser";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { compileTranscriptSearch } from "../chat-transcript-query.ts";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatNotice } from "./chat-notice-view.tsx";
 import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import { TranscriptSearchState } from "./chat-transcript-search-state.ts";
@@ -49,7 +50,7 @@ it.each([
     collapsedBody: true,
     showTimestamp: true,
   };
-  const view = mountSolid(() => <ChatNotice item={item} />);
+  const view = mountSolid(() => <ChatNotice item={item} />, { wrapper: ChatLazyBoundary });
   await expect.element(page.getByText(label)).toBeVisible();
   const row = view.container.querySelector<HTMLDetailsElement>("details.chat-notice-inline")!;
   const summary = row.querySelector<HTMLElement>("summary")!;
@@ -86,7 +87,7 @@ it("offers notice text to transcript search highlighting", async () => {
     timestamp: new Date(2026, 9, 16, 14, 37).getTime(),
     text: "Check the **rollback path** before continuing.",
   };
-  const view = mountSolid(() => <ChatNotice item={item} />);
+  const view = mountSolid(() => <ChatNotice item={item} />, { wrapper: ChatLazyBoundary });
   const search = new TranscriptSearchState();
   const stop = watchChatSearchHighlight(view.container, search);
   search.toggle();
