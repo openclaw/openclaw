@@ -45,8 +45,11 @@ function startHarness() {
 }
 
 async function answerQuestion(page: ModelProvidersPageTestElement, answer: string) {
-  const row = () => page.querySelector<HTMLElement>(`#models-start-${answer}`);
-  await waitForSolid(() => expect(row()).not.toBeNull());
+  const row = () =>
+    [...page.querySelectorAll<HTMLElement>(`${question} button`)].find((button) =>
+      button.textContent?.includes(answer),
+    );
+  await waitForSolid(() => expect(row()).toBeDefined());
   row()!.click();
   await page.updateComplete;
 }
@@ -58,14 +61,14 @@ it("asks how to start before listing providers, and lets the person change the a
     expect(page.querySelector(catalogProvider("example"))).toBeNull();
     expect(page.querySelector(question)?.textContent).toContain("daily limit");
 
-    await answerQuestion(page, "api-key");
+    await answerQuestion(page, "I have an API key");
     await waitForSolid(() => expect(page.querySelector(catalogProvider("example"))).not.toBeNull());
     expect(page.querySelector(catalogProvider("plan"))).toBeNull();
 
     page.querySelector<HTMLElement>("[data-models-start-back]")!.click();
     await waitForSolid(() => expect(page.querySelector(question)).not.toBeNull());
 
-    await answerQuestion(page, "subscription");
+    await answerQuestion(page, "Yes, use my subscription");
     await waitForSolid(() => expect(page.querySelector(catalogProvider("plan"))).not.toBeNull());
   } finally {
     unmountPage(page);
@@ -76,7 +79,7 @@ it("keeps the question after a free sign-in is saved but its model did not reply
   const { context, request, answer } = startHarness();
   const page = appendPage(context);
   try {
-    await answerQuestion(page, "free");
+    await answerQuestion(page, "No, start free");
     await waitForSolid(() =>
       expect(request.mock.calls as unknown[][]).toContainEqual(
         expect.arrayContaining([

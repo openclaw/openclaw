@@ -244,19 +244,10 @@ it("completes local sign-in from paste when the loopback receives no request", a
   expect(requestBody().code).toBe("AUTHCODE");
 });
 
-it.each([
-  ["serving", () => Response.json({ data: { endpoints: [{ status: 0 }] } }), "z-ai/glm-5.3:free"],
-  ["down", () => Response.json({ data: { endpoints: [{ status: -5 }] } }), "free"],
-  ["withdrawn", () => Response.json({ error: { code: 404 } }, { status: 404 }), "free"],
-  ["unreachable", () => Promise.reject(new Error("offline")), "free"],
-] as const)("starts free when the first-choice model is %s", async (_state, status, model) => {
-  fetchImpl
-    .mockResolvedValueOnce(Response.json({ key: "fixture-key" }))
-    .mockImplementationOnce(async () => await status());
+it("starts free on the router that picks a serving free model", async () => {
+  fetchImpl.mockResolvedValueOnce(Response.json({ key: "fixture-key" }));
   const result = await createOpenRouterFreeAuthMethod().run(context().ctx);
-  const modelRef = `openrouter/${model}`;
-  expect(result.defaultModel).toBe(modelRef);
-  expect(result.configPatch?.agents?.defaults?.model).toEqual({ primary: modelRef });
+  expect(result.defaultModel).toBe("openrouter/free");
+  expect(result.configPatch?.agents?.defaults?.model).toEqual({ primary: "openrouter/free" });
   expect(result.profiles).toMatchObject([{ credential: { key: "fixture-key" } }]);
-  expect(fetchImpl).toHaveBeenCalledTimes(2);
 });
