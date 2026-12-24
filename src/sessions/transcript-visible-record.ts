@@ -114,6 +114,13 @@ export function matchesTranscriptEvent(
     const receipt = readInlineWidgetReceipt(message);
     return Boolean(receipt && asOptionalRecord(receipt.view)?.id === match.docId);
   }
+  if (match.kind === "memory-import") {
+    return (
+      message?.role === "user" &&
+      (projection === "navigation" ||
+        Array.isArray(asOptionalRecord(message["__openclaw"])?.knowledgeMemorySources))
+    );
+  }
   if (match.kind === "idempotency") {
     return (
       message?.idempotencyKey === match.key &&
