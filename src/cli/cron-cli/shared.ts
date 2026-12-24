@@ -549,8 +549,14 @@ function formatCronPolicies(job: CronJob): string {
   );
 }
 
+export type ListedCronJob = CronJob & { effectiveAgentId?: string | null };
+
+function displayedCronAgent(job: ListedCronJob) {
+  return job.effectiveAgentId ?? job.agentId;
+}
+
 export function printCronList(
-  jobs: Array<CronJob & { effectiveAgentId?: string | null }>,
+  jobs: ListedCronJob[],
   runtime: RuntimeEnv = defaultRuntime,
   opts?: { deliveryPreviews?: Map<string, CronDeliveryPreview> },
 ) {
@@ -569,7 +575,7 @@ export function printCronList(
     const state = job.state ?? {};
     const status = describeCronRuntime(job);
     const deliveryPreview = opts?.deliveryPreviews?.get(job.id);
-    const agentId = job.effectiveAgentId ?? job.agentId;
+    const agentId = displayedCronAgent(job);
     const model = job.payload?.kind === "agentTurn" ? job.payload.model : undefined;
     const cells = {
       id: [job.id, theme.accent],
@@ -607,7 +613,7 @@ export function printCronList(
 }
 
 export function printCronShow(
-  job: CronJob,
+  job: ListedCronJob,
   runtime: RuntimeEnv = defaultRuntime,
   opts?: { deliveryPreview?: CronDeliveryPreview },
 ) {
@@ -633,7 +639,7 @@ export function printCronShow(
     `trigger: ${job.trigger ? `once=${job.trigger.once === true ? "yes" : "no"}; evals=${state.triggerEvalCount ?? 0}; last eval=${formatRelative(state.lastTriggerEvalAtMs, Date.now())}; last fire=${formatRelative(state.lastTriggerFireAtMs, Date.now())}` : "-"}`,
   );
   runtime.log(`session: ${showValue(job.sessionTarget)}`);
-  runtime.log(`agent: ${showValue(job.agentId)}`);
+  runtime.log(`agent: ${showValue(displayedCronAgent(job))}`);
   runtime.log(`model: ${showValue(model)}`);
   runtime.log(`delivery: ${showValue(preview.label)} (${showValue(preview.detail)})`);
   const status = describeCronRuntime(job);
