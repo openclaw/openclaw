@@ -168,9 +168,6 @@ export function startUpdateRunWatcher(params: {
           const notice = work.track(() =>
             notices
               .then(async () => {
-                if (work.isClosing) {
-                  return;
-                }
                 if (terminal && sessionKey && run.verification.noticeDelivered === undefined) {
                   const cfg = getRuntimeConfig();
                   const { agentId } = resolveSessionStoreIdentity({ cfg, sessionKey });
@@ -184,7 +181,9 @@ export function startUpdateRunWatcher(params: {
                 }
               })
               .catch((error: unknown) => {
-                params.log.warn(`update run notice failed: ${formatErrorMessage(error)}`);
+                if (!work.isClosing) {
+                  params.log.warn(`update run notice failed: ${formatErrorMessage(error)}`);
+                }
               }),
           );
           if (!terminal) {

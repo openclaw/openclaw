@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import * as resourceProfile from "../infra/gateway-resource-profile.js";
 import * as hostMemory from "../infra/host-memory.js";
@@ -265,6 +266,8 @@ describe("Gateway update run watcher", () => {
         steps: [{ step: "notice:ack", status: "completed" }],
         ...overrides,
       });
+    beforeEach(() => setRuntimeConfigSnapshot({ agents: { entries: { main: {}, alpha: {} } } }));
+    afterEach(() => clearRuntimeConfigSnapshot());
     const startDuringStartup = (warn = vi.fn()) => {
       const prepared = createDeferredCore();
       const waiting = createDeferredCore();
