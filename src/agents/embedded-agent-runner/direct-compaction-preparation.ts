@@ -66,6 +66,7 @@ export async function hydratePersistedCompactionSkillsSnapshot(
     !persistedSnapshot ||
     persistedSnapshot.resolvedSkills !== undefined ||
     !(
+      typeof persistedSnapshot.prompt !== "string" ||
       persistedSnapshot.prompt.trim() ||
       persistedSnapshot.discoverySkills?.length ||
       persistedSnapshot.librarySelections?.length
