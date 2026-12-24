@@ -4,7 +4,6 @@ import type { CronReviewOffer } from "../../../../src/cron/review/review.js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
 import type {
   CronCompactJob,
-  CronJob,
   CronRunLogEntry,
   CronDeliveryStatus,
   CronRunsStatusValue,
@@ -214,7 +213,12 @@ function hasActiveRunFilters(filters: CronRunsSectionProps) {
     filters.runsSortDir === "asc"
   );
 }
-function ReviewOffer(props: { offer: CronReviewOffer; busy: boolean; onApply: () => void }) {
+function ReviewOffer(props: {
+  offer: CronReviewOffer;
+  busy: boolean;
+  takeOwnership?: boolean;
+  onApply?: () => void;
+}) {
   const [dismissed, setDismissed] = createSignal(false);
   const script = () => props.offer.kind === "script";
   return (
@@ -229,18 +233,30 @@ function ReviewOffer(props: { offer: CronReviewOffer; busy: boolean; onApply: ()
             <button type="button" class="btn btn--sm" onClick={() => setDismissed(true)}>
               {t("cron.review.notNow")}
             </button>
-            <button
-              type="button"
-              class="btn btn--sm primary"
-              disabled={props.busy}
-              onClick={() => props.onApply()}
-            >
-              {script() ? t("cron.review.switch") : t("cron.review.usePrompt")}
-            </button>
+            <Show when={props.onApply}>
+              <button
+                type="button"
+                class="btn btn--sm primary"
+                disabled={props.busy}
+                onClick={() => props.onApply?.()}
+              >
+                {props.takeOwnership
+                  ? t("cron.review.takeOwnership")
+                  : script()
+                    ? t("cron.review.switch")
+                    : t("cron.review.usePrompt")}
+              </button>
+            </Show>
           </>
         }
       >
         {props.offer.reason}
+        <Show when={props.takeOwnership}>
+          <div>{t("cron.review.sharedOwnerHint")}</div>
+        </Show>
+        <Show when={!props.onApply}>
+          <div>{t("cron.review.ownerRequired")}</div>
+        </Show>
         <Show when={props.offer.kind === "script" && props.offer.tokensPerRun}>
           {(tokens) => (
             <> {t("cron.review.savings", { count: formatCompactTokenCount(tokens()) })}</>
@@ -260,25 +276,11 @@ export function RunHistory(
   props: CronRunsSectionProps & {
     title: string;
     showJobName?: boolean;
-    job?: CronJob;
     busy?: boolean;
-    canManageJob?: (job: CronJob) => boolean;
-    onApplyReviewOffer?: (job: CronJob, offer: CronReviewOffer) => void;
+    reviewOffer: CronProps["reviewOffer"];
   },
 ) {
   const filtersId = createUniqueId();
-  const offer = () => {
-    const job = props.job;
-    const review = job?.state.review;
-    const matched = review?.offer;
-    return job &&
-      matched &&
-      review.configRevision === job.configRevision &&
-      props.onApplyReviewOffer &&
-      props.canManageJob?.(job) !== false
-      ? { job, offer: matched }
-      : undefined;
-  };
   const [filtersOpen, setFiltersOpen] = createSignal(hasActiveRunFilters(props));
   return (
     <section class="settings-section cron-history">
@@ -299,14 +301,8 @@ export function RunHistory(
           </button>
         }
       />
-      <Show when={offer()}>
-        {(current) => (
-          <ReviewOffer
-            offer={current().offer}
-            busy={props.busy === true}
-            onApply={() => props.onApplyReviewOffer?.(current().job, current().offer)}
-          />
-        )}
+      <Show when={props.reviewOffer}>
+        {(current) => <ReviewOffer {...current()} busy={props.busy === true} />}
       </Show>
       <RunsSection {...props} filtersId={filtersId} filtersOpen={filtersOpen()} />
     </section>

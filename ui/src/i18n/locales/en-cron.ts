@@ -440,6 +440,15 @@ const enCron = {
       notNow: "Not now",
       switch: "Switch to script",
       usePrompt: "Use new instructions",
+      ownerRequired: "Ask the automation’s owner to apply these instructions.",
+      sharedOwnerHint: "Sign in as Shared owner or take ownership to apply these instructions.",
+      takeOwnership: "Take ownership…",
+      takeOwnershipTitle: "Take ownership of “{name}”?",
+      takeOwnershipMessage:
+        "These instructions will replace the current ones. Future runs will use your account instead of Shared owner. Saved model account choices will be cleared.",
+      takeOwnershipConfirm: "Take ownership and apply",
+      confirmationChanged:
+        "This automation refreshed before you confirmed. Review the latest settings before trying again.",
     },
     events: {
       label: "Event",

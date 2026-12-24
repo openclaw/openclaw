@@ -41,7 +41,8 @@ export async function isSharedCronOwnerConnection(client: GatewayBrowserClient) 
 }
 
 export function retireSharedTransferAccess(job: CronJob): CronJob {
-  return job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID && job.canAcceptTransfer !== false
+  return job.canAcceptTransfer === true ||
+    (job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID && job.canAcceptTransfer === undefined)
     ? { ...job, canAcceptTransfer: false }
     : job;
 }

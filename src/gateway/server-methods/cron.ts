@@ -75,6 +75,7 @@ import {
   assertHumanCronTargetAccess,
   captureHumanCronAccess,
   cronViewerAccess,
+  hasSeparateCronAuthorization,
   humanCronUpdatePatch,
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
@@ -202,7 +203,8 @@ export const cronHandlers: GatewayRequestHandlers = {
       return;
     }
     const { patch, passiveHost } = humanCronUpdatePatch(human, currentJob, normalizedPatch);
-    const singleField = Object.keys(normalizedPatch).length === 1;
+    const fieldCount = Object.keys(normalizedPatch).length;
+    const singleField = fieldCount === 1;
     const acceptingOwner =
       candidate.expectedConfigRevision &&
       singleField &&
@@ -270,6 +272,15 @@ export const cronHandlers: GatewayRequestHandlers = {
       acceptingOwner ||
       (assigningSelf && (assigningSharedOwner ? !currentJob.enabled : currentJob.enabled)),
     );
+    const takeoverPrompt =
+      takingOwnership &&
+      currentJob.ownerProfileId === GATEWAY_OWNER_PROFILE_ID &&
+      candidate.expectedConfigRevision !== undefined &&
+      fieldCount === 2 &&
+      patch.payload?.kind === "agentTurn" &&
+      Object.keys(patch.payload).length === 2
+        ? patch.payload.message
+        : undefined;
     if (transferTo) {
       definitionPatch.ownerProfileId = transferTo;
       if (transferTo === GATEWAY_OWNER_PROFILE_ID) {
@@ -367,6 +378,16 @@ export const cronHandlers: GatewayRequestHandlers = {
     let deliveryPreview: CronDeliveryPreview | undefined;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(human, jobToUpdate, acceptingOwner);
+      const review = jobToUpdate.state.review;
+      if (
+        takeoverPrompt !== undefined &&
+        jobToUpdate.pendingOwnerProfileId &&
+        review?.offer?.kind === "prompt" &&
+        review.configRevision === candidate.expectedConfigRevision &&
+        review.offer.message === takeoverPrompt
+      ) {
+        throw new AutomationEditError("pendingTransfer");
+      }
       if (changingOwner && !acceptingOwner && transferTo === GATEWAY_OWNER_PROFILE_ID) {
         await assertSharedOwnerAssignment(
           human,
@@ -418,7 +439,11 @@ export const cronHandlers: GatewayRequestHandlers = {
         if (!operatorScopeSatisfied("operator.write", source.scopes)) {
           throw new TypeError(operatorRefusalText("role-denies", "authorize this automation"));
         }
-        if (nextJob.ownerProfileId && source.profileId !== nextJob.ownerProfileId) {
+        if (
+          nextJob.ownerProfileId &&
+          source.profileId !== nextJob.ownerProfileId &&
+          !(source.profileId === human.profileId && human.owns(nextJob))
+        ) {
           throw new TypeError(
             "Only the automation’s signed-in owner can authorize its execution source.",
           );
@@ -463,13 +488,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     try {
       if (
         (takingOwnership || Boolean(offerOwnerProfileId)) &&
-        (currentJob.requiresOperatorSource ||
-          currentJob.runtimeAuthority ||
-          currentJob.streamOperatorSource ||
-          currentJob.streamSandbox ||
-          currentJob.payload.kind === "command" ||
-          currentJob.schedule.kind === "stream" ||
-          currentJob.schedule.kind === "on-exit")
+        hasSeparateCronAuthorization(currentJob)
       ) {
         throw new TypeError(
           "This automation has a separate script, app, or process authorization. The current owner and schedule have not changed.",

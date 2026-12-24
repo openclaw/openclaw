@@ -43,6 +43,7 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
   linkCanonicalOpenClawIdUserProfile,
+  mergeCanonicalUserProfiles,
   setCanonicalUserProfileRole,
 } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
@@ -2322,6 +2323,142 @@ it("keeps account failures distinct from permission refusals on update and run",
     await expect(call(admin, "cron.run", { id })).rejects.toBe(failure);
   }, 1);
 });
+
+it("keeps an active handoff when a personal admin confirms an earlier suggestion", async () => {
+  await withSharedOwner(async ({ admin, source, cron, rpc, readJobs, stateDir, context }) => {
+    const ownerProfileId = expectDefined(
+      profileWriter("alex").authenticatedUserProfile,
+      "editor",
+    ).profileId;
+    const recipient = expectDefined(profileWriter("alice").authenticatedUserProfile, "recipient");
+    const offerHandoff = async (suggestion?: string) => {
+      const job = await cron.add({ ...jobInput, enabled: true }, ownedBy("gateway-owner", source));
+      const expectedConfigRevision = resolveCronJobConfigRevision(job);
+      if (suggestion) {
+        await cron.recordReview(job.id, {
+          configRevision: expectedConfigRevision,
+          reviewedAtMs: Date.now(),
+          offer: { kind: "prompt", message: suggestion, reason: "Skip repeats" },
+        });
+      }
+      const reviewed = expectDefined(await cron.readJob(job.id), "reviewed job");
+      await rpc(admin, { id: job.id, patch: { ownerProfileId: recipient.profileId } });
+      return { reviewed, request: { id: job.id, expectedConfigRevision } };
+    };
+    const matching = await offerHandoff("New instructions");
+    const unreviewed = await offerHandoff();
+    const different = await offerHandoff("Other suggestion");
+    const { client: editor } = await recoveryFixture(stateDir, ownerProfileId, {
+      context,
+      trustedProxyUser: "alex@example.test",
+    });
+    editor.internal = {
+      ...editor.internal,
+      authenticatedControlUi: true,
+      operatorAccessAuthority: null,
+    };
+    const offered = await readJobs();
+    expect(offered.jobs.find((job) => job.id === matching.request.id)).toMatchObject({
+      enabled: true,
+      ownerProfileId: "gateway-owner",
+      pendingOwnerProfileId: recipient.profileId,
+      state: {
+        nextRunAtMs: matching.reviewed.state.nextRunAtMs,
+        review: { offer: { kind: "prompt", message: "New instructions" } },
+      },
+    });
+    const patch = { ownerProfileId, payload: { kind: "agentTurn", message: "New instructions" } };
+    const confirm = () => rpc(editor, { ...matching.request, patch });
+    vi.spyOn(cron, "readJob").mockResolvedValueOnce(matching.reviewed);
+    await expect(confirm()).rejects.toThrow("transfer offer is pending");
+    await expect(confirm()).rejects.toThrow("transfer offer is pending");
+    expect(await readJobs()).toEqual(offered);
+    for (const [{ request, reviewed }, edit] of [
+      [unreviewed, patch],
+      [different, patch],
+      [matching, { ...jobInput, enabled: true, ...patch }],
+    ] as const) {
+      await rpc(editor, { ...request, patch: edit });
+      const saved = (await readJobs()).jobs.find((job) => job.id === request.id);
+      expect(saved).toMatchObject({
+        ownerProfileId,
+        enabled: true,
+        payload: { message: "New instructions" },
+        operatorSource: { source: { snapshot: { profileId: ownerProfileId } } },
+        state: { nextRunAtMs: reviewed.state.nextRunAtMs },
+      });
+      expect(saved?.pendingOwnerProfileId).toBeUndefined();
+    }
+  });
+});
+
+it.each([false, true])(
+  "authorizes the saved owner's merged identity, but not another administrator's account (saved source: %s)",
+  async (savedSource) => {
+    await withSharedOwner(
+      async ({ cron, rpc, readJobs, stateDir, context, source: sharedSource }) => {
+        const former = expectDefined(profileWriter("former").authenticatedUserProfile, "former");
+        const current = expectDefined(profileWriter("alex").authenticatedUserProfile, "owner");
+        const source = savedSource
+          ? await recoveryFixture(stateDir, former.profileId, {
+              context,
+              trustedProxyUser: "former@example.test",
+            })
+          : undefined;
+        const job = await cron.add(
+          { ...jobInput, enabled: true },
+          source
+            ? ownedBy(former.profileId, {
+                version: 1,
+                kind: "gateway",
+                agentId: "main",
+                sourceRunId: "prior",
+                snapshot: source.snapshot,
+              })
+            : { createdActor: profileActor(former.profileId) },
+        );
+        if (savedSource) {
+          expect(job.operatorSource?.source.snapshot.profileId).toBe(former.profileId);
+        }
+        const independent = savedSource
+          ? await cron.add({ ...jobInput, enabled: true }, ownedBy(former.profileId, sharedSource))
+          : undefined;
+        await mergeCanonicalUserProfiles(former.profileId, current.profileId);
+        const apply = async (profileId: string, email: string, target = job) => {
+          const { client } = await recoveryFixture(stateDir, profileId, {
+            context,
+            trustedProxyUser: email,
+          });
+          client.internal = {
+            ...client.internal,
+            authenticatedControlUi: true,
+            operatorAccessAuthority: null,
+          };
+          return rpc(client, {
+            id: target.id,
+            expectedConfigRevision: resolveCronJobConfigRevision(target),
+            patch: { payload: { kind: "agentTurn", message: "New instructions" } },
+          });
+        };
+        const other = expectDefined(profileWriter("other").authenticatedUserProfile, "other");
+        await expect(apply(other.profileId, "other@example.test")).rejects.toThrow(
+          savedSource ? "original requester" : "signed-in owner",
+        );
+        if (independent) {
+          await expect(apply(current.profileId, "alex@example.test", independent)).rejects.toThrow(
+            "original requester",
+          );
+        }
+        await apply(current.profileId, "alex@example.test");
+        expect((await readJobs()).jobs.find((saved) => saved.id === job.id)).toMatchObject({
+          ownerProfileId: former.profileId,
+          payload: { message: "New instructions" },
+          operatorSource: { source: { snapshot: { profileId: current.profileId } } },
+        });
+      },
+    );
+  },
+);
 
 it("preserves the stored account and schedule until a Shared owner offer is accepted", async () => {
   await withSharedOwner(async ({ context, admin, rpc, call, readJobs }) => {

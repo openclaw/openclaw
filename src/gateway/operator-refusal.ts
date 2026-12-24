@@ -259,6 +259,7 @@ const automationEditMessages = {
     "This automation is paused because the owner’s sign-in ended. Ask the owner to review and save it again.",
   transfer:
     "This automation is paused until the new owner accepts it. Ask them to choose “Accept and use my account”.",
+  pendingTransfer: "This transfer offer is pending. Please wait for the recipient to accept it.",
   changed:
     "This automation changed after it was approved. Create a new one with the instructions you want.",
   device:
