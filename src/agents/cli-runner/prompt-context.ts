@@ -14,7 +14,6 @@ import { annotateInterSessionPromptText } from "../../sessions/input-provenance.
 import { settleCurrentReadPreparations } from "../../shared/current-read-authority.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
-import { prepareAutomationsPrompt } from "../automations-prompt.js";
 import { buildCliSessionDriftNote } from "../cli-session-drift.js";
 import { buildTemporalContextText } from "../date-time.js";
 import type { ResolvedPromptBuildHookResult } from "../embedded-agent-runner/run/attempt-prompt-helpers.js";
@@ -270,7 +269,6 @@ export async function prepareCliSystemPrompt({
   | "preparedRepoRoot"
   | "requesterProfileId"
   | "prepareSessionProjectGuidance"
-  | "automationsPrompt"
 > & {
   requester?: {
     operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -305,8 +303,8 @@ export async function prepareCliSystemPrompt({
       });
     }
   }
-  const [, preparedGitCoauthorPrompt, preparedTtsPreferences, automationsPrompt] =
-    await settleCurrentReadPreparations([
+  const [, preparedGitCoauthorPrompt, preparedTtsPreferences] = await settleCurrentReadPreparations(
+    [
       prepareActiveNodeContext(requesterProfileId),
       resolveSessionGitCoauthorPrompt({
         config: params.config,
@@ -315,12 +313,8 @@ export async function prepareCliSystemPrompt({
         ...(params.sessionId ? { sessionId: params.sessionId } : {}),
       }),
       params.preparedTtsPreferences ?? prepareTtsPreferences(),
-      prepareAutomationsPrompt({
-        chatType: params.runtimeChatType,
-        senderIsOwner: requester?.senderIsOwner,
-        profileId: requesterProfileId,
-      }),
-    ] as const);
+    ] as const,
+  );
   const runtimeCwd = params.cwd?.trim() || params.workspaceDir;
   return buildCliAgentSystemPrompt({
     ...params,
@@ -342,7 +336,6 @@ export async function prepareCliSystemPrompt({
     preparedModelRuntime,
     preparedGitCoauthorPrompt,
     preparedTtsPreferences,
-    automationsPrompt,
   });
 }
 

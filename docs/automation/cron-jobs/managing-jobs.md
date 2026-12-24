@@ -105,12 +105,12 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 
 - **Purpose.** When the agent creates an automation, it records in the job's **Description** why you want it and what would make it pointless. Each run sees that text.
 - **You change your mind.** Say so in any private chat. The agent there knows your active automations by name and Description. In the same reply it updates or turns off the one your message affects, and tells you.
-- **Groups.** Group chats never get this list.
-- **Several people on one OpenClaw.** Each person's private chats know only their own automations. The owner's chats know everyone's, and other administrators' chats also know the owner's. Someone you let write in one of your web chats can ask about your list there.
+- **Shared chats.** Group chats never get this list. A private chat stops getting it as soon as a second person writes in it.
+- **Several people on one OpenClaw.** Each person's private chats know only the automations that belong to them. Automations with no recorded owner show up only for the shared owner, not for people who sign in by name. If you sign in by name, [connect your chat accounts](/concepts/user-model#connect-your-own-channel-account) so that OpenClaw knows they are you.
 - **The goal is met.** The automation turns itself off after that run and tells you why. Ongoing work, such as a daily brief, keeps running. A quiet check does not count as finished.
 - **Turn it back on.** Ask the agent, or use **Automations**.
 
-The list is part of the chat's instructions. OpenClaw sends it once and again only when an automation is added, turned off, or gets a new name or Description. Chats that run on Codex, Copilot, or Gemini CLI do not get the list. Chats with a restricted tool list do not get it either.
+The list is part of the chat's instructions. OpenClaw sends it once and again only when an automation is added, turned off, or gets a new name or Description. Chats that run on Codex, Claude CLI, Copilot, or Gemini CLI do not get the list. Chats with a restricted tool list do not get it either.
 
 ### CLI management
 
