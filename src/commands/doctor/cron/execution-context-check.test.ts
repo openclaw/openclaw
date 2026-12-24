@@ -139,7 +139,15 @@ it("checks a transferred job's requester by its own role, not its creator's", as
 });
 
 const unverified = "Doctor could not verify it";
-it.each([
+it.each<
+  [
+    string,
+    OpenClawConfig,
+    { scopes?: string[]; proxy?: boolean; role?: string },
+    string,
+    string | null,
+  ]
+>([
   ["an admin", {}, {}, "profile-1", null],
   ["a writer", {}, { scopes: ["operator.write"] }, "profile-1", ownerTools],
   ["a demoted admin", roleConfig, {}, "profile-1", ownerTools],
@@ -153,13 +161,7 @@ it.each([
     "profile-1",
     null,
   ],
-] satisfies [
-  string,
-  OpenClawConfig,
-  { scopes?: string[]; proxy?: boolean; role?: string },
-  string,
-  string | null,
-][])("checks a job saved from %s sign-in", async (_name, cfg, signIn, ownerProfileId, expected) => {
+])("checks a job saved from %s sign-in", async (_name, cfg, signIn, ownerProfileId, expected) => {
   mocks.profiles = new Map([["profile-1", signIn.role ?? null]]);
   const { source, executionRevision } = createTestCronOperatorSource(PARENT);
   const snapshot = {
@@ -272,7 +274,7 @@ it.each([
     { gateway: { auth: { identityScopes: { "owner@example.test": ["operator.admin"] } } } },
     true,
   ],
-] as const)("checks an unlinked channel requester with %s", async (_name, cfg, unverified) => {
+] as const)("checks an unlinked channel requester with %s", async (_name, cfg, cannotVerify) => {
   mocks.jobs = [
     jobRow("channel", {
       toolsAllowProvenance: {
@@ -284,5 +286,5 @@ it.each([
   ];
   const text = await noteText(cfg as OpenClawConfig);
   expect(text).toContain(ownerTools);
-  expect(text?.includes("Doctor could not verify it")).toBe(unverified);
+  expect(text?.includes(unverified)).toBe(cannotVerify);
 });
