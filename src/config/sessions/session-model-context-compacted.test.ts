@@ -1255,7 +1255,24 @@ it("skips compacted history before the first reply after a compaction", () =>
             content: [{ type: "text", text: "Kept output" }],
           });
           compact("first-compaction", "kept-user");
-          message("answer", { ...source, model: "latest", content: "Done" });
+          message("parallel-calls", {
+            ...source,
+            model: "latest",
+            content: ["a", "b"].map((id) => ({
+              type: "toolCall",
+              id,
+              name: "read",
+              arguments: {},
+            })),
+          });
+          for (const toolCallId of ["a", "b"]) {
+            message(`result-${toolCallId}`, {
+              role: "toolResult",
+              toolCallId,
+              toolName: "read",
+              content: [{ type: "text", text: "Output" }],
+            });
+          }
           message("mirror", {
             role: "assistant",
             provider: "openclaw",
@@ -1280,9 +1297,13 @@ it("skips compacted history before the first reply after a compaction", () =>
     const actual = await readWorker({ scope, requests });
     const replay = (json: string) => {
       const { events } = JSON.parse(json);
+      const messages = events.filter((event: { type: string }) => event.type === "message");
+      const reply = messages.findLastIndex(
+        (event: { message: { model?: string } }) => event.message.model === "latest",
+      );
       return {
         context: buildSessionContext(events),
-        latest: events.findLast((event: { type: string }) => event.type === "message")?.id,
+        tail: messages.slice(reply).map((event: { id: string }) => event.id),
       };
     };
     const full = (request: (typeof requests)[number]) =>
@@ -1291,7 +1312,7 @@ it("skips compacted history before the first reply after a compaction", () =>
     expect(replay(actual[1]!.json)).toEqual(replay(full(requests[1]!)));
     expect(replay(actual[1]!.json)).toMatchObject({
       context: { thinkingLevel: "high", model: { provider: "openai", modelId: "latest" } },
-      latest: "mirror",
+      tail: ["parallel-calls", "result-a", "result-b", "mirror"],
     });
     expect(replay(actual[2]!.json)).toEqual(replay(full(requests[2]!)));
     expect(actual[2]!.json).toContain("Kept output");
