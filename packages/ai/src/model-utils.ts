@@ -12,6 +12,11 @@ import { resolveOpenAIModelReasoningEfforts } from "./providers/openai-reasoning
 import type { Api, Model, ModelThinkingLevel, Usage } from "./types.js";
 
 export function calculateCost<TApi extends Api>(model: Model<TApi>, usage: Usage): Usage["cost"] {
+  if (usage.cost.totalOrigin === "provider-billed") {
+    return usage.cost;
+  }
+  // A stream recalculates as tokens arrive, so an earlier status may no longer apply.
+  delete usage.cost.status;
   Object.assign(usage.cost, calculateUsageCost(usage, model.cost));
   return usage.cost;
 }
@@ -20,6 +25,7 @@ export function applyProviderReportedUsageCost(usage: Usage, reportedCost: unkno
   if (typeof reportedCost !== "number" || !Number.isFinite(reportedCost) || reportedCost < 0) {
     return;
   }
+  delete usage.cost.status;
   usage.cost.total = reportedCost;
   usage.cost.totalOrigin = "provider-billed";
 }

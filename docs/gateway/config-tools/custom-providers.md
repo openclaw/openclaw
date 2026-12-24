@@ -216,3 +216,15 @@ migration is needed.
 </AccordionGroup>
 
 Interactive custom-provider onboarding infers image input for known vision model IDs such as GPT-4o, Claude, Gemini, Qwen-VL, LLaVA, and Pixtral. It asks about image support when the ID is ambiguous, including Mistral Small 3.x, Llama 4, and Phi-4-multimodal. Non-interactive onboarding warns when it assumes text-only input for a new model with unknown image support. Pass `--custom-image-input` to declare image support or `--custom-text-input` to declare text-only input.
+
+### Model prices
+
+`cost` sets `input`, `output`, `cacheRead`, and `cacheWrite` prices in USD per million tokens. A price of `0` means free. If you do not know a price, list its name in `unpriced`:
+
+```json5
+cost: { input: 0.8, output: 3.1, cacheRead: 0.05, cacheWrite: 0, unpriced: ["cacheWrite"] }
+```
+
+Tokens with an unknown price are still counted, but usage reports mark the total as partial or unpriced.
+
+When you override a model from a provider's catalog, each price you set, including `0`, replaces the catalog's unknown price. Prices you leave out stay unknown. `tieredPricing` sets all four prices, so it replaces every unknown price from the catalog.
