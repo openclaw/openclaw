@@ -9,7 +9,13 @@ import {
   type SqliteDatabaseAdmissionKey,
 } from "../infra/sqlite-database-admission.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
-import { migrateSqliteSchemaToStrict } from "../infra/sqlite-strict.js";
+import {
+  createSqliteTextRoundTripCheck,
+  migrateSqliteSchemaToStrictInTransaction,
+  withSqliteForeignKeysDisabled,
+} from "../infra/sqlite-strict.js";
+import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { readSqliteUserVersion, writeSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import {
   configureSqliteConnectionPragmas,
   registerSqliteCacheExitClose,
@@ -87,6 +93,37 @@ const DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS capture_events_flow_idx ON capture_events(flow_id, ts);
 `;
 
+// Sessions and events share an identity. Flow IDs and payload references
+// have their own namespaces, so equal bytes across them do not conflict.
+const LEGACY_CAPTURE_IDS_SQL = `
+  WITH ids(kind, original) AS (
+    SELECT 'session', id FROM capture_sessions
+    UNION ALL SELECT 'session', session_id FROM capture_events
+    UNION ALL SELECT 'flow', flow_id FROM capture_events
+    UNION ALL SELECT 'blob', data_blob_id FROM capture_events WHERE data_blob_id IS NOT NULL
+  ), converted AS (
+    SELECT DISTINCT kind FROM ids WHERE original IS DISTINCT FROM CAST(original AS TEXT)
+  )
+  SELECT kind, CAST(original AS BLOB) AS bytes, count(DISTINCT original COLLATE BINARY) AS variants
+  FROM ids WHERE kind IN (SELECT kind FROM converted)
+  GROUP BY kind, bytes
+`;
+
+function assertLegacyCaptureIds(db: DatabaseSync) {
+  // An event without a session must stay unassociated, even if only one table
+  // needs conversion. Check the full namespace before replacing either table.
+  const roundTrips = createSqliteTextRoundTripCheck(db);
+  for (const { kind, bytes, variants } of db.prepare(LEGACY_CAPTURE_IDS_SQL).iterate()) {
+    const conflict = Number(variants) > 1;
+    if (conflict || !roundTrips(bytes)) {
+      throw new Error(
+        "Stopped the legacy capture migration to preserve event associations. " +
+          `Check a copy of the database for ${conflict ? "conflicting" : "invalid text in"} ${String(kind)} IDs before retrying.`,
+      );
+    }
+  }
+}
+
 function isInMemoryDatabasePath(dbPath: string): boolean {
   if (dbPath === ":memory:") {
     return true;
@@ -119,6 +156,41 @@ function hardenLegacyDatabaseFiles(dbPath: string): void {
   }
 }
 
+function ensureLegacyCaptureSchema(db: DatabaseSync, databaseLabel: string) {
+  function isCurrent() {
+    const schemaVersion = readSqliteUserVersion(db);
+    if (schemaVersion > DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION) {
+      throw new Error(
+        `Legacy debug proxy capture database uses newer schema version ${schemaVersion}; this build supports ${DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION}`,
+      );
+    }
+    return schemaVersion === DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION;
+  }
+  if (isCurrent()) {
+    db.exec(DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL);
+    return;
+  }
+
+  withSqliteForeignKeysDisabled(db, () =>
+    runSqliteImmediateTransactionSync(
+      db,
+      () => {
+        // Another opener may have upgraded the file while we waited for the writer.
+        if (isCurrent()) {
+          return;
+        }
+        db.exec(DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL);
+        assertLegacyCaptureIds(db);
+        migrateSqliteSchemaToStrictInTransaction(db, DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL, {
+          databaseLabel,
+        });
+        writeSqliteUserVersion(db, DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION);
+      },
+      { databaseLabel, busyTimeoutMs: 5000, operationLabel: "sqlite.strict-schema-migration" },
+    ),
+  );
+}
+
 function openPathBasedDebugProxyCaptureStore(
   dbPath: string,
   blobDir: string,
@@ -146,22 +218,7 @@ function openPathBasedDebugProxyCaptureStore(
       foreignKeys: true,
     });
     if (!getSqliteDatabaseAdmission(db, legacySchemaAdmission)) {
-      const versionRow = db.prepare("PRAGMA user_version").get() as
-        | { user_version?: unknown }
-        | undefined;
-      const schemaVersion = Number(versionRow?.user_version ?? 0);
-      if (schemaVersion > DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION) {
-        throw new Error(
-          `Legacy debug proxy capture database uses newer schema version ${schemaVersion}; this build supports ${DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION}`,
-        );
-      }
-      db.exec(DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL);
-      if (schemaVersion < DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION) {
-        migrateSqliteSchemaToStrict(db, DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_SQL, {
-          databaseLabel: fileBackedPath ?? dbPath,
-        });
-        db.exec(`PRAGMA user_version = ${DEBUG_PROXY_CAPTURE_LEGACY_SCHEMA_VERSION};`);
-      }
+      ensureLegacyCaptureSchema(db, fileBackedPath ?? dbPath);
       publishSqliteDatabaseAdmission(db, legacySchemaAdmission, true);
     }
     if (fileBackedPath) {

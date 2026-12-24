@@ -475,6 +475,116 @@ describe("DebugProxyCaptureStore", () => {
     },
   );
 
+  it.each([7, 8, null])("keeps distinct event groups with retained session start %s", (kept) => {
+    const { dbPath, blobDir } = createLegacyCapture([Buffer.from("a"), "a"]);
+    {
+      using legacy = openNodeSqliteDatabase(dbPath);
+      legacy.prepare("DELETE FROM capture_sessions WHERE started_at IS NOT ?").run(kept);
+    }
+    expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(
+      /Check a copy.*conflicting session IDs/u,
+    );
+    using db = openNodeSqliteDatabase(dbPath);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+    expect(
+      db
+        .prepare(`
+          SELECT typeof(e.session_id) AS storage, hex(e.session_id) AS bytes, e.flow_id, s.started_at
+          FROM capture_events AS e LEFT JOIN capture_sessions AS s ON e.session_id = s.id
+          ORDER BY e.id
+        `)
+        .all(),
+    ).toEqual([
+      { storage: "blob", bytes: "61", flow_id: "flow-0", started_at: kept === 7 ? 7 : null },
+      { storage: "text", bytes: "61", flow_id: "flow-1", started_at: kept === 8 ? 8 : null },
+    ]);
+  });
+
+  it.each(["session", "event"])(
+    "checks malformed native text on the %s side of a split ID",
+    (side) => {
+      const { dbPath, blobDir } = createLegacyCapture(["legacy"]);
+      const session = side === "session";
+      {
+        using legacy = openNodeSqliteDatabase(dbPath);
+        legacy.exec(`
+          UPDATE capture_sessions SET id = ${session ? "CAST(X'80' AS TEXT)" : "X'EFBFBD'"};
+          UPDATE capture_events SET session_id = ${session ? "X'EFBFBD'" : "CAST(X'80' AS TEXT)"};
+        `);
+      }
+      expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(
+        /Check a copy.*invalid text/u,
+      );
+      using db = openNodeSqliteDatabase(dbPath);
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+      expect(
+        db
+          .prepare(`
+            SELECT hex(s.id) AS session, hex(e.session_id) AS event, s.id = e.session_id AS joined
+            FROM capture_sessions AS s CROSS JOIN capture_events AS e
+          `)
+          .get(),
+      ).toEqual({
+        session: session ? "80" : "EFBFBD",
+        event: session ? "EFBFBD" : "80",
+        joined: 0,
+      });
+    },
+  );
+
+  it("refuses to attach an orphan to a session with the same bytes", () => {
+    const { dbPath, blobDir } = createLegacyCapture([Buffer.from("a")]);
+    {
+      using legacy = openNodeSqliteDatabase(dbPath);
+      legacy.exec("UPDATE capture_events SET session_id = 'a'");
+    }
+    expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(/conflicting session IDs/u);
+    using db = openNodeSqliteDatabase(dbPath);
+    expect(
+      db
+        .prepare(
+          "SELECT count(*) AS joined FROM capture_events AS e JOIN capture_sessions AS s ON s.id = e.session_id",
+        )
+        .get(),
+    ).toEqual({ joined: 0 });
+  });
+
+  it.each(["flow", "blob"] as const)(
+    "rejects ambiguous %s references during capture migration",
+    (kind) => {
+      const { dbPath, blobDir } = createLegacyCapture(["first", "second"]);
+      const column = kind === "flow" ? "flow_id" : "data_blob_id";
+      {
+        using legacy = openNodeSqliteDatabase(dbPath);
+        legacy.exec(
+          `UPDATE capture_events SET ${column} = CASE id WHEN 1 THEN CAST('a' AS BLOB) ELSE 'a' END`,
+        );
+      }
+      expect(() => getDebugProxyCaptureStore(dbPath, blobDir)).toThrow(`conflicting ${kind} IDs`);
+      using db = openNodeSqliteDatabase(dbPath);
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 0 });
+      expect(
+        db.prepare(`SELECT typeof(${column}) AS storage FROM capture_events ORDER BY id`).all(),
+      ).toEqual([{ storage: "blob" }, { storage: "text" }]);
+    },
+  );
+
+  it("allows repeated keys and keeps unassociated events after migration", () => {
+    const { dbPath, blobDir } = createLegacyCapture([Buffer.from("a"), "other"]);
+    {
+      using legacy = openNodeSqliteDatabase(dbPath);
+      legacy.exec(`
+        DELETE FROM capture_sessions WHERE started_at = 8;
+        UPDATE capture_events SET flow_id = 'a', data_blob_id = 'a';
+      `);
+    }
+    const store = getDebugProxyCaptureStore(dbPath, blobDir);
+    expect(store.listSessions()).toMatchObject([{ id: "a", eventCount: 1 }]);
+    expect(store.getSessionEvents("other")).toMatchObject([{ flowId: "a", dataBlobId: "a" }]);
+    expect(store.deleteSessions(["a"])).toEqual({ sessions: 1, events: 1, blobs: 0 });
+    expect(store.getSessionEvents("other")).toHaveLength(1);
+  });
+
   it.each([
     ["path", "deleteSessions", "capture_sessions"],
     ["path", "purgeAll", "capture_sessions"],
