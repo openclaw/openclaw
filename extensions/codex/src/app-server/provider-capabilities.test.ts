@@ -317,11 +317,12 @@ describe("usesCodexDirectToolEndpoint", () => {
     ).resolves.toBe(false);
   });
   it.each([
-    { config: { model_catalog_json: "/managed/models.json" } },
-    { config: { openai_base_url: "" } },
-    { config: { features: { respect_system_proxy: true } } },
-    { config: {}, env: { CODEX_CA_CERTIFICATE: "/managed/ca.pem" } },
-  ])("keeps tools direct for catalog overrides (%j)", async ({ config: override, env }) => {
+    { config: { model_catalog_json: "/managed/models.json" }, direct: true },
+    { config: { openai_base_url: "" }, direct: true },
+    { config: { features: { respect_system_proxy: true } }, direct: true },
+    { config: {}, env: { CODEX_CA_CERTIFICATE: "/managed/ca.pem" }, direct: true },
+    { config: { code_mode: { heartbeat_interval_s: 30 } }, direct: false },
+  ])("checks catalog overrides (%j)", async ({ config: override, env, direct }) => {
     const rpc = vi.fn().mockResolvedValue({ config: override, origins: {} });
     await expect(
       usesCodexDirectToolEndpoint({
@@ -331,7 +332,7 @@ describe("usesCodexDirectToolEndpoint", () => {
         cwd: "/fixture",
         request: rpc,
       }),
-    ).resolves.toBe(true);
+    ).resolves.toBe(direct);
   });
   it("keeps a warm client direct after removing its custom catalog", async () => {
     const harness = createClientHarness();
