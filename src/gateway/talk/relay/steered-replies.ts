@@ -5,9 +5,12 @@ import {
   buildAlreadyDeliveredToolResult,
   submitForcedTalkRealtimeRelayToolResult,
 } from "./forced-consults.js";
+import { submitTalkRealtimeRelayToolResult } from "./operations.js";
+import { reportToolResultFailure, suppressedToolResultOptions } from "./provider-results.js";
 import { relaySessions, type RelaySession } from "./state.js";
 
-const streamedRuns = new WeakMap<RelaySession, Map<string, (text: string) => void>>();
+type PrepareAcknowledgment = () => (text: string) => void;
+const streamedRuns = new WeakMap<RelaySession, Map<string, PrepareAcknowledgment>>();
 
 export function streamSteeredRelayReplies(
   session: RelaySession,
@@ -22,10 +25,11 @@ export function streamSteeredRelayReplies(
   }
   const existing = streamedRuns.get(session)?.get(target.runId);
   if (existing) {
-    return existing;
+    return existing();
   }
+  const run = session.activeAgentRuns.get(target.runId);
   const slot = [...session.activeAgentToolCalls].find(
-    ([, registration]) => registration.run.runId === target.runId && registration.isCurrent(),
+    ([, registration]) => registration.run === run && registration.isCurrent(),
   );
   const forced =
     slot && session.harness.forcedConsults.handles().find((handle) => handle.id === slot[0]);
@@ -35,34 +39,40 @@ export function streamSteeredRelayReplies(
   const registration = slot[1];
   const signal = target.signal;
   const epoch = session.toolResultEpoch;
+  const current = () =>
+    !signal.aborted &&
+    session.toolResultEpoch === epoch &&
+    relaySessions.get(session.id) === session;
+  let replies = 0;
   let unsubscribe = () => {};
   const stop = () => {
     unsubscribe();
     signal.removeEventListener("abort", stop);
   };
-  const deliver = (text: string) => {
-    if (
-      !text.trim() ||
-      !registration.isCurrent("completion") ||
-      signal.aborted ||
-      session.toolResultEpoch !== epoch ||
-      relaySessions.get(session.id) !== session
-    ) {
+  const fail = () => reportToolResultFailure(session, epoch);
+  const deliver = (text: string, acknowledgment = false) => {
+    if (!text.trim() || !registration.isCurrent("completion") || !current()) {
       return;
     }
-    const fail = () => session.failSession("Talk could not deliver the reply. Please reconnect.");
+    if (!acknowledgment) {
+      replies += 1;
+    }
     try {
       const sent = submitForcedTalkRealtimeRelayToolResult(session, forced, {
         result: { result: text },
         options: { willContinue: true },
       });
-      void Promise.resolve(sent).catch(fail);
+      void sent?.catch(fail);
     } catch {
       fail();
     }
   };
-  const runs = streamedRuns.get(session) ?? new Map<string, (text: string) => void>();
-  runs.set(target.runId, deliver);
+  const prepareAcknowledgment: PrepareAcknowledgment = () => {
+    const before = replies;
+    return (text) => (replies === before ? deliver(text, true) : undefined);
+  };
+  const runs = streamedRuns.get(session) ?? new Map<string, PrepareAcknowledgment>();
+  runs.set(target.runId, prepareAcknowledgment);
   streamedRuns.set(session, runs);
   let cursor: { itemId?: string; text: string; start: number } | undefined;
   const flush = () => {
@@ -76,9 +86,7 @@ export function streamSteeredRelayReplies(
     if (
       !registration.isCurrent() ||
       !target.isCurrent() ||
-      signal.aborted ||
-      session.toolResultEpoch !== epoch ||
-      relaySessions.get(session.id) !== session ||
+      !current() ||
       (event.stream === "lifecycle" && (event.data.phase === "end" || event.data.phase === "error"))
     ) {
       stop();
@@ -130,35 +138,38 @@ export function streamSteeredRelayReplies(
     }
   });
   signal.addEventListener("abort", stop, { once: true });
-  return deliver;
+  return prepareAcknowledgment();
 }
 
 export async function settleSteeredRelayConsult(runId: string, targetRunId: string): Promise<void> {
   const source = resolveClientVoiceRunBinding(runId);
   const target = resolveClientVoiceRunBinding(targetRunId);
+  const binding = source ?? target;
+  const session = binding && relaySessions.get(binding.voiceSessionId);
   if (
-    source &&
-    target &&
-    (source.voiceSessionId !== target.voiceSessionId ||
-      source.agentId !== target.agentId ||
-      source.sessionKey !== target.sessionKey)
+    !session ||
+    !streamedRuns.get(session)?.has(targetRunId) ||
+    (source &&
+      target &&
+      (session !== relaySessions.get(target.voiceSessionId) ||
+        source.agentId !== target.agentId ||
+        source.sessionKey !== target.sessionKey))
   ) {
     return;
   }
-  const binding = source ?? target;
-  const session = binding && relaySessions.get(binding.voiceSessionId);
-  if (!session || !streamedRuns.get(session)?.has(targetRunId)) {
-    return;
-  }
+  const run = session.activeAgentRuns.get(runId);
   const slot = [...session.activeAgentToolCalls].find(
-    ([, registration]) => registration.run.runId === runId && registration.isCurrent("completion"),
+    ([, registration]) => registration.run === run && registration.isCurrent("completion"),
   );
   const forced =
     slot && session.harness.forcedConsults.handles().find((handle) => handle.id === slot[0]);
-  if (forced) {
-    await submitForcedTalkRealtimeRelayToolResult(session, forced, {
+  if (slot) {
+    await submitTalkRealtimeRelayToolResult({
+      relaySessionId: session.id,
+      connId: session.connId,
+      callId: slot[0],
       result: buildAlreadyDeliveredToolResult(),
-      options: { suppressResponse: true },
+      options: forced ? { suppressResponse: true } : suppressedToolResultOptions(session),
     });
   }
 }

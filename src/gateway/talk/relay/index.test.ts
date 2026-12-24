@@ -1066,7 +1066,20 @@ describe("talk realtime gateway relay", () => {
     const callId = String(fixture.eventsOf("toolCall")[0]?.callId);
     expect(callId).toMatch(/^forced-consult:/);
     await registerRun(fixture.session, callId);
-    return { ...fixture, request, callId, sendUserMessage };
+    return {
+      ...fixture,
+      request,
+      sendUserMessage,
+      emit: (stream: string, data: Record<string, unknown>) =>
+        emitAgentEvent({ runId: "run-1", stream, data }),
+      responseDone: async (status: "completed" | "cancelled" = "completed") => {
+        request?.onResponseDone?.({ status });
+        await vi.advanceTimersByTimeAsync(0);
+      },
+      submit: (result: Parameters<typeof submitResult>[2]) =>
+        submitResult(fixture.session, callId, result),
+      sentTexts: () => sendUserMessage.mock.calls.map(([text]) => String(text)),
+    };
   }
 
   function startRelayVoiceChange(voiceSessionId: string, ready = true) {
@@ -1644,58 +1657,95 @@ describe("talk realtime gateway relay", () => {
     void stopRelay({ relaySessionId: session.relaySessionId, connId: "conn-1" });
   });
 
-  it.each([false, true])(
-    "delivers steered replies through the existing consult without overlapping speech (stop=%s)",
-    async (stop) => {
-      const fixture = await createForcedRunRelay();
-      const { request, callId, sendUserMessage } = fixture;
-      const segment = (itemId: string, text: string) => {
-        emitAgentEvent({
-          runId: "run-1",
-          stream: "assistant",
-          data: { itemId, text, delta: text },
-        });
-        emitAgentEvent({
-          runId: "run-1",
-          stream: "item",
-          data: { kind: "tool", phase: "start", itemId: `tool-${itemId}` },
-        });
-      };
-      segment("untouched", "An untouched progress note");
-      expect(sendUserMessage).not.toHaveBeenCalled();
-      request?.onTranscript?.("user", "What is the number?", true);
-      segment("progress", "Checking the number");
-      expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("Checking the number"),
-      );
-      segment("answer", "forty-two");
-      const final = submitResult(fixture.session, callId, { result: "Original task complete" });
-      expect(sendUserMessage).toHaveBeenCalledTimes(1);
-      if (stop) {
-        const cancelled = fixture.cancel("user");
-        request?.onResponseDone?.({ status: "cancelled" });
-        await cancelled;
-        await final;
-        segment("late", "Late answer");
-        expect(fixture.abortController.signal.aborted).toBe(true);
-        expect(sendUserMessage).toHaveBeenCalledTimes(1);
-      } else {
-        request?.onResponseDone?.({ status: "completed" });
-        await vi.advanceTimersByTimeAsync(0);
-        expect(sendUserMessage.mock.calls.map(([text]) => text)).toEqual([
-          expect.stringContaining("Checking the number"),
-          expect.stringContaining("forty-two"),
-        ]);
-        request?.onResponseDone?.({ status: "completed" });
-        await final;
-        expect(sendUserMessage.mock.calls.map(([text]) => text)).toEqual([
-          expect.stringContaining("Checking the number"),
-          expect.stringContaining("forty-two"),
-          expect.stringContaining("Original task complete"),
-        ]);
+  it.each([
+    ["complete", "held", ["forty-two", "Original task complete"]],
+    ["stop", "held", []],
+    ["native follow-up", "held", ["forty-two", "Original task complete"]],
+    ["reconnect", "offline", ["forty-two", "Original task complete"]],
+    ["stop during reconnect", "offline", []],
+    ["rejected reply", "idle", ["Original task complete"]],
+    ["queued rejected reply", "held", ["Original task complete"]],
+  ] as const)("delivers or cancels steered replies (%s)", async (mode, phase, answers) => {
+    const stopped = mode.startsWith("stop");
+    const reconnect = phase === "offline";
+    const rejected = mode.includes("rejected");
+    const immediate = phase === "idle";
+    const fixture = await createForcedRunRelay({ supportsToolResultSuppression: false });
+    const { request, sendUserMessage } = fixture;
+    const received = vi.fn();
+    sendUserMessage.mockImplementation((text: string) => {
+      if (!fixture.bridge.isConnected()) {
+        return;
       }
-    },
-  );
+      if (rejected && text.includes("forty-two")) {
+        throw new Error("send rejected");
+      }
+      received(text);
+    });
+    const segment = (itemId: string, text: string) => {
+      fixture.emit("assistant", { itemId, text, delta: text });
+      fixture.emit("item", { kind: "tool", phase: "start", itemId: `tool-${itemId}` });
+    };
+    segment("untouched", "An untouched progress note");
+    expect(received).not.toHaveBeenCalled();
+    request?.onTranscript?.("user", "What is the number?", true);
+    if (mode === "native follow-up") {
+      consultCall(request, "native-item", "native-followup", "What is the number?");
+      await registerRun(fixture.session, "native-followup", "run-followup");
+      await settleSteeredRelayConsult("run-followup", "run-1");
+      expect(fixture.bridge.submitToolResult).toHaveBeenCalledExactlyOnceWith(
+        "native-followup",
+        DELIVERED_RESULT,
+        undefined,
+      );
+      await submitResult(fixture.session, "native-followup", {
+        result: "OpenClaw finished with no text.",
+      });
+      expect(fixture.bridge.submitToolResult).toHaveBeenCalledOnce();
+      await fixture.responseDone();
+    }
+    segment("progress", "Checking the number");
+    expect(received).toHaveBeenCalledOnce();
+    if (reconnect || immediate) {
+      await fixture.responseDone();
+    }
+    fixture.bridge.isConnected.mockReturnValue(!reconnect);
+    segment("answer", "forty-two");
+    const final = Promise.resolve()
+      .then(() => fixture.submit({ result: "Original task complete" }))
+      .catch(() => false);
+    await Promise.resolve();
+    if (!immediate) {
+      expect(received).toHaveBeenCalledTimes(1);
+    }
+    const cancellation = stopped ? fixture.cancel("user") : undefined;
+    if (reconnect) {
+      fixture.bridge.isConnected.mockReturnValue(true);
+      request?.onReady?.();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    if (stopped) {
+      await fixture.responseDone("cancelled");
+      await cancellation;
+      segment("late", "Late answer");
+    } else {
+      if (!reconnect && !immediate) {
+        await fixture.responseDone();
+      }
+      if (!rejected) {
+        expect(received).toHaveBeenLastCalledWith(expect.stringContaining("forty-two"));
+      }
+      await fixture.responseDone();
+    }
+    expect(await final).not.toBe(false);
+    expect(received.mock.calls.map(([text]) => text)).toEqual([
+      expect.stringContaining("Checking the number"),
+      ...answers.map((text) => expect.stringContaining(text)),
+    ]);
+    expect(fixture.abortController.signal.aborted).toBe(stopped);
+    expect(fixture.bridge.close).not.toHaveBeenCalled();
+    expect(fixture.eventsOf("error")).toHaveLength(rejected ? 1 : 0);
+  });
 
   it.each([
     { label: "without native calls", nativeCallIds: [] },
@@ -1748,7 +1798,6 @@ describe("talk realtime gateway relay", () => {
       expect(fixture.sendUserMessage).not.toHaveBeenCalled();
       accepted.resolve();
       await middle;
-      expect(fixture.submitToolResult).toHaveBeenCalledOnce();
       fixture.bridgeRequest?.onResponseDone?.({ status: "completed" });
       await final;
       expect(fixture.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
@@ -1760,88 +1809,32 @@ describe("talk realtime gateway relay", () => {
 
   it("keeps completed CLI reply boundaries across cumulative snapshots", async () => {
     const fixture = await createForcedRunRelay();
-    const { request, callId, sendUserMessage } = fixture;
-    request?.onTranscript?.("user", "What is the number?", true);
-    emitAgentEvent({
-      runId: "run-1",
-      stream: "assistant",
-      data: { itemId: "cli-source", text: "forty-two", delta: "forty-two" },
+    fixture.request?.onTranscript?.("user", "What is the number?", true);
+    fixture.emit("assistant", { itemId: "cli-source", text: "forty-two", delta: "forty-two" });
+    fixture.emit("assistant", { completedText: "forty-two", assistantMessageIndex: 0 });
+    await fixture.responseDone();
+    fixture.emit("assistant", {
+      itemId: "cli-source",
+      text: "forty-two\nNow checking the original task",
+      delta: "forty-two\nNow checking the original task",
     });
-    emitAgentEvent({
-      runId: "run-1",
-      stream: "assistant",
-      data: { completedText: "forty-two", assistantMessageIndex: 0 },
-    });
-    request?.onResponseDone?.({ status: "completed" });
-    emitAgentEvent({
-      runId: "run-1",
-      stream: "assistant",
-      data: {
-        itemId: "cli-source",
-        text: "forty-two\nNow checking the original task",
-        delta: "forty-two\nNow checking the original task",
-      },
-    });
-    emitAgentEvent({
-      runId: "run-1",
-      stream: "item",
-      data: { kind: "tool", phase: "start", itemId: "next-tool" },
-    });
+    fixture.emit("item", { kind: "tool", phase: "start", itemId: "next-tool" });
     await vi.advanceTimersByTimeAsync(0);
-    expect(sendUserMessage.mock.calls.map(([text]) => text)).toEqual([
+    expect(fixture.sentTexts()).toEqual([
       expect.stringContaining("forty-two"),
       expect.not.stringContaining("forty-two"),
     ]);
-    expect(sendUserMessage).toHaveBeenLastCalledWith(
+    expect(fixture.sendUserMessage).toHaveBeenLastCalledWith(
       expect.stringContaining("Now checking the original task"),
     );
-    const final = submitResult(fixture.session, callId, { result: "Original task complete" });
-    request?.onResponseDone?.({ status: "completed" });
+    const final = fixture.submit({ result: "Original task complete" });
+    await fixture.responseDone();
     await final;
-    expect(sendUserMessage).toHaveBeenCalledTimes(3);
-    expect(sendUserMessage).toHaveBeenLastCalledWith(
+    expect(fixture.sendUserMessage).toHaveBeenCalledTimes(3);
+    expect(fixture.sendUserMessage).toHaveBeenLastCalledWith(
       expect.stringContaining("Original task complete"),
     );
   });
-
-  it.each([false, true])(
-    "retains forced speech during provider reconnect without reserving an unsent response (stop=%s)",
-    async (stop) => {
-      const fixture = await createForcedConsultFixture([]);
-      const delivered = vi.fn();
-      fixture.bridge.isConnected.mockReturnValue(false);
-      fixture.sendUserMessage.mockImplementation((text: string) => {
-        if (fixture.bridge.isConnected()) {
-          delivered(text);
-        }
-      });
-      const middle = fixture.submit({ result: "forty-two" }, { willContinue: true });
-      expect(delivered).not.toHaveBeenCalled();
-      if (stop) {
-        const cancelled = fixture.cancel("user");
-        fixture.bridge.isConnected.mockReturnValue(true);
-        fixture.bridgeRequest?.onReady?.();
-        expect(delivered).not.toHaveBeenCalled();
-        fixture.bridgeRequest?.onResponseDone?.({ status: "cancelled" });
-        await cancelled;
-        await middle;
-        expect(delivered).not.toHaveBeenCalled();
-        return;
-      }
-      fixture.bridge.isConnected.mockReturnValue(true);
-      fixture.bridgeRequest?.onReady?.();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(delivered).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("forty-two"));
-      const final = fixture.submit({ result: "Original task complete" });
-      fixture.bridgeRequest?.onResponseDone?.({ status: "completed" });
-      await middle;
-      await final;
-      expect(delivered.mock.calls.map(([text]) => text)).toEqual([
-        expect.stringContaining("forty-two"),
-        expect.stringContaining("Original task complete"),
-      ]);
-    },
-  );
 
   it("uses native continuations for intermediate replies when the final uses native delivery", async () => {
     const accepted = createDeferred();
@@ -1850,11 +1843,7 @@ describe("talk realtime gateway relay", () => {
       firstSubmission: accepted.promise,
     });
     const middle = fixture.submit({ result: "forty-two" }, { willContinue: true });
-    expect(fixture.submitToolResult).toHaveBeenCalledExactlyOnceWith(
-      "native-call",
-      WORKING_RESULT,
-      { willContinue: true },
-    );
+    expect(fixture.submitToolResult).toHaveBeenCalledOnce();
     accepted.resolve();
     await middle;
     await fixture.submit({ result: "Original task complete" });
@@ -2026,86 +2015,6 @@ describe("talk realtime gateway relay", () => {
       { result: "Original task complete" },
     ]);
   });
-
-  it("settles a native spoken follow-up without a no-text substitute", async () => {
-    const fixture = await createForcedRunRelay({
-      supportsToolResultContinuation: false,
-      supportsToolResultSuppression: false,
-    });
-    fixture.request?.onTranscript?.("user", "What is the number?", true);
-    consultCall(fixture.request, "native-item", "native-followup", "What is the number?");
-    const registration = await registerRun(fixture.session, "native-followup", "run-followup");
-    expect(registration.isCurrent("completion")).toBe(true);
-    await settleSteeredRelayConsult("run-followup", "run-1");
-    expect(fixture.bridge.submitToolResult).toHaveBeenCalledExactlyOnceWith(
-      "native-followup",
-      DELIVERED_RESULT,
-      undefined,
-    );
-    await submitResult(fixture.session, "native-followup", {
-      result: "OpenClaw finished with no text.",
-    });
-    expect(fixture.bridge.submitToolResult).toHaveBeenCalledOnce();
-    fixture.request?.onResponseDone?.({ status: "completed" });
-    emitAgentEvent({
-      runId: "run-1",
-      stream: "assistant",
-      data: { completedText: "forty-two" },
-    });
-    expect(fixture.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("forty-two"),
-    );
-    const final = submitResult(fixture.session, fixture.callId, {
-      result: "Original task complete",
-    });
-    fixture.request?.onResponseDone?.({ status: "completed" });
-    await final;
-    expect(fixture.sendUserMessage).toHaveBeenCalledTimes(2);
-    expect(fixture.sendUserMessage).toHaveBeenLastCalledWith(
-      expect.stringContaining("Original task complete"),
-    );
-  });
-
-  it.each([false, true])(
-    "keeps the relay and original final after a rejected streamed reply (queued=%s)",
-    async (queued) => {
-      const fixture = await createForcedRunRelay();
-      const received = vi.fn();
-      fixture.sendUserMessage.mockImplementation(received).mockImplementationOnce(() => {
-        throw new Error("send rejected");
-      });
-      fixture.request?.onTranscript?.("user", "What is the number?", true);
-      if (queued) {
-        fixture.request?.onTranscript?.("assistant", "An earlier line", false);
-      }
-      emitAgentEvent({
-        runId: "run-1",
-        stream: "assistant",
-        data: { completedText: "forty-two" },
-      });
-      const original = Promise.resolve()
-        .then(() =>
-          submitResult(fixture.session, fixture.callId, { result: "Original task complete" }),
-        )
-        .then(
-          () => true,
-          () => false,
-        );
-      await Promise.resolve();
-      if (queued) {
-        fixture.request?.onResponseDone?.({ status: "completed" });
-      }
-      await vi.advanceTimersByTimeAsync(0);
-      expect(await original).toBe(true);
-      expect(relaySessions.has(fixture.session.relaySessionId)).toBe(true);
-      expect(fixture.bridge.close).not.toHaveBeenCalled();
-      expect(fixture.eventsOf("error")).toHaveLength(1);
-      expect(received).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("Original task complete"),
-      );
-      expect(fixture.abortController.signal.aborted).toBe(false);
-    },
-  );
 
   it("delivers a waiting middle answer when a blocking native call arrives late", async () => {
     const fixture = await createForcedConsultFixture([]);

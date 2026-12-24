@@ -137,7 +137,7 @@ export class TalkRealtimeRelayOutputOwnership {
   }
 
   submitWhenIdle(
-    send: () => void | Promise<void>,
+    send: () => void,
     isCurrent: () => boolean,
     isReady: () => boolean,
   ): void | Promise<void> {
@@ -151,16 +151,13 @@ export class TalkRealtimeRelayOutputOwnership {
     }
     const drain = createDeferredCore();
     this.drain = drain;
-    const failed = (error: unknown): never => {
+    try {
+      send();
+    } catch (error) {
       if (this.drain === drain) {
         this.resolveDrain();
       }
       throw error;
-    };
-    try {
-      return send()?.catch(failed);
-    } catch (error) {
-      return failed(error);
     }
   }
 

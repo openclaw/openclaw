@@ -13,6 +13,7 @@ import {
   broadcastToolResultToOwner,
   clearRelayAgentToolCall,
   completeAfterToolResultSubmissions,
+  reportToolResultFailure,
   submitFinalProviderToolResult,
   suppressedToolResultOptions,
   trackToolResultCompletion,
@@ -319,7 +320,7 @@ function sendForcedSpeech(
       () => session.bridge.bridge.isConnected(),
     );
   const pending = session.pendingWorkingToolResults.get(callId);
-  return pending ? pending.then(send) : send();
+  return pending ? pending.then(send, send) : send();
 }
 
 export function submitForcedTalkRealtimeRelayToolResult(
@@ -377,6 +378,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
   const suppressResponse = params.options?.suppressResponse === true;
   const final = params.options?.willContinue !== true;
   if (!final) {
+    const epoch = session.toolResultEpoch;
     const pendingSpeech = session.pendingWorkingToolResults.get(callId);
     const working = asOptionalRecord(params.result)?.status === "working";
     const text = readSpeakableRealtimeVoiceToolResult(params.result, {
@@ -404,7 +406,6 @@ export function submitForcedTalkRealtimeRelayToolResult(
                   result: params.result,
                 });
               }
-              const epoch = session.toolResultEpoch;
               const send = (): void | Promise<void> => {
                 if (
                   relaySessions.get(session.id) === session &&
@@ -418,7 +419,9 @@ export function submitForcedTalkRealtimeRelayToolResult(
               return trackToolResultCompletion(
                 session.pendingWorkingToolResults,
                 id,
-                pending ? pending.then(send) : send(),
+                pendingSpeech || pending
+                  ? Promise.allSettled([pendingSpeech, pending]).then(send)
+                  : send(),
               );
             })
           : [
@@ -430,7 +433,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
             ];
     const completion = completeAfterToolResultSubmissions(
       session,
-      [pendingSpeech, ...submissions],
+      [pendingSpeech?.catch(() => undefined), ...submissions],
       () => {
         if (session.harness.forcedConsults.isCancelled(forcedConsult)) {
           return;
@@ -450,9 +453,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
       completion,
     );
     if (working) {
-      void tracked?.catch(() =>
-        session.failSession("Talk could not deliver the reply. Please reconnect."),
-      );
+      void tracked?.catch(() => reportToolResultFailure(session, epoch));
       return;
     }
     return tracked;
@@ -496,7 +497,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
           : undefined;
       return completeAfterToolResultSubmissions(
         session,
-        [speech, session.pendingWorkingToolResults.get(callId)],
+        [speech, session.pendingWorkingToolResults.get(callId)?.catch(() => undefined)],
         () => {
           if (session.toolResultEpoch !== terminal.epoch) {
             return;

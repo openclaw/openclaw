@@ -54,10 +54,13 @@ export function completeAfterToolResultSubmissions(
       return onAccepted();
     }
   };
-  if (pending.length === 0) {
-    return complete();
+  return pending.length === 0 ? complete() : Promise.all(pending).then(complete);
+}
+
+export function reportToolResultFailure(session: RelaySession, epoch: number): void {
+  if (relaySessions.get(session.id) === session && session.toolResultEpoch === epoch) {
+    broadcastToOwner(session, { type: "error", message: "Realtime provider error." });
   }
-  return Promise.all(pending).then(complete);
 }
 
 export function trackToolResultCompletion(

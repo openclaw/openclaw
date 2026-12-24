@@ -140,15 +140,12 @@ it.each([
         kind: "chat-send",
       });
       assert(registration.registered, "Missing Gateway run registration");
+      const answer = "Control-path answer: forty-two";
       const publishReply = () => {
         emitAgentEvent({
           runId,
           stream: "assistant",
-          data: {
-            itemId: "answer",
-            text: "Control-path answer: forty-two",
-            delta: "Control-path answer: forty-two",
-          },
+          data: { itemId: "answer", text: answer, delta: answer },
         });
         emitAgentEvent({
           runId,
@@ -186,15 +183,8 @@ it.each([
                 runId: params.runId,
                 toolAuthorityFingerprint: prepared.toolAuthorityFingerprint,
                 queueMessage,
+                guarded: true,
               }),
-              messageInjectionV2: {
-                version: 2,
-                isAvailable: () => true,
-                queueMessage: async (_text, _options, assertCurrent) => {
-                  assertCurrent();
-                  await queueMessage();
-                },
-              },
               kind: "embedded" as const,
               cancel: () => {},
             } satisfies Parameters<typeof setActiveEmbeddedRun>[1];
