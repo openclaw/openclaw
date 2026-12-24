@@ -3,7 +3,10 @@ import {
   isAgentEventLifecycleGenerationCurrent,
   onAgentEvent,
 } from "../../../infra/agent-events.js";
-import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
+import {
+  getAgentRunContext,
+  resolveProjectedAgentRunProgressState,
+} from "../../../infra/agent-run-registry.js";
 import {
   isGatewayRestartDraining,
   runWithGatewayIndependentRootWorkContinuation,
@@ -60,6 +63,16 @@ export function createSubagentRegistryListener(config: {
     if (listenerStop) {
       return;
     }
+    const isRunning = (child: SubagentRunRecord) =>
+      resolveProjectedAgentRunProgressState({
+        sessionKeys: [child.childSessionKey],
+        agentId: child.childAgentId,
+      }) === "running";
+    const runningCollectors = new Set(
+      [...runs.values()]
+        .filter((child) => child.collect && isRunning(child))
+        .map((child) => child.runId),
+    );
     const stopSession = sessionChanges.subscribe((evt) => {
       if ("all" in evt || evt.scope !== "runtime" || isGatewayRestartDraining()) {
         return;
@@ -72,6 +85,15 @@ export function createSubagentRegistryListener(config: {
           child.requesterAgentId &&
           child.groupId
         ) {
+          const running = isRunning(child);
+          if (running === runningCollectors.has(child.runId)) {
+            continue;
+          }
+          if (running) {
+            runningCollectors.add(child.runId);
+          } else {
+            runningCollectors.delete(child.runId);
+          }
           const target = {
             sessionKey: child.swarmRequesterSessionKey,
             agentId: child.requesterAgentId,

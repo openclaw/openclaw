@@ -16,6 +16,7 @@ import {
   getAgentRunContext,
   getAgentRunContextOwnerStatus,
   hasLiveAgentRunContext,
+  recordAgentRunModel,
   registerAgentRunContext,
   releaseAgentRunContext,
   rotateAgentRunRegistryLifecycleGeneration,
@@ -715,16 +716,29 @@ it.each(["none", "running", "queued"] as const)(
         publications.push(handler(event));
       }
     });
-    const publishedActivity = async () => {
+    const publishedActivity = async (expectedCount = 1) => {
       await Promise.all(publications.splice(0));
       const events = broadcastToConnIds.mock.calls.splice(0);
-      expect(events.length).toBeGreaterThan(0);
+      expect(events).toHaveLength(expectedCount);
+      if (expectedCount === 0) {
+        return undefined;
+      }
       const payload = events.at(-1)?.[1];
       expect(payload).toMatchObject({ sessionKey: parent, session: { key: parent } });
       return payload;
     };
     try {
       await projection.ensureMaterialized();
+      for (let index = 0; index < 3; index += 1) {
+        recordAgentRunModel(child.runId, { provider: "example", model: `model-${index}` });
+        registerAgentRunContext(child.runId, {
+          sessionId: `runtime-session-${index}`,
+          projectSessionLifecycle: true,
+        });
+        const additionalClaim = hold(child.runId, child.childSessionKey);
+        releaseAgentRunContext(child.runId, additionalClaim);
+      }
+      await publishedActivity(0);
       await mutateSubagentRuns([child.runId], (rows) => ({
         value: undefined,
         postimages: new Map([
@@ -743,8 +757,7 @@ it.each(["none", "running", "queued"] as const)(
         session: { hasActiveSubagentRun: true },
       });
       clearAgentRunContext(child.runId);
-      await Promise.all(publications.splice(0));
-      broadcastToConnIds.mockClear();
+      await publishedActivity(0);
       expect(getAgentRunContext(child.runId)).toBeDefined();
       expect(projection.snapshot({ key: parent, agentId: "main" }).row?.hasActiveSubagentRun).toBe(
         true,
@@ -782,7 +795,9 @@ it.each(["none", "running", "queued"] as const)(
             ],
           ]),
         }));
-        expect(await publishedActivity()).not.toMatchObject({ hasActiveSubagentRun: true });
+        expect(await publishedActivity(siblingState === "running" ? 2 : 1)).not.toMatchObject({
+          hasActiveSubagentRun: true,
+        });
       }
       const followup = hold("manual-followup", child.childSessionKey);
       try {
