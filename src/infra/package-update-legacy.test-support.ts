@@ -2,8 +2,6 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-// Frozen v2026.9.8 byte format, also verified against the pinned npm v2026.9.9 helper.
-// Independent of today's reader; the optional device models pre-remount digest bytes.
 export function legacyPackageFingerprint(root: string, historicalDevice?: string) {
   const digest = createHash("sha256");
   const hardlinks = new Map<string, string>();

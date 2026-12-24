@@ -37,8 +37,6 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 
-// The skill-workshop plugin's manifest `agentSkillsDir`, and the drafts folder inside it that
-// proposal-era exports retire into. This migration runs even while the plugin is disabled.
 function resolveWorkshopSkillsDir(
   config: OpenClawConfig,
   agentId: string,
@@ -55,29 +53,23 @@ function resolveWorkshopDraftsDir(
   return path.join(resolveWorkshopSkillsDir(config, agentId, env), ".drafts");
 }
 
-// Retired proposal storage: `<state>/skill-workshop/proposals/<id>/[generations/<uuid>/]PROPOSAL.md`
-// plus support files beside the draft; pre-SQLite bundles also carry `proposal.json`.
 const LEGACY_PROPOSALS_DIR = path.join("skill-workshop", "proposals");
 const LEGACY_PROPOSALS_MANIFEST = path.join("skill-workshop", "proposals.json");
 const PROPOSAL_ID_PATTERN = /^[a-z0-9][a-z0-9-]{5,120}$/u;
 const DRAFT_FILE_PATTERN =
   /^(?:generations\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/)?PROPOSAL\.md$/u;
 const MAX_EXPORT_FILE_BYTES = 8 * 1024 * 1024;
-// Legacy rollback JSON holds a whole SKILL.md plus every replaced support file.
 const MAX_ROLLBACK_BYTES = 128 * 1024 * 1024;
 const EXPORTED_STATUSES = new Set(["pending", "quarantined"]);
-// Where Doctor exported drafts before they became the Workshop drafts inbox.
 const EARLIER_EXPORT_DIR = path.join(".archive", ".retired-proposals");
 
 type RetiredProposal = {
   id: string;
-  /** Unset when no configured agent provably owns the proposal. */
   ownerAgentId: string | undefined;
   draftFile: string;
   supportFiles: string[];
 };
 
-/** Pre-apply contents an apply recorded before its first write and never committed. */
 type UnfinishedApply = {
   proposalId: string;
   skillFile: string;
@@ -89,7 +81,6 @@ type UnfinishedApply = {
   }>;
 };
 
-/** Reads only the export-relevant fields; malformed records keep their tables for manual review. */
 function parseRetiredProposal(
   id: string,
   record: unknown,
@@ -120,10 +111,6 @@ function parseRetiredProposal(
   return { id, ownerAgentId, draftFile, supportFiles: supportPaths };
 }
 
-/**
- * Pairs a rollback (SQLite row or legacy `rollback.json`) with the hashes its proposal wrote, so
- * recovery only ever replaces bytes that apply itself put there.
- */
 function parseUnfinishedApply(
   proposalId: string,
   record: unknown,
@@ -180,7 +167,6 @@ function readDatabaseProposals(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
   const hasTables = RETIRED_PROPOSAL_TABLES.some((table) => tableExists(db, table));
   const proposals: RetiredProposal[] = [];
   const unfinishedApplies: UnfinishedApply[] = [];
-  // Every proposal id with a row, whatever its status; their bundles need no sidecar.
   const recordedIds = new Set<string>();
   const failures: string[] = [];
   const result = { proposals, unfinishedApplies, recordedIds, failures, hasTables };
@@ -201,7 +187,6 @@ function readDatabaseProposals(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
     }
     try {
       const record: unknown = JSON.parse(String(row.record_json));
-      // A removed or renamed owner has no live archive; keep its draft rather than strand it.
       const rowOwner =
         typeof row.owner_agent_id === "string" ? normalizeAgentId(row.owner_agent_id) : undefined;
       const ownerAgentId =
@@ -217,8 +202,6 @@ function readDatabaseProposals(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
       failures.push(`Could not read Skill Workshop proposal ${id}: ${String(error)}`);
     }
   }
-  // Apply wrote its rollback before touching files and committed `applied` last, so any other
-  // status still holding a rollback may have stopped between the two.
   const rollbackRows = tableExists(db, "skill_workshop_proposal_rollbacks")
     ? db // sqlite-allow-raw -- Retired table has no generated Kysely type; Doctor reads it once before dropping it.
         .prepare(
@@ -251,12 +234,6 @@ function readDatabaseProposals(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
   return result;
 }
 
-/**
- * Records without an owner (legacy sidecars, NULL owner rows) use the recorded origin agent, else
- * the one agent whose workspace or Workshop holds the target skill, else the sole configured
- * agent. A recorded owner that is no longer configured is never reassigned; that proposal stays
- * for manual recovery.
- */
 function inferOwnerAgentId(
   record: Record<string, unknown>,
   config: OpenClawConfig,
@@ -291,7 +268,6 @@ function inferOwnerAgentId(
       .filter((skillsRoot) => isPathInside(skillsRoot, skillDir))
       .map((skillsRoot) => ({ agentId, skillsRoot }));
   });
-  // The innermost skills root wins; agents sharing it make the owner ambiguous.
   const innermost = Math.max(...claims.map(({ skillsRoot }) => skillsRoot.length));
   const owners = new Set(
     claims
@@ -301,7 +277,6 @@ function inferOwnerAgentId(
   return owners.size === 1 ? [...owners][0] : owners.size === 0 ? soleAgentId : undefined;
 }
 
-/** Pre-SQLite bundles keep their record in `proposal.json`; SQLite-backed bundles have none. */
 async function appendLegacyJsonProposals(params: {
   stateDir: string;
   inventory: ReturnType<typeof readDatabaseProposals>;
@@ -373,13 +348,6 @@ async function appendLegacyJsonProposals(params: {
   }
 }
 
-/**
- * Apply wrote support files first and SKILL.md last; its compensation restored support files
- * first and SKILL.md last. SKILL.md at its pre-apply content means the apply never activated,
- * so every support file it provably wrote is put back. SKILL.md past it with every support file
- * at its proposed bytes means only the status commit was lost. Anything else stopped mid-way
- * and keeps its rollback for the operator.
- */
 async function undoUnfinishedApply(apply: UnfinishedApply): Promise<boolean> {
   const skillDir = path.dirname(apply.skillFile);
   const support = await Promise.all(
@@ -407,13 +375,11 @@ async function undoUnfinishedApply(apply: UnfinishedApply): Promise<boolean> {
     skillDir,
     skillFile: apply.skillFile,
     previousContent: apply.previousContent,
-    // Never compared: SKILL.md already holds its previous content, so restoration skips it.
     proposedContentHash: "",
     supportFiles: apply.supportFiles,
     mode: "update",
   });
   await restoreWorkspaceSkillMutation(restoration);
-  // An undone create leaves only empty directories; remove them so the name is usable again.
   if (apply.previousContent === null) {
     const entries = await listDirectoryTreeStrict(skillDir);
     if (entries.every(({ dirent }) => dirent.isDirectory())) {
@@ -423,7 +389,6 @@ async function undoUnfinishedApply(apply: UnfinishedApply): Promise<boolean> {
   return true;
 }
 
-/** Copies one draft bundle; an existing export is never overwritten. */
 async function exportProposal(
   proposal: RetiredProposal,
   stateDir: string,
@@ -457,7 +422,6 @@ async function exportProposal(
     }
     throw error;
   }
-  // Stage beside the destination so a crash never leaves a partial export under the final name.
   const staging = path.join(exportRoot, `.${proposal.id}.partial`);
   await fs.rm(staging, { recursive: true, force: true });
   for (const [relativePath, content] of files) {
@@ -475,11 +439,6 @@ function earlierExportDirs(config: OpenClawConfig, env: NodeJS.ProcessEnv): stri
     .filter((from) => !isUpdateRehearsalReadOnlyPath(from, env));
 }
 
-/**
- * Whether retirement has anything to do: a retired proposal table, legacy proposal files, or an
- * earlier Doctor export still under the archive. It reads the state database's catalog through a
- * read-only connection and never opens it for writing. PostgreSQL state is not read here.
- */
 export function hasSkillWorkshopProposalRetirementWork(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -499,12 +458,10 @@ export function hasSkillWorkshopProposalRetirementWork(params: {
     return false;
   }
   using db = openNodeSqliteDatabase(databasePath, { readOnly: true });
-  // The live catalog, not admitted schema facts an earlier connection published.
   const tables = new Set(readMainTableList(db).map((row) => row.name));
   return RETIRED_PROPOSAL_TABLES.some((table) => tables.has(table));
 }
 
-/** Moves drafts that earlier Doctor runs exported under the archive into the drafts inbox. */
 async function moveEarlierExports(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -529,7 +486,6 @@ async function moveEarlierExports(
     const to = resolveWorkshopDraftsDir(config, agentId, env);
     await fs.mkdir(to, { recursive: true });
     let moved = 0;
-    // Dot entries are interrupted export staging; an existing draft is never overwritten.
     for (const entry of entries.filter((name) => !name.startsWith("."))) {
       assertCurrent();
       if (await pathExists(path.join(to, entry))) {
@@ -560,7 +516,6 @@ async function retireProposals(params: {
   const stateDir = resolveStateDir(env);
   const legacyDirExists = await pathExists(path.join(stateDir, LEGACY_PROPOSALS_DIR));
   const inventory = readDatabaseProposals(config, env);
-  // A kept earlier export is reported, but never holds back retiring the proposal tables.
   const earlier = await moveEarlierExports(config, env, assertCurrent);
   const changes = earlier.changes;
   const withEarlierWarnings = (warnings: string[]): MigrationMessages => {
@@ -578,14 +533,11 @@ async function retireProposals(params: {
     await appendLegacyJsonProposals({ stateDir, inventory, config, env });
   }
   const warnings = inventory.failures;
-  // Any unread or unexported proposal keeps the tables and files for the next Doctor run.
   let blocked = warnings.length > 0;
   const migrationResult = () => withEarlierWarnings(warnings);
-  // Dropping the rollbacks forgets what an interrupted apply half-wrote, so undo that first.
   for (const apply of inventory.unfinishedApplies) {
     assertCurrent();
     const skillDir = path.dirname(apply.skillFile);
-    // An update rehearsal must not write outside its copied state; the real Doctor run restores.
     if (isUpdateRehearsalReadOnlyPath(skillDir, env)) {
       blocked = true;
       continue;
@@ -624,7 +576,6 @@ async function retireProposals(params: {
       continue;
     }
     const exportRoot = resolveWorkshopDraftsDir(config, proposal.ownerAgentId, env);
-    // An update rehearsal must not write outside its copied state; the real Doctor run exports.
     if (isUpdateRehearsalReadOnlyPath(exportRoot, env)) {
       blocked = true;
       continue;
@@ -633,7 +584,6 @@ async function retireProposals(params: {
       await fs.mkdir(exportRoot, { recursive: true });
       const outcome = await exportProposal(proposal, stateDir, exportRoot);
       if (outcome === "missing-draft") {
-        // Its directory may still hold support files or other generations.
         blocked = true;
         warnings.push(
           `Skill Workshop proposal ${proposal.id} has no draft; kept ${proposalDir}. Copy anything worth keeping, delete that directory, then rerun openclaw doctor --fix.`,
@@ -666,7 +616,6 @@ async function retireProposals(params: {
         requireNativeDatabaseFile("postgres", "repair");
       }
       assertCurrent();
-      // Reread inside the transaction: a proposal written since planning keeps the tables.
       const pending = tableExists(db, "skill_workshop_proposals")
         ? db // sqlite-allow-raw -- Retired table has no generated Kysely type.
             .prepare(
@@ -677,8 +626,6 @@ async function retireProposals(params: {
       if (pending.some((row) => !exportedIds.has(String(row.proposal_id)))) {
         return undefined;
       }
-      // Files go before the tables: a crash in between leaves records (whose exports already
-      // exist), never recordless bundles that would block the next run.
       if (legacyDirExists) {
         rmSync(path.join(stateDir, LEGACY_PROPOSALS_DIR), { recursive: true, force: true });
         rmSync(path.join(stateDir, LEGACY_PROPOSALS_MANIFEST), { force: true });
@@ -705,16 +652,11 @@ async function retireProposals(params: {
   return migrationResult();
 }
 
-/**
- * Exports pending and quarantined Skill Workshop proposal drafts into each owning agent's
- * Workshop drafts inbox, then drops the retired proposal tables and legacy proposal files.
- */
 export async function retireSkillWorkshopProposals(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
 }): Promise<MigrationMessages> {
   const env = params.env ?? process.env;
-  // Read first: a store with nothing to retire is never opened for writing or locked.
   if (
     !isStatePostgres() &&
     !hasSkillWorkshopProposalRetirementWork({ config: params.config, env })

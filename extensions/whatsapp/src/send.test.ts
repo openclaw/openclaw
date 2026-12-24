@@ -1,4 +1,3 @@
-// Whatsapp tests cover send plugin behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +8,7 @@ import { imageMarkdownDeliveryCases } from "./markdown-image.test-support.js";
 const hoisted = vi.hoisted(() => ({
   loadOutboundMediaFromUrl: vi.fn(),
   controllerListeners: new Map<string, ActiveWebListener>(),
+  reconnectingAccounts: new Set<string>(),
   getPNForLID: vi.fn<() => Promise<string | null>>(async () => null),
   transcodeAudioBufferToOpus: vi.fn(),
 }));
@@ -27,10 +27,11 @@ vi.mock("./connection-controller-runtime-context.js", async () => {
   return {
     ...actual,
     getWhatsAppConnectionController: vi.fn((accountId: string) => {
-      const listener = hoisted.controllerListeners.get(accountId) ?? null;
-      return listener
+      const hasController =
+        hoisted.controllerListeners.has(accountId) || hoisted.reconnectingAccounts.has(accountId);
+      return hasController
         ? {
-            getActiveListener: () => listener,
+            getActiveListener: () => hoisted.controllerListeners.get(accountId) ?? null,
             getCurrentSock: () => ({
               signalRepository: { lidMapping: { getPNForLID: hoisted.getPNForLID } },
             }),
@@ -102,6 +103,7 @@ describe("web outbound", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    hoisted.reconnectingAccounts.clear();
     hoisted.getPNForLID.mockReset().mockResolvedValue(null);
     hoisted.transcodeAudioBufferToOpus.mockReset().mockResolvedValue(Buffer.from("opus-output"));
     hoisted.loadOutboundMediaFromUrl.mockReset().mockImplementation(
@@ -188,6 +190,26 @@ describe("web outbound", () => {
     expect(onDeliveryResult).toHaveBeenCalledTimes(sentText.length);
   });
 
+  it.each(["length", "newline"] as const)(
+    "preserves all inline code spaces across WhatsApp sends in %s mode",
+    async (chunkMode) => {
+      const code = `${"A".repeat(29)}    B`;
+      await sendText(`\`${code}\``, {
+        cfg: { channels: { whatsapp: { textChunkLimit: 32, streaming: { chunkMode } } } },
+      });
+
+      const sentText = (sendMessage.mock.calls as unknown as Array<[string, string]>).map(
+        ([, chunk]) => chunk,
+      );
+      expect(sentText.length).toBeGreaterThan(1);
+      for (const chunk of sentText) {
+        expect(chunk).toMatch(/^```.+```$/u);
+        expect(chunk.length).toBeLessThanOrEqual(32);
+      }
+      expect(sentText.map((chunk) => chunk.slice(3, -3)).join("")).toBe(code);
+    },
+  );
+
   it("checks send readiness before composing or sending direct messages", async () => {
     const assertSendReady = rejectReachout();
 
@@ -261,6 +283,55 @@ describe("web outbound", () => {
       message: expect.stringMatching(
         /No active WhatsApp Web listener.*channels login.*account work/,
       ),
+    });
+  });
+
+  describe("during a reconnect", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      hoisted.controllerListeners.clear();
+      hoisted.reconnectingAccounts.add("default");
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("waits for the replacement listener and sends once it is ready", async () => {
+      const pending = sendText("hi");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sendMessage).not.toHaveBeenCalled();
+
+      hoisted.controllerListeners.set("default", listener());
+      await vi.advanceTimersByTimeAsync(200);
+
+      await expect(pending).resolves.toMatchObject({ messageId: "msg123" });
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not make a typing indicator wait for the listener", async () => {
+      const error = await sendTypingWhatsApp("+1555", { cfg: WHATSAPP_TEST_CFG }).catch(
+        (err: unknown) => err,
+      );
+
+      expect(error).toBeInstanceOf(PlatformMessageNotDispatchedError);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(sendComposingTo).not.toHaveBeenCalled();
+    });
+
+    it("fails with the not-dispatched error when the listener never returns", async () => {
+      const pending = sendText("hi").catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(15_000);
+
+      const error = await pending;
+      expect(error).toBeInstanceOf(PlatformMessageNotDispatchedError);
+      expect(error).toMatchObject({
+        code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+        retryWhenConnected: true,
+        message: expect.stringMatching(/No active WhatsApp Web listener.*reconnecting/),
+      });
+      expect((error as Error).message).not.toContain("channels login");
+      expect(sendMessage).not.toHaveBeenCalled();
     });
   });
 

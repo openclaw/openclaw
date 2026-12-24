@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Settings and Lobsterdex share this copy; neither is needed for startup.
 const enPreferences = {
   quickSettings: {
     language: "Language",
@@ -19,8 +18,9 @@ const enPreferences = {
         high: "High",
         xhigh: "Extra high",
         adaptive: "Adaptive",
-        max: "Maximum",
+        max: "Max",
         ultra: "Ultra",
+        persistent: "Persistent",
       },
       fastModes: {
         auto: "Auto",
@@ -90,7 +90,6 @@ const enPreferences = {
         reportedServe: "Through Tailscale Serve.",
         reportedFunnel: "Through Tailscale Funnel.",
       },
-      devicesDescription: "Manage paired devices and connection requests.",
       execPolicy: "Gateway command defaults",
       execPolicyValue: {
         deny: "Deny",
@@ -118,7 +117,6 @@ const enPreferences = {
         full: "Core tools and optional plugin tools.",
         custom: "A custom profile set in the config file.",
       },
-      approvalsDescription: "Past decisions and standing grants.",
     },
     system: {
       gatewayHost: "This computer",

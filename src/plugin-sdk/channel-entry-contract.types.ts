@@ -2,7 +2,6 @@ import type { ChannelLegacyStateMigrationPlan } from "../channels/plugins/legacy
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginModuleLoaderFactory } from "../plugins/plugin-module-loader-cache.js";
 
-/** Legacy session helpers used while bundled channels migrate old session key formats. */
 export type BundledChannelLegacySessionSurface = {
   isLegacyGroupSessionKey?: (key: string) => boolean;
   canonicalizeLegacySessionKey?: (params: {
@@ -27,7 +26,6 @@ export type BundledChannelLegacyStateMigrationDetector = (params: {
   | null
   | undefined;
 
-/** Test hook for swapping the source-module loader used by bundled entry imports. */
 export type BundledEntryModuleLoadOptions = {
   createLoaderForTest?: PluginModuleLoaderFactory;
 };

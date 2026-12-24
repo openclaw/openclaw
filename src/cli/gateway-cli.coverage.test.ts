@@ -172,6 +172,26 @@ describe("gateway-cli coverage", () => {
     expect(runtimeErrors.join("\n")).not.toContain("GatewayClientRequestError");
   });
 
+  it.each([false, true])("requests administrator scope only with --admin: %s", async (admin) => {
+    const params = { key: "agent:main:cloud", agentId: "main", profileId: "aws" };
+
+    await runGatewayCommand([
+      "call",
+      "sessions.dispatch",
+      "--params",
+      JSON.stringify(params),
+      ...(admin ? ["--admin"] : []),
+      "--json",
+    ]);
+
+    expectGatewayCall({
+      method: "sessions.dispatch",
+      params,
+      scopes: admin ? ["operator.admin"] : undefined,
+    });
+    expect(defaultRuntime.writeJson).toHaveBeenCalledWith({ ok: true });
+  });
+
   it.each([
     [["usage-cost"], "usage.cost", { days: 30 }],
     [["stability", "--limit", "5"], "diagnostics.stability", { limit: 5 }],
@@ -203,6 +223,7 @@ describe("gateway-cli coverage", () => {
     await runGatewayCommand(["usage-cost", "--agent", "alpha", "--days", "7"]);
 
     expectGatewayCall({ method: "usage.cost", params: { days: 7, agentId: "alpha" } });
+    expect(runtimeLogs.join("\n")).toContain("Total: Unpriced · 12 tokens");
     expect(runtimeLogs.join("\n")).toContain(
       "Missing cost: 12 (openai/gpt-5.6-sol 10, openai-codex/gpt-5.5 2)",
     );
@@ -380,7 +401,7 @@ describe("gateway-cli coverage", () => {
           },
         ],
         summary: {
-          byType: {}, // Selection rebuilds the summary from events.
+          byType: {},
         },
       },
     };
@@ -515,7 +536,6 @@ describe("gateway-cli coverage", () => {
       },
       async () => {
         resetLogger();
-        // A relative namespace suffix must not acquire the current home prefix.
         const cwd = vi.spyOn(process, "cwd").mockReturnValue(userProfile);
         try {
           for (const filename of ["first.zip", "second.zip"]) {

@@ -3,12 +3,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import * as execApprovalRequests from "../agents/bash-tools.exec-approval-request.js";
 import { buildPreparedCliRunContext } from "../agents/cli-runner.test-helpers.js";
 import { executeNodeClaudeRun } from "../agents/cli-runner/execute-node-claude.js";
+import { resolveCliMcpToolOwnership } from "../agents/cli-runner/prepare-mcp.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createSkillLibraryTool } from "../agents/tools/skill-library-tool.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -59,6 +61,7 @@ const temps = useAutoCleanupTempDirTracker((cleanup) =>
 );
 const content =
   "---\nname: guide\ndescription: A pinned node procedure\n---\n# Guide\nRun scripts/check.sh and read references/data.bin.\n";
+const remoteNote = "Remote macOS node available. ".repeat(160).trim();
 const nodeConnection = { nodeId: "node-1", connId: "connection-1" };
 
 async function fixture(
@@ -76,7 +79,11 @@ async function fixture(
   const workspace = path.join(root, "project");
   await fs.mkdir(workspace);
   const executable = path.join(root, "claude.cjs");
-  await fs.writeFile(executable, `#!${process.execPath}\n${source}\n`, { mode: 0o700 });
+  await fs.writeFile(
+    executable,
+    `#!${process.execPath}\nif (process.argv.at(-1) === "--version") { process.stdout.write("2.1.299 (Claude Code)\\n"); process.exit(0); }\n${source}\n`,
+    { mode: 0o700 },
+  );
   const profile = ensureProfileForEmail("requester@example.test");
   const registry = new NodeRegistry({
     resolveCurrentPairingState: options.resolveCurrentPairingState,
@@ -143,7 +150,18 @@ async function fixture(
   capability?.bind(admitted);
   const snapshot = options.managed
     ? {
-        ...(await buildSkillSnapshot(workspace, { entries: loadSkillLibrarySelection(pins) })),
+        ...(await buildSkillSnapshot(workspace, {
+          entries: loadSkillLibrarySelection(pins),
+          config: { skills: { limits: { maxSkillsPromptChars: 80_000 } } },
+          eligibility: {
+            remote: {
+              platforms: ["darwin"],
+              hasBin: () => false,
+              hasAnyBin: () => false,
+              note: remoteNote,
+            },
+          },
+        })),
         librarySelections: pins,
       }
     : undefined;
@@ -157,10 +175,8 @@ async function fixture(
     skillsSnapshot: snapshot,
     timeoutMs: 10_000,
   });
-  // Use the real admission/capability; the factory only supplies irrelevant CLI defaults.
   context.params.admittedRunContext = admitted;
   context.params.skillLibraryAuthoring = capability;
-  context.nodeSkillWorkshop = capability ? createSkillLibraryTool(capability) : undefined;
   const controller = new AbortController();
   const tasks: Promise<void>[] = [];
   let endpoint: ReturnType<typeof createNodeDuplexEndpoint> | undefined;
@@ -280,6 +296,19 @@ async function fixture(
     } as GatewayWsClient,
     { pairingIdentity: "node-1", pairingGeneration: "generation-1" },
   );
+  const { nodeWorkshopEnabled } = withPluginRuntimeGatewayContextResolver(
+    () => gateway,
+    () =>
+      resolveCliMcpToolOwnership(context.params, {
+        backend: context.backendResolved,
+        enabled: false,
+        nodePlacement: true,
+        skipPreparation: false,
+      }),
+  );
+  if (nodeWorkshopEnabled && capability) {
+    context.nodeSkillWorkshop = createSkillLibraryTool(capability);
+  }
   vi.spyOn(execApprovalRequests, "registerExecApprovalRequestForHostOrThrow").mockRejectedValue(
     new Error("unexpected approval"),
   );
@@ -341,7 +370,7 @@ it("serializes pinned resources, rewrites references, executes support bytes, an
       `
 const fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process'), crypto = require('node:crypto');
 let input = ''; process.stdin.on('data', b => input += b); process.stdin.on('end', () => {
- const promptPath = process.argv[process.argv.indexOf('--append-system-prompt-file') + 1];
+ const promptPath = process.argv[process.argv.indexOf('--system-prompt-file') + 1];
  const prompt = fs.readFileSync(promptPath, 'utf8');
  const skillPath = prompt.split('<location>')[1].split('</location>')[0];
  const dir = path.dirname(skillPath), script = path.join(dir, 'scripts/check.sh');
@@ -387,7 +416,9 @@ let input = ''; process.stdin.on('data', b => input += b); process.stdin.on('end
         mode: 0o500,
         hash: createHash("sha256").update(Buffer.alloc(150_000, 129)).digest("hex"),
       });
+      expect(actual.prompt.match(/<available_skills>/g)).toHaveLength(1);
       expect(actual.prompt).toContain(f.pins[0]!.name);
+      expect(actual.prompt).toContain(remoteNote);
       expect(actual.input).toContain(actual.skillPath);
       expect(actual.input).not.toContain(selected.baseDir);
       expect(actual.skillPath.startsWith(f.workspace)).toBe(false);
@@ -395,7 +426,6 @@ let input = ''; process.stdin.on('data', b => input += b); process.stdin.on('end
       expect(f.requests[0]).toMatchObject({ skillRuntime: true });
       expect(JSON.stringify(f.requests)).not.toContain("files");
       expect(f.maxWireBytes()).toBeLessThan(16 * 1024);
-      // The result can precede descendant extinction and its artifact-removal continuation.
       artifactRoot = actual.readRoot;
       if (removedPaths.has(artifactRoot)) {
         artifactRemoval.resolve();
@@ -414,15 +444,19 @@ let input = ''; process.stdin.on('data', b => input += b); process.stdin.on('end
     }
   }));
 
-it("keeps the original request and raw progress for turns without managed skills or authoring", async () => {
-  await using f = await fixture(
-    "let s='';process.stdin.on('data',b=>s+=b);process.stdin.on('end',()=>console.log(JSON.stringify({type:'result',result:s,args:process.argv.slice(2)})));",
-  );
-  const executed = await f.execute();
-  expect(executed.result.exitCode, executed.result.stderr).toBe(0);
-  expect(f.requests[0]).not.toHaveProperty("skillRuntime");
-  expect(JSON.parse(f.output())).toEqual({ type: "result", result: "hello", args: ["-p"] });
-});
+it.each([false, true])(
+  "keeps ordinary node requests without a skill bridge (optional authoring: %s)",
+  async (authoring) => {
+    await using f = await fixture(
+      "let s='';process.stdin.on('data',b=>s+=b);process.stdin.on('end',()=>console.log(JSON.stringify({type:'result',result:s,args:process.argv.slice(2)})));",
+      authoring ? { authoring, capability: false } : {},
+    );
+    const executed = await f.execute();
+    expect(executed.result.exitCode, executed.result.stderr).toBe(0);
+    expect(f.requests[0]).not.toHaveProperty("skillRuntime");
+    expect(JSON.parse(f.output())).toEqual({ type: "result", result: "hello", args: ["-p"] });
+  },
+);
 
 it("requires the additive node capability before dispatching a selected bundle", async () => {
   await using f = await fixture("process.exit(99)", { managed: true, capability: false });
@@ -463,7 +497,7 @@ it.each(["run-close", "claim-loss", "disconnect", "completion", "assignment-chan
   "rejects publication after awaited file work when %s wins",
   async (failure) => {
     const f = await fixture(authorScript, { authoring: true });
-    const publishing = createDeferredCore();
+    const publishing = createTestCheckpoint();
     const resume = createDeferredCore();
     const rename = fs.rename.bind(fs);
     const blocked = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
@@ -477,11 +511,7 @@ it.each(["run-close", "claim-loss", "disconnect", "completion", "assignment-chan
     try {
       running = f.execute();
       void running.catch(() => {});
-      await awaitGateBeforeSettlement(
-        publishing.promise,
-        running,
-        "Node turn ended before the publication boundary",
-      );
+      await publishing.waitBefore(running, "Node turn ended before the publication boundary");
       await {
         "run-close": () => f.admission.close(),
         "claim-loss": () => f.placements.releaseTurn(f.claim),

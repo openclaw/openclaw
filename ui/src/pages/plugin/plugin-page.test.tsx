@@ -205,8 +205,13 @@ it.each(["cookie", "grant", "insecure"] as const)(
     await vi.advanceTimersByTimeAsync(5_000);
     await settle();
     expect(page.textContent).toContain(
-      reason === "insecure" ? "Secure browser context required" : "Plugin panel unavailable",
+      reason === "insecure" ? "This plugin needs a secure page" : "Plugin panel unavailable",
     );
+    if (reason === "insecure") {
+      expect(page.querySelector(".card-sub")?.textContent).toBe(
+        "If this page isn’t secure, use the Control UI’s HTTPS address (for example, through Tailscale Serve) or, on the computer running OpenClaw, this Gateway’s loopback address (localhost).",
+      );
+    }
     expect(page.querySelector("iframe")).toBeNull();
     expect(refresh).toHaveBeenCalledTimes(reason === "insecure" ? 0 : 1);
     expect(probeCalls).toEqual(reason === "cookie" ? ["/plugins/external/panel"] : []);
@@ -266,7 +271,6 @@ function setBundledLoad(load: Promise<BundledView>) {
 
 function interpretMockImportError(importError: Error) {
   const isStale = staleChunkReload.isStaleChunkImportError;
-  // Vitest wraps mock-factory failures; browsers reject import() with the original error.
   vi.spyOn(staleChunkReload, "isStaleChunkImportError").mockImplementation(
     (error): error is Error =>
       isStale(error) || (error instanceof Error && error.cause === importError),
@@ -347,6 +351,25 @@ it.each(["descriptor", "connection"] as const)(
     expect(request).toHaveBeenCalledTimes(4);
   },
 );
+
+it("explains a Gateway plugin frame that a remote-access loader cannot carry", async () => {
+  const root = document.documentElement;
+  root.setAttribute("data-openclaw-id-enabled", "true");
+  root.setAttribute("data-openclaw-control-ui-base-path", "");
+  cleanups.push(() => {
+    root.removeAttribute("data-openclaw-id-enabled");
+    root.removeAttribute("data-openclaw-control-ui-base-path");
+  });
+  vi.stubGlobal("__openclawTransport", { createWebSocket: () => undefined });
+  const refresh = vi.fn(async () => externalPluginConfig());
+  const { page } = createExternalPluginPage(refresh);
+  await settle();
+  expect(page.textContent).toContain("Not available over remote access");
+  expect(page.textContent).not.toContain("Plugin panel unavailable");
+  expect(page.querySelector("iframe")).toBeNull();
+  expect(refresh).not.toHaveBeenCalled();
+  expect(probeCalls).toEqual([]);
+});
 
 it("retries the rejected view and recovers without a Gateway update", async () => {
   const { page, load } = await pendingBundledPage();

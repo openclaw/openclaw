@@ -2,6 +2,12 @@
   "id": "subq",
   "name": "SubQ",
   "description": "SubQ Snap typed decisions (not a conversational model).",
+  "homepage": "https://subq.ai/",
+  "privacyPolicyUrl": "https://subq.ai/privacy-policy",
+  "termsOfServiceUrl": "https://subq.ai/terms",
+  "providerNames": {
+    "subq": "SubQ"
+  },
   "categories": [
     "developer-tools"
   ],

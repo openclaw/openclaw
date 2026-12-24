@@ -12,27 +12,6 @@ import type { SessionWorkspaceArtifacts } from "./components/chat-session-worksp
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import { projectTranscriptAttachments } from "./components/chat-transcript-attachments.ts";
 
-export function filesJump(
-  chat: ChatProps,
-  mobile: { close: () => void } | null | undefined,
-  visible: boolean,
-  open: (slot: "conversation") => void,
-) {
-  const access = chat.replyMessageAccess;
-  return access
-    ? (id: string) => {
-        if (mobile) {
-          mobile.close();
-        } else if (!visible) {
-          open("conversation");
-        }
-        access.open(id);
-      }
-    : undefined;
-}
-
-/** Keep the catalog's richer media references for unchanged rows. New live versions
- * replace the same durable message in place, including when an upload is removed. */
 function overlayAttachmentMessages(
   snapshot: NonNullable<SessionWorkspaceArtifacts["attachments"]>,
   live: readonly unknown[],
@@ -59,7 +38,6 @@ function overlayAttachmentMessages(
     if (position === undefined) {
       messages.push(message);
     } else {
-      // A history refresh can adopt a display-capped copy of an already cataloged upload.
       const normalized = normalizeMessage(message);
       if (
         !resolveCappedMessageId(message, normalized.role) &&
@@ -139,8 +117,6 @@ export class PaneAttachmentCatalog {
       this.catalog = { scope: attachmentScope, chat: paneChatProps };
     }
     const attachmentCatalog = this.catalog;
-    // Fresh render closures forward to the live pane within this exact media scope.
-    // A retired scope retains its own callbacks, never those of the next session.
     attachmentCatalog.chat = paneChatProps;
     attachmentCatalog.showMessage = input.showMessage;
     const workspaceState = state.sessionWorkspaceState;

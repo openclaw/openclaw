@@ -89,7 +89,6 @@ export function buildSessionListRowMetadataContext(params: {
   };
 }
 
-/** Prepare follow-up ancestor membership with the indexes, outside per-row presentation. */
 export function buildProjectedSubagentActivity(
   subagentRuns: SessionListRowContext["subagentRuns"],
   projectedAgentRuns: ProjectedAgentRunIndex,
@@ -110,7 +109,6 @@ export function buildProjectedSubagentActivity(
   return active;
 }
 
-/** Child presentation needs live ownership and sharing facts, never the child's stored payload. */
 export function projectSessionRowChildLinks(
   links: readonly SessionChildLink[] | undefined,
   previous?: readonly ProjectedSessionRowChildLink[],
@@ -143,6 +141,7 @@ function projectChildLinkEntry(entry: SessionEntry) {
     spawnedBy: entry.spawnedBy,
     parentSessionKey: entry.parentSessionKey,
     sidebarRoot: entry.sidebarRoot,
+    $sidebarParentKey: entry.$sidebarParentKey,
     createdActor: entry.createdActor,
     visibility: entry.visibility,
     incognito: entry.incognito,
@@ -154,6 +153,7 @@ type ProjectedSessionRowChildLink = Omit<SessionChildLink, "entry"> & {
   parsedKey: ReturnType<typeof parseAgentSessionKey>;
   entry: ChildLinkEntry;
 };
+export type ProjectedSessionRowChildLinks = readonly ProjectedSessionRowChildLink[];
 const emptyChildLink = projectChildLinkEntry({ sessionId: "", updatedAt: 0 });
 // SAFETY: The compact producer emits the same keys even for absent facts.
 const childLinkFields = Object.keys(emptyChildLink) as (keyof ChildLinkEntry)[];
@@ -176,18 +176,21 @@ export function sameSessionRowChildLinkEntry(
   return true;
 }
 
-function sameSessionRowChildLink(link: SessionChildLink, previous: ProjectedSessionRowChildLink) {
+function sameSessionRowChildLink(
+  link: SessionChildLink | ProjectedSessionRowChildLink,
+  previous: ProjectedSessionRowChildLink,
+) {
   return (
-    link.key === previous.key &&
-    link.agentId === previous.agentId &&
-    link.storePath === previous.storePath &&
-    sameSessionRowChildLinkEntry(link.entry, previous.entry)
+    link === previous ||
+    (link.key === previous.key &&
+      link.agentId === previous.agentId &&
+      link.storePath === previous.storePath &&
+      sameSessionRowChildLinkEntry(link.entry, previous.entry))
   );
 }
 
-/** The compact producer includes absent fields; compare its whole shape without retaining child entries. */
 export function reuseSessionRowChildLinks(
-  links: readonly SessionChildLink[],
+  links: ProjectedSessionRowChildLinks,
   previous: readonly ProjectedSessionRowChildLink[] | undefined,
 ) {
   return previous?.length === links.length &&
@@ -246,13 +249,15 @@ export function resolveTranscriptUsageFallbacks(params: {
     ) {
       continue;
     }
-    const estimatedCostUsd = resolveEstimatedSessionCostUsd({
-      provider: snapshot.modelProvider ?? resolvedModel.provider,
-      model: snapshot.model ?? resolvedModel.model,
-      explicitCostUsd: snapshot.costUsd,
-      entry: snapshot,
-      rowContext: params.rowContext,
-    });
+    const estimatedCostUsd = snapshot.costPartial
+      ? undefined
+      : resolveEstimatedSessionCostUsd({
+          provider: snapshot.modelProvider ?? resolvedModel.provider,
+          model: snapshot.model ?? resolvedModel.model,
+          explicitCostUsd: snapshot.costUsd,
+          entry: snapshot,
+          rowContext: params.rowContext,
+        });
     fallbacks.set(fallbackModelRef, {
       usageReport: snapshot.usageReport,
       totalTokens:
@@ -266,7 +271,6 @@ export function resolveTranscriptUsageFallbacks(params: {
   return fallbacks;
 }
 
-/** Runtime ownership is independent of whether the model itself can change. */
 export function resolveGatewaySessionRuntimeSelectionLocked(
   entry: Pick<SessionEntry, "modelSelectionLocked"> | undefined,
   acpMeta: SessionEntry["acp"],
@@ -314,6 +318,7 @@ export function resolveGatewaySessionRuntimeProjection(params: {
         preparedEnvironment: params.rowContext
           ? (params.rowContext.workerPlacementEnvironment ??= captureRuntimeStateEnvironment())
           : undefined,
+        readPreparedAuthStore: runtimeResolution?.readAuthStore,
       }),
     };
   }

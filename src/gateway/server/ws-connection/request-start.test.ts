@@ -2,7 +2,11 @@ import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../../shared/deferred.js";
-import { GatewayRequestStartTimeoutError, scheduleGatewayRequestStart } from "./request-start.js";
+import {
+  createBrowserStopOrder,
+  GatewayRequestStartTimeoutError,
+  scheduleGatewayRequestStart,
+} from "./request-start.js";
 
 const permissions: Promise<void>[] = [];
 const releases: (() => void)[] = [];
@@ -13,7 +17,13 @@ function heldCompletion() {
 }
 const workRequest = { method: "chat.send" };
 const subscribeRequest = { method: "sessions.messages.subscribe", params: { key: "session" } };
+const stopRequest = { method: "sessions.abort", params: { key: "main" } };
+const withdrawalRequest = {
+  method: "chat.abort",
+  params: { sessionKey: "main", runId: "pending", discardPendingInput: true },
+};
 const independentReads = [
+  "health",
   "chat.history",
   "board.get",
   "sessions.resolve",
@@ -22,6 +32,8 @@ const independentReads = [
   "cron.list",
   "push.web.vapidPublicKey",
   "sessions.github.options",
+  "progressCard.get",
+  "controlUi.sessionPullRequests.subscribe",
   "workboard.cards.list",
   "github.preview",
   "sessions.describe",
@@ -184,14 +196,14 @@ describe("Gateway request start fairness", () => {
 
   it("prioritizes lifecycle starts while preserving same-connection mutation order", async () => {
     const { held, start: startHeld } = holdPreparations();
-    const events: string[] = [];
-    const start = (method: string, connId: string, params = {}) =>
-      requestStart(100, { method, params }, connId).then(() => events.push(`${connId}:${method}`));
+    const { starts: events, start } = recordStarts((method, connId) => `${connId}:${method}`);
     await startHeld();
-    // The parked preparation wakes the queue, but unrelated lifecycle starts
-    // must reach their handlers before the ordinary backlog resumes.
     const parked = start("sessions.subscribe", "blocked", { limit: 100 });
-    const mutation = start("chat.send", "blocked");
+    const mutation = start("chat.send", "blocked", { sessionKey: "agent:main:alpha" });
+    const stop = start("sessions.abort", "blocked", {
+      key: "agent:main:beta",
+      userInitiated: true,
+    });
     const resume = start("gateway.suspend.resume", "blocked");
     const ordinary = start("chat.send", "ordinary");
     const status = start("gateway.suspend.status", "blocked");
@@ -205,11 +217,41 @@ describe("Gateway request start fairness", () => {
       "ordinary:chat.send",
     ]);
     held[0]!.resolve();
-    await Promise.all([parked, mutation, resume, status, update, handoff, ordinary]);
+    await Promise.all([parked, mutation, stop, resume, status, update, handoff, ordinary]);
     expect(events.slice(4)).toEqual([
       "blocked:sessions.subscribe",
       "blocked:chat.send",
+      "blocked:sessions.abort",
       "blocked:gateway.suspend.resume",
+    ]);
+  });
+
+  it("starts a bounded Stop past parked snapshots without overtaking an older ready control", async () => {
+    const { held, start: startHeld } = holdPreparations();
+    await startHeld();
+    const { starts, start } = recordStarts((method, connId) => `${connId}:${method}`);
+    const waiting = [
+      start("sessions.subscribe", "a", { limit: 100 }),
+      start("sessions.subscribe", "b", { limit: 100 }),
+      start("gateway.suspend.resume", "b"),
+      start("update.status", "operator"),
+      requestStart(4096, { method: "sessions.abort" }, "a").then(() => starts.push("a:stop")),
+      requestStart(4097, { method: "sessions.abort" }, "a").then(() => starts.push("a:oversized")),
+      start("chat.send", "a"),
+    ];
+    await nextTurn();
+    expect(starts).toEqual(["operator:update.status", "a:stop"]);
+    held[0]!.resolve();
+    await Promise.all(waiting);
+    expect(starts.filter((event) => event.startsWith("a:"))).toEqual([
+      "a:stop",
+      "a:sessions.subscribe",
+      "a:oversized",
+      "a:chat.send",
+    ]);
+    expect(starts.filter((event) => event.startsWith("b:"))).toEqual([
+      "b:sessions.subscribe",
+      "b:gateway.suspend.resume",
     ]);
   });
 
@@ -235,19 +277,33 @@ describe("Gateway request start fairness", () => {
     await expect(requestStart()).resolves.toBeUndefined();
   });
 
-  it("expires a parked start without releasing active preparation capacity", async () => {
+  it("expires parked starts at their own deadlines without releasing preparation capacity", async () => {
     const { held, start } = holdPreparations();
-    let now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const request = { method: "models.list" };
+    vi.useFakeTimers({ now: 0, toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.spyOn(performance, "now").mockImplementation(Date.now);
+    const timeoutAt = (permission: Promise<void> | null) =>
+      expect(permission).rejects.toBeInstanceOf(GatewayRequestStartTimeoutError).then(Date.now);
+    const request = { method: "sessions.subscribe", params: { limit: 100 } };
     await start();
-    const waiting = scheduleGatewayRequestStart(100, request, "waiting", Promise.resolve());
-    const rejected = expect(waiting).rejects.toBeInstanceOf(GatewayRequestStartTimeoutError);
+    const roster = timeoutAt(
+      scheduleGatewayRequestStart(100, request, "roster", Promise.resolve()),
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    const receive = createBrowserStopOrder();
+    const cfg = {};
+    const config = () => cfg;
+    const key = "agent:main:main";
+    receive(100, { method: "sessions.patch", params: { key, label: "renamed" } }, false, config);
+    const abort = { method: "sessions.abort", params: { key, userInitiated: true } };
+    const stopOrder = receive(100, abort, true, config);
+    const stop = timeoutAt(
+      scheduleGatewayRequestStart(100, abort, "browser", Promise.resolve(), undefined, stopOrder),
+    );
     await nextTurn();
-    now = 30_000;
-    await vi.advanceTimersByTimeAsync(30_000);
-    await rejected;
+    await vi.advanceTimersByTimeAsync(25_000);
+    await nextTurn();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await Promise.all([roster, stop])).toEqual([30_000, 35_000]);
     const later = requestStart(100, request, "later");
     let started = false;
     void later.then(() => {
@@ -360,6 +416,168 @@ describe("Gateway request start fairness", () => {
       const other = requestStart(bytes, overflow, "another-connection");
       await Promise.all([active, ...accepted, other]);
       await expect(requestStart(bytes, overflow)).resolves.toBeUndefined();
+    },
+  );
+
+  const target = "agent:research:beta";
+  const row = { key: target, expectedSessionId: "beta-id" };
+  const chat = { sessionKey: target, agentId: "research" };
+  const steer = { ...chat, sessionId: "beta-id", runId: "pending" };
+  it.each([
+    ["sessions.setInvolvement", { ...row, hidden: true }],
+    ["sessions.assignOwner", { key: target, owner: { type: "agent", id: "main" } }],
+    ["sessions.patch", { ...row, snoozedUntil: null }],
+    ["sessions.patch", { ...row, communication: { receive: "ask" } }],
+    ["session.suggestions.add", { ...chat, text: "Try this" }],
+    ...["edit", "dismiss", "send", "queue"].map(
+      (resolution) => ["session.suggestions.resolve", { ...chat, id: "idea", resolution }] as const,
+    ),
+    ["chat.pendingInputs.own", { ...chat, inputIds: ["retired"] }],
+    ["chat.pendingInputs.dismiss", { ...chat, sessionId: "beta-id", inputIds: ["retired"] }],
+    ["chat.steerNow", steer],
+    ["chat.steerNow", { ...steer, retryQueued: true }],
+  ] as const)("orders %s before only overlapping Stop requests (%j)", (method, params) => {
+    const cfg = { agents: { entries: { main: {}, research: {} } } };
+    const receive = createBrowserStopOrder();
+    const write = receive(100, { method, params }, false, () => cfg);
+    const stop = (stopParams: Record<string, unknown>) =>
+      receive(100, { method: "sessions.abort", params: stopParams }, true, () => cfg);
+    expect(write?.policy.independentRead).toBe(false);
+    const disjoint = stop({ key: "agent:main:beta" });
+    expect(disjoint?.waiting?.() ?? false).toBe(false);
+    disjoint?.onStart?.();
+    const same = stop({ key: "beta", agentId: "research" });
+    expect(same?.waiting?.()).toBe(true);
+    write?.release?.();
+    expect(same?.waiting?.()).toBe(false);
+  });
+
+  it("bounds browser ordering receipts before profile preparation reaches the start queue", () => {
+    const receive = createBrowserStopOrder();
+    const getConfig = () => ({});
+    const send = () => receive(100, workRequest, false, getConfig);
+    const clear = () =>
+      receive(
+        100,
+        { method: "sessions.abort", params: { key: "main", clearQueued: true } },
+        true,
+        getConfig,
+      );
+    const fileRead = () => receive(100, { method: "sessions.files.list" }, false, getConfig);
+    const work = Array.from({ length: 256 }, (_, i) => (i % 2 ? send() : fileRead()));
+    expect(work.every(Boolean)).toBe(true);
+    expect(send()).toBeNull();
+    expect(fileRead()).toBeNull();
+    const subscribe = () => receive(100, subscribeRequest, false, getConfig);
+    const controls = [subscribe(), ...Array.from({ length: 15 }, clear)];
+    expect(controls.every(Boolean)).toBe(true);
+    expect(subscribe()).toBeNull();
+    expect(receive(100, { method: "sessions.abort", params: {} }, false, getConfig)).toBeNull();
+    expect(
+      receive(
+        100,
+        { method: "sessions.abort", params: { key: "main", clearQueued: "yes" } },
+        true,
+        getConfig,
+      ),
+    ).toBeNull();
+    expect(receive(4097, withdrawalRequest, true, getConfig)).toBeNull();
+    expect(receive(100, withdrawalRequest, false, getConfig)).toBeNull();
+    const reserved = receive(4096, withdrawalRequest, true, getConfig);
+    expect(reserved).not.toBeNull();
+    expect(clear()).toBeNull();
+    expect(send()).toBeNull();
+    expect(subscribe()).toBeNull();
+    reserved?.release?.();
+    reserved?.release?.();
+    const replacement = clear();
+    expect(replacement).not.toBeNull();
+    expect(clear()).toBeNull();
+    work[0]?.release?.();
+    controls[0]?.release?.();
+    expect(send()).not.toBeNull();
+    expect(clear()).not.toBeNull();
+    replacement?.release?.();
+  });
+
+  it("bounds protected browser receipts across connections before scheduler admission", () => {
+    const getConfig = () => ({});
+    const browsers = Array.from({ length: 17 }, () => {
+      const receive = createBrowserStopOrder();
+      for (let i = 0; i < 16; i++) {
+        expect(receive(100, subscribeRequest, false, getConfig)).not.toBeNull();
+      }
+      return () => receive(4096, stopRequest, true, getConfig);
+    });
+    const receipts = browsers.slice(0, 16).map((stop) => stop());
+    try {
+      expect(receipts.every(Boolean)).toBe(true);
+      expect(browsers[16]!()).toBeNull();
+      receipts[0]?.release?.();
+      const replacement = browsers[16]!();
+      expect(replacement).not.toBeNull();
+      replacement?.release?.();
+    } finally {
+      receipts.forEach((receipt) => receipt?.release?.());
+    }
+  });
+
+  it.each(["connection", "global count", "global bytes"] as const)(
+    "keeps a bounded Stop start when work and controls reach their %s limits",
+    async (limit) => {
+      vi.spyOn(performance, "now").mockReturnValue(0);
+      const single = limit === "connection";
+      const byBytes = limit === "global bytes";
+      const cfg = {};
+      const tryStart = (
+        bytes: number,
+        request: typeof workRequest,
+        connId: string,
+        browserStop = false,
+      ) => {
+        const order = browserStop
+          ? createBrowserStopOrder()(bytes, request, true, () => cfg)
+          : undefined;
+        const start = scheduleGatewayRequestStart(
+          bytes,
+          request,
+          connId,
+          Promise.resolve(),
+          undefined,
+          order,
+        );
+        if (start) {
+          permissions.push(start.finally(() => order?.release?.()));
+        } else {
+          order?.release?.();
+        }
+        return start;
+      };
+      void requestStart();
+      const fill = (count: number, bytes: number, request: typeof workRequest) => {
+        for (let i = 0; i < count; i++) {
+          void requestStart(bytes, request, single ? "one" : `client-${i % 64}`);
+        }
+      };
+      fill(byBytes ? 2 : single ? 256 : 1024, byBytes ? 25 * 1024 * 1024 : 1, workRequest);
+      fill(byBytes ? 256 : single ? 16 : 1024, byBytes ? 4096 : 1, subscribeRequest);
+      const conn = single ? "one" : "other";
+      expect(tryStart(1, workRequest, conn)).toBeNull();
+      expect(tryStart(1, subscribeRequest, conn)).toBeNull();
+      expect(tryStart(1, { method: "update.status" }, conn)).toBeNull();
+      expect(tryStart(4097, withdrawalRequest, conn, true)).toBeNull();
+      expect(tryStart(100, withdrawalRequest, conn)).toBeNull();
+      expect(tryStart(4096, withdrawalRequest, conn, true)).not.toBeNull();
+      expect(tryStart(100, stopRequest, conn, true)).toBeNull();
+      if (!single) {
+        for (let i = 1; i < 16; i++) {
+          expect(tryStart(4096, stopRequest, `other-${i}`, true)).not.toBeNull();
+        }
+        expect(tryStart(1, stopRequest, "last", true)).toBeNull();
+      } else {
+        expect(tryStart(100, stopRequest, "another", true)).not.toBeNull();
+      }
+      await Promise.all(permissions);
     },
   );
 

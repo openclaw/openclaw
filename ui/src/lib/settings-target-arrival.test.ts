@@ -17,7 +17,6 @@ function settingRow(id = "gateway.publicOrigin") {
   return { row, scroll };
 }
 
-/** Runs queued frames one at a time, as a browser would between layouts. */
 function animationFrames() {
   const frames: FrameRequestCallback[] = [];
   vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => frames.push(callback));
@@ -39,7 +38,6 @@ function arrive(targetId: string) {
   const pending = createPendingSettingsTarget(() => document.body);
   pending.request(targetId);
   pending.commit();
-  // The first frame finds the rendered target and starts its scroll.
   frames.run(1);
   return { frames, pending };
 }
@@ -137,6 +135,14 @@ describe("createPendingSettingsTarget", () => {
     frames.run(7);
     expect(document.activeElement).toBe(exact);
     expect(row.hasAttribute(ARRIVAL)).toBe(false);
+  });
+
+  it.each([true, false])("follows the input permission link (separate row: %s)", (separate) => {
+    const { row: accessibility } = settingRow("device.permissions.accessibility");
+    const id = "device.permissions.eventPosting";
+    const target = separate ? settingRow(id).row : accessibility;
+    arrive(id).frames.run(6);
+    expect(document.activeElement).toBe(target);
   });
 
   it("opens a closed disclosure around the setting", () => {

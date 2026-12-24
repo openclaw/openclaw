@@ -39,7 +39,6 @@ export function createIncrementalLineReader(filePath, options = {}) {
       }
 
       let reset = false;
-      // Fixture logs append or truncate; same-size external replacement is best-effort.
       if (stats.size < offset) {
         offset = 0;
         pending = "";

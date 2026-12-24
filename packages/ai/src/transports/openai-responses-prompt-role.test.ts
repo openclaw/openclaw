@@ -129,9 +129,15 @@ it.each([
     const request = buildOpenAIResponsesParams(model, input, undefined);
     expect(request.input).toEqual([
       expectedMessage("First turn"),
-      expectedMessage("Updated skill", role),
+      expectedMessage(
+        `OpenClaw runtime context:\nUpdated skill\nEnd OpenClaw runtime context.`,
+        role,
+      ),
       expectedMessage("Second turn"),
-      expectedMessage("Runtime facts", role),
+      expectedMessage(
+        `OpenClaw runtime context:\nRuntime facts\nEnd OpenClaw runtime context.`,
+        role,
+      ),
       {
         type: "message",
         role: "user",

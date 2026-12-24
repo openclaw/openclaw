@@ -10,13 +10,13 @@ import {
 import { waitForFast } from "../../test/wait-for.ts";
 import {
   type AgentPicker,
+  openTestPopover,
   createWorkboardView,
   buttonByLabel,
   requireButton,
   textButton,
   filterPicker,
   statusButton,
-  toast,
 } from "./view.test-support.ts";
 
 describe("WorkboardView", () => {
@@ -31,16 +31,16 @@ describe("WorkboardView", () => {
       renderView({ client });
       const loading = loadWorkboard({ host, client });
       renderView({ client });
+      openTestPopover(requireButton(container, "Filters"));
+      openTestPopover(requireButton(container, "Status: All work"));
       const resultContent =
-        ".workboard-empty-state, .workboard-column, .workboard-filter-option__count, .workboard-mobile-status__count";
+        ".workboard-empty-state[role=status], .workboard-column, .workboard-filter-option__count, .workboard-mobile-status__count";
       expect.soft(container.querySelectorAll(resultContent)).toHaveLength(0);
       first.reject(new Error("Card inventory unavailable"));
       await loading;
       renderView({ client });
       expect.soft(container.querySelectorAll(resultContent)).toHaveLength(0);
-      await waitForFast(() =>
-        expect(toast(container)?.textContent).toContain("Card inventory unavailable"),
-      );
+      expect(state.error).toBe("Card inventory unavailable");
       expect(buttonByLabel(container, "Refresh")?.disabled).toBe(false);
       const card = createWorkboardCard();
       client.request.mockResolvedValue({ cards: [card] });
@@ -77,15 +77,15 @@ describe("WorkboardView", () => {
     state.loading = false;
     state.lastRefreshError = "Card refresh unavailable";
     renderView();
-    await waitForFast(() =>
-      expect(toast(container)?.querySelector('[role="alert"]')?.textContent?.trim()).toBe(
-        "Card refresh unavailable",
-      ),
+    expect(container.querySelector(".workboard-refresh")?.parentElement?.title).toBe(
+      "Workboard didn’t refresh fully",
     );
     expect(buttonByLabel(container, "Refresh")?.disabled).toBe(false);
     state.lastRefreshError = null;
     renderView();
-    await waitForFast(() => expect(toast(container)?.querySelector('[role="alert"]')).toBeNull());
+    expect(container.querySelector(".workboard-refresh")?.parentElement?.title).not.toBe(
+      "Workboard didn’t refresh fully",
+    );
   });
 
   it("filters cards by multiple selected statuses from menu", () => {
@@ -159,7 +159,6 @@ describe("WorkboardView", () => {
     const visibleRects = Object.assign([visibleRect], {
       item: (index: number) => (index === 0 ? visibleRect : null),
     });
-    // This DOM harness has no layout; model the chips visible in the desktop toolbar.
     for (const chip of container.querySelectorAll<HTMLButtonElement>(
       ".workboard-filter-chip__remove",
     )) {
@@ -400,7 +399,6 @@ describe("WorkboardView", () => {
 
   it.each([0, 9, 14, 23])("shows board totals at every page boundary (order seed %i)", (seed) => {
     const { state, container, renderView } = createWorkboardView();
-    // The last board summary predates a local archive. Only a complete card list supersedes it.
     state.boards = [
       { id: "default", total: 2, active: 2, archived: 0, byStatus: { todo: 2 } },
       { id: "empty", total: 0, active: 0, archived: 0, byStatus: {} },
@@ -413,7 +411,6 @@ describe("WorkboardView", () => {
     ];
     const seen: typeof remaining = [];
     let order = seed;
-    // Every prefix of the generated order is a possible page boundary.
     while (remaining.length) {
       const index = order % remaining.length;
       order = Math.floor(order / remaining.length);
@@ -448,9 +445,9 @@ describe("WorkboardView", () => {
   });
 
   it.each(["board", "agent"] as const)("filters cards through the %s picker", (kind) => {
-    const onBoardFilterChange = vi.fn();
+    const onNavigate = vi.fn();
     const { state, container, renderView } = createWorkboardView({
-      ...(kind === "board" ? { onBoardFilterChange } : {}),
+      ...(kind === "board" ? { onNavigate } : {}),
       agentsList:
         kind === "agent"
           ? {
@@ -524,7 +521,7 @@ describe("WorkboardView", () => {
     expect(container.textContent).not.toContain(hiddenTitle);
     expect(container.textContent).toContain("Ops work");
     if (kind === "board") {
-      expect(onBoardFilterChange).toHaveBeenCalledWith("ops");
+      expect(onNavigate).toHaveBeenCalledWith("ops");
     } else {
       expect(state.agentFilter).toBe("ops");
       filterPicker(container, "Agent").onSelect("workboard-dispatcher");

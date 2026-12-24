@@ -14,9 +14,8 @@ function mountTool(
   name: string,
   card: Partial<ToolCard>,
   options?: Parameters<typeof mountCard>[1],
-  container?: Parameters<typeof mountCard>[2],
 ) {
-  return mountCard({ id: name, name, ...card }, options, container);
+  return mountCard({ id: name, name, ...card }, options);
 }
 
 it.each([

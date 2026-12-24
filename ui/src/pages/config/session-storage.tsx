@@ -1,3 +1,7 @@
+import {
+  DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+  isGatewayProtocolResponseError,
+} from "@openclaw/gateway-client/browser";
 import type { SessionsStorageStatusResult } from "@openclaw/gateway-protocol";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
@@ -18,6 +22,7 @@ import { SettingsDisclosure } from "../../components/solid/settings-disclosure.t
 import {
   LearnMoreLink,
   SettingsEmpty,
+  SettingsLoadingSkeleton,
   SettingsPage,
   SettingsRow,
   SettingsSection,
@@ -31,12 +36,16 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { formatByteSize, formatDateTimeMs } from "../../lib/format.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import { liveValue } from "../../lib/reactive/live-value.ts";
+import { liveValue as createLiveValue } from "../../lib/reactive/live-value.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
+import { showToast } from "../../lib/toast.ts";
+import { BackupsSettings } from "./backups-settings.tsx";
 import { createSettingsStatus } from "./settings-status.ts";
 import { SESSION_STORAGE_SETTINGS_TARGET_ID } from "./settings-targets.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
+
+const DEFAULT_ARCHIVE_DAYS = 30;
 
 function storageSize(bytes: number) {
   return formatByteSize(bytes, {
@@ -56,14 +65,6 @@ type SettingsProps = {
   buildEditor?: () => JSX.Element;
   advancedExpanded?: boolean;
 };
-function RunSubmissionResult(props: { completion: Promise<void> }) {
-  const submitted = createMemo(async () => {
-    await props.completion;
-    return undefined;
-  });
-  return <>{submitted()}</>;
-}
-
 export function SessionStorageSettings(props: SettingsProps) {
   const context = useApplication();
   const {
@@ -89,12 +90,8 @@ export function SessionStorageSettings(props: SettingsProps) {
     },
   });
   const [ageDraft, setAgeDraft] = createSignal<string | null>(null);
-  const [runSubmission, setRunSubmission] = createSignal<{ completion: Promise<void> } | null>(
-    null,
-  );
   const [runOutcome, setRunOutcome] = createSignal<string | null>(null);
   const [submitting, setSubmitting] = createOptimistic(false);
-  // Admission and retirement are synchronous; Solid owns the visible submission state.
   let runOperation: AbortController | null = null;
   let followingRun = false;
   const maintenancePoll = useVisiblePoll(2_000, () => {
@@ -112,7 +109,6 @@ export function SessionStorageSettings(props: SettingsProps) {
     if (identityChanged) {
       followingRun = false;
       setAgeDraft(null);
-      setRunSubmission(null);
       setRunOutcome(null);
     }
   }
@@ -140,7 +136,6 @@ export function SessionStorageSettings(props: SettingsProps) {
               .filter(Boolean)
               .join(" "),
       );
-      setRunSubmission(null);
       followingRun = false;
     }
   }
@@ -175,7 +170,7 @@ export function SessionStorageSettings(props: SettingsProps) {
     const coldStorage = asNullableRecord(asNullableRecord(session?.maintenance)?.coldStorage);
     return {
       enabled: coldStorage?.enabled !== false,
-      afterDays: typeof coldStorage?.afterDays === "number" ? coldStorage.afterDays : 30,
+      afterDays: typeof coldStorage?.afterDays === "number" ? coldStorage.afterDays : undefined,
     };
   }
   function canRun() {
@@ -197,8 +192,9 @@ export function SessionStorageSettings(props: SettingsProps) {
       !currentResult.status.maintenance.running
     );
   }
-  const ageValue = liveValue(() => ageDraft() ?? String(storageConfig().afterDays));
-  async function runNow() {
+  const archiveDays = () => storageConfig().afterDays ?? DEFAULT_ARCHIVE_DAYS;
+  const ageValue = createLiveValue(() => ageDraft() ?? String(archiveDays()));
+  function runNow() {
     const currentClient = client();
     const ownsConnection = capture();
     if (!canRun() || !currentClient || !ownsConnection()) {
@@ -209,9 +205,9 @@ export function SessionStorageSettings(props: SettingsProps) {
     const completion = currentClient.request<SessionsStorageStatusResult>(
       "sessions.storage.run",
       {},
-      { signal: operation.signal },
+      { signal: operation.signal, timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
     );
-    return presentRun(completion, operation, ownsConnection);
+    void presentRun(completion, operation, ownsConnection);
   }
   const presentRun = action(function* (
     completion: Promise<SessionsStorageStatusResult>,
@@ -235,8 +231,22 @@ export function SessionStorageSettings(props: SettingsProps) {
       observeMaintenance(response);
       refreshStatus();
     } catch (error) {
-      if (isCurrent()) {
-        throw error;
+      if (!isCurrent()) {
+        return;
+      }
+      const message = formatUiError(error);
+      if (isGatewayProtocolResponseError(error)) {
+        if (message && message !== status()?.maintenance.lastError) {
+          showToast({ severity: "error", message });
+        }
+      } else {
+        const hint = t("configView.sessionStorage.refreshAfterError");
+        showToast({
+          severity: "error",
+          message: message || hint,
+          description: message ? hint : undefined,
+        });
+        refreshStatus();
       }
     } finally {
       if (isCurrent()) {
@@ -273,6 +283,16 @@ export function SessionStorageSettings(props: SettingsProps) {
       externalizedTranscripts(inventoryProps.status.maintenance.externalizedTranscripts);
     return (
       <>
+        <For each={inventoryProps.status.sessionMaintenanceWarnings ?? []}>
+          {(warning) => (
+            <SettingsRow
+              info
+              role="status"
+              title={t("configView.sessionStorage.limits")}
+              description={warning}
+            />
+          )}
+        </For>
         <SettingsRow
           info
           title={t("configView.sessionStorage.transcripts")}
@@ -407,13 +427,13 @@ export function SessionStorageSettings(props: SettingsProps) {
             >
               <Loading
                 on={[scopeKey(), result() ? undefined : requestKey()]}
-                fallback={<SettingsEmpty message={t("common.loading")} />}
+                fallback={<SettingsLoadingSkeleton rows={5} />}
               >
                 <Show
                   when={readStatus()?.status}
                   fallback={
                     client() ? (
-                      <SettingsEmpty message={t("common.loading")} />
+                      <SettingsLoadingSkeleton rows={5} />
                     ) : (
                       <SettingsUnavailable
                         message={t(
@@ -452,27 +472,48 @@ export function SessionStorageSettings(props: SettingsProps) {
                 title={t("configView.sessionStorage.afterDays")}
                 description={t("configView.sessionStorage.afterDaysHint")}
                 control={
-                  <input
-                    type="number"
-                    class="settings-input"
-                    aria-label={t("configView.sessionStorage.afterDays")}
-                    min="1"
-                    max={Number.MAX_SAFE_INTEGER}
-                    step="1"
-                    required
-                    disabled={disabled()}
-                    ref={ageValue}
-                    onInput={(event: Event) => {
-                      // SAFETY: This handler is bound directly to the native number input.
-                      setAgeDraft((event.currentTarget as HTMLInputElement).value);
-                    }}
-                    onChange={(event: Event) => setAge(event)}
-                    onBlur={() => {
-                      if (ageDraft() === String(storageConfig().afterDays)) {
-                        setAgeDraft(null);
-                      }
-                    }}
-                  />
+                  <>
+                    <input
+                      type="number"
+                      class="settings-input"
+                      aria-label={t("configView.sessionStorage.afterDays")}
+                      min="1"
+                      max={Number.MAX_SAFE_INTEGER}
+                      step="1"
+                      required
+                      disabled={disabled()}
+                      ref={ageValue}
+                      onInput={(event: Event) => {
+                        // SAFETY: This handler is bound directly to the native number input.
+                        setAgeDraft((event.currentTarget as HTMLInputElement).value);
+                      }}
+                      onChange={(event: Event) => setAge(event)}
+                      onBlur={() => {
+                        if (ageDraft() === String(archiveDays())) {
+                          setAgeDraft(null);
+                        }
+                      }}
+                    />
+                    <Show when={storageConfig().afterDays !== undefined}>
+                      <button
+                        type="button"
+                        class="btn btn--sm"
+                        aria-describedby="session.maintenance.coldStorage.afterDays-title"
+                        disabled={disabled()}
+                        onClick={() => {
+                          setAgeDraft(null);
+                          context.runtimeConfig.removeFormValue([
+                            "session",
+                            "maintenance",
+                            "coldStorage",
+                            "afterDays",
+                          ]);
+                        }}
+                      >
+                        {t("configForm.useDefaultValue", { value: String(DEFAULT_ARCHIVE_DAYS) })}
+                      </button>
+                    </Show>
+                  </>
                 }
               />
               <SettingsRow
@@ -480,17 +521,7 @@ export function SessionStorageSettings(props: SettingsProps) {
                 title={t("configView.sessionStorage.runNow")}
                 description={t("configView.sessionStorage.runHint")}
                 control={
-                  <button
-                    class="btn"
-                    disabled={!canRun()}
-                    onClick={() => {
-                      const completion = runNow();
-                      // Show tracks the receipt, leaving promise reads inside the error boundary.
-                      setRunSubmission({ completion });
-                      // The same receipt reports submission failures through the inline boundary.
-                      void completion.catch(() => undefined);
-                    }}
-                  >
+                  <button class="btn" disabled={!canRun()} onClick={runNow}>
                     {t(
                       submissionPending() || status()?.maintenance.running
                         ? "configView.sessionStorage.running"
@@ -499,28 +530,6 @@ export function SessionStorageSettings(props: SettingsProps) {
                   </button>
                 }
               />
-              <Show when={runSubmission()} keyed>
-                {(submission) => (
-                  <Errored
-                    fallback={(error) => (
-                      <Show
-                        when={
-                          !submissionPending() &&
-                          formatUiError(error()) !== status()?.maintenance.lastError
-                        }
-                      >
-                        <SettingsEmpty
-                          message={<span role="alert">{formatUiError(error())}</span>}
-                        />
-                      </Show>
-                    )}
-                  >
-                    <Loading fallback={undefined}>
-                      <RunSubmissionResult completion={submission.completion} />
-                    </Loading>
-                  </Errored>
-                )}
-              </Show>
               {!submissionPending() && runOutcome() ? (
                 <SettingsEmpty message={<span role="status">{runOutcome()}</span>} />
               ) : undefined}
@@ -530,6 +539,7 @@ export function SessionStorageSettings(props: SettingsProps) {
           <LearnMoreLink
             url={"https://docs.openclaw.ai/gateway/config-agents/sessions#cold-storage"}
           />
+          <BackupsSettings />
         </div>
       </SettingsPage>
       <div class="settings-page">

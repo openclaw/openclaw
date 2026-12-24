@@ -22,12 +22,6 @@ function draftRouteKey(
   return JSON.stringify([requestedAgentId, catalogId, group, ...(model ? [model] : [])]);
 }
 
-/**
- * Which draft a new-session route has open. This keys on the requested agent,
- * not the resolved one: a catalog route resolves its agent through the Gateway
- * and reports it empty until the roster arrives, so keying on the resolved id
- * would make that fill-in look like a navigation and discard the draft.
- */
 export function routeKey(data?: NewSessionRouteData): string {
   return draftRouteKey(
     data?.requestedAgentId ?? "",
@@ -203,7 +197,6 @@ export class CatalogTargetDiscovery {
             },
             (error: unknown) => {
               if (this.read === read) {
-                // Retry admission stays synchronous at the discovery owner.
                 read.canRetry = true;
                 this.notify();
               }
@@ -212,7 +205,6 @@ export class CatalogTargetDiscovery {
           ),
       },
     };
-    // A scope can retire before its renderer observes the rejected receipt.
     void read.completion.promise.catch(() => {});
     this.read = read;
     this.notify();

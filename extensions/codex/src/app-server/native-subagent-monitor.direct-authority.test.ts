@@ -7,6 +7,7 @@ import {
   retainCodexAppServerLiveThread,
 } from "./client-runtime.js";
 import { createCodexNativeHookRelay } from "./native-hook-relay.js";
+import { buildCodexNativeToolNames } from "./native-model-input-tools.js";
 import {
   createClient,
   createRuntime,
@@ -294,8 +295,6 @@ describe("CodexNativeSubagentMonitor", () => {
 
     expect(secondClaim).toHaveBeenCalledWith("second-child");
     expect(firstClaim).not.toHaveBeenCalled();
-    // Both parents are now bound: unmatched direct evidence has no owner
-    // and must not be buffered for a later registration.
     await client.item(secondItem, "wrong-parent-turn", "parent-first");
     expect(secondClaim).toHaveBeenCalledTimes(1);
     await monitor.dispose();
@@ -417,6 +416,7 @@ describe("CodexNativeSubagentMonitor", () => {
       signal: new AbortController().signal,
       hostCapabilities: host.hostCapabilities,
       onPreToolUseFailure: () => {},
+      nativeToolNames: buildCodexNativeToolNames(),
     });
     if (!relay) {
       throw new Error("native hook relay missing");

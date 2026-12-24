@@ -7,23 +7,23 @@ extension OpenClawChatComposer {
     @ViewBuilder
     var cleanTrailingControl: some View {
         #if os(iOS)
-        let role = self.phonePrimaryRole
-        if let leadingRole = role.leadingPhoneRole(isTalkLive: self.talkControl?.isEnabled == true) {
-            self.cleanPhonePrimaryButton(role: leadingRole)
+        Group {
+            if let role = self.phonePrimaryRole {
+                self.cleanPhonePrimaryButton(role: role)
+            }
         }
-        self.cleanPhonePrimaryButton(role: role)
-            .onChange(of: self.replyMarkEnded) { _, ended in
-                if ended { self.primaryReplyMark = nil }
+        .onChange(of: self.replyMarkEnded) { _, ended in
+            if ended { self.primaryReplyMark = nil }
+        }
+        .task(id: self.primaryReplyMark) {
+            guard self.primaryReplyMark != nil else { return }
+            do {
+                try await Task.sleep(for: Self.replyMarkTimeout)
+            } catch {
+                return
             }
-            .task(id: self.primaryReplyMark) {
-                guard self.primaryReplyMark != nil else { return }
-                do {
-                    try await Task.sleep(for: Self.replyMarkTimeout)
-                } catch {
-                    return
-                }
-                self.primaryReplyMark = nil
-            }
+            self.primaryReplyMark = nil
+        }
         #else
         if Self.showsCompactTalkControl(
             hasDraftToSend: self.viewModel.hasDraftToSend,
@@ -55,7 +55,7 @@ extension OpenClawChatComposer {
 
     var sendButtonFill: Color {
         #if os(iOS)
-        OpenClawChatTheme.accent
+        CleanChatComposerMetrics.sendFill
         #else
         self.userAccent ?? OpenClawChatTheme.userBubble
         #endif
@@ -63,7 +63,7 @@ extension OpenClawChatComposer {
 
     var disabledSendButtonFill: Color {
         #if os(iOS)
-        let cleanFill = self.sendButtonFill.opacity(0.4)
+        let cleanFill = CleanChatComposerMetrics.disabledSendFill
         #else
         let cleanFill = Color.clear
         #endif
@@ -72,7 +72,7 @@ extension OpenClawChatComposer {
 
     var sendButtonForeground: Color {
         #if os(iOS)
-        return self.canSendMessage || self.composerChrome == .full ? .white : .white.opacity(0.7)
+        return CleanChatComposerMetrics.sendInk(enabled: self.canSendMessage || self.composerChrome == .full)
         #else
         let disabledInk: Color = self.composerChrome == .full ? .white : .secondary.opacity(0.55)
         return self.canSendMessage ? OpenClawChatTheme.userText(on: self.userAccent) : disabledInk
@@ -80,8 +80,8 @@ extension OpenClawChatComposer {
     }
 
     var sendButtonBorderOpacity: Double {
-        if self.composerChrome == .clean, !self.canSendMessage {
-            return 0
+        if self.composerChrome == .clean {
+            return CleanChatComposerMetrics.sendBorderOpacity(enabled: self.canSendMessage)
         }
         return self.canSendMessage ? 0.18 : 0.08
     }
@@ -92,7 +92,8 @@ extension OpenClawChatComposer {
             role: role,
             send: .init(
                 isEnabled: self.canSendMessage,
-                isReplyRunning: self.viewModel.pendingRunCount > 0,
+                isSuggestion: self.viewModel.usesSuggestionComposer,
+                isReplyRunning: self.viewModel.hasAbortableRun,
                 keepsReply: self.sendKeepsReply,
                 fill: self.sendButtonFill,
                 disabledFill: self.disabledSendButtonFill,
@@ -100,9 +101,10 @@ extension OpenClawChatComposer {
                 borderOpacity: self.sendButtonBorderOpacity,
                 queueModes: self.inputModel?.sendModeChoices ?? [],
                 action: { mode in
-                    self.markAwaitingReplyIfNeeded()
-                    // The message leaves from the field this button sits in.
-                    ChatSendEntrance.composerWillSend()
+                    if !self.viewModel.usesSuggestionComposer {
+                        self.markAwaitingReplyIfNeeded()
+                        ChatSendEntrance.composerWillSend()
+                    }
                     self.sendDraftIfEnabled(queueMode: mode)
                 }),
             stop: .init(
@@ -116,14 +118,14 @@ extension OpenClawChatComposer {
             visualSize: self.cleanIconControlSize)
     }
 
-    var phonePrimaryRole: ChatComposerPrimaryRole {
-        ChatComposerPrimaryRole.resolve(
-            // A tile, preparing or failed, keeps the button on a disabled Send instead of Talk:
-            // a voice conversation would leave the tile sitting in the composer.
+    var phonePrimaryRole: ChatComposerPrimaryRole? {
+        if self.viewModel.usesSuggestionComposer { return .send }
+        return ChatComposerPrimaryRole.resolve(
+            // A preparing or failed tile also counts as draft content, so it never offers Start Talk.
             hasDraftToSend: self.viewModel.hasDraftToSend || !self.viewModel.composerPreparingAttachments.isEmpty,
             // A tile still preparing goes with the message, so Send works while it prepares.
             canSendDraft: self.canSendMessage,
-            hasOwnReply: self.viewModel.pendingRunCount > 0 ||
+            hasReplyToStop: self.viewModel.hasAbortableRun ||
                 (self.primaryReplyMark != nil && !self.replyMarkEnded),
             hasReplyRunningElsewhere: self.viewModel.hasAdvertisedLiveRun ||
                 self.viewModel.hasActiveSessionRunWithoutChatSnapshot,
@@ -142,6 +144,15 @@ extension OpenClawChatComposer {
     private var sendKeepsReply: Bool {
         (self.viewModel.defaultFollowUpMode?.rawValue ?? self.viewModel.currentSessionEntry()?.effectiveQueueMode)
             != "interrupt"
+    }
+
+    /// Send tapped during dictation: the final words are in the field now, so send as the primary button does.
+    func sendDraftAfterDictation() {
+        if !self.viewModel.usesSuggestionComposer {
+            self.markAwaitingReplyIfNeeded()
+            ChatSendEntrance.composerWillSend()
+        }
+        self.sendDraftIfEnabled()
     }
 
     /// Marks a send that will ask for a reply, so the button turns into Stop at the tap instead of
@@ -176,6 +187,7 @@ extension OpenClawChatComposer {
 struct ChatComposerPrimaryButton: View {
     struct Send {
         let isEnabled: Bool
+        var isSuggestion = false
         /// A reply is running, so Send stands where Stop would be.
         let isReplyRunning: Bool
         /// Sending now leaves that reply running (every queue mode but interrupt).
@@ -205,7 +217,7 @@ struct ChatComposerPrimaryButton: View {
     let visualSize: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Stop arrives under the finger that just tapped Send or End Talk, so it stays inert for a moment.
+    /// Stop arrives under the finger that just tapped Send, so it stays inert for a moment.
     @State private var isStopArmed = false
     /// Set by the Send tap so the swap to Stop lands in the next frame: the send keeps the main
     /// thread busy for a few hundred milliseconds, which held a cross-fade on Send that long.
@@ -285,10 +297,10 @@ struct ChatComposerPrimaryButton: View {
                 } label: {
                     switch mode {
                     case .steer:
-                        Label("Steer now", systemImage: "arrow.turn.up.right")
+                        Label("Steer Now", systemImage: "arrow.turn.up.right")
                             .font(OpenClawChatTypography.body)
                     case .followup:
-                        Label("Queue next", systemImage: "clock")
+                        Label("Queue Next", systemImage: "clock")
                             .font(OpenClawChatTypography.body)
                     }
                 }
@@ -352,19 +364,17 @@ struct ChatComposerPrimaryButton: View {
     private var isDisabled: Bool {
         switch self.role {
         case .talk:
-            guard let talkControl else { return true }
-            return !talkControl.isGatewayConnected && !talkControl.isEnabled
+            self.talkControl?.isGatewayConnected != true
         case .send:
-            return !self.send.isEnabled
+            !self.send.isEnabled
         case .stop:
-            return !self.stop.canStop || self.stop.isAborting || !self.isStopArmed
+            !self.stop.canStop || self.stop.isAborting || !self.isStopArmed
         }
     }
 
     private func symbolName(for role: ChatComposerPrimaryRole) -> String {
         switch role {
-        // Live, the Talk face ends the conversation: a close mark reads as that at a glance.
-        case .talk: self.talkControl?.isEnabled == true ? "xmark" : "waveform"
+        case .talk: "waveform"
         case .send: "arrow.up"
         case .stop: "stop.fill"
         }
@@ -389,16 +399,12 @@ struct ChatComposerPrimaryButton: View {
     private func fill(for role: ChatComposerPrimaryRole) -> AnyShapeStyle {
         switch role {
         case .talk:
-            guard let talkControl else { return AnyShapeStyle(OpenClawChatTheme.accent) }
-            if talkControl.isEnabled {
-                return AnyShapeStyle(OpenClawChatTheme.accent)
-            }
-            return AnyShapeStyle(OpenClawChatTheme.accent.opacity(talkControl.isGatewayConnected ? 1 : 0.4))
+            AnyShapeStyle(OpenClawChatTheme.accent.opacity(self.talkControl?.isGatewayConnected == true ? 1 : 0.4))
         case .send:
-            return AnyShapeStyle(self.send.isEnabled ? self.send.fill : self.send.disabledFill)
+            AnyShapeStyle(self.send.isEnabled ? self.send.fill : self.send.disabledFill)
         case .stop:
             // The Control UI uses the square’s ink at 14% behind it, with no outline.
-            return AnyShapeStyle(self.stop.ink.opacity(0.14))
+            AnyShapeStyle(self.stop.ink.opacity(0.14))
         }
     }
 
@@ -409,15 +415,16 @@ struct ChatComposerPrimaryButton: View {
     private var accessibility: ChatComposerPrimaryAccessibility {
         switch self.role {
         case .talk:
-            let isActive = self.talkControl?.isEnabled == true
-            return .talk(
-                isActive: isActive,
+            .talk(
+                isActive: false,
                 isConnected: self.talkControl?.isGatewayConnected == true,
-                liveStatus: isActive ? self.talkControl.map { ChatTalkPresentation(control: $0).status } ?? "" : "")
+                liveStatus: "")
+        case .send where self.send.isSuggestion:
+            ChatComposerPrimaryAccessibility(label: String(localized: "Send suggestion"), value: "", hint: "")
         case .send:
-            return .send(isReplyRunning: self.send.isReplyRunning, sendKeepsReply: self.send.keepsReply)
+            .send(isReplyRunning: self.send.isReplyRunning, sendKeepsReply: self.send.keepsReply)
         case .stop:
-            return .stop(canStop: self.stop.canStop, isStopping: self.stop.isAborting)
+            .stop(canStop: self.stop.canStop, isStopping: self.stop.isAborting)
         }
     }
 

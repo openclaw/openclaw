@@ -36,4 +36,12 @@ struct TalkModeIncrementalSpeechBufferTests {
             text: directive + "First sentence. Second sentence. Final words",
             isFinal: true) == ["Final words"])
     }
+
+    @Test(arguments: ["Checking", "Checking."])
+    func `speaks a single-line JSON correction`(_ initial: String) {
+        var buffer = IncrementalSpeechBuffer()
+        _ = buffer.ingest(text: initial, isFinal: false)
+        let correction = #"{"status":"ready"}"#
+        #expect(buffer.ingest(text: correction, isFinal: true) == [correction])
+    }
 }

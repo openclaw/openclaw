@@ -305,8 +305,6 @@ it.each([
     if (file === "openclaw.service") {
       const installationDiscovery = vi.spyOn(systemdScope, "findSystemdGatewayInstallation");
       const system: SystemdGatewayInstallation = { kind: "system", system: target };
-      // The initial read above covers discovery. Invalid selections must rediscover;
-      // concrete selections must also work with a delegated readCommand adapter.
       for (const supplied of [
         { kind: "none" },
         { kind: "dueling", user: { ...target, scope: "user" }, system: target },

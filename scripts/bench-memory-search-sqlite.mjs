@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Production sqlite-vec KNN control for the same deterministic PostgreSQL corpus and queries.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

@@ -14,6 +14,12 @@ import {
 const runGuidedOnboarding = (...[opts, ...rest]: Parameters<typeof runGuidedOnboardingImpl>) =>
   runGuidedOnboardingImpl({ agentName: "main", ...opts }, ...rest);
 
+const welcomeRpc = vi.hoisted(() => vi.fn());
+vi.mock("../gateway/call.js", async (importActual) => ({
+  ...(await importActual<typeof import("../gateway/call.js")>()),
+  callGatewayCli: welcomeRpc,
+}));
+
 const restoreTerminalState = vi.hoisted(() => vi.fn());
 const promptAuthChoiceGrouped = vi.hoisted(() => vi.fn());
 const ensureAuthProfileStore = vi.hoisted(() =>
@@ -226,6 +232,14 @@ function pendingLocalSetup(params: {
   return pending;
 }
 
+/** Accepts only the guided background-service question; other confirmations stay declined. */
+function acceptGatewayService() {
+  return vi.fn(
+    async ({ message }: Parameters<WizardPrompter["confirm"]>[0]) =>
+      message === "Keep OpenClaw running in the background?",
+  );
+}
+
 function setupDeps(params: {
   prompter: WizardPrompter;
   detect?: GuidedOnboardingDeps["detect"];
@@ -308,6 +322,7 @@ export function setupGuidedCustodianTestSuite() {
     withConfigMutationExclusive
       .mockReset()
       .mockImplementation(async (effect) => await effect(localOnboarding.persisted.config ?? {}));
+    welcomeRpc.mockReset().mockResolvedValue({ sessionKey: null });
     restoreTerminalState.mockClear();
     canOfferGatewayService.mockReset().mockResolvedValue(true);
     promptAuthChoiceGrouped
@@ -340,6 +355,7 @@ export function setupGuidedCustodianTestSuite() {
   });
 
   return {
+    acceptGatewayService,
     candidate,
     canOfferGatewayService,
     detection,
@@ -356,5 +372,6 @@ export function setupGuidedCustodianTestSuite() {
     setupApplyResult,
     setupDeps,
     withConfigMutationExclusive,
+    welcomeRpc,
   };
 }

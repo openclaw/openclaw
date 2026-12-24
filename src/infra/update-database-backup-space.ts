@@ -10,7 +10,6 @@ const RESERVE_BYTES = 64 * 1024 * 1024;
 type MeasuredFamilies = Awaited<ReturnType<typeof measureUpdateStateFiles>>;
 
 async function readDevice(directory: string): Promise<bigint> {
-  // Preflight runs before the backup directory exists; identify its existing ancestor.
   for (let current = directory; ; current = path.dirname(current)) {
     try {
       return (await fs.stat(current, { bigint: true })).dev;
@@ -22,14 +21,6 @@ async function readDevice(directory: string): Promise<bigint> {
   }
 }
 
-/**
- * What a pre-migration image writes, and what the migration itself needs.
- *
- * The image reads each family through SQLite into private staging and then
- * publishes it, so it writes every family once plus one family of staging.
- * Restore checks its own writable output before it moves a live database
- * (`update-database-restore.ts`), so capture reserves nothing for it.
- */
 async function planUpdateDatabaseSpace(directory: string, { families }: MeasuredFamilies) {
   const backupDevice = await readDevice(directory);
   let imageBytes = 0;
@@ -43,13 +34,9 @@ async function planUpdateDatabaseSpace(directory: string, { families }: Measured
     largest = Math.max(largest, family.bytes);
     const sourceDirectory = path.dirname(family.path);
     const device = await readDevice(sourceDirectory);
-    // A schema migration is one SQLite transaction per database. Its WAL holds
-    // each rewritten page once, up to about the database's size (measured: 685 MB
-    // of WAL for a v36 to v40 shared database of about 0.7 GB), then is truncated.
     const key = device > 0n ? device : sourceDirectory;
     const volume = migration.get(key);
     if (!volume || family.bytes > volume.bytes) {
-      // Name the largest database's directory; that is where its WAL grows.
       migration.set(key, { directory: sourceDirectory, bytes: family.bytes });
     }
   }
@@ -58,9 +45,6 @@ async function planUpdateDatabaseSpace(directory: string, { families }: Measured
     sameVolumeAsImage: device === backupDevice,
     requiredBytes: volume.bytes + RESERVE_BYTES,
   }));
-  // The retained image lives through both phases: capture adds one family of
-  // staging, then the migration on a shared volume needs its own room. They do
-  // not overlap, so the image needs room for the larger of the two.
   const headroom = volumes
     .filter((volume) => volume.sameVolumeAsImage)
     .reduce((most, volume) => Math.max(most, volume.requiredBytes), RESERVE_BYTES);
@@ -78,7 +62,6 @@ function describeSpace(label: string, directory: string, requiredBytes: number) 
   };
 }
 
-/** Capture admission. Throws when the image does not fit; the update skips it. */
 export async function checkUpdateDatabaseBackupSpace(
   directory: string,
   measured: MeasuredFamilies,
@@ -105,10 +88,6 @@ export async function checkUpdateDatabaseBackupSpace(
   };
 }
 
-/**
- * Preflight, before anything changes. The only refusal is no room for the
- * migration itself; an image that does not fit is reported as skipped.
- */
 export async function assessUpdateDatabaseSpace(directory: string, measured: MeasuredFamilies) {
   const plan = await planUpdateDatabaseSpace(directory, measured);
   const diagnostics: string[] = [];
@@ -147,7 +126,6 @@ export async function assessUpdateDatabaseSpace(directory: string, measured: Mea
   return { refusal, imageSkipped, warnings, diagnostics };
 }
 
-/** Names what is skipped and the recovery it gives up. */
 export function formatUpdateDatabaseImageSkip(
   requiredBytes: number,
   availableBytes: number,

@@ -28,7 +28,11 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
 import type { WizardSession } from "../../wizard/session.js";
 import { authorizationClient } from "../server-methods.authorization.test-support.js";
-import { createWizardSessionTracker } from "../server-wizard-sessions.js";
+import {
+  bindWizardLoginOwner,
+  createWizardSessionTracker,
+  keepWizardTerminalResult,
+} from "../server-wizard-sessions.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 
 const setupTargetLock = vi.hoisted(() => ({
@@ -59,6 +63,8 @@ vi.mock("../../infra/file-lock.js", async () => {
   };
 });
 
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import {
   runExclusiveSystemAgentSetupActivation,
   whenAdmittedWizardSessionSettled,
@@ -116,15 +122,11 @@ async function startWizard(context: WizardTestContext) {
 }
 
 function expectBusy(respond: ReturnType<typeof vi.fn>, extra = {}) {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({
-      code: "UNAVAILABLE",
-      details: { code: "SETUP_ADMISSION_BUSY" },
-      ...extra,
-    }),
-  );
+  expectRpcError(respond, {
+    code: "UNAVAILABLE",
+    details: { code: "SETUP_ADMISSION_BUSY" },
+    ...extra,
+  });
 }
 
 function expectStatus(respond: ReturnType<typeof vi.fn>, status: string) {
@@ -293,13 +295,9 @@ describe("hosted wizard runtime isolation", () => {
 
 describe("wizard setup ownership", () => {
   it("rejects classic setup while structured setup owns admission, then permits it", async () => {
-    const structuredStarted = createDeferred();
-    const releaseStructured = createDeferred();
-    const structured = runExclusiveSystemAgentSetupActivation(async () => {
-      structuredStarted.resolve();
-      await releaseStructured.promise;
-    });
-    await structuredStarted.promise;
+    const structuredStartedGate = createEnteredGate();
+    const structured = runExclusiveSystemAgentSetupActivation(structuredStartedGate.wait);
+    await structuredStartedGate.entered;
     const wizardRunner = vi.fn(async (_opts, _runtime, prompter: WizardPrompter) => {
       await prompter.note("ready");
     });
@@ -310,7 +308,7 @@ describe("wizard setup ownership", () => {
       expectBusy(blockedRespond);
       expect(wizardRunner).not.toHaveBeenCalled();
     } finally {
-      releaseStructured.resolve();
+      structuredStartedGate.release();
       await structured;
     }
 
@@ -577,6 +575,7 @@ describe("channel setup operator profile", () => {
               wizardHandlers["wizard.start"],
               "wizard.start",
             )({
+              req: { type: "req", id: "wizard-operator-profile", method: "wizard.start" },
               params: { flow: "channels" },
               respond: vi.fn(),
               context,
@@ -590,6 +589,80 @@ describe("channel setup operator profile", () => {
           }
         },
       );
+    },
+  );
+});
+
+describe("lost terminal results", () => {
+  async function nextAs(context: WizardTestContext, sessionId: unknown, client: unknown) {
+    const respond = vi.fn();
+    await expectDefined(
+      wizardHandlers["wizard.next"],
+      "wizard.next",
+    )({
+      params: { sessionId },
+      respond,
+      context,
+      client,
+    } as never);
+    return respond.mock.calls[0];
+  }
+  async function finish(context: WizardTestContext, sessionId: unknown, client: unknown) {
+    for (;;) {
+      const [ok, result] = expectDefined(await nextAs(context, sessionId, client), "reply");
+      expect(ok).toBe(true);
+      if ((result as { done?: boolean }).done) {
+        return result;
+      }
+    }
+  }
+  const notFound = [
+    false,
+    undefined,
+    expect.objectContaining({ details: { code: "WIZARD_NOT_FOUND" } }),
+  ];
+
+  it("answers a kept session's terminal result once more, to its owner only", async () => {
+    const runnerSettled = createDeferred();
+    const context = suspendedWizard(runnerSettled.promise, "error");
+    const start = await startWizard(context);
+    const session = getSession(context, start.sessionId);
+    const owner = authorizationClient("owner", ["operator.admin"]);
+    const other = authorizationClient("other", ["operator.admin"]);
+    bindWizardLoginOwner(session, owner);
+    keepWizardTerminalResult(session);
+    runnerSettled.resolve();
+
+    const terminal = await finish(context, start.sessionId, owner);
+    expect(terminal).toMatchObject({
+      done: true,
+      status: "error",
+      error: "Provider rejected sign-in",
+    });
+    expect(context.wizardSessions.has(String(start.sessionId))).toBe(false);
+
+    expect(await nextAs(context, start.sessionId, other)).toEqual(notFound);
+    expect(await nextAs(context, start.sessionId, owner)).toEqual([true, terminal, undefined]);
+    expect(await nextAs(context, start.sessionId, owner)).toEqual(notFound);
+  });
+
+  it.each(["setup", "channels"] as const)(
+    "still forgets a finished %s wizard after its terminal reply",
+    async (flow) => {
+      const runnerSettled = createDeferred();
+      const runner = vi.fn(async (_opts: unknown, _runtime: unknown, prompter: WizardPrompter) => {
+        prompter.progress("working");
+        await runnerSettled.promise;
+      });
+      const context = { ...createWizardContext(runner), channelWizardRunner: runner };
+      const start = await invokeWizard(
+        "wizard.start",
+        flow === "channels" ? { flow } : { mode: "local" },
+        context,
+      );
+      runnerSettled.resolve();
+      expect(await finish(context, start.sessionId, null)).toMatchObject({ done: true });
+      expect(await nextAs(context, start.sessionId, null)).toEqual(notFound);
     },
   );
 });

@@ -166,7 +166,6 @@ describe("session GitHub publication protocol", () => {
         branch: "topic",
         baseBranch: "main",
         sourceHeadCommit: head,
-        sourceIndexTree: "b".repeat(40),
         workspaceTree: "c".repeat(40),
       },
     };

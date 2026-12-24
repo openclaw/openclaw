@@ -30,7 +30,8 @@
         "phoneNumber": "电话号码",
         "logoutConfirmTitle": "退出 WhatsApp 账号 {accountId}？",
         "logoutConfirmMessage": "退出账号 {accountId} 将停止其监听器并删除已保存的凭据。",
-        "logoutNamedTitle": "要退出 WhatsApp 上的 {name} 吗？"
+        "logoutNamedTitle": "要退出 WhatsApp 上的 {name} 吗？",
+        "waitingForScan": "等待扫码。二维码会自动刷新。"
       }
     }
   },
@@ -65,7 +66,8 @@
         "phoneNumber": "電話號碼",
         "logoutConfirmTitle": "要登出 WhatsApp 帳號 {accountId} 嗎？",
         "logoutConfirmMessage": "登出帳號 {accountId} 會停止其監聽程式並刪除已儲存的憑證。",
-        "logoutNamedTitle": "要在 WhatsApp 上登出 {name} 嗎？"
+        "logoutNamedTitle": "要在 WhatsApp 上登出 {name} 嗎？",
+        "waitingForScan": "正在等待掃描。此代碼會自動更新。"
       }
     }
   },
@@ -100,7 +102,8 @@
         "phoneNumber": "Número de telefone",
         "logoutConfirmTitle": "Sair da conta {accountId} do WhatsApp?",
         "logoutConfirmMessage": "Sair da conta {accountId} interrompe a escuta de mensagens e exclui as credenciais salvas.",
-        "logoutNamedTitle": "Sair de {name} no WhatsApp?"
+        "logoutNamedTitle": "Sair de {name} no WhatsApp?",
+        "waitingForScan": "Aguardando a leitura do código. O código é atualizado automaticamente."
       }
     }
   },
@@ -135,7 +138,8 @@
         "phoneNumber": "Telefonnummer",
         "logoutConfirmTitle": "Vom WhatsApp-Konto {accountId} abmelden?",
         "logoutConfirmMessage": "Beim Abmelden vom Konto {accountId} wird dessen Listener gestoppt und die gespeicherten Anmeldedaten werden gelöscht.",
-        "logoutNamedTitle": "{name} bei WhatsApp abmelden?"
+        "logoutNamedTitle": "{name} bei WhatsApp abmelden?",
+        "waitingForScan": "Warten auf das Scannen. Der Code wird automatisch aktualisiert."
       }
     }
   },
@@ -170,7 +174,8 @@
         "phoneNumber": "Número de teléfono",
         "logoutConfirmTitle": "¿Cerrar la sesión de la cuenta de WhatsApp {accountId}?",
         "logoutConfirmMessage": "Al cerrar la sesión de la cuenta {accountId}, se detiene su proceso de escucha y se eliminan sus credenciales guardadas.",
-        "logoutNamedTitle": "¿Cerrar la sesión de {name} en WhatsApp?"
+        "logoutNamedTitle": "¿Cerrar la sesión de {name} en WhatsApp?",
+        "waitingForScan": "Esperando a que se escanee el código. El código se actualiza automáticamente."
       }
     }
   },
@@ -205,7 +210,8 @@
         "phoneNumber": "電話番号",
         "logoutConfirmTitle": "WhatsAppアカウント{accountId}からログアウトしますか？",
         "logoutConfirmMessage": "アカウント{accountId}からログアウトすると、リスナーが停止し、保存済みの認証情報が削除されます。",
-        "logoutNamedTitle": "WhatsAppで{name}からログアウトしますか？"
+        "logoutNamedTitle": "WhatsAppで{name}からログアウトしますか？",
+        "waitingForScan": "スキャンを待っています。コードは自動的に更新されます。"
       }
     }
   },
@@ -240,7 +246,8 @@
         "phoneNumber": "전화번호",
         "logoutConfirmTitle": "WhatsApp 계정 {accountId}에서 로그아웃하시겠습니까?",
         "logoutConfirmMessage": "계정 {accountId}에서 로그아웃하면 해당 계정의 리스너가 중지되고 저장된 인증 정보가 삭제됩니다.",
-        "logoutNamedTitle": "WhatsApp에서 {name} 계정을 로그아웃하시겠습니까?"
+        "logoutNamedTitle": "WhatsApp에서 {name} 계정을 로그아웃하시겠습니까?",
+        "waitingForScan": "스캔을 기다리는 중입니다. 코드는 자동으로 갱신됩니다."
       }
     }
   },
@@ -275,7 +282,8 @@
         "phoneNumber": "Numéro de téléphone",
         "logoutConfirmTitle": "Se déconnecter du compte WhatsApp {accountId} ?",
         "logoutConfirmMessage": "La déconnexion du compte {accountId} arrête son écouteur et supprime ses identifiants enregistrés.",
-        "logoutNamedTitle": "Se déconnecter de {name} sur WhatsApp ?"
+        "logoutNamedTitle": "Se déconnecter de {name} sur WhatsApp ?",
+        "waitingForScan": "En attente du scan. Le code se renouvelle automatiquement."
       }
     }
   },
@@ -310,7 +318,8 @@
         "phoneNumber": "फ़ोन नंबर",
         "logoutConfirmTitle": "WhatsApp खाते {accountId} से लॉग आउट करें?",
         "logoutConfirmMessage": "खाते {accountId} से लॉग आउट करने पर उसका लिसनर बंद हो जाता है और उसके सहेजे गए क्रेडेंशियल मिट जाते हैं.",
-        "logoutNamedTitle": "WhatsApp पर {name} से लॉग आउट करें?"
+        "logoutNamedTitle": "WhatsApp पर {name} से लॉग आउट करें?",
+        "waitingForScan": "स्कैन का इंतज़ार है। कोड अपने आप रीफ़्रेश होता है।"
       }
     }
   },
@@ -345,7 +354,8 @@
         "phoneNumber": "رقم الهاتف",
         "logoutConfirmTitle": "هل تريد تسجيل الخروج من حساب WhatsApp {accountId}؟",
         "logoutConfirmMessage": "يؤدي تسجيل الخروج من الحساب {accountId} إلى إيقاف خدمة الاستماع الخاصة به وحذف بيانات اعتماده المحفوظة.",
-        "logoutNamedTitle": "هل تريد تسجيل الخروج من {name} على WhatsApp؟"
+        "logoutNamedTitle": "هل تريد تسجيل الخروج من {name} على WhatsApp؟",
+        "waitingForScan": "في انتظار مسح الرمز. يتجدد الرمز تلقائيًا."
       }
     }
   },
@@ -380,7 +390,8 @@
         "phoneNumber": "Numero di telefono",
         "logoutConfirmTitle": "Disconnettere l'account WhatsApp {accountId}?",
         "logoutConfirmMessage": "La disconnessione dell'account {accountId} interrompe il relativo listener ed elimina le credenziali salvate.",
-        "logoutNamedTitle": "Disconnettere {name} da WhatsApp?"
+        "logoutNamedTitle": "Disconnettere {name} da WhatsApp?",
+        "waitingForScan": "In attesa della scansione. Il codice si aggiorna automaticamente."
       }
     }
   },
@@ -415,7 +426,8 @@
         "phoneNumber": "Telefon numarası",
         "logoutConfirmTitle": "{accountId} WhatsApp hesabının oturumu kapatılsın mı?",
         "logoutConfirmMessage": "{accountId} hesabının oturumunu kapatmak, dinleyicisini durdurur ve kayıtlı kimlik bilgilerini siler.",
-        "logoutNamedTitle": "WhatsApp'ta {name} oturumu kapatılsın mı?"
+        "logoutNamedTitle": "WhatsApp'ta {name} oturumu kapatılsın mı?",
+        "waitingForScan": "Kodun taranması bekleniyor. Kod otomatik olarak yenilenir."
       }
     }
   },
@@ -450,7 +462,8 @@
         "phoneNumber": "Номер телефону",
         "logoutConfirmTitle": "Вийти з облікового запису WhatsApp {accountId}?",
         "logoutConfirmMessage": "Вихід з облікового запису {accountId} зупинить його обробник вхідних повідомлень і видалить збережені облікові дані.",
-        "logoutNamedTitle": "Вийти з облікового запису {name} у WhatsApp?"
+        "logoutNamedTitle": "Вийти з облікового запису {name} у WhatsApp?",
+        "waitingForScan": "Очікування сканування. Код оновлюється автоматично."
       }
     }
   },
@@ -485,7 +498,8 @@
         "phoneNumber": "Nomor telepon",
         "logoutConfirmTitle": "Keluar dari akun WhatsApp {accountId}?",
         "logoutConfirmMessage": "Keluar dari akun {accountId} akan menghentikan pendengarnya dan menghapus kredensial yang tersimpan.",
-        "logoutNamedTitle": "Keluar dari {name} di WhatsApp?"
+        "logoutNamedTitle": "Keluar dari {name} di WhatsApp?",
+        "waitingForScan": "Menunggu pemindaian. Kode diperbarui secara otomatis."
       }
     }
   },
@@ -520,7 +534,8 @@
         "phoneNumber": "Numer telefonu",
         "logoutConfirmTitle": "Wylogować się z konta WhatsApp {accountId}?",
         "logoutConfirmMessage": "Wylogowanie z konta {accountId} zatrzyma nasłuchiwanie i usunie zapisane dane uwierzytelniające.",
-        "logoutNamedTitle": "Wylogować się z konta {name} w WhatsApp?"
+        "logoutNamedTitle": "Wylogować się z konta {name} w WhatsApp?",
+        "waitingForScan": "Oczekiwanie na zeskanowanie. Kod odświeża się automatycznie."
       }
     }
   },
@@ -555,7 +570,8 @@
         "phoneNumber": "หมายเลขโทรศัพท์",
         "logoutConfirmTitle": "ออกจากระบบบัญชี WhatsApp {accountId} หรือไม่?",
         "logoutConfirmMessage": "การออกจากระบบบัญชี {accountId} จะหยุดตัวรับฟังของบัญชีและลบข้อมูลรับรองที่บันทึกไว้.",
-        "logoutNamedTitle": "ออกจากระบบ {name} บน WhatsApp หรือไม่?"
+        "logoutNamedTitle": "ออกจากระบบ {name} บน WhatsApp หรือไม่?",
+        "waitingForScan": "กำลังรอการสแกน รหัสจะรีเฟรชโดยอัตโนมัติ"
       }
     }
   },
@@ -590,7 +606,8 @@
         "phoneNumber": "Số điện thoại",
         "logoutConfirmTitle": "Đăng xuất khỏi tài khoản WhatsApp {accountId}?",
         "logoutConfirmMessage": "Đăng xuất khỏi tài khoản {accountId} sẽ dừng trình lắng nghe của tài khoản và xóa thông tin xác thực đã lưu.",
-        "logoutNamedTitle": "Đăng xuất khỏi {name} trên WhatsApp?"
+        "logoutNamedTitle": "Đăng xuất khỏi {name} trên WhatsApp?",
+        "waitingForScan": "Đang chờ quét mã. Mã sẽ tự động làm mới."
       }
     }
   },
@@ -625,7 +642,8 @@
         "phoneNumber": "Telefoonnummer",
         "logoutConfirmTitle": "Uitloggen bij WhatsApp-account {accountId}?",
         "logoutConfirmMessage": "Als je uitlogt bij account {accountId}, wordt de listener gestopt en worden de opgeslagen inloggegevens verwijderd.",
-        "logoutNamedTitle": "Uitloggen bij {name} op WhatsApp?"
+        "logoutNamedTitle": "Uitloggen bij {name} op WhatsApp?",
+        "waitingForScan": "Wachten tot de code wordt gescand. De code wordt automatisch vernieuwd."
       }
     }
   },
@@ -660,7 +678,8 @@
         "phoneNumber": "شماره تلفن",
         "logoutConfirmTitle": "از حساب WhatsApp با شناسه {accountId} خارج می‌شوید?",
         "logoutConfirmMessage": "خروج از حساب {accountId} شنونده آن را متوقف می‌کند و اطلاعات احراز هویت ذخیره‌شده آن را حذف می‌کند.",
-        "logoutNamedTitle": "از حساب {name} در WhatsApp خارج می‌شوید؟"
+        "logoutNamedTitle": "از حساب {name} در WhatsApp خارج می‌شوید؟",
+        "waitingForScan": "در انتظار اسکن. کد به‌طور خودکار تازه می‌شود."
       }
     }
   },
@@ -695,7 +714,8 @@
         "phoneNumber": "Номер телефона",
         "logoutConfirmTitle": "Выйти из аккаунта WhatsApp {accountId}?",
         "logoutConfirmMessage": "Выход из аккаунта {accountId} останавливает прослушивание входящих сообщений и удаляет сохранённые учётные данные этого аккаунта.",
-        "logoutNamedTitle": "Выйти из аккаунта {name} в WhatsApp?"
+        "logoutNamedTitle": "Выйти из аккаунта {name} в WhatsApp?",
+        "waitingForScan": "Ожидание сканирования. Код обновляется автоматически."
       }
     }
   },
@@ -730,7 +750,8 @@
         "phoneNumber": "Telefonnummer",
         "logoutConfirmTitle": "Logga ut från WhatsApp-kontot {accountId}?",
         "logoutConfirmMessage": "Om du loggar ut från kontot {accountId} stoppas dess lyssnare och dess sparade inloggningsuppgifter raderas.",
-        "logoutNamedTitle": "Logga ut från {name} på WhatsApp?"
+        "logoutNamedTitle": "Logga ut från {name} på WhatsApp?",
+        "waitingForScan": "Väntar på skanning. Koden uppdateras automatiskt."
       }
     }
   },
@@ -765,7 +786,8 @@
         "phoneNumber": "Número de telèfon",
         "logoutConfirmTitle": "Voleu tancar la sessió del compte de WhatsApp {accountId}?",
         "logoutConfirmMessage": "Tancar la sessió del compte {accountId} atura el seu procés d'escolta i elimina les seves credencials desades.",
-        "logoutNamedTitle": "Voleu tancar la sessió de {name} a WhatsApp?"
+        "logoutNamedTitle": "Voleu tancar la sessió de {name} a WhatsApp?",
+        "waitingForScan": "S'està esperant que s'escanegi el codi. El codi es renova automàticament."
       }
     }
   }

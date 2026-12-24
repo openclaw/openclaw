@@ -26,14 +26,12 @@ it("shares one private image with SQLite readers and none with readers selected 
   const seen = await withArtifactPreservingStateSnapshot(new AbortController().signal, async () => {
     const first = await getActiveOpenClawStateDatabaseReadSnapshotAsync();
     const again = await getActiveOpenClawStateDatabaseReadSnapshotAsync();
-    // Status opens this scope before the configured engine is selected for its ledger reads.
     const postgres = await withPostgresState(() =>
       getActiveOpenClawStateDatabaseReadSnapshotAsync(),
     );
     const postgresRead = await withPostgresState(() => settle(readExisting()));
     return { first: first?.location, again: again?.location, postgres, postgresRead };
   });
-  // Outside any inspection scope, the same PostgreSQL-selected read takes its normal path.
   const unscopedPostgresRead = await withPostgresState(() => settle(readExisting()));
 
   expect(seen.first).toBeDefined();

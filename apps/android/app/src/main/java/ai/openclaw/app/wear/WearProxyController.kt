@@ -17,8 +17,10 @@ import ai.openclaw.wear.shared.WearReplyTextStatus
 import ai.openclaw.wear.shared.WearRpcError
 import ai.openclaw.wear.shared.WearRpcMethod
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
@@ -30,6 +32,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.util.Locale
+import kotlin.time.TimeSource
 
 internal class WearProxyGatewayException(
   val code: String,
@@ -37,14 +40,17 @@ internal class WearProxyGatewayException(
 ) : IllegalStateException(message)
 
 internal class WearProxyController(
-  private val requestGateway: suspend (method: String, params: JsonObject) -> JsonElement,
+  private val requestGateway: suspend (method: String, params: JsonObject, sendRoute: String?) -> JsonElement,
   private val isGatewayConnected: () -> Boolean,
   private val gatewayStatusText: () -> String,
+  private val gatewayRoute: String? = null,
   private val gatewayProblemCode: () -> String? = { null },
   private val hasOperatorAdminScope: () -> Boolean = { false },
   private val supportsSessionModelCatalog: () -> Boolean = { false },
   private val activeAgentId: () -> String? = { null },
   private val activeSessionKey: () -> String? = { null },
+  private val activeReplySessionKey: () -> String? = activeSessionKey,
+  private val isProvisionalReplySession: (String) -> Boolean = { false },
   private val selectedModelRef: () -> String? = { null },
   private val agents: () -> List<GatewayAgentSummary> = { emptyList() },
   private val selectGatewayAgent: suspend (agentId: String) -> Boolean = { false },
@@ -160,6 +166,7 @@ internal class WearProxyController(
     val status = gatewayStatusText()
     return buildJsonObject {
       put("connected", connected)
+      gatewayRoute?.let { put("gatewayRoute", it) }
       put("status", status.takeCodePoints(MAX_STATUS_CHARS))
       if (!connected) put("failure", wearConnectionFailure(gatewayProblemCode(), status).wireValue)
       put(
@@ -173,7 +180,21 @@ internal class WearProxyController(
                 WearProxyCapability.ModelCatalogSearch,
                 -> hasOperatorAdminScope() && supportsSessionModelCatalog()
 
-                else -> true
+                // Only a captured connection can keep the roster and the lookup on one Gateway.
+                WearProxyCapability.ScopedSessionSelectionLookup,
+                WearProxyCapability.NotificationSessionSelectionLookup,
+                -> gatewayRoute != null
+
+                WearProxyCapability.SessionSelectionLookup -> false
+
+                WearProxyCapability.ReplyText,
+                WearProxyCapability.ChatHistoryInputReceipt,
+                WearProxyCapability.AgentControls,
+                WearProxyCapability.GatewayControls,
+                WearProxyCapability.SessionSearchPagination,
+                WearProxyCapability.AgentPulse,
+                WearProxyCapability.AttemptScopedRealtimeAudio,
+                -> true
               }
             }.forEach { capability -> add(JsonPrimitive(capability.wireValue)) }
         },
@@ -318,12 +339,24 @@ internal class WearProxyController(
   }
 
   private suspend fun listSessions(params: JsonObject): JsonObject {
-    params.requireOnly("limit", "offset", "search", "selectedSessionKey")
+    val started = TimeSource.Monotonic.markNow()
+    params.requireOnly("limit", "offset", "search", "selectedSessionKey", "gatewayRoute", "notification")
+    val fromNotification = params.optionalBooleanParam("notification") == true
     val limit = params.intParam("limit", default = DEFAULT_SESSION_LIMIT, range = 1..MAX_SESSION_LIMIT)
     val offset = params.optionalIntParam("offset", range = 0..MAX_SESSION_OFFSET)
     val search = params.optionalStringParam("search", MAX_SEARCH_QUERY_CHARS)?.trim()?.takeIf(String::isNotEmpty)
-    val selectedSessionKey = params.optionalStringParam("selectedSessionKey", MAX_SESSION_KEY_CHARS)
+    // The key may be resolved only on its originating connection. Unqualified callers get the roster.
+    val expectedRoute = params.optionalStringParam("gatewayRoute", 64)
+    val selectedSessionKey =
+      params
+        .optionalStringParam("selectedSessionKey", MAX_SESSION_KEY_CHARS)
+        ?.takeIf { expectedRoute != null && expectedRoute == gatewayRoute }
     val agentId = activeAgentId()?.trim()?.takeIf(String::isNotEmpty)
+    val includePhoneSession = search == null && offset == null && gatewayRoute != null
+    val phoneSessionKey =
+      activeReplySessionKey()?.takeIf { key ->
+        includePhoneSession && agentId != null && resolveAgentIdFromMainSessionKey(key) == agentId
+      }
     val gatewayResult =
       requestObject("sessions.list") {
         put("limit", limit)
@@ -338,28 +371,61 @@ internal class WearProxyController(
         .asArrayOrNull()
         ?.mapNotNull { projectSession(it, agentId) }
         .orEmpty()
-    val selectedSessionValid =
-      selectedSessionKey
-        ?.takeIf { selectedKey -> sessions.none { session -> session.stringOrNull("key") == selectedKey } }
-        ?.let { selectedKey ->
-          val lookupResult =
-            requestObject("sessions.resolve") {
-              put("key", selectedKey)
-              put("allowMissing", true)
-              put("includeGlobal", false)
-              put("includeUnknown", false)
-              agentId?.let { put("agentId", it.takeCodePoints(MAX_AGENT_ID_CHARS)) }
+    val selectedAgentId =
+      resolveAgentIdFromMainSessionKey(selectedSessionKey)?.takeIf { fromNotification || it == agentId }
+    val selectedLookupKey =
+      selectedSessionKey?.takeIf { key -> selectedAgentId != null && sessions.none { session -> session.stringOrNull("key") == key } }
+    val describedSessions =
+      listOfNotNull(selectedLookupKey, phoneSessionKey)
+        .distinct()
+        .filter { key -> sessions.none { session -> session.stringOrNull("key") == key } }
+        .associateWith { key ->
+          suspend fun describe() =
+            runCatching {
+              val lookupResult =
+                requestObject("sessions.describe", sendRoute = gatewayRoute) {
+                  put("key", key)
+                  put("agentId", checkNotNull(resolveAgentIdFromMainSessionKey(key)).takeCodePoints(MAX_AGENT_ID_CHARS))
+                }
+              when (val session = lookupResult["session"]) {
+                is JsonObject -> session
+                JsonNull -> null
+                else -> error("sessions.describe returned no session")
+              }
+            }.onFailure { if (it is CancellationException || key == selectedLookupKey) throw it }
+          if (key == selectedLookupKey) {
+            describe()
+          } else {
+            withTimeoutOrNull(8_000L - started.elapsedNow().inWholeMilliseconds) { describe() }
+          }
+        }
+    val selectedSession = selectedSessionKey?.let { describedSessions[it]?.getOrNull() }?.takeIf { it.stringOrNull("key") == selectedSessionKey }
+    val selectedSessionValid = selectedSession?.get("archived").booleanPrimitiveOrNull() == false
+    val phoneReplyKey =
+      phoneSessionKey
+        ?.let { key ->
+          if (sessions.any { it.stringOrNull("key") == key }) {
+            key
+          } else {
+            describedSessions[key]?.takeIf { it.isSuccess }?.let { lookup ->
+              val session = lookup.getOrNull()
+              if (session == null) {
+                key.takeIf(isProvisionalReplySession)
+              } else {
+                val returnedKey = session.stringOrNull("key")
+                val returnedAgent = resolveAgentIdFromMainSessionKey(returnedKey) ?: session.stringOrNull("agentId")
+                key.takeIf { returnedKey != null && session["archived"].booleanPrimitiveOrNull() == false && (returnedAgent == null || returnedAgent == agentId) }
+              }
             }
-          val resolvedKey = lookupResult.stringOrNull("key")
-          lookupResult["ok"].booleanPrimitiveOrNull() == true &&
-            resolvedKey == selectedKey &&
-            agentId != null &&
-            resolveAgentIdFromMainSessionKey(resolvedKey) == agentId
-        } ?: false
+          }
+        }?.takeIf { it == activeReplySessionKey() && agentId == activeAgentId()?.trim() }
     return buildJsonObject {
       put("sessions", JsonArray(sessions))
+      if (includePhoneSession) put("activeSessionKey", phoneReplyKey)
+      gatewayRoute?.let { put("gatewayRoute", it) }
       agentId?.let { put("activeAgentId", it.takeCodePoints(MAX_AGENT_ID_CHARS)) }
       if (selectedSessionKey != null) put("selectedSessionValid", selectedSessionValid)
+      if (selectedSessionValid) put("selectedSessionAgentId", selectedAgentId)
       gatewayResult["nextOffset"].longPrimitiveOrNull()?.let { put("nextOffset", it) }
       gatewayResult["hasMore"].booleanPrimitiveOrNull()?.let { put("hasMore", it) }
       gatewayResult["totalCount"].longPrimitiveOrNull()?.let { put("totalCount", it) }
@@ -367,25 +433,29 @@ internal class WearProxyController(
   }
 
   private suspend fun chatHistory(params: JsonObject): JsonObject {
-    params.requireOnly("sessionKey", "limit", "maxChars", "offset")
+    params.requireOnly("sessionKey", "limit", "maxChars", "offset", "gatewayRoute", "inputRunId")
+    val expected = params.optionalStringParam("gatewayRoute", 64)
+    if (expected != null && expected != gatewayRoute) throw WearProxyGatewayException("gateway_changed", "Chat is on another Gateway")
     val sessionKey = params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS)
     val limit = params.intParam("limit", default = DEFAULT_HISTORY_LIMIT, range = 1..MAX_HISTORY_LIMIT)
     val maxChars = params.intParam("maxChars", default = DEFAULT_HISTORY_CHARS, range = 1..MAX_HISTORY_CHARS)
     val offset = params.optionalIntParam("offset", range = 0..MAX_HISTORY_OFFSET)
+    val inputRunId = params.optionalStringParam("inputRunId", MAX_RUN_ID_CHARS)
     val result =
       requestObject("chat.history") {
         put("sessionKey", sessionKey)
         put("limit", limit)
         put("maxChars", maxChars)
         offset?.let { put("offset", it) }
+        inputRunId?.let { put("inputRunIds", JsonArray(listOf(JsonPrimitive(it)))) }
       }
-    return projectHistory(result)
+    return projectHistory(result, inputRunId)
   }
 
   private suspend fun sendChat(params: JsonObject): JsonObject {
-    params.requireOnly("sessionKey", "message", "idempotencyKey")
+    params.requireOnly("sessionKey", "message", "idempotencyKey", "gatewayRoute")
     val result =
-      requestObject("chat.send") {
+      requestObject("chat.send", sendRoute = params.optionalStringParam("gatewayRoute", 64)) {
         put("sessionKey", params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS))
         put("message", params.stringParam("message", MAX_MESSAGE_CHARS))
         put("idempotencyKey", params.stringParam("idempotencyKey", MAX_IDEMPOTENCY_KEY_CHARS))
@@ -406,8 +476,9 @@ internal class WearProxyController(
 
   private suspend fun requestObject(
     method: String,
+    sendRoute: String? = null,
     params: JsonObjectBuilder.() -> Unit,
-  ): JsonObject = requestGateway(method, buildJsonObject(params)).asObject(method)
+  ): JsonObject = requestGateway(method, buildJsonObject(params), sendRoute).asObject(method)
 
   private fun failure(
     requestId: String,
@@ -477,7 +548,10 @@ internal fun wearStreamMessageText(message: JsonElement?): String? {
   }
 }
 
-private fun projectHistory(source: JsonObject): JsonObject =
+private fun projectHistory(
+  source: JsonObject,
+  inputRunId: String?,
+): JsonObject =
   buildJsonObject {
     copyString(source, "sessionKey", MAX_SESSION_KEY_CHARS)
     copyString(source, "sessionId", MAX_SESSION_KEY_CHARS)
@@ -487,7 +561,31 @@ private fun projectHistory(source: JsonObject): JsonObject =
     copyLong(source, "nextOffset")
     copyLong(source, "totalMessages")
     copyBoolean(source, "hasMore")
-    ((source["sessionInfo"] as? JsonObject)?.providerQualifiedModelRef() ?: source.providerQualifiedModelRef())
+    if (
+      inputRunId != null &&
+      source["inputReceipts"].asArrayOrNull().orEmpty().any { element ->
+        val receipt = element as? JsonObject ?: return@any false
+        receipt.stringOrNull("runId") == inputRunId &&
+          (
+            receipt.stringOrNull("state") == "consumed" ||
+              (receipt.stringOrNull("state") == "pending" && receipt["cancelled"].booleanPrimitiveOrNull() == true)
+          )
+      }
+    ) {
+      put("resolvedInputRunId", inputRunId)
+    }
+    val sessionInfo = source["sessionInfo"] as? JsonObject
+    if (sessionInfo != null && sessionInfo["hasActiveRun"].booleanPrimitiveOrNull() == false) {
+      sessionInfo.stringOrNull("lastRunId")?.takeIf { it.length <= MAX_RUN_ID_CHARS }?.let { runId ->
+        when (sessionInfo.stringOrNull("status")) {
+          "done" -> put("completedRunId", runId)
+          "killed" -> put("abortedRunId", runId)
+          "failed", "timeout" -> put("failedRunId", runId)
+          else -> Unit
+        }
+      }
+    }
+    (sessionInfo?.providerQualifiedModelRef() ?: source.providerQualifiedModelRef())
       ?.let { put("selectedModelRef", it) }
     val inFlight = source["inFlightRun"] as? JsonObject
     if (inFlight != null) {
@@ -552,22 +650,7 @@ private fun projectContent(content: JsonElement?): JsonElement? =
         var partCount = 0
         for (part in content) {
           if (remainingBytes == 0 || partCount == MAX_PROJECTED_CONTENT_PARTS) break
-          val text =
-            when (part) {
-              is JsonPrimitive -> {
-                part.contentOrNull
-              }
-
-              is JsonObject -> {
-                val type = part.stringOrNull("type")
-                if (type != null && type != "text") continue
-                part.stringOrNull("text")
-              }
-
-              else -> {
-                null
-              }
-            } ?: continue
+          val text = part.wearTextPart() ?: continue
           val projectedText = text.takeUtf8Bytes(remainingBytes)
           if (projectedText.isEmpty() && text.isNotEmpty()) break
 

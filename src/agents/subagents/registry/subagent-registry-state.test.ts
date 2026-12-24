@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import { readSqliteUserVersion } from "../../../infra/sqlite-user-version.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-state-db-async-lifecycle.js";
@@ -15,6 +16,7 @@ import {
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import * as childOwner from "./subagent-child-owner-match.js";
 import {
   buildControlledSubagentRunsReadContext as readContext,
   listControlledSubagentRunFacts,
@@ -364,17 +366,33 @@ describe("subagent registry state", () => {
 
     it("captures parent and yielded-child facts after the final scoped hydration", async () => {
       const parent = record("parent", {
+        generation: 2,
         pauseReason: "sessions_yield",
         endedAt: Date.now(),
       });
+      const requesterStorePath = resolvePhysicalSessionStorePath(
+        { sessionKey: parent.requesterSessionKey, agentId: "main" },
+        {},
+      );
+      parent.requesterStorePath = requesterStorePath;
       const child = record("child", {
         requesterSessionKey: parent.childSessionKey,
         expectsCompletionMessage: true,
         completion: { required: true },
         delivery: { status: "pending" },
       });
-      save(runMap(parent, child));
-      const gate = holdFirstCompactRead("subagents.runs", "session");
+      const older = record("older", {
+        childSessionKey: parent.childSessionKey,
+        generation: 1,
+        requesterStorePath,
+        endedAt: 500,
+        expectsCompletionMessage: true,
+        completion: { required: true, resultText: "historical result" },
+        delivery: { status: "delivered" },
+        requesterSettleWake: { status: "pending", attemptCount: 0 },
+      });
+      save(runMap(older, parent, child));
+      const gate = holdFirstCompactRead("subagents.runs", "ids");
       const reading = readContext(parent.requesterSessionKey);
       const context = await gate.during(reading, () => {
         const changedParent = { ...parent, task: "published during child hydration" };
@@ -391,6 +409,43 @@ describe("subagent registry state", () => {
         state: "waiting",
         wait: { kind: "external" },
       });
+      const hydrated = gate.read.mock.calls.filter(
+        ([, command]) => command.type === "subagents.runs",
+      );
+      expect(hydrated).toHaveLength(1);
+      expect(hydrated[0]?.[1]).toEqual({
+        type: "subagents.runs",
+        scope: { kind: "ids", runIds: [parent.runId, child.runId] },
+      });
+      expect(context.pendingResults?.counts).toEqual({
+        pendingResultCount: 1,
+        queuedResultCount: 0,
+        earlierResultCount: 1,
+      });
+    });
+
+    it("selects the latest visible generation with linear ownership work", async () => {
+      const first = record("first");
+      const history = Array.from({ length: 128 }, (_, generation) =>
+        record(`generation-${generation}`, {
+          childSessionKey: first.childSessionKey,
+          requesterSessionKey: first.requesterSessionKey,
+          generation,
+        }),
+      );
+      save(runMap(...history));
+      await prepare();
+      const ownerMatch = vi.spyOn(childOwner, "matchesSubagentChildSessionOwner");
+      try {
+        expect(
+          listControlledSubagentRunFacts(first.requesterSessionKey, "main", {}).map(
+            (entry) => entry.runId,
+          ),
+        ).toEqual([history.at(-1)?.runId]);
+        expect(ownerMatch.mock.calls.length).toBeLessThanOrEqual(history.length);
+      } finally {
+        ownerMatch.mockRestore();
+      }
     });
 
     it("omits optional hints only for a settled unavailable read without caching an empty roster", async () => {
@@ -512,6 +567,23 @@ describe("subagent registry state", () => {
         );
       },
     );
+
+    it("reuses the read admission for compact selection without initialization", async () => {
+      save(runs("persisted"));
+      const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
+      const select = () => prepareSelected(new Map(), ["missing"]);
+      const cold = await select();
+      expect(cold.consume((rows) => rows.size)).toEqual({ ready: true, value: 0 });
+      const context = reads.mock.calls[0]?.[2]?.context;
+      expect(context).toBeDefined();
+      expect(context?.initializationEnvironment === undefined).toBe(true);
+
+      const admissions = vi.spyOn(databaseCache, "captureOpenClawStateDatabaseReadAdmission");
+      const warm = await select();
+      expect(admissions).toHaveBeenCalledTimes(1);
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(warm.consume((rows) => rows.size)).toEqual({ ready: true, value: 0 });
+    });
 
     it("does not install private snapshot bytes into canonical compact facts", async () => {
       save(runs("snapshot"));

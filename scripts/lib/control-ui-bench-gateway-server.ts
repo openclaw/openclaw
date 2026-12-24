@@ -11,7 +11,6 @@ type FixtureResponse = {
   status?: number;
 };
 
-/** Production HTTP delivery for immutable benchmark bundles in an isolated process. */
 export async function startControlUiBenchGatewayServer(
   outDir: string,
   port = 0,
@@ -52,7 +51,6 @@ export async function startControlUiBenchGatewayServer(
       publicAssetBuildId: assets.publicAssetBuildId,
     };
     roots.set(rootPath, root);
-    // Start the shared file reader before timing a reload; each bundle gets the same index read.
     await readControlUiRootAsset(root, "index.html", true);
     return root;
   }
@@ -73,10 +71,8 @@ export async function startControlUiBenchGatewayServer(
     contentEncoding?: string;
   }> = [];
   const serve = async (request: IncomingMessage, response: ServerResponse) => {
-    // Keep this request on its admitted bundle while an asynchronous fixture waits.
     const root = currentRoot;
     if (!preloadHeadersEnabled) {
-      // Paired measurement of the pre-hints delivery path, with the same files.
       const setHeader = response.setHeader.bind(response);
       response.setHeader = (name, value) =>
         name.toLowerCase() === "link" ? response : setHeader(name, value);
@@ -89,7 +85,6 @@ export async function startControlUiBenchGatewayServer(
     };
     requests.push(observation);
     let bodyBytes = 0;
-    // Preserve Node's overloaded write/end calls while counting their encoded buffers.
     function observeBody<T extends ServerResponse["write"] | ServerResponse["end"]>(method: T): T {
       return new Proxy(method, {
         apply(target, receiver, args) {
@@ -140,8 +135,6 @@ export async function startControlUiBenchGatewayServer(
       }
       return;
     }
-    // Each admitted request retains its bundle even if the next document switches builds.
-    // Match the synthetic Gateway fixture; a document/bootstrap mismatch triggers a reload.
     const handled = await handleControlUiHttpRequest(request, response, {
       root,
       terminalEnabled,
@@ -166,7 +159,6 @@ export async function startControlUiBenchGatewayServer(
       });
     };
     if (responseLatencyMs > 0) {
-      // Server-side delay also covers dedicated-worker module imports.
       setTimeout(respond, responseLatencyMs);
     } else {
       respond();
@@ -207,7 +199,6 @@ export async function startControlUiBenchGatewayServer(
       currentRoot = root;
     },
     close() {
-      // The benchmark owns this process; retain warm root caches until all HTTP work ends.
       closing ??= (async () => {
         try {
           await new Promise<void>((resolve, reject) => {

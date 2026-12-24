@@ -5,10 +5,12 @@ import {
   buildDeviceAuthPayload,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
+  LONG_OPERATION_RECEIPTS,
   resolveGatewayConnectScopes,
   resolveModelCatalogConnect,
   selectGatewayConnectAuth,
   MIN_CLIENT_PROTOCOL_VERSION,
+  OPTIONAL_AUTH_ACCOUNT_NAME_CAP,
   PROTOCOL_VERSION,
   type ConnectParams,
   type GatewayClientMode,
@@ -21,6 +23,7 @@ import {
 import {
   CONTROL_UI_OPERATOR_SCOPES,
   CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT,
+  CONTROL_UI_ROLE_REFRESH_CAP,
   type ControlUiBootstrapProfileHint,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import {
@@ -28,9 +31,15 @@ import {
   CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES,
 } from "../../../src/shared/device-bootstrap-profile.js";
 import { roleScopesAllow } from "../../../src/shared/operator-scope-compat.js";
-import type { NativeGatewayConnectAuth } from "../app/native-gateway-auth.ts";
-import type { NativeGatewayAuthorization } from "../app/native-gateway-authorization.runtime.ts";
-import { isNativeMobileHost } from "../app/native-web-chrome.ts";
+import type {
+  NativeGatewayAuthorization,
+  NativeGatewayConnectAuth,
+} from "../app/native-gateway-auth-contract.ts";
+import {
+  isNativeEmbedHost,
+  isNativeMobileHost,
+  isNativeWebChromeHost,
+} from "../app/native-web-chrome.ts";
 import { i18n } from "../i18n/index.ts";
 import {
   loadDeviceAuthToken,
@@ -49,9 +58,8 @@ export type GatewayHelloOk = Omit<HelloOk, "server" | "features" | "snapshot" | 
 };
 
 export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
-  /** Local identity admitted by boot-record; never sent to the server. */
   offlineRecoveryScope?: string;
-  onHello?: (hello: GatewayHelloOk) => void;
+  onHello?: (hello: GatewayHelloOk, earlyCatalog?: ConnectParams["modelCatalog"]) => void;
   onEvent?: (evt: EventFrame) => void;
   onClose?: (info: GatewayBrowserCloseInfo) => void;
   onConnecting?: () => void;
@@ -63,8 +71,8 @@ export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
 
 export type GatewayEventListener = (evt: EventFrame) => void;
 
-export type GatewayBrowserConnectOptions = {
-  /** Keep complete roster messages for event listeners already present at connect. */
+type GatewayBrowserConnectOptions = {
+  foregroundReconnect?: boolean;
   includeSessionMessageBodies?: boolean;
   url: string;
   nativeConnectAuth?: NativeGatewayConnectAuth;
@@ -81,6 +89,7 @@ export type GatewayBrowserConnectOptions = {
   instanceId?: string;
   scopes?: string[];
   modelCatalog?: ConnectParams["modelCatalog"];
+  knownModelCatalogRevision?: string;
 };
 
 export const CONTROL_UI_OPERATOR_ROLE = "operator";
@@ -97,7 +106,6 @@ function browserDeviceFamily(): string | undefined {
   if (navigator.platform !== "MacIntel") {
     return undefined;
   }
-  // Desktop-mode iPads share the Mac platform string; keep that pairing identity unchanged.
   return navigator.maxTouchPoints > 1 || /iPad/u.test(navigator.userAgent) ? "iPad" : "Mac";
 }
 
@@ -113,28 +121,22 @@ export async function deriveLegacyV4RecoveryScope(material: string | undefined):
   }
 }
 
-export function selectBrowserGatewayConnectAuth(
+function selectBrowserGatewayConnectAuth(
   opts: GatewayBrowserConnectOptions,
-  params: { role: string; deviceId: string },
-  remoteIngress: boolean,
+  deviceId: string,
   pendingDeviceTokenRetry: boolean,
 ): GatewayConnectAuthSelection {
-  if (remoteIngress) {
-    return {};
-  }
   const storedEntry = loadDeviceAuthToken({
-    deviceId: params.deviceId,
+    deviceId,
     gatewayUrl: opts.url,
-    role: params.role,
+    role: CONTROL_UI_OPERATOR_ROLE,
   });
   const storedScopes = storedEntry?.scopes ?? [];
-  const storedTokenCanRead =
-    params.role !== CONTROL_UI_OPERATOR_ROLE ||
-    roleScopesAllow({
-      role: params.role,
-      requestedScopes: ["operator.sessions.read"],
-      allowedScopes: storedScopes,
-    });
+  const storedTokenCanRead = roleScopesAllow({
+    role: CONTROL_UI_OPERATOR_ROLE,
+    requestedScopes: ["operator.sessions.read"],
+    allowedScopes: storedScopes,
+  });
   return selectGatewayConnectAuth({
     token: opts.token,
     bootstrapToken: opts.bootstrapToken,
@@ -149,33 +151,30 @@ export function selectBrowserGatewayConnectAuth(
 
 export async function buildBrowserGatewayConnectPlan({
   opts,
-  connectNonce,
-  connectChallengeTs,
+  nonce: connectNonce,
+  challengeTs: connectChallengeTs,
   generation,
   serverCapabilities,
-  nativeSignal,
-  selectAuth,
+  signal: nativeSignal,
+  remoteIngress,
+  roleRefreshScopes,
+  pendingDeviceTokenRetry,
 }: {
   opts: GatewayBrowserConnectOptions;
-  connectNonce: string | null;
-  connectChallengeTs: number | null | undefined;
+  nonce: string | null;
+  challengeTs: number | null | undefined;
   generation: number;
   serverCapabilities: readonly string[];
-  nativeSignal: AbortSignal;
-  selectAuth: (input: { role: string; deviceId: string }) => GatewayConnectAuthSelection;
+  signal: AbortSignal;
+  remoteIngress: boolean;
+  roleRefreshScopes?: string[];
+  pendingDeviceTokenRetry: boolean;
 }): Promise<ConnectPlan> {
   const role = CONTROL_UI_OPERATOR_ROLE;
-  // Gateway Coupling makes the connect handshake the only version-skew gate.
-  // A configured build identity must never be omitted or downgraded.
-  // Browsers know their own zone, so presence gets a location hint that survives
-  // proxies, tunnels, and CGNAT ranges where the connecting IP tells us nothing.
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
   const explicitGatewayToken = opts.token?.trim() || undefined;
   const explicitPassword = opts.password?.trim() || undefined;
 
-  // Pure-JS Ed25519 signing keeps device identity working on any origin,
-  // including plain-HTTP dashboards without crypto.subtle; only a failed
-  // mint (no WebCrypto RNG) degrades to a device-less connect.
   let selectedAuth: GatewayConnectAuthSelection = {
     authToken: explicitGatewayToken,
     authPassword: explicitPassword,
@@ -215,19 +214,19 @@ export async function buildBrowserGatewayConnectPlan({
     buildId: opts.clientBuildId,
     ...(timeZone ? { timeZone } : {}),
   };
-  // Native devices retain their signing key and grants in the app. Never mint
-  // a browser identity or persist hello credentials for this connection path.
   const deviceIdentity = nativeAuth ? null : await loadOrCreateDeviceIdentity().catch(() => null);
   if (deviceIdentity) {
-    selectedAuth = selectAuth({ role, deviceId: deviceIdentity.deviceId });
+    selectedAuth =
+      remoteIngress || roleRefreshScopes
+        ? {}
+        : selectBrowserGatewayConnectAuth(opts, deviceIdentity.deviceId, pendingDeviceTokenRetry);
   }
-  // The single secret input uses token; retain explicit native passwords and
-  // copy only selected shared auth, never bootstrap or device credentials.
   if (!nativeAuth) {
     selectedAuth.authPassword ??= selectedAuth.authToken;
   }
   const scopes =
     nativeAuth?.scopes ??
+    roleRefreshScopes ??
     resolveGatewayConnectScopes({
       requestedScopes: selectedAuth.authBootstrapToken
         ? opts.bootstrapProfile === CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT
@@ -243,7 +242,6 @@ export async function buildBrowserGatewayConnectPlan({
     if (connectChallengeTs === null) {
       throw new Error("gateway connect challenge timestamp invalid");
     }
-    // The Control UI alone supports pre-challenge Gateways; that timeout fallback has no server time.
     const signedAt = connectChallengeTs ?? Date.now();
     const nonce = connectNonce ?? "";
     const payload = buildDeviceAuthPayload({
@@ -265,6 +263,15 @@ export async function buildBrowserGatewayConnectPlan({
       nonce,
     };
   }
+  const mobileHost = isNativeMobileHost();
+  const webClient = !nativeAuth && !mobileHost && client.id === GATEWAY_CLIENT_NAMES.CONTROL_UI;
+  const refreshRole =
+    webClient &&
+    (selectedAuth.usingStoredDeviceToken || roleRefreshScopes) &&
+    opts.scopes === undefined &&
+    !explicitGatewayToken;
+  const inlineVideo =
+    webClient && typeof window !== "undefined" && !isNativeEmbedHost() && !isNativeWebChromeHost();
   return {
     generation,
     params: {
@@ -277,38 +284,56 @@ export async function buildBrowserGatewayConnectPlan({
       ...(!nativeAuth && opts.includeSessionMessageBodies
         ? { includeSessionMessageBodies: true }
         : {}),
-      // Tests bind these compact wire literals to the canonical capability registry.
       ...resolveModelCatalogConnect({
-        // Reading the target reserves its bootstrap wait, so negotiate support first.
         get modelCatalog() {
           return opts.modelCatalog;
         },
+        get knownModelCatalogRevision() {
+          return opts.knownModelCatalogRevision;
+        },
         serverCapabilities,
         caps: [
+          ...(refreshRole ? [CONTROL_UI_ROLE_REFRESH_CAP] : []),
           "agent-kind",
           "approvals",
+          "approval-review-evidence",
+          "template-greeting-pending",
+          "template-scripts",
           "terminal-offset-seq",
           "terminal-session-metadata",
           "terminal-upload-path-style",
           "tool-events",
+          ...(webClient ? ["compact-tool-events", "google-live-interactions-webrtc"] : []),
           "chat-only-assistant-text",
           "chat-queue-status",
+          ...(!nativeAuth ? ["chat-history-compact-delta-v1"] : []),
           "hello-health-on-demand",
           "health-summary",
           "hello-presence-self",
+          "secret-store-owner",
           "session-scoped-events",
+          "session-editor-attachment-warnings",
+          ...(inlineVideo ? ["session-editor-inline-video"] : []),
           "personal-session-pins",
           "presence-deltas",
+          ...(webClient && opts.foregroundReconnect
+            ? ["presence-on-demand", "chat-cursor-commands-on-demand", "chat-history-silent-reply"]
+            : []),
           "session-search-match-lines",
           ...(!nativeAuth
             ? ["session-row-deltas", "session-event-field-refs", "roster-message-bodies-optional"]
             : []),
           "inline-widgets",
+          "invite-pending-profiles",
           "model-selection-policy",
           "model-wait-status",
+          LONG_OPERATION_RECEIPTS,
+          OPTIONAL_AUTH_ACCOUNT_NAME_CAP,
           "question-form-message",
-          ...(!isNativeMobileHost() ? ["ui-agent-github-settings", "ui-commands"] : []),
+          "question-requester-session",
+          ...(!mobileHost ? ["ui-agent-github-settings", "ui-commands"] : []),
           "ultrafast",
+          "update-host-install",
           "usage-refreshing",
         ],
       }),

@@ -28,7 +28,6 @@ import { createPackagedOwnerLoader, verifyPackageMember } from "./lib/windows-re
 const fixture = fileURLToPath(import.meta.url);
 const deferredReason =
   "Inference repair is deferred until after the update has failed. Updates do not require inference.";
-// These are unchanged npm modules, authenticated by registry integrity and module digest.
 const publishedParents = [
   {
     version: "2026.9.4",
@@ -194,8 +193,6 @@ async function observer(spec) {
   assert.ok(process.connected, "Repair observer requires its outer Job control channel");
   const packageRoot = path.join(spec.input.installRoot, "node_modules", "openclaw");
   const loadPackagedOwner = await createPackagedOwnerLoader(packageRoot, spec.input.tarball);
-  // Repair tools are scoped to the real installation. Only these owned fixture
-  // artifacts are added there; successful cleanup restores its original hash.
   const workspace = path.join(packageRoot, `.openclaw-repair-proof-${randomUUID()}`);
   const state = process.env.OPENCLAW_STATE_DIR;
   const configPath = process.env.OPENCLAW_CONFIG_PATH;
@@ -387,7 +384,6 @@ async function observer(spec) {
                     windowsHide: true,
                   },
                 );
-                // One deadline includes startup and inference, beginning at spawn.
                 const timer = setTimeout(() => {
                   workerTimedOut = true;
                   child.kill("SIGKILL");
@@ -472,8 +468,6 @@ async function observer(spec) {
                   }
                   assert.equal(await fs.readFile(configPath, "utf8"), config);
                   if (effect) {
-                    // The parent executor must not settle its command scope until
-                    // the outer observer has checked the worker's descendants.
                     const checked = acknowledgement();
                     await send({ type: "worker-exited", workerExit, effect });
                     await checked;
@@ -548,7 +542,6 @@ async function runCell(spec) {
   child.stderr.on("data", (chunk) => {
     stderr = (stderr + chunk.toString()).slice(-32_768);
   });
-  // Launch errors belong to job.ready; this promise joins the actual close event.
   const closed = new Promise((resolve) => {
     child.once("close", (code, signal) => resolve([code, signal]));
   });
@@ -686,8 +679,6 @@ async function runCell(spec) {
     });
   } finally {
     clearTimeout(timer);
-    // Certification owns handle closure even on uncertainty. Do not hide that
-    // evidence by waiting indefinitely for a launcher whose cleanup failed.
     if (cleanup?.status === "confirmed") {
       await closed;
     }

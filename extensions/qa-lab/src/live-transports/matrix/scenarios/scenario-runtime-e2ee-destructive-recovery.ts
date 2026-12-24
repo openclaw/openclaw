@@ -112,8 +112,6 @@ export function assertMatrixQaCliBackupRestoreSucceeded(
   }
 }
 
-// A corrupt canonical snapshot is an error, not a new account: crypto ownership
-// refuses before touching it and points the operator at Doctor.
 export function assertMatrixQaCliCorruptSnapshotRefused(
   restore: {
     payload: MatrixQaCliBackupRestoreStatus;
@@ -168,8 +166,6 @@ export function assertMatrixQaCliBackupRestoreFailed(
   if (!backupKeyUnusable) {
     throw new Error(`${params.label} failed without evidence that the backup key was rejected`);
   }
-  // The Matrix CLI has no machine-readable backup issue code, so pin these to
-  // its SDK diagnostics to keep transport/auth failures from satisfying QA.
   const error = restore.payload.error.toLowerCase();
   const keyLoadError = backup?.keyLoadError?.toLowerCase() ?? "";
   const expectedDiagnostic =

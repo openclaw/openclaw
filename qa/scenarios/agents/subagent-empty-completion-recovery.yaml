@@ -28,8 +28,8 @@ scenario:
     - The parent's history holds exactly one hidden, model-visible status entry for the failed child, which the parent's completion turn consumes exactly once; no failure row, displayed child-result dump, fabricated success or replay after Gateway restart.
   docsRefs:
     - docs/tools/subagents.md
-    - docs/help/testing.md
-    - docs/channels/qa-channel.md
+    - contributing/help/testing.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-lab/src/execution-identity-storage-inspection.ts
     - src/agents/embedded-agent-runner/run/settled-turn-finalization.ts

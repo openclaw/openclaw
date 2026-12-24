@@ -42,8 +42,6 @@ vi.mock("./tools/embedded-gateway-stub.js", () => ({
   createEmbeddedCallGateway: createEmbeddedCallGatewayMock,
 }));
 
-// This factory suite supplies authorized embedded rows. Registered producer and
-// result-owner boundaries are exercised by sessions-list-privacy.test.ts.
 vi.mock("../gateway/session-list-read-result.js", () => ({
   withCurrentSessionListRows: async <T>(
     rows: readonly object[],
@@ -184,6 +182,24 @@ it.each(["once", "scheduled"] as const)(
       details: { count: 1, sessions: [{ key: "agent:research:main", agentId: "research" }] },
     });
     expectGateway("sessions.list", { agentId: "research" });
+    await call("sessions_list", {
+      agentId: "main",
+      relationship: "involving",
+      ownerId: "profile-ada",
+      creatorId: "profile-ada",
+      activeMinutes: 43200,
+      archived: false,
+      excludeSubagents: true,
+    });
+    expectGateway("sessions.list", {
+      agentId: "research",
+      activeMinutes: 43200,
+      archived: false,
+      excludeSubagents: true,
+      profileRelation: undefined,
+      ownerId: undefined,
+      creatorId: undefined,
+    });
     await expectForbidden(call, "sessions_history", { sessionKey: "agent:main:main" });
     expect(
       embeddedGatewayCalls.mock.calls.some(([request]) => request.method === "chat.history"),
@@ -332,6 +348,29 @@ describe("openclaw session lookup context", () => {
       }),
     });
     expectGateway("chat.history", { sessionKey: "agent:research:main" });
+  });
+
+  it.each([
+    { modelContextWindowTokens: 32_000, received: 16_000 },
+    { getToolResultMaxBytes: () => 10_000, received: 10_000 },
+  ])("sizes history pages for the running model (%j)", async ({ received, ...reader }) => {
+    setEmbeddedMode(true);
+    const messages = Array.from({ length: 20 }, () => ({
+      role: "user",
+      content: "x".repeat(2_000),
+    }));
+    embeddedGatewayResponseMock.mockImplementation(({ method, params }: GatewayRequest) =>
+      method === "chat.history"
+        ? { messages: messages.slice(-Number(params?.limit ?? 200)) }
+        : undefined,
+    );
+    onTestFinished(() => void embeddedGatewayResponseMock.mockReset());
+
+    const call = createToolCaller({ agents: { entries: { research: {} } } }, reader);
+    const { content } = await call("sessions_history", { sessionKey: "current" });
+    const block = content[0];
+    expect(block?.type === "text" && block.text.length).toBeGreaterThan(2_000);
+    expect(block?.type === "text" && block.text.length).toBeLessThanOrEqual(received);
   });
 
   it("preserves all-agent discovery and applies live visibility grants and revocations", async () => {

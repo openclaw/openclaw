@@ -12,6 +12,7 @@ import {
 import type { ChannelPlugin, OpenClawConfig } from "openclaw/plugin-sdk/core";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveOutboundMediaAccess } from "openclaw/plugin-sdk/outbound-media";
 import { resolveOutboundMediaUrls } from "openclaw/plugin-sdk/reply-payload";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import { buildLineMediaMessage } from "./outbound-media.js";
@@ -50,6 +51,9 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     payload,
     accountId,
     cfg,
+    mediaAccess,
+    mediaLocalRoots,
+    mediaReadFile,
     replyToId,
     onDeliveryResult,
     assertDirectAdapterHandoff,
@@ -80,6 +84,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       : undefined;
     const sendOptions = {
       cfg,
+      mediaAccess: resolveOutboundMediaAccess({ mediaAccess, mediaLocalRoots, mediaReadFile }),
       accountId: accountId ?? undefined,
       authorize,
       assertDirectAdapterHandoff,
@@ -103,7 +108,6 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
             }),
           });
         }
-        // Accepted payload parts keep their receipt and must not wait for quota diagnosis.
         const refusal = isChannelPartialDeliveryError(error)
           ? undefined
           : await explainLineRefusal({ error, cfg, accountId });
@@ -118,7 +122,6 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       try {
         await onDeliveryResult?.(createEmptyChannelResult("line", { ...result }));
       } catch (error) {
-        // Observers run after provider acceptance; losing this receipt invites duplicate delivery.
         throw createChannelPartialDeliveryError(
           error,
           createAcceptedChannelDeliveryResult({ results: acceptedResults }),
@@ -145,8 +148,6 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       }
     };
 
-    // LINE renders a quote on one bubble, so a reply spends its token on the first
-    // text it sends and every later part of the same reply goes out unquoted.
     let replyQuoteToken = resolveLineQuoteToken({
       cfg,
       accountId,
@@ -194,6 +195,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     const hasText = orderedMessages.some((message) => message.type === "text");
     const mediaUrls = resolveOutboundMediaUrls(payload);
     const mediaOptions = {
+      ...sendOptions,
       mediaKind: lineData.mediaKind,
       previewImageUrl: lineData.previewImageUrl,
       durationMs: lineData.durationMs,
@@ -208,7 +210,6 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
         }
         await recordResult(
           sendText(to, "", {
-            ...sendOptions,
             ...mediaOptions,
             mediaUrl: trimmed,
           }),
@@ -330,21 +331,19 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
   },
   ...createAttachedChannelResultAdapter({
     channel: "line",
-    // The payload owner records each physical send before the next fallible step;
-    // bypassing it fabricates Flex-only ids and loses partial-delivery evidence.
     sendText: async (ctx) =>
       await lineOutboundAdapter.sendPayload!({
         ...ctx,
         payload: { text: ctx.text },
       }),
-    // Core sends a single media reply through here rather than through the payload
-    // owner, so the quote has to be resolved again; pushMessageLine puts it on the
-    // caption, the one part of a media send LINE accepts a quote on.
     sendMedia: async ({
       cfg,
       to,
       text,
       mediaUrl,
+      mediaAccess,
+      mediaLocalRoots,
+      mediaReadFile,
       accountId,
       replyToId,
       assertDirectAdapterHandoff,
@@ -354,6 +353,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       ).pushMessageLine(to, text, {
         mediaUrl,
         cfg,
+        mediaAccess: resolveOutboundMediaAccess({ mediaAccess, mediaLocalRoots, mediaReadFile }),
         accountId: accountId ?? undefined,
         assertDirectAdapterHandoff,
         authorize: assertDirectAdapterHandoff
@@ -376,7 +376,6 @@ export const lineMessageAdapter = createChannelMessageAdapterFromOutbound<OpenCl
     messageSendingHooks: true,
   },
   outbound: {
-    // Keep caption/quote ordering and per-part receipts in the payload owner.
     sendText: (ctx) =>
       lineOutboundAdapter.sendPayload!({
         ...ctx,

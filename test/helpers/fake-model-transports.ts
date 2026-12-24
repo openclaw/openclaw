@@ -1,8 +1,6 @@
-// Fake provider endpoints for every built-in model transport. Each fake parses the provider
-// request into the bytes that determine its prompt cache (system, tools, messages) and answers
-// with one text reply or one tool call in that transport's streaming format.
 import type { ServerResponse } from "node:http";
 import { crc32 } from "node:zlib";
+import { omitResponsesReplayEnvelopes } from "../../scripts/e2e/lib/anthropic-cache/prefix-stability.mts";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../src/config/types.models.js";
 
 const FAKE_TRANSPORTS = [
@@ -14,12 +12,9 @@ const FAKE_TRANSPORTS = [
 ] as const;
 export type FakeTransport = (typeof FAKE_TRANSPORTS)[number];
 export type FakeReply =
-  // `compaction`: the provider compacted the request (Responses server-side compaction) and
-  // returns its checkpoint before the reply.
-  | { text: string; thinking?: string; compaction?: true }
+  | { text: string; thinking?: string }
   | { tool: string; args: Record<string, unknown> }
   | { calls: Array<{ tool: string; args: Record<string, unknown> }>; thinking?: string };
-/** Canonical JSON of the cache-relevant request parts; `text` joins them for searching. */
 export type WireRequest = { system: string; tools: string; messages: string[]; text: string };
 
 const MODEL_IDS: Record<FakeTransport, string> = {
@@ -30,10 +25,6 @@ const MODEL_IDS: Record<FakeTransport, string> = {
   "bedrock-converse-stream": "anthropic.claude-opus-5",
 };
 
-// Cache markers move between requests, and a message carries its text as a block while it holds
-// one. Anthropic documents string content as shorthand for a single text block, and the markers
-// sit on several of the newest user messages, so either form can appear on any of them. Neither
-// difference is a prefix change.
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value
@@ -63,7 +54,6 @@ export function readWireRequest(api: FakeTransport, body: Record<string, unknown
     const all = ((api === "openai-responses" ? body.input : body.messages) ?? []) as Array<{
       role?: unknown;
     }>;
-    // Chat Completions and Responses can carry the system prompt as leading system messages.
     const lead = Math.max(
       0,
       all.findIndex(({ role }) => role !== "system" && role !== "developer"),
@@ -82,7 +72,9 @@ export function readWireRequest(api: FakeTransport, body: Record<string, unknown
     messages = (body.messages ?? []) as unknown[];
   }
   const systemJson = json(system);
-  const messageJson = messages.map(json);
+  const messageJson = (
+    api === "openai-responses" ? omitResponsesReplayEnvelopes(messages) : messages
+  ).map(json);
   return {
     system: systemJson,
     tools: json(tools),
@@ -91,25 +83,15 @@ export function readWireRequest(api: FakeTransport, body: Record<string, unknown
   };
 }
 
-/**
- * The session a request belongs to, from its runtime line: in the system prompt, or in the first
- * message where Chat Completions carries it. Later messages can name other sessions.
- */
 export function requestSession(request: WireRequest): string | undefined {
   const pattern = /session=([^\s"\\|]+)/;
   return (pattern.exec(request.system) ?? pattern.exec(request.messages[0] ?? ""))?.[1];
 }
 
-/** Messages after the newest model reply: the current input, carriers and tool results. */
 export function latestInput(request: WireRequest): string {
   const reply = request.messages.findLastIndex((message) => {
     const item = JSON.parse(message) as { role?: unknown; type?: unknown };
-    return (
-      item.role === "assistant" ||
-      item.role === "model" ||
-      item.type === "function_call" ||
-      item.type === "compaction"
-    );
+    return item.role === "assistant" || item.role === "model" || item.type === "function_call";
   });
   return request.messages.slice(reply + 1).join("\n");
 }
@@ -126,7 +108,6 @@ function sse(response: ServerResponse, chunks: unknown[], done = false) {
   );
 }
 
-// AWS event-stream framing: prelude (total and header lengths, CRC), string headers, payload, CRC.
 function eventStreamMessage(eventType: string, payload: unknown): Buffer {
   const headers = Buffer.concat(
     Object.entries({
@@ -156,7 +137,6 @@ function eventStreamMessage(eventType: string, payload: unknown): Buffer {
   return message;
 }
 
-/** A tool declaration's name across transport shapes. */
 export const toolName = (tool: Record<string, unknown>) =>
   String(
     tool.name ??
@@ -164,7 +144,6 @@ export const toolName = (tool: Record<string, unknown>) =>
       (tool.toolSpec as { name?: unknown } | undefined)?.name,
   );
 
-/** Tool names in a request's tool list (Gemini groups them under `functionDeclarations`). */
 export function toolNames(tools: string): string[] {
   return (JSON.parse(tools) as Array<Record<string, unknown>>)
     .flatMap((tool) =>
@@ -175,26 +154,6 @@ export function toolNames(tools: string): string[] {
     .map(toolName);
 }
 
-/** `request` without the named tools (Gemini nests them under `functionDeclarations`). */
-export function withoutTools(request: WireRequest, names: readonly string[]): WireRequest {
-  const keep = (tool: Record<string, unknown>) => !names.includes(toolName(tool));
-  const tools = (JSON.parse(request.tools) as Array<Record<string, unknown>>).filter(keep);
-  for (const tool of tools) {
-    // A fresh parse, so changing it in place is safe; the key keeps its position.
-    if (Array.isArray(tool.functionDeclarations)) {
-      tool.functionDeclarations = (
-        tool.functionDeclarations as Array<Record<string, unknown>>
-      ).filter(keep);
-    }
-  }
-  return { ...request, tools: JSON.stringify(tools) };
-}
-
-/**
- * Tool calls of a reply; `thinking` is sent as a signed thinking block where the transport has one.
- * A tool the request does not list is deferred by Tool Search, so the call goes through
- * `dispatch_action`, as a model's would.
- */
 function replyCalls(
   reply: FakeReply,
   listed: readonly string[] | undefined,
@@ -212,10 +171,6 @@ function replyCalls(
   );
 }
 
-/**
- * Usage follows the request size (`inputTokens`), so context-pressure checks see real occupancy.
- * `model` echoes the requested model id.
- */
 export function writeReply(
   api: FakeTransport,
   response: ServerResponse,
@@ -232,7 +187,6 @@ export function writeReply(
   const text = "text" in reply ? reply.text : "";
   const thinking = "thinking" in reply ? reply.thinking : undefined;
   if (api === "anthropic-messages") {
-    // Each content block: its start event and its deltas (signed thinking has two).
     const blocks: Array<{ start: unknown; deltas: unknown[] }> = [];
     if (thinking) {
       blocks.push({
@@ -313,13 +267,8 @@ export function writeReply(
         };
     sse(response, [chunk(delta, null), chunk({}, isText ? "stop" : "tool_calls")], true);
   } else if (api === "openai-responses") {
-    const checkpoint =
-      "compaction" in reply && reply.compaction
-        ? [{ type: "compaction", id: `cmp_${n}`, encrypted_content: `checkpoint-${n}` }]
-        : [];
     const items = isText
       ? [
-          ...checkpoint,
           {
             type: "message",
             id: `msg_${n}`,
@@ -405,14 +354,9 @@ export function writeReply(
       ]),
     );
   }
-  // Only Responses returns its stored response, for `previous_response_id` expansion.
   return undefined;
 }
 
-/**
- * One provider with the transport's model (200k window) and a `-small` variant (64k window).
- * `reasoning` lets Anthropic replay signed thinking, so thinking turns are realistic.
- */
 export function buildFakeProvider(
   api: FakeTransport,
   origin: string,
@@ -452,7 +396,7 @@ export function buildFakeProvider(
     ...(api === "bedrock-converse-stream"
       ? { auth: "aws-sdk" as const }
       : { apiKey: "fake-transport-key" }), // pragma: allowlist secret
-    // The fake provider listens on loopback.
+
     request: { allowPrivateNetwork: true },
     models: [model(id, 200_000), model(`${id}-small`, 64_000)],
   };
@@ -464,7 +408,6 @@ export function buildFakeProvider(
   } as const;
 }
 
-/** Bundled plugins that own a transport, and the environment its client needs. */
 export function fakeTransportRuntime(api: FakeTransport): {
   pluginId?: string;
   env: Record<string, string>;

@@ -6,7 +6,8 @@ struct AutomationEditor: View {
     let job: AutomationGateway.Definition?
     let agentID: String?
     let saved: (AutomationGateway.Definition) -> Void
-    let original: AutomationFormDraft
+    private let key: AutomationFormDraft.Key
+    @State private var original: AutomationFormDraft
     @State private var draft: AutomationFormDraft
     @State private var expanded: Component?
     @State private var saving = false
@@ -19,16 +20,20 @@ struct AutomationEditor: View {
         gateway: AutomationGateway,
         job: AutomationGateway.Definition? = nil,
         agentID: String?,
-        template: AutomationFormDraft? = nil,
+        example: AutomationExample? = nil,
         saved: @escaping (AutomationGateway.Definition) -> Void)
     {
         self.gateway = gateway
         self.job = job
         self.agentID = agentID
         self.saved = saved
-        let initial = job == nil ? template ?? AutomationFormDraft() : AutomationFormDraft(job: job)
-        self.original = initial
-        self._draft = State(initialValue: initial)
+        let key = job.map { AutomationFormDraft.Key.edit(jobID: $0.id, revision: $0.configRevision) }
+            ?? .create(agentID: agentID, exampleID: example?.id)
+        self.key = key
+        let savedDraft = gateway.drafts.automations[key]
+        let initial = savedDraft?.original ?? example?.draft() ?? AutomationFormDraft(job: job)
+        self._original = State(initialValue: initial)
+        self._draft = State(initialValue: savedDraft?.draft ?? initial)
     }
 
     var body: some View {
@@ -136,6 +141,9 @@ struct AutomationEditor: View {
             }
             .disabled(self.saving).environment(\.timeZone, self.draft.zone)
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of: self.draft) { _, draft in
+                self.gateway.drafts.automations[self.key] = draft == self.original ? nil : (self.original, draft)
+            }
             .onChange(of: self.draft.frequency) { self.expanded = nil }
             .navigationTitle(self.job == nil ? "New automation" : "Edit automation")
             .navigationBarTitleDisplayMode(.inline)
@@ -165,7 +173,7 @@ struct AutomationEditor: View {
             .tint(Color.primary)
             .alert("Discard changes?", isPresented: self.$discard) {
                 Button(role: .cancel) {} label: { Text("Keep editing").font(OpenClawType.body) }
-                Button(role: .destructive) { self.dismiss() } label: { Text("Discard").font(OpenClawType.body) }
+                Button(role: .destructive) { self.finish() } label: { Text("Discard").font(OpenClawType.body) }
             }
         }
     }
@@ -195,6 +203,11 @@ struct AutomationEditor: View {
         }.buttonStyle(.borderless).accessibilityIdentifier(component == .time ? "automation.time" : "automation.date")
     }
 
+    private func finish() {
+        self.gateway.drafts.automations[self.key] = nil
+        self.dismiss()
+    }
+
     private func save() async {
         guard !self.saving else { return }
         self.saving = true
@@ -206,7 +219,7 @@ struct AutomationEditor: View {
                 self.job == nil ? "cron.add" : "cron.update",
                 params)
             self.saved(result)
-            self.dismiss()
+            self.finish()
         } catch { self.errorText = error.localizedDescription }
     }
 }

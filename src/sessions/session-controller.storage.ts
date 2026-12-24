@@ -4,6 +4,7 @@ import type {
   ReplyMessageInjectionAttempt,
   ReplyOperation,
   SessionControllerEntry,
+  SessionControllerInput,
   ReplyOperationAdmission,
   ReplyOperationAfterClear,
   ReplyOperationSuccessorBarrierGroup,
@@ -14,7 +15,9 @@ const controllerState = resolveGlobalSingleton(Symbol.for("openclaw.sessionContr
   entriesByAlias: new Map<string, Set<SessionControllerEntry>>(),
   entriesByStore: new Map<string, Set<SessionControllerEntry>>(),
   protectionReleaseListeners: new Map<string, Set<() => void>>(),
+  protocolInputs: new Map<string, Set<SessionControllerInput>>(),
   rpcSourcesByRunId: new Map<string, Set<RpcSourceRef>>(),
+  rpcSourcesByOwner: new Map<SessionControllerEntry, Map<RpcSourceRef, string>>(),
   rpcSourceRemovalByRef: new WeakMap<RpcSourceRef, () => void>(),
   entryByOperation: new WeakMap<ReplyOperation, SessionControllerEntry>(),
   lifecycleAdmissionByOperation: new WeakMap<ReplyOperation, ReplyOperationAdmission>(),
@@ -37,7 +40,26 @@ export const sessionControllerEntriesByAlias = controllerState.entriesByAlias;
 export const sessionControllerEntriesByStore = controllerState.entriesByStore;
 export const sessionControllerProtectionReleaseListeners =
   controllerState.protectionReleaseListeners;
+export const protocolInputs = controllerState.protocolInputs;
+export function indexProtocolInput(input: SessionControllerInput): void {
+  const id = input.protocolRunId;
+  if (id !== undefined) {
+    const inputs = protocolInputs.get(id) ?? new Set<SessionControllerInput>();
+    inputs.add(input);
+    protocolInputs.set(id, inputs);
+  }
+}
+export function unindexProtocolInput(input: SessionControllerInput): void {
+  const id = input.protocolRunId;
+  if (id !== undefined) {
+    const inputs = protocolInputs.get(id);
+    if (inputs?.delete(input) && !inputs.size) {
+      protocolInputs.delete(id);
+    }
+  }
+}
 export const rpcSourcesByRunId = controllerState.rpcSourcesByRunId;
+export const rpcSourcesByOwner = controllerState.rpcSourcesByOwner;
 export const rpcSourceRemovalByRef = controllerState.rpcSourceRemovalByRef;
 export const controllerEntryByOperation = controllerState.entryByOperation;
 export const lifecycleAdmissionByOperation = controllerState.lifecycleAdmissionByOperation;
@@ -53,9 +75,6 @@ export const afterClearByOperation = controllerState.afterClearByOperation;
 export const successorBarrierStartsByOperation = controllerState.successorBarrierStartsByOperation;
 export const successorBarrierGroupsByOperation = controllerState.successorBarrierGroupsByOperation;
 
-// Mailbox-only producers allocate this state without loading operation lifecycle
-// runtime. Publish cleanup with the storage owner so a completed test file cannot
-// retain reservations that block the next file's FIFO admission.
 if (process.env.VITEST === "true" || process.env.NODE_ENV === "test") {
   Object.assign(globalThis, {
     [Symbol.for("openclaw.sessionControllerTestApi")]: {
@@ -72,7 +91,9 @@ if (process.env.VITEST === "true" || process.env.NODE_ENV === "test") {
         controllerState.controllers.clear();
         controllerState.entriesByAlias.clear();
         controllerState.entriesByStore.clear();
+        controllerState.protocolInputs.clear();
         controllerState.rpcSourcesByRunId.clear();
+        controllerState.rpcSourcesByOwner.clear();
       },
     },
   });

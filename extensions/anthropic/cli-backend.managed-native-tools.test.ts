@@ -31,7 +31,6 @@ describe("Claude CLI managed native tools", () => {
 
   it("applies the default, replaced by an agent's own list", () => {
     const selection = { default: ["Workflow", "Agent"], agents: { research: ["Agent"], ops: [] } };
-    // Canonical order keeps equivalent configs on one launch argv and cached prefix.
     expect(resolve(selection, "main")).toEqual(["Agent", "Workflow"]);
     expect(resolve(selection, "research")).toEqual(["Agent"]);
     expect(resolve(selection, "ops")).toEqual([]);
@@ -44,7 +43,6 @@ describe("Claude CLI managed native tools", () => {
     });
     expect(selected).toEqual(["Agent", "WebSearch"]);
     expect(backend.projectNativeToolAuthority?.(["Agent", "Workflow"])).toEqual([]);
-    // Core keeps WebSearch only while the turn's OpenClaw policy offers this capability.
     expect(backend.projectNativeToolAuthority?.(["WebSearch"])).toEqual(["web_search"]);
   });
 

@@ -1,4 +1,5 @@
 import { note } from "../../packages/terminal-core/src/note.js";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { readRetiredDeferredUpdateWarnings } from "../infra/deferred-update-warnings.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
@@ -20,7 +21,6 @@ export async function noteStaleUpdateRuns(
 ): Promise<void> {
   const warnings = new Set<string>();
   const reportReconciliationError = (error: unknown) => {
-    // An unsettled child may still hold source state; mutations must wait for its owner.
     if (hasCommandProcessCleanupError(error)) {
       throw error;
     }
@@ -36,7 +36,6 @@ export async function noteStaleUpdateRuns(
   }
   if (warnings.size && options.migrateState !== false) {
     try {
-      // Record outside the discovery snapshot, without bootstrapping or migrating state.
       await recordUpdateHistoryWarning([...warnings].join("\n"));
     } catch (error) {
       if (hasCommandProcessCleanupError(error)) {
@@ -83,7 +82,6 @@ async function recordUpdateHistoryWarning(detail: string): Promise<void> {
         status: "completed",
         detail,
       });
-      // An observer's warning is not updater activity: preserve its heartbeat and step times.
       executeSqliteQuerySync(
         db,
         getNodeSqliteKysely<Pick<DB, "update_runs">>(db)
@@ -108,6 +106,7 @@ async function inspectStaleUpdateRuns(
     { readInstalledUpdateCandidate, reconcileInterruptedUpdateRuns },
     { isAcknowledgedAbandonedUpdateRun },
     { readInterruptedUpdateCandidateAsync },
+    { readTrial },
   ] = await Promise.all([
     import("../infra/update-run-activity.js"),
     import("../infra/update-run-reader.js"),
@@ -115,7 +114,12 @@ async function inspectStaleUpdateRuns(
     import("../infra/update-run-interruption.js"),
     import("../infra/update-run-record.js"),
     import("../infra/update-run-interruption-worker.js"),
+    import("../update/store.js"),
   ]);
+  const trial = await readTrial().catch(() => null);
+  if (trial?.phase === "rolled-back" && typeof trial.outcome?.reason === "string") {
+    note(sanitizeTerminalText(trial.outcome.reason), "Last Gateway update rollback");
+  }
   const discovered = await withArtifactPreservingStateReads(() =>
     withOpenClawStateDatabaseReadSnapshot(async () => {
       let candidate: UpdateRunRecord | undefined;
@@ -149,7 +153,6 @@ async function inspectStaleUpdateRuns(
     }
   }
   if (reconciled.length) {
-    // Reconciliation writes live state; notes must not use its discovery snapshot.
     active = await listUpdateRunsAsync({ active: true, limit: 100 });
     history = await listUpdateRunsAsync({ limit: 100 });
   }

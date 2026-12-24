@@ -131,7 +131,6 @@ function childHistoryFixture(name: string, replace = false) {
             key: targetSessionKey,
             sessionId: expectedSessionId,
             parentSessionKey: requesterSessionKey,
-            // Older Gateways exposed the expired display projection alongside durable lineage.
             childOwnerSessionKeys: [],
           },
         };
@@ -180,6 +179,10 @@ it("declares complete success and closed error contracts", async () => {
   expect(Value.Check(ChatHistoryParamsSchema, { sessionKey: "main", limit: 1001 })).toBe(false);
   expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
   expect(result.details).not.toHaveProperty("sessionLinkRule");
+  expect(result.details).not.toHaveProperty("view");
+  expect(Value.Check(tool.parameters, { sessionKey: "main", view: "exec" })).toBe(true);
+  expect(Value.Check(tool.parameters, { sessionKey: "main", view: "files" })).toBe(true);
+  expect(Value.Check(tool.parameters, { sessionKey: "main", view: "all" })).toBe(false);
   expect(linkedResult.details).toHaveProperty("sessionLinkRule", SESSION_LINK_RULE);
   expect(Value.Check(tool.outputSchema!, { status: "error", error: "missing" })).toBe(true);
   expect(
@@ -219,9 +222,8 @@ it("declares complete success and closed error contracts", async () => {
       },
     }),
   ).toBe(false);
-  // Compact hints cap literal text; validation still enforces the closed end-cause enum.
   expect(compactToolOutputHint(tool.outputSchema)).toBe(
-    '{ bytes: number; contentRedacted: boolean; contentTruncated: boolean; droppedMessages: boolean; messages: Array<unknown>; sessionKey: string; truncated: boolean; hasMore?: boolean; newerCursor?: string; nextOffset?: number; offset?: number; olderCursor?: string; pendingInputs?: { items: Array<{ acceptedAt: number; id: string; message: unknown; state: "queued" | "cancelled" | "interrupted"; endCause?: string; queued?: true; runId?: string }>; total: number; nextBefore?: number; queuedCount?: number }; sessionLinkRule?: string; totalMessages?: number; windowReset?: boolean } | { error: string; status: "error" | "forbidden" }',
+    '{ bytes: number; contentRedacted: boolean; contentTruncated: boolean; droppedMessages: boolean; messages: Array<unknown>; sessionKey: string; truncated: boolean; hasMore?: boolean; newerCursor?: string; nextOffset?: number; offset?: number; olderCursor?: string; pendingInputs?: { items: Array<{ acceptedAt: number; id: string; message: unknown; state: "queued" | "cancelled" | "interrupted"; endCause?: string; queued?: true; runId?: string }>; total: number; nextBefore?: number; queuedCount?: number }; scan?: { pages: number; requested: number; stopReason: "end" | "target" | "budget" | "noCursor" | "reset"; resultAnchors?: Array<string> }; sessionLinkRule?: string; totalMessages?: number; view?: "exec" | "files"; windowReset?: boolean } | { error: string; status: "error" | "forbidden" }',
   );
 });
 
@@ -276,7 +278,6 @@ it("does not apply log redaction patterns to recalled session text", async () =>
   const serialized = JSON.stringify(result.details);
 
   expect(serialized).toContain("internal-ticket-AbC12345");
-  expect(serialized).toContain("intern");
   expect((result.details as { contentRedacted?: unknown }).contentRedacted).toBe(false);
 });
 
@@ -294,6 +295,18 @@ it("preserves recalled secret-shaped session text", async () => {
     truncated: false,
   });
 });
+
+it.each([{}, { queuedCount: 0 }, { queuedCount: 2 }])(
+  "preserves the Gateway queue count on an empty pending page: %j",
+  async (count) => {
+    const page = { items: [], total: 5, nextBefore: 3, ...count };
+    const { tool } = historyFixture({
+      messages: [],
+      pendingInputs: { ...page, hasQueuedInput: true },
+    });
+    expect((await readHistory(tool)).pendingInputs).toStrictEqual(page);
+  },
+);
 
 it("returns cancellation metadata without the stopped request on an anchored pending page", async () => {
   const anchor = { role: "assistant", content: "Current reply", __openclaw: { id: "anchor" } };
@@ -738,8 +751,6 @@ it.each([
     );
 
     await tool.execute("owned-history", { sessionKey: requested });
-    // A qualified key implies its owner; repeating the same id would re-gate
-    // the read against the fixed-store owner (#164847).
     expect(requests).toContainEqual({
       method: "chat.history",
       params:
@@ -875,50 +886,46 @@ it.each([false, true])(
   },
 );
 
-it("counts only retained clipping in conversation-only mixed rows", async () => {
-  const { sanitizeChatHistoryMessage } =
-    await import("../../gateway/chat-display-projection.sanitize.js");
-  for (const clipProse of [false, true]) {
-    const source = {
-      role: "user",
-      content: [
-        { type: "tool_result", tool_use_id: "call", content: "x".repeat(70000) },
-        { type: "text", text: clipProse ? "v".repeat(70000) : "Complete reply" },
-      ],
-      __openclaw: { id: "mixed" },
-    };
-    const { tool } = historyFixture((request) => {
-      if (request.method !== "chat.history") {
-        return {};
-      }
-      const { maxChars } = request.params as { maxChars: number };
-      // History can pass through the display projection more than once.
-      const first = sanitizeChatHistoryMessage(source, maxChars).message;
-      return { messages: [sanitizeChatHistoryMessage(first, maxChars).message] };
-    });
-    for (const maxChars of [16000, 64000]) {
-      const ordinary = await readHistory(tool, { maxChars });
-      expect(ordinary.contentTruncated).toBe(true);
-      const conversation = await readHistory(tool, {
-        maxChars,
-        conversationOnly: true,
+it.each(["user", "assistant"])(
+  "counts only visible clipping in mixed %s conversation rows",
+  async (role) => {
+    const { sanitizeChatHistoryMessage } =
+      await import("../../gateway/chat-display-projection.sanitize.js");
+    for (const clipProse of [false, true]) {
+      const source = {
+        role,
+        content: [
+          role === "user"
+            ? { type: "tool_result", tool_use_id: "call", content: "x".repeat(70000) }
+            : { type: "thinking", thinking: "r".repeat(12000) },
+          { type: "text", text: clipProse ? "v".repeat(70000) : "Complete reply" },
+        ],
+        __openclaw: { id: "mixed" },
+      };
+      const { tool } = historyFixture((request) => {
+        if (request.method !== "chat.history") {
+          return {};
+        }
+        const { maxChars } = request.params as { maxChars: number };
+        const first = sanitizeChatHistoryMessage(source, maxChars).message;
+        return { messages: [sanitizeChatHistoryMessage(first, maxChars).message] };
       });
-      expect(conversation).toMatchObject({
-        truncated: clipProse,
-        contentTruncated: clipProse,
-      });
-      const [message] = conversation.messages as { content: { type: string; text: string }[] }[];
-      expect(message?.content).toHaveLength(1);
-      const text = message?.content[0]?.text;
-      if (clipProse) {
-        expect(text?.slice(0, maxChars)).toBe("v".repeat(maxChars));
-        expect(text).toContain("truncated");
-      } else {
-        expect(text).toBe("Complete reply");
+      for (const maxChars of [16000, 64000]) {
+        const ordinary = await readHistory(tool, { maxChars });
+        expect(ordinary.contentTruncated).toBe(true);
+        const conversation = await readHistory(tool, { maxChars, conversationOnly: true });
+        expect(conversation).toMatchObject({ truncated: clipProse, contentTruncated: clipProse });
+        const [message] = conversation.messages as (typeof source)[];
+        expect(message?.content).toHaveLength(role === "user" ? 1 : 2);
+        if (role === "assistant") {
+          expect(message?.content[0]?.thinking).toHaveLength(4014);
+        }
+        const text = message?.content.at(-1)?.text;
+        expect(text).toBe(clipProse ? "v".repeat(maxChars) + "\n…(truncated)…" : "Complete reply");
       }
     }
-  }
-});
+  },
+);
 
 it.each(["display-cap", "oversized"])("retains upstream %s incompleteness", async (reason) => {
   const meta = { id: "upstream-clipped", truncated: true, reason };

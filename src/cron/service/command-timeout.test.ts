@@ -52,7 +52,9 @@ function commandFixture(
     schedule: { kind: "every", everyMs: 60_000 },
     payload: { kind: "command", argv, timeoutSeconds: 1 },
   });
-  const sendCronWebhook = vi.fn();
+  const sendCronWebhook = vi.fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>(async () => ({
+    status: "delivered",
+  }));
   let command: ReturnType<typeof runner> | undefined;
   const state = createCronRegressionState({
     storePath: path.join(tempDirs.make("cron-command-"), "jobs.json"),
@@ -74,7 +76,7 @@ describe("scheduled command timeouts", () => {
   afterAll(() => receipts.close());
 
   it.for(["deadline", "operator cancellation", "deadline before output"] as const)(
-    "settles a real command after %s without late delivery",
+    "settles a real command after %s and reports only deadlines",
     async (interruption, { signal }) => {
       const source = path.join(tempDirs.make("cron-output-"), "pid");
       const outputReady = createDeferred();
@@ -113,8 +115,6 @@ describe("scheduled command timeouts", () => {
       ]);
       job.delivery = { mode: "webhook", to: "https://example.com/automation" };
       const activeJobMarker = markCronJobActive(job.id);
-      // Only the clock is synthetic: startup, both output pipes, timeout and process joins are real.
-      // A loaded host must not spend the output-retention case's budget before the child emits.
       vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
       const run = executeJobCoreWithTimeout(state, job, { runId: job.id, activeJobMarker });
       try {
@@ -145,14 +145,16 @@ describe("scheduled command timeouts", () => {
         } else {
           await vi.advanceTimersByTimeAsync(1_000);
         }
-        // Advance cleanup at real-time rate: jumping to its guard can outrun native exit I/O.
         vi.setTimerTickMode("interval");
         const result = await withinTest(run, signal);
         if (interruption === "operator cancellation") {
-          // Cancellation returns early; its published settlement still owns command cleanup.
           await result.executionSettlement;
         }
-        expect(sendCronWebhook).not.toHaveBeenCalled();
+        expect(sendCronWebhook.mock.calls.map(([params]) => params.event)).toEqual(
+          interruption === "operator cancellation"
+            ? []
+            : [expect.objectContaining({ status: "error", error: "command timed out" })],
+        );
         expect(isPidAlive(pid)).toBe(false);
         if (interruption === "operator cancellation") {
           expect(result).toMatchObject({ status: "error", error: "Cancelled by operator." });
@@ -164,7 +166,7 @@ describe("scheduled command timeouts", () => {
           error: "command timed out",
           errorClassification: { kind: "reason", reason: "timeout" },
           failureNotificationDetail: { kind: "command-timeout", mode: "wall-clock" },
-          delivered: false,
+          delivered: true,
         });
         expect(result.diagnostics?.entries).toContainEqual(
           expect.objectContaining({ source: "exec", severity: "error" }),
@@ -309,6 +311,20 @@ describe("cron agent setup watchdog", () => {
     return { triggerTimeout, watchdog, runner, phase, advance };
   }
 
+  it("reports the remaining cron budget without counting lane waits", async () => {
+    const { watchdog, runner } = makeWatchdog();
+    const budget = CRON_AGENT_SETUP_WATCHDOG_MS * 3;
+    runner();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(watchdog.remainingTimeoutMs()).toBe(budget - 2_000);
+    watchdog.noteLaneWait();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(watchdog.remainingTimeoutMs()).toBe(budget - 2_000);
+    watchdog.noteLaneAdmitted();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(watchdog.remainingTimeoutMs()).toBe(budget - 3_000);
+  });
+
   it.each(["setup", "execution"] as const)(
     "bounds command %s without expecting agent progress",
     async (phase) => {
@@ -323,7 +339,6 @@ describe("cron agent setup watchdog", () => {
         );
       } else {
         expect(triggerTimeout).not.toHaveBeenCalled();
-        // A wall-clock correction must not change the paused execution budget.
         vi.setSystemTime(Date.now() + 60 * 60_000);
         watchdog.noteLaneWait();
         watchdog.noteLaneAdmitted();

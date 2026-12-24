@@ -1,9 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { beforeAll, describe, expect, test, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { resolveRequestClientIp } from "../plugin-sdk/webhook-ingress.js";
 import type { PluginHttpRouteRegistration } from "../plugins/registry.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
 import { canonicalizePathVariant } from "./security-path.js";
 import {
@@ -199,8 +200,8 @@ describe("gateway plugin HTTP auth boundary", () => {
     const { registry, handlePluginRequest } = pluginRoutes([
       [
         "/googlechat",
-        async (_req, res) => {
-          ips.push(getPluginRuntimeGatewayRequestScope()?.client?.clientIp);
+        async (req, res) => {
+          ips.push(resolveRequestClientIp(req));
           return respond(res, "ok");
         },
         { pluginId: "googlechat" },
@@ -238,6 +239,34 @@ describe("gateway plugin HTTP auth boundary", () => {
         isPluginAuthenticatedRoute: (path) => isPluginAuthenticatedRoutePath(registry, path),
       },
     );
+  });
+
+  test("gives a webhook the Gateway-attributed client address and no caller", async () => {
+    const seen: unknown[] = [];
+    const { handlePluginRequest } = pluginRoutes([
+      [
+        "/googlechat",
+        async (req, res) => {
+          seen.push(resolveRequestClientIp(req), getPluginRuntimeGatewayRequestScope()?.client);
+          return respond(res, "ok");
+        },
+        { pluginId: "googlechat" },
+      ],
+    ]);
+    await withServer(
+      async (request) => {
+        const response = await request("/googlechat", {
+          method: "POST",
+          remoteAddress: "127.0.0.1",
+          headers: { "x-forwarded-for": "198.51.100.20" },
+        });
+        expectResponse(response, 200, "ok");
+      },
+      { handlePluginRequest },
+      AUTH_TOKEN,
+      { gateway: { trustedProxies: ["127.0.0.1"] } },
+    );
+    expect(seen).toEqual(["198.51.100.20", undefined]);
   });
 
   test("protects canonical and encoded channel paths while leaving wildcard routes ungated", async () => {
@@ -298,14 +327,12 @@ describe("gateway plugin HTTP auth boundary", () => {
 
   test("finishes an admitted gateway-auth plugin request after its credential rotates", async () => {
     let resolvedAuth = AUTH_TOKEN;
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const { handlePluginRequest } = pluginRoutes([
       [
         "/secure-hook",
         async (_req, res) => {
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
           await getPluginRuntimeGatewayRequestScope()?.revalidate?.();
           return respond(res, "finished");
         },
@@ -315,11 +342,10 @@ describe("gateway plugin HTTP auth boundary", () => {
     await withServer(
       async (request) => {
         const pending = request("/secure-hook", { authorization: "Bearer test-token" });
-        await entered.promise;
+        await gate.entered;
         resolvedAuth = { ...AUTH_TOKEN, token: "rotated-token" };
-        release.resolve();
+        gate.release();
         expectResponse(await pending, 200, "finished");
-        // Rotation applies to the next request.
         expectUnauthorizedResponse(
           await request("/secure-hook", { authorization: "Bearer test-token" }),
         );

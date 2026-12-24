@@ -68,7 +68,11 @@ data class ChatMessage(
   val sourceTools: List<ChatSourceTool> = emptyList(),
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
   @kotlinx.serialization.Transient val displayPosition: ChatHistoryPosition? = null,
+  /** Canonical content for cache writes and connection retirement. */
+  @kotlinx.serialization.Transient val privateCommandRedactedContent: List<ChatMessageContent>? = null,
 ) {
+  internal fun retiringPrivateCommandDisplay(): ChatMessage = privateCommandRedactedContent?.let { copy(content = it, privateCommandRedactedContent = null) } ?: this
+
   // Synthetic mirrors and commentary borrow a transcript ID, not its canonical text.
   // Keep the ID for timeline actions, but never use it to recover or retain full text.
   internal val canReadFullMessage: Boolean
@@ -89,6 +93,7 @@ private val openClawDeliveryMirrorKinds =
     "channel-final-suppressed",
     "message-tool-source-reply",
     "cron-direct-delivery-context",
+    "model-fallback",
   )
 
 internal fun ChatMessage.isTranscriptOnlyOpenClawAssistant(): Boolean =
@@ -145,6 +150,7 @@ data class ChatTranscriptMarker(
   val id: String? = null,
   val tokensBefore: Double? = null,
   val tokensAfter: Double? = null,
+  val projectName: String? = null,
 )
 
 /** One selectable transcript branch returned by sessions.branches.list. */
@@ -170,6 +176,7 @@ data class SessionForkResult(
 data class SessionEditorAttachment(
   val mimeType: String,
   val data: String,
+  val fileName: String? = null,
 )
 
 data class ChatTranscriptAnchorState(
@@ -300,7 +307,6 @@ internal data class ChatProgressCardGetResult(
 /** Parses a complete gateway plan snapshot, including legacy string-only steps. */
 internal fun parseChatPlanSteps(element: JsonElement?): List<ChatPlanStep> {
   val entries = element as? JsonArray ?: return emptyList()
-  var hasInProgressStep = false
   return entries.mapNotNull { entry ->
     val step =
       (if (entry is JsonObject) entry["step"] else entry)
@@ -319,10 +325,6 @@ internal fun parseChatPlanSteps(element: JsonElement?): List<ChatPlanStep> {
       } else {
         ChatPlanStepStatus.Pending
       }
-    if (status == ChatPlanStepStatus.InProgress) {
-      if (hasInProgressStep) return@mapNotNull null
-      hasInProgressStep = true
-    }
     ChatPlanStep(step = step, status = status)
   }
 }
@@ -639,6 +641,7 @@ data class ChatHistory(
   val thinkingLevel: String?,
   val messages: List<ChatMessage>,
   val sessionInfo: ChatSessionEntry? = null,
+  internal val stoppedInputIds: Set<String> = emptySet(),
   val inFlightRun: ChatInFlightRun? = null,
   val defaultModelRef: String? = null,
   val deltaCursor: String? = null,
@@ -648,6 +651,10 @@ data class ChatHistory(
   val hasActiveLeafEntryId: Boolean = false,
   val isDelta: Boolean = false,
   val olderComplete: Boolean = false,
+  // Local paging evidence belongs to the accepted rows, not to the session ID.
+  internal val loadedOlder: Boolean = false,
+  internal val pendingInputIds: Set<String> = emptySet(),
+  internal val consumedInputIds: Set<String> = emptySet(),
 ) {
   internal fun oldestPagingRow(): ChatMessage? {
     val first = messages.firstOrNull() ?: return null
