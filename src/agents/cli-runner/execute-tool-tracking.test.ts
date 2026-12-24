@@ -285,6 +285,55 @@ describe("CLI scheduler add evidence", () => {
 });
 
 describe("CLI message send evidence", () => {
+  it("keeps the original request open after a final reply to a steered input", async () => {
+    const context = buildPreparedCliRunContext();
+    context.params.messageChannel = "webchat";
+    const tracking = createCliToolTracking(context);
+    const interrupt = vi.fn(async () => {});
+    tracking.registerTurnInterrupt({ interrupt });
+    tracking.onInputSubmitted();
+
+    const send = (text: string, final?: boolean) => {
+      const name = "mcp__openclaw__message";
+      tracking.handleCliToolUseStart({
+        name,
+        toolCallId: text,
+        kind: "mcp_tool_use",
+        args: { action: "send", message: text, final },
+      });
+      tracking.handleCliToolResult({
+        name,
+        toolCallId: text,
+        isError: false,
+        result: {
+          details: {
+            deliveryStatus: "sent",
+            sourceReplySink: "internal-ui",
+            sourceReply: { text },
+            messageDelivery: {
+              status: "settled",
+              partialDelivery: false,
+              createdThreadIds: [],
+              sourceReplyDelivered: true,
+            },
+          },
+        },
+      });
+    };
+    send("Progress", false);
+    send("Steered answer");
+    await tracking.waitForTurnInterrupt();
+    expect(interrupt).not.toHaveBeenCalled();
+    const output = tracking.withExecutionEvidence({ text: "Original answer" });
+    expect(output.text).toBe("Original answer");
+    expect(output.terminalSourceReplyDelivered).toBeUndefined();
+    expect(output.messagingToolSentTexts).toContain("Steered answer");
+
+    send("Original answer", true);
+    await tracking.waitForTurnInterrupt();
+    expect(interrupt).toHaveBeenCalledWith("source_reply");
+  });
+
   it("keeps a final send that repeats an earlier progress send", () => {
     const tracking = createCliToolTracking(buildPreparedCliRunContext());
     const name = "mcp__openclaw__message";

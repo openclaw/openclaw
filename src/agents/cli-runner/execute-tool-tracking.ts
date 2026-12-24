@@ -79,6 +79,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let didSendViaMessagingTool = false;
   let didDeliverSourceReplyViaMessageTool = false;
   let sourceReplyDelivered: true | undefined;
+  let unansweredInputs = turnInputs.length;
   let terminalSourceReply: CliTerminalSourceReply | undefined;
   let latestStartedTool: CliLoopbackCall | string | undefined;
   const observeToolResult = (
@@ -259,9 +260,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     }
     const toolArgs = params.args;
     const content = isMessagingSend ? extractCliMessagingContent(toolArgs, params.result) : {};
+    const finalSourceReply = deliveredCurrentSourceReply && sourceReplyFinal === true;
+    if (finalSourceReply && unansweredInputs > 0) {
+      unansweredInputs--;
+    }
     if (params.isLatestToolResult) {
       terminalSourceReply =
-        deliveredCurrentSourceReply && sourceReplyFinal === true
+        finalSourceReply && unansweredInputs === 0
           ? {
               mirrorKey: sourceReplyPayload?.transcriptOwner
                 ? sourceReplyPayload.idempotencyKey
@@ -673,6 +678,8 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
     ) => {
       turnInputs.push(recorder);
+      unansweredInputs++;
+      terminalSourceReply = undefined;
       yieldTurnEnd.beginInput();
     },
     shouldSuppressAssistantOutput,
