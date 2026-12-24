@@ -11,16 +11,17 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function setup(fault?: string) {
+function setup(fault?: string, env: NodeJS.ProcessEnv = {}) {
   const caps = computerCapabilities({ id: "cua-computer", label: "Test", generation: "one" }, [
     "list_windows",
     "get_window_state",
     "left_click",
     "key",
+    "set_value",
   ]);
   caps.targets = ["element", "window"];
   caps.observations = ["image", "accessibility"];
-  caps.deliveryModes = fault === "foreground" ? ["foreground"] : ["background"];
+  caps.deliveryModes = fault === "foreground" ? ["foreground"] : ["background", "foreground"];
   const lost = new AbortController();
   const stop = new AbortController();
   const focused = createDeferredCore();
@@ -38,6 +39,11 @@ function setup(fault?: string) {
     field = params.field;
     return {
       ready: Promise.resolve(),
+      async armClick() {
+        if (fault === "blur") {
+          lost.abort();
+        }
+      },
       focused: focused.promise,
       verified: verified.promise,
       close,
@@ -91,12 +97,13 @@ function setup(fault?: string) {
           focused.resolve();
         }
         return { ok: true };
+      case "set_value":
       case "key":
         if (fault === "takeover") {
           throw new Error("Input paused");
         }
         if (fault !== "noop") {
-          value += params.keys;
+          value = typeof params.value === "string" ? params.value : value + String(params.keys);
         }
         if (value === "ok") {
           verified.resolve();
@@ -123,7 +130,7 @@ function setup(fault?: string) {
         }
       },
       signal: stop.signal,
-      env: {},
+      env,
     });
   return { run, close, requests: () => invoke.mock.calls.map(([request]) => request) };
 }
@@ -157,6 +164,70 @@ it("requires a fresh targeted observation per click and key and reads back both 
   expect(new Set(requests.map((r) => r.owner)).size).toBe(1);
   expect(new Set(requests.map((r) => r.idempotencyKey)).size).toBe(requests.length);
   expect(f.close).toHaveBeenCalledOnce();
+});
+
+it.runIf(process.platform === "linux")(
+  "scopes the X11 click to the armed field and uses background text entry only",
+  async () => {
+    const env = { XDG_SESSION_TYPE: "x11", DISPLAY: ":99" };
+    const f = setup(undefined, env);
+    expect(await f.run()).toEqual({ ready: true });
+    const requests = f.requests();
+    const target = { windowRef: "test", executionId: requests[0]?.params.executionId };
+    expect(
+      requests
+        .filter((r) => r.params.action === "left_click" || r.params.action === "set_value")
+        .map((r) => r.params),
+    ).toEqual([
+      {
+        ...target,
+        action: "left_click",
+        deliveryMode: "foreground",
+        elementRef: "entry1",
+        observationId: "1",
+      },
+      {
+        ...target,
+        action: "set_value",
+        value: "o",
+        deliveryMode: "background",
+        elementRef: "entry2",
+        observationId: "2",
+      },
+      {
+        ...target,
+        action: "set_value",
+        value: "ok",
+        deliveryMode: "background",
+        elementRef: "entry3",
+        observationId: "3",
+      },
+    ]);
+    const blurred = setup("blur", env);
+    expect(await blurred.run()).toEqual({ ready: false, step: "click" });
+    expect(blurred.requests().map((r) => r.params.action)).toEqual([
+      "list_windows",
+      "get_window_state",
+      "__close_execution",
+    ]);
+    expect(blurred.close).toHaveBeenCalledOnce();
+  },
+);
+
+it("does not select X11 activation on an XWayland display", async () => {
+  const f = setup("refusal", {
+    XDG_SESSION_TYPE: "wayland",
+    WAYLAND_DISPLAY: "wayland-0",
+    DISPLAY: ":99",
+  });
+  expect(await f.run()).toEqual({ ready: false, step: "unsupported" });
+  expect(f.requests().map((r) => r.params.action)).toEqual([
+    "list_windows",
+    "get_window_state",
+    "left_click",
+    "__close_execution",
+  ]);
+  expect(f.requests()[2]?.params.deliveryMode).toBe("background");
 });
 
 it("never starts a fixture on a foreground-only provider", async () => {

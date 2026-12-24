@@ -5,7 +5,7 @@ import { resolveSystemBin } from "../../infra/resolve-system-bin.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 
 const gtk = String.raw`
-import ctypes as c, sys, time
+import ctypes as c, os, select, sys, time
 g = c.CDLL('libgtk-3.so.0')
 g.gtk_init(None, None)
 g.gtk_builder_new_from_string.restype = g.gtk_builder_get_object.restype = c.c_void_p
@@ -34,15 +34,29 @@ def blur():
 g.g_signal_connect_data(w, b'focus-out-event', blur, None, None, 0)
 g.g_signal_connect_data(entry, b'focus-out-event', blur, None, None, 0)
 state = 0
+armed = False
+pressed = False
+@c.CFUNCTYPE(c.c_int)
+def press():
+    global pressed
+    pressed = armed and state == 1 and g.gtk_window_is_active(w)
+    return 0
+g.g_signal_connect_data(entry, b'button-press-event', press, None, None, 0)
 deadline = time.monotonic() + 65
 @c.CFUNCTYPE(c.c_int)
 def tick():
-    global state
+    global state, armed
+    if select.select([0], [], [], 0)[0]:
+        if os.read(0, 1) != b'1' or state != 1 or not g.gtk_window_is_active(w) or not g.gtk_widget_has_focus(widget(b'cancel')):
+            return blur()
+        armed = True
+        print('armed', flush=True)
     if time.monotonic() > deadline: g.gtk_main_quit(); return 0
     if not g.gtk_window_is_active(w): return 1
     if state == 0 and g.gtk_widget_has_focus(widget(b'cancel')):
         print('ready', flush=True); state = 1
     elif state == 1 and g.gtk_widget_has_focus(entry):
+        if armed and not pressed: return blur()
         print('focused', flush=True); state = 2
     elif state == 2 and g.gtk_entry_get_text(entry) == b'ok':
         print('verified', flush=True); state = 3
@@ -157,6 +171,7 @@ export function openReadinessWindow({
   const child = launch();
   const lost = new AbortController();
   const ready = createDeferredCore();
+  const armed = createDeferredCore();
   const focused = createDeferredCore();
   const verified = createDeferredCore();
   const closed = createDeferredCore();
@@ -166,10 +181,13 @@ export function openReadinessWindow({
     lost.abort();
     closed.resolve();
   });
+  child.stdin.on("error", () => lost.abort());
   child.stderr.resume();
   createInterface({ input: child.stdout }).on("line", (line) => {
     if (line === "ready") {
       ready.resolve();
+    } else if (line === "armed") {
+      armed.resolve();
     } else if (line === "focused") {
       focused.resolve();
     } else if (line === "verified") {
@@ -178,6 +196,10 @@ export function openReadinessWindow({
   });
   return {
     ready: ready.promise,
+    armClick() {
+      child.stdin.write("1");
+      return armed.promise;
+    },
     focused: focused.promise,
     verified: verified.promise,
     lost: lost.signal,

@@ -28,6 +28,12 @@ export async function checkGatewayComputerReadiness(options: {
   signal: AbortSignal;
   env: NodeJS.ProcessEnv;
 }): Promise<ComputerReadiness> {
+  const x11 =
+    process.platform === "linux" &&
+    options.env.XDG_SESSION_TYPE === "x11" &&
+    Boolean(options.env.DISPLAY) &&
+    !options.env.WAYLAND_DISPLAY &&
+    (!options.env.GDK_BACKEND || options.env.GDK_BACKEND === "x11");
   const deadline = AbortSignal.timeout(60_000);
   const cancelled = AbortSignal.any([options.signal, deadline]);
   const executionId = randomUUID();
@@ -57,11 +63,12 @@ export async function checkGatewayComputerReadiness(options: {
       !caps.targets.includes("window") ||
       !caps.targets.includes("element") ||
       !caps.deliveryModes.includes("background") ||
+      (x11 && !caps.deliveryModes.includes("foreground")) ||
       !caps.observations.includes("image") ||
       !caps.observations.includes("accessibility") ||
-      !(["list_windows", "get_window_state", "left_click", "key"] as const).every((action) =>
-        caps.actions.includes(action),
-      )
+      !(
+        ["list_windows", "get_window_state", "left_click", x11 ? "set_value" : "key"] as const
+      ).every((action) => caps.actions.includes(action))
     ) {
       return { ready: false, step: "unsupported" };
     }
@@ -157,14 +164,21 @@ export async function checkGatewayComputerReadiness(options: {
     step = "capture";
     const target = await observe("");
     step = "click";
-    await act({ action: "left_click", ...target });
+    if (x11) {
+      await racePromiseWithAbortSignal(fixture.armClick(), signal);
+    }
+    await act({ action: "left_click", ...target, deliveryMode: x11 ? "foreground" : "background" });
     step = "focus";
     await racePromiseWithAbortSignal(fixture.focused, signal);
     let value = "";
     for (const keys of "ok") {
       const current = await observe(value);
       step = "type";
-      await act({ action: "key", ...current, keys });
+      await act(
+        x11
+          ? { action: "set_value", ...current, value: value + keys }
+          : { action: "key", ...current, keys },
+      );
       value += keys;
       step = "readback";
     }
@@ -182,10 +196,13 @@ export async function checkGatewayComputerReadiness(options: {
     verified = false;
   }
   try {
-    await racePromiseWithAbortSignal(
-      Promise.all([fixture?.close(), release?.()]),
+    const results = await racePromiseWithAbortSignal(
+      Promise.allSettled([fixture?.close(), release?.()]),
       AbortSignal.timeout(35_000),
     );
+    if (results.some((result) => result.status === "rejected")) {
+      return { ready: false, step: "cleanup" };
+    }
   } catch {
     return { ready: false, step: "cleanup" };
   }
