@@ -493,6 +493,7 @@ describe("barnacle-auto-response", () => {
   it.each([
     "Running maintenance deleted my active session.",
     "- [x] Running maintenance deleted my active session.",
+    "## What Problem This Solves\n### Running maintenance deleted my active session.\n## Evidence\n### Restarting now preserves the session.",
     "## What Problem This Solves\n\nRunning maintenance deleted my active session.\n\n## Evidence\n\nReproduced locally.",
   ])("keeps a session fix out of cleanup-only triage with %s", async (body) => {
     const calls = await runBarnacle(

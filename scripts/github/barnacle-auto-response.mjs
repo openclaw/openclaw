@@ -339,7 +339,10 @@ function hasLinkedReference(text) {
 function stripPullRequestTemplateBoilerplate(text) {
   return text
     .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/^#{2,3}\s+.*$/gm, "")
+    .replace(
+      /^##[ \t]+(?:What Problem This Solves|What Changed|User Impact|Why This Change Was Made|Evidence|How It Was Tested)[ \t]*$/gim,
+      "",
+    )
     .replace(/^-\s*\[[ xX]\]\s+/gm, "")
     .replace(/^-\s*(?:Closes|Related)\s+#\s*$/gim, "")
     .replace(
