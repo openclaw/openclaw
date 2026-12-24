@@ -1,5 +1,4 @@
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
-import { UNSAVED_WORKSPACE_RETENTION_DAYS } from "./unsaved-workspace-retention.js";
 
 export type WorkerWorkspaceResultConflict = {
   paths: string[];
@@ -16,8 +15,6 @@ export type WorkspaceResultConflictLookup =
   | { kind: "conflict"; conflict: Required<WorkerWorkspaceResultConflict> }
   | { kind: "unknown"; reason: WorkspaceResultConflictUnknownReason };
 
-export type UnsavedWorkerWorkspace = { directory: string; stopped: boolean };
-
 type WorkspaceResultConflictUnknownReason = "malformed-report" | "session-unavailable";
 
 export const WORKSPACE_CONFLICT_TRANSCRIPT_TYPE = "cloud-workspace-conflict";
@@ -27,14 +24,6 @@ export const WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE = "cloud-workspace-history-n
 
 const MAX_PROJECTED_CONFLICT_PATHS = 256;
 const MAX_PROJECTED_CONFLICT_PATH_BYTES = 32 * 1024;
-
-export function formatUnsavedWorkerWorkspace(
-  error: string,
-  { directory, stopped }: UnsavedWorkerWorkspace,
-): string {
-  const until = stopped ? `for ${UNSAVED_WORKSPACE_RETENTION_DAYS} days` : "until a save works";
-  return `OpenClaw couldn’t save this chat’s latest files. They stay on the device in ${directory} ${until}. Reason: ${error}`;
-}
 
 export function projectWorkspaceResultConflict(
   paths: readonly string[],

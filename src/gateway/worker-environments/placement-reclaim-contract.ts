@@ -8,8 +8,8 @@ import type {
   WorkerPlacementReclaimSource,
 } from "./service-contract.js";
 import type { WorkerSessionWorkspace } from "./session-workspace.js";
+import type { UnsavedWorkerWorkspace } from "./unsaved-workspace-retention.js";
 import type {
-  UnsavedWorkerWorkspace,
   WorkerWorkspaceConflictReport,
   WorkspaceResultConflictLookup,
 } from "./workspace-conflicts.js";

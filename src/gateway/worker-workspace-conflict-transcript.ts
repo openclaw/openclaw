@@ -7,16 +7,18 @@ import {
 import type { SessionEntryCurrentCheck } from "../config/sessions/session-entry-current.types.js";
 import { withSessionTranscriptWriteAssertion } from "../config/sessions/transcript-write-context.js";
 import { redactSensitiveText } from "../logging/redact.js";
-import { boundedWorkerError } from "./worker-environments/worker-error.js";
 import {
   formatUnsavedWorkerWorkspace,
+  type UnsavedWorkerWorkspace,
+} from "./worker-environments/unsaved-workspace-retention.js";
+import { boundedWorkerError } from "./worker-environments/worker-error.js";
+import {
   formatWorkspaceConflictSummary,
   projectWorkspaceResultConflict,
   WORKSPACE_CONFLICT_CLEARED_TRANSCRIPT_TYPE,
   WORKSPACE_CONFLICT_TRANSCRIPT_TYPE,
   WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE,
   WORKSPACE_RECOVERY_FAILURE_TRANSCRIPT_TYPE,
-  type UnsavedWorkerWorkspace,
   type WorkerWorkspaceConflictReport,
   type WorkspaceResultConflictLookup,
 } from "./worker-environments/workspace-conflicts.js";

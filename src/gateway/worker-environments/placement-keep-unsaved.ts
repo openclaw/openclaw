@@ -18,9 +18,8 @@ type KeepUnsavedDeps = Pick<
 const log = createSubsystemLogger("gateway/worker-placement");
 
 async function findPendingResult(deps: Pick<KeepUnsavedDeps, "placements">, sessionId: string) {
-  return (await deps.placements.listPendingWorkspaceResultsAsync(sessionId)).find(
-    (pending) => pending.sessionId === sessionId,
-  );
+  const [pending] = await deps.placements.listPendingWorkspaceResultsAsync(sessionId);
+  return pending;
 }
 
 export async function releaseKeptWorkspacePlacement(
@@ -40,15 +39,16 @@ export async function releaseKeptWorkspacePlacement(
     } else if (pending) {
       await placements.abandonWorkspaceResult(pending);
     }
+    const { environmentId } = current;
     const journal = (await placements.listWorkspaceReconciliationOwners()).find(
-      (owner) => owner.sessionId === sessionId,
+      (owner) => owner.environmentId === environmentId,
     );
     if (journal) {
       await placements.abortWorkspaceReconciliation(journal, { force: true });
     }
     current = await placements.startReconcile({
       sessionId,
-      environmentId: current.environmentId,
+      environmentId,
       ownerEpoch: current.activeOwnerEpoch,
       expectedGeneration: current.generation,
       requireUnclaimed: true,

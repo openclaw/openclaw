@@ -608,7 +608,10 @@ export function createWorkerProviderOwnerLifecycle(
           activeOwnerEpoch: owner.ownerEpoch,
         })
       ) {
-        throw serviceError("invalid_state", "Device worker changed before its files were kept");
+        throw serviceError(
+          "invalid_state",
+          "Device worker is not attached, so its files cannot be kept",
+        );
       }
       const kept = await store.requestDestroy({
         environmentId,

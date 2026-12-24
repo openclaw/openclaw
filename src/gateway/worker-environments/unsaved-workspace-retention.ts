@@ -6,10 +6,19 @@ import type { WorkerSessionPlacementRecord } from "./placement-record.js";
 import { isExactAttachedEnvironment, isWorkerEnvironmentAttachedTo } from "./placement-target.js";
 import type { WorkerWorkspacePendingResult } from "./placement-workspace-result.types.js";
 
-export const UNSAVED_WORKSPACE_RETENTION_DAYS = IDLE_GC_MS / (24 * 60 * 60 * 1_000);
+const UNSAVED_WORKSPACE_RETENTION_DAYS = IDLE_GC_MS / (24 * 60 * 60 * 1_000);
 const UNSAVED_WORKSPACE_PREFIX = "Kept unsaved files of a stopped chat";
 
+export type UnsavedWorkerWorkspace = { directory: string; stopped: boolean };
 type AttachedPlacement = Extract<WorkerSessionPlacementRecord, { state: "active" | "draining" }>;
+
+export function formatUnsavedWorkerWorkspace(
+  error: string,
+  { directory, stopped }: UnsavedWorkerWorkspace,
+): string {
+  const until = stopped ? `for ${UNSAVED_WORKSPACE_RETENTION_DAYS} days` : "until a save works";
+  return `OpenClaw couldn’t save this chat’s latest files. They stay on the device in ${directory} ${until}. Reason: ${error}`;
+}
 
 export function describeKeptUnsavedWorkspace(directory: string): string {
   return `${UNSAVED_WORKSPACE_PREFIX} for ${UNSAVED_WORKSPACE_RETENTION_DAYS} days in ${directory}`;
