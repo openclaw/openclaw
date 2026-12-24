@@ -572,7 +572,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       }
       state = undefined;
     }
-    if (!state) {
+    if (!state && session) {
       const superseded = [...dormantRuns.values()]
         .filter(
           (run) =>
