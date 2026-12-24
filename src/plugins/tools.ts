@@ -186,18 +186,6 @@ function resolvePluginToolLoadState(params: {
   };
 }
 
-export function ensureStandalonePluginToolRegistryLoaded(params: {
-  context: OpenClawPluginToolContext;
-  toolAllowlist?: string[];
-  allowGatewaySubagentBinding?: boolean;
-}): PluginRegistry | undefined {
-  const loadState = resolvePluginToolLoadState(params);
-  if (!loadState) {
-    return undefined;
-  }
-  return loadPluginRegistryHandle(loadState.loadOptions);
-}
-
 type PluginToolResolutionParams = {
   context: OpenClawPluginToolContext;
   assertInvocationCurrent?: () => void;

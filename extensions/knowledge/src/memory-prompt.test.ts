@@ -58,6 +58,10 @@ it("advertises the available hold lifecycle tools even without page editing", ()
 it("routes repeated changes to the active claim and keeps new saves separate", () => {
   const tools = ["knowledge_grep", "knowledge_record", "knowledge_remember"];
   const available = prompt([...tools, "knowledge_correct"]);
+  expect(available).toMatch(
+    /user explicitly replaces.*remember.*correction.*knowledge_grep.*correctionRef.*knowledge_correct/u,
+  );
+  expect(prompt(["knowledge_correct"])).not.toContain("correctionRef");
   expect(available).toContain("currently active claim for that subject and task");
   expect(available).toContain("even if it replaced an earlier claim");
   expect(available).toContain("If the quote is rejected, recopy it and retry the correction");

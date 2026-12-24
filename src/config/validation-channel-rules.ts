@@ -12,6 +12,7 @@ import { isRecord } from "../utils.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "./bundled-channel-config-metadata.generated.js";
 import type { ChannelDmPolicyMetadata } from "./channel-config-metadata.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "./types.js";
+import { mapJsonSchemaIssueToConfigIssue } from "./validation-issues.js";
 import { evaluateDmPolicyAllowFromDependency } from "./zod-schema.core.js";
 
 const configurableBundledChannels = GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.filter(
@@ -187,14 +188,14 @@ export function collectRawBundledChannelConfigIssues(
       const message = error.additionalProperty
         ? `${error.message}: "${error.additionalProperty}"`
         : error.message;
-      const path =
-        error.path === "<root>" ? `channels.${channelId}` : `channels.${channelId}.${error.path}`;
-      issues.push({
-        path,
-        message: appendChannelSchemaEnumHint("invalid config: " + message, error, entry.uiHints),
-        allowedValues: error.allowedValues,
-        allowedValuesHiddenCount: error.allowedValuesHiddenCount,
-      });
+      issues.push(
+        mapJsonSchemaIssueToConfigIssue(
+          error,
+          ["channels", channelId],
+          config.channels[channelId],
+          appendChannelSchemaEnumHint("invalid config: " + message, error, entry.uiHints),
+        ),
+      );
     }
   }
   return issues;

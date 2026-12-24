@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { formatAudioTranscriptForDisplay } from "../../../packages/media-understanding-common/src/format.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -16,16 +17,17 @@ import {
 } from "../../sessions/session-controller.session-reader.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import { formatAudioTranscriptForAgent } from "../../shared/audio-transcript.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { prepareCommandOwnerAuthority } from "../command-owner-facts.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { completeFollowupRunLifecycle } from "./queue/lifecycle.js";
-import type { FollowupRun } from "./queue/types.js";
+import type { FollowupRun, InternalFollowupRun } from "./queue/types.js";
 
 export async function prepareReplySourceAdmission(params: {
   operation: ReplyOperation;
-  followupRun: FollowupRun;
+  followupRun: InternalFollowupRun;
   recorder?: UserTurnTranscriptRecorder;
   runId?: string;
 }): Promise<(() => Promise<void>) | undefined> {
@@ -75,7 +77,26 @@ export async function prepareReplySourceAdmission(params: {
         },
       });
     }
-    await recorder.stageApproved?.({ runId: params.runId ?? randomUUID(), assertCurrent });
+    const transcript = followupRun.voiceTranscript;
+    await recorder.stageApproved?.({
+      runId: params.runId ?? randomUUID(),
+      assertCurrent,
+      voiceRedelivery:
+        transcript &&
+        followupRun.prompt === formatAudioTranscriptForAgent(transcript) &&
+        followupRun.transcriptPrompt === formatAudioTranscriptForDisplay({ transcript })
+          ? {
+              transcript,
+              restore(original) {
+                followupRun.prompt = formatAudioTranscriptForAgent(original);
+                followupRun.transcriptPrompt = formatAudioTranscriptForDisplay({
+                  transcript: original,
+                });
+                followupRun.restoredVoicePrompt = true;
+              },
+            }
+          : undefined,
+    });
     assertCurrent();
     return release;
   } catch (error) {
@@ -153,6 +174,9 @@ export async function prepareReplySystemPrincipalAuthority(params: {
   if (principal) {
     const { authority } = principal;
     const run = followupRun.run;
+    if (followupRun.controllerInput) {
+      (followupRun.controllerInput.sourceAdapter ??= {}).initiatingPersonalOperator = authority;
+    }
     run.senderIsOwner = authority.grant.owner;
     run.traceAuthorized = run.senderIsOwner;
     run.senderId = undefined;

@@ -1,5 +1,5 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
+import { isSteeringWait } from "../../packages/agent-core/src/tool-interruption.js";
 import type { AgentRunApprovalWait } from "./agent-run-approval-wait.js";
 import { raceWithAbortSignal } from "./agent-tools.abort.js";
 import type { CodeModeCatalogProjection } from "./code-mode-catalog.js";
@@ -51,7 +51,7 @@ export async function waitForRequiredCodeModePending(
   const input = getAgentToolExecutionContext()?.pendingInput;
   const yieldWait = new AbortController();
   const onInput = () => {
-    if (yieldWait.signal.aborted || !input?.hasPending()) {
+    if (yieldWait.signal.aborted || !input?.hasPending("wait")) {
       return;
     }
     const outstanding = pending.filter((entry) => !entry.settled);
@@ -61,13 +61,11 @@ export async function waitForRequiredCodeModePending(
         if (entry.method !== "callValue" || typeof entry.args[0] !== "string") {
           return false;
         }
-        const id = params.catalogProjection.byCallableName.get(entry.args[0])?.id;
-        return (
-          id === "openclaw:core:exec" ||
-          (id === "openclaw:core:process" &&
-            isRecord(entry.args[1]) &&
-            entry.args[1].action === "poll")
-        );
+        const tool = params.catalogProjection.byCallableName.get(entry.args[0]);
+        if (!tool || tool.id !== `openclaw:core:${tool.name}`) {
+          return false;
+        }
+        return tool.name === "exec" ? input.hasPending() : isSteeringWait(tool.name, entry.args[1]);
       }) &&
       reserveForSteering()
     ) {

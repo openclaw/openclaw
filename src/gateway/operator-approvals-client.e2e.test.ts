@@ -9,7 +9,7 @@ import {
   validateApprovalHistoryResult,
   validateApprovalResolveResult,
 } from "../../packages/gateway-protocol/src/index.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
@@ -49,7 +49,6 @@ describe("operator approval gateway client e2e", () => {
       await step();
     }
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearSessionStoreCacheForTest();
   });
 

@@ -61,15 +61,15 @@ it.skipIf(process.platform === "win32").each([
 );
 
 it.skipIf(process.platform === "win32").each([
-  { mode: "kova", failures: 0, succeeds: true, backoffs: [] },
-  { mode: "kova-retry", failures: 2, succeeds: true, backoffs: [5, 5] },
-  { mode: "kova-exhausted", failures: 3, succeeds: false, backoffs: [5, 5] },
+  { mode: "performance-harness", failures: 0, succeeds: true, backoffs: [] },
+  { mode: "performance-harness-retry", failures: 2, succeeds: true, backoffs: [5, 5] },
+  { mode: "performance-harness-exhausted", failures: 3, succeeds: false, backoffs: [5, 5] },
 ])(
-  "Kova authenticates source fetch and checkout with bounded retries ($mode)",
+  "QA harness authenticates source fetch and checkout with bounded retries ($mode)",
   async ({ mode, failures, succeeds, backoffs }) => {
     const report = await runAuthFixture(
       mode,
-      workflowScript("openclaw-performance.yml", "kova", "Install OCM and Kova"),
+      workflowScript("openclaw-performance.yml", "qa_lab", "Prepare trusted QA harness"),
     );
     expect(report.exitCode === 0, report.stderr).toBe(succeeds);
     expect(report).toMatchObject({

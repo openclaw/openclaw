@@ -15,7 +15,7 @@ import { buildSubagentList, captureSubagentListReadContext } from "./subagent-li
 import { withSubagentSessionListRead } from "./subagent-registry-read-index.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { isRequesterSettleWakeForRun } from "./subagent-requester-settle-identity.js";
+import { createRequesterSettleWakeMatcher } from "./subagent-requester-settle-identity.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 
 function quotePromptData(value: string): string {
@@ -39,7 +39,8 @@ function hasOutstandingCompletion(entry: SubagentRunRecord): boolean {
   if (
     entry.execution.status !== "terminal" ||
     !Number.isFinite(entry.execution.endedAt) ||
-    isSubagentDeliveryWithheld(entry)
+    isSubagentDeliveryWithheld(entry) ||
+    isSubagentPausedByYield(entry)
   ) {
     return false;
   }
@@ -114,6 +115,11 @@ export async function buildActiveSubagentRuntimeContext(params: {
       const runs = visible.filter(
         (entry) => latest.get(entry.childSessionKey.trim())?.runId === entry.runId,
       );
+      const matchesWake = createRequesterSettleWakeMatcher({
+        requesterSessionKey: controllerSessionKey,
+        requesterAgentId: agentId,
+        runsById: snapshot,
+      });
       const pending = visible
         .filter(hasOutstandingCompletion)
         .filter(
@@ -122,13 +128,7 @@ export async function buildActiveSubagentRuntimeContext(params: {
               params.runId &&
               entry.requesterSettleWake?.status === "dispatching" &&
               entry.requesterSettleWake.nextAttemptAt === undefined &&
-              isRequesterSettleWakeForRun({
-                entry,
-                runId: params.runId,
-                requesterSessionKey: controllerSessionKey,
-                requesterAgentId: agentId,
-                runsById: snapshot,
-              })
+              matchesWake(entry, params.runId)
             ),
         )
         .toSorted(

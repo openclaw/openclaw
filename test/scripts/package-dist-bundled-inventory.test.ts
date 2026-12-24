@@ -19,6 +19,8 @@ it("lists each bundled package's own files through pnpm links, without nested no
   await write(path.join(root, "package.json"), JSON.stringify({ bundleDependencies: ["dep"] }));
   await write(path.join(root, "dist", "index.js"), "export {};\n");
   await write(path.join(store, "native.js"), "export const patched = true;\n");
+  await write(path.join(store, "native.d.ts"), "export declare const patched: true;\n");
+  await write(path.join(store, "native.js.map"), "{}\n");
   await write(path.join(store, "node_modules", "transitive", "index.js"), "export {};\n");
   await fs.mkdir(path.join(root, "node_modules"));
   await fs.symlink(store, path.join(root, "node_modules", "dep"), "junction");

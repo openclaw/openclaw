@@ -15,7 +15,7 @@ import { projectOwner } from "../../lib/reactive/projection.ts";
 import { SystemsMachinePage } from "./systems-machine.tsx";
 import { FleetOverview, FleetSkeleton } from "./systems-overview.tsx";
 import { createSystemsRead } from "./systems-read.ts";
-import { systemKindLabel, systemName, systemStatus } from "./systems-sidebar.tsx";
+import { isSshMachine, systemKindLabel, systemName, systemStatus } from "./systems-sidebar.tsx";
 import type { Systems } from "./systems-state.ts";
 import { SYSTEMS_RANGES } from "./systems-telemetry.ts";
 import "../../styles/systems.css";
@@ -187,6 +187,9 @@ function SystemsWorkspace(props: {
     const selected = row();
     if (!selected) {
       return inventoryKnown() ? t("systems.missingHint") : "";
+    }
+    if (isSshMachine(selected)) {
+      return t("systems.sshCommands");
     }
     const observed =
       selected.environment.id === "gateway"

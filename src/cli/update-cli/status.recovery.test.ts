@@ -269,7 +269,9 @@ it.each([
     const output = printed();
     expect(output).toContain(c.manifestPath);
     expect(output).toContain(directory);
-    expect(output).toContain("incomplete");
+    expect(output).toMatch(
+      /is incomplete and cannot be restored automatically\. Cleanup keeps its files for now \([a-z-]+\)\./u,
+    );
     expect(output).not.toContain("Update recovery sets unavailable");
   }
   expect(await text(c.manifestPath)).toBe(c.raw);
@@ -411,6 +413,9 @@ it.each([
       (set: { status: string }) => set.status === "unreadable",
     );
     expect(unreadable).toMatchObject({ directory, message: expect.stringMatching(/[\s\S]/) });
+    if (fault === "foreign-state" || fault === "wrong-run-directory") {
+      expect(unreadable.nextAction).toBe("openclaw update cleanup --dry-run");
+    }
     for (const field of ["ref", "manifestPath", "manifestSha256", "runId"]) {
       expect(unreadable).not.toHaveProperty(field);
     }
@@ -423,6 +428,38 @@ it.each([
   if (malformed) {
     expect(await text(c.manifestPath)).toBe("{");
   }
+});
+it("names a foreign capture's recorded state and points to cleanup", async () => {
+  const c = await capture();
+  const foreignState = path.join(root, "foreign");
+  await writeJson(c.manifestPath, { ...c.manifest, stateDir: foreignState });
+  const [set] = (await inspect()).recoverySets;
+  expect(set).toMatchObject({ directory: c.directory, status: "unreadable" });
+  expect(set.message).toContain(foreignState);
+  expect(set.message).toContain("records run");
+  expect(set.message).not.toContain("..");
+  expect(set.nextAction).toBe("openclaw update cleanup --dry-run");
+  expect(await text(c.manifestPath)).toBe(
+    JSON.stringify({ ...c.manifest, stateDir: foreignState }),
+  );
+});
+it("names the mismatched configuration when only the config path differs", async () => {
+  const c = await capture();
+  const otherConfig = path.join(stateDir, "other.json");
+  await writeJson(c.manifestPath, {
+    ...c.manifest,
+    configPath: otherConfig,
+    configPaths: [otherConfig],
+    protectedPaths: [otherConfig],
+    entries: c.manifest.entries.map((entry) =>
+      entry.sourcePath === configPath ? { ...entry, sourcePath: otherConfig } : entry,
+    ),
+  });
+  const [set] = (await inspect()).recoverySets;
+  expect(set).toMatchObject({ directory: c.directory, status: "unreadable" });
+  expect(set.message).toContain(otherConfig);
+  expect(set.message).toContain("configuration");
+  expect(set.nextAction).toBe("openclaw update cleanup --dry-run");
 });
 it.each(["unreadable", "orphan"] as const)(
   "keeps failed recovery ambiguous beside %s marked evidence",

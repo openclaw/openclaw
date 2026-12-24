@@ -69,6 +69,15 @@ it("keeps a historical Git update's installer command on the shared release laun
 });
 
 describe("retireStandaloneGitWrapper", () => {
+  it("retires a wrapper after a regular file on PATH", async () => {
+    const { base, wrapper, retire } = await fixture();
+    const file = path.join(base, "node");
+    await fs.writeFile(file, "", { mode: 0o755 });
+
+    await expect(retire([file, base])).resolves.toEqual({});
+    await expect(fs.stat(wrapper)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it.each([
     ...["replacement", "content change", "oversized file", "directory", "revoked finalizer"].map(
       (change) => ({ change, stage: "pkg inspection" }),

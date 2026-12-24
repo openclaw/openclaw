@@ -17,7 +17,7 @@ scenario:
     - Final reply makes the completed read/write sequence explicit.
   docsRefs:
     - contributing/help/testing.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/agents/system-prompt.ts
     - src/agents/embedded-agent-runner/run/incomplete-turn-resolution.ts

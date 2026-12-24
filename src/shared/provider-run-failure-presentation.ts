@@ -5,8 +5,10 @@ import {
   CONTEXT_OVERFLOW_ERROR_TITLE,
   CONTEXT_OVERFLOW_RECOVERY_GUIDANCE,
   formatProviderCyberPolicyText,
+  GATEWAY_CREDENTIAL_COPY,
 } from "./assistant-error-format.js";
 import { resolveProviderFailureNotice } from "./provider-failure-notice.js";
+import bundledProviderNames from "./provider-names.generated.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
   FREE_TIER_INLINE_TITLE,
@@ -37,6 +39,20 @@ type RequestFailureCopy = ProviderRunFailurePresentation & {
   legacyDescription?: string;
 };
 
+export function refusedProviderRoutePresentation(
+  provider: unknown,
+): RunFailurePresentation | undefined {
+  const names: Readonly<Record<string, string>> = bundledProviderNames;
+  if (typeof provider !== "string" || !Object.hasOwn(names, provider)) {
+    return undefined;
+  }
+  return {
+    title: `${names[provider]} isn’t responding.`,
+    description: "Check that it’s running.",
+    recoveries: ["retry"],
+  };
+}
+
 export const ERROR_DETAILS_HINT =
   "For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
 export const ERROR_DETAILS_SEPARATOR = "\n\nError details: ";
@@ -65,6 +81,7 @@ export function renderProviderErrorWithoutDetails(text: string, observation?: un
       reason: facts?.failoverReason,
       status: typeof facts?.httpStatus === "number" ? facts.httpStatus : undefined,
       code: facts?.providerErrorCode,
+      providerRuntimeFailureKind: facts?.providerRuntimeFailureKind,
     }) ?? RUN_FAILURE_FALLBACK_SUMMARY
   );
 }
@@ -134,6 +151,11 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
     legacyDescription: "Choose another model.",
     recoveries: ["choose_model"],
   },
+  connection: {
+    title: "Couldn't connect to the AI service.",
+    description: "Check the conversation for any completed work before trying again.",
+    recoveries: ["retry"],
+  },
   timeout: {
     title: "The request took too long.",
     description: "Check the conversation for any completed work before trying again.",
@@ -185,6 +207,26 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   free_tier_client_restricted: {
     title: FREE_TIER_INLINE_TITLE,
   },
+  gateway_credential_missing: {
+    title: "Credentials not found",
+    description: GATEWAY_CREDENTIAL_COPY.gateway_credential_missing,
+    legacyTitle: GATEWAY_CREDENTIAL_COPY.gateway_credential_missing,
+    legacyDescription: "",
+    recoveries: ["retry"],
+  },
+  gateway_provider_not_in_session: {
+    title: "Provider outside this session",
+    description: GATEWAY_CREDENTIAL_COPY.gateway_provider_not_in_session,
+    legacyTitle: GATEWAY_CREDENTIAL_COPY.gateway_provider_not_in_session,
+    legacyDescription: "",
+    recoveries: ["retry"],
+  },
+  persistent_chain_lost: {
+    title: "Persistent lost the response chain",
+    description:
+      "OpenClaw couldn't match this step to the previous response. Try again to check completed actions and continue from there.",
+    recoveries: ["retry"],
+  },
   item_conflict: {
     title: "Conversation state unavailable",
     description: "The AI service could not recover its saved state for this conversation.",
@@ -219,11 +261,20 @@ export function renderClassifiedAssistantRequestFailureCopy(
   return id && formatLegacyRequestFailureText(REQUEST_FAILURE_COPY[id]);
 }
 
-function readRequestFailureId({ reason, status, code }: RequestFailureFacts) {
-  return readStoredRequestFailureId(
+function readRequestFailureId({
+  reason,
+  status,
+  code,
+  providerRuntimeFailureKind,
+}: RequestFailureFacts): RequestFailureId | undefined {
+  const id = readStoredRequestFailureId(
     reason === "timeout" && (status ?? 0) >= 500 ? "server_error" : reason,
     code,
   );
+  return id === "timeout" &&
+    (providerRuntimeFailureKind === "connection" || providerRuntimeFailureKind === "dns")
+    ? "connection"
+    : id;
 }
 
 function readProviderRunFailureShape(
@@ -239,6 +290,7 @@ function readProviderRunFailureShape(
   const id = readRequestFailureId({
     reason: facts?.failoverReason,
     status: typeof facts?.httpStatus === "number" ? facts.httpStatus : undefined,
+    providerRuntimeFailureKind: facts?.providerRuntimeFailureKind,
     code,
   });
   if (!id) {

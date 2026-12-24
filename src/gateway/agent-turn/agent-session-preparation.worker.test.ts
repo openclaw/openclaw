@@ -49,6 +49,7 @@ it("prepares active/failed sessions and rejects archives without host row reads"
       using _ = { [Symbol.dispose]: observation.restore };
       const routing = await prepareAgentRequestRouting({
         ...common,
+        knownAgents: ["main"],
         isRawModelRun: false,
         runId: kind,
         agentDedupeKeys: [kind],
@@ -56,6 +57,7 @@ it("prepares active/failed sessions and rejects archives without host row reads"
         reserveDedupe: vi.fn(),
         bindDedupeSessionTarget,
         clearDedupe: vi.fn(),
+        authorizeSession: async () => null,
         ...(kind === "ordinary" && {
           execApprovalFollowupApprovalId: "followup",
           request: { ...request, execApprovalFollowupExpectedSessionId: kind },

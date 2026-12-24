@@ -66,6 +66,7 @@ export function baseProps(
     entryHref: (id) => `/plugins/${id}`,
     onIntentChange: vi.fn(),
     onCategoryChange: vi.fn(),
+    onClearFilters: vi.fn(),
     onQueryChange: vi.fn(),
     onOpenEntry: vi.fn(),
     onInstall: vi.fn(),

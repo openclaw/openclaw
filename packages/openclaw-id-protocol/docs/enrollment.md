@@ -23,7 +23,8 @@ must perform (`disconnect`, `invalidate_tokens`, `cancel_runs`, `notify_owners`,
 The Gateway also runs the link ceremony (`linkClaw` and its first owner device) on
 `local_operator` for an administrator whose direct connection carries a verified personal
 identity (Tailscale, a trusted proxy, an enterprise principal), never for a shared token or
-password, a member or the tunnel. Every other `local_operator` write, re-bind and owner reset
+password, a member or the tunnel. First-time v2 setup follows the same rule: the Gateway checks
+the administrator's current role again before it saves the claw. Every other `local_operator` write, re-bind and owner reset
 stay on direct loopback.
 
 ### Write rules
@@ -44,13 +45,11 @@ the mailbox. A refusal leaves the state unchanged and has no events.
 
 ### Owner reset (OCF-319)
 
-The person at the machine always wins. Owner reset replaces a claw's root R with a new one R'
-from a new recovery kit, for a lost or leaked kit or a claw the owner no longer controls
-remotely. It is offered only on the machine: `openclaw id reset` (also with the Gateway
+The v1 draft requires both local access to the machine and a one-time link code from
+its owning account to publish an owner reset. The reset replaces root R with R' from a
+new kit. It is offered only on the machine: `openclaw id reset` (also with the Gateway
 stopped) and a Control UI button on a direct `local_operator` connection. Over the tunnel the
-Gateway refuses it with `not_local_operator` and the UI does not show it. Anyone who can run
-processes on the Gateway host can reset; that is accepted, because operator access already
-implies it.
+Gateway refuses it with `not_local_operator` and the UI does not show it.
 
 Reset:
 
@@ -58,9 +57,9 @@ Reset:
   new ServerBinding and is dropped;
 - removes every owner device, member and invite, closes every tunnel session and invalidates
   every tunnel-bound token. Local access is unaffected;
-- keeps K_srv, K_gw, the claw id, the hostname and all claw data. The membership `seq` keeps
-  counting up (Discovery and clients order snapshots by it);
-- publishes, together, the new binding (signed by R', same claw, hostname, K_srv and K_gw,
+- replaces K_gw and keeps K_srv, the claw id, the hostname and all claw data. The membership
+  `seq` keeps counting up (Discovery and clients order snapshots by it);
+- publishes, together, the new binding (signed by R', same claw, hostname and K_srv, new K_gw,
   binding_seq + 1) and a `RootReset { claw_id, new_root_pub: R', binding_seq, issued_at }`
   signed by K_gw, the key in the binding being replaced (discovery.md, "Owner reset").
 
@@ -74,14 +73,14 @@ A browser pinned to R that reads the new descriptor gets `owner_reset` from
 new kit (kit enrollment below) or an approval from a new owner device. A root change without a
 valid RootReset is still `root_mismatch`, the substitution warning.
 
-Trade-off: K_gw now vouches for a root change, so whoever holds K_gw (the machine) can reset
-the claw. Moving a claw to new machine keys is a separate operation, not designed yet.
+The old K_gw signs the reset evidence, not the publication request. The new K_gw signs
+the request and snapshot. Discovery checks the account code separately.
 
 ### Unlinking a claw (OCF-281)
 
-Unlinking ends a claw's link to OpenClaw ID for good. Like owner reset, the person at the
-machine wins: part 1 is offered only on the machine, `openclaw id unlink` and an Unlink item
-on a direct `local_operator` Control UI connection. Over the tunnel the Gateway refuses it with
+Unlinking ends a claw's link to OpenClaw ID for good. It is offered only on the machine:
+`openclaw id unlink` and an Unlink item on a direct `local_operator` Control UI connection.
+Over the tunnel the Gateway refuses it with
 `not_local_operator` and the UI does not show it. Before anything happens the owner is shown how
 many people and devices lose access, that the address stops working at once and that the claw's
 name can never be used again, by any account.
@@ -113,13 +112,9 @@ older binding than the pin has seen. A verified unlink is final: the client clea
 opens no socket, does not retry and shows "This claw was unlinked by its owner." An unlink that
 does not verify is not final; the client keeps its pin and treats the claw as unavailable.
 
-Part 2 (OCF-597) unlinks from OpenClaw ID home when the machine is lost. It reuses the same
-statement body and endpoint with another signer (the recovery kit's R, or an owner device). The
-body names no signer kind, so neither needs a new statement type. Accepting R needs only the
-pin's `root_fp`. Accepting an owner device is more than a new signer: part 2 must also define
-the evidence that the device was a current owner (for example the K_gw-signed snapshot
-Discovery stored), which Discovery keeps in its tombstone and serves with `unlinked`, and how a
-pinned client judges its freshness and a device's removal.
+The [v2 account Unlink proposal](v2-proposal.md#account-unlink) uses the external ownership
+key, not an owner device or a v1 recovery credential. It does not change local v1 unlink
+or its pinned-client checks.
 
 Owner device certificates have **no expiry unless the person approving the device enters
 one** (`expires_at: null`). A device stops being an owner when its certificate expires or

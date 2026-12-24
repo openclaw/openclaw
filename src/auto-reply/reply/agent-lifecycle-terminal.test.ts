@@ -149,6 +149,32 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     });
   });
 
+  it.each(["credential_not_found", "no_service", "not_in_session"])(
+    "projects a public recovery code for a credential gateway's %s",
+    (label) => {
+      const terminal = createTerminal();
+      terminal.emit(
+        "error",
+        new FailoverError("Could not finish", {
+          provider: "fixture",
+          model: "test-model",
+          reason: "auth",
+          status: 401,
+          rawError: `401 {"error":"${label}","message":"Private setup instructions"}`,
+        }),
+      );
+      const { errorObservation } = emitted().data;
+      expect(errorObservation).toMatchObject({
+        failoverReason: "auth",
+        providerErrorCode:
+          label === "not_in_session"
+            ? "gateway_provider_not_in_session"
+            : "gateway_credential_missing",
+      });
+      expect(JSON.stringify(errorObservation)).not.toContain("Private");
+    },
+  );
+
   it("publishes a preparation failure once instead of its cancellation side effect", async () => {
     const preparation: { failure?: Error } = {};
     const terminal = await runWithAgentWorkspaceReadiness(
@@ -197,6 +223,35 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(data).not.toHaveProperty("summaryAsTitle");
     expect(data).not.toHaveProperty("errorObservation");
   });
+
+  it("keeps an explicit owner Stop when a backend reports a generic abort without a start event", () => {
+    const terminal = createTerminal({
+      resolveTerminationFields: () => ({ aborted: true, stopReason: "stop" }),
+    });
+    terminal.emit("end", { meta: { aborted: true, stopReason: "aborted" } });
+    const { data } = emitted();
+    expect(data.aborted).toBe(true);
+    expect(data).not.toHaveProperty("executionStarted");
+  });
+
+  it.each(["preparation", "started", "reported"] as const)(
+    "does not attribute a pre-start cancellation to the prior turn (%s)",
+    (attempt) => {
+      const terminal = createTerminal({
+        resolveTerminationFields: () => ({ aborted: true, stopReason: "aborted" }),
+      });
+      if (attempt === "started") {
+        terminal.note({ stream: "lifecycle", data: { phase: "start" } });
+      } else if (attempt === "reported") {
+        finishing(terminal, { executionStarted: true });
+      }
+      terminal.emit("error", new Error("aborted"));
+      const { data } = emitted();
+      expect(data.executionStarted).toBe(
+        attempt === "reported" ? true : attempt === "preparation" ? false : undefined,
+      );
+    },
+  );
 
   it.each(["started", "preparation", "replacement"] as const)(
     "attributes a restart only to a backend start in the current attempt (%s)",

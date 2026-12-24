@@ -21,11 +21,11 @@ import { resetServerUiPrefsSync } from "./server-prefs.ts";
 import { backgroundPreferenceStorageKey, saveBackgroundPreference } from "./settings-background.ts";
 import {
   loadGatewaySessionSelection,
-  loadLocalUserIdentity,
   loadSettings,
   loadUiPreferences,
   patchSettings,
   persistSessionToken,
+  readSettingsForGateway,
   resolvePageGatewaySettings,
   saveSettings,
 } from "./settings.ts";
@@ -415,9 +415,10 @@ describe("gateway settings and layout persistence", () => {
     writeStored({ gatewayUrl, ...retained }, gatewayUrl);
     expect(loadSettings().openLinksExternally).not.toBe(true);
     for (const enabled of [true, false]) {
-      patchSettings({ openLinksExternally: enabled });
+      patchSettings({ openLinksExternally: enabled, openGitHubLinksExternally: !enabled });
       const reloaded = loadUiPreferences(gatewayUrl);
       expect(reloaded.openLinksExternally === true).toBe(enabled);
+      expect(reloaded.openGitHubLinksExternally).toBe(!enabled);
       expect(reloaded).toMatchObject(retained);
       expect(readStored(gatewayUrl)).toMatchObject(retained);
     }
@@ -584,27 +585,16 @@ describe("gateway settings and layout persistence", () => {
     }
   });
 
+  it("rejects non-object settings instead of caching them as a gateway record", () => {
+    const gatewayUrl = expectedGatewayUrl("");
+    localStorage.setItem(`openclaw.control.settings.v1:${gatewayUrl}`, "[]");
+    expect(readSettingsForGateway(localStorage, gatewayUrl)).toBeNull();
+  });
+
   it("normalizes persisted text scale to the nearest supported stop", () => {
     writeStored({ gatewayUrl: expectedGatewayUrl(""), textScale: 123 });
     expect(loadSettings().textScale).toBe(125);
   });
-
-  it.each([
-    [
-      { name: "Buns", avatar: "🦞" },
-      { name: "Buns", avatar: "🦞" },
-    ],
-    [
-      { name: "  ", avatar: "https://example.com/avatar.png" },
-      { name: null, avatar: null },
-    ],
-  ])(
-    "normalizes local user identity independently from Gateway settings: %j",
-    (stored, expected) => {
-      localStorage.setItem("openclaw.control.user.v1", JSON.stringify(stored));
-      expect(loadLocalUserIdentity()).toEqual(expected);
-    },
-  );
 
   it("falls back to claw when persisted custom theme palettes are invalid", () => {
     writeStored({

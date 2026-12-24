@@ -91,6 +91,12 @@ import {
   createTeamStressCommittedReceiptReader,
   parseStressSpawnReceipt,
 } from "./team-shape-stress-receipts.ts";
+import {
+  countStressRpcAttempt,
+  gatewayErrorRetryAfterMs,
+  type StressRpcAttempts,
+  type StressRpcFailure,
+} from "./team-shape-stress-report.ts";
 import { observeTurnStartReceipt, type TurnStartSample } from "./turn-start-report.ts";
 
 const { values } = parseArgs({
@@ -1571,7 +1577,6 @@ if (scenario !== "plugins.reload") {
     ...cfg.plugins,
     entries: {
       ...cfg.plugins?.entries,
-      "memory-core": { config: { dreaming: { enabled: false } } },
     },
   };
 }
@@ -3358,7 +3363,7 @@ let teamStressPrometheusScrapes = 0;
 let teamStressRpcBucket:
   | {
       minute: number;
-      methods: Map<string, { histogram: ReturnType<typeof createHistogram>; errors: number }>;
+      methods: Map<string, { histogram: ReturnType<typeof createHistogram> } & StressRpcAttempts>;
     }
   | undefined;
 const teamStressRpcMinutes: Array<{
@@ -3366,7 +3371,13 @@ const teamStressRpcMinutes: Array<{
   startedAtEpochMs: number;
   methods: Record<
     string,
-    { count: number; errors: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number }
+    StressRpcAttempts & {
+      count: number;
+      p50Ms: number;
+      p95Ms: number;
+      p99Ms: number;
+      maxMs: number;
+    }
   >;
 }> = [];
 function flushTeamStressRpcMinute() {
@@ -3377,11 +3388,11 @@ function flushTeamStressRpcMinute() {
     minute: teamStressRpcBucket.minute,
     startedAtEpochMs: teamStressStartedAt + teamStressRpcBucket.minute * 60_000,
     methods: Object.fromEntries(
-      [...teamStressRpcBucket.methods].map(([method, { histogram, errors }]) => [
+      [...teamStressRpcBucket.methods].map(([method, { histogram, ...attempts }]) => [
         method,
         {
           count: histogram.count,
-          errors,
+          ...attempts,
           p50Ms: (histogram.percentile(50) - 1) / 1000,
           p95Ms: (histogram.percentile(95) - 1) / 1000,
           p99Ms: (histogram.percentile(99) - 1) / 1000,
@@ -3394,7 +3405,7 @@ function flushTeamStressRpcMinute() {
   appendFileSync(path.join(output, "stress-rpc-minutes.jsonl"), `${JSON.stringify(minute)}\n`);
   teamStressRpcBucket = undefined;
 }
-function recordTeamStressRpc(method: string, elapsedMs: number, ok: boolean) {
+function recordTeamStressRpc(method: string, elapsedMs: number, failure?: StressRpcFailure) {
   if (!teamStressTelemetryActive || teamStressStartedAt === undefined) {
     return;
   }
@@ -3408,11 +3419,13 @@ function recordTeamStressRpc(method: string, elapsedMs: number, ok: boolean) {
     metric = {
       histogram: createHistogram({ lowest: 1, highest: 3_600_000_001, figures: 3 }),
       errors: 0,
+      retries: 0,
+      errorSamples: [],
     };
     methods.set(method, metric);
   }
   metric.histogram.record(Math.min(3_600_000_000, Math.round(elapsedMs * 1000)) + 1);
-  metric.errors += Number(!ok);
+  countStressRpcAttempt(metric, failure);
 }
 let measuringWholeSoakAllocation = false;
 let wholeSoakDeliveredSessionEvents = 0;
@@ -4306,12 +4319,27 @@ function validateDashboardRpc(method: string, result: unknown) {
     throw new Error(`${method} did not return the expected synthetic dashboard data`);
   }
 }
+class RpcResponseError extends Error {
+  readonly error: unknown;
+
+  constructor(method: string, error: unknown) {
+    super(`${method}: ${JSON.stringify(error)}`);
+    this.error = error;
+  }
+
+  retryAfterMs(): number | undefined {
+    return gatewayErrorRetryAfterMs(this.error);
+  }
+}
+
 async function rpc(
   client: ReturnType<typeof createGatewayWsClient>,
   method: string,
   params: unknown,
   onResponse?: (id: string) => void,
-  retryStartup = false,
+  // retryUnavailable: the caller retries a retryable UNAVAILABLE, so that attempt is not a
+  // failed RPC; any other error, or giving up, still fails the run.
+  options: { retryStartup?: boolean; retryUnavailable?: boolean } = {},
 ) {
   assertGatewayAlive();
   const started = performance.now();
@@ -4321,17 +4349,28 @@ async function rpc(
       method,
       params,
       method === "agent.wait" ? Math.max(180_000, sandboxTurnTimeoutMs + 10_000) : 180_000,
-      retryStartup ? { retryStartup: true } : undefined,
+      options.retryStartup ? { retryStartup: true } : undefined,
     );
   } catch (error) {
-    recordTeamStressRpc(method, performance.now() - started, false);
+    recordTeamStressRpc(method, performance.now() - started, {
+      message: String(error),
+      retried: false,
+    });
     throw error;
   }
   const rpcDurationMs = performance.now() - started;
-  recordTeamStressRpc(method, rpcDurationMs, response.ok);
+  const failure = response.ok ? undefined : new RpcResponseError(method, response.error);
+  recordTeamStressRpc(
+    method,
+    rpcDurationMs,
+    failure && {
+      message: failure.message,
+      retried: options.retryUnavailable === true && failure.retryAfterMs() !== undefined,
+    },
+  );
   assertGatewayAlive();
-  if (!response.ok) {
-    throw new Error(`${method}: ${JSON.stringify(response.error)}`);
+  if (failure) {
+    throw failure;
   }
   if (
     method === "chat.send" &&
@@ -4620,7 +4659,23 @@ async function finishStressSubagent(
   let childCompleted = false;
   while (performance.now() - started < 180_000) {
     assertGatewayAlive();
-    const history = await rpc(client, "chat.history", { sessionKey: stressParentKey, limit: 100 });
+    let history: unknown;
+    try {
+      history = await rpc(
+        client,
+        "chat.history",
+        { sessionKey: stressParentKey, limit: 100 },
+        undefined,
+        { retryUnavailable: true },
+      );
+    } catch (error) {
+      const retryAfterMs = error instanceof RpcResponseError ? error.retryAfterMs() : undefined;
+      if (retryAfterMs === undefined) {
+        throw error;
+      }
+      await delay(retryAfterMs);
+      continue;
+    }
     if (!isRecord(history) || !Array.isArray(history.messages)) {
       throw new Error("stress subagent parent history is missing");
     }
@@ -5967,7 +6022,7 @@ try {
           displayName: "Synthetic broadcast root",
         },
         undefined,
-        true,
+        { retryStartup: true },
       );
       if (!historyTurns) {
         const created = await rpc(client, "sessions.create", {

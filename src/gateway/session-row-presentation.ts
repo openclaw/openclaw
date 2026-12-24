@@ -10,6 +10,7 @@ import { resolveActiveSessionAgentStatus } from "../sessions/session-agent-statu
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { isSessionWorking } from "../shared/session-run-state.js";
+import { sessionToolInventoryPages } from "../shared/session-tool-list-page.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { serializedJsonArrayBytes } from "./serialized-json.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
@@ -69,6 +70,7 @@ import {
   matchesSessionArchiveFilter,
   prepareGatewaySessionBackgroundProcessScope,
   resolveSessionChildOwners,
+  sidebarChildPlacement,
 } from "./session-utils-core.js";
 import {
   applyGatewaySessionRowMode,
@@ -102,6 +104,14 @@ const sharedLists = new WeakMap<
   ReturnType<typeof shareSessionRowFacts> & { rowsRevision: string }
 >();
 
+function sharedSessionListBytes(rows: GatewaySessionRow[]) {
+  const shared = sharedLists.get(rows);
+  return shared
+    ? shared.sessions.reduce((bytes, row) => bytes + sessionRowEncodingBytes(row), 0) +
+        serializedJsonArrayBytes(shared.sessions)
+    : 0;
+}
+
 export function shareSidebarSessionRows(
   rows: GatewaySessionRow[],
   ifRowsRevision?: string,
@@ -110,18 +120,13 @@ export function shareSidebarSessionRows(
   SessionsListResult,
   "sessions" | "sharedFacts" | "rowsRevision" | "rowsUnchanged" | "rowsDelta"
 > {
-  let shared = sharedLists.get(rows);
-  if (!shared) {
-    shared = { ...shareSessionRowFacts(rows), rowsRevision: sessionRowsRevision(rows) };
-    registerSerializedSessionRowArray(shared.sessions);
-    sharedLists.set(rows, shared);
-  }
+  const rowsRevision = sessionRowsRevision(rows);
   const baseRevision = ifRowsRevision?.startsWith(SESSION_ROWS_DELTA_PREFIX)
     ? ifRowsRevision.slice(SESSION_ROWS_DELTA_PREFIX.length)
     : undefined;
   const revision = baseRevision ?? ifRowsRevision;
-  if (revision === shared.rowsRevision) {
-    return { sessions: [], rowsRevision: shared.rowsRevision, rowsUnchanged: true };
+  if (revision === rowsRevision) {
+    return { sessions: [], rowsRevision, rowsUnchanged: true };
   }
   const previousGeneration =
     baseRevision === undefined
@@ -140,10 +145,16 @@ export function shareSidebarSessionRows(
       registerSerializedSessionRowArray(delta.sessions);
       return {
         ...delta,
-        rowsRevision: shared.rowsRevision,
+        rowsRevision,
         rowsDelta: { baseRevision, order },
       };
     }
+  }
+  let shared = sharedLists.get(rows);
+  if (!shared) {
+    shared = { ...shareSessionRowFacts(rows), rowsRevision };
+    registerSerializedSessionRowArray(shared.sessions);
+    sharedLists.set(rows, shared);
   }
   if (ifRowsRevision !== undefined) {
     const result = { ...shared };
@@ -153,25 +164,15 @@ export function shareSidebarSessionRows(
   return shared;
 }
 
-function readExecutionAncestorIds(
-  projection: SessionRowProjection,
-  candidates: ReadonlySet<string>,
-): ReadonlySet<string> {
-  const pending = projection
-    .selectEntries({ candidateSessionIdsOrKeys: candidates, sortBy: null }, true)
-    .filter((row) => isSubagentSessionKey(row.key));
-  const ancestors = new Set<string>();
-  for (const child of pending) {
-    for (const parent of projection.readLinkedWorkParents(child)) {
-      const id = records.identity(parent);
-      if (!ancestors.has(id)) {
-        ancestors.add(id);
-        pending.push(parent);
-      }
-    }
+const executionAncestorsByProjection = new WeakMap<
+  SessionRowProjection,
+  {
+    revision: object;
+    subagentRevision: object;
+    candidateKey: string;
+    ancestors: ReadonlySet<string>;
   }
-  return ancestors;
-}
+>();
 
 export function prepareSessionRowPublication(
   projection: SessionRowProjection,
@@ -187,14 +188,35 @@ export function prepareSessionRowPublication(
     | undefined;
   const executionAncestors = (candidates: ReadonlySet<string>) => {
     const revision = projection.state.revision;
-    if (execution?.revision !== revision || execution.candidates !== candidates) {
-      execution = {
-        revision,
-        candidates,
-        ancestors: readExecutionAncestorIds(projection, candidates),
-      };
+    if (execution?.revision === revision && execution.candidates === candidates) {
+      return execution.ancestors;
     }
-    return execution.ancestors;
+    const subagentRevision = projection.state.rowContext.subagentRuns.revision;
+    const candidateKey = [...candidates].toSorted().join("\0");
+    const retained = executionAncestorsByProjection.get(projection);
+    if (
+      retained &&
+      retained.revision === revision &&
+      retained.subagentRevision === subagentRevision &&
+      retained.candidateKey === candidateKey
+    ) {
+      execution = { revision, candidates, ancestors: retained.ancestors };
+      return retained.ancestors;
+    }
+    const ancestors = records.readLinkedAncestorIds(
+      projection.readLinkedWorkParents,
+      projection
+        .selectEntries({ candidateSessionIdsOrKeys: candidates, sortBy: null }, true)
+        .filter((row) => isSubagentSessionKey(row.key)),
+    );
+    execution = { revision, candidates, ancestors };
+    executionAncestorsByProjection.set(projection, {
+      revision,
+      subagentRevision,
+      candidateKey,
+      ancestors,
+    });
+    return ancestors;
   };
   return (client?: GatewayClient | null, projectRun?: VisibleActiveSessionRunProjector) => {
     const recipient = prepareSessionRowRecipient(
@@ -338,6 +360,7 @@ export function prepareProjectedSessionPresentation(
     const candidates = executionCandidates();
     return !candidates || candidates.has(row.key) || candidates.has(row.entry.sessionId);
   };
+  let sidebarAncestors: ReadonlySet<string> | undefined;
   let executionAncestors: ReadonlySet<string> | undefined;
   const mayHaveChildExecution = (
     record: Pick<records.SelectionRow, "key" | "agentId" | "storeTarget">,
@@ -403,6 +426,7 @@ export function prepareProjectedSessionPresentation(
     opts: SessionsListParams,
     kind: "rows" | "selection" | "partitions" | "activity-facets",
     personalPins?: PersonalPinOrder,
+    searchIdentity?: string,
   ) => {
     const { source: _source, ifRowsRevision: _ifRowsRevision, ...query } = opts;
     if (kind !== "rows") {
@@ -426,14 +450,16 @@ export function prepareProjectedSessionPresentation(
       // oxlint-disable-next-line unicorn/no-array-sort -- Object.entries creates a private array.
       Object.entries(query).sort(([left], [right]) => left.localeCompare(right)),
       ...(kind === "activity-facets" ? [kind] : []),
+      ...(searchIdentity === undefined ? [] : [searchIdentity]),
     ]);
   };
   const listView = (
     opts: SessionsListParams,
     kind: "rows" | "selection" | "activity-facets",
     personalPins?: PersonalPinOrder,
+    searchIdentity?: string,
   ): SessionListView => {
-    const key = listViewKey(opts, kind, personalPins);
+    const key = listViewKey(opts, kind, personalPins, searchIdentity);
     return publicationState?.lists.get(key) ?? { key, refs: 0, bytes: 0, historyRefs: 0 };
   };
   const viewerFacts: Partial<GatewaySessionRow> = {};
@@ -510,11 +536,13 @@ export function prepareProjectedSessionPresentation(
     if (readableTarget && !sharing.canReadTarget(readableTarget)) {
       return null;
     }
+    const run = active(record);
     const yieldWait = readSessionRowYieldWait(
       record.materialized,
       readBackgroundActivity(record.materialized.source.backgroundProcessScope),
+      now,
+      run?.active,
     );
-    const run = active(record);
     const preparedFacts = record.facts?.present();
     const childOwnerSessionKeys = resolveSessionChildOwners({
       key: record.key,
@@ -630,7 +658,8 @@ export function prepareProjectedSessionPresentation(
       facts[23] = yieldWait.background.count;
       facts[24] = yieldWait.background.waiting;
       facts[25] = yieldWait.subagent;
-      facts.length = 26;
+      facts[26] = yieldWait.goalRunState;
+      facts.length = 27;
       if (run?.runIds) {
         for (const id of run.runIds) {
           facts.push(id);
@@ -690,8 +719,91 @@ export function prepareProjectedSessionPresentation(
     recipientFacts[8] = recipientView?.invitedAccess;
     recipientFacts[9] = recipientView?.invitedPermission;
     recipientFacts[10] = personalPin;
+    const placement = record.entry.$sidebarParentKey;
+    const hideParent = Boolean(
+      placement &&
+      !projection
+        .selectEntries({ key: placement })
+        .some(
+          (parent) =>
+            parent.agentId === record.agentId &&
+            (!entryFilter ||
+              canReadLinkedEntry(
+                parent.key,
+                parent.entry,
+                parent.agentId,
+                parent.storeTarget.storePath,
+              )),
+        ),
+    );
+    const movedUnder = (parent: string) =>
+      projection
+        .readSidebarChildren?.(parent)
+        ?.filter(
+          (child) =>
+            child.agentId === record.agentId &&
+            sidebarChildPlacement(child.entry, parent) === true &&
+            !excludedChildKeys?.has(child.key) &&
+            (options.childArchiveFilter === undefined ||
+              matchesSessionArchiveFilter(child.entry, options.childArchiveFilter)) &&
+            (!entryFilter ||
+              canReadLinkedEntry(
+                child.key,
+                child.entry,
+                child.agentId,
+                child.storeTarget.storePath,
+              )),
+        );
+    const movedChildren = options.omitSentinelChildren ? undefined : movedUnder(record.key);
+    if (
+      !options.omitSentinelChildren &&
+      !childActivity.hasActiveSubagentRun &&
+      (movedChildren?.length ||
+        (record.materialized.source.childLinks?.length &&
+          (sidebarAncestors ??= projection.readSidebarMoveAncestors?.() ?? new Set<string>()).has(
+            records.identity(record),
+          )))
+    ) {
+      const work = projection.readLinkedSubagentWork(
+        { key: record.key, agentId: record.agentId, storePath: record.storeTarget.storePath },
+        preparedRowContext,
+        now,
+        entryFilter ? canReadLinkedEntry : undefined,
+        undefined,
+        activeChild,
+        false,
+        (key) =>
+          (key === record.key ? movedChildren : movedUnder(key))
+            ?.filter((row) => row.entry.archivedAt === undefined)
+            .map((row) => ({
+              key: row.key,
+              entry: row.entry,
+              agentId: row.agentId,
+              storePath: row.storeTarget.storePath,
+            })),
+      );
+      if (work.active) {
+        childActivity = { ...childActivity, hasActiveSubagentRun: true };
+      }
+    }
     recipientFacts[11] = childActivity.hasActiveSubagentRun;
-    recipientFacts.length = 12;
+    const added = movedChildren?.map((child) => child.key);
+    const removed = options.omitSentinelChildren
+      ? undefined
+      : record.materialized.source.childLinks
+          ?.filter(
+            (child) =>
+              sidebarChildPlacement(child.entry, record.key) === false &&
+              !excludedChildKeys?.has(child.key) &&
+              (options.childArchiveFilter === undefined ||
+                matchesSessionArchiveFilter(child.entry, options.childArchiveFilter)),
+          )
+          .map((child) => child.key);
+    const moves =
+      added?.length || removed?.length ? { added: added ?? [], removed: removed ?? [] } : undefined;
+    recipientFacts[12] = hideParent;
+    recipientFacts[13] = moves && JSON.stringify(moves);
+    recipientFacts.length = 14;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -715,6 +827,13 @@ export function prepareProjectedSessionPresentation(
       preparedRunState: temporal,
       yieldWait,
     });
+    if (hideParent) {
+      delete row.sidebarParentKey;
+      row.sidebarParentHidden = true;
+    }
+    if (moves) {
+      row.sidebarMoves = moves;
+    }
     presentSessionPin(row, personalPin);
     row.childOwnerSessionKeys = [...childOwnerSessionKeys];
     row.fastMode = presentFastMode(row.fastMode);
@@ -812,17 +931,19 @@ export function prepareProjectedSessionPresentation(
       select: (retained?: SessionListPartitionStore, invited?: boolean) => SessionEntrySelection,
       personalPins?: PersonalPinOrder,
       activityFacetRevision?: object,
-      partitionsAvailable?: boolean,
+      sharePartitions?: boolean,
+      // Computed only once the request can use the cache: it may build the model vocabulary.
+      readSearchIdentity?: () => string | undefined,
     ) {
-      if (
-        (opts.search && !opts.searchTitlesOnly) ||
-        opts.spawnedBy ||
-        opts.activeOnly ||
-        opts.activityPulseBoundaries
-      ) {
+      if (opts.spawnedBy || opts.activeOnly || opts.activityPulseBoundaries) {
         return select();
       }
-      const view = listView(opts, "selection", personalPins);
+      const searchIdentity =
+        opts.search && !opts.searchTitlesOnly ? readSearchIdentity?.() : undefined;
+      if (opts.search && !opts.searchTitlesOnly && searchIdentity === undefined) {
+        return select();
+      }
+      const view = listView(opts, "selection", personalPins, searchIdentity);
       if (
         view.selectedAt !== undefined &&
         (now < view.selectedAt || now > (view.activityExpiresAt ?? Infinity))
@@ -834,14 +955,16 @@ export function prepareProjectedSessionPresentation(
         : undefined;
       if (
         !view.selection ||
+        (view.selection.offset > 0 &&
+          !view.selection.hasMore &&
+          sessionToolInventoryPages.has(opts)) ||
         view.activityFacetRevision !== activityFacetRevision ||
         view.rosterFactsRevision !== rosterFactsRevision
       ) {
         view.selection = undefined;
         view.invited = entryFilter !== undefined && sharing.sessionCap === "invited";
         const sharedPartitions =
-          partitionsAvailable &&
-          !opts.search &&
+          sharePartitions &&
           !activityFacetRevision &&
           !opts.includeOwnerSessionCounts &&
           publicationState !== undefined;
@@ -851,7 +974,7 @@ export function prepareProjectedSessionPresentation(
               listViewKey(opts, "partitions", personalPins),
             )
           : activityFacetRevision
-            ? listView(opts, "activity-facets", personalPins)
+            ? listView(opts, "activity-facets", personalPins, searchIdentity)
             : view;
         const partitionsAt = sharedPartitions
           ? partitionView.partitionsAt
@@ -890,37 +1013,49 @@ export function prepareProjectedSessionPresentation(
     },
     list(rows: GatewaySessionRow[], opts: SessionsListParams, personalPins?: PersonalPinOrder) {
       const view = listView(opts, "rows", personalPins);
-      const conditional =
-        view.conditional === true ||
-        opts.rowMode === "sidebar" ||
-        opts.ifRowsRevision !== undefined;
+      const conditional = opts.rowMode === "sidebar" || opts.ifRowsRevision !== undefined;
       const previous = view.rows;
       const unchanged =
         previous?.length === rows.length && rows.every((row, index) => row === previous[index])
           ? previous
           : undefined;
-      if (unchanged && (!conditional || view.conditional)) {
-        return { sessions: unchanged, rowHistory: view.rowHistory };
-      }
       const current = unchanged ?? rows;
-      Object.freeze(current);
-      let sharedBytes = 0;
-      if (conditional) {
-        const shared = shareSidebarSessionRows(current);
-        sharedBytes =
-          shared.sessions.reduce((bytes, row) => bytes + sessionRowEncodingBytes(row), 0) +
-          serializedJsonArrayBytes(shared.sessions);
-      } else {
+      const bootstrap = opts.rowMode === "sidebar" && opts.ifRowsRevision === undefined;
+      const full = bootstrap ? shareSidebarSessionRows(current) : undefined;
+      const encodePlain = !conditional && serializedJsonArrayBytes(current) === 0;
+      if (encodePlain) {
         registerSerializedSessionRowArray(current);
       }
-      publicationState?.lists.setRows(
-        view,
-        current,
-        conditional,
-        sharedBytes,
-        sessionRowFactEncodingBytes,
-      );
-      return { sessions: current, rowHistory: view.rowHistory };
+      const replace = !unchanged || encodePlain || (conditional && !view.conditional);
+      if (replace) {
+        Object.freeze(current);
+        publicationState?.lists.setRows(
+          view,
+          current,
+          conditional,
+          sharedSessionListBytes(current),
+          sessionRowFactEncodingBytes,
+        );
+      }
+      const wireRows: ReturnType<typeof shareSidebarSessionRows> =
+        full ??
+        (conditional
+          ? shareSidebarSessionRows(current, opts.ifRowsRevision, view.rowHistory)
+          : { sessions: current });
+      if (
+        conditional &&
+        wireRows.sessions.length > 0 &&
+        publicationState &&
+        (!view.sharedEncodingBytes || (!full && wireRows.rowsDelta))
+      ) {
+        publicationState.lists.accountSharedRows(
+          view,
+          current,
+          sessionRowFactEncodingBytes,
+          sharedSessionListBytes(current),
+        );
+      }
+      return { sessions: current, rowHistory: view.rowHistory, wireRows };
     },
     snapshot(query: records.Lookup, options = DEFAULT_PRESENTATION_OPTIONS) {
       const record = projection.describe(query);

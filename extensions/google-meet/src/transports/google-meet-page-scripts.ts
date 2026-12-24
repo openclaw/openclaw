@@ -313,7 +313,7 @@ export function meetStatusScript(params: {
       !navigator.mediaDevices?.enumerateDevices
     ) return;
     const mediaElements = [...document.querySelectorAll('audio, video')]
-      .filter((el) => typeof el.setSinkId === 'function');
+      .filter((el) => typeof el.setSinkId === 'function' && el.srcObject?.getAudioTracks?.().length !== 0);
 
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();

@@ -43,6 +43,7 @@ export type {
 export type ReplyBackendQueueMessageOptions = {
   currentInboundContext?: CurrentInboundPromptContext;
   steeringMode?: "all";
+  steeringTiming?: "after-tool";
   isInboundUserMessage?: boolean;
   isInboundUserReply?: boolean;
   allowPendingUserInputAnswer?: false;
@@ -57,6 +58,8 @@ export type ReplyBackendQueueMessageOptions = {
   waitForTranscriptCommit?: boolean;
   queueIdentity?: string;
   abortSignal?: AbortSignal;
+  /** The runtime queued the input in order but has not read it yet. */
+  onInputSubmitted?: () => void;
   onQueueAccepted?: (accepted: boolean) => void;
   onQueueSettled?: () => void;
   onNativeInputCommitted?: (identity: NativeSteerInputIdentity) => void;
@@ -71,6 +74,7 @@ type GuardedQueueMessageOptions = ReplyBackendQueueMessageOptions & {
 
 export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
   requesterToolAuthority?: ReplyToolAuthorityRequester;
+  waitForAutomation?: boolean;
   canAdmit?: () => boolean;
   toolAuthorityPreparation?: ReplyToolAuthorityPreparation & {
     prepareMessage?: () => Promise<string>;
@@ -267,6 +271,7 @@ export type ReplyBackendHandle = {
   readonly supportsUserReplyPromotion?: boolean;
   readonly taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   readonly supportsQueueMessageImages?: boolean;
+  readonly supportsQueueMessageAudio?: boolean;
   readonly supportsTranscriptCommitWait?: boolean;
   readonly supportsCrossProfileSteering?: boolean;
   claimPendingUserInputAnswer?: (

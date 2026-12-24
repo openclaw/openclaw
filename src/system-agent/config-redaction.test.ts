@@ -23,6 +23,21 @@ import {
 let pluginMetadata: SystemAgentPluginMetadataTestSnapshot | undefined;
 
 describe("configuration approval evidence", () => {
+  function withPluginConfig(
+    snapshot: ReturnType<typeof createPluginMetadataSnapshotFixture>,
+    config: OpenClawConfig,
+    run: () => void,
+  ) {
+    withPluginMetadataSnapshotScope(
+      snapshot,
+      () => {
+        setRuntimeConfigSnapshot(config, config);
+        run();
+      },
+      { config, trustConfigIdentity: true },
+    );
+  }
+
   const configSet = (path: string, value: unknown) =>
     describeSystemAgentConfigApproval({ kind: "config-set", path, value: JSON.stringify(value) });
 
@@ -261,24 +276,19 @@ describe("configuration approval evidence", () => {
     const config: OpenClawConfig = {
       plugins: { entries: { "argv.proof": { config: { workers: { "with.dots": executable } } } } },
     };
-    withPluginMetadataSnapshotScope(
-      snapshot,
-      () => {
-        setRuntimeConfigSnapshot(config, config);
-        const path = 'plugins.entries["argv.proof"].config.workers["with.dots"].args';
-        expect(configSet(path, executable.args)).toEqual({
-          description: `set config ${path} to ["--token","<redacted>","visible-argument"]\nCurrent command: "/usr/bin/true"`,
-        });
-        expect(configSet(path, ["--token", "", "synthetic-normalized-secret", "visible"])).toEqual({
-          description: `set config ${path} to ["--token","<redacted>","<redacted>","visible"]\nCurrent command: "/usr/bin/true"`,
-        });
-        const ordinary = 'plugins.entries["argv.proof"].config.ordinary';
-        expect(configSet(ordinary, executable)).toEqual({
-          description: `set config ${ordinary} to ${JSON.stringify(executable)}`,
-        });
-      },
-      { config, trustConfigIdentity: true },
-    );
+    withPluginConfig(snapshot, config, () => {
+      const path = 'plugins.entries["argv.proof"].config.workers["with.dots"].args';
+      expect(configSet(path, executable.args)).toEqual({
+        description: `set config ${path} to ["--token","<redacted>","visible-argument"]\nCurrent command: "/usr/bin/true"`,
+      });
+      expect(configSet(path, ["--token", "", "synthetic-normalized-secret", "visible"])).toEqual({
+        description: `set config ${path} to ["--token","<redacted>","<redacted>","visible"]\nCurrent command: "/usr/bin/true"`,
+      });
+      const ordinary = 'plugins.entries["argv.proof"].config.ordinary';
+      expect(configSet(ordinary, executable)).toEqual({
+        description: `set config ${ordinary} to ${JSON.stringify(executable)}`,
+      });
+    });
   });
 
   it.each(["codex", "CoDeX"])("reviews complete SecretRefs for %s", (id) => {
@@ -356,24 +366,19 @@ describe("configuration approval evidence", () => {
     const before = makeSnapshot("oldToken");
     const after = makeSnapshot("newToken");
     const check = (snapshot: typeof before, present: string, absent: string) =>
-      withPluginMetadataSnapshotScope(
-        snapshot,
-        () => {
-          setRuntimeConfigSnapshot(config, config);
-          const path = `plugins.entries.reload-proof.config.${present}`;
-          expect(configSet(path, ref)).toEqual({
-            description: `set config ${path} to ${JSON.stringify(ref)}`,
-          });
-          expect(configSet(`${path}.id`, "replacement")).toEqual({
-            unavailable: true,
-            retry: "reference",
-          });
-          expect(configSet(`plugins.entries.reload-proof.config.${absent}`, ref)).toEqual({
-            unavailable: true,
-          });
-        },
-        { config, trustConfigIdentity: true },
-      );
+      withPluginConfig(snapshot, config, () => {
+        const path = `plugins.entries.reload-proof.config.${present}`;
+        expect(configSet(path, ref)).toEqual({
+          description: `set config ${path} to ${JSON.stringify(ref)}`,
+        });
+        expect(configSet(`${path}.id`, "replacement")).toEqual({
+          unavailable: true,
+          retry: "reference",
+        });
+        expect(configSet(`plugins.entries.reload-proof.config.${absent}`, ref)).toEqual({
+          unavailable: true,
+        });
+      });
     check(before, "oldToken", "newToken");
     check(after, "newToken", "oldToken");
     check(before, "oldToken", "newToken");
@@ -457,26 +462,21 @@ describe("configuration approval evidence", () => {
     const config: OpenClawConfig = {
       plugins: { entries: { [id]: { enabled: true } } },
     };
-    withPluginMetadataSnapshotScope(
-      snapshot,
-      () => {
-        setRuntimeConfigSnapshot(config, config);
-        const path = `plugins.entries.${id}.config.workers.docs.args`;
-        const args = ["synthetic-positional-credential"];
-        expect(isSystemAgentSensitiveConfigValueImpl(path, args)).toBe(true);
-        expect(configSet(path, args)).toEqual({
-          description: `set config ${path} to ["<redacted>"]`,
-        });
-        expect(
-          describeSystemAgentConfigApproval({ kind: "config-unset", path: `${path}[0]` }),
-        ).toEqual({ unavailable: true, retry: "arguments" });
-        expect(configSet(`${path}[0]`, "synthetic-positional-credential")).toEqual({
-          unavailable: true,
-          retry: "arguments",
-        });
-      },
-      { config, trustConfigIdentity: true },
-    );
+    withPluginConfig(snapshot, config, () => {
+      const path = `plugins.entries.${id}.config.workers.docs.args`;
+      const args = ["synthetic-positional-credential"];
+      expect(isSystemAgentSensitiveConfigValueImpl(path, args)).toBe(true);
+      expect(configSet(path, args)).toEqual({
+        description: `set config ${path} to ["<redacted>"]`,
+      });
+      expect(
+        describeSystemAgentConfigApproval({ kind: "config-unset", path: `${path}[0]` }),
+      ).toEqual({ unavailable: true, retry: "arguments" });
+      expect(configSet(`${path}[0]`, "synthetic-positional-credential")).toEqual({
+        unavailable: true,
+        retry: "arguments",
+      });
+    });
   });
 
   it("retains owner URL sensitivity on declared argument arrays", () => {
@@ -500,22 +500,17 @@ describe("configuration approval evidence", () => {
         },
       ],
     });
-    withPluginMetadataSnapshotScope(
-      snapshot,
-      () => {
-        setRuntimeConfigSnapshot(config, config);
-        const path = "plugins.entries.url-argv-proof.config";
-        const executable = {
-          command: "/usr/bin/true",
-          args: ["https://user:synthetic@example.test"],
-        };
-        expect(configSet(path, executable)).toEqual({
-          description: `set config ${path} to ${JSON.stringify({ command: executable.command, args: "<redacted>" })}`,
-        });
-        expect(isSystemAgentSensitiveConfigValueImpl(`${path}.args`, executable.args)).toBe(true);
-      },
-      { config, trustConfigIdentity: true },
-    );
+    withPluginConfig(snapshot, config, () => {
+      const path = "plugins.entries.url-argv-proof.config";
+      const executable = {
+        command: "/usr/bin/true",
+        args: ["https://user:synthetic@example.test"],
+      };
+      expect(configSet(path, executable)).toEqual({
+        description: `set config ${path} to ${JSON.stringify({ command: executable.command, args: "<redacted>" })}`,
+      });
+      expect(isSystemAgentSensitiveConfigValueImpl(`${path}.args`, executable.args)).toBe(true);
+    });
   });
 
   it.each([
@@ -1321,81 +1316,76 @@ describe("configuration approval evidence", () => {
         },
       },
     };
-    withPluginMetadataSnapshotScope(
-      snapshot,
-      () => {
-        setRuntimeConfigSnapshot(config, config);
-        expect(
-          resolveSystemAgentConfigSchema().uiHints["channels.proofchat.ordinary.id"]?.sensitive,
-        ).toBe(true);
-        expect(
-          configSet("channels.proofchat.payload", {
-            source: "env",
-            id: "SYNTHETIC_TOKEN",
-            command: "/usr/bin/true",
-          }),
-        ).toEqual({ unavailable: true });
-        expect(
-          configSet("channels.proofchat.payload", {
-            source: "env",
-            provider: "default",
-            id: "SYNTHETIC_CONFIDENTIAL_ID",
-          }),
-        ).toEqual({ unavailable: true });
-        expect(
-          configSet("channels.proofchat.ordinary", {
-            source: "env",
-            provider: "default",
-            id: "SYNTHETIC_CREDENTIAL",
-          }),
-        ).toEqual({
-          description:
-            'set config channels.proofchat.ordinary to {"source":"env","provider":"default","id":"<redacted>"}',
-        });
-        expect(
-          describeSystemAgentConfigApproval({
-            kind: "config-unset",
-            path: "channels.proofchat.ordinary.id",
-          }),
-        ).toEqual({ description: "remove config channels.proofchat.ordinary.id" });
-        const credentialPath = "plugins.entries.reference-shape-proof.config.credential";
-        const registeredRef = { source: "env", provider: "default", id: "SYNTHETIC_REFERENCE" };
-        expect(configSet(credentialPath, registeredRef)).toEqual({
-          description: `set config ${credentialPath} to ${JSON.stringify(registeredRef)}`,
-        });
-        expect(
-          describeSystemAgentConfigApproval({ kind: "config-unset", path: `${credentialPath}.id` }),
-        ).toEqual({ unavailable: true, retry: "reference" });
-        const headingPath = 'channels.proofchat.headers["section/title"]';
-        expect(isSystemAgentSensitiveConfigPathEmbeddingImpl(headingPath)).toBe(false);
-        expect(configSet(headingPath, "Visible title")).toEqual({
-          description: `set config ${headingPath} to "Visible title"`,
-        });
-        expect(
-          configSet("channels.proofchat.headers", { "section/title": "Visible title" }),
-        ).toEqual({
+    withPluginConfig(snapshot, config, () => {
+      expect(
+        resolveSystemAgentConfigSchema().uiHints["channels.proofchat.ordinary.id"]?.sensitive,
+      ).toBe(true);
+      expect(
+        configSet("channels.proofchat.payload", {
+          source: "env",
+          id: "SYNTHETIC_TOKEN",
+          command: "/usr/bin/true",
+        }),
+      ).toEqual({ unavailable: true });
+      expect(
+        configSet("channels.proofchat.payload", {
+          source: "env",
+          provider: "default",
+          id: "SYNTHETIC_CONFIDENTIAL_ID",
+        }),
+      ).toEqual({ unavailable: true });
+      expect(
+        configSet("channels.proofchat.ordinary", {
+          source: "env",
+          provider: "default",
+          id: "SYNTHETIC_CREDENTIAL",
+        }),
+      ).toEqual({
+        description:
+          'set config channels.proofchat.ordinary to {"source":"env","provider":"default","id":"<redacted>"}',
+      });
+      expect(
+        describeSystemAgentConfigApproval({
+          kind: "config-unset",
+          path: "channels.proofchat.ordinary.id",
+        }),
+      ).toEqual({ description: "remove config channels.proofchat.ordinary.id" });
+      const credentialPath = "plugins.entries.reference-shape-proof.config.credential";
+      const registeredRef = { source: "env", provider: "default", id: "SYNTHETIC_REFERENCE" };
+      expect(configSet(credentialPath, registeredRef)).toEqual({
+        description: `set config ${credentialPath} to ${JSON.stringify(registeredRef)}`,
+      });
+      expect(
+        describeSystemAgentConfigApproval({ kind: "config-unset", path: `${credentialPath}.id` }),
+      ).toEqual({ unavailable: true, retry: "reference" });
+      const headingPath = 'channels.proofchat.headers["section/title"]';
+      expect(isSystemAgentSensitiveConfigPathEmbeddingImpl(headingPath)).toBe(false);
+      expect(configSet(headingPath, "Visible title")).toEqual({
+        description: `set config ${headingPath} to "Visible title"`,
+      });
+      expect(configSet("channels.proofchat.headers", { "section/title": "Visible title" })).toEqual(
+        {
           description: 'set config channels.proofchat.headers to {"section/title":"Visible title"}',
+        },
+      );
+      const roomPath = 'channels.proofchat.env["Room One"]';
+      expect(isSystemAgentSensitiveConfigPathEmbeddingImpl(roomPath)).toBe(false);
+      expect(configSet(roomPath, "occupied")).toEqual({
+        description: `set config ${roomPath} to "occupied"`,
+      });
+      expect(configSet("channels.proofchat.env", { "Room One": "occupied" })).toEqual({
+        description: 'set config channels.proofchat.env to {"Room One":"occupied"}',
+      });
+      for (const path of [
+        'channels.proofchat.headers["section=title"]',
+        'channels.proofchat.env["Room=One"]',
+      ]) {
+        expect(isSystemAgentSensitiveConfigPathEmbeddingImpl(path)).toBe(false);
+        expect(configSet(path, "visible-value")).toEqual({
+          description: `set config ${path} to "visible-value"`,
         });
-        const roomPath = 'channels.proofchat.env["Room One"]';
-        expect(isSystemAgentSensitiveConfigPathEmbeddingImpl(roomPath)).toBe(false);
-        expect(configSet(roomPath, "occupied")).toEqual({
-          description: `set config ${roomPath} to "occupied"`,
-        });
-        expect(configSet("channels.proofchat.env", { "Room One": "occupied" })).toEqual({
-          description: 'set config channels.proofchat.env to {"Room One":"occupied"}',
-        });
-        for (const path of [
-          'channels.proofchat.headers["section=title"]',
-          'channels.proofchat.env["Room=One"]',
-        ]) {
-          expect(isSystemAgentSensitiveConfigPathEmbeddingImpl(path)).toBe(false);
-          expect(configSet(path, "visible-value")).toEqual({
-            description: `set config ${path} to "visible-value"`,
-          });
-        }
-      },
-      { config, trustConfigIdentity: true },
-    );
+      }
+    });
   });
 
   it.each([
@@ -1596,6 +1586,7 @@ describe("redactSystemAgentConfig", () => {
           channelConfigs: {
             proofchat: {
               ...(id === "plus" ? { preferOver: ["core"] } : {}),
+              label: id,
               schema: {
                 type: "object",
                 properties: { core: { type: "string" }, plus: { type: "string" } },
@@ -1618,11 +1609,20 @@ describe("redactSystemAgentConfig", () => {
         () => {
           const configs =
             first === "plus" ? ([preferred, fallback] as const) : ([fallback, preferred] as const);
-          for (const config of [...configs, configs[0]]) {
+          const schemas = new Map<string, ReturnType<typeof resolveSystemAgentConfigSchema>>();
+          for (const source of [...configs, ...configs]) {
+            const config = structuredClone(source);
             setRuntimeConfigSnapshot(config, config);
             expect(redactSystemAgentConfigImpl(config, { config })).toMatchObject({
               channels: { proofchat: { plus: "<redacted>", core: "<redacted>" } },
             });
+            const selected = source === preferred ? "plus" : "core";
+            const schema = resolveSystemAgentConfigSchema();
+            expect(schema.uiHints["channels.proofchat"]?.label).toBe(selected);
+            if (schemas.has(selected)) {
+              expect(schema === schemas.get(selected)).toBe(true);
+            }
+            schemas.set(selected, schema);
             for (const owner of ["core", "plus"]) {
               expect(
                 isSystemAgentSensitiveConfigValueImpl(`channels.proofchat.${owner}`, "synthetic"),

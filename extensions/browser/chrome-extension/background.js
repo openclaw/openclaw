@@ -1,3 +1,4 @@
+import { registerExtensionOriginBarrier } from "./modules/extension-origin-barrier.js";
 import {
   createNativeBootstrapController,
   discardRetiredCopilotState,
@@ -53,6 +54,7 @@ const tabAccessPolicy = createTabAccessPolicy({
   getGroupColor: async () => (await getConfig()).groupColor,
 });
 const relayDebugger = createRelayDebugger({ policy: tabAccessPolicy, requireAutomationAllowed });
+registerExtensionOriginBarrier({ debuggerOwner: relayDebugger });
 const { attachments, detach: detachDebugger } = relayDebugger;
 const tabAccessReady = (async () => {
   const retiredState = await prepareRetiredCopilotState();
@@ -185,8 +187,9 @@ async function syncTabsToRelay() {
   const accessibleIds = new Set(accessible.map((tab) => tab.id));
   for (const [tabId, generation] of generations) {
     if (!accessibleIds.has(tabId) && attachments.get(tabId) === generation) {
-      void detachDebugger(tabId).catch((error) =>
-        console.warn("Debugger access cleanup failed", error),
+      void detachDebugger(tabId).catch(
+        /** @param {unknown} error */
+        (error) => console.warn("Debugger access cleanup failed", error),
       );
     }
   }
@@ -209,7 +212,9 @@ async function reconcileAccessMode(nextMode, { transitioning = false } = {}) {
     return mode;
   }
   const generations = [...attachments].filter(([, record]) => !record.retired);
-  await Promise.allSettled([...attachments.values()].map((record) => record.pending));
+  await Promise.allSettled(
+    [...attachments.values()].flatMap((record) => (record.pending ? [record.pending] : [])),
+  );
   if (mode === ACCESS_MODE_SELECTED) {
     const selectedIds = new Set(
       (
@@ -294,7 +299,7 @@ function failRelayAuthentication(ws, error) {
     return;
   }
   relayStatusHint =
-    "Relay authentication v2 failed. Update OpenClaw, or re-pair after a relay key rotation.";
+    "The extension couldn’t verify the relay. Update and restart OpenClaw. If you paired manually, paste a new pairing string below and select Pair manually.";
   try {
     closeRelaySocket(
       4001,
@@ -340,7 +345,7 @@ async function connectRelay(isConnectionAllowed = () => true) {
     !relayConnectionsSuspended &&
     connectionGeneration === relayConnectionGeneration &&
     isConnectionAllowed();
-  const { relayUrl, token } = await getConfig();
+  const { relayUrl, token, listener } = await getConfig();
   if (!connectionIsCurrent()) {
     return;
   }
@@ -401,7 +406,8 @@ async function connectRelay(isConnectionAllowed = () => true) {
     ws = openAuthenticatedRelaySocket({
       relayUrl,
       token,
-      isCurrent: (socket) => relayWs === socket,
+      listener,
+      isCurrent: (socket) => connectionIsCurrent() && relayWs === socket,
       onAuthenticated: async (socket) => {
         relayAuthenticatedSocket = socket;
         relayStatusHint = "";
@@ -414,7 +420,7 @@ async function connectRelay(isConnectionAllowed = () => true) {
         void handleRelayCommand(msg);
       },
       onAuthenticationFailure: failRelayAuthentication,
-      onClose: (socket, authenticated) => {
+      onClose: (socket) => {
         retireRelayOwner(owner);
         if (relayWs !== socket) {
           return;
@@ -422,13 +428,9 @@ async function connectRelay(isConnectionAllowed = () => true) {
         clearRelayOpeningDeadline();
         relaySocketOwner = null;
         relayWs = null;
-        if (authenticated) {
-          relayAuthenticatedSocket = null;
-        } else if (!relayStatusHint) {
-          relayStatusHint =
-            "Relay authentication v2 failed. Update OpenClaw, or re-pair after a relay key rotation.";
-        }
-        setBadge("error");
+        relayAuthenticatedSocket = null;
+        relayStatusHint = "OpenClaw is unavailable. Reconnecting automatically.";
+        setBadge("connecting");
         scheduleReconnect();
       },
     });
@@ -456,8 +458,8 @@ function handleRelayOpeningDeadline() {
   try {
     closeRelaySocket(4001, "relay authentication timed out");
   } catch {}
-  setBadge("error");
-  relayStatusHint = "Relay authentication v2 timed out. Make sure OpenClaw is up to date.";
+  setBadge("connecting");
+  relayStatusHint = "OpenClaw didn’t respond. Reconnecting automatically.";
   scheduleReconnect();
 }
 
@@ -495,7 +497,7 @@ async function startAutomation() {
   if (retiredCopilotCustodyBlocked) {
     return;
   }
-  await nativeBootstrap.attempt();
+  await nativeBootstrap.attempt({ refreshExisting: true });
   await connectRelay();
 }
 

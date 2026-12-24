@@ -7,7 +7,9 @@ export type AgentInputRecoveryAdmission = {
   sessions: ReadonlyMap<string, Promise<void>>;
   completion: Promise<void>;
   prioritize?: (sessionKey: string) => void;
-  deferred?: ReadonlyMap<string, () => Promise<void>>;
+  deferred?: ReadonlyMap<string, (() => Promise<void>) & { settled?: Promise<void> }> & {
+    readonly pending?: ReadonlySet<Promise<void>>;
+  };
 };
 
 export type AgentDatabasePreparation = {
@@ -22,6 +24,7 @@ export type AgentDatabasePreparation = {
       signal?: AbortSignal;
       forWrite?: boolean;
       forInput?: boolean;
+      waitForAccess?: boolean;
       sessionKey?: string;
     },
   ): Promise<void> | undefined;
@@ -33,6 +36,7 @@ const preparation = new AsyncContext<() => AgentDatabasePreparation | undefined>
 const inputRecovery = new AsyncContext<{
   owner: AgentDatabasePreparation;
   agentId: string;
+  sessionKey?: string;
   active: boolean;
 }>(Symbol("agentInputRecovery"));
 
@@ -50,6 +54,23 @@ export async function withAgentInputRecovery<T>(
   } finally {
     scope.active = false;
   }
+}
+
+export function continueAgentInputRecovery<T>(
+  sessionKey: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  const current = inputRecovery.getStore();
+  if (!current?.active) {
+    return run();
+  }
+  const scope = { ...current, sessionKey };
+  const completion = inputRecovery.run(scope, run);
+  const release = () => {
+    scope.active = false;
+  };
+  void completion.then(release, release);
+  return completion;
 }
 
 export function withAgentDatabasePreparationContext<T>(
@@ -94,6 +115,7 @@ export function waitForAgentInputAdmission(
     env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
     owner?: AgentDatabasePreparation;
+    rejectWhileAccessUnavailable?: boolean;
   },
 ): Promise<void> | undefined {
   const owner = options.owner ?? preparation.getStore()?.();
@@ -109,6 +131,7 @@ export function waitForAgentInputAdmission(
     return (
       recovery?.active &&
       recovery.owner === owner &&
+      (recovery.sessionKey === undefined || recovery.sessionKey === options.sessionKey) &&
       recovery.agentId === normalizeAgentId(selected)
     );
   };
@@ -119,6 +142,7 @@ export function waitForAgentInputAdmission(
       forWrite: recovering(selected) ? undefined : true,
       sessionKey,
       forInput: !recovering(selected),
+      waitForAccess: !options.rejectWhileAccessUnavailable,
     });
   return (async () => {
     let sessionKey = options.sessionKey;

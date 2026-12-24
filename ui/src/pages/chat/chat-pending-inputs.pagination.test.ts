@@ -30,6 +30,7 @@ import {
 } from "./chat-pending-inputs.ts";
 import { retireDeliveredQueuedUserTurn } from "./chat-send-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { renderChatView } from "./chat-view.test-helpers.ts";
 import {
@@ -227,11 +228,7 @@ describe("server-owned pending input pagination", () => {
     async ({ delivery, order }) => {
       const navigation = createDeferred<unknown>();
       const refresh = createDeferred<unknown>();
-      const canonical = {
-        role: "user",
-        content: "Canonical",
-        __openclaw: { id: "canonical", seq: 1 },
-      };
+      const canonical = untimedMessage("user", "Canonical", { id: "canonical", seq: 1 });
       const latestPage: ChatPendingInputsPage = {
         items: [
           queuedInput("latest-input", input.acceptedAt, "pending:latest-input", "latest-run"),
@@ -459,9 +456,13 @@ describe("server-owned pending input pagination", () => {
 
     expectPage(host, olderPage, 2);
     expect(getChatPendingInputs(host)?.error).toContain("Could not load latest messages");
+    const view = renderChatView({ historyState: host, sessionKey });
+    const error = "Could not load latest messages";
     expect(
-      renderChatView({ historyState: host, sessionKey }).querySelector(".chat-footer")?.textContent,
-    ).toContain("Could not load latest messages");
+      view.querySelector(".chat-conversation-notices .chat-pending-inputs[role=status]")
+        ?.textContent,
+    ).toContain(error);
+    expect(view.querySelector(".chat-footer")?.textContent).not.toContain(error);
     expect(host.request).toHaveBeenCalledTimes(2);
   });
 });

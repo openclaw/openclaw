@@ -29,25 +29,39 @@ function formatUsageTokens(n: number): string {
   return formatCompactTokenCount(n, { thousandsSuffix: "K", trimTrailingZero: false });
 }
 
-function formatUsageCost(n: number, decimals: 2 | 4 | 6 = 2): string {
-  return formatUsd(n, decimals);
-}
-
 export function unpricedCostLabel(cost: number, missingCostEntries: number): string | undefined {
   return cost === 0 && missingCostEntries > 0 ? t("usage.overview.unpriced") : undefined;
 }
 
 function formatHeadlineCost(totals: UsageTotals): string {
   return (
-    unpricedCostLabel(totals.totalCost, totals.missingCostEntries) ??
-    formatUsageCost(totals.totalCost)
+    unpricedCostLabel(totals.totalCost, totals.missingCostEntries) ?? formatUsd(totals.totalCost)
   );
+}
+
+/** Labels a cost whose total can leave out usage that has no price. */
+export function formatPartialCost(cost: number, partial: boolean): string {
+  if (!partial) {
+    return formatUsd(cost);
+  }
+  return cost > 0
+    ? `${formatAnalysisCost(cost)} (${t("usage.partialShort")})`
+    : t("usage.overview.unpriced");
+}
+
+/** Formats a recorded total, marking usage whose price is missing. */
+export function formatTotalCost(
+  totals: Pick<UsageTotals, "totalCost" | "missingCostEntries">,
+): string {
+  return totals.missingCostEntries > 0
+    ? formatPartialCost(totals.totalCost, true)
+    : formatAnalysisCost(totals.totalCost);
 }
 
 export function formatAnalysisCost(value: number): string {
   const magnitude = Math.abs(value);
   const decimals = magnitude === 0 || magnitude >= 0.01 ? 2 : magnitude >= 0.0001 ? 4 : 6;
-  return formatUsageCost(value, decimals);
+  return formatUsd(value, decimals);
 }
 
 function formatHourLabel(hour: number): string {
@@ -140,7 +154,6 @@ export type { UsageInsightStats };
 export {
   buildPeakErrorHours,
   charsToTokens,
-  formatUsageCost,
   formatDayLabel,
   formatFullDate,
   formatHeadlineCost,

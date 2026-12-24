@@ -35,9 +35,12 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
 
 ## Apply the right operation
 
-- **Claim or explicit relationship correction:** call `knowledge_correct` with
-  the exact ID, observed `expectedRevision` and `expectedHash`, reason, observed
-  vault UUID and ontology fingerprint. For a plain source statement from the current user, pass `replacement: {kind: "claim", userExcerpt: "..."}` with their
+- **Claim or explicit relationship correction:** find the active record with
+  `knowledge_grep`. Call `knowledge_correct` with a fresh `requestId`, a reason
+  and the selected hit's `correctionRef` copied unchanged. Omit the ID and
+  expected fields when using this reference. If using explicit fields, supply
+  the exact ID, observed `expectedRevision`, `expectedHash`, vault UUID and
+  ontology fingerprint together. For a plain source statement from the current user, pass `replacement: {kind: "claim", userExcerpt: "..."}` with their
   exact new statement (up to 500 characters). Keep its original capitalization,
   including the first letter of a passage copied mid-sentence. Knowledge verifies
   the quotation, saves it as the replacement body and evidence, and keeps the

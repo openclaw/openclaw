@@ -80,6 +80,22 @@ it("keeps terminal cached input without publishing a per-call context size", () 
   expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBe(12);
 });
 
+it("keeps native cache gaps through refinement of the last inclusive input", () => {
+  const output = parse(start, complete(10, 2), start, complete(9, 1), {
+    type: "result",
+    result: "done",
+    usage: { input_tokens: 10, cached_input_tokens: 8, output_tokens: 2 },
+  });
+  expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBe(24);
+  expect(resolveCliTranscriptUsage(output.usage, output.diagnosticUsage)).toMatchObject({
+    input: 12,
+    cacheRead: 8,
+    output: 4,
+    cacheUnmeasuredInput: 10,
+    contextUsage: { state: "unavailable" },
+  });
+});
+
 it("refines only the latest native turn without losing earlier measured spend", () => {
   const output = parse(start, complete(10, 2), start, complete(2, 1), {
     type: "result",

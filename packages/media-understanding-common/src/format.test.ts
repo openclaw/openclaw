@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatAudioTranscriptForDisplay,
   formatAudioTranscripts,
   formatDecisionSummary,
   formatMediaUnderstandingBody,
@@ -142,4 +143,11 @@ it.each([
   [{ provider: " ", model: "whisper-1" }, undefined],
 ])("labels %j as %s", (decision, label) => {
   expect(formatModelDecisionLabel(decision)).toBe(label);
+});
+
+it("preserves only the caption when the recording is silent", () => {
+  expect(formatAudioTranscriptForDisplay({ caption: "    Keep this\n", transcript: "  " })).toBe(
+    "    Keep this\n",
+  );
+  expect(formatAudioTranscriptForDisplay({ transcript: "" })).toBe("");
 });

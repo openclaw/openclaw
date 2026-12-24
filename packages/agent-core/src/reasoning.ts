@@ -8,7 +8,7 @@ import {
 import type { ThinkingLevel } from "./types.js";
 
 export function resolveAgentReasoningOption(
-  model: Model,
+  model: Pick<Model, "id" | "api" | "params" | "thinkingLevelMap">,
   thinkingLevel: ThinkingLevel,
 ): SimpleStreamOptions["reasoning"] {
   if (thinkingLevel !== "off") {

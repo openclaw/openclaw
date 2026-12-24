@@ -1,15 +1,13 @@
 import { Buffer } from "node:buffer";
 import { convertToLlm } from "openclaw/plugin-sdk/agent-core";
-import {
-  isTranscriptOnlyOpenClawAssistantMessage,
-  type AgentMessage,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   hasPersistedMedia,
   MEDIA_ONLY_USER_TEXT,
 } from "openclaw/plugin-sdk/codex-session-transcript-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { createCodexModelHistoryProjector } from "./codex-model-history.js";
 import { isCodexDurableCustomMessage } from "./context-engine-projection.js";
 import { CodexHistoryRejection } from "./history-rejection.js";
 import type { JsonValue } from "./protocol.js";
@@ -198,6 +196,7 @@ class HistoryProjection {
       throw new CodexHistoryRejection("invalid_content");
     }
     const isError = isErrorValue === true;
+    const maxResultBytes = this.oversized === "reject" ? MAX_PROJECTION_BYTES : MAX_TEXT_BYTES;
     const parts: string[] = [];
     let bytes = 0;
     for (const value of message.content) {
@@ -214,6 +213,7 @@ class HistoryProjection {
         }
         text = this.readBoundedText(
           value.type === "text" ? value.text : (value.content ?? value.text),
+          maxResultBytes,
         );
       }
       if (!text) {
@@ -221,7 +221,7 @@ class HistoryProjection {
       }
       if (!this.omitted) {
         bytes += Buffer.byteLength(text, "utf8") + (parts.length > 0 ? 1 : 0);
-        if (bytes > MAX_TEXT_BYTES) {
+        if (bytes > maxResultBytes) {
           this.exceedLimit("field_limit");
         }
       }
@@ -238,20 +238,12 @@ class HistoryProjection {
     const resultText =
       parts.join("\n") ||
       (isError ? "Tool failed without textual output." : "Tool completed without textual output.");
-    const output = this.requireBoundedText(
-      isError ? `${TOOL_ERROR_STATUS_PREFIX}${resultText}` : resultText,
-      isError
-        ? MAX_TEXT_BYTES + Buffer.byteLength(TOOL_ERROR_STATUS_PREFIX, "utf8")
-        : MAX_TEXT_BYTES,
-    );
+    const output = isError ? `${TOOL_ERROR_STATUS_PREFIX}${resultText}` : resultText;
     this.recordResult(id, name);
     this.appendItem({ type: "function_call_output", call_id: responsesCallId(id), output });
   }
 
   append(message: AgentMessage): void {
-    if (isTranscriptOnlyOpenClawAssistantMessage(message)) {
-      return;
-    }
     if (message.role === "user") {
       this.projectUserMessage(message);
     } else if (message.role === "assistant") {
@@ -328,9 +320,11 @@ export function projectSettledCodexMessages(
   seenCallIds = new Set<string>(),
 ): JsonValue[] {
   const projection = new HistoryProjection(seenCallIds, "reject");
+  const visible = createCodexModelHistoryProjector((message) => projection.append(message));
   for (const message of messages) {
-    projection.append(message);
+    visible.push(message);
   }
+  visible.finish();
   projection.finish();
   if (projection.completedResults === 0) {
     throw new CodexHistoryRejection("incomplete_pairing");

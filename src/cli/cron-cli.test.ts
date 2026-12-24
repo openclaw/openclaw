@@ -550,6 +550,27 @@ it("creates a one-shot webhook system event with an explicit keep policy", async
   expect(defaultRuntime.error).not.toHaveBeenCalled();
 });
 
+it("leaves main messages without delivery unless requested", async () => {
+  const job = await namedAdd("--session", "main", "--message", "report");
+  expect(job.delivery).toBeUndefined();
+});
+
+it.each([
+  ["announce", []],
+  ["none", ["--no-deliver"]],
+  ["webhook", ["--webhook", "https://example.invalid/hook"]],
+] as const)("uses %s for best-effort main messages with %j", async (mode, args) => {
+  const job = await namedAdd(
+    "--session",
+    "main",
+    "--message",
+    "report",
+    "--best-effort-deliver",
+    ...args,
+  );
+  expect(job.delivery).toEqual(expect.objectContaining({ mode, bestEffort: true }));
+});
+
 it("creates exact system events with a tool allowlist", async () => {
   expect(
     await namedAdd("--system-event", "tick", "--exact", "--tools", "read,write"),
@@ -852,6 +873,11 @@ it.each([
     "require an agentTurn job or a non-main command or script job with delivery",
   ],
   [[...AGENT_ADD, "--thread-id", "topic-42"], "--thread-id must be a positive integer"],
+  [[...AGENT_ADD, "--agent", "客服"], "openclaw agents list"],
+  [[...AGENT_ADD, "--agent", "   "], "--agent must not be blank"],
+  [[...EDIT, "--agent", "support 客服"], "openclaw agents list"],
+  [[...EDIT, "--agent", "客服"], "openclaw agents list"],
+  [["automations", "list", "--agent", "客服"], "openclaw agents list"],
   [["cron", "list", "--agent", "   "], "--agent must not be blank"],
   [["cron", "runs", "--id", "job-1", "--run-id", "   "], "--run-id must not be blank"],
   [

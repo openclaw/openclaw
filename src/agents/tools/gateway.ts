@@ -5,6 +5,7 @@ import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY } from "../../../packages/gateway-protocol/src/system-run-execution-context.js";
 import { getRuntimeConfig, resolveGatewayPort } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -533,6 +534,7 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     signal: extra?.signal,
     expectFinal: extra?.expectFinal,
     onHelloOk: extra?.onHelloOk,
+    ...(method === "computer.status" ? { caps: [GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS] } : {}),
     requiredCapabilities:
       (nodeInvoke?.command === "system.run" || nodeInvoke?.command === "system.run.prepare") &&
       asNullableRecord(nodeInvoke.params)?.executionContext !== undefined

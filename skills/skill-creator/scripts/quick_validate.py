@@ -69,7 +69,7 @@ def _parse_simple_frontmatter(frontmatter_text: str) -> Optional[dict[str, str]]
         if ":" not in stripped:
             return None
         key, value = stripped.split(":", 1)
-        key = key.strip()
+        key = re.sub(r"""^(["'])([a-z][a-z-]*)\1$""", r"\2", key.strip())
         value = _strip_scalar_comment(value.strip())
         if not key:
             return None
@@ -192,7 +192,7 @@ def validate_skill(skill_path):
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        print("Usage: python quick_validate.py <skill_directory>")
+        print("Pass exactly one skill directory to validate.")
         sys.exit(1)
 
     valid, message = validate_skill(sys.argv[1])

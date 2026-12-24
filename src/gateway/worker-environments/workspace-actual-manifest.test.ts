@@ -7,7 +7,9 @@ import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { observeSettlement } from "../../agents/promise-settlement.test-support.js";
+import { getWorkerComputeCapacity } from "../../infra/worker-task-capacity.js";
 import {
   readActualWorkspaceManifestImpl,
   readWorkspaceFileContentsWithLimit,
@@ -18,6 +20,21 @@ import { withWorkspaceHashMemo, workspaceStatIdentity } from "./workspace-hash-m
 import { MAX_WORKSPACE_INVENTORY_TOTAL_BYTES } from "./workspace-inventory-limits.js";
 import { sha256, workspaceFile } from "./workspace-manifest-fixtures.test-support.js";
 import { writeWorkspaceFiles } from "./workspace-sync-scripts.test-support.js";
+
+const mockState = vi.hoisted(() => ({
+  sha256FileCalls: 0,
+}));
+
+vi.mock("../../infra/directory-durability.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../infra/directory-durability.js")>();
+  return {
+    ...actual,
+    sha256File: (...args: Parameters<typeof actual.sha256File>) => {
+      mockState.sha256FileCalls += 1;
+      return actual.sha256File(...args);
+    },
+  };
+});
 
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
@@ -85,8 +102,7 @@ it.each(["before traversal", "during traversal", "root resolution", "safe-root s
     const { root, capture } = await inventoryFixture();
     const controller = new AbortController();
     const reason = new Error("empty inventory aborted");
-    const entered = createDeferred();
-    const gate = createDeferred();
+    const enteredGate = createEnteredGate();
     const setupFailure = phase === "root resolution" || phase === "safe-root setup";
     if (setupFailure) {
       const realpath = fs.realpath.bind(fs);
@@ -95,21 +111,19 @@ it.each(["before traversal", "during traversal", "root resolution", "safe-root s
           return await realpath(...args);
         }
         const resolved = phase === "safe-root setup" ? await realpath(...args) : undefined;
-        entered.resolve();
-        await gate.promise;
+        await enteredGate.hold();
         return resolved ?? (await realpath(...args));
       });
     }
     const opendir = fs.opendir.bind(fs);
     const opened = vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
       const directory = await opendir(...args);
-      entered.resolve();
-      await gate.promise;
+      await enteredGate.hold();
       return directory;
     });
     if (phase === "before traversal") {
       controller.abort(reason);
-      gate.resolve();
+      enteredGate.release();
     }
     const scan = capture({
       signal: controller.signal,
@@ -118,17 +132,17 @@ it.each(["before traversal", "during traversal", "root resolution", "safe-root s
     const rejected = expect(scan).rejects.toBe(reason);
     try {
       if (phase !== "before traversal") {
-        await entered.promise;
+        await enteredGate.entered;
         controller.abort(reason);
         if (setupFailure) {
           await fs.rmdir(root);
         }
-        gate.resolve();
+        enteredGate.release();
       }
       await rejected;
       expect(opened).toHaveBeenCalledTimes(phase === "during traversal" ? 1 : 0);
     } finally {
-      gate.resolve();
+      enteredGate.release();
       await Promise.allSettled([scan, rejected]);
     }
   },
@@ -319,8 +333,7 @@ it("stops an admitted directory enumeration on caller cancellation", async () =>
   );
   const controller = new AbortController();
   const reason = new Error("directory scan aborted");
-  const entered = createDeferred();
-  const gate = createDeferred();
+  const enteredGate = createEnteredGate();
   const opendir = fs.opendir.bind(fs);
   let visited = 0;
   let closed = false;
@@ -332,8 +345,7 @@ it("stops an admitted directory enumeration on caller cancellation", async () =>
         try {
           for await (const entry of iterate()) {
             visited++;
-            entered.resolve();
-            await gate.promise;
+            await enteredGate.hold();
             yield entry;
           }
         } finally {
@@ -350,14 +362,14 @@ it("stops an admitted directory enumeration on caller cancellation", async () =>
   });
   const rejected = expect(scan).rejects.toBe(reason);
   try {
-    await entered.promise;
+    await enteredGate.entered;
     controller.abort(reason);
-    gate.resolve();
+    enteredGate.release();
     await rejected;
     expect(visited).toBe(1);
     expect(closed).toBe(true);
   } finally {
-    gate.resolve();
+    enteredGate.release();
     await Promise.allSettled([scan, rejected]);
   }
 });
@@ -564,3 +576,224 @@ it.each(["inventory", "fixed limit", "captured contents"] as const)(
     }
   },
 );
+
+it("hashes large inventories across parallel workers with exact digests, modes, and memo reuse", async () => {
+  const root = await fs.realpath(tempDirs.make("workspace-parallel-hash-"));
+  const fileCount = 300;
+  const expected = new Map<string, { sha256: string; mode: number; size: number }>();
+  for (let index = 0; index < fileCount; index++) {
+    const dir = path.join(root, `dir-${index % 10}`);
+    await fs.mkdir(dir, { recursive: true });
+    const relative = `dir-${index % 10}/file-${index}.txt`;
+    const content = `payload-${index}-${"x".repeat(index % 37)}\n`;
+    const fullPath = path.join(root, relative);
+    await fs.writeFile(fullPath, content);
+    const executable = index % 50 === 0;
+    if (executable) {
+      await fs.chmod(fullPath, 0o755);
+    }
+    expected.set(relative, {
+      sha256: createHash("sha256").update(content).digest("hex"),
+      mode: process.platform === "win32" ? 0o644 : executable ? 0o755 : 0o644,
+      size: Buffer.byteLength(content),
+    });
+  }
+  const realNow = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(realNow + 10_000);
+  const openSpy = vi.spyOn(fs, "open");
+  const memo = new Map<string, string>();
+  const firstMetrics = { contentHashCount: 0, memoHitCount: 0 };
+  const firstEntries = new Map<string, { sha256: string; mode: number; size: number }>();
+  await withWorkspaceHashMemo(
+    memo,
+    () =>
+      scanActualWorkspaceManifest({
+        root,
+        baseCommit: null,
+        onEntry(entry) {
+          if (entry.type === "file") {
+            firstEntries.set(entry.path, {
+              sha256: entry.sha256,
+              mode: entry.mode,
+              size: entry.size,
+            });
+          }
+        },
+      }),
+    firstMetrics,
+  );
+  const computeLimit = getWorkerComputeCapacity().getSnapshot().limit;
+  if (process.platform !== "win32" && computeLimit >= 2) {
+    expect(openSpy).not.toHaveBeenCalled();
+  }
+  expect(firstEntries).toEqual(expected);
+  expect(firstMetrics).toEqual({ contentHashCount: fileCount, memoHitCount: 0 });
+  expect(memo.size).toBe(fileCount);
+
+  const secondMetrics = { contentHashCount: 0, memoHitCount: 0 };
+  const secondEntries = new Map<string, { sha256: string; mode: number; size: number }>();
+  await withWorkspaceHashMemo(
+    memo,
+    () =>
+      scanActualWorkspaceManifest({
+        root,
+        baseCommit: null,
+        onEntry(entry) {
+          if (entry.type === "file") {
+            secondEntries.set(entry.path, {
+              sha256: entry.sha256,
+              mode: entry.mode,
+              size: entry.size,
+            });
+          }
+        },
+      }),
+    secondMetrics,
+  );
+  expect(secondEntries).toEqual(expected);
+  expect(secondMetrics).toEqual({ contentHashCount: 0, memoHitCount: fileCount });
+
+  // checkFileDigest stops early on the first mismatch instead of hashing all 300 files in workers
+  const earlyStopMetrics = { contentHashCount: 0, memoHitCount: 0 };
+  await expect(
+    withWorkspaceHashMemo(
+      new Map(),
+      () =>
+        readActualWorkspaceManifestImpl({
+          root,
+          baseCommit: null,
+          checkFileDigest() {
+            throw new Error("digest mismatch");
+          },
+        }),
+      earlyStopMetrics,
+    ),
+  ).rejects.toThrow("digest mismatch");
+  expect(earlyStopMetrics.contentHashCount).toBeLessThan(20);
+
+  // hard-linked files reuse the first computed digest within the same scan
+  const linkRoot = await fs.realpath(tempDirs.make("workspace-parallel-hardlink-"));
+  const sharedContent = "shared-hardlink-payload\n";
+  const baseFile = path.join(linkRoot, "base.txt");
+  await fs.writeFile(baseFile, sharedContent);
+  for (let index = 0; index < 299; index++) {
+    await fs.link(baseFile, path.join(linkRoot, `link-${index}.txt`));
+  }
+  const linkMetrics = { contentHashCount: 0, memoHitCount: 0 };
+  const linkEntries = new Map<string, string>();
+  await withWorkspaceHashMemo(
+    new Map(),
+    () =>
+      scanActualWorkspaceManifest({
+        root: linkRoot,
+        baseCommit: null,
+        onEntry(entry) {
+          if (entry.type === "file") {
+            linkEntries.set(entry.path, entry.sha256);
+          }
+        },
+      }),
+    linkMetrics,
+  );
+  expect(linkEntries.size).toBe(300);
+  expect(linkMetrics).toEqual({ contentHashCount: 1, memoHitCount: 299 });
+
+  // falls back to in-thread hashing when the shared compute budget is saturated
+  // without requesting checkpoints from active cooperative permits
+  const capacity = getWorkerComputeCapacity();
+  const checkpoint = vi.fn(() => true);
+  const heldPermits = Array.from({ length: computeLimit }, () =>
+    capacity.acquire(() => {}, checkpoint),
+  );
+  try {
+    const inThreadOpenSpy = vi.spyOn(fs, "open");
+    inThreadOpenSpy.mockClear();
+    const saturatedEntries = new Map<string, { sha256: string; mode: number; size: number }>();
+    await scanActualWorkspaceManifest({
+      root,
+      baseCommit: null,
+      onEntry(entry) {
+        if (entry.type === "file") {
+          saturatedEntries.set(entry.path, {
+            sha256: entry.sha256,
+            mode: entry.mode,
+            size: entry.size,
+          });
+        }
+      },
+    });
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(inThreadOpenSpy).toHaveBeenCalledTimes(fileCount);
+    expect(saturatedEntries).toEqual(expected);
+  } finally {
+    for (const permit of heldPermits) {
+      if (permit) {
+        capacity.release(permit);
+      }
+    }
+  }
+
+  // propagates a shard read failure instead of returning a partial inventory
+  const missingTarget = path.join(root, "dir-5/file-155.txt");
+  await expect(
+    scanActualWorkspaceManifest({
+      root,
+      baseCommit: null,
+      checkDiscoveredCount() {
+        fsSync.unlinkSync(missingTarget);
+      },
+      onEntry() {},
+    }),
+  ).rejects.toThrow(/ENOENT/u);
+
+  // preserves WorkspaceInventoryByteLimitError when sibling shards are mid-read
+  const overLimitRoot = await fs.realpath(tempDirs.make("workspace-parallel-limit-"));
+  for (let index = 0; index < 260; index++) {
+    const relative = `f-${String(index).padStart(3, "0")}.bin`;
+    const fullPath = path.join(overLimitRoot, relative);
+    if (index % 65 === 0) {
+      await fs.writeFile(fullPath, "");
+      await fs.truncate(fullPath, 1_200_000_000);
+    } else {
+      await fs.writeFile(fullPath, "ok\n");
+    }
+  }
+  await expect(
+    scanActualWorkspaceManifest({
+      root: overLimitRoot,
+      baseCommit: null,
+      onEntry() {},
+    }),
+  ).rejects.toThrow("eligible byte limit");
+  expect(capacity.getSnapshot().active).toBe(0);
+});
+
+it("deduplicates reusable hard links without a caller hash memo", async () => {
+  const linkRoot = await fs.realpath(tempDirs.make("workspace-hardlink-no-memo-"));
+  const sharedContent = "shared-hardlink-no-memo\n";
+  const expectedSha = createHash("sha256").update(sharedContent).digest("hex");
+  const baseFile = path.join(linkRoot, "base.txt");
+  await fs.writeFile(baseFile, sharedContent);
+  for (let index = 0; index < 299; index++) {
+    await fs.link(baseFile, path.join(linkRoot, `link-${index}.txt`));
+  }
+  const realNow = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(realNow + 10_000);
+  const openSpy = vi.spyOn(fs, "open");
+  mockState.sha256FileCalls = 0;
+  const entries = new Map<string, string>();
+  await scanActualWorkspaceManifest({
+    root: linkRoot,
+    baseCommit: null,
+    onEntry(entry) {
+      if (entry.type === "file") {
+        entries.set(entry.path, entry.sha256);
+      }
+    },
+  });
+  expect(entries.size).toBe(300);
+  expect([...entries.values()].every((digest) => digest === expectedSha)).toBe(true);
+  // Only 1 unique file inode is hashed; all 300 paths are still opened and verified in-thread.
+  expect(openSpy).toHaveBeenCalledTimes(300);
+  expect(mockState.sha256FileCalls).toBe(1);
+});

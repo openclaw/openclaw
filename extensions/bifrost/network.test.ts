@@ -45,20 +45,19 @@ function runNonInteractive({
 const requests: Array<{ path: string; headers: IncomingHttpHeaders }> = [];
 let baseUrl: string;
 let claim: Awaited<ReturnType<typeof acquireTestPortBlock>>;
+let modelsPayload: { data: Array<Record<string, unknown>> } = {
+  data: [
+    { id: "first-voice", architecture: { output_modalities: ["audio"] } },
+    { id: MODEL_ID, context_window: 32768, architecture: { output_modalities: ["text"] } },
+    { id: "unclassified" },
+  ],
+};
 const server = createServer((req, res) => {
   req.resume();
   requests.push({ path: req.url ?? "", headers: { ...req.headers } });
   res.setHeader("Content-Type", "application/json");
   if (req.url === "/v1/models") {
-    res.end(
-      JSON.stringify({
-        data: [
-          { id: "first-voice", architecture: { output_modalities: ["audio"] } },
-          { id: MODEL_ID, context_window: 32768, architecture: { output_modalities: ["text"] } },
-          { id: "unclassified" },
-        ],
-      }),
-    );
+    res.end(JSON.stringify(modelsPayload));
     return;
   }
   res.writeHead(404).end(JSON.stringify({ error: "Unknown fixture endpoint" }));
@@ -111,6 +110,13 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   requests.length = 0;
+  modelsPayload = {
+    data: [
+      { id: "first-voice", architecture: { output_modalities: ["audio"] } },
+      { id: MODEL_ID, context_window: 32768, architecture: { output_modalities: ["text"] } },
+      { id: "unclassified" },
+    ],
+  };
 });
 afterAll(async () => {
   server.closeAllConnections();
@@ -235,3 +241,49 @@ it.each([
     expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
   },
 );
+
+it("refreshes sparse configured models with live audio grants and order-independent denials", async () => {
+  const sparseConfigured = [
+    { id: "sparse-audio", name: "Sparse Audio" },
+    { id: "sparse-denied", name: "Sparse Denied" },
+    { id: "sparse-plain", name: "Sparse Plain" },
+  ] as unknown as NonNullable<NonNullable<OpenClawConfig["models"]>["providers"]>[string]["models"];
+
+  for (const deniedRows of [
+    [
+      { id: "sparse-denied", input_modalities: ["text", "audio"] },
+      { id: "sparse-denied", capabilities: { audio_input: { supported: false } } },
+    ],
+    [
+      { id: "sparse-denied", capabilities: { audio_input: { supported: false } } },
+      { id: "sparse-denied", input_modalities: ["text", "audio"] },
+    ],
+  ]) {
+    modelsPayload = {
+      data: [
+        { id: "sparse-audio", input_modalities: ["text", "audio"] },
+        ...deniedRows,
+        { id: "sparse-plain" },
+        { id: MODEL_ID, context_window: 32768, architecture: { output_modalities: ["text"] } },
+      ],
+    };
+    const refreshed = await provider.catalog?.run({
+      config: providerConfig({
+        auth: "none",
+        models: sparseConfigured,
+      }),
+      env: {},
+      resolveProviderApiKey: () => ({ apiKey: undefined }),
+      resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+    });
+    const models = refreshed && "provider" in refreshed ? (refreshed.provider.models ?? []) : [];
+    const byId = new Map(models.map((model) => [model.id, model]));
+    expect(byId.get("sparse-audio")?.input).toEqual(["text", "audio"]);
+    expect(byId.get("sparse-audio")?.inference).toBeUndefined();
+    expect(byId.get("sparse-denied")?.input).toBeUndefined();
+    expect(byId.get("sparse-denied")?.inference).toEqual({ chat: true, audioInput: false });
+    expect(byId.get("sparse-plain")?.input).toBeUndefined();
+    expect(byId.get("sparse-plain")?.inference).toBeUndefined();
+    expect(byId.get(MODEL_ID)?.contextWindow).toBe(32768);
+  }
+});
