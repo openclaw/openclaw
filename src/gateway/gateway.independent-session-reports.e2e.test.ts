@@ -826,7 +826,7 @@ it("skips automatic subagent settlement for async follow-ups to independent sess
       }
       if (prompt.includes(`${marker}_TASK_1`)) {
         completedTasks.push("task1");
-        return { text: "NO_REPLY" };
+        return { text: independent ? "NO_REPLY" : `${marker}_DONE_1` };
       }
       if (prompt.includes(`${marker}_TASK_2`)) {
         completedTasks.push("task2");
