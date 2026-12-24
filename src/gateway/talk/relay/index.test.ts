@@ -1662,6 +1662,7 @@ describe("talk realtime gateway relay", () => {
     ["stop", "held", []],
     ["native follow-up", "held", ["forty-two", "Original task complete"]],
     ["reconnect", "offline", ["forty-two", "Original task complete"]],
+    ["transport reconnect", "offline", ["forty-two", "Original task complete"]],
     ["resume pending request", "resume", ["forty-two", "Original task complete"]],
     ["stop during reconnect", "offline", []],
     ["rejected reply", "idle", ["Original task complete"]],
@@ -1722,7 +1723,11 @@ describe("talk realtime gateway relay", () => {
     const cancellation = stopped ? fixture.cancel("user") : undefined;
     if (reconnect) {
       fixture.bridge.isConnected.mockReturnValue(true);
-      request?.onReady?.();
+      if (mode === "transport reconnect") {
+        request?.onEvent?.({ direction: "client", type: "session.reconnect.ready" });
+      } else {
+        request?.onReady?.();
+      }
       await vi.advanceTimersByTimeAsync(0);
     }
     if (stopped) {
