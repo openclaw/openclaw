@@ -12,10 +12,12 @@ import {
 import { resolveExplicitAgentSessionKey } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { emitDiagnosticEvent } from "../../infra/diagnostic-events.js";
-import { isPendingChatRecovery } from "../../infra/operator-authority-error.js";
 import { resolveAgentExplicitRecipientSession } from "../../infra/outbound/agent-delivery.js";
 import { classifySessionKeyShape } from "../../routing/session-key.js";
-import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
+import {
+  waitForAgentDatabaseWriteAdmission,
+  waitForAgentInputAdmission,
+} from "../../state/agent-database-preparation-context.js";
 import {
   isDeliverableMessageChannel,
   normalizeMessageChannel,
@@ -169,20 +171,12 @@ export async function prepareAgentRequestRouting(params: {
   let loaded: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>> | undefined;
   if (requestedSessionKey) {
     params.reserveDedupe(requestedSessionKey, agentId);
-    let recoveryPending: Error | undefined;
     try {
-      if (agentId) {
-        await waitForAgentInputAdmission(agentId, {
-          cfg: params.cfg,
-          sessionKey: requestedSessionKey,
+      const owner = params.context.resolveGatewayContext?.()?.agentDatabaseStartup;
+      if (agentId && owner?.hasPendingAgents) {
+        await waitForAgentDatabaseWriteAdmission(agentId, {
+          owner,
           signal: params.admissionSignal,
-          owner: params.context.resolveGatewayContext?.()?.agentDatabaseStartup,
-          rejectWhileAccessUnavailable: true,
-        })?.catch((error: unknown) => {
-          if (!(error instanceof Error) || !isPendingChatRecovery(error)) {
-            throw error;
-          }
-          recoveryPending = error;
         });
       }
       loaded = await loadGatewaySessionEntryReadOnlyInWorker({
@@ -193,14 +187,22 @@ export async function prepareAgentRequestRouting(params: {
         excludeInternalEffects: true,
         assertActive: params.assertCurrent,
       });
-      if (recoveryPending) {
+      if (owner?.hasPendingAgents) {
         const refusal = await params.authorizeSession(loaded);
         if (refusal) {
           params.clearDedupe();
           params.respond(false, undefined, refusal);
           return undefined;
         }
-        throw recoveryPending;
+        params.assertCurrent?.();
+        await waitForAgentInputAdmission(loaded.agentId, {
+          cfg: params.cfg,
+          sessionKey: loaded.canonicalKey,
+          signal: params.admissionSignal,
+          owner,
+          rejectWhileAccessUnavailable: true,
+        });
+        params.assertCurrent?.();
       }
       const unavailable = respondUnavailableAgentSession({
         loaded,

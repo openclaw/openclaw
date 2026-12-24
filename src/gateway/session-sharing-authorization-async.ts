@@ -19,10 +19,12 @@ import {
 } from "../config/sessions/session-source-authority.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
-import { isPendingChatRecovery } from "../infra/operator-authority-error.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
-import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
+import {
+  waitForAgentDatabaseWriteAdmission,
+  waitForAgentInputAdmission,
+} from "../state/agent-database-preparation-context.js";
 import {
   isUserProfileCatalogReady,
   prepareUserProfileCatalog,
@@ -464,6 +466,8 @@ export async function resolveSessionMutationAuthorizationAsync({
     chatParams?.intent === undefined &&
     chatMessage?.ok === true &&
     isAbortRequestText(chatMessage.message);
+  const chatStartup =
+    params.method === "chat.send" && !stopCommand ? params.context.agentDatabaseStartup : undefined;
   using phases = observeDiagnosticsTimelinePhases("sessionAuthority.profiles");
   const preparedProfiles = await prepareSessionSharingProfiles(params.client);
   preparationSignal?.throwIfAborted();
@@ -526,17 +530,10 @@ export async function resolveSessionMutationAuthorizationAsync({
         release();
         return { error: input.error };
       }
-      if (params.method === "chat.send" && !stopCommand) {
-        await waitForAgentInputAdmission(input.agentId, {
-          cfg,
-          sessionKey: target.sessionKey,
-          owner: params.context.agentDatabaseStartup,
+      if (chatStartup?.hasPendingAgents) {
+        await waitForAgentDatabaseWriteAdmission(input.agentId, {
+          owner: chatStartup,
           signal: preparationSignal,
-          rejectWhileAccessUnavailable: true,
-        })?.catch((error: unknown) => {
-          if (!isPendingChatRecovery(error)) {
-            throw error;
-          }
         });
         preparationSignal?.throwIfAborted();
         request.assertInvocationCurrent?.();
@@ -665,6 +662,18 @@ export async function resolveSessionMutationAuthorizationAsync({
     }
     if (authorization.release) {
       creationReleases.push(authorization.release);
+    }
+    const admitted = authorization.admittedTarget;
+    if (chatMessage?.ok && chatStartup?.hasPendingAgents && admitted) {
+      await waitForAgentInputAdmission(admitted.agentId, {
+        cfg,
+        sessionKey: admitted.sessionKey,
+        owner: chatStartup,
+        signal: preparationSignal,
+        rejectWhileAccessUnavailable: true,
+      });
+      preparationSignal?.throwIfAborted();
+      params.assertInvocationCurrent?.();
     }
     const prepareWorkerGrant = authorization.prepareWorkerGrant;
     if (prepareWorkerGrant) {
