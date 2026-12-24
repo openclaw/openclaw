@@ -151,23 +151,24 @@ function captureInputs(state: ChatHistoryHost) {
     issue: () => {
       issued = snapshot();
     },
-    merge: (
-      result: ChatHistoryResult | ChatHistoryDeltaResult,
-      receipts: ChatHistoryResult["inputReceipts"],
-    ) => {
-      const page = issued?.() && !view?.ownOnly ? result.pendingInputs : undefined;
-      const items = page?.items.filter((input) => input.queued);
-      applyChatPendingInputs(state, page && items?.length ? { ...page, items } : undefined, {
-        receipts,
-        merge: true,
-      });
-    },
-    consumed: (result: ChatHistoryResult | ChatHistoryDeltaResult, ids: string[]) =>
-      owned()
+    partial: (result: ChatHistoryResult | ChatHistoryDeltaResult, ids: string[]) => {
+      const receipts = owned()
         ? result.inputReceipts?.filter(
             (input) => input.state === "consumed" && ids.includes(input.runId),
           )
-        : undefined,
+        : undefined;
+      return {
+        receipts,
+        apply() {
+          const page = issued?.() && !view?.ownOnly ? result.pendingInputs : undefined;
+          const items = page?.items.filter((input) => input.queued);
+          applyChatPendingInputs(state, page && items?.length ? { ...page, items } : undefined, {
+            receipts,
+            merge: true,
+          });
+        },
+      };
+    },
   };
 }
 
@@ -488,12 +489,15 @@ export async function hydrateChatHistory(
     const previousMessages = state.chatMessages;
     const previousPagination = state.chatHistoryPagination;
     const previousSessionId = state.currentSessionId ?? null;
-    const staleInputs = previousSessionId === nextSessionId && !inputSnapshot.current();
-    if (staleInputs) {
+    const partial =
+      previousSessionId === nextSessionId && !inputSnapshot.current()
+        ? inputSnapshot.partial(response, inputRunIds)
+        : undefined;
+    if (partial) {
       response = {
         ...response,
         pendingInputs: undefined,
-        inputReceipts: inputSnapshot.consumed(response, inputRunIds),
+        inputReceipts: partial.receipts,
         stateRevision: response.stateRevision && {
           ...response.stateRevision,
           pendingInputs: undefined,
@@ -567,9 +571,8 @@ export async function hydrateChatHistory(
       state.currentSessionId = sessionId;
     };
     const applyInputs = () => {
-      if (staleInputs) {
-        inputSnapshot.merge(runResponse, response.inputReceipts);
-        return;
+      if (partial) {
+        return partial.apply();
       }
       applyChatPendingInputs(state, response.pendingInputs, {
         queriedRunIds: inputRunIds,
@@ -877,7 +880,7 @@ export async function hydrateChatHistory(
               if (page && !isHistoryCursor(page) && page.windowReset) {
                 beforeReset ??= getChatSessionProjection(state);
               } else if (page && !requiredReset) {
-                inputSnapshot.merge(page, inputSnapshot.consumed(page, inputRunIds));
+                inputSnapshot.partial(page, inputRunIds).apply();
                 if (!suppressed) {
                   setChatHistoryLoad(state, { phase: "idle" });
                 }
