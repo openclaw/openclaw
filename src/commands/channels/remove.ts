@@ -72,8 +72,9 @@ export async function channelsRemoveCommand(
 
       if (useWizard && prompter) {
         if (!isTerminalInteractive()) {
+          const agentFlag = opts.agent ? ` --agent ${opts.agent}` : "";
           runtime.error(
-            `Removing a channel account interactively requires a TTY. Run ${formatRecoveryCommand("openclaw channels list")} to find the channel and account, then run ${formatRecoveryCommand("openclaw channels remove --channel <id> --account <id> --delete")} to remove it non-interactively.`,
+            `Removing a channel account interactively requires a TTY. Run ${formatRecoveryCommand("openclaw channels list")} to find the channel and account, then re-run ${formatRecoveryCommand(`openclaw channels remove${agentFlag} --channel <id> --account <id>`)} from an interactive terminal to disable it, or add ${formatCliCommand("--delete")} to remove its config instead.`,
           );
           runtime.exit(1);
           return;
