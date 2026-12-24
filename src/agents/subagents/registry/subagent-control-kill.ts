@@ -39,6 +39,7 @@ import type {
   SubagentAdminKillResult,
   SubagentRunKillResult,
 } from "./subagent-control.types.js";
+import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
 import { pendingLateExecRunId } from "./subagent-delivery-state.js";
 import { resolveSubagentKillTargetState } from "./subagent-registry-completion.js";
 import {
@@ -280,17 +281,18 @@ async function killSubagentRunTree(
         if (tree.detachRequester) {
           const entry = tree.entry;
           if (suppressCompletedWakes && tree.isCurrent(entry)) {
-            await params.scope.limitSettlement(
-              retireSubagentObligations,
-              entry,
-              () => {
-                params.scope.cancellationControl.assertCurrent();
-                if (!tree.isCurrent(entry)) {
-                  throw new Error("Subagent ownership changed during cancellation; retry.");
-                }
-              },
-              { detachRequester: true, retirementBatch },
-            );
+            const assertCurrent = () => {
+              params.scope.cancellationControl.assertCurrent();
+              if (!tree.isCurrent(entry)) {
+                throw new Error("Subagent ownership changed during cancellation; retry.");
+              }
+            };
+            assertCurrent();
+            retireSubagentControllerInputs(entry);
+            await params.scope.limitSettlement(retireSubagentObligations, entry, assertCurrent, {
+              detachRequester: true,
+              retirementBatch,
+            });
             continuationRetired = true;
             params.onCancelled?.(entry);
           }
