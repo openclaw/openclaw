@@ -22,37 +22,52 @@ export function createTypingKeepaliveLoop(params: {
     }
   };
 
-  const scheduleNext = (loop: object) => {
+  const resolveDelayMs = (tickStartedAt?: number): number => {
+    let resolved: number | undefined;
+    try {
+      resolved = params.resolveNextDelayMs?.();
+    } catch (err: unknown) {
+      const reason = err instanceof Error ? err.message : String(err);
+      console.warn(`[typing] keepalive delay resolver failed: ${reason}`);
+    }
+    if (resolved !== undefined && Number.isFinite(resolved) && resolved > 0) {
+      return Math.min(params.intervalMs, Math.max(1, Math.ceil(resolved)));
+    }
+    if (tickStartedAt !== undefined) {
+      const remaining = tickStartedAt + params.intervalMs - Date.now();
+      return Math.min(params.intervalMs, Math.max(1, Math.ceil(remaining)));
+    }
+    return params.intervalMs;
+  };
+
+  const scheduleNext = (loop: object, tickStartedAt?: number) => {
     if (activeLoop !== loop || timeout) {
       return;
     }
-    const resolved = params.resolveNextDelayMs?.();
-    const delayMs =
-      resolved !== undefined && Number.isFinite(resolved) && resolved > 0
-        ? Math.min(params.intervalMs, Math.max(1, Math.ceil(resolved)))
-        : params.intervalMs;
+    const delayMs = resolveDelayMs(tickStartedAt);
     timeout = setTimeout(() => {
       timeout = undefined;
+      const startedAt = Date.now();
       tick()
         .catch((err: unknown) => {
           const reason = err instanceof Error ? err.message : String(err);
           console.warn(`[typing] keepalive tick failed: ${reason}`);
         })
         .finally(() => {
-          scheduleNext(loop);
+          scheduleNext(loop, startedAt);
         });
     }, delayMs);
     timeout.unref?.();
   };
 
-  const start = () => {
+  const start = (referenceStartedAt?: number) => {
     if (params.intervalMs <= 0 || activeLoop || timer) {
       return;
     }
     if (params.resolveNextDelayMs) {
       const loop = {};
       activeLoop = loop;
-      scheduleNext(loop);
+      scheduleNext(loop, referenceStartedAt);
       return;
     }
     timer = setInterval(() => {

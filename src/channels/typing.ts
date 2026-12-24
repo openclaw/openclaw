@@ -99,12 +99,13 @@ export function createTypingCallbacks(params: CreateTypingCallbacksParams): Typi
     consecutiveFailures = 0;
     tripped = false;
     clearTtlTimer();
+    const startedAt = Date.now();
     const startPromise = fireStart();
     void startPromise.then(() => {
       if (closed || tripped) {
         return;
       }
-      keepaliveLoop.start();
+      keepaliveLoop.start(startedAt);
       startTtlTimer();
     });
     await Promise.resolve();
