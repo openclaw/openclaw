@@ -95,11 +95,13 @@ export type CommandOptions = CommandInputOptions & {
   maxPreservedOutputLines?: number;
   preserveOutputLine?: PreserveOutputLine;
   killProcessTree?: boolean;
-  killAttachedProcessTree?: boolean;
   requireProcessTreeExtinction?: boolean;
   killSignal?: NodeJS.Signals | number;
   killGraceMs?: number;
 };
+
+// Not part of CommandOptions, which the plugin SDK exports.
+export type AttachedCommandOptions = CommandOptions & { killAttachedProcessTree?: boolean };
 
 export async function runCommandWithTimeout(
   argv: string[],
@@ -152,7 +154,7 @@ async function runCommandWithOutputEncoding(
   forceUtf8: boolean,
   raw = false,
 ): Promise<SpawnResult | BufferSpawnResult> {
-  const options: CommandOptions =
+  const options: AttachedCommandOptions =
     typeof optionsOrTimeout === "number" ? { timeoutMs: optionsOrTimeout } : optionsOrTimeout;
   const {
     timeoutMs,
