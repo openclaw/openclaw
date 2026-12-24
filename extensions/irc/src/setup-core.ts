@@ -137,25 +137,25 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
       password: setupInput.password?.trim() || undefined,
       channels: setupInput.channels,
     };
+    const suppliedPatch: Partial<IrcAccountConfig> = Object.fromEntries(
+      Object.entries(patch).filter(
+        ([key]) => key === "enabled" || setupInput[key as keyof IrcSetupInput] !== undefined,
+      ),
+    );
     const saved =
       accountId === DEFAULT_ACCOUNT_ID ? cfg.channels?.irc : mergeIrcAccountConfig(cfg, accountId);
+    const next = { ...saved, ...suppliedPatch };
     const keepsConnection =
       !setupInput.useEnv &&
       patch.host &&
       patch.host.toLowerCase() === saved?.host?.trim().toLowerCase() &&
-      (patch.port ?? saved.port) === saved.port &&
-      (patch.tls ?? saved.tls) === saved.tls;
+      next.port === saved.port &&
+      next.tls === saved.tls;
     return patchScopedAccountConfig({
       cfg: namedConfig,
       channelKey: channel,
       accountId,
-      patch: keepsConnection
-        ? Object.fromEntries(
-            Object.entries(patch).filter(
-              ([key]) => key === "enabled" || setupInput[key as keyof IrcSetupInput] !== undefined,
-            ),
-          )
-        : patch,
+      patch: keepsConnection ? suppliedPatch : patch,
     }) as CoreConfig;
   },
 };

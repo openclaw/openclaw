@@ -254,6 +254,11 @@ describe("irc setup", () => {
       expected: { enabled: true, host: "irc.example.com", port: 7000, nick: "openclaw" },
     },
     {
+      name: "clears omitted options when the port is reset",
+      input: { host: "irc.example.com", port: "", nick: "openclaw" },
+      expected: { enabled: true, host: "irc.example.com", nick: "openclaw" },
+    },
+    {
       name: "clears omitted options when TLS is turned on",
       input: { host: "irc.example.com", nick: "openclaw", tls: true },
       expected: { enabled: true, host: "irc.example.com", nick: "openclaw", tls: true },
