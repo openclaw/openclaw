@@ -118,7 +118,7 @@ async function runExpand(command: string, args: string[], signal?: AbortSignal):
 
 const DOWNLOAD_IDLE_TIMEOUT_MS = 5 * 60_000;
 const PROBE_TIMEOUT_MS = 15_000;
-const VERSION_TIMEOUT_MS = 120_000;
+export const VERSION_TIMEOUT_MS = 120_000;
 
 export type LlamaDownloadProgress = (status: {
   downloadedSize: number;
@@ -372,15 +372,13 @@ export async function downloadVerifiedFile(params: {
   }
 }
 
-type ServerLaunch = { cwd?: string; env: NodeJS.ProcessEnv; killSignal: NodeJS.Signals };
-
 export async function runServerCommand(
   command: string,
   args: string[],
   signal?: AbortSignal,
   timeoutMs = PROBE_TIMEOUT_MS,
   formatError: (error: Error, stderr: string) => Error = formatRuntimeDependencyError,
-  launch?: ServerLaunch,
+  launch?: { cwd?: string; env: NodeJS.ProcessEnv; killSignal: NodeJS.Signals },
 ): Promise<string> {
   return await new Promise((resolve, reject) => {
     if (launch) {
@@ -425,12 +423,8 @@ function formatRuntimeDependencyError(error: unknown): Error {
   return formatLlamaServerRuntimeError(error);
 }
 
-export function queryServerVersion(
-  command: string,
-  signal?: AbortSignal,
-  launch?: ServerLaunch,
-): Promise<string> {
-  return runServerCommand(command, ["--version"], signal, VERSION_TIMEOUT_MS, undefined, launch);
+function queryServerVersion(command: string, signal?: AbortSignal): Promise<string> {
+  return runServerCommand(command, ["--version"], signal, VERSION_TIMEOUT_MS);
 }
 
 export function validateServerVersionOutput(command: string, version: string): void {

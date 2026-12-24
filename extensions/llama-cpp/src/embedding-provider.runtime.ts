@@ -24,7 +24,8 @@ import {
 } from "./defaults.js";
 import { LLAMA_SERVER_RELEASE } from "./llama-server-assets.js";
 import {
-  queryServerVersion,
+  runServerCommand,
+  VERSION_TIMEOUT_MS,
   sha256File,
   validateServerVersionOutput,
 } from "./llama-server-install.js";
@@ -34,6 +35,7 @@ import {
   ensureLlamaCppModel,
   prepareManagedLlamaServer,
   resolveKnownLlamaCppModelArtifact,
+  resolveManagedLlamaServerExecutable,
   reconcileManagedLlamaServer as reconcileLocalService,
   resolveLlamaCppPresetPath,
 } from "./managed-server.js";
@@ -104,22 +106,34 @@ async function prepareEmbeddingServer(
   ) {
     throw new Error("Local media embeddings require the managed loopback EmbeddingGemma 2 preset.");
   }
+  let executable: Awaited<ReturnType<typeof resolveManagedLlamaServerExecutable>> | undefined;
   if (media) {
     const service = provider.localService;
     if (!service || !path.isAbsolute(service.command)) {
       throw new Error("Expected an absolute llama-server path.");
     }
-    const version = await queryServerVersion(service.command, undefined, {
-      cwd: service.cwd,
-      env: { ...process.env, ...service.env },
-      killSignal: "SIGKILL",
-    });
+    executable = await resolveManagedLlamaServerExecutable({ localService: service });
+    const version = await runServerCommand(
+      executable.command,
+      ["--version"],
+      undefined,
+      VERSION_TIMEOUT_MS,
+      undefined,
+      {
+        cwd: service.cwd,
+        env: { ...process.env, ...service.env },
+        killSignal: "SIGKILL",
+      },
+    );
     try {
-      validateServerVersionOutput(service.command, version);
+      validateServerVersionOutput(executable.command, version);
     } catch (cause) {
-      throw new Error(
-        `Local media embeddings require the managed llama-server ${LLAMA_SERVER_RELEASE} build. Run \`openclaw models auth login --provider llama-cpp --method local\` and retry.`,
-        { cause },
+      throw Object.assign(
+        new Error(
+          `Local media embeddings require the managed llama-server ${LLAMA_SERVER_RELEASE} build. Run \`openclaw models auth login --provider llama-cpp --method local\` and retry.`,
+          { cause },
+        ),
+        { code: "UNSUPPORTED_EMBEDDING_MEDIA" },
       );
     }
   }
@@ -146,6 +160,7 @@ async function prepareEmbeddingServer(
       })
     : undefined;
   const server = await prepareManagedLlamaServer({
+    executable,
     chatModel: { mode: "preserve" },
     configuredChatModelIds: provider.models.map((model) => model.id),
     ...(mediaModels ? { mediaModels: [] } : {}),

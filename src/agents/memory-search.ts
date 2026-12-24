@@ -280,6 +280,11 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
   return {
     ...indexConfig,
     multimodal,
+    ...(allowPartial &&
+    primaryAdapter?.transport === "local" &&
+    isMemoryMultimodalEnabled(multimodal)
+      ? { allowPartialMedia: true }
+      : {}),
     provider,
     remote,
     fallback,

@@ -698,23 +698,14 @@ async function findAvailableLlamaServerPort(preferred = LLAMA_CPP_DEFAULT_PORT):
   );
 }
 
-export async function prepareManagedLlamaServer(params: {
-  chatModel: ManagedLlamaChatModel;
-  configuredChatModelIds?: readonly string[];
-  embeddingModelPath?: string;
-  embeddingProjectorPath?: string;
-  embeddingSha256?: string;
-  defaultEmbeddingModelPath?: string;
-  port?: number;
-  reconcileBaseUrl?: string;
+type LlamaServerExecutableOptions = {
   localService?: ModelProviderConfig["localService"];
   asset?: LlamaServerAsset;
-  isolated?: boolean;
   signal?: AbortSignal;
   onProgress?: LlamaDownloadProgress;
-  mediaModels?: readonly ManagedLlamaModel[];
-  modelsMax?: 1;
-}): Promise<ManagedLlamaServer> {
+};
+
+export async function resolveManagedLlamaServerExecutable(params: LlamaServerExecutableOptions) {
   params.signal?.throwIfAborted();
   let command = params.asset ? undefined : params.localService?.command;
   const asset = command === undefined ? params.asset : findManagedLlamaServerAsset(command);
@@ -735,6 +726,27 @@ export async function prepareManagedLlamaServer(params: {
       onProgress: params.onProgress,
     })
   ).command;
+  return { command, asset };
+}
+
+export async function prepareManagedLlamaServer(
+  params: LlamaServerExecutableOptions & {
+    executable?: Awaited<ReturnType<typeof resolveManagedLlamaServerExecutable>>;
+    chatModel: ManagedLlamaChatModel;
+    configuredChatModelIds?: readonly string[];
+    embeddingModelPath?: string;
+    embeddingProjectorPath?: string;
+    embeddingSha256?: string;
+    defaultEmbeddingModelPath?: string;
+    port?: number;
+    reconcileBaseUrl?: string;
+    isolated?: boolean;
+    mediaModels?: readonly ManagedLlamaModel[];
+    modelsMax?: 1;
+  },
+): Promise<ManagedLlamaServer> {
+  const { command, asset } =
+    params.executable ?? (await resolveManagedLlamaServerExecutable(params));
   params.signal?.throwIfAborted();
   const port = params.port ?? (await findAvailableLlamaServerPort(params.isolated ? 0 : undefined));
   const rootUrl = `http://127.0.0.1:${port}`;

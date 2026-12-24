@@ -15,7 +15,6 @@ import {
   withProgress,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-cli";
 import {
-  resolveMemorySearchConfig,
   resolveMemorySearchIndexConfig,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
@@ -214,8 +213,9 @@ export async function runMemoryStatus(
         ...(resolveMemorySearchIndexConfig(agentCfg, agentId)?.sessionSourceExcluded
           ? { excludedConfiguredSources: ["sessions"] }
           : {}),
-        skippedMultimodalModalities: resolveMemorySearchConfig(agentCfg, agentId)?.multimodal
-          .skippedModalities,
+        skippedMultimodalModalities: Array.isArray(status.custom?.skippedMultimodalModalities)
+          ? status.custom.skippedMultimodalModalities.filter((item) => typeof item === "string")
+          : undefined,
         embeddingProbe,
         indexError,
         scan,

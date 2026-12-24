@@ -512,6 +512,60 @@ it.each(["enable", "force", "change paths", "interrupt", "media folder", "append
   },
 );
 
+it("retains a partial-mode text index when a local runtime declines media", async () => {
+  const { createEmbeddingProvider } = await vi.importActual<typeof embeddings>("./embeddings.js");
+  const createText = embeddings.createEmbeddingProvider;
+  let upgraded = false;
+  registerEmbeddingProvider({
+    id: "local",
+    transport: "local",
+    mediaModalities: () => (upgraded ? ["image", "audio"] : []),
+    create: async (options) => {
+      if (options.mediaModalities?.length) {
+        throw Object.assign(new Error("unsupported build"), {
+          code: "UNSUPPORTED_EMBEDDING_MEDIA",
+        });
+      }
+      return createText({ ...options, provider: "local", fallback: "none" });
+    },
+  });
+  using factory = vi
+    .spyOn(embeddings, "createEmbeddingProvider")
+    .mockImplementation(createEmbeddingProvider);
+  const cfg = fixture.createConfig({
+    provider: "local",
+    model: "local-embed",
+    fallback: "none",
+    cacheEnabled: false,
+    multimodal: { enabled: true, allowPartial: true },
+  });
+  const dbPath = await publishIndex(cfg);
+  const before = withDatabase(dbPath, readMeta);
+  const batches = provider.embedBatchCalls;
+  upgraded = true;
+  const manager = await fixture.getFreshManager(cfg, "cli");
+  expect(await manager.search("alpha")).toEqual(alphaResult);
+  expect(factory).toHaveBeenLastCalledWith(
+    expect.objectContaining({ mediaModalities: ["image", "audio"] }),
+  );
+  expect(provider.embeddedQueryTexts).toContain("alpha");
+  expect((await manager.statusAsync()).custom?.indexIdentity).toEqual({ status: "valid" });
+  await closeManager(manager);
+  expect(provider.embedBatchCalls).toBe(batches);
+  expect(withDatabase(dbPath, readMeta)).toEqual(before);
+  using report = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  await runMemoryStatus(
+    { agent: "main", json: true, deep: true },
+    { runInBackgroundContext: runInMemoryTestBackgroundContext },
+  );
+  expect(report).toHaveBeenLastCalledWith([
+    expect.objectContaining({
+      skippedMultimodalModalities: ["image", "audio"],
+      embeddingProbe: expect.objectContaining({ ok: true }),
+    }),
+  ]);
+});
+
 it("keeps an existing media index until partial indexing is explicitly enabled", async () => {
   const media = path.join(fixture.paths.workspace, "media");
   await fs.mkdir(media);

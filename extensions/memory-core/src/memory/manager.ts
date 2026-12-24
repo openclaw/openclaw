@@ -653,6 +653,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       },
       custom: {
         watcher: this.memoryWatcherHealth,
+        skippedMultimodalModalities: this.settings.multimodal.skippedModalities,
         llamaCppRuntime: getLocalEmbeddingRuntimeFacts(this.provider),
         searchMode: providerInfo.searchMode,
         providerState: this.providerLifecycle,

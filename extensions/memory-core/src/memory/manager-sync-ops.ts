@@ -81,6 +81,14 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   protected abstract retireCurrentProvider(): Promise<void>;
 
   protected applyProviderResult(result: EmbeddingProviderResult): void {
+    if (result.skippedMedia?.length) {
+      const { multimodal } = this.settings;
+      this.settings.multimodal = {
+        ...multimodal,
+        modalities: [],
+        skippedModalities: [...(multimodal.skippedModalities ?? []), ...result.skippedMedia],
+      };
+    }
     this.provider = result.provider;
     this.fallbackFrom = result.fallbackFrom;
     this.fallbackReason = result.fallbackReason;
@@ -98,6 +106,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   ) {
     return createEmbeddingProvider({
       createProvider,
+      allowPartialMedia: this.settings.allowPartialMedia,
       ...(this.cliSignal ? { signal: this.cliSignal } : {}),
       config: this.cfg,
       agentDir: resolveAgentDir(this.cfg, this.agentId),

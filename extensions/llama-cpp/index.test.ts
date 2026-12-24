@@ -44,7 +44,7 @@ vi.mock("./src/hardware.js", async (importOriginal) => ({
 vi.mock("./src/llama-server-install.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./src/llama-server-install.js")>()),
   ensureLlamaServerInstalled: mocks.ensureRuntime,
-  queryServerVersion: mocks.queryVersion,
+  runServerCommand: mocks.queryVersion,
   sha256File: mocks.sha256,
 }));
 vi.mock("openclaw/plugin-sdk/embedding-providers", async (importOriginal) => ({
@@ -435,6 +435,9 @@ describe("llama.cpp provider plugin", () => {
       ).rejects.toThrow("openclaw models auth login --provider llama-cpp --method local");
       expect(mocks.queryVersion).toHaveBeenCalledWith(
         service.command,
+        ["--version"],
+        undefined,
+        120_000,
         undefined,
         expect.objectContaining({ cwd: service.cwd, env: expect.objectContaining(service.env) }),
       );
@@ -443,6 +446,36 @@ describe("llama.cpp provider plugin", () => {
       expect(mocks.genericCreate).not.toHaveBeenCalled();
     },
   );
+
+  it("identifies an unsupported custom build without replacing its executable", async () => {
+    mocks.queryVersion.mockResolvedValueOnce("version: 0.1.0-dev (build 10809, commit 5266f24da)");
+    await expect(
+      createEmbedding({ ...fixture.options, mediaModalities: ["image", "audio"] }),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED_EMBEDDING_MEDIA" });
+    expect(mocks.ensureRuntime).not.toHaveBeenCalled();
+    expect(mocks.ensureModel).not.toHaveBeenCalled();
+    expect(mocks.prepareServer).not.toHaveBeenCalled();
+  });
+
+  it("restores the selected managed executable before probing and preparing media", async () => {
+    const service = expectDefined(fixture.providerConfig.localService, "local service");
+    service.command = path.join(tempDirs.make("llama-missing-"), "llama-server");
+    const asset = assets.selectLlamaServerAsset("linux", "x64", {
+      kind: "cuda",
+      devices: [{ driverVersion: "580.0" }],
+      speedUp: true,
+    });
+    using lookup = vi.spyOn(assets, "findManagedLlamaServerAsset");
+    lookup.mockReturnValue(asset);
+    mocks.ensureRuntime.mockResolvedValueOnce({ command: service.command });
+    mocks.sha256.mockResolvedValueOnce(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+    const result = await createEmbedding({ ...fixture.options, mediaModalities: ["image"] });
+    expect(mocks.ensureRuntime).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ asset }));
+    expect(mocks.ensureRuntime).toHaveBeenCalledBefore(mocks.queryVersion);
+    expect(mocks.queryVersion).toHaveBeenCalledBefore(mocks.ensureModel);
+    expect(mocks.queryVersion).toHaveBeenCalledBefore(mocks.prepareServer);
+    expect(result.runtime?.inlineMedia?.mimeTypes).toContain("image/jpeg");
+  });
 
   it("preserves the missing library diagnostic when the media probe cannot launch", async () => {
     const diagnostic = new Error(

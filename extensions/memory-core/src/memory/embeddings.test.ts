@@ -106,6 +106,28 @@ describe("createEmbeddingProvider", () => {
     });
   });
 
+  it.each([
+    ["local", false, "UNSUPPORTED_EMBEDDING_MEDIA"],
+    ["remote", true, "UNSUPPORTED_EMBEDDING_MEDIA"],
+    ["local", true, "ENOENT"],
+  ] as const)(
+    "does not retry %s partial=%s failures with %s",
+    async (transport, allowPartialMedia, code) => {
+      const create = vi.fn(async () => {
+        throw Object.assign(new Error("runtime unavailable"), { code });
+      });
+      registerTestMemoryAdapter({ id: "fixture", transport, create });
+      await expect(
+        createEmbeddingProvider({
+          ...createOptions("fixture"),
+          mediaModalities: ["image"],
+          allowPartialMedia,
+        }),
+      ).rejects.toThrow("runtime unavailable");
+      expect(create).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each(["none", "NoNe"])("preserves the primary error with fallback %s", async (fallback) => {
     registerTestMemoryAdapter(createMissingCredentialsAdapter());
 
