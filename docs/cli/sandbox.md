@@ -83,7 +83,9 @@ without overwriting existing files. Their paths inside
 the sandbox remain unchanged; host-side scripts using the old paths need to use
 the new directory. Private workspace directories, setup metadata, conflicting
 destination paths, directories whose access permissions cannot be preserved, and
-links whose original file target cannot be preserved remain in the old root.
+links whose original file target cannot be verified remain in the old root.
+If the destination already contained files when preparation began, an interruption
+can leave links for Doctor to report even after their targets have moved.
 Doctor lists retained paths and where to recover any files you need. If the old
 root's permissions cannot be verified, preparation stays pending for that workspace.
 Run `openclaw doctor --fix` to retry or explicitly use the new shared directory

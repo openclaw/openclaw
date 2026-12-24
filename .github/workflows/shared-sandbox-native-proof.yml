@@ -203,6 +203,16 @@ jobs:
           cat "$RUNNER_TEMP/mounts-before.log"
           test "$status" = 1
           grep -F 'expected false to be true' "$RUNNER_TEMP/mounts-before.log"
+          link_sources=(src/agents/sandbox/registry.kernel.ts src/agents/sandbox/shared-workspace-files.ts src/agents/sandbox/shared-workspace-migration.types.ts)
+          git restore --source=3599b986daeac51c4af2ccefe51fb649c5927bf3 --worktree -- "${link_sources[@]}"
+          set +e
+          NO_COLOR=1 FORCE_COLOR=0 node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-files.test.ts --maxWorkers=1 -t 'moves files without exposing private workspaces' > "$RUNNER_TEMP/links-before.log" 2>&1
+          status=$?
+          set -e
+          git restore --source=HEAD --worktree -- "${link_sources[@]}"
+          cat "$RUNNER_TEMP/links-before.log"
+          test "$status" = 1
+          grep -F 'dangling-shortcut' "$RUNNER_TEMP/links-before.log"
       - name: Check the focused source and dependency contracts
         shell: bash
         run: |

@@ -308,11 +308,13 @@ it.skipIf(!posixDirectoryAccess)("moves files without exposing private workspace
   await fs.link(path.join(privateDir, "secret"), path.join(rootDir, "linked-private"));
   await fs.writeFile(path.join(rootDir, "conflict"), "old");
   await fs.writeFile(path.join(workspaceDir, "conflict"), "new");
+  await fs.writeFile(path.join(workspaceDir, "destination-only"), "existing");
   await fs.mkdir(path.join(rootDir, "blocked"));
   await fs.writeFile(path.join(rootDir, "blocked", "file"), "old");
   await fs.writeFile(path.join(workspaceDir, "blocked"), "new");
   await fs.symlink("notes/work.txt", path.join(rootDir, "shortcut"));
   await fs.symlink("conflict", path.join(rootDir, "conflicting-shortcut"));
+  await fs.symlink("destination-only", path.join(rootDir, "dangling-shortcut"));
   await fs.symlink("../outside", path.join(rootDir, "escape"));
   await fs.symlink("notes", path.join(workspaceDir, "directory-link"));
   await fs.symlink("directory-link/../../outside", path.join(rootDir, "traversal"));
@@ -330,6 +332,7 @@ it.skipIf(!posixDirectoryAccess)("moves files without exposing private workspace
   expect((await fs.readdir(workspaceDir)).toSorted()).toEqual([
     "blocked",
     "conflict",
+    "destination-only",
     "directory-link",
     "large.dat",
     "nested",
@@ -357,6 +360,10 @@ it.skipIf(!posixDirectoryAccess)("moves files without exposing private workspace
   await expect(fs.lstat(path.join(workspaceDir, "conflicting-shortcut"))).rejects.toMatchObject({
     code: "ENOENT",
   });
+  expect(await fs.readlink(path.join(rootDir, "dangling-shortcut"))).toBe("destination-only");
+  await expect(fs.lstat(path.join(workspaceDir, "dangling-shortcut"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
   expect(await fs.readFile(path.join(rootDir, "linked-private"), "utf8")).toBe("private");
   expect(await fs.readFile(path.join(privateDir, "secret"), "utf8")).toBe("private");
   const key =
@@ -371,6 +378,7 @@ it.skipIf(!posixDirectoryAccess)("moves files without exposing private workspace
       path.basename(historicDir),
       "linked-private",
       "conflicting-shortcut",
+      "dangling-shortcut",
     ]),
   });
   expect(await fs.readFile(path.join(ambiguousDir, "quarter.txt"), "utf8")).toBe("ordinary report");
