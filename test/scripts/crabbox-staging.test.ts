@@ -756,8 +756,11 @@ fs.opendirSync=(path,...args)=>{const directory=open(path,...args);if(resolve(pa
           );
           if (expire) {
             const page = JSON.parse(result.stdout) as Inspection;
-            expect(page).toMatchObject({ entries: [], incomplete: true });
-            expect(page.nextCursor).toBeUndefined();
+            expect(page).toMatchObject({
+              entries: [{ id: victim!.receipt.id, status: "candidate" }],
+              incomplete: true,
+              nextCursor: basename(tombstone),
+            });
           }
           return result;
         };
