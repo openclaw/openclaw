@@ -55,7 +55,12 @@ export async function runCommandWithRuntime(
         onError(err);
       } else {
         const secretFailure = shouldShowDebugDetails() ? undefined : readCommandSecretFailure(err);
-        runtime.error(secretFailure?.reason ?? formatCliOperatorError(err));
+        // A failed Gateway request already names the path and the fix for that failure.
+        runtime.error(
+          secretFailure && secretFailure.gateway !== "failed"
+            ? secretFailure.reason
+            : formatCliOperatorError(err),
+        );
         if (!jsonOutput) {
           runtime.exit(1);
         }

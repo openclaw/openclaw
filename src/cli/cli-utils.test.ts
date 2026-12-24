@@ -84,6 +84,17 @@ describe("runCommandWithRuntime", () => {
     expect(runtime.error.mock.calls).toEqual([[reason], [reason], [error.message]]);
   });
 
+  it("keeps the fix from a failed Gateway request for an unresolved secret", async () => {
+    const runtime = { error: vi.fn(), exit: vi.fn() };
+    const error = createCommandSecretError(
+      "infer: Gateway failed (Set OPENCLAW_GATEWAY_TOKEN). models.providers.fixture.apiKey is unresolved",
+      { paths: ["models.providers.fixture.apiKey"], gateway: "failed" },
+    );
+    vi.stubEnv("OPENCLAW_DEBUG", undefined);
+    await runCommandWithRuntime(runtime, rejectWith(error));
+    expect(runtime.error).toHaveBeenCalledExactlyOnceWith(error.message);
+  });
+
   it("reports JSON failures once while retaining the original envelope", async () => {
     const runtime = { error: vi.fn(), exit: vi.fn() };
     const error = new Error("archive missing");

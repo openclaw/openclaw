@@ -354,7 +354,7 @@ it.each([
   {
     gateway: "failed",
     reason:
-      "Couldn't resolve models.providers.openrouter.apiKey, and the request to the Gateway failed. Check `openclaw gateway status` or make the environment variable, file, or other secret source available where you run this command, then try again.",
+      "Couldn't resolve models.providers.openrouter.apiKey, and the request to the Gateway failed. Check the Gateway connection or make the environment variable, file, or other secret source available where you run this command, then try again.",
   },
 ] as const)(
   "names the unresolved secret and its recovery with Gateway state $gateway",

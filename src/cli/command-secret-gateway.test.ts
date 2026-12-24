@@ -458,10 +458,11 @@ it.each([undefined, true] as const)(
     expect(Object.keys(failure as Error)).toEqual([]);
     expect(readCommandSecretFailure(failure)).toEqual({
       paths: [TALK_TEST_PROVIDER_API_KEY_PATH],
+      gateway: localGatewayAbsent ? undefined : "failed",
       reason: `Couldn't resolve ${TALK_TEST_PROVIDER_API_KEY_PATH}${
         localGatewayAbsent
           ? ". Make"
-          : ", and the request to the Gateway failed. Check `openclaw gateway status` or make"
+          : ", and the request to the Gateway failed. Check the Gateway connection or make"
       } the environment variable, file, or other secret source available where you run this command, then try again.`,
     });
     await expect(resolution).rejects.toThrow(/check the configured secret sources.*retry/i);

@@ -1,13 +1,15 @@
-import { formatCliCommand } from "./command-format.js";
-
-type CommandSecretFailure = { paths: readonly string[]; reason: string };
+type CommandSecretFailure = {
+  paths: readonly string[];
+  gateway?: "unsupported" | "failed";
+  reason: string;
+};
 
 // Kept beside the error: the resolver is also a plugin SDK export, whose callers get a plain Error.
 const commandSecretFailures = new WeakMap<Error, CommandSecretFailure>();
 
 export function createCommandSecretError(
   message: string,
-  params: { paths: readonly string[]; gateway?: "unsupported" | "failed"; cause?: unknown },
+  params: Omit<CommandSecretFailure, "reason"> & { cause?: unknown },
 ): Error {
   const error = new Error(
     message,
@@ -20,9 +22,9 @@ export function createCommandSecretError(
   if (params.gateway === "unsupported") {
     reason = `Couldn't resolve ${target}, and the running Gateway doesn't support resolving secrets for this command. Update the Gateway or make ${recovery}, then try again.`;
   } else if (params.gateway === "failed") {
-    reason = `Couldn't resolve ${target}, and the request to the Gateway failed. Check \`${formatCliCommand("openclaw gateway status")}\` or make ${recovery}, then try again.`;
+    reason = `Couldn't resolve ${target}, and the request to the Gateway failed. Check the Gateway connection or make ${recovery}, then try again.`;
   }
-  commandSecretFailures.set(error, { paths: params.paths, reason });
+  commandSecretFailures.set(error, { paths: params.paths, gateway: params.gateway, reason });
   return error;
 }
 
