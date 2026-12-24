@@ -36,7 +36,10 @@ async function withAdminTool(
   storedJob?: Record<string, unknown>,
   creatorOptions: Pick<
     CronToolOptions,
-    "config" | "creatorToolAllowlist" | "creatorToolAllowlistCaptureRef"
+    | "config"
+    | "creatorToolAllowlist"
+    | "creatorToolAllowlistCaptureRef"
+    | "resolveCreatorToolAuthority"
   > = {},
 ) {
   const runId = "admin-management-tool-run";
@@ -62,10 +65,10 @@ async function withAdminTool(
         });
       }
       const options = {
-        ...creatorOptions,
         runId,
         agentSessionKey: identity.sessionKey,
         resolveCreatorToolAuthority,
+        ...creatorOptions,
       };
       using _ = vi.spyOn(gatewayModule, "callGatewayTool").mockImplementation(callGatewayTool);
       await run(createCronTool(options), calls);
@@ -83,6 +86,59 @@ it("does not reassign an automation to main for an unrepresentable agent ID", as
     expect(calls).toEqual([]);
   });
 });
+
+const ownerTools = ["exec", "automations", "web_search", "web_fetch"];
+const incompleteMcp =
+  "Configured MCP is incomplete for this scheduled run: unrelated: requires interactive approval. Sign in to the affected MCP server and retry, or provide an explicit finite toolsAllow list containing only currently visible tools.";
+
+const discoveryFailure =
+  "Configured MCP discovery failed while resolving inherited automation authority: server unavailable";
+const unverified = "could not verify the editor's authority";
+
+it.each([
+  ["visible tools", ownerTools, ownerTools, incompleteMcp, unverified],
+  [
+    "missing tool",
+    ownerTools,
+    ownerTools.slice(0, -1),
+    incompleteMcp,
+    '"web_fetch" is not visible',
+  ],
+  ["unknown snapshot", ownerTools, undefined, incompleteMcp, unverified],
+  ["wildcard", ["*"], ownerTools, incompleteMcp, incompleteMcp],
+  ["discovery failure", ownerTools, ownerTools, discoveryFailure, discoveryFailure],
+  ["expired turn", ownerTools, ownerTools, "Creator turn expired", "Creator turn expired"],
+] as const)(
+  "reports the owner edit blocker: %s",
+  async (_label, requested, visible, failure, expected) => {
+    const payload = { kind: "agentTurn", message: "Original prompt", toolsAllow: [...requested] };
+    await withAdminTool(
+      "channel-owner",
+      payload,
+      async (tool, calls) => {
+        const result = tool.execute("update", {
+          action: "update",
+          jobId,
+          toolsAllowMode: "exact",
+          job: { payload: { ...payload, message: "Updated prompt" } },
+        });
+        await expect(result).rejects.toThrow(expected);
+        if (expected !== failure) {
+          await expect(result).rejects.not.toThrow(/unrelated|provide an explicit finite|Sign in/);
+        }
+        expect(calls.map(([method]) => method)).not.toContain("cron.update");
+      },
+      { owner: { sessionKey: "agent:main:control-ui" } },
+      {
+        creatorToolAllowlist: visible && [...visible],
+        creatorToolAllowlistCaptureRef: {},
+        resolveCreatorToolAuthority: async () => {
+          throw new Error(failure);
+        },
+      },
+    );
+  },
+);
 
 const command = { kind: "command", argv: ["printf", "proof"] };
 it.each([

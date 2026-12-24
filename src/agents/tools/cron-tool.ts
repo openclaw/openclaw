@@ -57,6 +57,7 @@ import {
   assertInheritedCronToolCaptureReady,
   capCronJobToolsAllowOnCreate,
   cronCreateRequiresCreatorAuthority,
+  describeCronOwnerCaptureFailure,
   resolveCronCreatorExecToolTarget,
 } from "./cron-tool-creator-cap.js";
 import { buildCronToolDescription } from "./cron-tool-description.js";
@@ -598,7 +599,22 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                   normalizeAccountId(current.owner?.accountId) ===
                     normalizeAccountId(opts?.agentAccountId)
                 ) {
-                  creatorOptions = { ...opts, creatorToolAllowlist: undefined };
+                  const resolve = opts.resolveCreatorToolAuthority;
+                  creatorOptions = {
+                    ...opts,
+                    creatorToolAllowlist: undefined,
+                    resolveCreatorToolAuthority: async (options) => {
+                      try {
+                        return await resolve(options);
+                      } catch (error) {
+                        throw describeCronOwnerCaptureFailure(
+                          error,
+                          patch.payload,
+                          opts.creatorToolAllowlist,
+                        );
+                      }
+                    },
+                  };
                 }
               }
               const update = async (expectedConfigRevision?: string) =>

@@ -236,16 +236,13 @@ function classifyExplicitToolsAllow(
     : "finite";
 }
 
-function explicitFiniteToolsNeedResolution(
+function firstUnresolvedCronTool(
   payload: Record<string, unknown> | undefined,
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined,
-): boolean {
-  if (classifyExplicitToolsAllow(payload) !== "finite") {
-    return false;
-  }
+): string | undefined {
   const toolsAllow = payload?.toolsAllow;
-  if (!Array.isArray(toolsAllow)) {
-    return false;
+  if (classifyExplicitToolsAllow(payload) !== "finite" || !Array.isArray(toolsAllow)) {
+    return undefined;
   }
   const creatorNames = new Set(
     normalizeCronCreatorToolsAllow(creatorToolAllowlist ?? []).flatMap((tool) =>
@@ -254,7 +251,39 @@ function explicitFiniteToolsNeedResolution(
   );
   return expandToolGroups(
     toolsAllow.filter((entry): entry is string => typeof entry === "string"),
-  ).some((name) => !creatorNames.has(name));
+  ).find((name) => !creatorNames.has(name));
+}
+
+function explicitFiniteToolsNeedResolution(
+  payload: Record<string, unknown> | undefined,
+  creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined,
+): boolean {
+  return firstUnresolvedCronTool(payload, creatorToolAllowlist) !== undefined;
+}
+
+export function describeCronOwnerCaptureFailure(
+  error: unknown,
+  payload: unknown,
+  visible: readonly CronCreatorToolAllowlistEntry[] | undefined,
+): unknown {
+  if (
+    !(error instanceof Error) ||
+    !error.message.startsWith("Configured MCP is incomplete for this scheduled run:") ||
+    !isRecord(payload) ||
+    classifyExplicitToolsAllow(payload) !== "finite" ||
+    !Array.isArray(payload.toolsAllow) ||
+    payload.toolsAllow.some((name) => typeof name !== "string" || name.includes("*"))
+  ) {
+    return error;
+  }
+  const missing = visible && firstUnresolvedCronTool(payload, visible);
+  return new Error(
+    (missing
+      ? `Requested automation tool ${JSON.stringify(missing)} is not visible in this turn. Check its availability in a fresh owner turn and retry.`
+      : "MCP discovery was incomplete, so OpenClaw could not verify the editor's authority for the supplied toolsAllow list. Retry from a fresh authenticated owner turn.") +
+      " No automation changes were saved.",
+    { cause: error },
+  );
 }
 
 export function applyCronToolDefaults(
