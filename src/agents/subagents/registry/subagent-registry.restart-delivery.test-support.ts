@@ -200,7 +200,9 @@ export function registerRequesterRestartDeliveryTests<Response>({
     { name: "a later turn finished while a goal waits", turn: "later", status: "done", wakes: 1 },
     { name: "a later turn is still running", turn: "later", busy: "running", wakes: 0 },
     { name: "an interrupted turn will resume", turn: "later", busy: "resuming", wakes: 0 },
+    { name: "an interrupted turn is not queued yet", turn: "later", busy: "marked", wakes: 0 },
     { name: "a later turn died", turn: "later", wakes: 1 },
+    { name: "the newer result waits for a sibling", turn: "later", sibling: true, wakes: 1 },
     { name: "a later turn failed", turn: "later", status: "failed", wakes: 1 },
     { name: "a later turn paused", turn: "later", paused: true, wakes: 1 },
     { name: "the chat is still paused", turn: "yielded", paused: true, wakes: 1 },
@@ -220,12 +222,14 @@ export function registerRequesterRestartDeliveryTests<Response>({
       status?: "done" | "failed";
       delivery?: "pending";
       paused?: boolean;
-      busy?: "running" | "resuming";
+      busy?: "running" | "resuming" | "marked";
+      sibling?: boolean;
       late?: boolean;
     } = scenario;
     const at = (second: number) => Date.now() - 60_000 + second * 1_000;
     const wake = { status: "dispatching" as const, attemptCount: 1, rearmGeneration: 1 };
     const children = ["first", "second"].map((name) => visibleChild(`saved-${name}`));
+    const sibling = visibleChild("saved-sibling");
     const turnRunId = {
       yielded: "yielded-turn-1",
       later: "later-turn",
@@ -249,7 +253,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
       ...parent,
       ...(facts.status
         ? { lastRunId: turnRunId, status: facts.status, endedAt: at(10) }
-        : facts.busy === "resuming"
+        : facts.busy === "resuming" || facts.busy === "marked"
           ? {
               lastRunId: turnRunId,
               status: "killed",
@@ -292,14 +296,31 @@ export function registerRequesterRestartDeliveryTests<Response>({
         cleanupCompletedAt: at(0),
         requesterSettleWake: {
           ...wake,
-          batchRunIds: [child.runId],
+          batchRunIds: facts.sibling && index === 1 ? [child.runId, sibling.runId] : [child.runId],
           requesterYieldBatch: true,
           requesterRunId: `yielded-turn-${index}`,
         },
       });
     }
-    let endTurn: (() => void) | undefined;
-    if (facts.busy) {
+    if (facts.sibling) {
+      await registry.addSubagentRunForTests({
+        ...sibling,
+        childAgentId: "main",
+        childSessionIdentity: await prepareChildSession(sibling.childSessionKey, "sess-sibling"),
+        requesterSessionKey,
+        requesterAgentId: "main",
+        completionRequesterSessionId: parent.sessionId,
+        startedAt: at(0),
+        requesterSettleWake: {
+          ...wake,
+          batchRunIds: [children[1]!.runId, sibling.runId],
+          requesterYieldBatch: true,
+          requesterRunId: "yielded-turn-1",
+        },
+      });
+    }
+    let endTurn = facts.busy === "marked" ? () => {} : undefined;
+    if (facts.busy && facts.busy !== "marked") {
       const input = reserveSessionControllerSource(requesterSessionKey, {
         policy: { mode: "followup" },
         target: captureSessionTarget({
@@ -340,7 +361,9 @@ export function registerRequesterRestartDeliveryTests<Response>({
 
     expect(getRequesterWakeCalls()).toHaveLength(scenario.wakes);
     if (scenario.wakes === 1) {
-      expect(getRequesterWakeCalls()[0]?.params?.idempotencyKey).toContain(children[1]!.runId);
+      expect(getRequesterWakeCalls()[0]?.params?.idempotencyKey).toContain(
+        children[facts.sibling ? 0 : 1]!.runId,
+      );
     }
     const saved = loadSubagentRegistryFromSqlite();
     for (const child of children) {

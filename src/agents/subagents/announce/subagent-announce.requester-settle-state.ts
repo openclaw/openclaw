@@ -3,6 +3,7 @@ import {
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
 } from "../../../config/sessions/session-restart-resume-scope.js";
+import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import {
   hasSessionControllerRestartTurn,
   isCompetingSessionControllerWorkActive,
@@ -29,6 +30,15 @@ export function needsRequesterSettleFindings(entry: SubagentRunRecord): boolean 
   return entry.delivery?.status !== "delivered";
 }
 
+function isRestartResumePending(entry: InternalSessionEntry): boolean {
+  const marker = entry.resumeAfterRestart;
+  return Boolean(
+    marker &&
+    !isRestartResumeEntryOutOfScope(entry) &&
+    restartResumeMarkerMatchesRun(marker, entry.lifecycleRunId ?? entry.lastRunId),
+  );
+}
+
 export function isRequesterStopped({
   agentId,
   canonicalKey,
@@ -38,12 +48,7 @@ export function isRequesterStopped({
   if (!entry?.abortedLastRun || entry.status === "interrupted") {
     return false;
   }
-  const marker = entry.resumeAfterRestart;
-  if (
-    marker &&
-    !isRestartResumeEntryOutOfScope(entry) &&
-    restartResumeMarkerMatchesRun(marker, entry.lifecycleRunId ?? entry.lastRunId)
-  ) {
+  if (isRestartResumePending(entry)) {
     return false;
   }
   return (
@@ -72,12 +77,18 @@ export function resolveDeliveredYieldWake(params: {
     return "wake";
   }
   const newest = batch.reduce((last, entry) => (isDeliveredAfter(entry, last) ? entry : last));
+  const unsettledRunIds = new Set(
+    params.requesterRuns.flatMap((entry) =>
+      entry.requesterSettleWake && !isRequesterSettleMemberReady(entry) ? [entry.runId] : [],
+    ),
+  );
   const hasLaterWake = params.requesterRuns.some((entry) => {
     const wake = entry.requesterSettleWake;
     return (
       wake?.requesterYieldBatch === true &&
       wake.rearmGeneration !== undefined &&
       Boolean(wake.batchRunIds?.length) &&
+      !wake.batchRunIds?.some((runId) => unsettledRunIds.has(runId)) &&
       wake.yieldedFinalDeliverable === state.yieldedFinalDeliverable &&
       entry.completionTarget === newest.completionTarget &&
       entry.expectsCompletionMessage === true &&
@@ -101,7 +112,10 @@ export function resolveDeliveredYieldWake(params: {
     return "covered";
   }
   const identities = [canonicalKey, sessionId];
-  if (hasSessionControllerRestartTurn(storePath, identities, agentId)) {
+  if (
+    isRestartResumePending(requesterEntry) ||
+    hasSessionControllerRestartTurn(storePath, identities, agentId)
+  ) {
     return "wait";
   }
   const turnRunId = lifecycleRunId ?? lastRunId;
