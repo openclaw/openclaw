@@ -11,6 +11,7 @@ export type AgentRestartInputRecovery = Pick<
   AgentInputRecoveryAdmission,
   "sessions" | "prioritize" | "deferred"
 > & {
+  discard?: () => void;
   run: () => Promise<void>;
 };
 type AgentDatabaseStartupPreparationInput = {

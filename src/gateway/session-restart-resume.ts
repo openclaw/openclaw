@@ -343,6 +343,7 @@ class DeferredRestartInputs extends Map<string, () => Promise<void>> {
 
 type PendingRestartTurn = {
   stop: AbortController;
+  clearQueued: boolean;
   finish: (error?: unknown) => void;
 };
 
@@ -368,13 +369,15 @@ function registerPreparedRestartTurns(
       const stop = new AbortController();
       const finished = createDeferredCore();
       void finished.promise.catch(() => {});
+      const pendingTurn: PendingRestartTurn = { stop, clearQueued: false, finish };
       const unregister = registerWaitingRestartTurn(
         {
           agentId: parseAgentSessionKey(sessionKey)?.agentId ?? store.target.agentId,
           sessionKey,
           sessionId: entry.sessionId,
           runId: entry.resumeAfterRestart?.sourceRunId ?? entry.lifecycleRunId,
-          stop: async () => {
+          stop: async (clearQueued) => {
+            pendingTurn.clearQueued ||= clearQueued;
             stop.abort(new Error("The interrupted turn was stopped."));
             await finished.promise;
           },
@@ -382,7 +385,7 @@ function registerPreparedRestartTurns(
         context.resolveGatewayContext,
       );
       const shutdown = () => finish(signal.reason);
-      const finish = (error?: unknown) => {
+      function finish(error?: unknown) {
         unregister();
         signal.removeEventListener("abort", shutdown);
         if (error !== undefined) {
@@ -390,8 +393,8 @@ function registerPreparedRestartTurns(
         } else {
           finished.resolve();
         }
-      };
-      pending.set(session, { stop, finish });
+      }
+      pending.set(session, pendingTurn);
       signal.addEventListener("abort", shutdown, { once: true });
     }
   }
@@ -513,6 +516,12 @@ function createPreparedRestartRecovery(
   return {
     sessions,
     deferred,
+    discard: () => {
+      const error = new Error("Restart preparation was discarded before database publication.");
+      for (const turn of pendingTurns.values()) {
+        turn.finish(error);
+      }
+    },
     prioritize: (sessionKey: string) => {
       for (const store of prepared) {
         prioritizeRestartSession(store.sessions.get(sessionKey));
@@ -1185,6 +1194,22 @@ async function resumeRestartStore(
         }
       });
     };
+    const clearSavedInputs = async (queued: PreparedRestartStore["orphaned"][number]) => {
+      const agentId = parseAgentSessionKey(queued.sessionKey)?.agentId ?? target.agentId;
+      // Use the pending-input owner without acquiring a replay permit or dispatching a send.
+      const remaining = await continueSessionQueuedInputs(
+        context,
+        { ...target, ...queued, agentId },
+        {
+          signal,
+          assertCurrent: () => signal.throwIfAborted(),
+          endCause: "user-stop",
+        },
+      );
+      if (remaining) {
+        throw remaining.error;
+      }
+    };
     const replayQueuedInputs = async (
       session: PreparedRestartStore["orphaned"][number],
       { ownsInput }: RestartCompletionCustody,
@@ -1248,6 +1273,7 @@ async function resumeRestartStore(
       const stop = new AbortController();
       const finished = createDeferredCore();
       let waiting = true;
+      let clearSaved = false;
       let flight: Promise<void> | undefined;
       const resume = async () => {
         const custody = await own.prepare();
@@ -1260,7 +1286,9 @@ async function resumeRestartStore(
         signal.removeEventListener("abort", unregister);
         try {
           const queued = queuedByKey.get(sessionKey);
-          if (queued) {
+          if (queued && clearSaved && queued.sessionId === entry.sessionId) {
+            await clearSavedInputs(queued);
+          } else if (queued) {
             await replayQueuedInputs(queued, custody, isHuman);
           }
           await own.resume();
@@ -1313,7 +1341,8 @@ async function resumeRestartStore(
           sessionKey,
           sessionId: entry.sessionId,
           runId: marker?.sourceRunId ?? entry.lifecycleRunId,
-          stop: async () => {
+          stop: async (clearQueued) => {
+            clearSaved ||= clearQueued;
             stop.abort(new Error("The interrupted turn was stopped."));
             await flight?.catch(() => {});
             if (waiting) {
@@ -1348,29 +1377,37 @@ async function resumeRestartStore(
         (async () => {
           await Promise.all(dependencies);
           session.predecessors = undefined;
-          if (own.sharedBy.size > 0) {
-            own.sharedBy.add(isHuman);
-            await own.prepare();
-          }
-          for (const preparation of shared) {
-            await preparation.prepare();
-          }
+          const admissionSignal = pendingTurn
+            ? AbortSignal.any([signal, pendingTurn.stop.signal])
+            : signal;
+          // Other requesters may still need shared custody. Cancel only this wait.
+          const waitForCustody = (preparation: RestartCustodyPreparation) =>
+            racePromiseWithAbortSignal(preparation.prepare(), admissionSignal);
           let release: (() => void) | undefined;
           try {
-            // A stop must not wait behind the very recovery admission it is cancelling.
+            let custody: RestartCompletionCustody;
             try {
-              release = await admissions.acquire(
-                pendingTurn ? AbortSignal.any([signal, pendingTurn.stop.signal]) : signal,
-                isHuman,
-              );
+              if (own.sharedBy.size > 0) {
+                own.sharedBy.add(isHuman);
+                await waitForCustody(own);
+              }
+              for (const preparation of shared) {
+                await waitForCustody(preparation);
+              }
+              release = await admissions.acquire(admissionSignal, isHuman);
+              custody = await waitForCustody(own);
             } catch (error) {
               signal.throwIfAborted();
               if (!pendingTurn?.stop.signal.aborted) {
                 throw error;
               }
+              // Marker settlement needs the Gateway write guard, but no completion work.
+              custody = await prepareRestartCompletionCustody(
+                { context, signal, log },
+                { target, entries: [] },
+              );
             }
             signal.throwIfAborted();
-            const custody = await own.prepare();
             let blocked =
               entry && (await resumeEntry(sessionKey, entry, custody, pendingTurn?.stop.signal));
             if (blocked && entry && pendingTurn?.stop.signal.aborted) {
@@ -1381,8 +1418,13 @@ async function resumeRestartStore(
               pendingTurn?.finish();
               return;
             }
-            pendingTurn?.finish();
             const queued = queuedByKey.get(sessionKey);
+            if (pendingTurn?.clearQueued && queued && queued.sessionId === entry?.sessionId) {
+              await clearSavedInputs(queued);
+              pendingTurn.finish();
+              return;
+            }
+            pendingTurn?.finish();
             if (queued) {
               await replayQueuedInputs(queued, custody, isHuman);
             }

@@ -7,6 +7,10 @@ import { subagentRuns } from "../agents/subagents/registry/subagent-registry-mem
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import * as sessionEventTarget from "../auto-reply/reply/session-event-target.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import {
+  listSessionPendingInputs,
+  readSessionPendingInput,
+} from "../config/sessions/session-pending-input-history.js";
 import * as restartRecovery from "../config/sessions/session-restart-recovery.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
@@ -152,13 +156,20 @@ it.for(["new message", "stop", "failed stop", "handoff"] as const)(
     }),
 );
 
-it(
-  "stops interrupted chat work before restart admission without stopping other sessions",
+it.for([true, false])(
+  "stops interrupted chat work before restart admission without stopping other sessions (clearQueued=%s)",
   { timeout: 240_000 },
-  async ({ signal }) =>
+  async (clearQueued, { signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions("restart-stop-admission"), async () => {
-      const stopped = { agentId: "main", sessionKey: "agent:main:dashboard:stop-pending" };
-      const unaffected = { agentId: "main", sessionKey: "agent:main:dashboard:keep-pending" };
+      const scenario = clearQueued ? "clear" : "preserve";
+      const stopped = {
+        agentId: "main",
+        sessionKey: `agent:main:dashboard:stop-pending-${scenario}`,
+      };
+      const unaffected = {
+        agentId: "main",
+        sessionKey: `agent:main:dashboard:keep-pending-${scenario}`,
+      };
       const markers = ["STOP_PENDING", "KEEP_PENDING"] as const;
       const reached = markers.map(() => createDeferred());
       const admitted = createDeferred();
@@ -188,10 +199,25 @@ it(
             await fixture.client.request("chat.send", {
               ...target,
               message: markers[index],
-              idempotencyKey: markers[index],
+              idempotencyKey: `${scenario}-${markers[index]}`,
             });
           }
           await withinTest(Promise.all(reached.map((gate) => gate.promise)), signal);
+          await fixture.client.request("chat.send", {
+            ...stopped,
+            message: FOLLOW_UP,
+            queueMode: "followup",
+            idempotencyKey: `${scenario}-${FOLLOW_UP}`,
+          });
+          const scope = {
+            ...stopped,
+            sessionId: (await readSessionEntryReadOnlyInWorker(stopped))!.sessionId,
+          };
+          const saved = (await listSessionPendingInputs(scope)).items.find((input) =>
+            JSON.stringify(input.message).includes(FOLLOW_UP),
+          );
+          expect(saved?.state).toBe("queued");
+          const pendingState = async () => (await readSessionPendingInput(scope, saved!.id))?.state;
           const createQueue = admission.createRestartAdmissionQueue;
           using queue = vi
             .spyOn(admission, "createRestartAdmissionQueue")
@@ -223,15 +249,17 @@ it(
             await fixture.restart();
             await withinTest(admitted.promise, signal);
             expect(queue).toHaveBeenCalled();
+            using handoff = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
             const result = await fixture.client.request("sessions.abort", {
               key: stopped.sessionKey,
               agentId: stopped.agentId,
-              clearQueued: true,
+              ...(clearQueued ? { clearQueued: true } : {}),
             });
             expect.soft(result).toMatchObject({ ok: true, status: "aborted" });
             expect
               .soft((await readSessionEntryReadOnlyInWorker(stopped))?.resumeAfterRestart)
               .toBeUndefined();
+            expect.soft(await pendingState()).toBe(clearQueued ? "cancelled" : "queued");
             release.resolve();
             await withinTest(completed.promise, signal);
             await vi.waitFor(
@@ -242,12 +270,26 @@ it(
               },
               { timeout: 30_000 },
             );
-            expect(fixture.requests.slice(before).some((body) => body.includes(markers[0]))).toBe(
-              false,
-            );
+            const replayed = () =>
+              fixture.requests.slice(before).some((body) => body.includes(FOLLOW_UP));
+            if (!clearQueued) {
+              await vi.waitFor(() => expect(replayed()).toBe(true), { timeout: 30_000 });
+            }
+            expect(replayed()).toBe(!clearQueued);
+            const keys = handoff.mock.calls.map(([, options]) => options.sessionKey);
+            expect(keys).toContain(unaffected.sessionKey);
+            expect(keys).not.toContain(stopped.sessionKey);
+            // A legitimate follow-up includes the stopped message in its conversation history.
+            for (const body of fixture.requests.slice(before)) {
+              if (body.includes(markers[0])) {
+                expect(body.includes(FOLLOW_UP)).toBe(true);
+                expect(body.includes(NOTICE)).toBe(false);
+              }
+            }
+            // Preserved input may already have its own admission marker.
             expect(
-              (await readSessionEntryReadOnlyInWorker(stopped))?.resumeAfterRestart,
-            ).toBeUndefined();
+              (await readSessionEntryReadOnlyInWorker(stopped))?.resumeAfterRestart?.sourceRunId,
+            ).not.toBe(`${scenario}-${markers[0]}`);
             expect(fixture.errors).toEqual([]);
           } finally {
             release.resolve();
@@ -258,14 +300,20 @@ it(
     }),
 );
 
-it(
-  "stops a yielded parent and retained child while ordinary restart admission is held",
+it.for(["ordinary", "custody"] as const)(
+  "stops a yielded parent and retained child while %s restart admission is held",
   { timeout: 240_000 },
-  ({ signal }) =>
+  (kindHeld, { signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions("restart-stop-child"), async () => {
-      const parent = { agentId: "main", sessionKey: "agent:main:dashboard:stop-parent" };
+      const parent = {
+        agentId: "main",
+        sessionKey: `agent:main:dashboard:stop-parent-${kindHeld}`,
+      };
       const parentPrompt = "STOP_YIELDED_PARENT";
       const childPrompt = "STOP_RETAINED_CHILD";
+      const nested = kindHeld === "custody";
+      const leafPrompt = "STOP_NESTED_LEAF";
+      let childCalls = 0;
       const reached = createDeferred();
       const admitted = createDeferred();
       const release = createDeferred();
@@ -275,7 +323,13 @@ it(
       const fixture = createChatFixture("restart-stop-child", {
         configure: (cfg) => ({
           ...cfg,
-          agents: { defaults: { ...cfg.agents?.defaults, utilityModel: "" } },
+          agents: {
+            defaults: {
+              ...cfg.agents?.defaults,
+              subagents: { maxSpawnDepth: 2 },
+              utilityModel: "",
+            },
+          },
           plugins: { slots: { memory: "none" } },
           tools: { profile: "coding", toolSearch: false },
         }),
@@ -300,7 +354,21 @@ it(
             }
             return undefined;
           }
-          if (body.includes(childPrompt)) {
+          if (nested && body.includes(childPrompt)) {
+            if (++childCalls === 1) {
+              writeToolCall(response, "sessions_spawn", {
+                task: leafPrompt,
+                runtime: "subagent",
+                context: "isolated",
+                cleanup: "keep",
+                completionTarget: "parent",
+              });
+            } else {
+              writeToolCall(response, "sessions_yield", {});
+            }
+            return undefined;
+          }
+          if (body.includes(nested ? leafPrompt : childPrompt)) {
             reached.resolve();
             return undefined;
           }
@@ -313,7 +381,7 @@ it(
           await fixture.client.request("chat.send", {
             ...parent,
             message: parentPrompt,
-            idempotencyKey: parentPrompt,
+            idempotencyKey: `${kindHeld}-${parentPrompt}`,
           });
           await withinTest(reached.promise, signal);
           await vi.waitFor(
@@ -330,13 +398,39 @@ it(
           );
           expect(childRecord).toBeDefined();
           const child = { agentId: "main", sessionKey: childRecord!.childSessionKey };
+          if (nested) {
+            await vi.waitFor(
+              () =>
+                expect(subagentRuns.get(childRecord!.runId)?.pauseReason).toBe("sessions_yield"),
+              { timeout: 30_000 },
+            );
+          }
+          const active = nested
+            ? [...subagentRuns.values()].find((run) => run.task.includes(leafPrompt))!
+            : childRecord!;
+          const interrupted = { agentId: "main", sessionKey: active.childSessionKey };
           const createQueue = admission.createRestartAdmissionQueue;
           using queue = vi
             .spyOn(admission, "createRestartAdmissionQueue")
             .mockImplementation((n) => {
               const actual = createQueue(n);
+              const permits = nested
+                ? Array.from({ length: n }, () => actual.acquire(signal, () => false))
+                : [];
+              void release.promise.then(async () => {
+                for (const free of await Promise.all(permits)) {
+                  free();
+                }
+              });
               return {
                 async acquire(abortSignal, isHuman, kind) {
+                  if (nested) {
+                    const permit = actual.acquire(abortSignal, isHuman, kind);
+                    if (kind === "custody") {
+                      admitted.resolve();
+                    }
+                    return permit;
+                  }
                   if (kind !== "custody") {
                     admitted.resolve();
                     await racePromiseWithAbortSignal(release.promise, abortSignal);
@@ -361,9 +455,9 @@ it(
             await fixture.restart();
             await withinTest(admitted.promise, signal);
             expect(queue).toHaveBeenCalled();
-            const markerRunId = (await readSessionEntryReadOnlyInWorker(child))?.resumeAfterRestart
-              ?.sourceRunId;
-            expect(markerRunId).toBe(childRecord!.runId);
+            const markerRunId = (await readSessionEntryReadOnlyInWorker(interrupted))
+              ?.resumeAfterRestart?.sourceRunId;
+            expect(markerRunId).toBe(active.runId);
             using enqueued = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
             expect(
               await fixture.client.request("sessions.abort", {
@@ -374,7 +468,8 @@ it(
             ).toMatchObject({ ok: true, status: "aborted" });
             expect
               .soft(
-                (await readSessionEntryReadOnlyInWorker(child))?.resumeAfterRestart?.sourceRunId,
+                (await readSessionEntryReadOnlyInWorker(interrupted))?.resumeAfterRestart
+                  ?.sourceRunId,
               )
               .toBeUndefined();
             release.resolve();
@@ -383,12 +478,18 @@ it(
               enqueued.mock.calls.some(
                 ([, options]) =>
                   options.sessionKey === parent.sessionKey ||
-                  options.sessionKey === child.sessionKey,
+                  options.sessionKey === child.sessionKey ||
+                  options.sessionKey === interrupted.sessionKey,
               ),
             ).toBe(false);
             const after = fixture.requests.slice(before);
             expect(
-              after.some((body) => body.includes(parentPrompt) || body.includes(childPrompt)),
+              after.some(
+                (body) =>
+                  body.includes(parentPrompt) ||
+                  body.includes(childPrompt) ||
+                  body.includes(leafPrompt),
+              ),
             ).toBe(false);
             expect(
               (await readSessionEntryReadOnlyInWorker(parent))?.resumeAfterRestart,

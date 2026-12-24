@@ -420,7 +420,7 @@ export function prepareChatSessionAbort(
           result.aborted = true;
           commands.requestRunIds.forEach(recordRun);
         }
-        if (!hasUnauthorizedOwner && waitingTurns.stop()) {
+        if (!hasUnauthorizedOwner && waitingTurns.stop(isLifecycleAbort && !keepQueued)) {
           result.aborted = true;
           waitingTurns.runIds.forEach(recordRun);
         }

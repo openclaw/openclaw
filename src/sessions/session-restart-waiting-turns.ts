@@ -9,7 +9,7 @@ export type WaitingRestartTurn = Readonly<{
   sessionKey: string;
   sessionId: string;
   runId?: string;
-  stop: () => Promise<void>;
+  stop: (clearQueued: boolean) => Promise<void>;
 }>;
 
 const waitingTurns = resolveGlobalSet<WaitingRestartTurn>(
@@ -50,12 +50,12 @@ export function captureWaitingRestartTurns(
   return {
     turns,
     runIds: turns.flatMap((turn) => turn.runId ?? []),
-    stop(): boolean {
+    stop(clearQueued = false): boolean {
       const active = turns.filter((turn) => waitingTurns.has(turn));
       if (settled || active.length === 0) {
         return false;
       }
-      settled = Promise.all(active.map((turn) => turn.stop())).then(() => undefined);
+      settled = Promise.all(active.map((turn) => turn.stop(clearQueued))).then(() => undefined);
       void settled.catch(() => {});
       return true;
     },
