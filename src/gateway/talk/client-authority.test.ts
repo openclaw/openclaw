@@ -31,6 +31,7 @@ import { prepareTalkClientControlAuthority } from "./client-agent-consult.js";
 import { resolveTalkAgentConsultAuthority } from "./client-tool-authority.js";
 import { createIdleRelayProvider, makeRelayTransport } from "./relay/index.test-support.js";
 import {
+  flushTalkRealtimeRelayVoiceWrites,
   registerTalkRealtimeRelayAgentRun,
   stopTalkRealtimeRelaySession,
 } from "./relay/operations.js";
@@ -139,6 +140,12 @@ it.each([
         : undefined;
       request?.onTranscript?.("user", "Start the original task", true);
       const callId = relay ? await call.promise : undefined;
+      if (relay) {
+        await flushTalkRealtimeRelayVoiceWrites({
+          relaySessionId: relay.relaySessionId,
+          connId: "talk-authority-client",
+        });
+      }
       const runId = `talk-authority-${beforePublication}-${spoken}-${immediateReply}`;
       const registration = registerChatAbortController({
         runId,
