@@ -334,6 +334,29 @@ describe("settings appended to a model section", () => {
   });
 });
 
+it("validates every router argument before applying worker overrides", () => {
+  expect(() => resolveCpuTensorChecks("", ["-dev", "Vulkan0", "--device", "none"])).toThrow(
+    "router -dev",
+  );
+  expect(
+    resolveCpuTensorChecks("", ["-ot", "a=Vulkan0", "--override-tensor", "b=CPU"]).map(
+      ({ value }) => value,
+    ),
+  ).toEqual(["a=Vulkan0", "b=CPU"]);
+});
+
+it("checks named default options as a worker, not as defaults for other models", () => {
+  const preset =
+    "version = 1\n[*]\not = shared=CPU\n[default]\nLLAMA_ARG_OVERRIDE_TENSOR = chat=Vulkan0\n[other]\nmodel = /other.gguf";
+  expect(resolveCpuTensorChecks(preset).map(({ value }) => value)).toEqual([
+    "chat=Vulkan0",
+    "shared=CPU",
+  ]);
+  expect(() => resolveCpuTensorChecks("dev = Vulkan0\n[*]\ndevice = none\n[other]\n")).toThrow(
+    "[default] dev",
+  );
+});
+
 it("checks inherited CPU options only where a model still uses them", () => {
   const preset = [
     "version = 1",

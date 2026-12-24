@@ -304,24 +304,55 @@ describe("llama.cpp managed setup", () => {
     expect(result.defaultModel).toBe("llama-cpp/qwen3.5-9b-q4_k_m");
   });
 
-  it("discloses a retained CPU-only device choice before the Vulkan opt-in", async () => {
-    useRadeon();
-    const ctx = authContext(true);
-    ctx.config.memory = localMemory();
-    const service = { ...localService(), env: { LLAMA_ARG_DEVICE: "none" } };
-    providerFor(ctx.config).localService = service;
-    await runLlamaCppSetup(ctx);
-    expect(ctx.prompter.confirm).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: expect.stringMatching(/LLAMA_ARG_DEVICE=none.*CPU.*Vulkan/u),
-      }),
-    );
-    expectPrepared({
-      asset: expect.objectContaining({ backend: "vulkan" }),
-      localService: service,
-    });
-    expect(service.env.LLAMA_ARG_DEVICE).toBe("none");
-  });
+  it.each<{ inherited: string; env: Record<string, string>; prompt: RegExp }>([
+    {
+      inherited: "all",
+      env: { LLAMA_ARG_DEVICE: "none" },
+      prompt: /LLAMA_ARG_DEVICE=none.*CPU.*Vulkan/u,
+    },
+    {
+      inherited: "all",
+      env: { LLAMA_ARG_N_GPU_LAYERS: "0" },
+      prompt: /LLAMA_ARG_N_GPU_LAYERS=0.*offload.*Vulkan/u,
+    },
+    { inherited: "0", env: {}, prompt: /LLAMA_ARG_N_GPU_LAYERS=0.*offload.*Vulkan/u },
+    {
+      inherited: "all",
+      env: { LLAMA_ARG_DEVICE: "none", LLAMA_ARG_N_GPU_LAYERS: "0" },
+      prompt: /LLAMA_ARG_DEVICE=none.*CPU.*LLAMA_ARG_N_GPU_LAYERS=0.*offload.*Vulkan/u,
+    },
+    {
+      inherited: "0",
+      env: { LLAMA_ARG_N_GPU_LAYERS: "all" },
+      prompt: /^Use the verified Vulkan runtime/u,
+    },
+  ])(
+    "discloses effective offload limits before Vulkan opt-in: $env",
+    async ({ inherited, env, prompt }) => {
+      useRadeon();
+      const ctx = authContext(true);
+      ctx.config.memory = localMemory();
+      const service = { ...localService(), env: { ...env } };
+      providerFor(ctx.config).localService = service;
+      vi.stubEnv("LLAMA_ARG_N_GPU_LAYERS", inherited);
+      try {
+        const result = await runLlamaCppSetup(ctx);
+        expect(ctx.prompter.confirm).toHaveBeenNthCalledWith(
+          1,
+          expect.objectContaining({ message: expect.stringMatching(prompt) }),
+        );
+        expectPrepared({
+          asset: expect.objectContaining({ backend: "vulkan" }),
+          localService: service,
+        });
+        expect(result.configPatch?.models?.providers?.["llama-cpp"]?.localService?.env).toEqual(
+          env,
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("stops before preparing models if AMD Vulkan initialization fails", async () => {
     useRadeon();

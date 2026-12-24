@@ -356,16 +356,21 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
   const previous = command
     ? findManagedLlamaServerAsset(command, hardware.platform, hardware.arch)
     : undefined;
-  const cpuOnlyDevice =
-    (managedExisting?.localService?.env?.LLAMA_ARG_DEVICE ?? process.env.LLAMA_ARG_DEVICE) ===
-    "none";
+  const env = managedExisting?.localService?.env;
+  const gpuLayers = env?.LLAMA_ARG_N_GPU_LAYERS ?? process.env.LLAMA_ARG_N_GPU_LAYERS;
+  const offloadLimits = [
+    (env?.LLAMA_ARG_DEVICE ?? process.env.LLAMA_ARG_DEVICE) === "none" &&
+      "LLAMA_ARG_DEVICE=none keeps workers on CPU unless overridden.",
+    Number.parseInt(gpuLayers ?? "", 10) === 0 &&
+      "LLAMA_ARG_N_GPU_LAYERS=0 prevents GPU layer offload unless overridden.",
+  ].filter(Boolean);
   if (ctx.embeddingOnly && previous?.backend === "vulkan") {
     asset = previous;
   } else if (!ctx.embeddingOnly && !mediaModels && asset.backend === "cpu") {
     if (hardware.hasAmdRenderNode) {
       const useVulkan = await ctx.prompter.confirm({
-        message: cpuOnlyDevice
-          ? "LLAMA_ARG_DEVICE=none keeps workers on CPU unless overridden. Keep this setting and select the Vulkan runtime anyway?"
+        message: offloadLimits.length
+          ? `${offloadLimits.join(" ")} Keep ${offloadLimits.length === 1 ? "this setting" : "these settings"} and select the Vulkan runtime anyway?`
           : "Use the verified Vulkan runtime for llama.cpp on this AMD GPU instead of CPU? Requires a working Vulkan driver.",
         initialValue: previous?.backend === "vulkan",
       });
@@ -386,7 +391,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     cpu: "the CPU",
     metal: "Apple Metal",
     cuda: "NVIDIA CUDA",
-    vulkan: cpuOnlyDevice ? "the AMD Vulkan runtime with CPU-only device settings" : "AMD Vulkan",
+    vulkan: offloadLimits.length ? "the AMD Vulkan runtime with GPU offload limits" : "AMD Vulkan",
   }[asset.backend];
   const candidates = await configuredCandidates(ctx.config);
   async function chatPlan(
@@ -670,7 +675,10 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       await installRuntime(asset);
     }
     if (asset.backend === "cpu") {
-      assertCpuModelDevices(managedExisting);
+      assertCpuModelDevices(
+        managedExisting,
+        mediaModels ? managedExisting?.localService?.args : undefined,
+      );
     }
     let chatModel: ManagedLlamaChatModel;
     if (plan.kind === "chat") {

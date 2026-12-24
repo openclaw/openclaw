@@ -199,7 +199,7 @@ export async function runLlamaCppMediaSetup(
     return { profiles: [] };
   }
   const selectedIds = new Set(recipes.map((recipe) => recipe.id));
-  assertCpuModelDevices(existing, selectedIds);
+  assertCpuModelDevices(existing, existing?.localService?.args, selectedIds);
   const progress = ctx.prompter.progress("Preparing local OCR and vision…");
   let presetPath: string | undefined;
   let verificationDir: string | undefined;

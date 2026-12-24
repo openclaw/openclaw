@@ -163,8 +163,15 @@ function assertCpuDevice(setting: string, value: string | undefined): void {
 
 export function assertCpuModelDevices(
   provider: ModelProviderConfig | undefined,
+  args: readonly string[] | undefined,
   replaced?: ReadonlySet<string>,
 ): void {
+  for (const { setting, option, value } of cpuRouterOptions(args)) {
+    if (option === "device") {
+      assertCpuDevice(setting, value);
+      return;
+    }
+  }
   for (const { id, baseUrl, params } of provider?.models ?? []) {
     if (replaced?.has(id) || (baseUrl && baseUrl !== provider?.baseUrl)) {
       continue;
@@ -178,6 +185,20 @@ export function assertCpuModelDevices(
 
 const DEVICE_OPTIONS = new Set(["device", "mmproj-device", "spec-draft-device"]);
 const TENSOR_OPTIONS = new Set(["override-tensor", "spec-draft-override-tensor"]);
+
+function* cpuRouterOptions(args: readonly string[] = []) {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    if (!arg.startsWith("-")) {
+      continue;
+    }
+    const key = arg.startsWith("--") ? arg.slice(2).replaceAll("_", "-") : arg.slice(1);
+    const option = PRESET_KEY_ALIASES[key] ?? key;
+    if (DEVICE_OPTIONS.has(option) || TENSOR_OPTIONS.has(option)) {
+      yield { setting: `router ${arg}`, option, value: args[++index] ?? "" };
+    }
+  }
+}
 
 export function resolveCpuTensorChecks(
   preset: string,
@@ -193,17 +214,9 @@ export function resolveCpuTensorChecks(
     }
   }
   const overrides = new Set<string>();
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index]!;
-    if (!arg.startsWith("-")) {
-      continue;
-    }
-    const key = arg.startsWith("--") ? arg.slice(2).replaceAll("_", "-") : arg.slice(1);
-    const option = PRESET_KEY_ALIASES[key] ?? key;
-    if (DEVICE_OPTIONS.has(option) || TENSOR_OPTIONS.has(option)) {
-      check(`router ${arg}`, option, args[++index] ?? "");
-      overrides.add(option);
-    }
+  for (const { setting, option, value } of cpuRouterOptions(args)) {
+    check(setting, option, value);
+    overrides.add(option);
   }
   const { header, sections } = readModelSections(preset);
   function settingsFor(id: string, section = "") {
@@ -220,12 +233,13 @@ export function resolveCpuTensorChecks(
     }
     return settings;
   }
-  // The router starts workers for model sections, not for the defaults they inherit.
-  const defaults = new Map([
-    ...settingsFor("default", header),
-    ...settingsFor("default", sections.get("default")),
-    ...settingsFor("*", sections.get("*")),
-  ]);
+  const defaults = settingsFor("*", sections.get("*"));
+  const namedDefault = header + (sections.get("default") ?? "");
+  if ([...namedDefault.matchAll(PRESET_SETTING_PATTERN)].some(([, key]) => key !== "version")) {
+    sections.set("default", namedDefault);
+  } else {
+    sections.delete("default");
+  }
   // A retained model without a dedicated section still uses the shared settings.
   for (const id of configuredIds) {
     if (!sections.has(resolveModelSectionName(sections, id))) {
@@ -234,7 +248,7 @@ export function resolveCpuTensorChecks(
   }
   const checked = new Set<{ setting: string; value: string }>();
   for (const [id, section] of sections) {
-    if (id === "default" || id === "*") {
+    if (id === "*") {
       continue;
     }
     for (const [option, entry] of new Map([...defaults, ...settingsFor(id, section)])) {
