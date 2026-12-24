@@ -210,8 +210,14 @@ await fs.writeFile(path.join(proof, `bin/${backend}`), shim, { mode: 0o700 });
 const roots = {};
 const [npmMajor, npmMinor] = run("npm", ["--version"]).trim().split(".").map(Number);
 assert(Number.isSafeInteger(npmMajor) && Number.isSafeInteger(npmMinor), "Invalid npm version");
+const needsNpmApproval = npmMajor > 11 || (npmMajor === 11 && npmMinor >= 16);
 for (const arm of ["stable", "before", "after"]) {
   const install = path.join(root, `npm-${arm}`);
+  const identity = arm === "stable" ? "openclaw" : `file:${packages[arm].archive}`;
+  assert(
+    !needsNpmApproval || !identity.includes(","),
+    "npm cannot approve a package path containing commas",
+  );
   run(
     "npm",
     [
@@ -221,9 +227,7 @@ for (const arm of ["stable", "before", "after"]) {
       install,
       "--no-audit",
       "--no-fund",
-      ...(npmMajor > 11 || (npmMajor === 11 && npmMinor >= 16)
-        ? [`--allow-scripts=${arm === "stable" ? "openclaw" : `file:${packages[arm].archive}`}`]
-        : []),
+      ...(needsNpmApproval ? [`--allow-scripts=${identity}`] : []),
       arm === "stable" ? `openclaw@${values.stable}` : packages[arm].archive,
     ],
     { stdio: "inherit", cwd: root },

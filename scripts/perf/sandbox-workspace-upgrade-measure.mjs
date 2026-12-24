@@ -77,17 +77,6 @@ const environment = {
 const run = (bin, args, options = {}) =>
   execFileSync(bin, args, { env: environment, encoding: "utf8", timeout: 600_000, ...options });
 const docker = (args, options) => run("docker", args, options);
-let engineInfo;
-try {
-  engineInfo = await verifySandboxBenchmarkDockerDaemon(
-    docker,
-    values["docker-daemon-id"],
-    values["docker-data-root"],
-  );
-} catch (error) {
-  await fs.rm(root, { recursive: true, force: true });
-  throw error;
-}
 const dockerAsync = (args, options = {}) =>
   promisify(execFile)("docker", args, {
     env: environment,
@@ -104,7 +93,13 @@ const json = (text) => {
 const inspect = (id) => JSON.parse(docker(["inspect", id]))[0];
 const identity = (file) => JSON.parse(run("tar", ["-xOf", file, "package/dist/build-info.json"]));
 let expected;
+let engineInfo;
 try {
+  engineInfo = await verifySandboxBenchmarkDockerDaemon(
+    docker,
+    values["docker-daemon-id"],
+    values["docker-data-root"],
+  );
   expected = Object.fromEntries(arms.map((arm) => [arm, identity(packages[arm])]));
   if (expected.before) {
     assert.notEqual(
