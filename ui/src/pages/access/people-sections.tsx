@@ -11,6 +11,7 @@ import {
   memberName,
   memberPresence,
   memberRunning,
+  removalAutomationsWarning,
 } from "./people-format.ts";
 import type { PeopleMotion } from "./people-motion.ts";
 import { OperationError } from "./people-operation-error.tsx";
@@ -263,6 +264,7 @@ export function MemberRow(props: {
         <div class="ocid-access__confirmation">
           <div role="note">
             <p>Their devices disconnect now, and their running tasks stop.</p>
+            <p>{removalAutomationsWarning(props.member.removal)}</p>
             <p class="ocid-access__hint">
               Completed work and conversations stay here. They need a new invite to return.
             </p>

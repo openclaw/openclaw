@@ -481,7 +481,10 @@ it.for<CutOff>([
   expect(report.queuedFollowupRanAfterCut).toBe(!cut);
   expect(report.childRunAborted).toBe(isRoleReduction(cutOff));
   expect(report.cronTurnReachedModelAfterCut).toBe(!cut);
-  if (cut) {
+  if (cutOff === "openclaw-id-remove") {
+    expect(report.cronJobAfterCut).toBeNull();
+  } else if (cut) {
+    expect(report.cronJobAfterCut).not.toBeNull();
     expect(report.cronRuns).toMatchObject({
       entries: [
         { status: "error", error: expect.stringMatching(/created this automation was refused/) },

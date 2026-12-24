@@ -74,6 +74,7 @@ export type OpenClawIdRemovalSummary = {
   devices: number;
   connectionsClosed: number;
   runsCancelled: number;
+  automationsUnconfirmed?: number;
 };
 
 type OpenClawIdLogger = {
@@ -264,7 +265,8 @@ export function createOpenClawIdService(params: {
       await (await getEffects())?.cancelProfileWork?.(profileId);
     };
     const active = () => !lifetime.aborted && enabled();
-    const scheduler = () => (closed ? undefined : params.resetScheduler?.());
+    const { resetScheduler } = params;
+    const scheduler = resetScheduler && (() => (closed ? undefined : resetScheduler()));
     loadingAuthority ??=
       params.createAuthority?.() ??
       (v2
@@ -539,7 +541,21 @@ export function createOpenClawIdService(params: {
       return result;
     }
     const removal = await applyEvents(result.events);
-    return removal ? { ...result, removal } : result;
+    const automationsUnconfirmed = await result.unconfirmedStops;
+    if (!removal && !automationsUnconfirmed) {
+      return result;
+    }
+    return {
+      ...result,
+      unconfirmedStops: undefined,
+      removal: {
+        devices: 0,
+        connectionsClosed: 0,
+        runsCancelled: 0,
+        ...removal,
+        ...(automationsUnconfirmed ? { automationsUnconfirmed } : {}),
+      },
+    };
   };
 
   const stopRetiredWork = async (trust: NonNullable<StoredClaw["client_trust"]>) => {

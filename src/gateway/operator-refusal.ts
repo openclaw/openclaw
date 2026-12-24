@@ -164,6 +164,16 @@ const refusalCauses = {
     why: "The automation's human owner could not be checked because the profile catalog is not ready.",
     nextStep: "Retry when the Gateway is ready.",
   },
+  "automation-owner-access-ended": {
+    why: "Its owner's access to this Gateway has ended.",
+    nextStep:
+      "Ask an administrator to select a new owner on the Automations page, or to restore the owner's access, then turn the automation on again.",
+  },
+  "automation-owner-access-unavailable": {
+    why: "Its owner's access to this Gateway cannot be checked right now.",
+    nextStep:
+      "OpenClaw retries scheduled runs by itself. If this continues, check OpenClaw ID and the owner's linked chat account.",
+  },
   "automation-owner-removed": {
     why: "The automation's human owner no longer exists.",
     nextStep:

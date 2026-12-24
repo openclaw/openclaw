@@ -42,9 +42,17 @@ export type Member = {
   displayName?: string | null;
   approvedAt?: number | null;
   devices?: MemberDevice[];
+  removal?: MemberRemovalImpact;
 };
 
-export type RemovalSummary = { devices: number; connectionsClosed: number; runsCancelled: number };
+export type MemberRemovalImpact = { automations: number | null; keepsAccess: boolean };
+
+export type RemovalSummary = {
+  devices: number;
+  connectionsClosed: number;
+  runsCancelled: number;
+  automationsUnconfirmed?: number;
+};
 
 export type ExistingProfile = { id: string; displayName: string | null };
 

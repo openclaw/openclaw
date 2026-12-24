@@ -18,7 +18,7 @@ import {
   sameGeneration,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import type { InviteReport, StoredClaw } from "./claw-store.js";
+import type { InviteReport, MemberRemoval, StoredClaw } from "./claw-store.js";
 import {
   advance,
   deviceLimitReached,
@@ -28,6 +28,7 @@ import type { ClientTrust, Subject, V2Invite } from "./client-trust.js";
 import { registrationForRun } from "./exclusive-registration.js";
 import { ownerScopeDigest, validateLiveTrust } from "./live-authority-inventory.js";
 import type { OpenClawIdMemberActivityReader } from "./member-activity.js";
+import type { createMemberAutomations } from "./member-automations.js";
 import type { OpenClawIdMemberProfiles } from "./member-profiles.js";
 import {
   createRoleSandboxReadinessCheck,
@@ -150,10 +151,13 @@ export function createLiveMembership(owner: {
     record: StoredClaw,
     guard: () => void,
     requestedRoles?: ReadonlyMap<string, string>,
+    transition?: boolean,
+    removal?: MemberRemoval,
   ) => Promise<void>;
   source?: ClientRecoveryTrustSource;
   profiles: OpenClawIdMemberProfiles;
   onReduced?: (profileId: string) => Promise<void>;
+  describeRemoval?: ReturnType<typeof createMemberAutomations>["describeRemoval"];
 }) {
   const registered = registrationForRun(owner.source);
   async function state(guard: () => void) {
@@ -183,6 +187,13 @@ export function createLiveMembership(owner: {
         (s) => s.member && (actor.kind === "owner" || s.registration.accountId === actor.accountId),
       );
       const profiles = await owner.profiles.read(subjects.map((s) => s.registration.accountId));
+      const removals =
+        actor.kind === "owner"
+          ? await owner.describeRemoval?.(
+              record,
+              subjects.map((s) => s.registration.accountId),
+            )
+          : undefined;
       const existingProfiles = actor.kind === "owner" ? await owner.profiles.inviteProfiles() : [];
       const activity =
         actor.kind === "owner"
@@ -228,6 +239,7 @@ export function createLiveMembership(owner: {
             displayName: profile?.displayName ?? null,
             hasKit: Boolean(recoveryKey),
             approvedAt: record.member_approved_at?.[accountId] ?? null,
+            removal: removals?.[accountId],
             devices: devicesOf(s),
           };
         }),
@@ -358,7 +370,7 @@ export function createLiveMembership(owner: {
         actor.kind === "owner" || op.action === "removeDevice" || op.action === "setRecoveryKey",
         "Only an owner can manage other people or nodes.",
       );
-      return owner.serialize(async () => {
+      const result = await owner.serialize(async () => {
         const { record, trust, binding, assertCurrent } = await state(guard);
         const cfg = getRuntimeConfigSnapshot();
         const checkCommit = () => {
@@ -629,6 +641,8 @@ export function createLiveMembership(owner: {
         const next = await advance(trust, trust.binding, subjects, nodes);
         next.invites = invites;
         await validateLiveTrust(next, await ownerScopeDigest());
+        const removal: MemberRemoval | undefined =
+          op.action === "removeMember" ? { accountId: op.accountId } : undefined;
         await owner.commit(
           {
             ...record,
@@ -640,12 +654,19 @@ export function createLiveMembership(owner: {
             check(!deadline || Date.now() < deadline);
           },
           changedRoles,
+          false,
+          removal,
         );
         if (removedProfile) {
           await owner.onReduced?.(removedProfile);
         }
-        return { ok: true };
+        return { ok: true, unconfirmedStops: removal?.unconfirmedStops };
       });
+      if (!("unconfirmedStops" in result)) {
+        return result;
+      }
+      const automationsUnconfirmed = await result.unconfirmedStops;
+      return { ok: true, ...(automationsUnconfirmed ? { automationsUnconfirmed } : {}) };
     },
   };
 }

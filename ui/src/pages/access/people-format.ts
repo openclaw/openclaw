@@ -1,5 +1,11 @@
 import { getLocale } from "../../lib/reactive/i18n.ts";
-import type { Member, MemberDevice, OwnerDevice, RemovalSummary } from "./types.ts";
+import type {
+  Member,
+  MemberDevice,
+  MemberRemovalImpact,
+  OwnerDevice,
+  RemovalSummary,
+} from "./types.ts";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -121,6 +127,18 @@ export function roleName(role: string): string {
   return role === "operator" ? "Operator" : role === "viewer" ? "Viewer" : role;
 }
 
+export function removalAutomationsWarning(removal: MemberRemovalImpact | undefined): string {
+  if (removal?.keepsAccess) {
+    return "Their automations stay, because they have another sign-in or a linked chat account. If that chat account isn't working, reconnect it to run them. If they no longer have either when you remove them, any automations they own are permanently deleted.";
+  }
+  const count = removal?.automations;
+  return `Any automations they own${count ? ` (${count} right now)` : ""} are permanently deleted. This can't be undone.`;
+}
+
+export function unconfirmedStopNote(count: number): string {
+  return `${count} deleted ${count === 1 ? "automation" : "automations"} may still have a command running. Ask whoever runs the Gateway computer to check for it and stop it.`;
+}
+
 export function removalNote(name: string, removal: RemovalSummary | null): string {
   if (!removal) {
     return `${name} removed`;
@@ -130,6 +148,9 @@ export function removalNote(name: string, removal: RemovalSummary | null): strin
     `${removal.connectionsClosed} ${removal.connectionsClosed === 1 ? "connection" : "connections"} closed`,
   );
   parts.push(`${removal.runsCancelled} ${removal.runsCancelled === 1 ? "task" : "tasks"} stopped`);
+  if (removal.automationsUnconfirmed) {
+    parts.push(unconfirmedStopNote(removal.automationsUnconfirmed));
+  }
   return parts.join(" · ");
 }
 

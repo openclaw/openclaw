@@ -7,7 +7,9 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   captureResidentUserProfileAccess,
   prepareUserProfileCatalog,
+  prepareUserProfileIdentity,
 } from "../state/user-profile-list.js";
+import { assertSignInRemains } from "./operator-admission.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
 import { operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
@@ -84,6 +86,22 @@ export function createActivitySummaryAuthority({
         return refuse("profile-unavailable");
       }
       const canonicalProfileId = original.profileId;
+      const identity = await prepareUserProfileIdentity(canonicalProfileId);
+      try {
+        await assertSignInRemains(
+          identity,
+          session?.context ?? { getRuntimeConfig: captureConfig },
+          undefined,
+        );
+      } catch (error) {
+        if (error instanceof OperatorRefusalError) {
+          return refuse("session-access");
+        }
+        throw error;
+      } finally {
+        identity.release();
+      }
+      assertOwnerCurrent();
       if (session) {
         if (!session.context) {
           throw new Error("Activity summary Gateway context is unavailable");

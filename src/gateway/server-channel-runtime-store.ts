@@ -1,5 +1,6 @@
 import type { ChannelAccountSnapshot } from "../channels/plugins/types.public.js";
 import type { PluginHttpRouteHandoff } from "../plugins/http-registry.js";
+import type { PublishedChannelAccountReadiness } from "./channel-account-readiness.js";
 import type {
   ChannelAccountLifetime,
   ChannelAccountStopState,
@@ -14,4 +15,5 @@ export type ChannelRuntimeStore = {
   stops: Map<string, ChannelAccountStopState>;
   tasks: Map<string, Promise<unknown>>;
   runtimes: Map<string, ChannelAccountSnapshot>;
+  readiness: Map<string, Omit<PublishedChannelAccountReadiness, "linked"> & { plugin: object }>;
 };

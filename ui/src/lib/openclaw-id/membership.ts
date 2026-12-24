@@ -4,7 +4,12 @@ import type {
   NodeDescription,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import type { AccessRequest } from "../../pages/access/access-host.ts";
-import type { ExistingProfile, MemberRecoveryUse, Role } from "../../pages/access/types.ts";
+import type {
+  ExistingProfile,
+  MemberRecoveryUse,
+  MemberRemovalImpact,
+  Role,
+} from "../../pages/access/types.ts";
 import { signedMembership } from "./signed-membership.ts";
 
 export type MembershipInvite = {
@@ -53,6 +58,7 @@ export type Membership = {
     displayName?: string | null;
     hasKit: boolean;
     approvedAt?: number | null;
+    removal?: MemberRemovalImpact;
     devices: MembershipDevice[];
   }[];
   nodes: {
@@ -128,16 +134,21 @@ export function changeMembership(
 export function changeMembership(
   request: AccessRequest,
   inventory: Membership,
-  change: MembershipMutation,
+  change: Extract<Change, { action: "removeMember" }>,
+): Promise<{ automationsUnconfirmed: number }>;
+export function changeMembership(
+  request: AccessRequest,
+  inventory: Membership,
+  change: Exclude<MembershipMutation, { action: "removeMember" }>,
 ): Promise<true>;
 export async function changeMembership(
   request: AccessRequest,
   { revision, digest, invites }: Membership,
   change: Change,
-): Promise<Created | true> {
+): Promise<Created | true | { automationsUnconfirmed: number }> {
   const invite =
     change.action === "approve" ? invites.find((i) => i.inviteId === change.inviteId) : undefined;
-  const result = await signedMembership<Created | { ok: boolean }>(
+  const result = await signedMembership<Created | { ok: boolean; automationsUnconfirmed?: number }>(
     request,
     "openclawId.membership",
     {
@@ -152,6 +163,9 @@ export async function changeMembership(
       return result;
     }
   } else if ("ok" in result && result.ok) {
+    if (change.action === "removeMember") {
+      return { automationsUnconfirmed: result.automationsUnconfirmed ?? 0 };
+    }
     return true;
   }
   throw new Error("Membership change not confirmed");

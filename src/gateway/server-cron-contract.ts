@@ -8,6 +8,7 @@ import type { CronExitWatchers } from "./cron-exit-watchers.js";
 
 export type GatewayCronServiceContract = CronServiceContract & {
   stopOpenClawIdRuns?: import("../cron/service.js").CronService["stopOpenClawIdRuns"];
+  removeOwnedJobs?: import("../cron/service.js").CronService["removeOwnedJobs"];
   suspendOpenClawIdJobs?: import("../cron/service.js").CronService["suspendOpenClawIdJobs"];
   reauthorizeOpenClawIdJobs?: import("../cron/service.js").CronService["reauthorizeOpenClawIdJobs"];
   openClawIdResetImpact?: ScheduledWorkImpact;

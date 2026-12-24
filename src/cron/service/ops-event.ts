@@ -8,6 +8,7 @@ import {
   type CronEventRunResult,
   type CronEventSourceSnapshot,
 } from "../event-source.js";
+import { isCronOwnerAccessKnown } from "../human-owner-access.js";
 import { cronSourceIdentity } from "../source-schedule.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import { list } from "./ops-read.js";
@@ -91,6 +92,10 @@ export async function runEvent(
     opts.commitGuard();
   };
   try {
+    const job = state.store?.jobs.find((candidate) => candidate.id === id);
+    if (job && !(await isCronOwnerAccessKnown(job))) {
+      return { kind: "pending", reason: "busy" };
+    }
     const execute = () =>
       enqueueRun(state, id, "if-enabled", {
         event,

@@ -42,7 +42,9 @@ import {
   writeStoredClaw,
   storedOwnerProfile,
   type InviteReport,
+  type MemberRemoval,
   type OpenClawIdAccount,
+  type RemoveMemberAutomations,
   type StoredClaw,
 } from "./claw-store.js";
 import {
@@ -61,6 +63,7 @@ import {
 import { withSweptInvites, resolveReport, resolvedInvite } from "./invite-sweep.js";
 import { recordLiveActivity, expireLivePeers, nextLiveExpiry } from "./live-activity.js";
 import { createLiveMembership } from "./live-membership.js";
+import { createMemberAutomations } from "./member-automations.js";
 import { createBrowserRequestHandler, retainBrowserRequests } from "./member-browser-requests.js";
 import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 import { createCanonicalMemberProfiles, type OpenClawIdMemberProfiles } from "./member-profiles.js";
@@ -68,6 +71,7 @@ import { retainMemberRecoveryUses } from "./member-recovery-uses.js";
 import {
   assertMemberRoleDefined,
   assertSandboxGrantReady,
+  removedMemberAccount,
   roleChangeDisconnects,
   refuseMemberRole,
 } from "./member-role-change.js";
@@ -120,6 +124,7 @@ export function createOpenClawIdAuthority(
       assertCurrent?: () => void,
       roles?: readonly PreparedMemberRole[],
       onCommitted?: () => void,
+      removeAutomations?: RemoveMemberAutomations,
     ) => Promise<void>;
     profiles?: OpenClawIdMemberProfiles;
     clientRecovery?: ClientRecoveryTrustSource;
@@ -134,6 +139,7 @@ export function createOpenClawIdAuthority(
 ) {
   const held = registrationForRun(store.clientRecovery);
   const profiles = store.profiles ?? createCanonicalMemberProfiles(onMemberAccessReduced);
+  const automations = createMemberAutomations(profiles, resetScheduler);
   let record: StoredClaw | undefined;
   let loading: Promise<StoredClaw | undefined> | undefined;
   let writeFailure: Error | undefined;
@@ -252,6 +258,7 @@ export function createOpenClawIdAuthority(
     assertCurrent?: () => void,
     requestedRoles?: ReadonlyMap<string, string>,
     transition = false,
+    removal?: MemberRemoval,
   ) => {
     if (detached || (operatorsPaused() && !transition)) {
       throw new Error("OpenClaw ID protocol switch in progress");
@@ -266,6 +273,7 @@ export function createOpenClawIdAuthority(
     );
     const next = prepared.record;
     const previous = record;
+    const removeAutomations = removal && (await automations.prepareRemoval(next, removal));
     let committed = false;
     let recoveredCommit = false;
     const install = () => {
@@ -294,7 +302,7 @@ export function createOpenClawIdAuthority(
     assertCommitCurrent();
     try {
       try {
-        await store.write(next, assertCommitCurrent, prepared.roles, install);
+        await store.write(next, assertCommitCurrent, prepared.roles, install, removeAutomations);
       } catch (error) {
         if (committed) {
           return;
@@ -485,6 +493,7 @@ export function createOpenClawIdAuthority(
       current: () => record,
       source: store.clientRecovery,
       onReduced: onMemberAccessReduced,
+      describeRemoval: automations.describeRemoval,
     }),
     clientRecovery: createClientRecoveryOperations({
       serialize,
@@ -544,6 +553,7 @@ export function createOpenClawIdAuthority(
 
     currentV2Peer,
     memberProfiles: profiles.read,
+    describeMemberRemoval: automations.describeRemoval,
     memberBrowserRequest: createBrowserRequestHandler({ serialize, load, commit }),
     inviteProfiles: profiles.inviteProfiles,
 
@@ -644,6 +654,11 @@ export function createOpenClawIdAuthority(
           }
           return { ok: false, code: result.code, detail: result.detail };
         }
+        const removedAccount =
+          result.status === "applied" ? removedMemberAccount(input) : undefined;
+        const removal: MemberRemoval | undefined = removedAccount
+          ? { accountId: removedAccount }
+          : undefined;
         const roleChange = assertMemberRoleDefined(input);
         await assertSandboxGrantReady(input);
         const resolved = resolvedInvite(input);
@@ -666,12 +681,15 @@ export function createOpenClawIdAuthority(
           roleChange && result.status === "applied"
             ? new Map([[roleChange.account_id, roleChange.role]])
             : undefined,
+          false,
+          removal,
         );
         const reconnect = roleChangeDisconnects(current.authority, result.state);
         return {
           ok: true,
           status: result.status,
           events: [...expiry, ...result.events, ...reconnect],
+          ...(removal?.unconfirmedStops ? { unconfirmedStops: removal.unconfirmedStops } : {}),
         };
       }).catch(refuseMemberRole);
     },

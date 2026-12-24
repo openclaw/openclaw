@@ -444,6 +444,7 @@ export async function persistCronJobMutation(params: {
   afterCommit?: () => void;
   afterPublish?: (reauthorization?: CronJobMutationPlan["reauthorization"]) => void;
   suppressScheduledJobId?: string;
+  coreState?: CronRuntimeMutationInputs["cron.mutateJobs"]["coreState"];
   jobMutation: CronJobMutation;
   jobMutationSnapshot: CronJobMutationSnapshot;
 }): Promise<void> {
@@ -488,12 +489,13 @@ export async function persistCronJobMutation(params: {
       : jobMutation.kind === "reauthorize-openclaw-id"
         ? createSqliteWorkerWriteAdmission(assertCurrent, [source.context.admission.databasePath])
         : streamAdmission?.createAdmission;
+  const pluginStateScope = params.coreState ?? params.receiptMutation?.deferredNotices;
   let settlement: "committed" | "not-committed" | "unknown" = "not-committed";
   try {
     await runCronRuntimeMutation({
       context: source.context,
       type: "cron.mutateJobs",
-      createAdmission: params.receiptMutation?.deferredNotices
+      createAdmission: pluginStateScope
         ? withPluginStatePublication(
             baseAdmission ??
               createSqliteWorkerWriteAdmission(assertCurrent, [
@@ -502,7 +504,7 @@ export async function persistCronJobMutation(params: {
             source.context,
             undefined,
             undefined,
-            params.receiptMutation.deferredNotices,
+            pluginStateScope,
           )
         : baseAdmission,
       input: structuredClone({
@@ -512,6 +514,7 @@ export async function persistCronJobMutation(params: {
         preconditionJob: params.preconditionJob,
         expectedJob: params.expectedJob,
         receiptMutation: params.receiptMutation,
+        coreState: params.coreState,
         ...(streamAuthority
           ? {
               streamSecurity: {

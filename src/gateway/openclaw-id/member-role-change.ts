@@ -30,6 +30,12 @@ function changedMemberRole(input: unknown): string | undefined {
     : undefined;
 }
 
+export function removedMemberAccount(input: unknown): string | undefined {
+  const change = parseStatement(input, "MembershipChange");
+  const target = change.ok ? change.statement.body.target : undefined;
+  return target?.op === "remove" ? target.account_id : undefined;
+}
+
 export function assertMemberRoleDefined(input: unknown) {
   const change = parseStatement(input, "MembershipChange");
   const target =

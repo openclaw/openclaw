@@ -79,7 +79,7 @@ export async function createLiveAuthority(
   stateDir: string,
   active: () => boolean,
   onReduced: (id: string) => Promise<void>,
-  scheduler: () => ResetScheduler | undefined,
+  scheduler: (() => ResetScheduler | undefined) | undefined,
   readStartup?: () => Promise<StoredClaw | undefined>,
 ) {
   let initialRead = readStartup;
@@ -312,7 +312,8 @@ export async function createLiveAuthority(
             guard?.();
             install?.();
           }
-        : (record, ...rest) => writeStoredClaw(requireV2(record), ...rest),
+        : (record, guard, roles, onCommitted, removeAutomations) =>
+            writeStoredClaw(requireV2(record), guard, roles, onCommitted, removeAutomations),
       clientRecovery: source,
     },
     active,
@@ -352,7 +353,10 @@ export async function createLiveAuthority(
         }
         return {
           ...impact,
-          scheduledWork: resetSchedulePreview(impact.scheduledWork, scheduler()?.getLoadedJobs?.()),
+          scheduledWork: resetSchedulePreview(
+            impact.scheduledWork,
+            scheduler?.()?.getLoadedJobs?.(),
+          ),
         };
       },
       async stage() {

@@ -65,6 +65,10 @@ Gateway token or password, and each keeps its own permissions:
 
 <Warning>
 **Removing someone in People revokes only their OpenClaw ID access.** It closes their connections, cancels their runs from those connections, and revokes the related device tokens. It does not remove them from your tailnet or Cloudflare Access, or change a shared token or password. Revoke those separately.
+
+If OpenClaw ID was their only way to sign in, removing them also permanently deletes the automations they own and stops any that are running. The confirmation shows how many. If their profile has another sign-in, such as an email, GitHub, Tailscale or chat account, their automations stay. If that is a chat account that is logged out, such as WhatsApp, their automations stay but are paused at their next run. Link it again, then turn them on. To keep an automation, change its **Owner** on **Automations** first.
+
+Automations of people you removed in an earlier version are paused at their next run, not deleted. To use one again, give it a new **Owner**, then turn it on.
 </Warning>
 
 The Gateway cannot tell an SSH port forward from a local process. Anyone with SSH access to

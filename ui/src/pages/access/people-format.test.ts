@@ -105,5 +105,13 @@ describe("People page wording", () => {
       "Bob removed · 2 connections closed · 0 tasks stopped",
     );
     expect(removalNote("Bob", null)).toBe("Bob removed");
+    expect(
+      removalNote("Bob", {
+        devices: 1,
+        connectionsClosed: 1,
+        runsCancelled: 1,
+        automationsUnconfirmed: 1,
+      }),
+    ).toContain("1 deleted automation may still have a command running");
   });
 });
