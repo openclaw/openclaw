@@ -447,6 +447,8 @@ const enCron = {
       takeOwnershipMessage:
         "These instructions will replace the current ones. Future runs will use your account instead of Shared owner. Saved model account choices will be cleared.",
       takeOwnershipConfirm: "Take ownership and apply",
+      confirmationChanged:
+        "This automation refreshed before you confirmed. Review the latest settings before trying again.",
     },
     events: {
       label: "Event",

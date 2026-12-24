@@ -116,6 +116,41 @@ it("lets a merged profile apply its own suggestion without taking ownership", as
   });
 });
 
+it("explains why a refreshed automation cannot use an earlier confirmation", async () => {
+  const job = scheduledJob("shared", {
+    ownerProfileId: "gateway-owner",
+    canAcceptTransfer: true,
+    configRevision: "original",
+    state: {
+      review: {
+        reviewedAtMs: 1,
+        configRevision: "original",
+        offer: { kind: "prompt", message: "Summarize changes", reason: "Skip repeats" },
+      },
+    },
+  });
+  let current = job;
+  const request = cronRpc({
+    "cron.list": () => cronListResponse([current]),
+    "cron.get": () => current,
+  });
+  const { page, gateway } = await mountOwner(request, "alice", 1, ["operator.admin"]);
+  page.selectJob(job);
+  await page.settle();
+  page
+    .querySelector<HTMLButtonElement>('[data-test-id="cron-review-offer"] button.primary')!
+    .click();
+  const confirm = () => document.querySelector<HTMLButtonElement>(".confirm-dialog button.primary");
+  await waitForCronPage(() => expect(confirm()).not.toBeNull());
+  current = { ...job, schedule: { kind: "every", everyMs: 120_000 }, configRevision: "updated" };
+  emitEvent(gateway);
+  await waitForCronPage(() => expect(page.cron.cronEditingJob?.configRevision).toBe("updated"));
+  confirm()!.click();
+  await page.settle();
+  expect(page.textContent).toContain("Review the latest settings");
+  expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
+});
+
 it("tells the Shared owner apart from a person with the same name", async () => {
   const job = { ...scheduledJob("shared"), ownerProfileId: "gateway-owner" };
   const request = cronRpc({

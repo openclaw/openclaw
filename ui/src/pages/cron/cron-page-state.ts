@@ -880,9 +880,19 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
             confirmLabel: t("cron.review.takeOwnershipConfirm"),
           })
             .then((confirmed) => {
-              if (confirmed && scope && gateway.isCurrent(scope) && cron.cronEditingJob === job) {
-                apply(viewer.id);
+              if (
+                !confirmed ||
+                !scope ||
+                !gateway.isCurrent(scope) ||
+                cron.cronEditingJob?.id !== job.id
+              ) {
+                return;
               }
+              if (cron.cronEditingJob !== job) {
+                presentation.reportError(view, t("cron.review.confirmationChanged"));
+                return;
+              }
+              apply(viewer.id);
             })
             .catch((error: unknown) => presentation.reportError(view, error));
         },

@@ -203,7 +203,8 @@ export const cronHandlers: GatewayRequestHandlers = {
       return;
     }
     const { patch, passiveHost } = humanCronUpdatePatch(human, currentJob, normalizedPatch);
-    const singleField = Object.keys(normalizedPatch).length === 1;
+    const fieldCount = Object.keys(normalizedPatch).length;
+    const singleField = fieldCount === 1;
     const acceptingOwner =
       candidate.expectedConfigRevision &&
       singleField &&
@@ -271,6 +272,14 @@ export const cronHandlers: GatewayRequestHandlers = {
       acceptingOwner ||
       (assigningSelf && (assigningSharedOwner ? !currentJob.enabled : currentJob.enabled)),
     );
+    const applyingSuggestedPrompt =
+      takingOwnership &&
+      currentJob.ownerProfileId === GATEWAY_OWNER_PROFILE_ID &&
+      candidate.expectedConfigRevision !== undefined &&
+      fieldCount === 2 &&
+      patch.payload?.kind === "agentTurn" &&
+      patch.payload.message !== undefined &&
+      Object.keys(patch.payload).length === 2;
     if (transferTo) {
       definitionPatch.ownerProfileId = transferTo;
       if (transferTo === GATEWAY_OWNER_PROFILE_ID) {
@@ -368,12 +377,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     let deliveryPreview: CronDeliveryPreview | undefined;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(human, jobToUpdate, acceptingOwner);
-      if (
-        takingOwnership &&
-        patch.payload?.kind === "agentTurn" &&
-        jobToUpdate.ownerProfileId === GATEWAY_OWNER_PROFILE_ID &&
-        jobToUpdate.pendingOwnerProfileId
-      ) {
+      if (applyingSuggestedPrompt && jobToUpdate.pendingOwnerProfileId) {
         throw new AutomationEditError("pendingTransfer");
       }
       if (changingOwner && !acceptingOwner && transferTo === GATEWAY_OWNER_PROFILE_ID) {
@@ -427,7 +431,11 @@ export const cronHandlers: GatewayRequestHandlers = {
         if (!operatorScopeSatisfied("operator.write", source.scopes)) {
           throw new TypeError(operatorRefusalText("role-denies", "authorize this automation"));
         }
-        if (nextJob.ownerProfileId && source.profileId !== nextJob.ownerProfileId) {
+        if (
+          nextJob.ownerProfileId &&
+          source.profileId !== nextJob.ownerProfileId &&
+          !(source.profileId === human.profileId && human.owns(nextJob))
+        ) {
           throw new TypeError(
             "Only the automation’s signed-in owner can authorize its execution source.",
           );
