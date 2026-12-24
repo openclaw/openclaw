@@ -315,6 +315,7 @@ it.each([
       {
         label: "disappeared-fetch-winner",
         env: {
+          OPENCLAW_COMPATIBILITY_HOST_VERSION: VERSION,
           OPENCLAW_BUNDLED_PLUGINS_DIR: stageBundledPluginSourceRoot("firecrawl"),
           OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
           OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
