@@ -214,15 +214,23 @@ it("holds a search-scoped fetch credential when there is no prior search-only de
 });
 
 it.each([
-  ["database", true, false],
-  ["database", false, true],
-  ["session file", true, false],
-  ["session file", false, true],
-  ["empty", true, true],
+  ["database", true, false, false],
+  ["database", false, true, false],
+  ["session file", true, false, false],
+  ["session file", false, true, false],
+  ["empty", true, true, false],
+  ["native v0", true, false, true],
+  ["native v0", false, true, true],
+  ["empty", true, true, true],
 ] as const)(
-  "checks retained %s when the root is missing (keyed: %s, admitted: %s)",
-  async (kind, keyed, admitted) => {
-    await fs.unlink(configPath);
+  "checks retained %s (keyed: %s, admitted: %s, unstamped root present: %s)",
+  async (kind, keyed, admitted, rootPresent) => {
+    const raw = JSON.stringify({ gateway: { mode: "local" } });
+    if (rootPresent) {
+      await fs.writeFile(configPath, raw);
+    } else {
+      await fs.unlink(configPath);
+    }
     const database = path.join(root, "state", "openclaw.sqlite");
     if (kind === "database") {
       const { openOpenClawStateDatabase } = await import("../state/openclaw-state-db.js");
@@ -232,11 +240,17 @@ it.each([
         .db.prepare("UPDATE schema_meta SET app_version=? WHERE meta_key='primary'")
         .run("2026.12.19");
       await closeOpenClawStateDatabaseAsync();
+    } else if (kind === "native v0") {
+      using db = openNodeSqliteDatabase(database);
+      db.exec(
+        "CREATE TABLE native_fixture (id INTEGER PRIMARY KEY); INSERT INTO native_fixture VALUES (1)",
+      );
     } else if (kind === "session file") {
       const dir = path.join(root, "agents", "main", "sessions");
       await fs.mkdir(dir, { recursive: true });
       await fs.writeFile(path.join(dir, "sessions.json"), "{}");
     }
+    const nativeBytes = kind === "native v0" ? await fs.readFile(database) : undefined;
     vi.stubEnv("READER_API_KEY", keyed ? "synthetic" : undefined);
     const providers = vi
       .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
@@ -257,8 +271,14 @@ it.each([
         kind !== "empty",
       );
     }
-    await expect(fs.stat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
-    if (kind !== "database") {
+    if (rootPresent) {
+      expect(await fs.readFile(configPath, "utf8")).toBe(raw);
+    } else {
+      await expect(fs.stat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    if (nativeBytes) {
+      expect(await fs.readFile(database)).toEqual(nativeBytes);
+    } else if (kind !== "database") {
       await expect(fs.stat(database)).rejects.toMatchObject({ code: "ENOENT" });
     }
   },

@@ -138,7 +138,7 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
           env,
           stateAppVersion ?? null,
           (message) => warnings.push({ code: "web-fetch-provider-unverified", message }),
-          !raw && (targets.length > 0 || legacySources === true || hasExistingDatabase === true),
+          targets.length > 0 || legacySources === true || hasExistingDatabase === true,
         );
         if (edit) {
           return refuse(edit);

@@ -86,8 +86,8 @@ async function planFetchRepair(
   {
     fresh = false,
     managedPreflight = false,
-    retainedWithoutConfig = false,
-  }: { fresh?: boolean; managedPreflight?: boolean; retainedWithoutConfig?: boolean } = {},
+    retainedState = false,
+  }: { fresh?: boolean; managedPreflight?: boolean; retainedState?: boolean } = {},
 ): Promise<Decision> {
   const fetch = config.tools?.web?.fetch;
   const saved = normalizeLowercaseStringOrEmpty(fetch?.provider);
@@ -112,7 +112,7 @@ async function planFetchRepair(
     (state === VERSION || (!state && touched === VERSION));
   const oldWriter = state !== VERSION && isLegacy(state);
   const historical = oldWriter || isLegacy(touched);
-  if (!collision && !historical && !saved && !retainedWithoutConfig) {
+  if (!collision && !historical && !saved && (!retainedState || touched)) {
     return fresh ? "complete" : undefined;
   }
   if (disabled) {
@@ -213,11 +213,11 @@ export async function webFetchRepairRefusal(
   env: NodeJS.ProcessEnv,
   writer?: string | null,
   onNotice?: (message: string) => void,
-  retainedWithoutConfig = false,
+  retainedState = false,
 ) {
   const plan = await planFetchRepair(config, env, writer, {
     managedPreflight: Boolean(onNotice),
-    retainedWithoutConfig,
+    retainedState,
   });
   if (!plan || plan === "complete") {
     return undefined;
