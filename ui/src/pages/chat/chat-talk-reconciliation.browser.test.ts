@@ -1,10 +1,11 @@
 import { createSignal } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import "../../styles.css";
 import "../../styles/chat.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
+import { nativeMessage, toolResult } from "./chat-thread-fixtures.test-support.ts";
 import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { createChatProps, disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
@@ -110,7 +111,12 @@ it("shows a consult delivery caption until its own saved reply appears", async (
         role: "assistant",
         content: "I’ll check the headlines.",
         stopReason: "stop",
-        __openclaw: { id: "progress", runId: "current-consult" },
+        openclawStreamFallback: {
+          source: "segment",
+          itemId: "progress",
+          replacementText: "I’ll check the headlines.",
+        },
+        __openclaw: { id: "current-reply", runId: "current-consult" },
       },
       {
         role: "assistant",
@@ -141,8 +147,8 @@ it("shows a consult delivery caption until its own saved reply appears", async (
   await expect.poll(caption).toBeUndefined();
 });
 
-it("keeps a spoken response collapsed inside its saved consult answer", async () => {
-  await page.viewport(1280, 820);
+it.each([320, 390, 1280])("keeps a spoken response stable at %i px", async (width) => {
+  await page.viewport(width, 820);
   fixture = createComposerContainer();
   fixture.style.cssText = "display:block;height:820px;width:100%";
   document.body.append(fixture);
@@ -161,27 +167,51 @@ it("keeps a spoken response collapsed inside its saved consult answer", async ()
     stopReason: "stop",
     __openclaw: { id: "reply", runId: "consult" },
   };
+  const history = [
+    question,
+    {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "find", name: "web_search", arguments: { query: "local news" } },
+      ],
+      __openclaw: { id: "search", runId: "consult" },
+    },
+    {
+      role: "toolResult",
+      toolCallId: "find",
+      toolName: "web_search",
+      content: "Local results",
+      __openclaw: { id: "found", runId: "consult" },
+    },
+  ];
+  const paneId = `talk-spoken-response-${width}`;
   const props = createChatProps({
-    paneId: "talk-spoken-response",
-    transcript: createChatTranscript(() => "talk-spoken-response", { canFollowEnd: () => true }),
+    paneId,
+    onReact: () => undefined,
+    onSetReply: () => undefined,
+    transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
     chatBubbleMode: true,
-    messages: [question, answer],
+    showToolCalls: true,
+    messages: [...history, answer],
   });
   const summary = 'summary[aria-label="Spoken response"]';
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelectorAll(".chat-text a").length).toBe(2);
   expect(fixture.querySelector(summary)).toBeNull();
+  const group = () => fixture!.querySelector<HTMLElement>(".chat-group.assistant")!;
+  const height = group().getBoundingClientRect().height;
   props.messages = [
-    question,
+    ...history,
     { ...answer, __openclaw: { ...answer["__openclaw"], spokenResponse } },
   ];
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelectorAll(summary).length).toBe(1);
-  const bubble = fixture.querySelector<HTMLElement>(".chat-group.assistant .chat-bubble")!;
-  const toggle = bubble.querySelector<HTMLElement>(summary)!;
+  const bubble = fixture.querySelector<HTMLElement>('.chat-bubble[data-entry-id="reply"]')!;
+  const toggle = group().querySelector<HTMLElement>(summary)!;
+  expect(group().getBoundingClientRect().height).toBe(height);
   const details = toggle.closest("details")!;
   expect(details.open).toBe(false);
-  toggle.click();
+  await userEvent.click(toggle);
   expect(details.open).toBe(true);
   expect(details.textContent).toContain(spokenResponse);
   expect(fixture.querySelectorAll(".chat-group.assistant")).toHaveLength(1);
@@ -198,7 +228,9 @@ it("keeps a spoken response collapsed inside its saved consult answer", async ()
     .click();
   await expect.poll(() => write.mock.calls[0]?.[0]).toBe(content);
 
-  toggle.click();
+  toggle.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(details.open).toBe(false);
   const search = getTranscriptState(props.paneId).search;
   search.toggle();
   search.setQuery(compileTranscriptSearch("visit the library café"));
@@ -327,6 +359,82 @@ it.each(["consult-run", "other-run", "pending", "ambiguous"])(
       renderChatPropsInto(fixture, props);
       await expect.poll(groups).toBe(1);
     }
+  },
+);
+
+it.each([false, true])(
+  "keeps the same Working row through voice consult progress (caption saved: %s)",
+  async (saved) => {
+    await page.viewport(440, 956);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:956px;width:100%";
+    document.body.append(fixture);
+    const paneId = `talk-progress-${saved}`;
+    const runId = "consult-run";
+    const startedAt = Date.now();
+    const question = nativeMessage("user", "Fetch the news.", startedAt, { id: "voice:call:1" });
+    const props = createChatProps({
+      transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
+      paneId,
+      sessionKey: paneId,
+      realtimeTalkActive: true,
+      realtimeTalkConsultRunId: runId,
+      runActive: true,
+      runId: null,
+      streamStartedAt: startedAt,
+      messages: saved ? [question] : [],
+      readRealtimeTalkConversation: () => [
+        {
+          id: "rt-1",
+          role: "user",
+          text: question.content,
+          transcriptId: "voice:call:1",
+          isStreaming: false,
+          afterMessageId: null,
+        },
+      ],
+    });
+    renderChatPropsInto(fixture, props);
+    const indicator = () => fixture!.querySelector(".chat-group--working .chat-working-indicator");
+    await expect.poll(indicator).not.toBeNull();
+    const working = indicator();
+    props.runId = runId;
+    renderChatPropsInto(fixture, props);
+    expect(indicator()).toBe(working);
+
+    props.messages = [
+      ...props.messages,
+      nativeMessage("assistant", "Looking up the headlines.", startedAt + 1, {
+        id: "progress",
+        runId,
+      }),
+    ];
+    renderChatPropsInto(fixture, props);
+    await expect
+      .poll(() => fixture!.querySelector(".chat-group.assistant .chat-text")?.textContent)
+      .toContain("Looking up the headlines.");
+    expect(indicator()).toBe(working);
+
+    props.toolMessages = [
+      toolResult("news", "web_search", "Latest headlines.", startedAt + 2, { runId }),
+    ];
+    renderChatPropsInto(fixture, props);
+    await expect.poll(() => fixture!.querySelector(".chat-activity-group")).not.toBeNull();
+    expect(indicator()).toBe(working);
+
+    props.runId = "typed";
+    props.messages = [
+      nativeMessage("assistant", "Checking.", startedAt + 3, {
+        id: "typed-progress",
+        runId: "typed",
+      }),
+    ];
+    props.toolMessages = [];
+    renderChatPropsInto(fixture, props);
+    expect(indicator()).toBeNull();
+    expect(
+      fixture.querySelector(".chat-working-indicator")?.closest(".chat-group")?.textContent,
+    ).toContain("Checking.");
   },
 );
 
@@ -657,6 +765,105 @@ it("keeps an unsaved voice caption above messages typed after it", async () => {
     "Typed follow-up.",
   ]);
 });
+
+it.each(["direct", "gateway", "other", "ambiguous"])(
+  "only hides a verified readback while its own answer streams (%s)",
+  async (source) => {
+    await page.viewport(390, 844);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:844px;width:100%";
+    document.body.append(fixture);
+    const paneId = "voice-stream-" + source;
+    const delivery = updateRealtimeTalkConversation(createRealtimeTalkConversationState(), {
+      role: "assistant",
+      text: "Here is what I found.",
+      final: false,
+      consultDelivery: { runId: "consult", messageId: "answer" },
+    });
+    const props = createChatProps({
+      paneId,
+      sessionKey: paneId,
+      transcript: createChatTranscript(() => paneId, { canFollowEnd: () => true }),
+      realtimeTalkActive: true,
+      runActive: true,
+      runId: source === "direct" ? "consult" : source === "other" ? "another" : null,
+      selectedSession: {
+        key: paneId,
+        kind: "direct",
+        updatedAt: 1,
+        hasActiveRun: true,
+        activeRunIds: source === "ambiguous" ? ["consult", "another"] : ["consult"],
+      },
+      messages: [],
+      streamSegments:
+        source === "ambiguous" ? [{ text: "Earlier activity", ts: 3, runId: "consult" }] : [],
+      stream: "Read the linked report.",
+      readRealtimeTalkConversation: () => delivery.entries,
+    });
+    const caption = () => fixture!.querySelector(".agent-chat__voice-turn-text")?.textContent;
+    renderChatPropsInto(fixture, props);
+    await expect.poll(() => fixture!.textContent).toContain("Read the linked report.");
+    expect(caption()).toBe(
+      source === "direct" || source === "gateway" ? undefined : "Here is what I found.",
+    );
+    props.stream = null;
+    renderChatPropsInto(fixture, props);
+    await expect.poll(caption).toBe("Here is what I found.");
+  },
+);
+
+it.each(["stop", undefined])(
+  "keeps the spoken acknowledgement visible and folds only Talk progress (%s)",
+  async (stopReason) => {
+    await page.viewport(390, 844);
+    fixture = createComposerContainer();
+    fixture.style.cssText = "display:block;height:844px;width:100%";
+    document.body.append(fixture);
+    const runId = "talk-realtime-consult-42";
+    const segment = (id: string, owner: string, text: string) => ({
+      role: "assistant",
+      content: [{ type: "text", text }],
+      stopReason: "stop",
+      openclawStreamFallback: { source: "segment", itemId: id, replacementText: text },
+      __openclaw: { id, runId: owner },
+    });
+    const props = createChatProps({
+      paneId: "talk-progress",
+      transcript: createChatTranscript(() => "talk-progress", { canFollowEnd: () => true }),
+      messages: [
+        {
+          role: "assistant",
+          content: "I’ll check your calendar.",
+          __openclaw: { id: "voice:call:2" },
+        },
+        {
+          ...segment("progress", runId, "I’ll check your calendar and the conference program."),
+          stopReason,
+        },
+        {
+          role: "assistant",
+          content: "One confirmed event.",
+          __openclaw: { id: "answer", runId, runTerminal: true },
+        },
+        segment("typed", "typed-run", "Checking a different calendar."),
+        { ...segment("error", runId, "The calendar is unavailable."), stopReason: "error" },
+      ],
+    });
+    renderChatPropsInto(fixture, props);
+    const summaries = () =>
+      fixture!.querySelectorAll<HTMLElement>('summary[aria-label="Progress"]');
+    await expect.poll(() => summaries().length).toBe(1);
+    expect(fixture.textContent).toContain("One confirmed event.");
+    expect(fixture.textContent).toContain("I’ll check your calendar.");
+    expect(fixture.textContent).toContain("Checking a different calendar.");
+    const summary = summaries()[0]!;
+    const details = summary.closest("details");
+    expect(details?.textContent).toContain("the conference program");
+    expect(details?.open).toBe(false);
+    summary.click();
+    expect(details?.open).toBe(true);
+  },
+);
 
 it("keeps the mobile voice reply in place while the first user caption is saved", async () => {
   await page.viewport(440, 956);

@@ -88,6 +88,7 @@ const enChatMessageMetadata = {
       voiceNote: "Voice note",
       voiceTranscript: "Voice transcript",
       spokenResponse: "Spoken response",
+      talkProgress: "Progress",
       readAloud: "Read aloud",
       stopReading: "Stop reading",
       contextFor: "Message context for {timestamp}",

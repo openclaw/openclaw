@@ -93,7 +93,26 @@ const PluginInlineView = lazy(() => import("../../../plugins/control-ui-inline-v
   export: "PluginInlineView",
 });
 
+export function SpokenResponse(props: { message: unknown; open?: boolean }) {
+  return (
+    <Show when={readAssistantSpokenResponse(props.message)}>
+      {(text) => (
+        <ChatBubbleActivity
+          label={t("chat.messages.spokenResponse")}
+          icon={<Icon name="audioLines" />}
+          open={props.open}
+        >
+          <span class="chat-text" ref={elementRef(registerChatSearchTextBlock)}>
+            {text()}
+          </span>
+        </ChatBubbleActivity>
+      )}
+    </Show>
+  );
+}
+
 export function GroupedMessage(props: {
+  spokenInFooter?: boolean;
   preparation: ChatMessageRenderPreparation;
   messageKey: string;
   options: GroupedMessageOptions;
@@ -177,9 +196,13 @@ export function GroupedMessage(props: {
                           />
                         </ForwardedDescriptionDisclosure>
                       </Match>
-                      <Match when={state().voiceTranscript}>
+                      <Match when={state().voiceTranscript || state().talkProgress}>
                         <ChatBubbleActivity
-                          label={t("chat.messages.voiceTranscript")}
+                          label={
+                            state().voiceTranscript
+                              ? t("chat.messages.voiceTranscript")
+                              : t("chat.messages.talkProgress")
+                          }
                           open={props.options.searchResult}
                         >
                           <BubbleContents
@@ -213,17 +236,11 @@ export function GroupedMessage(props: {
                         />
                       </Match>
                     </Switch>
-                    <Show when={readAssistantSpokenResponse(props.preparation.message)}>
-                      {(text) => (
-                        <ChatBubbleActivity
-                          label={t("chat.messages.spokenResponse")}
-                          open={props.options.searchResult}
-                        >
-                          <span class="chat-text" ref={elementRef(registerChatSearchTextBlock)}>
-                            {text()}
-                          </span>
-                        </ChatBubbleActivity>
-                      )}
+                    <Show when={!props.spokenInFooter}>
+                      <SpokenResponse
+                        message={props.preparation.message}
+                        open={props.options.searchResult}
+                      />
                     </Show>
                     <Show
                       when={
