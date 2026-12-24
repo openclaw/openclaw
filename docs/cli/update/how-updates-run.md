@@ -115,6 +115,8 @@ not "finished". The agent's shell can end when the Gateway stops. Run the printe
 - `launcher-node-unavailable` means the launcher can no longer run Node.js. The Gateway
   stays up. For a foreground Gateway, press Ctrl+C, run `openclaw gateway run` with the
   current Node.js, then retry `openclaw update` from another terminal.
+  If only plugins changed, the changes stay installed. The CLI exits with code 1 and
+  keeps the `skipped` result for the core update. Check `origin.nextAction` in `--json`.
 - On `extended-stable`, automatic checks run at startup and every 24 hours when
   `update.checkOnStart` is on. They only print hints and never install.
 

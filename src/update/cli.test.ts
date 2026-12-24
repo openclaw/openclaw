@@ -546,18 +546,50 @@ it.each(["status", "restart"] as const)(
   },
 );
 
-it("preserves completed plugin maintenance when the launcher cannot restart", async () => {
-  prepareReply.mockResolvedValueOnce({ status: "current", version: VERSION, pluginsChanged: true });
-  restartReply.mockImplementationOnce(async () => ({
-    ok: false,
-    code: "launcher-node-unavailable",
-  }));
-  const finish = vi.spyOn(updateWrites, "finishUpdateRunAsync");
-  await expect(
-    runReleaseUpdateCli({ json: true, restart: true, runningRoot: root, tag: VERSION }),
-  ).rejects.toThrow(/Plugin maintenance completed.*Restart the Gateway with the current Node.js/);
-  expect(finish).not.toHaveBeenCalled();
-});
+it.each([true, false])(
+  "preserves plugin results after a refused restart (json=%s)",
+  async (json) => {
+    install.kind = "package";
+    prepareReply.mockResolvedValueOnce({
+      status: "current",
+      version: VERSION,
+      pluginsChanged: true,
+    });
+    restartReply.mockImplementationOnce(async () => ({
+      ok: false,
+      code: "launcher-node-unavailable",
+    }));
+    const record = createUpdateRunRecordFixture(gatewayRunId, {
+      status: "skipped",
+      reason: "already-current",
+      steps: [{ step: "plugins", status: "completed" }],
+    });
+    vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(record);
+    const finish = vi.spyOn(updateWrites, "finishUpdateRunAsync");
+    const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    await runReleaseUpdateCli({
+      json,
+      restart: true,
+      runningRoot: root,
+      tag: VERSION,
+      channel: "beta",
+      storedChannel: "stable",
+    });
+    expect(process.exitCode).toBe(1);
+    expect(mutateConfig).toHaveBeenCalledOnce();
+    const nextAction = expect.stringMatching(
+      /Plugin changes were saved.*Restart the Gateway with the current Node\.js/,
+    );
+    if (json) {
+      expect(output).toHaveBeenCalledWith({ ...record, origin: { nextAction } });
+      expect(log).not.toHaveBeenCalled();
+    } else {
+      expect(log).toHaveBeenLastCalledWith(nextAction);
+    }
+    expect(finish).not.toHaveBeenCalled();
+  },
+);
 
 it("distinguishes completed plugin maintenance from an unconfirmed restart at expiry", async () => {
   const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
@@ -1164,6 +1196,7 @@ it.each(["json", "tty", "replaced", "history unavailable", "cleanup failed", "tr
         reason: "launcher-node-unavailable",
         after: expect.objectContaining({ ...before, buildId: null }),
         origin: expect.objectContaining({
+          cause: "refused",
           nextAction: expect.stringMatching(/Node.*restart.*retry/i),
         }),
       }),

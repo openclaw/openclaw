@@ -60,6 +60,7 @@ const CODE_CAUSES: Readonly<Record<string, UpdateRunCause>> = {
   "unsupported-package-target": "refused",
   "invalid-dev-target": "refused",
   "database-migration-owner-live": "refused",
+  "launcher-node-unavailable": "refused",
   "global-install-foreign-destination": "refused",
   "global-install-failed": "install-failed",
   "swap-failed": "install-failed",
