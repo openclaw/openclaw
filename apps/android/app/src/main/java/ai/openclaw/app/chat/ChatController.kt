@@ -7138,8 +7138,8 @@ class ChatController internal constructor(
             state == "final" && payload["message"].asObjectOrNull()?.get("role").asStringOrNull() == "assistant"
           val resolvesWithoutReply = state != "final" || !terminalHasAssistantMessage
           val wasTimedOut = runId != null && timedOutRunIds.remove(runId)
-          if (runId != null && runId == lastHandledTerminalRunId) return
           if (runId != null) retireRunTelemetry(runId)
+          if (runId != null && runId == lastHandledTerminalRunId) return
           if (runId != null && !isOwned && !wasTimedOut) {
             val hasLocalRun =
               synchronized(pendingRuns) { pendingRuns.isNotEmpty() } || unresolvedRepliesByRunId.isNotEmpty()
@@ -7676,7 +7676,7 @@ class ChatController internal constructor(
   ) {
     val normalizedRunId = runId?.trim()?.takeIf(String::isNotEmpty)
     if (normalizedRunId != null && normalizedRunId != lastHandledTerminalRunId) {
-      if (owner == currentChatComposerRoutingOwner()) lastHandledTerminalRunId = normalizedRunId
+      lastHandledTerminalRunId = normalizedRunId
       retireRunTelemetry(normalizedRunId, owner)
       publishAssistantReplyFinalized(
         payload = payload,
