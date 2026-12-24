@@ -86,7 +86,7 @@ import {
   resolvePreparedGatewayOperatorAccessAuthority,
 } from "./operator-access-policy.js";
 import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
-import { OperatorRefusalError } from "./operator-refusal.js";
+import { GatewaySecretChangedRefusal, OperatorRefusalError } from "./operator-refusal.js";
 import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
@@ -687,12 +687,18 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
             policy?.methodEnabled !== undefined)))
         ? undefined
         : capturedSharedGeneration;
+    let secretChanged = false;
     if (sharedGeneration !== undefined) {
       if (!context.sharedGatewaySessionGenerationState) {
         throw new GatewayOperatorAccessUnavailableError();
       }
       if (context.sharedGatewaySessionGenerationState.requiredGeneration !== sharedGeneration) {
-        refuse();
+        secretChanged =
+          !principal &&
+          (prepared.ingressAuth.mode === "token" || prepared.ingressAuth.mode === "password");
+        if (!secretChanged) {
+          refuse();
+        }
       }
     }
     if (
@@ -713,7 +719,16 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         refuse();
       }
     }
-    if (device && live) {
+    if (device && secretChanged) {
+      if (
+        !paired ||
+        paired.deviceId !== device.deviceId ||
+        !listApprovedPairedDeviceRoles(paired).includes("operator") ||
+        paired.tokens?.operator?.revokedAtMs
+      ) {
+        refuse();
+      }
+    } else if (device && live) {
       if (
         !isPairedDeviceTokenIdentityCurrent(paired ?? null, "operator", device, []) &&
         (!paired ||
@@ -843,6 +858,9 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       facts.kind === "person" && facts.operation === "activity-summary" && profile && !role;
     if (scopes.length === 0 && !recapOnly) {
       throw new OperatorRefusalError("role-denies");
+    }
+    if (secretChanged) {
+      throw new GatewaySecretChangedRefusal();
     }
     const originalModels =
       live?.modelPolicy ??

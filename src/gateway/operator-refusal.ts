@@ -116,6 +116,10 @@ const refusalCauses = {
     why: "This script runs outside a chat and cannot use the restricted environment your session requires.",
     nextStep: "Use a conversation automation that supports these restrictions instead.",
   },
+  "automation-gateway-secret-changed": {
+    why: "OpenClaw's sign-in token or password changed, which stops automations approved before then.",
+    nextStep: "Its owner needs to sign in with the new one, then turn this automation on again.",
+  },
   "automation-channel-settings": {
     why: "An agent created this automation in a conversation, so it cannot change channel settings.",
     nextStep: "Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
@@ -285,6 +289,12 @@ export class OperatorRefusalError extends Error {
   ) {
     super(operatorRefusalText(refusal, options?.action), options);
     this.name = "OperatorRefusalError";
+  }
+}
+
+export class GatewaySecretChangedRefusal extends OperatorRefusalError {
+  constructor() {
+    super("sign-in-ended");
   }
 }
 

@@ -59,6 +59,8 @@ const SENTENCES = {
     "OpenClaw did not start this request. The sign-in used to make this copy is no longer valid. Choose Clone from the menu to run a new copy with your permissions.",
   "automation-script-source-unsupported":
     "OpenClaw did not start this request. This script runs outside a chat and cannot use the restricted environment your session requires. Use a conversation automation that supports these restrictions instead.",
+  "automation-gateway-secret-changed":
+    "OpenClaw did not start this request. OpenClaw's sign-in token or password changed, which stops automations approved before then. Its owner needs to sign in with the new one, then turn this automation on again.",
   "automation-channel-settings":
     "OpenClaw did not start this request. An agent created this automation in a conversation, so it cannot change channel settings. Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
   "automation-command-admin-only":

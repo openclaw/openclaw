@@ -256,7 +256,7 @@ Known retired model routes fail before another request. `openclaw doctor --fix` 
 
 Recurring automations back off after ordinary failures. [Timed one-shots](/automation/cron-jobs/managing-jobs#run-timing-and-one-shots) end after their final attempt. Execution errors stop `on-exit` watchers immediately.
 
-Refused operator authority or a permanent plugin-command failure disables an automation immediately without `state.autoDisabled`. Check history. For authority refusals, [recreate it from a signed-in conversation](/automation/cron-jobs/payloads#operator-continuations-and-linked-jobs).
+Refused operator authority or a permanent plugin-command failure disables an automation immediately without `state.autoDisabled`. Check history. For authority refusals, [follow the step the refusal gives](/automation/cron-jobs/payloads#operator-continuations-and-linked-jobs).
 
 Three consecutive schedule-computation errors, or a missing or invalid required next-run time, record `state.autoDisabled.reason` as `schedule-errors`. Doctor reports it, and the agent gets a notice. Fix the schedule, then `openclaw automations enable <jobId>` clears failure state. Older records may show `consecutive-failures`. List disabled automations: `openclaw automations list --all`.
 
