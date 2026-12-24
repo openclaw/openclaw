@@ -43,13 +43,7 @@ import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
 import { markForwarding } from "./attach-launcher.js";
 import { updateSystemServicePackage } from "./cli-system-service.js";
-import {
-  checkUpdateInstallationSlot,
-  detectUpdateInstall,
-  resolveInstalledPackageFrontend,
-  resolveUpdateInstallationIdentity,
-  UnverifiedForegroundUpdateOwnerError,
-} from "./installation-identity.js";
+import * as identity from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
 import { lockTrial, readTrial, readUpdateLock, removeTrial, resolvePrefix } from "./store.js";
@@ -193,7 +187,7 @@ async function delegateInstalledPackageUpdate(
   action?: "start" | "restart",
   rolledBackBuildId?: string,
 ): Promise<boolean> {
-  const frontend = await resolveInstalledPackageFrontend(opts.runningRoot, opts, action);
+  const frontend = await identity.resolveInstalledPackageFrontend(opts.runningRoot, opts, action);
   if (!frontend) {
     return false;
   }
@@ -303,14 +297,14 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   const switchingToPackage =
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
-    (await detectUpdateInstall(opts.runningRoot)).kind === "git";
+    (await identity.detectUpdateInstall(opts.runningRoot)).kind === "git";
   const pin = opts.gitTag ?? localGitCommit(opts);
   const prepareLocally = Boolean(pin || opts.tag || opts.firstDevSwitch || switchingToPackage);
   try {
-    await checkUpdateInstallationSlot(opts.runningRoot);
+    await identity.checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
     if (
-      !(error instanceof UnverifiedForegroundUpdateOwnerError) ||
+      !(error instanceof identity.UnverifiedForegroundUpdateOwnerError) ||
       !opts.restart ||
       prepareLocally
     ) {
@@ -417,15 +411,23 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const restart = await requestLocalGatewayRestart(deadline, restartConnection);
       if (restart === LAUNCHER_NODE_UNAVAILABLE) {
-        const { runId } = record;
+        const { runId, before } = record;
         const nextAction = LAUNCHER_NODE_RECOVERY;
         await using lock = await lockTrial(runId);
         const trial = await readTrial(lock.prefix);
         if (trial?.phase !== "pending" || trial.runId !== runId) {
           throw new Error(`${nextAction} Check \`openclaw update status\` before retrying.`);
         }
-        const reason = restart;
-        record = await finishUpdateRunAsync(runId, { status: "failed", reason, nextAction });
+        const after = { version: null, sha: null, buildId: null, ...before };
+        const failure = { status: "failed", reason: restart, nextAction, after } as const;
+        try {
+          record = await finishUpdateRunAsync(runId, failure);
+        } catch (cause) {
+          throw new Error(
+            `The Gateway is still running. The update is pending and starting the Gateway again may activate the prepared release. Check \`openclaw update status\` before restarting. Could not save the refusal: ${formatErrorMessage(cause)}`,
+            { cause },
+          );
+        }
         await removeTrial(lock.prefix);
       } else if (restart) {
         followedActivation = true;
@@ -612,7 +614,7 @@ async function requestGatewayUpdate(
     }
     return null;
   }
-  const checkout = await resolveUpdateInstallationIdentity(opts.runningRoot);
+  const checkout = await identity.resolveUpdateInstallationIdentity(opts.runningRoot);
   const params: UpdateRunParams = target ? { target } : {};
   let supportsConsent = false;
   try {

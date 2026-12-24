@@ -12,7 +12,7 @@ import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js"
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
-import type { UpdateRunRecord } from "../infra/update-run-record.js";
+import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
 import * as runWriter from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -1051,13 +1051,19 @@ it("settles a tagged update when the launcher has lost Node", async () => {
     previous: "releases/old/openclaw",
     version: "2026.11.6",
   });
-  const finish = vi.spyOn(runWriter, "finishUpdateRunAsync").mockResolvedValue(
-    createUpdateRunRecordFixture("run-cli", {
-      status: "failed",
-      phase: "finished",
-      reason: "launcher-node-unavailable",
-    }),
-  );
+  const run = createUpdateRunRecordFixture("run-cli", {
+    ...localRun,
+    before: { version: "2026.11.5", buildId: "serving" },
+    target: { kind: "package", version: "2026.11.6" },
+    after: { version: "2026.11.6", buildId: "candidate", sha: "staged" },
+  });
+  vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(run);
+  const finish = vi
+    .spyOn(runWriter, "finishUpdateRunAsync")
+    .mockImplementationOnce(async (_, result) => {
+      finishUpdateRunRecord(run, result);
+      return run;
+    });
   const reply = { ok: false, code: "launcher-node-unavailable" };
   restartReply.mockResolvedValueOnce(reply);
   const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
@@ -1077,14 +1083,22 @@ it("settles a tagged update when the launcher has lost Node", async () => {
   );
   expect(await releaseStore.readTrial()).toBeNull();
   expect(json).toHaveBeenCalledWith(
-    expect.objectContaining({ status: "failed", reason: reply.code }),
+    expect.objectContaining({
+      status: "failed",
+      reason: reply.code,
+      after: { ...run.before, sha: null },
+      target: { kind: "package", version: "2026.11.6" },
+    }),
   );
   expect(process.exitCode).toBe(1);
 });
 
 it.each([
-  ["another-update", "openclaw update status"],
-  ["run-cli", "history unavailable"],
+  ["another-update", /openclaw update status/],
+  [
+    "run-cli",
+    /Gateway.*running.*pending.*start.*activat.*openclaw update status.*history unavailable/i,
+  ],
 ])("preserves the pending trial %s when refusal settlement fails", async (runId, message) => {
   install.kind = "package";
   localRun.status = "running";
