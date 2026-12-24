@@ -64,12 +64,12 @@ The utility model writes session and thread titles, progress narration, [Activit
 
 `utilityModel` accepts a `provider/model` string, an alias, or `{ primary, fallbacks }`:
 
-| Setting                                                  | Result                                                                                                                   |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Unset                                                    | Uses the session provider's small model, then configured utility fallbacks, then the listed session model when eligible. |
-| Only `fallbacks`                                         | Keeps the inherited primary.                                                                                             |
-| Explicit primary without `fallbacks`, or `fallbacks: []` | Uses no fallbacks.                                                                                                       |
-| Empty string                                             | Turns the small model off. Dashboard titles are still written.                                                           |
+| Setting                                                  | Result                                                                                                  |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Unset                                                    | Uses the session provider's small model, then configured fallbacks, then the session model if eligible. |
+| Only `fallbacks`                                         | Keeps the inherited primary.                                                                            |
+| Explicit primary without `fallbacks`, or `fallbacks: []` | Uses no fallbacks.                                                                                      |
+| Empty string                                             | Turns the small model off. Dashboard titles are still written.                                          |
 
 - Auto can reuse the chat model when its provider's declared small model is not offered, including for a default-provider chat, or when the session is pinned to a different provider without a usable utility route. Reuse requires a non-router provider and a positive catalog listing for the selected account.
 - If every utility model fails, titles use the session model once. Activity recaps pause and keep their last text.

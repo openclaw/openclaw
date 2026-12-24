@@ -219,6 +219,20 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
+  it.each([
+    ["auto", "openai:work"],
+    ["user", "openai:default"],
+  ] as const)(
+    "respects the %s account source for titles",
+    async (authProfileOverrideSource, profile) => {
+      await expectTitleRoute(
+        { regularModelRef: "openai/gpt-5.5@" + profile },
+        { ...baseEntry, authProfileOverride: "openai:default", authProfileOverrideSource },
+        { agents: { defaults: { model: "openai/gpt-5.5@openai:work" } } },
+      );
+    },
+  );
+
   it("routes both attempts through the effective session model and auth profile", async () => {
     mocks.utility.mockReturnValue("anthropic/claude-haiku-4-5@work");
     await expectTitleRoute(

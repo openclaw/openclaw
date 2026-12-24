@@ -67,24 +67,6 @@ it.each([
   },
 );
 
-it("inherits the pinned account for an unprofiled same-provider utility route", async () => {
-  const params = input("utility", { model: "primary/chat", utilityModel: "local/small" });
-  const entry = {
-    ...params.entry,
-    providerOverride: "local",
-    modelOverride: "chat",
-    authProfileOverride: "local:session",
-  };
-  await completeComposerPrediction({ ...params, entry });
-  expect(completion).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({
-      provider: "local",
-      model: "small",
-      authProfileId: "local:session",
-    }),
-  );
-});
-
 it("prepares the permitted fallback on the session account before predicting", async () => {
   const params = input("utility", {
     model: "primary/chat",

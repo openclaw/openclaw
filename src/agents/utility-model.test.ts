@@ -173,6 +173,14 @@ describe("resolveUtilityModelRefForAgent", () => {
       expected: "openai/gpt-5.6-luna@work",
     },
     {
+      name: "disabled small model without account inventory",
+      cfg: { agents: { defaults: { model: "openai/gpt-5.5@work" } } },
+      catalog: {
+        entries: [{ provider: "openai", id: "gpt-5.6-luna", status: "disabled" }],
+        providerOutcomes: [{ provider: "openai", profileId: "work", status: "ready" }],
+      },
+    },
+    {
       name: "session auth overrides primary",
       cfg: { agents: { defaults: { model: "anthropic/claude-fable-5@personal" } } },
       primaryProvider: "OpenAI",
@@ -261,6 +269,36 @@ describe("resolveUtilityModelRefForAgent", () => {
   ])("resolves $name", ({ expected, agentId = "main", ...params }) => {
     expect(resolveUtilityModelRefForAgent({ ...params, agentId, metadataSnapshot })).toBe(expected);
   });
+});
+
+it("does not promote a router without a utility table", () => {
+  const loaded = loadPluginManifest(path.join(process.cwd(), "extensions/openrouter"));
+  if (!loaded.ok) {
+    throw new Error(loaded.error);
+  }
+  expect(
+    resolveAutomaticUtilityModelRef({
+      cfg: { agents: { defaults: { model: "other/main" } } },
+      agentId: "main",
+      primaryProvider: "openrouter",
+      primaryModelRef: "openrouter/auto",
+      catalog: { entries: [{ provider: "openrouter", id: "auto" }] },
+      metadataSnapshot: createPluginMetadataSnapshotFixture({ plugins: [loaded.manifest] }),
+    }),
+  ).toBeUndefined();
+});
+
+it("keeps an OpenRouter-family plugin's declared small model without a catalog", () => {
+  const [plugin] = snapshotWithDefaults({ relay: "small" }).plugins;
+  const providerRequest = { providers: { relay: { family: "openrouter" } } };
+  expect(
+    resolveAutomaticUtilityModelRef({
+      cfg: {},
+      primaryProvider: "relay",
+      primaryModelRef: "relay/chat",
+      metadataSnapshot: { plugins: [{ ...plugin!, providerRequest }] },
+    }),
+  ).toBe("relay/small");
 });
 
 it("uses the default agent when the caller omits agentId", () => {

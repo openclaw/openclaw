@@ -5,12 +5,14 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { resolveSessionAuthSelection } from "../agents/auth-profiles/session-override.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
 import { mockPublishedUtilityModel } from "../agents/test-helpers/published-utility-model.js";
 import * as utilityCompletion from "../agents/utility-completion.js";
 import { tryFastAbortFromMessage } from "../auto-reply/reply/abort.js";
 import { withAgentTurnCompletion } from "../auto-reply/reply/agent-runner-completion.js";
+import { createInitialState } from "../auto-reply/reply/model-selection.inputs.test-support.js";
 import { buildTestCtx } from "../auto-reply/reply/test-ctx.js";
 import { normalizePersistedSessionEntryShape } from "../commands/doctor/shared/session-entry-shape.js";
 import {
@@ -28,6 +30,7 @@ import {
   persistSessionTranscriptTurn,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { loadReplySessionInitializationSnapshot } from "../config/sessions/session-accessor.reset.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { runExclusiveSqliteSessionWrite } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { getSessionColdStorageStatus } from "../config/sessions/session-cold-storage-status.js";
@@ -339,18 +342,30 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     },
   );
 
-  it.each([undefined, "local:topic"])("parent pin with topic account %s", async (account) => {
+  const parents = [
+    ["main", undefined, false, "main"],
+    ["main", "local:topic", false, "main"],
+    ["work", undefined, false, "main"],
+    ["main", undefined, true, "main"],
+    ["main", undefined, false, "work"],
+  ] as const;
+  it.each(parents)("parent pin from %s, %s, %s to %s", async (owner, account, refused, agentId) => {
     const { generateConversationLabel } =
       await import("../auto-reply/reply/conversation-label-generator.js");
     const { createNotificationSummarizer } = await import("./notification-summary.js");
-    const parentSessionKey = "agent:main:telegram:direct:123";
-    const topic = makeConversation(parentSessionKey + ":thread:456", "topic");
-    const authProfileId = account ?? "local:owner";
-    mockPublishedUtilityModel("local", "chat", authProfileId);
-    cfg = { agents: { defaults: { model: "primary/chat" } } };
+    const dashboard = agentId === "work";
+    const parentSessionKey = dashboard ? "agent:main:main" : `agent:${owner}:telegram:direct:123`;
+    const key = dashboard
+      ? "agent:work:dashboard:chat"
+      : "agent:main:telegram:direct:123:thread:456";
+    const topic = { agentId, sessionKey: key, sessionId: "topic" };
+    mockPublishedUtilityModel("local", "chat", account ?? "local:owner");
+    const modelPolicy = refused ? { allow: ["primary/*"] } : undefined;
+    const defaults = { model: "primary/chat", modelPolicy };
+    cfg = { agents: { entries: { main: {}, work: {} }, defaults } };
     setRuntimeConfigSnapshot(cfg);
     await upsertSessionEntryCore(
-      { agentId: "main", sessionKey: parentSessionKey },
+      { agentId: owner, sessionKey: parentSessionKey },
       {
         sessionId: "parent",
         updatedAt: 1,
@@ -359,15 +374,47 @@ describe("Activity recap lifecycle with the canonical session store", () => {
         authProfileOverride: "local:owner",
       },
     );
-    await seedConversation(topic.scope, "Check the invoice", { authProfileOverride: account });
+    await seedConversation(topic, "Check the invoice", {
+      parentSessionKey: owner !== agentId ? parentSessionKey : undefined,
+      authProfileOverride: account,
+    });
     const run = vi
       .spyOn(utilityCompletion, "runUtilityCompletion")
       .mockResolvedValue(result("Invoice"));
-    const route = { provider: "local", model: "chat", authProfileId };
+    const snapshot = await loadReplySessionInitializationSnapshot({
+      ...topic,
+      storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+      relatedSessionKeys: [parentSessionKey],
+    });
+    const child = snapshot.currentEntry!;
+    const parent = snapshot.readEntry(parentSessionKey);
+    const session = {
+      agentId,
+      sessionKey: key,
+      sessionEntry: child,
+      sessionStore: { [key]: child, ...(parent && { [parentSessionKey]: parent }) },
+    };
+    const { provider, model } = await createInitialState(cfg, "primary", "chat", {
+      ...session,
+      parentSessionKey,
+      preparedModelCatalog: { entries: [], routeVariants: [] },
+    });
+    expect(provider).toBe(refused || owner !== agentId ? "primary" : "local");
+    const auth = await resolveSessionAuthSelection({
+      ...session,
+      cfg,
+      provider,
+      modelId: model!,
+      agentDir: testState.agentDir(agentId),
+      isNewSession: false,
+      nativeAuthProfileIds: ["local:topic"],
+    });
+    const route = { provider, model, authProfileId: auth?.profileId };
     await generateConversationLabel({
       cfg,
-      agentId: "main",
-      sessionEntry: { parentSessionKey, authProfileOverride: account },
+      agentId,
+      sessionKey: session.sessionKey,
+      sessionEntry: child,
       userMessage: "Check the invoice",
       prompt: "Title",
     });
@@ -376,19 +423,25 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       .toHaveBeenCalledWith(expect.objectContaining({ ...route, purpose: "conversation-label" }));
     prepare.mockImplementation(utilityCompletion.prepareUtilityCompletionForAgent);
     const work = new AsyncWorkScope();
-    await work.track(() => ensureRecap(topic.target));
+    await work.track(() => ensureRecap({ key, agentId }));
     await work.drain();
-    expect
-      .soft(complete)
-      .toHaveBeenCalledWith(
-        expect.objectContaining({ ...route, prompt: expect.stringContaining("Check the invoice") }),
-      );
     await createNotificationSummarizer({ getRuntimeConfig: () => cfg })({
       kind: "agent-finished",
-      agentId: "main",
-      sessionKey: topic.target.key,
+      agentId,
+      sessionKey: key,
       reply: "Done",
     });
+    if (provider === "primary") {
+      expect(complete).not.toHaveBeenCalled();
+      expect(run).toHaveBeenCalledTimes(1);
+      return;
+    }
+    expect.soft(complete).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ...route,
+        prompt: expect.stringContaining("Check the invoice"),
+      }),
+    );
     expect
       .soft(run)
       .toHaveBeenCalledWith(expect.objectContaining({ ...route, purpose: "notification-summary" }));

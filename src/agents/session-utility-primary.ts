@@ -1,11 +1,15 @@
-import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.sqlite-exact-read.js";
+import { resolveSessionAuthProfileOverrideSource } from "../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { selectStoredSessionLineage } from "../gateway/session-store-key.js";
+import { resolveGatewayStoredDecision } from "../gateway/session-utils-model-selection.js";
+import { createGatewaySessionLineageReader } from "../gateway/session-utils-store-lineage.native.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveStoredModelOverrideCore } from "../sessions/stored-model-overrides.js";
-import { resolveNativeModelPrimary } from "./agent-scope.js";
-import { splitTrailingAuthProfile } from "./model-ref-profile.js";
+import { resolveSessionAuthProfilePreference } from "./auth-profiles/selection-preference.js";
 import { resolveSessionModelRef } from "./session-model-ref.js";
+
+export type SessionPrimary = ReturnType<typeof sessionUtilityPrimaryForModel>;
 
 export function resolveSessionUtilityPrimary(
   cfg: OpenClawConfig,
@@ -13,49 +17,62 @@ export function resolveSessionUtilityPrimary(
   entry?: Partial<SessionEntry>,
   source?: { sessionKey?: string; readSourceEntry?: (key: string) => SessionEntry | undefined },
 ) {
-  let selected = entry;
+  const { sessionKey, readSourceEntry } = source ?? {};
+  let model = resolveSessionModelRef(cfg, entry, agentId);
   if (
     entry &&
     !entry.modelOverride &&
     entry.modelOverrideSource !== "default" &&
-    (entry.parentSessionKey || source?.sessionKey)
+    (entry.parentSessionKey || sessionKey)
   ) {
-    let parent: SessionEntry | undefined;
-    const inherited = resolveStoredModelOverrideCore({
-      sessionKey: source?.sessionKey,
+    const stored = resolveStoredModelOverrideCore({
+      defaultProvider: model?.provider,
+      sessionKey,
       parentSessionKey: entry.parentSessionKey,
-      loadSessionEntry: (sessionKey) => {
-        parent = source?.readSourceEntry
-          ? source.readSourceEntry(sessionKey)
-          : loadSessionEntryReadOnly({
-              agentId,
-              sessionKey,
-              storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
-              projection: "list",
-            });
-        return parent;
+      loadSessionEntry: (key) => {
+        const owner = parseAgentSessionKey(key)?.agentId;
+        if (owner && owner !== agentId) {
+          return undefined;
+        }
+        if (readSourceEntry) {
+          return readSourceEntry(key);
+        }
+        const reader = createGatewaySessionLineageReader(cfg);
+        return selectStoredSessionLineage({
+          cfg,
+          agentId,
+          sessionKey: key,
+          read: reader.readStored,
+          readAlias: () => reader.readAlias(key, agentId),
+        }).value;
       },
     });
-    if (inherited) {
-      selected = parent;
+    if (stored?.provider) {
+      const decision = resolveGatewayStoredDecision({
+        cfg,
+        agentId,
+        sessionKey,
+        entry: undefined,
+        primary: model,
+        stored,
+      });
+      if (decision.reset === "keep") {
+        model = { provider: stored.provider, model: stored.model };
+      }
     }
   }
-  const model = resolveSessionModelRef(cfg, selected, agentId);
   if (!model) {
     return undefined;
   }
-  let profile = entry?.authProfileOverride?.trim() || selected?.authProfileOverride?.trim();
-  if (!profile) {
-    const configured = resolveNativeModelPrimary(cfg, agentId);
-    const configuredProfile = configured && splitTrailingAuthProfile(configured).profile;
-    if (
-      configuredProfile &&
-      resolveSessionModelRef(cfg, undefined, agentId)?.provider === model.provider
-    ) {
-      profile = configuredProfile;
-    }
-  }
-  return sessionUtilityPrimaryForModel(model, profile);
+  const preference = resolveSessionAuthProfilePreference({
+    cfg,
+    agentId,
+    provider: model.provider,
+    modelId: model.model,
+    sessionProfileId: entry?.authProfileOverride?.trim() || undefined,
+    sessionProfileSource: resolveSessionAuthProfileOverrideSource(entry),
+  });
+  return sessionUtilityPrimaryForModel(model, preference?.profileId);
 }
 
 export function sessionUtilityPrimaryForModel(

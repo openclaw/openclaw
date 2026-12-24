@@ -122,6 +122,20 @@ describe("generateConversationLabel", () => {
     },
   );
 
+  it("retries the chat account after an empty title on a different backup account", async () => {
+    runIsolatedCompletion.mockRejectedValueOnce(unavailable()).mockResolvedValueOnce({ text: "" });
+    await generate({
+      cfg: modelConfig("openai/main", "openai/small", ["openai/main@backup"]),
+      agentId: "main",
+      sessionEntry: { authProfileOverride: "work" },
+    });
+    expect(attemptedRoutes("model", "authProfileId")).toEqual([
+      ["small", "work"],
+      ["main", "backup"],
+      ["main", "work"],
+    ]);
+  });
+
   it("uses utility backups for implicit thread and topic labels", async () => {
     runIsolatedCompletion
       .mockRejectedValueOnce(unavailable())

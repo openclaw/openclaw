@@ -26,7 +26,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("shares inherited utility routes in the published generation until the parent account changes", () => {
+it("shares inherited routes in the published generation across parent account changes", () => {
   const cfg = {
     agents: { defaults: { model: "other/main", utilityModel: { fallbacks: ["fixture/small"] } } },
   };
@@ -55,15 +55,10 @@ it("shares inherited utility routes in the published generation until the parent
       { readSourceEntry: () => parent },
     ).ref;
   withPluginRuntimeGenerationScope({ metadataSnapshot }, () => {
-    const first = select();
-    const second = select();
+    expect(select()).toBe("fixture/small");
     parent.authProfileOverride = "personal";
-    expect([first, second, select(), reads.mock.calls.length]).toEqual([
-      "fixture/small@work",
-      "fixture/small@work",
-      "fixture/small@personal",
-      2,
-    ]);
+    expect(select()).toBe("fixture/small");
+    expect(reads).toHaveBeenCalledTimes(1);
   });
 });
 

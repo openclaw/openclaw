@@ -112,7 +112,9 @@ describe("maybeCreateDiscordAutoThread", () => {
 
     const result = await maybeCreateDiscordAutoThread(
       generatedParams({
+        groupScope: "main",
         parentSessionKey: "agent:main:main",
+        routeSession: { authProfileOverride: "openai:alice" },
         baseText: "Need help with deploy rollout",
         combinedBody: "Need help with deploy rollout",
         channelName: "openclaw",
@@ -125,7 +127,7 @@ describe("maybeCreateDiscordAutoThread", () => {
     await flushAsyncWork();
     expect(generateConversationLabelMock.mock.calls[0]?.[0]).toMatchObject({
       agentId: "main",
-      sessionEntry: { parentSessionKey: "agent:main:main" },
+      sessionEntry: { authProfileOverride: "openai:alice" },
       userMessage:
         "Channel: openclaw\n\nChannel description: OpenClaw development coordination and release planning\n\nMessage:\nNeed help with deploy rollout",
     });
@@ -139,6 +141,9 @@ describe("maybeCreateDiscordAutoThread", () => {
     generateConversationLabelMock.mockReturnValueOnce(title.promise);
 
     const result = await maybeCreateDiscordAutoThread(generatedParams());
+    expect(generateConversationLabelMock.mock.calls[0]?.[0].sessionEntry).toEqual({
+      parentSessionKey: "agent:main:discord:channel:text1",
+    });
     expect(result).toBe("thread1");
     expect(patchMock).not.toHaveBeenCalled();
 

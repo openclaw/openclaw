@@ -40,7 +40,7 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
   timeoutMs,
 }) => {
   const [
-    { resolveSessionUtilityPrimary },
+    { prepareSessionUtilityRoute },
     { resolveSessionStorePathCore },
     { loadSessionEntryReadOnly },
     { readRecentUserAssistantTextForSession },
@@ -48,7 +48,7 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
     { resolveSessionStoreIdentity },
     { hasAvailableUtilityCompletionAuth, prepareUtilityCompletionForAgent, runUtilityCompletion },
   ] = await Promise.all([
-    import("../agents/session-utility-primary.js"),
+    import("./session-utility-route.js"),
     import("../config/sessions/paths.js"),
     import("../config/sessions/session-accessor.entry.js"),
     import("../config/sessions/transcript.js"),
@@ -75,13 +75,14 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
   });
   try {
     const admission = await authority.prepare(entry, source.sessionKey);
-    if (admission.refused) {
+    const route = !admission.refused && prepareSessionUtilityRoute(cfg, agentId, entry, source);
+    if (!route || !route.ref) {
       return undefined;
     }
     const prepared = await prepareUtilityCompletionForAgent({
       cfg,
       agentId,
-      sessionPrimary: resolveSessionUtilityPrimary(cfg, agentId, entry, source),
+      sessionPrimary: route.primary,
       useUtilityModel: "required",
       modelPolicy: admission.operatorAuthority?.modelPolicy,
     });

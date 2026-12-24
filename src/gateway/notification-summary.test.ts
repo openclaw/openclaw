@@ -2,8 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { FailoverError } from "../agents/failover/error.js";
-import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
-import { mockPublishedUtilityModel } from "../agents/test-helpers/published-utility-model.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { NotificationSummarySource } from "./notification-intent.js";
 import { createNotificationSummarizer } from "./notification-summary.js";
@@ -98,65 +96,14 @@ describe("notification summaries", () => {
     expect(generate).toHaveBeenCalledTimes(1);
   });
 
-  it("summarizes a pinned session on its own provider and account in Auto", async () => {
-    mockPublishedUtilityModel("local", "chat", "local:session");
-
-    const summarize = createNotificationSummarizer({
-      getRuntimeConfig: () => ({ agents: { defaults: { model: "primary/chat" } } }),
-      timeoutMs: 60_000,
-    });
-    await expect(summarize(source)).resolves.toBe("Fixed it.");
-    expect(mocks.run).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        provider: "local",
-        model: "chat",
-        authProfileId: "local:session",
-      }),
-    );
-  });
-
-  it("prepares an allowed notification route and skips forbidden candidates during retries", async () => {
-    const restricted: OpenClawConfig = {
-      agents: {
-        entries: { research: {} },
-        defaults: {
-          model: "primary/chat",
-          utilityModel: {
-            fallbacks: ["denied/first", "allowed/small", "denied/next", "allowed/backup"],
-          },
-        },
-      },
-    };
+  it("skips forbidden models before and after a failed notification attempt", async () => {
     mocks.prepareOwner.mockResolvedValueOnce({
       operatorAuthority: createTestOperatorAuthority({
         profileId: "owner",
         scopes: ["operator.write"],
-        modelPolicy: prepareOperatorModelPolicy({
-          cfg: restricted,
-          policy: { sourceAgent: "research", allow: ["allowed/*"] },
-          manifestPlugins: [],
-        }),
+        modelPolicy: { models: [], allows: ({ provider }) => provider === "fixture" },
       }),
     });
-    mocks.auth.mockImplementationOnce(async ({ provider }) => provider === "allowed");
-    mocks.run
-      .mockRejectedValueOnce(new FailoverError("Unavailable", { reason: "server_error" }))
-      .mockResolvedValueOnce({ text: "Finished." });
-    const summarize = createNotificationSummarizer({
-      getRuntimeConfig: () => restricted,
-      timeoutMs: 60_000,
-    });
-    await expect(summarize(source)).resolves.toBe("Finished.");
-    expect(mocks.auth).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ provider: "allowed", model: "small" }),
-    );
-    expect(mocks.run.mock.calls.map(([{ provider, model }]) => [provider, model])).toEqual([
-      ["allowed", "small"],
-      ["allowed", "backup"],
-    ]);
-  });
-
-  it("runs the configured utility chain when its primary model is unusable", async () => {
     mocks.run.mockImplementation(async (params) => {
       if (params.model === "first") {
         throw new FailoverError("This model doesn't support chat; pick another model.", {
@@ -168,17 +115,16 @@ describe("notification summaries", () => {
       }
       return { text: "Fixed it." };
     });
-    const chained = {
-      agents: {
-        defaults: { utilityModel: { primary: "fixture/first", fallbacks: ["fixture/second"] } },
-      },
-    } as unknown as OpenClawConfig;
+    const fallbacks = ["denied/first", "fixture/first", "denied/next", "fixture/second"];
     const summarize = createNotificationSummarizer({
-      getRuntimeConfig: () => chained,
+      getRuntimeConfig: () => ({ agents: { defaults: { utilityModel: { fallbacks } } } }),
       timeoutMs: 60_000,
     });
 
     await expect(summarize(source)).resolves.toBe("Fixed it.");
+    expect(mocks.auth).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ provider: "fixture", model: "first" }),
+    );
     expect(mocks.run.mock.calls.map(([params]) => params.model)).toEqual(["first", "second"]);
     const params = mocks.run.mock.calls[1]![0];
     expect(params).toMatchObject({

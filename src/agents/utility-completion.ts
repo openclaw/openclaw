@@ -23,6 +23,7 @@ import {
   getPreparedModelRuntimeAuthMaterializations,
 } from "./prepared-model-runtime-auth.js";
 import { acquirePreparedModelRuntimeSnapshot } from "./prepared-model-runtime.js";
+import type { SessionPrimary } from "./session-utility-primary.js";
 import { resolveSimpleCompletionSelectionForAgent } from "./simple-completion-selection.js";
 import { readUtilityModelSetting } from "./utility-model-setting.js";
 import { resolveAutomaticUtilityRuntimeOverride } from "./utility-model.js";
@@ -63,11 +64,7 @@ function resolveUtilityCompletionForAgent(
     ...(params.sessionPrimary ? { sessionPrimary: params.sessionPrimary } : {}),
     provider: selection.provider,
     model: selection.modelId,
-    authProfileId:
-      selection.profileId ??
-      (!params.sessionPrimary || params.sessionPrimary.primaryProvider === selection.provider
-        ? params.preferredProfile
-        : undefined),
+    authProfileId: selection.profileId ?? params.preferredProfile,
     outputTextPolicy: "strict-visible" as const,
     thinkLevel: "off" as const,
     agentId: params.agentId,
@@ -76,10 +73,6 @@ function resolveUtilityCompletionForAgent(
     ...(inheritedRuntime ? { agentHarnessRuntimeOverride: inheritedRuntime } : {}),
   };
 }
-
-type SessionPrimary = Parameters<
-  typeof resolveSimpleCompletionSelectionForAgent
->[0]["sessionPrimary"];
 
 function inheritedUtilityProfile(
   provider: string,

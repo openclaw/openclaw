@@ -11,7 +11,7 @@ import {
   terminalHealthFor,
   type SessionActivityNoteState,
 } from "../agents/session-activity-notes.js";
-import type { resolveSessionUtilityPrimary } from "../agents/session-utility-primary.js";
+import type { SessionPrimary } from "../agents/session-utility-primary.js";
 import type {
   runUtilityCompletion,
   prepareUtilityCompletionForAgent,
@@ -75,7 +75,7 @@ export function isSameSessionObserverLifecycle(
 
 export type SessionObserverState = SessionActivityNoteState & {
   reader?: SessionObserverRead;
-  sessionPrimary?: ReturnType<typeof resolveSessionUtilityPrimary>;
+  sessionPrimary?: SessionPrimary;
   sessionSelection?: ReturnType<typeof projectSessionUtilitySelection>;
   sessionKey: string;
   sessionId?: string;

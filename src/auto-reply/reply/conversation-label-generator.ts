@@ -8,7 +8,10 @@ import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { resolveCompatibleAgentRuntimeForProvider } from "../../agents/session-runtime-compat.js";
-import { resolveSessionUtilityPrimary } from "../../agents/session-utility-primary.js";
+import {
+  resolveSessionUtilityPrimary,
+  type SessionPrimary,
+} from "../../agents/session-utility-primary.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
 import {
   runUtilityCompletion,
@@ -50,7 +53,7 @@ export type ConversationLabelParams = {
 };
 
 type RoutedLabelParams = ConversationLabelParams & {
-  sessionPrimary?: ReturnType<typeof resolveSessionUtilityPrimary>;
+  sessionPrimary?: SessionPrimary;
 };
 
 type ConversationLabelFallbackParams = RoutedLabelParams & {
@@ -107,18 +110,17 @@ function resolveAttemptPlan(
     }
   }
   const rawRef = splitTrailingAuthProfile(attempt.modelRef?.trim() ?? "");
+  const profile = dispatched ? dispatched.authProfileId : (selection?.profileId ?? rawRef.profile);
   const key = selection
     ? [
         "resolved",
         selection.provider,
         selection.runtimeProvider ?? "",
         selection.modelId,
-        selection.profileId ?? dispatched?.authProfileId ?? "",
+        profile ?? "",
         runtime ?? "",
       ].join("\0")
-    : ["raw", rawRef.model, rawRef.profile ?? dispatched?.authProfileId ?? "", runtime ?? ""].join(
-        "\0",
-      );
+    : ["raw", rawRef.model, profile ?? "", runtime ?? ""].join("\0");
   return { selection, runtime, key };
 }
 

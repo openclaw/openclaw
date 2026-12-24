@@ -49,6 +49,8 @@ type DashboardSessionTitleModelEntry = Pick<
   | "agentRuntimeOverride"
   | "agentRuntimeOverrideSource"
   | "authProfileOverride"
+  | "authProfileOverrideSource"
+  | "authProfileOverrideCompactionCount"
   | "model"
   | "modelOverride"
   | "modelProvider"
@@ -316,6 +318,8 @@ async function generateDashboardSessionTitle(params: {
   const agentPrimary = runsChatsOnly(params.cfg, params.agentId, sessionPrimary, sessionRuntime)
     ? resolveSessionUtilityPrimary(params.cfg, params.agentId, {
         authProfileOverride: params.entry?.authProfileOverride,
+        authProfileOverrideSource: params.entry?.authProfileOverrideSource,
+        authProfileOverrideCompactionCount: params.entry?.authProfileOverrideCompactionCount,
       })
     : undefined;
   const useAgentRoute =

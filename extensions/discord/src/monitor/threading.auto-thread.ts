@@ -119,11 +119,16 @@ export function resolveDiscordAutoThreadContext(params: {
   };
 }
 
+type AutoThreadParams = MaybeCreateDiscordAutoThreadParams & {
+  parentSessionKey?: string;
+  groupScope?: "main" | "per-group";
+  routeSession?: Parameters<typeof generateConversationLabel>[0]["sessionEntry"];
+};
+
 export async function resolveDiscordAutoThreadReplyPlan(
-  params: MaybeCreateDiscordAutoThreadParams & {
+  params: AutoThreadParams & {
     replyToMode: ReplyToMode;
     parentSessionKey: string;
-    groupScope?: "main" | "per-group";
     threadParentInheritanceEnabled?: boolean;
   },
 ): Promise<DiscordAutoThreadReplyPlan> {
@@ -152,7 +157,7 @@ export async function resolveDiscordAutoThreadReplyPlan(
 }
 
 export async function maybeCreateDiscordAutoThread(
-  params: MaybeCreateDiscordAutoThreadParams & { parentSessionKey?: string },
+  params: AutoThreadParams,
 ): Promise<string | undefined> {
   if (!params.isGuildMessage || !params.channelConfig?.autoThread || params.threadChannel) {
     return undefined;
@@ -263,18 +268,15 @@ export async function maybeCreateDiscordAutoThread(
               ]
                 .filter(Boolean)
                 .join("\n\n");
+              const sessionEntry = params.routeSession ?? {
+                parentSessionKey: params.parentSessionKey ?? parentSessionKey,
+              };
               const label = await generateConversationLabel({
                 cfg,
                 agentId,
                 userMessage,
                 prompt: DISCORD_THREAD_TITLE_SYSTEM_PROMPT,
-                ...(modelRef
-                  ? { modelRef }
-                  : {
-                      sessionEntry: {
-                        parentSessionKey: params.parentSessionKey ?? parentSessionKey,
-                      },
-                    }),
+                ...(modelRef ? { modelRef } : { sessionEntry }),
                 timeoutMs: DEFAULT_THREAD_TITLE_TIMEOUT_MS,
                 maxLength: MAX_THREAD_TITLE_SOURCE_CHARS,
               });

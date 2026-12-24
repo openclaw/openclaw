@@ -380,6 +380,7 @@ export async function buildDiscordMessageProcessContext(params: {
     channel: route.channel,
     cfg,
     parentSessionKey: route.sessionKey,
+    routeSession: boundSessionKey || route.groupScope === "main" ? routeSession : undefined,
     groupScope: route.groupScope,
     threadParentInheritanceEnabled,
   });

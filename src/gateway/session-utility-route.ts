@@ -1,9 +1,13 @@
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../agents/prepared-model-runtime-generation-scope.js";
 import { getPreparedModelFactsRevision } from "../agents/prepared-model-runtime.publication-events.js";
-import { resolveSessionUtilityPrimary } from "../agents/session-utility-primary.js";
+import {
+  resolveSessionUtilityPrimary,
+  type SessionPrimary,
+} from "../agents/session-utility-primary.js";
 import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
 import { resolveSessionParentSessionKey } from "../channels/plugins/session-conversation.js";
 import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
+import { resolveSessionAuthProfileOverrideSource } from "../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { LruCache } from "../infra/lru-cache.js";
@@ -30,11 +34,11 @@ export function projectSessionUtilitySelection(entry: SessionEntry) {
     modelOverrideFallbackOriginProvider: entry.modelOverrideFallbackOriginProvider,
     modelOverrideFallbackOriginModel: entry.modelOverrideFallbackOriginModel,
     authProfileOverride: entry.authProfileOverride,
+    authProfileOverrideSource: resolveSessionAuthProfileOverrideSource(entry),
   };
 }
 
 type SessionSelection = Partial<ReturnType<typeof projectSessionUtilitySelection>>;
-type SessionPrimary = ReturnType<typeof resolveSessionUtilityPrimary>;
 const routeKey = (agentId: string, entry: SessionSelection | undefined) =>
   JSON.stringify([
     agentId,
@@ -45,10 +49,11 @@ const routeKey = (agentId: string, entry: SessionSelection | undefined) =>
     entry?.modelOverrideFallbackOriginProvider,
     entry?.modelOverrideFallbackOriginModel,
     entry?.authProfileOverride,
+    resolveSessionAuthProfileOverrideSource(entry),
   ]);
 
 type PreparedSessionUtilityRoute = {
-  primary: SessionPrimary;
+  primary: SessionPrimary | undefined;
   ref: string | undefined;
 };
 const routesByConfigRevision = new WeakMap<

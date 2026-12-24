@@ -68,6 +68,7 @@ function isUtilityModelOffered(
     if (outcomes?.some((outcome) => outcome.status !== "ready")) {
       return undefined;
     }
+    let hasListing = true;
     if (profileId) {
       const scoped = outcomes;
       if (!scoped?.length) {
@@ -76,10 +77,8 @@ function isUtilityModelOffered(
       const listings = scoped
         .map((outcome) => outcome.listedModelIds ?? outcome.modelIdCatalog?.modelIds)
         .filter((ids) => ids !== undefined);
-      if (!listings.length) {
-        return undefined;
-      }
-      if (!listings.some((ids) => ids.includes(id))) {
+      hasListing = listings.length > 0;
+      if (hasListing && !listings.some((ids) => ids.includes(id))) {
         return false;
       }
     }
@@ -95,7 +94,7 @@ function isUtilityModelOffered(
     ) {
       return undefined;
     }
-    return rows.some(
+    const offered = rows.some(
       (entry) =>
         entry.id === id &&
         entry.available !== false &&
@@ -104,6 +103,7 @@ function isUtilityModelOffered(
         entry.status !== "disabled" &&
         entry.status !== "deprecated",
     );
+    return offered && !hasListing ? undefined : offered;
   } catch {
     return undefined;
   }
@@ -226,6 +226,9 @@ export function resolveAutomaticUtilityModel(
     !routed &&
     primaryModelId &&
     (declaredRef || sessionProviderDiffers) &&
+    !snapshot?.plugins.some(
+      (plugin) => plugin.providerRequest?.providers?.[provider]?.family === "openrouter",
+    ) &&
     isUtilityModelOffered(catalog, provider, primaryModelId, primary?.profile) === true
   ) {
     return refused({ provider, model: primaryModelId })
