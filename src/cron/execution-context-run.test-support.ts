@@ -1,3 +1,4 @@
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
@@ -38,9 +39,10 @@ export async function prepareScheduledTestRun(params: {
   job: CronStoredJob;
   sessionKey: string;
   toolsAllow: string[];
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   resolveGatewayContext?: GatewayContextResolver;
 }) {
-  const { cfg, job, sessionKey, toolsAllow, resolveGatewayContext } = params;
+  const { cfg, job, sessionKey, toolsAllow, operatorAuthority, resolveGatewayContext } = params;
   const owner = { cfg, agentId: "main" };
   const occurrence = await admitScheduledOccurrence({ ...owner, job, trigger: "cron" });
   const run = { ...owner, runId: "run-1" };
@@ -48,12 +50,14 @@ export async function prepareScheduledTestRun(params: {
     ...run,
     runSessionKey: sessionKey,
     toolsAllow,
+    operatorAuthority,
   });
   const admission = prepareCronRunAdmission({
     ...run,
     sessionKey,
     jobId: job.id,
     deliveryAttemptFence: null,
+    operatorAuthority,
     resolveGatewayContext,
     scheduledExecution,
   });

@@ -337,6 +337,11 @@ export async function admitScheduledOccurrence(
             ...(requesterCeiling ? { requesterCeiling } : {}),
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
+            ...(job.ownerProfileId &&
+            job.operatorSource?.source.snapshot.profileId === job.ownerProfileId &&
+            !job.operatorSource.source.snapshot.participationCeiling
+              ? { jobOwnerSource: true as const }
+              : {}),
           };
           const unbindContext = bindScheduledExecutionContext(admittedRun, context);
           unbind = () => {

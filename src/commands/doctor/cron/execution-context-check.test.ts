@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { GatewayOperatorRoleDefinition } from "../../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { createTestCronOperatorSource } from "../../../cron/execution-context.test-support.js";
 import type { CronStoredJob } from "../../../cron/types.js";
 import type { PluginDoctorCronJob } from "../../../plugins/doctor-contract-module.js";
 
@@ -135,6 +136,71 @@ it("checks a transferred job's requester by its own role, not its creator's", as
     ["profile-2", null],
   ]);
   expect(await noteText(roleConfig)).toEqual(expect.stringContaining(ownerTools));
+});
+
+const unverified = "Doctor could not verify it";
+it.each([
+  ["an admin", {}, {}, "profile-1", null],
+  ["a writer", {}, { scopes: ["operator.write"] }, "profile-1", ownerTools],
+  ["a demoted admin", roleConfig, {}, "profile-1", ownerTools],
+  ["an admin-role", roleConfig, { role: "admin" }, "profile-1", null],
+  ["another person's admin", {}, {}, "profile-2", unverified],
+  ["a proxy admin without a current grant", {}, { proxy: true }, "profile-1", unverified],
+  [
+    "a proxy admin with a current grant",
+    { gateway: { auth: { identityScopes: { "admin@example.test": ["operator.admin"] } } } },
+    { proxy: true },
+    "profile-1",
+    null,
+  ],
+] satisfies [
+  string,
+  OpenClawConfig,
+  { scopes?: string[]; proxy?: boolean; role?: string },
+  string,
+  string | null,
+][])("checks a job saved from %s sign-in", async (_name, cfg, signIn, ownerProfileId, expected) => {
+  mocks.profiles = new Map([["profile-1", signIn.role ?? null]]);
+  const { source, executionRevision } = createTestCronOperatorSource(PARENT);
+  const snapshot = {
+    ...source.snapshot,
+    ...(signIn.scopes ? { scopes: signIn.scopes } : {}),
+    ...(signIn.proxy
+      ? {
+          authPolicy: {
+            ...source.snapshot.authPolicy,
+            authMethod: "trusted-proxy",
+            verifiedIdentity: "admin@example.test",
+          },
+        }
+      : {}),
+  } as typeof source.snapshot;
+  const gatewaySource = {
+    version: 1,
+    kind: "gateway",
+    agentId: "main",
+    sourceRunId: "source-run",
+    snapshot,
+  } as const;
+  mocks.jobs = [
+    jobRow("chat", {
+      ownerProfileId,
+      operatorSource: { source: { ...source, snapshot }, executionRevision },
+    }),
+    jobRow("shell", {
+      ownerProfileId,
+      sourceConversation: undefined,
+      operatorSource: { source: gatewaySource, executionRevision },
+    }),
+  ];
+  const text = await noteText(cfg);
+  if (expected === null) {
+    expect(text).toBeNull();
+    return;
+  }
+  expect(text).toContain(`- chat (chat): ${ownerTools}`);
+  expect(text).toContain(`- shell (shell): ${ownerTools}`);
+  expect(text?.includes(unverified)).toBe(expected === unverified);
 });
 
 it("accepts a configured channel owner", async () => {
