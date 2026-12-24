@@ -179,7 +179,13 @@ describe("worker bundle producer", () => {
       const second = await producer(packageRoot, path.join(root, "second-cache")).prepare();
       expect(second.bundleHash).toBe(first.bundleHash);
       expect(second.tarballSha256).toBe(first.tarballSha256);
-      expect(await listTarball(first.tarballPath)).toContain("worker-chunk-0.mjs");
+      const entries = await listTarball(first.tarballPath);
+      expect([...entries.slice(0, 2), ...entries.slice(-2)]).toEqual([
+        "windows-security-helper.exe",
+        "worker-chunk-47.mjs",
+        "fs-safe-darwin-arm64.node",
+        "fs-safe-darwin-x64.node",
+      ]);
       const destination = path.join(root, "installed");
       await extractWorkerBundleArchive({
         tarballPath: first.tarballPath,
@@ -330,7 +336,7 @@ describe("worker bundle producer", () => {
       expect(first.tarballSha256).toBe(createHash("sha256").update(compressed).digest("hex"));
       expect(first.tarballBytes).toBe(compressed.byteLength);
       const entries = await listTarball(first.tarballPath);
-      expect(entries).toEqual(Object.keys(ARTIFACTS));
+      expect(entries.toSorted()).toEqual(Object.keys(ARTIFACTS));
       const installPrefix = `.openclaw-worker/${first.bundleHash}/`;
       const receiverPath = workerWorkspaceRsyncReceiverEntryPath(first.bundleHash);
       expect(receiverPath.startsWith(installPrefix)).toBe(true);
@@ -682,7 +688,7 @@ describe("worker bundle producer", () => {
       const repaired = await producer(packageRoot, cacheDir).prepare();
 
       expect(repaired.bundleHash).toBe(first.bundleHash);
-      await expect(listTarball(repaired.tarballPath)).resolves.toEqual(Object.keys(ARTIFACTS));
+      expect((await listTarball(repaired.tarballPath)).toSorted()).toEqual(Object.keys(ARTIFACTS));
     });
   });
 

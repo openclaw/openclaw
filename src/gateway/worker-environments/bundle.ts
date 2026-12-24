@@ -341,10 +341,19 @@ async function writeTarball(
           portable: true,
           strict: true,
         },
-        params.entries.map(
-          ({ path: archivePath, mode, buffer }) =>
-            new tar.WriteEntry({ path: archivePath, mode }, buffer),
-        ),
+        // Path order scatters similar content-hashed chunks beyond the zstd window. Grouping by
+        // type, then size, keeps them close; the bundle hash still uses the path-sorted manifest.
+        params.entries
+          .toSorted(
+            (left, right) =>
+              compareWorkerBundlePaths(path.extname(left.path), path.extname(right.path)) ||
+              right.size - left.size ||
+              compareWorkerBundlePaths(left.path, right.path),
+          )
+          .map(
+            ({ path: archivePath, mode, buffer }) =>
+              new tar.WriteEntry({ path: archivePath, mode }, buffer),
+          ),
       );
     }
     try {
