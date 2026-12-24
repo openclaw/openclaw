@@ -313,13 +313,17 @@ describe("plugin-owned CLI execution host boundary", () => {
     return busy;
   }
 
-  function setCapacity(gib: number, cpus: number) {
+  function setCapacity(
+    gib: number,
+    cpus: number,
+    memoryLimitSource: "host" | "cgroup-v2" = "cgroup-v2",
+  ) {
     vi.spyOn(resourceProfile, "getGatewayResourceProfile").mockReturnValue({
       configured: "auto",
       profile: "standard",
       reason: "capacity",
       memoryLimitBytes: gib * 1024 ** 3,
-      memoryLimitSource: "cgroup-v2",
+      memoryLimitSource,
       cpus,
     });
   }
@@ -350,6 +354,28 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(execute).not.toHaveBeenCalled();
     await runPlugin(context, execute, { liveSession: true });
     expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it("checks process headroom for extra launches even when sizing comes from host RAM", async () => {
+    vi.useFakeTimers();
+    setCapacity(64, 16, "host");
+    hostMemory.freeBytes.mockReturnValue(10 * 1024 ** 3);
+    hostMemory.availableBytes.mockReturnValue(2 * 1024 ** 3);
+    const { context: owner } = await createExecution();
+    await fillLiveSessions(owner);
+    expect(hostMemory.availableBytes).not.toHaveBeenCalled();
+    const { context } = await createExecution();
+    context.params.trigger = "user";
+    const launched = vi.fn();
+    const settled = vi.fn();
+    const result = runTurn(context, launched, { liveSession: true }).finally(settled);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(launched).not.toHaveBeenCalled();
+    expect(settled).not.toHaveBeenCalled();
+    hostMemory.availableBytes.mockReturnValue(3 * 1024 ** 3);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await result;
+    expect(launched).toHaveBeenCalledOnce();
   });
 
   it.each(["exit", "recovery", "stop"] as const)(

@@ -646,9 +646,7 @@ export function createSessionLimitError(context: PreparedCliRunContext, signal?:
 
 function availableCliMemoryBytes(extra: boolean): number {
   const free = readHostFreeMemoryBytes();
-  return extra && getGatewayResourceProfile()?.memoryLimitSource === "cgroup-v2"
-    ? Math.min(free, readProcessMemory().availableBytes ?? 0)
-    : free;
+  return extra ? Math.min(free, readProcessMemory().availableBytes ?? 0) : free;
 }
 
 function minimumFreeBytes(context: PreparedCliRunContext): number {
