@@ -83,13 +83,26 @@ const accountPolicy = {
   },
 } as Partial<CronStoredJob>;
 
-function savedSignInJob(profileId: string) {
+function savedSignInJob(profileId: string, proxyIdentity?: string) {
   const operatorSource = createTestCronOperatorSource(PARENT_KEY);
   const { source } = operatorSource;
+  const snapshot = {
+    ...source.snapshot,
+    profileId,
+    ...(proxyIdentity
+      ? {
+          authPolicy: {
+            ...source.snapshot.authPolicy,
+            authMethod: "trusted-proxy",
+            verifiedIdentity: proxyIdentity,
+          },
+        }
+      : {}),
+  } as typeof source.snapshot;
   return job({
     operatorSource: {
       ...operatorSource,
-      source: { ...source, snapshot: { ...source.snapshot, profileId } },
+      source: { ...source, snapshot },
     },
     ownerProfileId: memberProfileId,
   });
@@ -154,9 +167,9 @@ afterEach(() => {
   releaseProfiles = undefined;
 });
 
-async function admitRun(stored: CronStoredJob, scopes?: readonly string[]) {
+async function admitRun(stored: CronStoredJob, scopes?: readonly string[], cfg = CFG) {
   const { occurrence, scheduledExecution, admission } = await prepareScheduledTestRun({
-    cfg: CFG,
+    cfg,
     job: stored,
     sessionKey: RUN_KEY,
     toolsAllow: TOOLS_ALLOW,
@@ -258,8 +271,8 @@ async function isOwnerGated(tool: AnyAgentTool): Promise<boolean> {
   try {
     const result = await tool.execute("probe", {}, undefined, undefined);
     return (result.details as { gated?: boolean } | undefined)?.gated === true;
-  } catch {
-    return false;
+  } catch (error) {
+    return /owner-level tool/iu.test(String(error));
   }
 }
 
@@ -310,6 +323,30 @@ describe("scheduled owner authority", () => {
     }
     run.settle();
   });
+
+  it.each([
+    ["still grants admin", ["operator.admin"], true],
+    ["no longer grants admin", ["operator.write"], false],
+  ] as const)(
+    "checks a proxy sign-in whose identity grant %s",
+    async (_name, identityScopes, extended) => {
+      seedScheduledSessions();
+      const stored = savedSignInJob(memberProfileId, "admin@example.test");
+      const run = await admitRun(stored, ["operator.admin"], {
+        ...CFG,
+        gateway: {
+          ...CFG.gateway,
+          auth: { identityScopes: { "admin@example.test": [...identityScopes] } },
+        },
+      });
+      const embedded = await callableOwnerOnly(await embeddedTools(run));
+      expect(await codexOwnerOnly(run)).toEqual(embedded);
+      expect(embedded).toContain("gateway");
+      expect(embedded.includes("nodes")).toBe(extended);
+      expect(await callableOwnerOnly(await cliTools(run))).toContain("nodes");
+      run.settle();
+    },
+  );
 
   it("offers the intent stand-in only to an explicit owner identity", async () => {
     seedScheduledSessions();

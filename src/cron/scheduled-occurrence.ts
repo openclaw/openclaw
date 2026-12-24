@@ -11,6 +11,7 @@ import type {
   ScheduledExecutionContextResult,
   ScheduledExecutionFacts,
 } from "./execution-context.js";
+import type { JobOwnerSource } from "./job-owner-source.js";
 import type { CronParentUnavailable } from "./types.js";
 
 export type ScheduledExecutionContext = ScheduledExecutionFacts &
@@ -19,7 +20,7 @@ export type ScheduledExecutionContext = ScheduledExecutionFacts &
     requesterCeiling?: ScheduledRequesterCeiling;
     assertCurrent: () => void;
     assertOwnerCurrent?: () => void;
-    jobOwnerSource?: true;
+    jobOwnerSource?: JobOwnerSource;
   }>;
 
 type ScheduledOccurrenceRun = {

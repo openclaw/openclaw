@@ -23,11 +23,11 @@ import {
   resolveScheduledRequester,
   type ScheduledRequesterRef,
 } from "../../../cron/execution-context.js";
+import { resolveJobOwnerSource } from "../../../cron/job-owner-source.js";
 import { resolveCronSessionTargetSessionKey } from "../../../cron/session-target.js";
 import { rowToCronJob } from "../../../cron/store/row-codec.js";
 import { resolveCronRunToolsAllow } from "../../../cron/tools-allow.js";
 import type { CronStoredJob } from "../../../cron/types.js";
-import { resolveIdentityOperatorScopes } from "../../../gateway/operator-identity-scopes.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../../../gateway/operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "../../../gateway/operator-role-policy.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
@@ -132,22 +132,14 @@ function checkRequesterOwnerReadOnly(
       return { owner: false, check: linkable ? "unverified" : "checked" };
     }
     case "operator-source": {
-      const { profileId, scopes, authPolicy, openclawIdPrincipal, participationCeiling } =
-        requester.source.snapshot;
+      const { snapshot } = requester.source;
+      const { profileId, scopes, openclawIdPrincipal } = snapshot;
       if (!operatorScopeSatisfied("operator.admin", scopes)) {
         return { owner: false, check: "checked" };
       }
-      const identity = authPolicy?.verifiedIdentity;
-      const identityScopes = cfg.gateway?.auth?.identityScopes;
       if (
-        profileId !== ownerProfileId ||
         openclawIdPrincipal ||
-        participationCeiling ||
-        (identity &&
-          !operatorScopeSatisfied(
-            "operator.admin",
-            resolveIdentityOperatorScopes(identity, identityScopes),
-          ))
+        resolveJobOwnerSource(snapshot, ownerProfileId, cfg) !== "verified"
       ) {
         return { owner: false, check: "unverified" };
       }
