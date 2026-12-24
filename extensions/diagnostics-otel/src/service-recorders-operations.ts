@@ -7,7 +7,6 @@ import {
 import type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
-  DiagnosticEventPrivateData,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { assignOptionalNumberAttrs } from "./service-attributes.js";
@@ -16,7 +15,7 @@ import {
   normalizeOtelErrorMessage,
 } from "./service-content-normalization.js";
 import { CONTROL_UI_TELEMETRY_EXPORT_METHOD } from "./service-control-ui-relay.js";
-import type { DiagnosticHandlers } from "./service-events.js";
+import type { DiagnosticHandlers, OtelDiagnosticEventPrivateData } from "./service-events.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
 import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { contextForTraceContext } from "./service-trace-context.js";
@@ -58,7 +57,7 @@ export function recordDatabaseRequest(
   attrs: Record<string, string | number>,
   durationMs: number,
   endTimeMs: number,
-  postgres: DiagnosticEventPrivateData["postgres"],
+  postgres: OtelDiagnosticEventPrivateData["postgres"],
   sqliteParent?: Context,
 ) {
   const parentContext = postgres

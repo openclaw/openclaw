@@ -6,16 +6,14 @@ import {
   type Span,
   type SpanContext,
 } from "@opentelemetry/api";
-import type {
-  DiagnosticEventPrivateData,
-  DiagnosticTraceContext,
-} from "openclaw/plugin-sdk/diagnostic-runtime";
+import type { DiagnosticTraceContext } from "openclaw/plugin-sdk/diagnostic-runtime";
+import type { OtelDiagnosticEventPrivateData } from "./service-events.js";
 
 const MAX_LIVE_RPC_DISPATCH_SPANS = 4096;
 const MAX_RETAINED_RPC_DISPATCH_CONTEXTS = 1024;
 const MAX_PENDING_POSTGRES_STATEMENTS = 8192;
 
-type PostgresBatch = NonNullable<DiagnosticEventPrivateData["postgres"]>;
+type PostgresBatch = NonNullable<OtelDiagnosticEventPrivateData["postgres"]>;
 type LiveDispatch = {
   span: Span;
   startedAt: number;

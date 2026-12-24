@@ -14,10 +14,10 @@ import * as engineOpen from "../infra/database-engine/open.js";
 import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
 import {
   areDiagnosticsEnabledForProcess,
-  onTrustedInternalDiagnosticEvent,
+  registerDiagnosticExporterListener,
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
-  type DiagnosticEventPrivateData,
+  type DiagnosticExporterPrivateData,
 } from "../infra/diagnostic-events.js";
 import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-listener-provenance.js";
 import {
@@ -74,9 +74,9 @@ describe.skipIf(!connection)("PostgreSQL shared-state opening", () => {
     await client.connect();
     installPostgresStateFixture(connection!, "state_trace");
     const enabled = areDiagnosticsEnabledForProcess();
-    const batches: NonNullable<DiagnosticEventPrivateData["postgres"]>[] = [];
+    const batches: NonNullable<DiagnosticExporterPrivateData["postgres"]>[] = [];
     const exported = createDiagnosticTraceContext();
-    const stop = onTrustedInternalDiagnosticEvent(
+    const stop = registerDiagnosticExporterListener(
       markTrustedOtelDiagnosticListener((_event, _meta, data) => {
         if (data.postgres) {
           batches.push(data.postgres);

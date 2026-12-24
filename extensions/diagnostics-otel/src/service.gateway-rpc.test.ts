@@ -18,7 +18,7 @@ import {
   createExporterDiagnosticsForTest,
   runWithDiagnosticTraceContext,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, expectTypeOf, onTestFinished, test } from "vitest";
 import {
   collectTestMetrics,
   installTestMeter,
@@ -958,6 +958,16 @@ async function startPostgresRpc() {
     | undefined;
   const { emitHostPostgres } = await startOtelServiceWithHostUsage((ctx) => {
     const diagnostics = ctx.internalDiagnostics!;
+    expectTypeOf<DiagnosticEventPrivateData>().not.toHaveProperty("postgres");
+    expectTypeOf<
+      NonNullable<Parameters<typeof diagnostics.emit>[1]>
+    >().toEqualTypeOf<DiagnosticEventPrivateData>();
+    expectTypeOf<
+      NonNullable<Parameters<typeof emitTrustedDiagnosticEventWithPrivateData>[1]>
+    >().toEqualTypeOf<DiagnosticEventPrivateData>();
+    expectTypeOf<Parameters<Parameters<typeof diagnostics.onEvent>[0]>[2]>().toHaveProperty(
+      "postgres",
+    );
     const register = diagnostics.registerTracePropagationBridge!;
     ctx.internalDiagnostics = {
       ...diagnostics,
@@ -1119,7 +1129,7 @@ test.each(["session.history.read", "state.read"])(
 
 test("links fast PostgreSQL statements to the RPC without exporting SQL or error text", async () => {
   const { rpc, worker, traceparent, emitHostPostgres } = await startPostgresRpc();
-  const postgres: NonNullable<DiagnosticEventPrivateData["postgres"]> = {
+  const postgres: Parameters<typeof emitHostPostgres>[1]["postgres"] = {
     traceparent,
     dropped: 2,
     statements: [

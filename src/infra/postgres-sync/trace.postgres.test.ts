@@ -6,6 +6,8 @@ import { resolveDatabaseFamilyEngines } from "../database-engine/registry.js";
 import {
   areDiagnosticsEnabledForProcess,
   onTrustedInternalDiagnosticEvent,
+  registerDiagnosticExporterListener,
+  type DiagnosticExporterPrivateData,
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPrivateData,
@@ -30,7 +32,7 @@ it.skipIf(!connection)(
     const broker = new SqliteWorkerBroker();
     const enabled = areDiagnosticsEnabledForProcess();
     setDiagnosticsEnabledForProcess(true);
-    const events: DiagnosticEventPrivateData["postgres"][] = [];
+    const events: DiagnosticExporterPrivateData["postgres"][] = [];
     const other: DiagnosticEventPrivateData[] = [];
     const stopOther = onTrustedInternalDiagnosticEvent(
       (event, _metadata, data) => {
@@ -40,7 +42,7 @@ it.skipIf(!connection)(
       },
       { include: ["worker.request"] },
     );
-    const stop = onTrustedInternalDiagnosticEvent(
+    const stop = registerDiagnosticExporterListener(
       markTrustedOtelDiagnosticListener((event, _metadata, data) => {
         if (event.type === "worker.request" && event.phase === "completed" && event.trace) {
           events.push(data.postgres);
@@ -112,7 +114,7 @@ it.skipIf(!connection)(
         { failed: true, statements: [{ ...statement, outcome: "error" }] },
       ]);
       expect(other).toHaveLength(events.length);
-      expect(other.every((data) => data.postgres === undefined)).toBe(true);
+      expect(other.every((data) => !Object.hasOwn(data, "postgres"))).toBe(true);
       expect(events[3]?.statements).toHaveLength(1024);
       expect(events[4]).not.toHaveProperty("failed");
       expect(JSON.stringify(events)).not.toMatch(

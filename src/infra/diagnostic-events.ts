@@ -769,7 +769,6 @@ type DiagnosticToolCallContent = Readonly<{ toolInput?: unknown; toolOutput?: un
 type DiagnosticSkillUsagePrivateData = Readonly<{ skillFile: string }>;
 
 export type DiagnosticEventPrivateData = Readonly<{
-  postgres?: PostgresStatementBatch & { traceparent: string };
   errorMessage?: string;
   modelContent?: DiagnosticModelCallContent;
   skillUsage?: DiagnosticSkillUsagePrivateData;
@@ -778,15 +777,20 @@ export type DiagnosticEventPrivateData = Readonly<{
   harnessContent?: { userPrompt?: string; finalResponse?: string };
 }>;
 
+export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
+  Readonly<{
+    postgres?: PostgresStatementBatch & { traceparent: string };
+  }>;
+
 type DiagnosticEventListener = (
   evt: PublicDiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
 ) => void;
 
-type TrustedDiagnosticEventListener = (
+type TrustedDiagnosticEventListener<Data = DiagnosticEventPrivateData> = (
   evt: PublicDiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
-  privateData: DiagnosticEventPrivateData,
+  privateData: Data,
 ) => void;
 
 type TrustedDiagnosticEventListenerOptions = Readonly<{
@@ -801,7 +805,7 @@ type TrustedDiagnosticEventInterest = InternalDiagnosticEventInterest<
 > &
   TrustedDiagnosticEventListenerOptions;
 
-const EMPTY_DIAGNOSTIC_PRIVATE_DATA: DiagnosticEventPrivateData = Object.freeze({});
+const EMPTY_DIAGNOSTIC_PRIVATE_DATA: DiagnosticExporterPrivateData = Object.freeze({});
 
 export type TrustedToolExecutionEvent = Extract<
   DiagnosticEventPayload,
@@ -819,7 +823,7 @@ type TrustedToolExecutionEventListener = (event: TrustedToolExecutionEvent) => v
 type QueuedDiagnosticEvent = {
   event: DiagnosticEventPayload;
   metadata: DiagnosticEventMetadata;
-  privateData?: DiagnosticEventPrivateData;
+  privateData?: DiagnosticExporterPrivateData;
   hostPostgres?: true;
   hostPluginId?: string;
   trustedListenersOnly?: boolean;
@@ -834,7 +838,10 @@ type DiagnosticEventsGlobalState = {
     DiagnosticEventListener,
     InternalDiagnosticEventInterest<DiagnosticEventPayload["type"]> | undefined
   >;
-  trustedListeners: Map<TrustedDiagnosticEventListener, TrustedDiagnosticEventInterest | undefined>;
+  trustedListeners: Map<
+    TrustedDiagnosticEventListener<DiagnosticExporterPrivateData>,
+    TrustedDiagnosticEventInterest | undefined
+  >;
   toolExecutionListeners: Set<TrustedToolExecutionEventListener>;
   toolExecutionSeq: number;
   dispatchDepth: number;
@@ -892,7 +899,7 @@ function dispatchDiagnosticEvent(
   state: DiagnosticEventsGlobalState,
   enriched: DiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
-  privateData?: DiagnosticEventPrivateData,
+  privateData?: DiagnosticExporterPrivateData,
   options: {
     hostPluginId?: string;
     hostPostgres?: true;
@@ -1066,7 +1073,7 @@ type EmitDiagnosticEventOptions = {
   allowSecurityEvent?: boolean;
   coreModelRequestLifecycle?: CoreModelRequestLifecycleProvenance;
   coreSemanticRunProgress?: CoreSemanticRunProgressProvenance;
-  hostPostgres?: DiagnosticEventPrivateData["postgres"];
+  hostPostgres?: DiagnosticExporterPrivateData["postgres"];
   hostPluginId?: string;
   internal?: boolean;
   privateData?: DiagnosticEventPrivateData;
@@ -1284,7 +1291,7 @@ export function emitTrustedDiagnosticEvent(event: DiagnosticEventInput) {
 
 export function emitWorkerRequestDiagnosticEvent(
   event: DiagnosticWorkerRequestFields,
-  hostPostgres?: DiagnosticEventPrivateData["postgres"],
+  hostPostgres?: DiagnosticExporterPrivateData["postgres"],
 ) {
   emitDiagnosticEventWithTrust(event, true, { hostPostgres });
 }
@@ -1309,7 +1316,7 @@ export function createQueuedDiagnosticPhaseEmitter() {
     return undefined;
   }
   const trace = getActiveDiagnosticTraceContext();
-  return (phase: DiagnosticPhaseSnapshot, postgres?: DiagnosticEventPrivateData["postgres"]) => {
+  return (phase: DiagnosticPhaseSnapshot, postgres?: DiagnosticExporterPrivateData["postgres"]) => {
     const traceInterval = phase.details?.interval === true;
     if (!interested(traceInterval)) {
       return;
@@ -1358,7 +1365,7 @@ export function emitTrustedSkillUsedDiagnosticEvent(
 
 export function emitTrustedDiagnosticEventWithPrivateData(
   event: DiagnosticEventInput,
-  privateData?: Omit<DiagnosticEventPrivateData, "postgres">,
+  privateData?: DiagnosticEventPrivateData,
 ) {
   const coreModelRequestLifecycle = consumeCoreModelRequestLifecycleDiagnosticEvent(event);
   let sanitized = privateData;
@@ -1456,7 +1463,7 @@ export function onTrustedInternalDiagnosticEvent(
 }
 
 export function registerDiagnosticExporterListener(
-  listener: TrustedDiagnosticEventListener,
+  listener: TrustedDiagnosticEventListener<DiagnosticExporterPrivateData>,
   filter?: InternalDiagnosticEventInterest<PublicDiagnosticEventPayload["type"]>,
   options?: TrustedDiagnosticEventListenerOptions,
 ): () => void {

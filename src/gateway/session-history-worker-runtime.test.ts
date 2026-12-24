@@ -23,7 +23,7 @@ import * as reconcile from "../config/sessions/session-transcript-reconcile.js";
 import type { SessionTranscriptHistoryWorkerInput } from "../config/sessions/session-transcript-worker.types.js";
 import { normalizeStoreSessionKey } from "../config/sessions/store-entry.js";
 import {
-  onTrustedInternalDiagnosticEvent,
+  registerDiagnosticExporterListener,
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
@@ -780,7 +780,7 @@ it("gives joined readers their own waits and marks a read the worker never answe
   const unregister = registerDiagnosticTracePropagationBridge({
     resolveTraceContext: (trace) => trace,
   });
-  const stop = onTrustedInternalDiagnosticEvent(
+  const stop = registerDiagnosticExporterListener(
     markTrustedOtelDiagnosticListener((event: DiagnosticEventPayload, _metadata, data) => {
       if (event.type === "diagnostic.phase.completed") {
         if (data.postgres) {

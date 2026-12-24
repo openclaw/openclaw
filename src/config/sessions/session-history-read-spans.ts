@@ -1,7 +1,7 @@
 import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import {
   createQueuedDiagnosticPhaseEmitter,
-  type DiagnosticEventPrivateData,
+  type DiagnosticExporterPrivateData,
 } from "../../infra/diagnostic-events.js";
 import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
 import { capturePostgresTrace } from "../../infra/diagnostic-trace-propagation.js";
@@ -42,7 +42,7 @@ export function observeSessionHistoryRead(
     startedAt: number,
     endedAt: number,
     outcome: "ok" | "error" | "unanswered",
-    postgres?: DiagnosticEventPrivateData["postgres"],
+    postgres?: DiagnosticExporterPrivateData["postgres"],
   ) => {
     emitPhase(
       {

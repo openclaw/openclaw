@@ -22,9 +22,9 @@ import {
   useMixedAgentPair,
 } from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
 import {
-  onTrustedInternalDiagnosticEvent,
+  registerDiagnosticExporterListener,
   waitForDiagnosticEventsDrained,
-  type DiagnosticEventPrivateData,
+  type DiagnosticExporterPrivateData,
 } from "../../infra/diagnostic-events.js";
 import { markTrustedOtelDiagnosticListener } from "../../infra/diagnostic-otel-listener-provenance.js";
 import {
@@ -327,8 +327,8 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
     const trace = createDiagnosticTraceContext();
     const exported = createDiagnosticTraceContext();
     const reads: unknown[] = [];
-    const batches: NonNullable<DiagnosticEventPrivateData["postgres"]>[] = [];
-    const stop = onTrustedInternalDiagnosticEvent(
+    const batches: NonNullable<DiagnosticExporterPrivateData["postgres"]>[] = [];
+    const stop = registerDiagnosticExporterListener(
       markTrustedOtelDiagnosticListener((event, _metadata, privateData) => {
         if (
           event.type === "diagnostic.phase.completed" &&
