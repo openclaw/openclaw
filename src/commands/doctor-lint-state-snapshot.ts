@@ -7,6 +7,7 @@ import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { applyProcessEnvKeys } from "../infra/process-env.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
+import { withoutDefaultFileLogging } from "../logging/state.js";
 import {
   resolvePluginInstallRoots,
   withPluginInstallRoots,
@@ -128,8 +129,10 @@ async function prepareReadOnlyPluginStateSnapshot(
     OPENCLAW_CONFIG_PATH: resolveConfigPath(sourceEnv, resolveStateDir(sourceEnv)),
     OPENCLAW_STATE_DIR: privateStateDir,
   };
+  const withPrivateState = <T>(run: () => Promise<T>) =>
+    withoutDefaultFileLogging(() => withDoctorLintStateEnv(privateEnv, run));
   const close = () =>
-    withDoctorLintStateEnv(privateEnv, async () => {
+    withPrivateState(async () => {
       const retirementErrors: unknown[] = [];
       try {
         closeAuthProfileReadPool({ kind: "root", rootPath: privateStateDir });
@@ -181,7 +184,7 @@ async function prepareReadOnlyPluginStateSnapshot(
   return {
     close,
     run: <T>(inspect: (env: NodeJS.ProcessEnv) => Promise<T>) =>
-      withDoctorLintStateEnv(privateEnv, () =>
+      withPrivateState(() =>
         withPluginSourceCaptureStorage(captureStorage, () =>
           withDisposableOpenClawStateReads(privateDatabasePath, () =>
             withPluginInstallRoots({ ...installRoots, stateDir: privateStateDir }, () =>

@@ -1,10 +1,14 @@
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createCliTtyMock } from "../cli/test-runtime-capture.js";
+import { flushLogger, getLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { withReadOnlyPluginStateSnapshot } from "./doctor-lint-state-snapshot.js";
 import { runDoctorLintCli } from "./doctor-lint.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -21,6 +25,7 @@ vi.mock("../infra/sqlite-snapshot-source.js", async (importOriginal) => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  resetLogger();
   await closeOpenClawStateDatabaseAsync();
 });
 
@@ -72,3 +77,38 @@ it.each([true, false])(
     );
   },
 );
+
+it("keeps file logs out of the temporary state copy", async () => {
+  await withOpenClawTestState({ prefix: "doctor-lint-log-" }, async (state) => {
+    setLoggerOverride({ level: "info" });
+    const copy = await withReadOnlyPluginStateSnapshot(state.env, (inspect) =>
+      inspect(async (env) => {
+        getLogger().warn("inspection diagnostic");
+        await flushLogger();
+        const stateDir = env.OPENCLAW_STATE_DIR!;
+        expect(fs.existsSync(path.join(stateDir, "logs"))).toBe(false);
+        return stateDir;
+      }),
+    );
+    getLogger().warn("later diagnostic");
+    await flushLogger();
+    expect(fs.existsSync(copy)).toBe(false);
+    expect(fs.readdirSync(state.statePath("logs"))).toHaveLength(1);
+  });
+});
+
+it("keeps inspection logs in a configured log file", async () => {
+  await withOpenClawTestState({ prefix: "doctor-lint-log-file-" }, async (state) => {
+    const file = state.path("configured.log");
+    setLoggerOverride({ level: "info", file });
+    const copy = await withReadOnlyPluginStateSnapshot(state.env, (inspect) =>
+      inspect(async (env) => {
+        getLogger().warn("inspection diagnostic");
+        await flushLogger();
+        return env.OPENCLAW_STATE_DIR!;
+      }),
+    );
+    expect(fs.existsSync(copy)).toBe(false);
+    expect(fs.readFileSync(file, "utf8")).toContain("inspection diagnostic");
+  });
+});
