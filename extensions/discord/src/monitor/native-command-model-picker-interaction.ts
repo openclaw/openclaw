@@ -81,7 +81,6 @@ function listDiscordModelPickerProviderModels(
   data: Awaited<ReturnType<typeof loadDiscordModelPickerData>>,
   provider: string,
 ): string[] {
-  // Legacy index callbacks depend on JavaScript's original UTF-16 code-unit ordering.
   return [...(data.byProvider.get(provider) ?? [])].toSorted((left, right) =>
     left < right ? -1 : left > right ? 1 : 0,
   );
@@ -171,9 +170,13 @@ async function handleDiscordModelPickerInteraction(
   const parsedProvider = parsed.provider ?? splitDiscordModelRef(tokenModel ?? "")?.provider;
   const modelContext = { cfg, route, data: pickerData, sessionEntry };
   const currentModelRef = await resolveDiscordModelPickerCurrentModel(modelContext);
-  const currentModel = splitDiscordModelRef(currentModelRef);
+  const currentModel = currentModelRef ? splitDiscordModelRef(currentModelRef) : null;
   const browseProvider =
-    parsedProvider ?? currentModel?.provider ?? pickerData.resolvedDefault.provider;
+    parsedProvider ??
+    currentModel?.provider ??
+    pickerData.resolvedDefault?.provider ??
+    pickerData.providers[0] ??
+    "";
   const resolvePendingRuntime = (provider: string) =>
     parsed.runtime ??
     resolveRuntimeToken(getModelsRuntimeChoices(pickerData, provider), parsed.runtimeToken);
@@ -231,8 +234,6 @@ async function handleDiscordModelPickerInteraction(
       keyof typeof renderContext | "provider" | "currentRuntime" | "quickModels"
     > = {},
   ) => {
-    // Provider bucket is recoverable from durable catalog state, so compact
-    // custom IDs do not need to carry it through every interaction.
     const rendered = renderDiscordModelPickerModelsView({
       ...renderContext,
       provider,
@@ -331,7 +332,6 @@ async function handleDiscordModelPickerInteraction(
       return;
     }
     const selectedValue = selectingModel ? resolveModelPickerSelectionValue(interaction) : null;
-    // Legacy menus carry raw model IDs; new menus and pending selections carry tokens.
     const selectedModel =
       parsed.action === "model"
         ? selectedValue
@@ -366,7 +366,6 @@ async function handleDiscordModelPickerInteraction(
         return;
       }
       pendingRuntime = selectedRuntime;
-      // Pending IDs omit the bucket; recover browse position from the pending or current model.
       modelBucket ??= runtimeModel
         ? resolveDiscordModelPickerPageForModel({ data: pickerData, provider, model: runtimeModel })
             .bucket
@@ -393,7 +392,8 @@ async function handleDiscordModelPickerInteraction(
   if (parsed.action === "submit" || parsed.action === "reset" || parsed.action === "quick") {
     const resolveSubmittedModelRef = (): string | null => {
       if (parsed.action === "reset") {
-        return `${pickerData.resolvedDefault.provider}/${pickerData.resolvedDefault.model}`;
+        const resolvedDefault = pickerData.resolvedDefault;
+        return resolvedDefault ? `${resolvedDefault.provider}/${resolvedDefault.model}` : null;
       }
       if (parsed.modelToken) {
         return resolveDiscordModelPickerModelRefByToken(pickerData, parsed.modelToken);
@@ -462,9 +462,14 @@ async function handleDiscordModelPickerInteraction(
       await showNotice("Sorry, /model is unavailable right now.");
       return;
     }
+    const modelArgument = /^[A-Za-z0-9][A-Za-z0-9_.:-]*(?:\/[A-Za-z0-9_.:-]+)*$/.test(
+      resolvedModelRef,
+    )
+      ? resolvedModelRef
+      : JSON.stringify(resolvedModelRef);
     const commandArgs: CommandArgs = {
       values: { model: resolvedModelRef },
-      raw: selectedRuntime ? `${resolvedModelRef} --runtime ${selectedRuntime}` : resolvedModelRef,
+      raw: selectedRuntime ? `${modelArgument} --runtime ${selectedRuntime}` : modelArgument,
     };
     const prompt = buildCommandTextFromArgs(commandDefinition, commandArgs);
 
@@ -479,7 +484,7 @@ async function handleDiscordModelPickerInteraction(
     }
     const settleMs = ctx.postApplySettleMs ?? 250;
     const noticeMessage = await (async () => {
-      const failureNotice = `❌ Failed to apply ${resolvedModelRef}. Try /model ${resolvedModelRef} directly.`;
+      const failureNotice = `❌ Failed to apply ${resolvedModelRef}. Try /model ${modelArgument} directly.`;
       try {
         const dispatchResult = await withTimeout(
           params.dispatchCommandInteraction({
@@ -522,7 +527,7 @@ async function handleDiscordModelPickerInteraction(
         };
         const effectiveModelRef = await resolveDiscordModelPickerCurrentModel(currentContext);
         const effectiveRuntime = resolveDiscordModelPickerCurrentRuntime(currentContext);
-        const currentSelection = `Current selection: ${effectiveModelRef} with runtime ${effectiveRuntime}.`;
+        const currentSelection = `Current selection: ${effectiveModelRef ?? "no model"} with runtime ${effectiveRuntime}.`;
         if (hiddenFinalReply?.isError) {
           return `${hiddenFinalReply.text?.trim()}\n${currentSelection}`;
         }

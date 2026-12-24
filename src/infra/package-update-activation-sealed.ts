@@ -92,7 +92,6 @@ async function main() {
     );
     return;
   }
-  // Publication moves the live package to "previous" before the candidate replaces it.
   selectPackageActivationNativeRoots([
     record.descriptor.authority.installKey,
     path.join(anchor, "previous"),

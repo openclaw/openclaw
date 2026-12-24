@@ -1,9 +1,9 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "../src/agents/subagents/registry/subagent-control.test-support.js";
 import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { assert, beforeEach, expect, it, vi } from "vitest";
 import { loadTelegramDispatchHttpFixture } from "../extensions/telegram/test-api.js";
+import { abortControlledSubagents } from "../src/agents/subagents/cancel-descendants.js";
 import { adoptSubagentProgressDraft } from "../src/agents/subagents/registry/subagent-progress-draft.js";
 import {
   requesterKey,
@@ -12,11 +12,8 @@ import {
 import { stopSessionResetSubagents } from "../src/auto-reply/reply/session-reset-cleanup.js";
 import { getRuntimeConfig } from "../src/config/config.js";
 import { setRuntimeConfigSnapshot } from "../src/config/runtime-snapshot.js";
-import { abortControlledSubagents } from "../src/gateway/server-methods/chat-abort-descendants.js";
 import { emitAgentEvent } from "../src/infra/agent-events.js";
 
-// Root-owned integration: the subagent registry retires the card Telegram retained.
-// The Bot API fixture registers first so the registry fixture's state wins for each case.
 const { createTelegramDispatchHttpFixture } = await loadTelegramDispatchHttpFixture();
 const http = createTelegramDispatchHttpFixture();
 const fixture = useSubagentControlFixture();
@@ -28,8 +25,6 @@ const yieldCohort = useSubagentProgressCohort(fixture);
 const childTool = (name: string) =>
   emitAgentEvent({ runId: "a", stream: "item", data: { kind: "tool", name, status: "running" } });
 
-// Telegram's progress-lifecycle HTTP suite owns queued/retried edits after draft
-// retirement. Here the real registry must retire that draft when stop/reset commits.
 it.each(["/stop", "reset"] as const)(
   "a committed %s retires the adopted Telegram card and disconnects child activity",
   async (command) => {

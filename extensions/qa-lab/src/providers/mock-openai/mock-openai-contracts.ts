@@ -12,6 +12,7 @@ export type ResponsesInputItem = Record<string, unknown>;
 
 export type MockOpenAiRequestKind =
   | "agent-initial"
+  | "fixture-completion-check"
   | "compaction-summary"
   | "tool-continuation"
   | "activity-summary";
@@ -44,12 +45,11 @@ export type QaMockProviderDispatchResult = {
   model: string;
   failure?: QaMockProviderFailure;
   onResponseSent?: () => void;
+  recordHttpFailureStatus?: (status: number) => void;
   previewPauseMs?: number;
   previewPause?: () => Promise<void>;
   responsePauseMs?: number;
-  /** Holds an accepted SSE stream open with comment keepalives during the pause. */
   responseKeepaliveMs?: number;
-  /** Writes each output-text delta this many milliseconds apart (paced streaming). */
   deltaIntervalMs?: number;
 };
 
@@ -171,12 +171,16 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
   requestKind: MockOpenAiRequestKind;
   compactionSummaryFaultMode: MockCompactionSummaryFaultMode;
   outcome: MockOpenAiRequestOutcome;
+  httpStatus?: number;
+  httpFinishedAt?: number;
   errorCode?: string;
   rawByteLength: number;
   plannedToolItemId?: string;
   plannedWireToolName?: string;
   plannedToolArgs?: Record<string, unknown>;
 };
+
+export type FindMockToolPlan = (callId: string) => MockOpenAiRequestSnapshot | undefined;
 
 export type MockOpenAiRequestSnapshotInput = Omit<MockOpenAiRequestSnapshot, "cursor">;
 
@@ -236,6 +240,7 @@ export const QA_BLOCK_STREAMING_PROMPT_RE = /block streaming qa check/i;
 export const QA_TOOL_PROGRESS_PROMPT_RE = /tool progress( error)? qa check/i;
 export const QA_GROUP_VISIBLE_REPLY_TOOL_PROMPT_RE = /qa group visible reply tool check/i;
 export const QA_GROUP_PROGRESS_THEN_EMPTY_PROMPT_RE = /qa group progress then empty check/i;
+export const QA_GROUP_BATCHED_SEND_PROMPT_RE = /qa group batched send check/i;
 export const QA_MSTEAMS_THREAD_DEDUPE_PROMPT_RE = /qa msteams thread message-tool final dedupe/i;
 export const QA_THREAD_REPLY_RECEIPT_PROMPT_RE =
   /qa thread reply receipt check[\s\S]*channel id: `([^`]+)`[\s\S]*thread id: `([^`]+)`/i;
@@ -246,6 +251,13 @@ export const QA_STRANDED_FINAL_RECOVERY_PROMPT_RE = /qa stranded final recovery 
 const QA_STRANDED_FINAL_RETRY_FAILURE_PROMPT_RE = /qa stranded final retry failure check/i;
 export const QA_STRANDED_FINAL_RETRY_PROMPT_RE = /you did not call message\(action=send\)/i;
 const QA_STRANDED_FINAL_RETRY_FAILURE_MARKER = "QA-STRANDED-RETRY-FAIL-RAW";
+export const QA_TELEGRAM_PREPARED_DELIVERY_RE = /Telegram prepared delivery QA: (\{[^\n]+\})/u;
+export function progressExecCommand(suffix: string) {
+  return `printf '%s' 'SLACK-QA-TOOL-${suffix}' >/dev/null; sleep 5; printf '%s\\n' 'SLACK-QA-OUTPUT-${suffix}'`;
+}
+
+export const QA_CHANNEL_COMPLETION_CHECK =
+  "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.";
 export const QA_TELEGRAM_CURRENT_SESSION_STATUS_PROMPT_RE =
   /telegram current session_status qa check/i;
 export const QA_TELEGRAM_STREAM_SINGLE_MARKER = "QA-TELEGRAM-STREAM-SINGLE-OK";
@@ -284,17 +296,10 @@ export const QA_WHATSAPP_REPLY_TO_BOT_TRIGGER_MARKER_RE =
 export const QA_WHATSAPP_BATCHED_FINAL_MARKER_RE = /\bWHATSAPP_QA_BATCHED_FINAL_([A-Z0-9]+)\b/u;
 export const QA_SUBAGENT_DIRECT_FALLBACK_PROMPT_RE = /subagent direct fallback qa check/i;
 export const QA_SUBAGENT_DIRECT_FALLBACK_WORKER_RE = /subagent direct fallback worker/i;
-// A message-tool-only group turn that starts detached image generation, calls
-// sessions_yield (which cannot wait for detached media), sends a progress ack,
-// and ends empty. The delayed image keeps the media run pending meanwhile.
 export const QA_YIELD_REJECTION_PROMPT_RE = /yield rejection qa check/i;
 export const QA_YIELD_REJECTION_ACK_MARKER = "QA-YIELD-REJECTION-ACK";
 export const QA_YIELD_REJECTION_IMAGE_PROMPT = "QA yield rejection pending lighthouse image.";
 export const QA_YIELD_REJECTION_IMAGE_DELAY_MS = 4_000;
-// A subagent that yields on its own behalf, then finishes on a later follow-up
-// dispatched to the same paused child session. The worker regex must not match
-// the follow-up text, so the two turns carry deliberately disjoint wording: the
-// kickoff yields, and only the follow-up may finish.
 export const QA_SUBAGENT_SELF_YIELD_WORKER_RE = /subagent self yield qa worker/i;
 export const QA_SUBAGENT_SELF_YIELD_FOLLOW_UP_RE = /subagent self yield qa remote job finished/i;
 export const QA_SUBAGENT_TERMINAL_MATRIX_PROMPT_RE =
@@ -346,6 +351,9 @@ export const QA_SUBAGENT_TERMINAL_METADATA_SENTINEL = "QA-SUBAGENT-TERMINAL-INTE
 export const QA_NATIVE_STOP_DELAY_PROMPT_RE =
   /subagent recovery worker native command target proof\.\s*wait until stopped\./i;
 export const QA_NATIVE_STOP_DELAY_MS = 180_000;
+export const QA_MISSING_READ_PATH = "qa-failed-terminal-missing-file.txt";
+export const QA_IMAGE_GENERATION_SUCCESS =
+  "Protocol note: generated the QA lighthouse image successfully.";
 export const QA_IMAGE_GENERATION_PROMPT_RE =
   /image generation check|capability flip image check|\/tool\s+image_generate/i;
 export const QA_REASONING_ONLY_RETRY_NEEDLE =
@@ -385,12 +393,12 @@ export type MockScenarioState = {
   repeatedRequestRecoveryAttempts: number;
   stalledTurnRecoveryAttempts: number;
   toolLoopReadAttempts: number;
-  rateLimitAfterToolInjected: boolean;
+  rateLimitInjected: boolean;
 };
 
 export function sourceDiscoveryReadPathForProvider(providerVariant: MockProviderVariant) {
   return providerVariant === "anthropic"
-    ? "repo/docs/help/testing.md"
+    ? "repo/contributing/help/testing.md"
     : "repo/qa/scenarios/index.yaml";
 }
 
@@ -417,7 +425,6 @@ export function readBody(req: IncomingMessage): Promise<string> {
   return readRequestBodyWithLimit(req, {
     maxBytes: MOCK_OPENAI_MAX_BODY_BYTES,
     timeoutMs: MOCK_OPENAI_BODY_TIMEOUT_MS,
-    // The HTTP handler must deliver the rejection before closing the request.
     destroyOnLimit: false,
   });
 }
@@ -445,8 +452,6 @@ export function isPreviewCompletion(
   event: StreamEvent | AnthropicStreamEvent,
   previous: StreamEvent | AnthropicStreamEvent | undefined,
 ) {
-  // Message builders keep each preview's last delta next to text.done.
-  // Plain answers also finish text, but must not acquire a preview pause.
   return (
     event.type === "response.output_text.done" && previous?.type === "response.output_text.delta"
   );
@@ -483,7 +488,6 @@ export async function writeSse(
     writeSseHeaders(res, completionIndex < 0 ? Buffer.byteLength(body) : undefined);
   }
   if (completionIndex >= 0) {
-    // Flush preview deltas before delaying the final text and completion frames.
     res.write(frames.slice(0, completionIndex).join(""));
     if (pause) {
       await pause();
@@ -495,8 +499,6 @@ export async function writeSse(
 }
 
 export function isRemoteCompactionV2Request(input: ResponsesInputItem[]) {
-  // Codex sends compaction through /responses with a trigger item. Keep it
-  // outside scenario dispatch so maintenance calls never become tool evidence.
   return input.some((item) => item.type === "compaction_trigger");
 }
 

@@ -2,7 +2,7 @@ import { isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult, ConfigSnapshot, GatewayAgentRow } from "../../api/types.ts";
-import { t } from "../../i18n/index.ts";
+import { i18n, t } from "../../i18n/index.ts";
 import { registerAgentCreationEnglish } from "../../i18n/locales/en-agent-creation.ts";
 import { buildAgentMainSessionKey } from "../sessions/session-key.ts";
 import type {
@@ -14,7 +14,6 @@ import type { AgentsState } from "./index.ts";
 
 registerAgentCreationEnglish();
 
-/** Completion is synchronous once this interaction-only runtime has loaded. */
 export function completeAgentCreation(
   state: Pick<AgentsState, "agentsList" | "recentlyCreatedAgentId" | "agentsError">,
   pending: { isCurrent: () => boolean; clear: () => void },
@@ -43,7 +42,6 @@ export class AgentCreationUncertainError extends Error {
   }
 }
 
-/** Loaded after provisional navigation; the eager owner retains attempted identities. */
 async function executeAgentCreation(
   client: GatewayBrowserClient,
   attempt: AgentCreationAttempt,
@@ -64,6 +62,7 @@ async function executeAgentCreation(
         name: attempt.name,
         ...(attempt.avatar ? { avatar: attempt.avatar } : {}),
         onboarding: true,
+        locale: i18n.getRequestedLocale(),
       });
       attempt.receipt = created;
     } catch (error) {
@@ -74,7 +73,6 @@ async function executeAgentCreation(
   if (!isCurrent()) {
     return null;
   }
-  // A missing row only proves failure after the original request has settled on the server.
   if (created === undefined || created === null) {
     let snapshot: ConfigSnapshot;
     try {
@@ -118,7 +116,6 @@ async function executeAgentCreation(
   return created;
 }
 
-/** Creation-only roster work stays lazy; the capability owns synchronous provisional navigation. */
 export async function createAgentInRoster(
   state: Pick<AgentsState, "agentsError">,
   loadList: () => Promise<AgentsListResult | null>,
@@ -135,8 +132,6 @@ export async function createAgentInRoster(
   if (!previous) {
     throw new Error(state.agentsError || t("agentChip.rosterUnavailable"));
   }
-  // The creation owner verifies inference with the opening message before
-  // persistence, then returns the saved conversation in the same receipt.
   const created = await executeAgentCreation(
     creation.client,
     creation.attempt,

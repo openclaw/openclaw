@@ -11,20 +11,38 @@ import { resolveCronAuthenticatedChannelRequester } from "../../cron/tools-allow
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { captureAgentRunLifecycleGeneration } from "../../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-run-registry.js";
+import type { AgentRunContext } from "../../infra/agent-run-registry.types.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
 import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
+import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { captureCommandOwnerAssertion } from "../command-owner-authority.js";
+import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import { resolveReplyScheduledToolPolicy } from "./agent-runner-run-params.js";
 import { prepareChannelRunAdmission } from "./channel-run-admission.js";
 import { resolveFollowupAbortSignal } from "./queue/types.js";
 
-/** Owns reply admission and closes its delivery grant after deferred and terminal writes settle. */
-export function prepareReplyTurnExecution(params: AgentTurnParams, runId: string) {
+export function readRunReplyOrigin(
+  ctx: AgentTurnParams["sessionCtx"],
+): Pick<AgentRunContext, "replyOrigin"> {
+  const channel = ctx.OriginatingChannel;
+  if (!channel || isInternalMessageChannel(channel)) {
+    return {};
+  }
+  return {
+    replyOrigin: {
+      channel,
+      ...(ctx.AccountId ? { accountId: ctx.AccountId } : {}),
+      ...(ctx.OriginatingTo ? { to: ctx.OriginatingTo } : {}),
+    },
+  };
+}
+
+export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: string) {
   const admittedRunContext: { current?: AdmittedRunContext } = {};
   const gatewayContextResolver =
     readChannelContextGatewayContextResolver(params.sessionCtx) ??
@@ -38,15 +56,14 @@ export function prepareReplyTurnExecution(params: AgentTurnParams, runId: string
       sessionKey,
       storePath: params.storePath,
     }),
-    params.followupRun.run.senderIsOwner === true
-      ? captureCommandOwnerAssertion(params.followupRun.run)
-      : undefined,
     params.followupRun.run.internalEventExecution?.assertCurrent,
     automation?.assertCurrent,
   ]);
   if (automation && !sessionKey) {
     throw new Error("A scheduled session turn requires its admitted session key");
   }
+  const { permissionMode, sessionRoot, permissionCeiling } = params.followupRun.run;
+  const executionGrant = { permissionMode, sessionRoot, permissionCeiling };
   const onAdmitted = (context: AdmittedRunContext) => {
     bindGatewayContextResolver(context, gatewayContextResolver);
     admittedRunContext.current = context;
@@ -55,7 +72,7 @@ export function prepareReplyTurnExecution(params: AgentTurnParams, runId: string
   const cronAdmission =
     automation && sessionKey
       ? prepareCronRunAdmission({
-          scheduledExecution: automation.occurrence.mint({
+          scheduledExecution: await automation.occurrence.mint({
             cfg: selectLiveRuntimeConfig(params.followupRun.run.config),
             agentId: params.followupRun.run.agentId,
             runId,
@@ -69,12 +86,12 @@ export function prepareReplyTurnExecution(params: AgentTurnParams, runId: string
           agentId: params.followupRun.run.agentId,
           runId,
           sessionId: params.followupRun.run.sessionId,
-          // Tools redeem the turn capability under the policy key, as for ordinary replies.
           sessionKey: params.runtimePolicySessionKey ?? sessionKey,
           sourceReplySessionKey: sessionKey,
           jobId: automation.job.id,
           deliveryAttemptFence: automation.deliveryAttemptFence ?? null,
           operatorAuthority: params.followupRun.operatorAuthority,
+          executionGrant,
           channelRequester: resolveCronAuthenticatedChannelRequester(automation.job),
           toolsAllow: resolveCronRunToolsAllow(automation.job),
           scheduledToolPolicy: resolveReplyScheduledToolPolicy(params.followupRun.run),
@@ -94,6 +111,7 @@ export function prepareReplyTurnExecution(params: AgentTurnParams, runId: string
       ingressKind: "channel",
       boundary: "auto-reply.agent-runner",
       operatorAuthority: params.followupRun.operatorAuthority,
+      executionGrant,
       evidence: params.followupRun.channelAdmissionEvidence,
       gatewayLocalUserIngress: params.followupRun.gatewayLocalUserIngress,
       assertSourceCurrent,
@@ -117,8 +135,11 @@ export function prepareReplyTurnExecution(params: AgentTurnParams, runId: string
         standingGrantAuthority: cronAdmission.standingGrantAuthority,
       });
     }
-    const controllerAbortSignal = params.replyOperation?.abortSignal;
-    const callerAbortSignal = params.opts?.abortSignal;
+    const abortSignals = [
+      params.replyOperation?.abortSignal,
+      params.opts?.abortSignal,
+      resolveFollowupAbortSignal(params.followupRun),
+    ].filter((signal): signal is AbortSignal => signal !== undefined);
     const deferredLifecycle = createDeferredEmbeddedRunLifecycleManager({
       replyOperation: params.replyOperation,
       runId,
@@ -126,13 +147,7 @@ export function prepareReplyTurnExecution(params: AgentTurnParams, runId: string
       sessionId: params.followupRun.run.sessionId,
       sessionKey: params.sessionKey,
       sessionFile: params.followupRun.run.sessionFile,
-      abortSignal: resolveFollowupAbortSignal({
-        abortSignal:
-          controllerAbortSignal && callerAbortSignal
-            ? AbortSignal.any([controllerAbortSignal, callerAbortSignal])
-            : (controllerAbortSignal ?? callerAbortSignal),
-        operatorAuthority: params.followupRun.operatorAuthority,
-      }),
+      abortSignal: abortSignals.length > 1 ? AbortSignal.any(abortSignals) : abortSignals[0],
     });
     return {
       preparedRunAdmission,
@@ -140,12 +155,25 @@ export function prepareReplyTurnExecution(params: AgentTurnParams, runId: string
       deferredLifecycle,
       scheduledMessageActionTurnCapability: cronAdmission?.messageActionTurnCapability,
       async close() {
+        const trace = {
+          config: params.followupRun.run.config,
+          attributes: { runId },
+          omitErrorMessage: true,
+        };
         try {
-          await deferredLifecycle.complete();
-        } finally {
-          await drainAgentRunTerminalWrites(preparedRunAdmission.operationalRunInstance).finally(
-            closeAdmission,
+          markReplyRunStep(params.replyOperation, "deferred-lifecycle");
+          await measureDiagnosticsTimelineSpan(
+            "reply.execution_close.deferred_lifecycle",
+            () => deferredLifecycle.complete(),
+            trace,
           );
+        } finally {
+          markReplyRunStep(params.replyOperation, "terminal-writes");
+          await measureDiagnosticsTimelineSpan(
+            "reply.execution_close.terminal_writes",
+            () => drainAgentRunTerminalWrites(preparedRunAdmission.operationalRunInstance),
+            trace,
+          ).finally(closeAdmission);
         }
       },
     };
@@ -155,7 +183,6 @@ export function prepareReplyTurnExecution(params: AgentTurnParams, runId: string
   }
 }
 
-/** Retains the scheduled run's registry claim through terminal settlement. */
 export function prepareReplyTurnRunSource(params: AgentTurnParams, runId: string) {
   const automation = params.followupRun.run.scheduledAutomation;
   let runContextOwnerToken: string | undefined;

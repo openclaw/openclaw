@@ -24,8 +24,6 @@ export class RepoE2eSequencer extends BaseSequencer {
         measuredBytes += bytes;
       }
     }
-    // New files use the observed seconds/byte scale. With no measurements,
-    // source size alone balances every discovered file without a fixed inventory.
     const secondsPerByte = measuredBytes > 0 ? measuredSeconds / measuredBytes : 1;
     return selectWeightedShard(files, this.ctx.config.shard!, (file) => {
       const { bytes, seconds } = estimates.get(file)!;

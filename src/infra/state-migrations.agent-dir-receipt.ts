@@ -25,7 +25,6 @@ export function hasCompletedLegacyAgentDirMigration(source: string, target: stri
   }
 }
 
-// The migration passes its resolved roots only after moving or quarantining every source entry.
 export function recordCompletedLegacyAgentDirMigration(sourceRoot: string, targetRoot: string) {
   const filePath = path.join(targetRoot, LEGACY_AGENT_DIR_RECEIPT);
   const content = receiptContent(sourceRoot, targetRoot);
@@ -42,6 +41,7 @@ export function recordCompletedLegacyAgentDirMigration(sourceRoot: string, targe
   };
   requireMissingReceipt();
   replaceFileAtomicSync({
+    allowDrvfsRenameRecovery: true,
     filePath,
     content,
     mode: 0o600,
@@ -64,7 +64,6 @@ export function legacyAgentQuarantineNotices(
   } catch {
     return [];
   }
-  // Released migrations placed these artifacts under agents/<id>; keep their cleanup hint.
   return [stateRoot, path.join(stateRoot, "agents", agentId)].flatMap((parent) => {
     try {
       const resolvedParent = fs.realpathSync(parent);

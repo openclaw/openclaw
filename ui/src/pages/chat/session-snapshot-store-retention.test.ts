@@ -39,7 +39,6 @@ describe("persistent chat session snapshot retention", () => {
         cacheSnapshot(memory, key(`agent:main:pending-${index}`), snapshot(message, `${index}`));
       }
       expect(memory.has(sessionKey)).toBe(false);
-      // Dropping an unsaved update must preserve the older disk snapshot and its receipt.
       expect.soft(store.readSavedAt(sessionKey)).toBe(1);
       expect.soft(await readSnapshot()).toEqual(snapshot("durable"));
       await collectGarbageForTest();

@@ -1,5 +1,6 @@
-import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
+import { listAgentIds, tryResolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { cloneCronJobForMutation } from "../cron/service/jobs-mutation.js";
 import type { DeferredCronNotifications } from "../cron/service/state.js";
 import { receiptFromRow, type CronRunReceiptDatabase } from "../cron/store/run-receipt-read.js";
@@ -23,7 +24,6 @@ export class DoctorHeartbeatMigrationDeferredError extends DoctorMaintenanceRefu
   }
 }
 
-/** Doctor adapts the retired payload; cron's startup owner alone settles the run. */
 export function recoverDoctorHeartbeatRun(params: {
   database: OpenClawStateDatabase;
   storeKey: string;
@@ -41,10 +41,6 @@ export function recoverDoctorHeartbeatRun(params: {
   }
   maintenance.assertAdmission();
   owner.assertCurrent();
-  // Maintenance admission has verified legacy Gateway shutdown and excluded a
-  // current Gateway writer. A persisted marker now belongs to startup recovery.
-  // Notification-dependent recovery may roll back its savepoint. Keep the
-  // original run state for conversion and the Gateway's subsequent recovery.
   const recovered = cloneCronJobForMutation({
     ...job,
     payload:
@@ -61,6 +57,27 @@ export function recoverDoctorHeartbeatRun(params: {
       .where("job_id", "=", job.id)
       .where("status", "=", "running"),
   ).rows[0];
+  const receipt = receiptRow ? receiptFromRow(receiptRow) : undefined;
+  if (
+    receipt &&
+    (receipt.startedAtMs !== job.state.runningAtMs ||
+      (job.state.runningReceiptId !== undefined &&
+        receipt.receiptId !== job.state.runningReceiptId))
+  ) {
+    throw new DoctorHeartbeatMigrationDeferredError(
+      `Heartbeat migration deferred: automation ${job.id} has a receipt that does not match its running marker. Its job and run were retained.`,
+    );
+  }
+  const agentId =
+    receipt?.agentId ??
+    tryResolveCronJobEffectiveAgentId(job) ??
+    (cfg.agents?.ownership === "explicit" ? undefined : tryResolveDefaultAgentId(cfg));
+  if (!agentId || !listAgentIds(cfg).includes(agentId)) {
+    const detail = agentId ? `run owner "${agentId}" is not configured` : "run owner is missing";
+    throw new DoctorHeartbeatMigrationDeferredError(
+      `Heartbeat migration deferred: automation ${job.id} ${detail}. Its job and run were retained.`,
+    );
+  }
   const notifications: DeferredCronNotifications = [];
   const logs: CronRunRecoveryOutcome["logs"] = [];
   const startupRequired = new Error("Cron recovery requires Gateway notification dispatch");
@@ -72,13 +89,13 @@ export function recoverDoctorHeartbeatRun(params: {
           database,
           storeKey,
           job: recovered,
-          receipt: receiptRow ? receiptFromRow(receiptRow) : undefined,
+          receipt,
           receiptSchema: prepareCronRunReceiptWriteSchema(database.db),
           state: {
             deps: {
               nowMs: () => nowMs,
               cronConfig: cfg.cron,
-              defaultAgentId: resolveDefaultAgentId(cfg),
+              defaultAgentId: agentId,
               log: createCronMutationLogger(logs),
             },
           },
@@ -96,9 +113,6 @@ export function recoverDoctorHeartbeatRun(params: {
     if (error !== startupRequired) {
       throw error;
     }
-    // Commit conversion with the original marker/history/receipt. The ordinary
-    // payload survives runtime loading, so startup recovers and dispatches the
-    // notification once instead of quarantining a retired heartbeat row.
     createSubsystemLogger("cron").warn(
       `Automation ${job.id} converted; run recovery and its notifications will complete at the next Gateway start.`,
     );

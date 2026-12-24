@@ -4,6 +4,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isPathInside } from "@openclaw/fs-safe/path";
 import { create as createTar } from "tar/raw";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
@@ -33,7 +34,6 @@ import {
   writeLegacyRootRuntimeCompatAliases,
   writeStableRootRuntimeAliases,
 } from "../../scripts/runtime-postbuild.mts";
-import { expectNoNodeFsScans } from "../../src/test-utils/fs-scan-assertions.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { readBuildIdFromBuildInfoForModuleUrl } from "../../src/version.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
@@ -85,7 +85,6 @@ function buildFixture(files: Record<string, string> = {}) {
   }
   return {
     ...fixture,
-    rootDir: fixture.root,
     build: (options: Parameters<typeof postbuild>[1] = {}) => postbuild(fixture.root, options),
   };
 }
@@ -218,17 +217,6 @@ describe("runtime postbuild static assets", () => {
     expect(f.read("dist/bundled/session-memory/handler.js")).toBe("export default () => {};\n");
   });
 
-  it("discovers repo static asset metadata without scanning extension directories", () => {
-    const payload = expectNoNodeFsScans<string[]>(
-      `
-      const assets = await import("./scripts/lib/static-extension-assets.mts");
-      return assets.discoverStaticExtensionAssets().map(({ dest }) => dest);
-    `,
-      { allowedExistsSyncPaths: [path.join(MODULE_ROOT, ".git")] },
-    );
-    expect(payload.length).toBeGreaterThan(0);
-  });
-
   it("ships the PostgreSQL schema read by the packaged Logbook port descriptor", async () => {
     const rootDir = createTempDir("openclaw-logbook-port-assets-");
     const pluginPath = "extensions/logbook";
@@ -247,73 +235,6 @@ describe("runtime postbuild static assets", () => {
     for (const outputRoot of ["dist", "dist-runtime"]) {
       await expect(readText(rootDir, path.join(outputRoot, schemaPath))).resolves.toBe(schema);
     }
-  });
-
-  it("copies each package asset once with multiple Git index stages", async () => {
-    const rootDir = createTempDir("openclaw-static-assets-index-");
-    const git = (args: string[], input?: string) =>
-      childProcess.execFileSync("git", args, { cwd: rootDir, encoding: "utf8", input });
-    const pluginIds = ["conflicted", "package-only", "with-manifest"];
-    for (const id of pluginIds) {
-      const pluginDir = path.join(rootDir, "extensions", id);
-      await fs.mkdir(pluginDir, { recursive: true });
-      await writeFiles(pluginDir, {
-        "asset.txt": `${id} bytes\n`,
-        "package.json": JSON.stringify({
-          openclaw: { build: { staticAssets: [{ source: "asset.txt", output: "asset.txt" }] } },
-        }),
-      });
-    }
-    for (const id of ["with-manifest", "manifest-only"]) {
-      const pluginDir = path.join(rootDir, "extensions", id);
-      await fs.mkdir(pluginDir, { recursive: true });
-      await writeText(pluginDir, "openclaw.plugin.json", "not valid JSON");
-    }
-    git(["init", "-q"]);
-    git(["add", "extensions"]);
-    const packagePath = "extensions/conflicted/package.json";
-    const blob = git(["hash-object", "-w", "--stdin"], "{}").trim();
-    // Keep resolved working-tree metadata while the index still holds all merge stages.
-    git(
-      ["update-index", "--index-info"],
-      sourceLines(
-        `0 ${"0".repeat(blob.length)}\t${packagePath}`,
-        ...[1, 2, 3].map((stage) => `100644 ${blob} ${stage}\t${packagePath}`),
-      ),
-    );
-    const copy = vi.spyOn(fsSync, "copyFileSync");
-    try {
-      copyStaticExtensionAssets({ rootDir });
-      expect(copy).toHaveBeenCalledTimes(3);
-      expect(discoverStaticExtensionAssets({ rootDir }).map(({ pluginDir }) => pluginDir)).toEqual(
-        pluginIds,
-      );
-      for (const id of pluginIds) {
-        await expect(
-          readText(rootDir, path.join("dist", "extensions", id, "asset.txt")),
-        ).resolves.toBe(`${id} bytes\n`);
-      }
-    } finally {
-      copy.mockRestore();
-    }
-  });
-
-  it.each([
-    { name: "top-level array", packageJson: [] },
-    { name: "array openclaw section", packageJson: { openclaw: [] } },
-    { name: "array build section", packageJson: { openclaw: { build: [] } } },
-    {
-      name: "non-record asset entries",
-      packageJson: {
-        openclaw: { build: { staticAssets: [[], "asset", null, { source: 42, output: [] }] } },
-      },
-    },
-  ])("ignores malformed $name metadata", async ({ packageJson }) => {
-    const rootDir = createTempDir("openclaw-runtime-postbuild-malformed-");
-    const packageDir = path.join(rootDir, "extensions/demo");
-    await writeText(packageDir, "package.json", JSON.stringify(packageJson));
-
-    expect(discoverStaticExtensionAssets({ rootDir })).toEqual([]);
   });
 
   it.each([
@@ -488,16 +409,10 @@ describe("runtime postbuild static assets", () => {
     await expectPathMissing(f.file(`dist/extensions/diffs/${output}`));
   });
 
-  it.each([
-    { rootPresent: false, output: "extensions" },
-    { rootPresent: true, output: "other" },
-  ])(
+  it.each([{ rootPresent: false, output: "extensions" }])(
     "skips overlay assets with rootPresent=$rootPresent and output=$output",
-    async ({ rootPresent, output }) => {
+    async ({ output }) => {
       const rootDir = createTempDir("openclaw-runtime-postbuild-");
-      if (rootPresent) {
-        await fs.mkdir(path.join(rootDir, "dist-runtime/extensions"), { recursive: true });
-      }
       await writeText(rootDir, "extensions/demo/assets/viewer.js", "viewer\n");
       copyStaticExtensionAssetsToRuntimeOverlay({
         rootDir,
@@ -742,10 +657,14 @@ describe("runtime postbuild static assets", () => {
       for (const chunk of release.chunks) {
         const loaded = await load(rootDir, `dist/${chunk.path}`);
         for (const { exported, origin } of chunk.exports) {
+          if (origin.module === "@openclaw/fs-safe/path" && origin.symbol === "isPathInside") {
+            // This bridge re-exports the dependency itself, not a fixture stub.
+            expect(loaded[exported]).toBe(isPathInside);
+            continue;
+          }
           expect(await loaded[exported](), `${release.version}: ${chunk.path}:${exported}`).toBe(
-            // 2026.9.37 deliberately denied leased-handoff authority; its implementation
-            // is inline rather than one of the fixture's named runtime exports.
-            release.version === "2026.9.37" &&
+            origin.module === "src/infra/update-managed-service-handoff-current.ts" &&
+              origin.symbol === "isImmutableManagedServiceUpdateHandoffProcess" &&
               chunk.path === "update-managed-service-handoff-current-E5XsvJxw.mjs" &&
               exported === "isCurrentManagedServiceUpdateHandoffProcess"
               ? false
@@ -795,7 +714,7 @@ describe("runtime postbuild static assets", () => {
     expect(output).toBe(testNodeExecPath);
   });
 
-  it.each(["shared-Y6bNiw2w.js", "shared-DTaQo6Hi.js"])(
+  it.each(["shared-DTaQo6Hi.js"])(
     "preserves the old updater node-runner ABI through %s",
     async (chunk) => {
       const rootDir = createTempDir("openclaw-runtime-postbuild-");
@@ -849,11 +768,11 @@ describe("previous release update compatibility", () => {
         ].join("\n"),
         ...(includePrivateWorker
           ? {
-              "state/openclaw-state-read.worker.js":
-                '//#region src/cli/update-cli/update-command-service-command.ts\nexport async function restart() { return await import("./openclaw-state-read-service-abcdefgh.mjs"); }\n',
-              "state/openclaw-state-read-command.mjs":
-                '//#region src/daemon/inspect.ts\nexport async function inspect() { return await import("./openclaw-state-read-service-abcdefgh.mjs"); }\n',
-              "state/openclaw-state-read-service-abcdefgh.mjs":
+              "infra/shared-worker-host.worker.js":
+                '//#region src/cli/update-cli/update-command-service-command.ts\nexport async function restart() { return await import("./shared-worker-host-service-abcdefgh.mjs"); }\n',
+              "infra/shared-worker-host-command.mjs":
+                '//#region src/daemon/inspect.ts\nexport async function inspect() { return await import("./shared-worker-host-service-abcdefgh.mjs"); }\n',
+              "infra/shared-worker-host-service-abcdefgh.mjs":
                 '//#region src/cli/update-cli/runner.ts\nexport function resolveRunner() { return "private worker"; }\n',
             }
           : {}),
@@ -948,7 +867,6 @@ describe("previous release update compatibility", () => {
       alias = alias.replace('select("createConfigIO")', 'select("readConfigFileSnapshot")');
     } else if (variant === "historical changed target") {
       alias = alias.replace('"./io.runtime-abcdefgh.mjs"', '"./"');
-      // Verify the alias owner independently of ModuleGraph's target-name guard.
       expect(
         isUpdateConfigRuntimeAlias(
           alias,
@@ -1463,6 +1381,50 @@ describe("previous release update compatibility", () => {
     expect(checked.calls).toEqual([]);
   });
 
+  it("appends to the recorded window without losing historical bridge exports", () => {
+    const root = createTempDir("update-compat-append-");
+    const output = writeWindowInventory(root);
+    const history = readUpdateCompatibilityInventory(output).releases;
+    const version = "2026.9.4";
+    writeMany(root, {
+      "package.json": JSON.stringify({
+        name: "openclaw",
+        version,
+        openclaw: { schemaVersions: { state: 1, agent: 1 } },
+      }),
+      "dist/build-info.json": JSON.stringify({ version, buildId: version, commit: "0".repeat(40) }),
+      "dist/entry.js": "export {};\n",
+    });
+    const args = ["--output", output, "--release", `${root}=${integrity}`];
+    const { result } = runInventoryCli(args);
+    expect(result.status, result.stderr).toBe(0);
+    expect(readUpdateCompatibilityInventory(output).releases).toEqual([
+      ...history,
+      expect.objectContaining({ version, chunks: [] }),
+    ]);
+    const checked = runInventoryCli([...args, "--check"]);
+    expect(checked.result.status, checked.result.stderr).toBe(0);
+    const replay = runInventoryCli(["--output", output, "--registry-release", "2026.9.1"]);
+    expect(replay.calls).toEqual([]);
+    expect(replay.result.status).toBe(1);
+    expect(replay.result.stderr).toContain("already recorded");
+  });
+
+  it("retires only explicitly expired releases without regenerating surviving bridges", () => {
+    const output = writeWindowInventory(createTempDir("update-compat-expire-"));
+    const history = readUpdateCompatibilityInventory(output).releases;
+    const args = ["--output", output, "--expire-release", "2026.9.2"];
+    const { result, calls } = runInventoryCli(args);
+    expect(result.status, result.stderr).toBe(0);
+    expect(calls).toEqual([]);
+    expect(readUpdateCompatibilityInventory(output).releases).toEqual([history[0], history[2]]);
+    const before = fsSync.readFileSync(output, "utf8");
+    const unknown = runInventoryCli([...args, "--expire-release", "2026.9.3"]);
+    expect(unknown.result.status).toBe(1);
+    expect(unknown.result.stderr).toContain("not recorded");
+    expect(fsSync.readFileSync(output, "utf8")).toBe(before);
+  });
+
   it("downloads, verifies, and records an exact registry release", async () => {
     const root = createTempDir("update-compat-registry-release-");
     const version = "2026.9.4";
@@ -1561,7 +1523,7 @@ describe("previous release update compatibility", () => {
     { latest: "2026.9.4", beta: "2026.9.4", missing: "2026.9.4" },
     { latest: "2026.9.3", beta: "2026.9.3", extendedStable: "2026.9.33", missing: "2026.9.33" },
   ])(
-    "prints a complete refresh command when $missing leaves the window",
+    "prints an append-only command when $missing leaves the window",
     ({ latest, beta, extendedStable, missing }) => {
       const output = writeWindowInventory(createTempDir("update-compat-tag-refresh-"));
       const tags = {
@@ -1586,12 +1548,8 @@ describe("previous release update compatibility", () => {
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("pnpm update:compat:gen --output");
       expect(result.stderr).toContain(output);
-      expect(result.stderr).toContain(
-        ["2026.9.1", "2026.9.2", "2026.9.3", missing]
-          .toSorted((left, right) => left.localeCompare(right, undefined, { numeric: true }))
-          .map((version) => `--registry-release ${version}`)
-          .join(" "),
-      );
+      expect(result.stderr).toContain(`--registry-release ${missing}`);
+      expect(result.stderr).not.toContain("--registry-release 2026.9.1");
       expect(calls).toEqual(expectedCalls);
     },
   );

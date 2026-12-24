@@ -7,8 +7,6 @@ const worker = vi.hoisted(
   } => ({}),
 );
 
-// Keep the command's real handler and SQL while avoiding a fresh isolate for each phase.
-// Backup, snapshot, proxy, and foreign-owner workers retain their native transports.
 vi.mock("../worker-task-server.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../worker-task-server.js")>()),
   serveWorkerTasks: (handle: NonNullable<typeof worker.handle>) => {
@@ -48,7 +46,6 @@ vi.mock("../worker-task-pool.js", async (importOriginal) => {
                   return structuredClone(await handle(structuredClone(input), undefined, control));
                 } catch (error) {
                   options.signal?.throwIfAborted();
-                  // Match the native transport's failed reply, including its error classification.
                   throw new actual.WorkerTaskError(
                     error instanceof Error ? error.message : String(error),
                     "failed",

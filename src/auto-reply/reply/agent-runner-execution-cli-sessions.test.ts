@@ -1,20 +1,30 @@
-import "./agent-runner-execution.test-support.js"; // Register mocks before eager runtime imports.
+import "./agent-runner-execution.test-support.js";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mainSessionTarget } from "../../../test/helpers/main-session-target.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { prepareCliPromptImagePayload } from "../../agents/cli-runner/helpers.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
-import { detectAndLoadPromptImages } from "../../agents/embedded-agent-runner/run/images.js";
+import {
+  buildPromptImageFailureNotice,
+  detectAndLoadPromptImages,
+} from "../../agents/embedded-agent-runner/run/images.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { registerGeneratedMediaTaskActivity } from "../../agents/media-generation-activity.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../../agents/media-generation-activity.test-support.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import {
+  createSqliteTranscriptTarget,
+  readTranscriptMessages,
+} from "../../sessions/user-turn-transcript.test-support.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { TemplateContext } from "../templating.js";
 import { createTestUserTurnRecorder } from "./agent-runner-execution.transcript.test-support.js";
 
@@ -29,8 +39,6 @@ const {
   setupAgentRunnerExecutionTestState,
 } = await import("./agent-runner-execution.test-support.js");
 const state = await setupAgentRunnerExecutionTestState();
-// Placement admission reaches CLI runtime selection through Gateway session utilities. A static
-// import would evaluate that graph before the harness mocks register, binding real CLI detection.
 const { installSessionPlacementAdmissionProvider } =
   await import("../../agents/session-placement-admission.js");
 
@@ -102,8 +110,6 @@ describe("executeAgentTurn: CLI session routing", () => {
   );
 
   async function runSlackCliTurn(sessionCtx: Record<string, unknown>) {
-    // Mirrors Slack's adapter contract: a thread-originated turn requires its
-    // thread and upgrades the reply mode; standalone turns anchor on the message.
     setActivePluginRegistry(
       createTestRegistry([
         {
@@ -172,6 +178,85 @@ describe("executeAgentTurn: CLI session routing", () => {
     });
   });
 
+  it("sends a stranded-reply retry as host input without changing its provenance (#206304)", async () => {
+    const executeAgentTurn = await getExecuteAgentTurnForTest();
+    const human = createCliRun("claude-cli", "claude-opus-5");
+    human.run.inputProvenance = { kind: "external_user" };
+    const retry = { ...human, strandedReplyRetry: true };
+    for (const followupRun of [human, retry]) {
+      state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+      await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+    }
+    const [humanParams, retryParams] = state.runCliAgentMock.mock.calls.map(([p]) => p);
+    expect(humanParams?.promptOrigin).toBeUndefined();
+    expect(retryParams).toMatchObject({
+      promptOrigin: "host",
+      inputProvenance: { kind: "external_user" },
+    });
+  });
+
+  it.each([false, true])(
+    "keeps a refused recording visible but only replays dispatched sound (sent: %s)",
+    async (sent) => {
+      await withOpenClawTestState({ label: "recording-refusal" }, async ({ workspaceDir }) => {
+        const target = createSqliteTranscriptTarget({ dir: workspaceDir });
+        const media = [
+          { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true as const },
+        ];
+        const recorder = createUserTurnTranscriptRecorder({
+          target,
+          message: {
+            role: "user",
+            content: "listen",
+            timestamp: 1,
+            idempotencyKey: "recording:user",
+            __openclaw: { media, chatSendRuntime: { recordingRevision: "original" } },
+          },
+        });
+        await recorder.persistApproved();
+        if (sent) {
+          recorder.markSentToProvider?.();
+        }
+        const followupRun = createCliRun("claude-cli", "claude-opus-5");
+        followupRun.media = media;
+        followupRun.userTurnTranscriptRecorder = recorder;
+        const execute = await getExecuteAgentTurnForTest();
+        const result = await execute(createMinimalRunAgentTurnParams({ followupRun }));
+        expect(result.kind).toBe("final");
+        expect(state.runCliAgentMock).not.toHaveBeenCalled();
+        const messages = await readTranscriptMessages(target);
+        expect(messages).toMatchObject([{ role: "user", __openclaw: { media } }]);
+        expect(messages[0]?.excludeFromContext).toBe(sent ? undefined : true);
+      });
+    },
+  );
+
+  it("keeps a promoted file on a CLI attempt without passing the display caption", async () => {
+    const followupRun = createCliRun("claude-cli", "claude-opus-5");
+    followupRun.run.config = {
+      ...followupRun.run.config,
+      tools: { media: { audio: { enabled: false } } },
+    };
+    const url = "media://inbound/clip.wav";
+    followupRun.media = [
+      {
+        url,
+        contentType: "audio/wav",
+        nativeAudio: true,
+        audioUpload: true,
+        audioCaption: "DISPLAY ONLY",
+      },
+    ];
+    state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+    const execute = await getExecuteAgentTurnForTest();
+    await execute({ ...createMinimalRunAgentTurnParams({ followupRun }), commandBody: "listen" });
+    const request = state.runCliAgentMock.mock.calls[0]?.[0];
+    expect(request?.prompt).toContain("listen");
+    expect(request?.prompt).toContain(url);
+    expect(request?.prompt).not.toContain("DISPLAY ONLY");
+    expect(request?.media?.[0]?.nativeAudio).toBeUndefined();
+  });
+
   it("keeps prepared current-turn images aligned with CLI media facts", async () => {
     const followupRun = createCliRun("claude-cli", "claude-opus-5");
     const images = [
@@ -192,17 +277,16 @@ describe("executeAgentTurn: CLI session routing", () => {
       const internalParams = params as RunCliAgentParams & {
         mediaImageLayout?: typeof mediaImageLayout;
       };
-      await expect(
-        prepareCliPromptImagePayload({
-          backend: { command: "claude" },
-          prompt: params.prompt,
-          imagePrompt: params.prompt,
-          workspaceDir: params.workspaceDir,
-          images: [...images, ...images],
-          imageOrder: [...imageOrder, ...imageOrder],
-          media,
-        }),
-      ).rejects.toThrow("failed to hydrate 1 structured image attachment");
+      const degraded = await prepareCliPromptImagePayload({
+        backend: { command: "claude" },
+        prompt: params.prompt,
+        imagePrompt: params.prompt,
+        workspaceDir: params.workspaceDir,
+        images: [...images, ...images],
+        imageOrder: [...imageOrder, ...imageOrder],
+        media,
+      });
+      expect(degraded.prompt).toContain(buildPromptImageFailureNotice(1));
 
       const reconciled = await detectAndLoadPromptImages({
         prompt: params.prompt,
@@ -305,12 +389,7 @@ describe("executeAgentTurn: CLI session routing", () => {
       suppressNextUserMessagePersistence: false,
       persistAssistantTranscript: true,
       storePath,
-      sessionTarget: {
-        agentId: "main",
-        sessionId: "session",
-        sessionKey: "main",
-        storePath,
-      },
+      sessionTarget: mainSessionTarget("session", "main", storePath),
     });
     const call = requireMockCall(state.runCliAgentMock, 0, "CLI runtime");
     const callParams = requireRecord(call[0], "CLI runtime");
@@ -338,6 +417,7 @@ describe("executeAgentTurn: CLI session routing", () => {
 
     const executeAgentTurn = await getExecuteAgentTurnForTest();
     followupRun.currentInboundEventKind = "room_event";
+    followupRun.run.suppressTranscriptOnlyAssistantPersistence = true;
     const sessionEntry = {
       cliSessionBindings: {
         "codex-cli": { sessionId: "existing-cli-session" },
@@ -354,7 +434,7 @@ describe("executeAgentTurn: CLI session routing", () => {
     expect(result.kind).toBe("success");
     expectMockCallArgFields(state.runCliAgentMock, 0, "CLI run params", {
       currentInboundEventKind: "room_event",
-      persistAssistantTranscript: false,
+      persistAssistantTranscript: true,
       cliSessionId: "existing-cli-session",
       cliSessionBinding: {
         sessionId: "existing-cli-session",

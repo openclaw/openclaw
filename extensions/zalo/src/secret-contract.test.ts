@@ -5,7 +5,6 @@ import { collectRuntimeConfigAssignments } from "./secret-contract.js";
 
 describe("Zalo secret contract", () => {
   it.each([
-    // The root botToken also starts the implicit default account, which inherits it.
     { label: "only a file-backed account", inherited: false, owners: ["zalo:default"] },
     {
       label: "another eligible account",

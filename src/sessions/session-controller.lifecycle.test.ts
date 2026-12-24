@@ -8,6 +8,7 @@ import {
   controllerTarget,
 } from "./controller-core.test-support.js";
 import { withSessionTurn as rawTurn } from "./session-controller.admission.js";
+import { captureGatewaySessionWorkAdmissionInterruption } from "./session-controller.lifecycle-work.js";
 import {
   beginSessionEffect as rawEffect,
   bindSessionControllerTarget as bindTarget,
@@ -41,7 +42,6 @@ function onCleanup(release: () => void) {
   }
 }
 function track<T>(promise: Promise<T>) {
-  // Keep the original rejection for the test; teardown joins already-observed failures.
   settlements.push(promise.catch(() => undefined));
   return promise;
 }
@@ -98,12 +98,12 @@ function targetFixture(name: string, incarnation?: string) {
 }
 const abortAndCancel = {
   policy: "preempt",
-  preempt: { activeRun: "abort", waitingInputs: "cancel" },
+  preempt: { activeRun: "abort", waitingInputs: "cancel", cause: "reset" },
 } as const;
 const compact = {
   kind: "compaction",
   policy: "preempt",
-  preempt: { activeRun: "abort-if-abortable", waitingInputs: "keep" },
+  preempt: { activeRun: "abort-if-abortable", waitingInputs: "keep", cause: "compact" },
 } as const;
 const waitOrPreempt = (policy: "wait" | "preempt") =>
   policy === "preempt" ? { kind: "reset" as const, ...abortAndCancel } : { policy };
@@ -190,7 +190,6 @@ it("captures unbound Gateway work by its source owner, not the stack that wakes 
       adapter: { onSettled: cleanup.run },
     }),
   );
-  // Gateway A's completion wakes B's selected source before any operation exists.
   const second = withSessionTurn(
     { sessionKey: target.sessionKey, target, controllerInput: input },
     async (operation) => {
@@ -227,6 +226,48 @@ it("captures unbound Gateway work by its source owner, not the stack that wakes 
       expect(captureGatewayWork(gatewayB).isActive(query)).toBe(true);
     }),
   );
+});
+
+it("groups live restart effects by producer, awaited operation, and active callback count", async () => {
+  const resolver = () => undefined;
+  const makeEffect = (name: string) =>
+    beginEffect({
+      target: targetFixture(name),
+      resolveGatewayContext: resolver,
+      producer: "reply-turn",
+      inspectAwaitedOperation: () => "reply-database-release",
+      isSettling: () => true,
+    });
+  const first = await makeEffect("private-first");
+  const second = await makeEffect("private-second");
+  const active = await makeEffect("private-active");
+  const activeWithoutRelease = await makeEffect("private-active-without-release");
+  const callback = pause();
+  const pending = track(active.run(callback.run));
+  const otherCallback = pause();
+  const otherPending = track(activeWithoutRelease.run(otherCallback.run));
+  await callback.started;
+  await otherCallback.started;
+  active.release();
+  const captured = captureGatewaySessionWorkAdmissionInterruption(resolver);
+  const interrupted = captured.interrupt(new Error("Gateway restarting"));
+  const expected = {
+    producer: "reply-turn",
+    operation: "reply-database-release",
+  };
+  expect(captured.describePending()).toEqual([
+    { ...expected, effects: 2, activeCallbacks: 0, settling: 2, releaseRequested: 0 },
+    { ...expected, effects: 2, activeCallbacks: 1, settling: 2, releaseRequested: 1 },
+  ]);
+  first.release();
+  second.release();
+  activeWithoutRelease.release();
+  callback.finish();
+  otherCallback.finish();
+  await pending;
+  await otherPending;
+  await interrupted.released;
+  expect(captured.describePending()).toEqual([]);
 });
 
 it.each(["reset", "compaction"] as const)(
@@ -368,7 +409,6 @@ it.each(["wait", "preempt"] as const)(
     retire(input);
     const run = vi.fn(async () => {});
     const mutation = mutate({ target, ...waitOrPreempt(policy), run });
-    // The same mutation path in another physical store proves the scheduler progressed.
     await mutate({
       target: captureTarget({ ...target, storeScope: "foreign-source.sqlite" }),
       ...waitOrPreempt(policy),
@@ -403,6 +443,7 @@ it.each([
       kind,
       policy: "preempt",
       preempt: {
+        cause: kind === "compaction" ? "compact" : kind,
         activeRun: kind === "compaction" ? "abort-if-abortable" : "abort",
         waitingInputs,
         stopChildren: stopsChildren ? stopChildren : undefined,
@@ -427,6 +468,7 @@ it("cancels queued inputs independently of abort-if-abortable active policy", as
     kind: "compaction",
     policy: "preempt",
     preempt: {
+      cause: "compact",
       activeRun: "abort-if-abortable",
       waitingInputs: "cancel",
       stopChildren: async (applyParentStop) => {
@@ -503,7 +545,12 @@ it("bounds preempt settlement with a typed mutation timeout", async () => {
     target,
     kind: "delete",
     policy: "preempt",
-    preempt: { activeRun: "abort", waitingInputs: "cancel", settleTimeoutMs: 1_000 },
+    preempt: {
+      activeRun: "abort",
+      waitingInputs: "cancel",
+      cause: "delete",
+      settleTimeoutMs: 1_000,
+    },
     run,
   });
   const observedMutation = mutation.catch((error: unknown) => error);
@@ -530,7 +577,7 @@ it("reset preserves its effect source and cancels waiting input", async ({ signa
       target,
       kind: "reset",
       policy: "preempt",
-      preempt: { activeRun: "abort", waitingInputs: "cancel", reason },
+      preempt: { activeRun: "abort", waitingInputs: "cancel", cause: "reset", reason },
       signal,
       run,
     }),

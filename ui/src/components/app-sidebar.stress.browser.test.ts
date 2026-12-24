@@ -9,6 +9,7 @@ import {
   setSessionsShowPreview,
   setSessionsStatusFilter,
 } from "./session-organizer-menu.runtime.ts";
+import "./app-sidebar-session-pagination.tsx";
 setupSidebarTest();
 afterEach(async () => {
   document.documentElement.removeAttribute("data-theme-mode");
@@ -158,7 +159,6 @@ describe.runIf("__vitest_browser__" in globalThis)("full sidebar state stress", 
         for (const ring of sidebar.querySelectorAll(".session-glyph__ring")) {
           expect(getComputedStyle(ring).animationName).toBe("none");
         }
-        // Main replaces the moving paired arc with its static track in reduced motion.
         for (const trace of sidebar.querySelectorAll(".session-glyph__trace")) {
           expect(getComputedStyle(trace.querySelector(".session-glyph__trace-run")!).display).toBe(
             "none",

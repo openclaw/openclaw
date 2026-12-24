@@ -1,6 +1,3 @@
-// Selects safe user/assistant tails for in-log lifecycle boundaries.
-
-/** Tail kept so DM continuity survives silent session rotations. */
 const DEFAULT_REPLAY_MAX_MESSAGES = 6;
 
 type SessionRecord = {
@@ -50,7 +47,6 @@ export function selectRecentUserAssistantReplayRecords(records: readonly unknown
   while (startIdx < kept.length && kept[startIdx]?.role === "assistant") {
     startIdx += 1;
   }
-  // Keep the newest record from each same-role run without changing its replay bytes.
   const tail: KeptParsedRecord[] = [];
   for (const entry of kept.slice(startIdx)) {
     const lastIdx = tail.length - 1;

@@ -21,14 +21,18 @@ const outputFiles = {
 };
 
 async function listInputs() {
-  // Published packages skip source generation before loading this source-only helper.
   const { listDirectoryTreeStrictSync } = await import("../src/infra/directory-walk.ts");
   const { directories, files } = JSON.parse(fs.readFileSync(inputManifest, "utf8"));
   const inputs = new Set(files);
   for (const directory of directories) {
     for (const { relativePath: entry } of listDirectoryTreeStrictSync(path.join(root, directory))) {
-      if (/\.(?:ts|mts|mjs|js|json)$/.test(entry) && !/\.(?:test|spec)\./.test(entry)) {
-        inputs.add(path.posix.join(directory, entry.split(path.sep).join("/")));
+      const relativePath = entry.split(path.sep).join("/");
+      if (
+        /\.(?:ts|mts|mjs|js|json)$/.test(relativePath) &&
+        !/\.(?:test|spec)\./.test(relativePath) &&
+        !(directory === "packages/gateway-protocol/src" && relativePath.startsWith("compiled/"))
+      ) {
+        inputs.add(path.posix.join(directory, relativePath));
       }
     }
   }
@@ -45,7 +49,6 @@ function fingerprint(files) {
 
 export async function prepareNativeProtocol({ language = "all", out, check = false } = {}) {
   if (!fs.existsSync(path.join(root, "packages/gateway-protocol/src/schema/protocol-schemas.ts"))) {
-    // Published CLI packages do not contain native source or generator dependencies.
     return;
   }
   if (!["all", "swift", "kotlin"].includes(language) || (out && language === "all")) {
@@ -78,6 +81,31 @@ export async function prepareNativeProtocol({ language = "all", out, check = fal
         target: "node24",
         write: false,
         metafile: true,
+        plugins: [
+          {
+            name: "node-resolution",
+            setup(esbuild) {
+              // Packages esbuild cannot find in this checkout resolve through Node, which
+              // also serves checkouts whose dependencies come from a qualified tooling root.
+              esbuild.onResolve({ filter: /^[^./]/ }, async ({ path: specifier, ...args }) => {
+                if (args.pluginData === esbuild) {
+                  return undefined;
+                }
+                const resolved = await esbuild.resolve(specifier, {
+                  importer: args.importer,
+                  kind: args.kind,
+                  resolveDir: args.resolveDir,
+                  pluginData: esbuild,
+                });
+                const local = path.relative(root, resolved.path);
+                return resolved.external ||
+                  (!resolved.errors.length && !local.startsWith("..") && !path.isAbsolute(local))
+                  ? undefined
+                  : { path: createRequire(args.importer).resolve(specifier) };
+              });
+            },
+          },
+        ],
       });
       const declaredInputs = new Set(inputs);
       for (const file of Object.keys(bundle.metafile.inputs)) {

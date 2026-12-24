@@ -116,7 +116,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     turn++;
     user = message.message.content;
     synthetic = message.isSynthetic === true;
-    writeFileSync("user.received", user);
+    writeFileSync("user.received", typeof user === "string" ? user : JSON.stringify(user));
     if (turn === 1 && process.env.CLAUDE_FIXTURE_MCP_SERVERS) system("init", { mcp_servers: JSON.parse(process.env.CLAUDE_FIXTURE_MCP_SERVERS) });
     if (scenario === "revoked-prompt") {
       ready("prompt.ready");
@@ -328,6 +328,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       nativeResult(failed ? undefined : '<invoke name="Read">\n<parameter name="file_path">fixture.txt</parameter>\n</invoke>', {
         ...(failed ? { result: undefined, subtype: "error_during_execution", is_error: true, errors: ["fixture background turn failed"] } : {}),
         origin: { kind: "task-notification" },
+      });
+      continue;
+    }
+    if (scenario === "foreground-error" && turn === 1) {
+      nativeResult(undefined, {
+        result: undefined, subtype: "error_during_execution", is_error: true,
+        errors: ["fixture foreground turn failed"],
       });
       continue;
     }

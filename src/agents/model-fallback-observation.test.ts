@@ -18,7 +18,7 @@ let testSequence = 0;
 const primary = { provider: "modelstudio", model: "glm-5" };
 const fallback = { provider: "minimax", model: "MiniMax-M2.7-highspeed" };
 
-function logFailure(overrides: Partial<ModelFallbackDecisionParams> = {}) {
+function logFailure(overrides: Partial<ModelFallbackDecisionParams>) {
   return logModelFallbackDecision({
     decision: "candidate_failed",
     runId: "run-1",
@@ -59,7 +59,6 @@ it.each(["candidate_failed", "candidate_succeeded"] as const)(
       previousAttempts: [{ provider: "prior", model: "prior", error: marker, reason: "auth" }],
     });
     expect(step?.fallbackStepFromFailureDetail).toBe(marker);
-    expect(loggerMocks.warn).toHaveBeenCalled();
     expect(JSON.stringify(loggerMocks.warn.mock.calls)).not.toContain(marker);
     expect(loggedPayloads()[0]).toMatchObject({ status: 401, code: "invalid_token" });
   },

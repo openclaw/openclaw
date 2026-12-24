@@ -40,7 +40,6 @@ vi.mock("../runtime-entry.js", () => ({
 const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 const persistCallRecord = callStore.persistCallRecord;
 const fixtureCleanups: (() => Promise<void>)[] = [];
-// Drain managers before onTestFinished retires registered services and temp stores.
 afterEach(async () => {
   for (const cleanup of fixtureCleanups.splice(0).toReversed()) {
     await cleanup();
@@ -230,7 +229,7 @@ it.each(["partial", "speech-start"] as const)(
       config.serve.path,
       lifecycle,
     );
-    const { ws } = await connectCarrierStream(handler);
+    const { ws } = await connectCarrierStream(handler, "request-uuid");
     sendCarrierStart(ws, "dialogue-stream", "request-uuid");
     const callbacks = await ready.promise;
     let now = Date.now();
@@ -609,7 +608,6 @@ it("observes restore write failures while awaiting another carrier", async () =>
   void initialization.catch(() => {});
   try {
     await carrierStarted.promise;
-    // Node reports unobserved rejections between event-loop turns, before the carrier resolves.
     await nextEventLoopTurn();
     expect(unhandled).toEqual([]);
   } finally {

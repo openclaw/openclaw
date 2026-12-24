@@ -22,7 +22,6 @@ import type { LogbookBatchStatus, LogbookCardDraft } from "./types.js";
 
 const MAX_FRAME_OPERATIONS = 128;
 
-/** Frame reads and pruning share admission while SQLite remains owned by the worker. */
 function acquireLogbookFrameIo(root: string) {
   const state = resolveGlobalSingleton(Symbol.for("openclaw.logbookFrameIo"), () => ({
     queue: new KeyedAsyncQueue(),

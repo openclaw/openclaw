@@ -2,10 +2,23 @@ import type { Command } from "commander";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { isConfigReadFailure } from "../config/io.invalid-config.js";
 import { AUTO_MANAGED_CONFIG_META_PATHS } from "../config/io.meta.js";
-import { formatConfigIssueLines, normalizeConfigIssues } from "../config/issue-format.js";
-import { renderConfigValidationIssueLines } from "../config/issue-location.js";
+import {
+  formatConfigIssueLine,
+  formatConfigIssueLines,
+  normalizeConfigIssue,
+  normalizeConfigIssues,
+} from "../config/issue-format.js";
+import {
+  renderConfigValidationIssueLines,
+  resolveConfigIssueLineInRaw,
+} from "../config/issue-location.js";
 import { formatConfigFilePath } from "../config/logging.js";
-import { CONFIG_PATH, resolveConfigPath } from "../config/paths.js";
+import {
+  CONFIG_PATH,
+  resolveConfigPath,
+  resolveIsConfigReadOnly,
+  resolveIsNixMode,
+} from "../config/paths.js";
 import { danger, success, warn } from "../globals.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -17,7 +30,8 @@ import {
   writeRuntimeStdout,
 } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
-import { parseConcreteConfigPathTokens } from "../shared/dot-path.js";
+import { formatConcreteConfigPath, parseConcreteConfigPathTokens } from "../shared/dot-path.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import { shortenHomePath } from "../utils.js";
 import { formatCliCommand } from "./command-format.js";
 import type {
@@ -26,6 +40,7 @@ import type {
   ConfigUnsetOptions,
 } from "./config-cli-input.js";
 import { getAtPath, isConfigSchemaPath, parseConfigSetPath } from "./config-cli-path.js";
+import { resolveStoredAgentsEntryKey } from "./config-cli-roster.js";
 import { isConfigMachineOutput, isConfigSetJsonParseOnly } from "./config-output-mode.js";
 import type { ConfigSetOptions } from "./config-set-input.js";
 import { formatCliJsonFailure } from "./failure-output.js";
@@ -100,7 +115,6 @@ async function runConfigMutation(
     if (!opts.localStateOwner) {
       await run();
     } else if (opts.cliOptions.dryRun) {
-      // Previews inspect installed plugin state without write custody.
       if (!databaseOnly && !getDatabaseEngineSelection()) {
         const { readConfigSnapshotForEngineSelection } =
           await import("../commands/config-preflight-snapshot.js");
@@ -123,8 +137,6 @@ async function runConfigMutation(
                 "Database settings select the state database the running Gateway holds open, so they change only offline.",
             }
           : {
-              // The Gateway stays the single config writer: this process prepares the same
-              // change it would write offline and the owner commits it against baseHash.
               onForeignOwner: async ({ env, requestOwner }) => {
                 const { bindConfigOwner } = await import("./config-cli-owner-patch.js");
                 await run(await bindConfigOwner(requestOwner, env));
@@ -151,7 +163,6 @@ export async function runConfigSet(opts: {
   cliOptions: ConfigSetOptions;
   runtime?: RuntimeEnv;
   beforePersistentApply?: () => void;
-  /** Embedded recovery needs the writer's typed postcommit/rollback outcome. */
   throwOnError?: boolean;
   localStateOwner?: ConfigMutationOwner;
 }) {
@@ -207,12 +218,13 @@ export async function runConfigGet(opts: { path: string; json?: boolean; runtime
     const parsedPath = parseConfigSetPath(opts.path);
     const { readConfigFileSnapshotWithPluginMetadata } = await import("../config/config.js");
     const { ensureValidConfigSnapshotForCli } = await import("./config-cli-validation.js");
-    // Plugins also extend provider model parameters within agent configuration.
     const needsPluginSchema = ["plugins", "channels", "agents"].includes(parsedPath[0] ?? "");
-    const read = await readConfigFileSnapshotWithPluginMetadata({
-      observe: false,
-      completePluginMetadata: needsPluginSchema,
-    });
+    const read = await withLiveStateReads(() =>
+      readConfigFileSnapshotWithPluginMetadata({
+        observe: false,
+        completePluginMetadata: needsPluginSchema,
+      }),
+    );
     const { snapshot, pluginMetadataSnapshot } = read;
     ensureValidConfigSnapshotForCli(snapshot, runtime, { json: opts.json });
     if (needsPluginSchema && !pluginMetadataSnapshot) {
@@ -229,7 +241,19 @@ export async function runConfigGet(opts: { path: string; json?: boolean; runtime
     const uiHints =
       runtimeSchema?.uiHints ??
       (await import("../config/schema-base.js")).computeBaseConfigUiHints();
-    const res = getAtPath(redactConfigObject(snapshot.config, uiHints), parsedPath);
+    const redacted = redactConfigObject(snapshot.config, uiHints);
+    const res = getAtPath(redacted, resolveStoredAgentsEntryKey(redacted, parsedPath));
+    if (res.outOfRange) {
+      const { offset, index, length } = res.outOfRange;
+      const arrayPath = formatConcreteConfigPath(parsedPath.slice(0, offset), redacted);
+      const hint =
+        length === 0
+          ? "The array is empty."
+          : length === 1
+            ? "Use index 0."
+            : `Use an index from 0 to ${length - 1}.`;
+      throw new Error(`Index ${index} is out of range for config array ${arrayPath}. ${hint}`);
+    }
     if (!res.found || res.value === undefined) {
       const schema =
         runtimeSchema?.schema ??
@@ -239,11 +263,17 @@ export async function runConfigGet(opts: { path: string; json?: boolean; runtime
           parsedPath.every((segment, index) => managedPath[index] === segment) ||
           managedPath.every((segment, index) => parsedPath[index] === segment),
       );
-      const message = isConfigSchemaPath(schema, parsedPath)
-        ? autoManaged
-          ? `Config path is valid but unset: ${opts.path}. This path contains metadata managed automatically by OpenClaw on config writes; it cannot be authored with config set.`
-          : `Config path is valid but unset: ${opts.path}. The runtime default applies until you set an authored value with ${formatCliCommand(`openclaw config set ${quoteCliArg(opts.path)} <value>`)}.`
-        : `Unknown config path: ${opts.path}. Run ${formatCliCommand("openclaw config schema")} to inspect valid paths.`;
+      const message = !isConfigSchemaPath(schema, parsedPath)
+        ? `Unknown config path: ${opts.path}. Run ${formatCliCommand("openclaw config schema")} to inspect valid paths.`
+        : `Config path is valid but unset: ${opts.path}. ${
+            autoManaged
+              ? "This path contains metadata managed automatically by OpenClaw on config writes; it cannot be authored with config set."
+              : resolveIsConfigReadOnly()
+                ? resolveIsNixMode()
+                  ? "Set the value in your Nix source, rebuild your deployment, then rerun this command."
+                  : "Set the value in your external deployment source, deploy the updated config, then rerun this command."
+                : `The runtime default applies until you set an authored value with ${formatCliCommand(`openclaw config set ${quoteCliArg(opts.path)} <value>`)}.`
+          }`;
       if (opts.json) {
         writeRuntimeJson(runtime, formatCliJsonFailure(message));
         exitCliAfterOutput(runtime, 1);
@@ -332,7 +362,11 @@ export function registerConfigCli(program: Command) {
     .argument("[path]", "Config path (dot or bracket notation)")
     .argument("[value]", "Value (JSON/JSON5 or raw string)")
     .option("--strict-json", "Strict JSON parsing (error instead of raw string fallback)", false)
-    .option("--json", "Legacy alias for --strict-json", false)
+    .option(
+      "--json",
+      "Output JSON with --dry-run. Deprecated alias for --strict-json when parsing input.",
+      false,
+    )
     .option("--expect-current-absent", "Write only when the authored path is absent", false)
     .option(
       "--expect-current-json <json>",
@@ -469,7 +503,7 @@ export function registerConfigCli(program: Command) {
       const runtime = opts.runtime ?? defaultRuntime;
       try {
         const { readBestEffortRuntimeConfigSchema } = await import("../config/runtime-schema.js");
-        const schema = (await readBestEffortRuntimeConfigSchema()).schema as {
+        const schema = (await withLiveStateReads(readBestEffortRuntimeConfigSchema)).schema as {
           properties?: Record<string, unknown>;
         };
         writeRuntimeJson(runtime, {
@@ -495,10 +529,10 @@ export function registerConfigCli(program: Command) {
         const { readConfigFileSnapshotWithPluginMetadata } = await import("../config/config.js");
         const { finishConfigValidationForCli } = await import("./config-cli-validation.js");
         const { formatInvalidConfigRepairHint } = await import("./config-recovery-hints.js");
-        const selected = await readConfigSnapshotForEngineSelection();
-        const snapshot =
-          isConfigReadFailure(selected) ||
-          selected.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")
+        const snapshot = await withLiveStateReads(async () => {
+          const selected = await readConfigSnapshotForEngineSelection();
+          return isConfigReadFailure(selected) ||
+            selected.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")
             ? selected
             : await finishConfigValidationForCli(
                 await readConfigFileSnapshotWithPluginMetadata({
@@ -507,6 +541,7 @@ export function registerConfigCli(program: Command) {
                   completePluginMetadata: false,
                 }),
               );
+        });
         outputPath = snapshot.path;
         const shortPath = shortenHomePath(outputPath);
         if (!snapshot.exists) {
@@ -525,8 +560,16 @@ export function registerConfigCli(program: Command) {
           exitCliAfterOutput(runtime, 1);
         }
         if (!snapshot.valid) {
-          const issues = normalizeConfigIssues(snapshot.issues);
           if (json) {
+            const issues = snapshot.issues.map((issue) => {
+              const keys = issue.unknownSettings?.keys;
+              const line = resolveConfigIssueLineInRaw(snapshot.raw, issue.pathSegments);
+              return {
+                ...normalizeConfigIssue(issue),
+                ...(keys ? { code: "unrecognized_keys", keys } : {}),
+                ...(line ? { file: outputPath, line } : {}),
+              };
+            });
             writeRuntimeJson(runtime, {
               ...formatCliJsonFailure(`OpenClaw config is invalid: ${shortPath}`),
               repairHint: formatInvalidConfigRepairHint(snapshot, "to repair, then retry."),
@@ -536,7 +579,21 @@ export function registerConfigCli(program: Command) {
             });
           } else {
             runtime.error(`Config needs correction: ${formatConfigFilePath(outputPath)}`);
-            for (const line of renderConfigValidationIssueLines(snapshot, "-")) {
+            const lines = renderConfigValidationIssueLines(snapshot, (issue) => {
+              const path = issue.path || "Top level";
+              if (!issue.unknownSettings) {
+                return formatConfigIssueLine({ ...issue, path }, "");
+              }
+              const { keys, pluginId } = issue.unknownSettings;
+              const count =
+                keys.length === 1 ? "1 unknown setting" : `${keys.length} unknown settings`;
+              const message = pluginId ? `${count} for plugin ${pluginId}` : count;
+              const heading = formatConfigIssueLine({ ...issue, path, message }, "");
+              return [heading, ...keys.map((key) => terminalText`    ${JSON.stringify(key)}`)].join(
+                "\n",
+              );
+            });
+            for (const line of lines) {
               runtime.error(`  ${line}`);
             }
             runtime.error("");

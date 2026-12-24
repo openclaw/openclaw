@@ -7,12 +7,13 @@ import {
   readErrorName,
 } from "openclaw/plugin-sdk/error-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { chunkMarkdownText, type ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { classifyTransientNetworkErrorCode } from "openclaw/plugin-sdk/retry-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import type { FlexContainer } from "./flex-templates/types.js";
-import { processLineMessage } from "./markdown-to-line.js";
+import { chunkLineText, processLineMessage } from "./markdown-to-line.js";
 import { buildLineMediaMessage } from "./outbound-media.js";
 import { buildLineQuickReplyFallbackText } from "./quick-reply-fallback.js";
 import {
@@ -27,13 +28,12 @@ import {
   findLineHttpError,
   resolveLineNonDispatchRetryable,
 } from "./send-retry.js";
+import { pushMessagesLine, replyMessageLine } from "./send.js";
 import {
+  buildTemplateMessageFromPayload,
   createFlexMessage,
   createLocationMessage,
-  pushMessagesLine,
-  replyMessageLine,
-} from "./send.js";
-import { buildTemplateMessageFromPayload } from "./template-messages.js";
+} from "./template-messages.js";
 import type { LineChannelData, LineQuickReplyItem } from "./types.js";
 
 type LineAutoReplyDeliveryResult =
@@ -72,7 +72,6 @@ function canFallbackAfterLineReplyFailure(error: unknown): boolean {
     return true;
   }
 
-  // Undici rejects an unknown network outcome with this exact TypeError shape.
   return !candidates.some(
     (candidate) => candidate instanceof TypeError && candidate.message === "fetch failed",
   );
@@ -92,6 +91,7 @@ export async function deliverLineAutoReply(params: {
   replyTokenUsed: boolean;
   accountId?: string;
   cfg: OpenClawConfig;
+  mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
   textLimit: number;
   onReplyError?: (err: unknown) => void;
 }): Promise<LineAutoReplyDeliveryResult> {
@@ -168,19 +168,16 @@ export async function deliverLineAutoReply(params: {
           accountId,
         });
       } catch (err) {
-        // Reply tokens are single-use, and a push cannot deduplicate a possibly accepted reply.
         if (isChannelPartialDeliveryError(err) || !canFallbackAfterLineReplyFailure(err)) {
           throw err;
         }
         params.onReplyError?.(err);
-        // Only a definitive LINE 400 makes text recovery after a rejected push safe.
         await pushLineMessages(
           replyBatch,
           findLineHttpError(err)?.status === 400,
           remaining.slice(replyBatch.length),
         );
       } finally {
-        // A reply attempt consumes the slot even when its push fallback fails.
         replyTokenUsed = true;
       }
       remaining = remaining.slice(replyBatch.length);
@@ -192,7 +189,6 @@ export async function deliverLineAutoReply(params: {
   };
 
   const richMessages: messagingApi.Message[] = [];
-  // The presentation renderer emits typed items; plain labels are the caller-authored carrier.
   const quickReplyItems: LineQuickReplyItem[] = lineData.quickReplyItems?.length
     ? lineData.quickReplyItems
     : (lineData.quickReplies ?? []).map((label) => ({
@@ -222,8 +218,6 @@ export async function deliverLineAutoReply(params: {
     richMessages.push(createLocationMessage(lineData.location));
   }
 
-  // Inbound auto-replies bypass the channel outbound adapter, so enforce the
-  // same assistant-visible boundary here before Markdown can create LINE UI.
   const visibleText = payload.text ? sanitizeAssistantVisibleText(payload.text) : "";
   const processed = visibleText ? processLineMessage(visibleText) : [];
 
@@ -231,18 +225,17 @@ export async function deliverLineAutoReply(params: {
     (segment) =>
       segment.type === "flex"
         ? [createFlexMessage(segment.message.altText, segment.message.contents)]
-        : chunkMarkdownText(segment.text, textLimit).map((text) => ({
+        : chunkLineText(segment, textLimit, chunkMarkdownText).map(({ text }) => ({
             type: "text" as const,
             text,
           })),
   );
 
-  // Match the push path (outbound.ts): hand the LINE media options to the same
-  // leaf so a reply-token video/audio is not downgraded to an image. A media
-  // build failure is partial only after another visible part lands; media-only
-  // failures remain full failures.
   const mediaUrls = resolveSendableOutboundReplyParts(payload).mediaUrls;
   const mediaOpts: Parameters<typeof buildLineMediaMessage>[1] = {
+    cfg: params.cfg,
+    accountId,
+    mediaAccess: params.mediaAccess,
     mediaKind: lineData.mediaKind,
     previewImageUrl: lineData.previewImageUrl,
     durationMs: lineData.durationMs,
@@ -258,7 +251,6 @@ export async function deliverLineAutoReply(params: {
     }
   }
 
-  // Rich-only Markdown stays beside media so the final media message owns quick replies.
   const inlineMarkdown =
     hasQuickReplies && !markdownMessages.some((message) => message.type === "text");
   const textMessages: messagingApi.Message[] = inlineMarkdown ? [] : markdownMessages;
@@ -283,13 +275,9 @@ export async function deliverLineAutoReply(params: {
     };
   }
 
-  // Quick replies disappear when a newer message arrives, so rich/media parts
-  // lead and the action-bearing text remains final across reply/push batches.
   const ordered = hasQuickReplies
     ? [...richMediaMessages, ...textMessages]
     : [...textMessages, ...richMediaMessages];
-  // The token rides on the message rather than on a request so it survives the
-  // reply-token batch splitting into pushes and the reply-to-push fallback.
   const replyQuoteToken = resolveLineQuoteToken({
     cfg: params.cfg,
     accountId,
@@ -301,8 +289,6 @@ export async function deliverLineAutoReply(params: {
   }
   const messages = applyLineQuoteToken(ordered, replyQuoteToken);
   try {
-    // A reply token carries five messages without consuming push quota. The
-    // canonical batcher owns overflow and reply failure fallback for every payload.
     await sendLineMessages(messages, true);
   } catch (err) {
     deliveryError ??= err;
@@ -336,26 +322,18 @@ export async function deliverLineAutoReply(params: {
       httpError?.status === 400 &&
       resolveLineNonDispatchRetryable(err) !== undefined;
     if (canRetryTextOnly) {
-      // HTTPFetchError 400 is an actual LINE response: that request was rejected
-      // atomically. Retry its text/actions plus the tail that was never attempted.
-      // These messages may still carry the quote token attached above; the send
-      // primitives drop it and retry once on their own if LINE refuses it, so a
-      // rejected quote is answered there rather than by another arm here.
       const lastRetryMessage = retryMessages.at(-1);
       if (quickRepliesNeedCarrier && lastRetryMessage && !lastRetryMessage.quickReply) {
         lastRetryMessage.quickReply = createLineQuickReply(quickReplyItems);
       }
       try {
         await sendLineMessages(retryMessages, false);
-      } catch {
-        // Preserve the original rejection as the partial/full delivery cause.
-      }
+      } catch {}
     }
   }
 
   if (deliveryError !== undefined) {
     if (!visibleReplySent) {
-      // Only an entirely refused delivery can replace the original failure with quota guidance.
       const named = toLineDeliveryError(deliveryError);
       const refusal = await explainLineRefusal({
         error: named,
@@ -366,8 +344,6 @@ export async function deliverLineAutoReply(params: {
         ? new Error(refusal.reason, { cause: deliveryError })
         : named;
     }
-    // Other visible content landed; preserve that evidence so downstream
-    // recovery does not replay text the user already saw.
     return {
       status: "partial",
       replyTokenUsed,

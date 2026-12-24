@@ -53,6 +53,7 @@ type PendingWrite = {
 async function createEngineFixture(
   options: {
     native?: boolean;
+    expired?: boolean;
     continuous?: boolean;
     isolated?: boolean;
     cleanup?: () => void;
@@ -99,6 +100,7 @@ async function createEngineFixture(
     Object.defineProperty(provider, Symbol.for("openclaw.internal.realtime-voice-provider.v1"), {
       value: {
         isBrowserSessionConfigured: () => true,
+        isBridgeExpired: () => options.expired === true,
         resolveGatewayRelayCapabilities: () => ({
           transports: ["gateway-relay"],
           inputAudioFormats: [REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ],
@@ -211,7 +213,6 @@ async function createEngineFixture(
     submitToolResult,
     async waitForWriteStart(count: number) {
       await withinTest(writeStart(count).promise, signal);
-      // Give detached work a turn without completing the write.
       await setImmediate();
     },
     async expectWrite(count: number, audio?: Buffer) {
@@ -323,6 +324,19 @@ describe("meeting realtime engine output ownership", () => {
     ).toHaveLength(2);
     expect(finalEvents.filter((event) => event.type === "output.audio.done")).toHaveLength(2);
     fixture.releaseWrite(1);
+  });
+
+  it("stops capture when the replacement voice connection is rejected", async () => {
+    const connect = vi
+      .fn<() => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValue(new Error("denied"));
+    const fixture = await createLiveFixture({ connect, expired: true });
+    fixture.callbacks.onReady?.();
+    fixture.callbacks.onClose?.("completed");
+    await vi.waitFor(() => expect(fixture.disposeTransport).toHaveBeenCalledOnce());
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(fixture.logger.warn).toHaveBeenCalledWith(expect.stringContaining("reconnect failed"));
   });
 
   it("rearms continuity reset when the provider creates a fresh session before ready", async () => {

@@ -302,7 +302,8 @@ export function renderQaCoverageMarkdownReport(inventory: QaCoverageInventory): 
 
 function formatSuiteCommand(matches: readonly QaScenarioSearchMatch[]) {
   const scenarioArgs = matches.map((match) => `--scenario ${match.id}`).join(" ");
-  const { channel, requiredChannelDriver, requiredProviderMode } = matches[0]!;
+  const { channel, requiredChannelDriver, requiredProviderMode, requiredProvider, requiredModel } =
+    matches[0]!;
   const channelArg = channel && channel !== "qa-channel" ? ` --channel ${channel}` : "";
   const driverArg = requiredChannelDriver
     ? ` --channel-driver ${shellQuote(requiredChannelDriver)}`
@@ -313,7 +314,11 @@ function formatSuiteCommand(matches: readonly QaScenarioSearchMatch[]) {
     requiredProviderMode && requiredProviderMode !== DEFAULT_QA_LIVE_PROVIDER_MODE
       ? ` --provider-mode ${requiredProviderMode}`
       : "";
-  return `pnpm openclaw qa suite${driverArg}${channelArg}${providerModeArg} ${scenarioArgs}`;
+  const modelArg =
+    requiredProvider && requiredModel
+      ? ` --model ${shellQuote(`${requiredProvider}/${requiredModel}`)}`
+      : "";
+  return `pnpm openclaw qa suite${driverArg}${channelArg}${providerModeArg}${modelArg} ${scenarioArgs}`;
 }
 
 export function renderQaScenarioMatchesMarkdownReport(params: {
@@ -322,11 +327,14 @@ export function renderQaScenarioMatchesMarkdownReport(params: {
 }) {
   const groups = new Map<string, QaScenarioSearchMatch[]>();
   for (const match of params.matches) {
+    // A suite selects one primary model before starting its isolated workers.
     const key = JSON.stringify([
       match.executionKind,
       match.channel,
       match.requiredChannelDriver,
       match.requiredProviderMode ?? DEFAULT_QA_LIVE_PROVIDER_MODE,
+      match.requiredProvider,
+      match.requiredModel,
     ]);
     const group = groups.get(key) ?? [];
     group.push(match);

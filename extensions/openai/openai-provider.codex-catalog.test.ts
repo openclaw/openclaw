@@ -12,16 +12,6 @@ import {
   buildOpenAICodexLiveProviderConfig,
 } from "./test-support/live-catalog.test-support.js";
 
-// mock-isolation: these tests spy on global fetch for the model list; the npm Codex
-// version read is covered by openai-codex-discovery.test.ts.
-vi.mock("./codex-client-version.js", async (importOriginal) => {
-  const { BUNDLED_CODEX_VERSION } = await import("./test-support/codex-version.test-support.js");
-  return {
-    ...(await importOriginal<typeof import("./codex-client-version.js")>()),
-    resolveOpenAICodexClientVersion: async () => BUNDLED_CODEX_VERSION,
-  };
-});
-
 const catalogContext = {
   config: { auth: { profiles: {} } },
   agentDir: "/tmp/openai-agent",
@@ -78,7 +68,7 @@ describe("OpenAI ChatGPT OAuth catalog", () => {
             display_name: "GPT-5.6 Sol",
             visibility: "list",
             supported_reasoning_levels: reasoningLevels("low", "medium", "high", "xhigh", "max"),
-            input_modalities: ["text", "image"],
+            input_modalities: ["text", "image", "audio"],
             context_window: 372_000,
             max_context_window: 372_000,
           },
@@ -152,18 +142,28 @@ describe("OpenAI ChatGPT OAuth catalog", () => {
       expect(openai?.api).toBe("openai-chatgpt-responses");
       expect(openai?.auth).toBe("oauth");
       expect(openai?.baseUrl).toBe("https://chatgpt.com/backend-api/codex");
+      expect(result.outcomes?.[0]?.modelAudioInput?.byModel).toMatchObject({
+        "gpt-5.6-sol": true,
+        "gpt-5.5": false,
+      });
       const shown = openai?.models.map((model) => model.id) ?? [];
       expect(shown).toEqual(["gpt-5.6-sol", "gpt-5.5", "gpt-5.6-terra", "gpt-5.3-codex-spark"]);
-      // Entitlement keeps hidden rows that the picker omits.
       const hidden = ["codex-auto-review", "codex-internal-fallback"];
       expect(result.outcomes?.[0]?.listedModelIds).toEqual([...shown, ...hidden]);
       expect(openai?.models.find((model) => model.id === "gpt-5.6-sol")).toMatchObject({
+        input: ["text", "image", "audio"],
         contextWindow: 372_000,
         compat: {
           supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
         },
         thinkingLevelMap: { off: null, xhigh: "xhigh", max: "max" },
       });
+      expect(openai?.models.find((model) => model.id === "gpt-5.5")?.inference?.audioInput).toBe(
+        false,
+      );
+      expect(
+        openai?.models.find((model) => model.id === "gpt-5.3-codex-spark")?.inference?.audioInput,
+      ).toBeUndefined();
       const liveSol = openai?.models.find((model) => model.id === "gpt-5.6-sol");
       expect(
         provider.resolveThinkingProfile?.({
@@ -363,7 +363,6 @@ describe("OpenAI ChatGPT OAuth catalog", () => {
     } finally {
       parseSpy.mockRestore();
     }
-    // Cross the job boundary before collection; the cached projection stays available.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });

@@ -19,7 +19,6 @@ type DurableWriteTeardownGlobal = typeof globalThis & {
   durableWriteTeardown: {
     blockNextRead: boolean;
     blockedRead: boolean;
-    completedReads: number;
     teardownActive: boolean;
     teardownStartedWrite: boolean;
   };
@@ -101,7 +100,6 @@ suite.define(() => {
           return originalTransaction.apply(this, args);
         } as IDBDatabase["transaction"];
       });
-      // One send's frame bounds the staged batch too; give it room for the near-cap draft file.
       await installMockGateway(page, {
         attachmentMaxBytes: DURABLE_ATTACHMENT_CAP_BYTES,
         maxPayload: 40 * 1024 * 1024,
@@ -120,7 +118,6 @@ suite.define(() => {
       });
 
       const message = page.locator(".new-session-page__message");
-      // Keep this burst in one browser task, independent of protocol or runner delays.
       await message.evaluate((element: HTMLTextAreaElement) => {
         for (const character of "burst") {
           element.value += character;
@@ -159,7 +156,6 @@ suite.define(() => {
         state.durableWriteTeardown = {
           blockNextRead: false,
           blockedRead: false,
-          completedReads: 0,
           teardownActive: false,
           teardownStartedWrite: false,
         };
@@ -187,30 +183,18 @@ suite.define(() => {
             state.durableWriteTeardown.blockedRead = true;
             return new EventTarget() as IDBRequest;
           }
-          const request = originalGet.call(this, query);
-          request.addEventListener(
-            "success",
-            () => {
-              state.durableWriteTeardown.completedReads += 1;
-            },
-            { once: true },
-          );
-          return request;
+          return originalGet.call(this, query);
         };
       });
       await installMockGateway(firstPage);
       await firstPage.goto(`${suite.server.baseUrl}new`);
-      await expect
-        .poll(() =>
-          firstPage.evaluate(
-            () => (globalThis as DurableWriteTeardownGlobal).durableWriteTeardown.completedReads,
-          ),
-        )
-        .toBeGreaterThan(0);
+      const composer = firstPage.locator(".new-session-page__message");
+      await composer.fill("First saved draft");
+      await waitForCommittedNewSessionDraft(firstPage, "First saved draft", 0);
       await firstPage.evaluate(() => {
         (globalThis as DurableWriteTeardownGlobal).durableWriteTeardown.blockNextRead = true;
       });
-      await firstPage.locator(".new-session-page__message").fill(text);
+      await composer.fill(text);
       await expect
         .poll(() =>
           firstPage.evaluate(
@@ -223,8 +207,6 @@ suite.define(() => {
         ({ previewLabel, finalText: messageText }) => {
           const host = document.querySelector("openclaw-new-session-page")!;
           const state = (globalThis as DurableWriteTeardownGlobal).durableWriteTeardown;
-          // Lazy preview loading can outlast the debounce. Edit and leave in one turn
-          // so teardown must flush a pending snapshot that includes the attachment.
           const observer = new MutationObserver(() => {
             if (
               host.querySelector(".chat-attachment-image-button")?.getAttribute("aria-label") !==
@@ -237,7 +219,6 @@ suite.define(() => {
             message.value = messageText;
             message.dispatchEvent(new InputEvent("input", { bubbles: true }));
             state.teardownActive = true;
-            // The next task closes this window before the 200 ms debounce can start a write.
             globalThis.setTimeout(() => {
               state.teardownActive = false;
             }, 0);
@@ -301,7 +282,6 @@ suite.define(() => {
       await page.waitForURL(
         (url) => url.pathname === controlUiSessionPath("agent:main:retired-draft"),
       );
-      // Navigation no longer waits for this route's durable retirement.
       await waitForCommittedComposerDraft(page, JSON.stringify(["writer", "", ""]), null, 0);
       await page.close();
       const restoredPage = await context.newPage();

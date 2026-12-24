@@ -1,4 +1,3 @@
-/** Setup-owned default automation identity. Startup and config reload never provision jobs. */
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
@@ -28,6 +27,7 @@ export function createDefaultProactiveJob(
   agentId: string,
   nowMs: number,
   cadenceMs = 30 * 60 * 1000,
+  { enabled } = { enabled: true },
 ): CronStoredJob {
   const owner = normalizeAgentId(agentId);
   const sessionKey =
@@ -38,7 +38,7 @@ export function createDefaultProactiveJob(
     id: randomUUID(),
     agentId: owner,
     name: `Proactive check (${owner})`,
-    enabled: true,
+    enabled,
     createdAtMs: nowMs,
     updatedAtMs: nowMs,
     schedule: { kind: "every", everyMs: cadenceMs, anchorMs: nowMs },
@@ -54,13 +54,15 @@ export function createDefaultProactiveJob(
   return job;
 }
 
-/** Resolve setup's provider-owned cadence before publishing a staged first agent. */
 export function resolveDefaultProactiveCadenceMs(
   cfg: OpenClawConfig,
   agentId: string,
   env: NodeJS.ProcessEnv = process.env,
 ): number | undefined {
-  const provider = resolveDefaultModelForAgent({ cfg, agentId }).provider;
+  const provider = resolveDefaultModelForAgent({ cfg, agentId })?.provider;
+  if (!provider) {
+    return undefined;
+  }
   return resolveBundledProviderPolicySurface(provider)?.resolveProactiveCadenceMs?.({
     provider,
     config: cfg,
@@ -68,7 +70,6 @@ export function resolveDefaultProactiveCadenceMs(
   });
 }
 
-/** Explicit setup creates the ambient owner's job once; a deletion remains a deletion. */
 export async function provisionDefaultProactiveJob(
   cfg: OpenClawConfig,
   agentId: string,
@@ -110,7 +111,7 @@ export async function provisionDefaultProactiveJob(
   const cadenceMs =
     options.cadenceMs ??
     (previous ? undefined : resolveDefaultProactiveCadenceMs(cfg, owner, options.env));
-  const planned = createDefaultProactiveJob(cfg, owner, nowMs, cadenceMs);
+  const planned = createDefaultProactiveJob(cfg, owner, nowMs, cadenceMs, { enabled: false });
   let job: CronStoredJob | undefined;
   await runCronRuntimeMutation({
     context,

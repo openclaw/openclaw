@@ -49,6 +49,7 @@ it("prepares active/failed sessions and rejects archives without host row reads"
       using _ = { [Symbol.dispose]: observation.restore };
       const routing = await prepareAgentRequestRouting({
         ...common,
+        knownAgents: ["main"],
         isRawModelRun: false,
         runId: kind,
         agentDedupeKeys: [kind],
@@ -56,6 +57,7 @@ it("prepares active/failed sessions and rejects archives without host row reads"
         reserveDedupe: vi.fn(),
         bindDedupeSessionTarget,
         clearDedupe: vi.fn(),
+        authorizeSession: async () => null,
         ...(kind === "ordinary" && {
           execApprovalFollowupApprovalId: "followup",
           request: { ...request, execApprovalFollowupExpectedSessionId: kind },
@@ -120,10 +122,8 @@ it("admits a cron run turn only while its executor owns the run", () =>
     const live = vi.fn<RespondFn>();
     expect(await prepare(live)).toMatchObject({ canonicalKey: sessionKey });
     expect(live).not.toHaveBeenCalled();
-    // A caller that has not resolved the physical session id still sees the live executor.
     expect(() => cronRunAcceptance(sessionKey, undefined)).not.toThrow();
 
-    // An accepted follow-up turn on the same session must not keep the ended origin alive.
     const followup = claimAgentRunContext("accepted-followup", scope, { trackOwner: true });
     releaseAgentRunContext("cron-executor", claim);
     const ended = vi.fn<RespondFn>();

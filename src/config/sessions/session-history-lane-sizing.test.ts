@@ -1,13 +1,26 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatabaseEngineSelection } from "../../infra/database-engine/types.js";
 
-const cpu = vi.hoisted(() => ({ count: 16 }));
+const GIB = 1024 * 1024 * 1024;
+const host = vi.hoisted(() => ({
+  cpus: 16,
+  totalMemoryBytes: 8 * 1024 * 1024 * 1024,
+  limitBytes: 0,
+}));
 vi.mock("node:os", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:os")>()),
-  availableParallelism: () => cpu.count,
+  availableParallelism: () => host.cpus,
+  totalmem: () => host.totalMemoryBytes,
+}));
+vi.mock("../../infra/host-memory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/host-memory.js")>()),
+  readProcessMemoryLimitBytes: () => host.limitBytes,
 }));
 
 afterEach(async () => {
+  host.cpus = 16;
+  host.totalMemoryBytes = 8 * GIB;
+  host.limitBytes = 0;
   const { resetDatabaseEngineSelectionForTest } =
     await import("../../infra/database-engine/context.test-support.js");
   resetDatabaseEngineSelectionForTest();
@@ -33,12 +46,13 @@ function selection(agent: "sqlite" | "postgres"): DatabaseEngineSelection {
 }
 
 it.each([
-  ["sqlite", 2],
-  ["postgres", 4],
+  ["sqlite", 8 * GIB, 2],
+  ["sqlite", 64 * GIB, 6],
+  ["postgres", 8 * GIB, 4],
 ] as const)(
-  "sizes the history lane from the %s engine installed after import",
-  async (engine, expected) => {
-    // Boot imports the lane before it resolves configuration and installs the engine.
+  "sizes the history lane from the %s engine installed after import (%i bytes -> %i)",
+  async (engine, totalMemoryBytes, expected) => {
+    host.totalMemoryBytes = totalMemoryBytes;
     const { historyLane, transcriptSearchLane } =
       await import("./session-transcript-worker-resources.js");
     const { installDatabaseEngineSelection } =

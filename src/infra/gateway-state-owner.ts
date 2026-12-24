@@ -14,6 +14,10 @@ import { resolveOpenClawStateDirForDatabasePath } from "../state/openclaw-state-
 import type { acquireFileLockSync } from "./file-lock-manager.js";
 import { describeGatewayLockHolder, type LockPayload } from "./gateway-lock-payload.js";
 import {
+  createColdAdmissionBudget,
+  type ColdAdmissionOptions,
+} from "./gateway-state-owner-cold-admission.js";
+import {
   resolveStateOwnerIdentity,
   resolveStateOwnerIdentityAsync,
   removeCreatedProjectionDirectories,
@@ -44,7 +48,6 @@ import {
   resolveIdentityPathViaExistingAncestorSync,
 } from "./path-existence.js";
 import { normalizeWindowsPathForComparison } from "./path-guards.js";
-import { normalizeSqliteNonNegativeInteger } from "./sqlite-busy-timeout.js";
 import { runWithSqliteCleanup } from "./sqlite-lifecycle-errors.js";
 
 export type { GatewayStateProjection } from "./gateway-state-owner-lifecycle.js";
@@ -68,7 +71,6 @@ const schemaOwners = resolveGlobalSingleton(
     >(),
 );
 
-/** The active lexical owner is live authority, not the existence of its sidecar. */
 export function getStateDatabaseSchemaLease(
   databasePath: string,
 ): StateDatabaseSchemaLease | undefined {
@@ -80,38 +82,22 @@ export function getStateDatabaseSchemaLease(
   return entry?.lease;
 }
 
-/** Retry cold admission only; the same budget covers opening and its first unentered write. */
 export function withStateDatabaseColdAdmission<T>(
-  params: { databasePath: string; busyTimeoutMs: number; canRetry?: () => boolean },
+  params: ColdAdmissionOptions,
   open: (remainingBusyTimeoutMs: () => number) => T,
 ): T {
-  const budget = normalizeSqliteNonNegativeInteger(params.busyTimeoutMs, "busyTimeoutMs");
-  const deadline = performance.now() + budget;
-  const canonical = resolveIdentityPathViaExistingAncestorSync(params.databasePath);
-  const remainingBusyTimeoutMs = () => Math.max(0, Math.ceil(deadline - performance.now()));
+  const { remainingBusyTimeoutMs, retryDelay } = createColdAdmissionBudget(params);
   const waiting = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   for (;;) {
     try {
       assertStateDatabaseAccessAllowed(params.databasePath);
       return open(remainingBusyTimeoutMs);
     } catch (error) {
-      if (
-        !(error instanceof StateDatabaseAdmissionPendingError) ||
-        resolveIdentityPathViaExistingAncestorSync(error.databasePath) !== canonical ||
-        params.canRetry?.() === false
-      ) {
-        throw error;
-      }
-      const remaining = deadline - performance.now();
-      if (remaining <= 0) {
-        throw error;
-      }
-      Atomics.wait(waiting, 0, 0, Math.min(10, remaining));
+      Atomics.wait(waiting, 0, 0, retryDelay(error));
     }
   }
 }
 
-/** State cleanup preserves this owner until destructive work and native handles settle. */
 export function resolveGatewayStateOwnerPath(databasePath: string): string {
   return resolveStateOwnerIdentity(databasePath).ownerPath;
 }
@@ -177,14 +163,12 @@ function leaseForFile(
           owner.locks.delete(projection);
         }
         if (owner.locks.size === 0 && owners.get(owner.key) === owner) {
-          // Final physical release also ends its worker; retained schema leases keep both alive.
           void owner.heartbeat?.stop();
           owner.accepting = false;
           owners.delete(owner.key);
           owner.onReleased?.();
         }
       }
-      // A failed directory cleanup remains retryable after physical lock release.
       if (owner.locks.size === 0) {
         removeCreatedProjectionDirectories(owner.projectionDirectories);
       }
@@ -193,15 +177,12 @@ function leaseForFile(
   return lease;
 }
 
-/** One root owns startup or maintenance; only its registered custody can lend schema access. */
 export function acquireGatewayStateOwner(params: {
   databasePath: string;
   payload?: LockPayload;
   projectionPath?: string;
   getProjection?: () => GatewayStateProjection | undefined;
-  /** Custody held outside this process, such as the PostgreSQL install lock; abort retires it. */
   custody?: AbortSignal;
-  /** Ends that outside custody once physical custody ends, including retained leases. */
   onReleased?: () => void;
 }): StateDatabaseSchemaLease {
   const identity = resolveStateOwnerIdentity(params.databasePath);
@@ -212,7 +193,11 @@ export function acquireGatewayStateOwner(params: {
       params.databasePath,
       undefined,
       describeGatewayLockHolder(held.payload, pathname, "live"),
-      { pid: held.payload.pid, role: held.payload.role },
+      {
+        pid: held.payload.pid,
+        role: held.payload.role,
+        stateOwnerKind: held.payload.stateOwnerKind,
+      },
     );
   }
   const payload = params.payload
@@ -246,7 +231,6 @@ export function acquireGatewayStateOwner(params: {
     owner.heartbeat = startGatewayStateOwnerHeartbeat(owner.locks, (error, lockPath) =>
       observeOwnerLoss(owner, error, lockPath),
     );
-    // Admission, workers and the server lifecycle all observe this owner's lost signal.
     const custody = params.custody;
     const onCustodyLost = () => {
       const reason: unknown = custody?.reason;
@@ -277,7 +261,6 @@ export function acquireGatewayStateOwner(params: {
   };
 }
 
-/** Accepted schema work retains the sidecar even when its process owner stops lending. */
 export function acquireStateDatabaseSchemaLease(
   databasePath: string,
   options: { busyTimeoutMs?: number } = {},
@@ -330,7 +313,6 @@ export function acquireStateDatabaseSchemaLease(
     );
   let projection: StateOwnerFile;
   try {
-    // The process owner retains its exact sidecar even when its root path moves.
     projection =
       owner?.getProjection?.()?.retain() ??
       acquireGatewayStateOwnerFile(
@@ -391,7 +373,6 @@ export function acquireStateDatabaseSchemaLease(
   }
 }
 
-/** A nested maintenance scope can retain only an already-held process root for its exact database. */
 export function tryBorrowGatewayStateOwner(
   databasePath: string,
 ): StateDatabaseSchemaLease | undefined {
@@ -406,7 +387,6 @@ export function tryBorrowGatewayStateOwner(
   return acquireStateDatabaseSchemaLease(databasePath);
 }
 
-/** Startup recovery requires this process's retained Gateway root, not a schema loan. */
 export function hasActiveGatewayStateOwner(databasePath: string): boolean {
   const owner = owners.get(resolveStateOwnerIdentity(databasePath).key);
   return (
@@ -417,7 +397,12 @@ export function hasActiveGatewayStateOwner(databasePath: string): boolean {
   );
 }
 
-/** Capture registered process custody; a PID or copied lock payload grants no authority. */
+function readRegisteredOwnerId(owner: ProcessOwner): string | undefined {
+  return owner.accepting && owners.get(owner.key) === owner && !owner.lost.signal.aborted
+    ? owner.payload.ownerId
+    : undefined;
+}
+
 export function captureGatewayStateOwner(databasePath: string) {
   const identity = resolveStateOwnerIdentity(databasePath);
   const { key } = identity;
@@ -425,7 +410,6 @@ export function captureGatewayStateOwner(databasePath: string) {
   if (!owner || owner.kind !== "process") {
     return undefined;
   }
-  // A caller's current locator must still name this retained owner, never a successor.
   const assertCurrent = (selectedPath = databasePath) => {
     owner.lost.signal.throwIfAborted();
     const canonicalPath = resolveIdentityPathViaExistingAncestorSync(selectedPath);
@@ -441,9 +425,9 @@ export function captureGatewayStateOwner(databasePath: string) {
   assertCurrent();
   return {
     ownerId: owner.payload.ownerId,
+    currentOwnerId: () => readRegisteredOwnerId(owner),
     role: owner.payload.role ?? "gateway",
     assertCurrent,
-    // Async preparation is for retained native handles bound to this canonical target.
     prepareAccess: createStateDatabaseAccess(identity, owner).prepareAccess,
     signal: owner.lost.signal,
   };
@@ -458,12 +442,10 @@ export type PreparedStateDatabaseReadAccess = {
   assertReadAllowed(captured?: Parameters<typeof assertStateDatabaseAccessAllowed>[1]): void;
 };
 
-/** Native generations qualify a fresh locator while retaining their original process owner. */
 export function captureGatewayStateOwnerAsync(admission: StateOwnerAdmission) {
   return captureAdmittedGatewayStateOwner(admission, true);
 }
 
-/** Warm reads consume this owner's existing path admission without another physical probe. */
 export function prepareStateDatabaseReadAccess(admission: StateOwnerAdmission) {
   return captureAdmittedGatewayStateOwner(admission, false);
 }
@@ -519,13 +501,14 @@ async function captureAdmittedGatewayStateOwner(admission: StateOwnerAdmission, 
     ownerId: owner.payload.ownerId,
     role: owner.payload.role ?? "gateway",
     signal: owner.lost.signal,
+    currentOwnerId: () => readRegisteredOwnerId(owner),
+    processNamespace: owner.payload.processNamespace,
     assertCurrent,
     assertReadAllowed,
     prepareAccess: access.prepareAccess,
   };
 }
 
-/** Reads within an admission reuse process custody; the next admission verifies the lock. */
 export function assertStateDatabaseReadAllowed(
   databasePath: string,
   captured?: Parameters<typeof assertStateDatabaseAccessAllowed>[1],
@@ -560,12 +543,10 @@ function assertStateDatabaseReadAtOwnerPath(
     !owner.accepting ||
     (role !== "gateway" && role !== "agent-embedded")
   ) {
-    // Maintenance/schema authority and foreign owners keep their existing fresh checks.
     assertStateDatabaseAccessAtOwnerPath(databasePath, identity, captured);
     return;
   }
   if (!hasPhysicalOwnership(owner)) {
-    // A recorded loss already names the lock and the restart step; rethrow it unwrapped.
     owner.lost.signal.throwIfAborted();
     throw new Error(
       `OpenClaw state ownership at ${databasePath} was lost: owner lock was removed or replaced; restart the Gateway.`,
@@ -574,7 +555,6 @@ function assertStateDatabaseReadAtOwnerPath(
   readOwnerPaths.set(key, owner);
 }
 
-/** Ordinary SQLite access observes maintenance; it never borrows schema authority. */
 export function assertStateDatabaseAccessAllowed(
   databasePath: string,
   captured?: {
@@ -589,11 +569,9 @@ export function assertStateDatabaseAccessAllowed(
   );
 }
 
-/** Retained handles keep their admitted paths; reopening captures a fresh identity. */
 export async function captureStateDatabaseAccess(databasePath: string) {
   return createStateDatabaseAccess(await resolveStateOwnerIdentityAsync(databasePath));
 }
-// Cleanup pins its process owner; ordinary handles discover current custody on each request.
 function createStateDatabaseAccess(identity: StateOwnerIdentity, capturedOwner?: ProcessOwner) {
   const { canonicalPath } = identity;
   const registered = owners.get(identity.key);
@@ -621,7 +599,6 @@ function createStateDatabaseAccess(identity: StateOwnerIdentity, capturedOwner?:
         !owner.accepting ||
         (role !== "gateway" && role !== "agent-embedded")
       ) {
-        // Offline schema/bootstrap and native SDK owners retain their synchronous lease boundary.
         assertStateDatabaseAccessAtOwnerPath(canonicalPath, identity, scope);
         return (current = scope) => {
           if (owner && owners.get(identity.key) !== owner) {
@@ -643,7 +620,6 @@ function createStateDatabaseAccess(identity: StateOwnerIdentity, capturedOwner?:
           throw createGatewayStateProcessOwnerRetiredError();
         }
         if (!owner.accepting) {
-          // Accepted schema work retains its native lease after the root stops lending.
           assertStateDatabaseAccessAtOwnerPath(canonicalPath, identity, current);
           return;
         }
@@ -660,7 +636,6 @@ function createStateDatabaseAccess(identity: StateOwnerIdentity, capturedOwner?:
         owner.lost.signal.throwIfAborted();
         throw error;
       });
-      // A fresh physical observation belongs only to this request and owner generation.
       assertCurrent();
       if (!current) {
         const error = new Error(
@@ -669,11 +644,9 @@ function createStateDatabaseAccess(identity: StateOwnerIdentity, capturedOwner?:
         loseOwner(owner, error);
         throw error;
       }
-      // Read admission consumes this verified custody without another host filesystem probe.
       readOwnerPaths.set(path.resolve(canonicalPath), owner);
       return assertCurrent;
     },
-    // Native close can request its original schema custody after ordinary admission retires.
     assertReadAllowed(captured?: Parameters<typeof assertStateDatabaseAccessAllowed>[1]) {
       assertStateDatabaseReadAtOwnerPath(canonicalPath, captured, identity);
     },
@@ -718,7 +691,6 @@ function assertStateDatabaseAccessAtOwnerPath(
   });
 }
 
-/** Cleanup must compete with local roots too; it cannot borrow a live Gateway's authority. */
 export function tryAcquireGatewayStateOwner(databasePath: string): StateDatabaseSchemaLease | null {
   try {
     return acquireGatewayStateOwner({ databasePath });

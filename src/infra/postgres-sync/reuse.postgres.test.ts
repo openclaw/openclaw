@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
+import { postgresStoreNamespace } from "../database-engine/postgres-schema.js";
 import {
   readSqliteDatabasePendingScopedWriteToken as pendingToken,
   readSqliteDatabaseScopedWriteToken as token,
@@ -64,7 +65,6 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     const reader = open();
     expect(pid(reader)).not.toBe(firstPid);
     expect(get(reader, "SELECT count(*)::int AS count FROM entries")).toEqual({ count: 0 });
-    // Closing a live transaction must roll it back and discard that backend.
     close(writer);
     expect(get(reader, "SELECT count(*)::int AS count FROM entries")).toEqual({ count: 0 });
   });
@@ -78,12 +78,10 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       vi.advanceTimersByTime(2 * 60_000);
       const borrowed = open();
       expect(pid(borrowed)).toBe(firstPid);
-      // Its previous idle deadline must not retire a checked-out connection.
       vi.advanceTimersByTime(2 * 60_000);
       expect(get(borrowed, "SELECT 7::int AS value")).toEqual({ value: 7 });
       close(borrowed);
       vi.advanceTimersByTime(3 * 60_000);
-      // Pool expiry ends the client asynchronously after closing its port.
       await expect.poll(() => backendRows(firstPid), { timeout: 10_000, interval: 50 }).toEqual([]);
       const reopened = open();
       expect(pid(reopened)).not.toBe(firstPid);
@@ -110,7 +108,6 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       }
       pending = pendingToken(db, "second");
       expect(pendingToken(db, "first")).toBe(before);
-      // Closing another handle to this anchor cannot settle the writer's pending receipt.
       const reader = open();
       reader.close();
       expect(token(db, "second")).toBe(second);
@@ -192,10 +189,10 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     try {
       await admin.query("SET LOCAL lock_timeout = '5s'");
       await admin.query("SELECT pg_advisory_xact_lock($1)", [lockKey]);
-      expect(await backendRows(firstPid)).toEqual([]);
     } finally {
       await admin.query("ROLLBACK");
     }
+    await expect.poll(() => backendRows(firstPid), { timeout: 10_000, interval: 50 }).toEqual([]);
   });
 
   it.each(["retained", "pooled"])(
@@ -208,7 +205,6 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
         close(first);
       }
       await admin.query("SELECT pg_terminate_backend($1)", [killedPid]);
-      // Only wall time advances while the guest's monotonic clock is suspended.
       now.mockReturnValue(2 * 60 * 60_000);
       const recovered = kind === "pooled" ? open() : first;
       expect(pid(recovered)).not.toBe(killedPid);
@@ -343,15 +339,12 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       expect(select("SELECT id FROM t WHERE id > ?")).toEqual([{ id: 1 }]);
     }
     expect(prepared()).toBe(1);
-    // The server re-analyzes a prepared statement under a different search_path.
     const elsewhere = transaction(db, () => {
       db.exec(`SET LOCAL search_path TO "${other}"`);
       return db.prepare("SELECT id FROM t WHERE id > ?").all(0);
     });
     expect(elsewhere).toEqual([{ id: 2 }]);
 
-    // DDL on another connection changes a cached result type: autocommit retries once,
-    // a transaction fails once and the next statement prepares again.
     expect(select("SELECT * FROM t WHERE id > ?")).toEqual([{ id: 1 }]);
     await admin.query(`ALTER TABLE "${own}".t ADD COLUMN note text`);
     expect(select("SELECT * FROM t WHERE id > ?")).toEqual([{ id: 1, note: null }]);
@@ -360,9 +353,64 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     expect(all).toThrow(expect.objectContaining({ code: "0A000" }));
     expect(all()).toEqual([{ id: 1 }]);
     expect(prepared()).toBe(2);
-    // DDL on this connection drops its statements before a transaction can reuse one.
     run(() => db.exec("ALTER TABLE t ADD COLUMN own int"));
     expect(prepared()).toBe(0);
     expect(all()).toEqual([{ id: 1, own: null }]);
   });
+
+  const namespace = (family: string) => postgresStoreNamespace("test_agent", family, randomUUID());
+
+  it("renames only unnamed connections when reusing a backend across stores", async () => {
+    const stateName = `openclaw:state:${process.pid}`;
+    const initial = await admin.query<{ application_name: string }>("SHOW application_name");
+    const inherited = initial.rows[0]!.application_name;
+    const name = (db: PostgresSyncConnection) =>
+      get(db, "SELECT current_setting('application_name') AS name")!.name;
+    for (const [index, configured] of [undefined, randomUUID(), stateName].entries()) {
+      const dsn = new URL(connection!);
+      if (configured) {
+        dsn.searchParams.set("application_name", configured);
+      }
+      const operator = configured ?? inherited;
+      const options = { reuse: true, statementTimeoutMs: 54_321 + index };
+      const state = open(dsn.href, namespace("state"), options);
+      const backend = pid(state);
+      expect(name(state)).toBe(operator || stateName);
+      close(state);
+      for (const [target, family] of [
+        [namespace("agent"), "agent"],
+        [namespace("team-reports"), "team-reports"],
+        [namespace("unknown"), "other"],
+        ["public", "other"],
+      ] as const) {
+        const db = open(dsn.href, target, options);
+        expect(pid(db)).toBe(backend);
+        expect(name(db)).toBe(operator || `openclaw:${family}:${process.pid}`);
+        close(db);
+      }
+    }
+  });
+
+  it("does not reclaim a custom name that matches the next store", () => {
+    const options = { reuse: true, statementTimeoutMs: 54_324 };
+    const original = namespace("state");
+    const state = open(connection!, original, options);
+    const backend = pid(state);
+    const custom = `openclaw:agent:${process.pid}`;
+    run(() => state.prepare("SELECT set_config('application_name', ?, false)").get(custom));
+    close(state);
+    const agent = open(connection!, namespace("agent"), options);
+    expect(pid(agent)).toBe(backend);
+    close(agent);
+    const reopened = open(connection!, original, options);
+    expect(pid(reopened)).toBe(backend);
+    expect(get(reopened, "SHOW application_name")).toEqual({ application_name: custom });
+  });
+
+  it("lets maintenance statements outlive the runtime statement limit and client cutoff", () => {
+    const db = open(connection!, schema, { statementTimeoutMs: 1000 });
+    const sleep = () => db.query("SELECT 7 AS value FROM pg_sleep(12)").rows;
+    expect(run(() => db.runTransaction(sleep, { maintenance: true }))).toEqual([{ value: 7 }]);
+    expect(get(db, "SHOW statement_timeout")).toEqual({ statement_timeout: "1s" });
+  }, 60_000);
 });

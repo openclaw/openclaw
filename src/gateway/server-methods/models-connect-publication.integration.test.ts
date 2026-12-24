@@ -1,4 +1,5 @@
 import { beforeAll, expect, it, vi } from "vitest";
+import * as catalogNegotiation from "../../../packages/gateway-client/src/model-catalog-connect.js";
 import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
@@ -14,6 +15,12 @@ import {
   loadSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import {
+  loadOrCreateDeviceIdentity,
+  publicKeyRawBase64UrlFromPem,
+} from "../../infra/device-identity.js";
+import { approveDevicePairing } from "../../infra/device-pairing-approval.js";
+import { requestDevicePairing } from "../../infra/device-pairing.js";
 import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
 import { acquireTestPortBlock } from "../../test-utils/port-claims.js";
 import * as startupModels from "../server-startup-model-runtime.js";
@@ -30,8 +37,6 @@ vi.mock("../server-startup-handler-prewarm.js", () => ({
   scheduleGatewayPrewarm: () => [{ stop() {} }],
 }));
 
-// Keep real catalog publication while excluding automatic startup work from the
-// manual-RPC root-work assertion.
 vi.mock("../server-runtime-services.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../server-runtime-services.js")>();
   return {
@@ -43,7 +48,6 @@ vi.mock("../server-runtime-services.js", async (importOriginal) => {
   };
 });
 
-// Compile the server before starting the real Gateway.
 beforeAll(() => import("../server-start.js"));
 
 it("connect negotiates snapshots and preserves draft and saved-session catalog scopes", async ({
@@ -53,12 +57,13 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
   const initialPublished = createDeferred();
   const releaseInitialModels = createDeferred();
   const publishModels = startupModels.publishConfiguredModelRuntimeSnapshots;
-  using _ = vi
+  using startupPublicationSpy = vi
     .spyOn(startupModels, "publishConfiguredModelRuntimeSnapshots")
     .mockImplementationOnce(async (...args) => {
       await releaseInitialModels.promise;
       await publishModels(...args);
     });
+  void startupPublicationSpy;
   signal.addEventListener("abort", () => releaseInitialModels.resolve(), { once: true });
   await using state = await createModelsTestState("models-connect-publication", {
     env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS },
@@ -88,7 +93,7 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
   const connect = async (
     options: Pick<
       Parameters<typeof connectGatewayClient>[0],
-      "clientName" | "modelCatalog" | "caps" | "onEvent"
+      "clientName" | "mode" | "deviceIdentity" | "modelCatalog" | "caps" | "onEvent"
     >,
   ) => {
     const snapshots: ModelsSnapshotEvent[] = [];
@@ -173,7 +178,6 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
     },
   });
   try {
-    // Authentication and healthy reads are usable while the model owner is still preparing.
     expect(publications).toEqual([]);
     await expect(client.request("sessions.list", {})).resolves.toMatchObject({
       sessions: expect.any(Array),
@@ -181,6 +185,45 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
     releaseInitialModels.resolve();
     await withinTest(initialPublished.promise, signal);
     expect(publications).toMatchObject(snapshot({ agentId: "alpha" }, [model("first")]));
+    expect(publications[0]).not.toHaveProperty("revision");
+    expect(publications[0]).not.toHaveProperty("unchanged");
+    const resolveCatalog = catalogNegotiation.resolveModelCatalogConnect;
+    let knownRevision = "";
+    const receiptClient = async (agentId: string) => {
+      const modelCatalog = { agentId };
+      using _ = vi
+        .spyOn(catalogNegotiation, "resolveModelCatalogConnect")
+        .mockImplementation((params) =>
+          resolveCatalog(
+            params.modelCatalog === modelCatalog
+              ? { ...params, knownModelCatalogRevision: knownRevision }
+              : params,
+          ),
+        );
+      return await connect({ modelCatalog });
+    };
+    {
+      await using prime = await receiptClient("alpha");
+      await withinTest(prime.published, signal);
+      const revision = prime.snapshots[0]?.revision;
+      expect(revision).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      knownRevision = revision!;
+    }
+    {
+      await using warm = await receiptClient("alpha");
+      await withinTest(warm.published, signal);
+      expect(warm.snapshots[0]).toMatchObject({ unchanged: true, revision: knownRevision });
+      expect(warm.snapshots[0]).not.toHaveProperty("catalog");
+    }
+    {
+      await using changed = await receiptClient("bravo");
+      await withinTest(changed.published, signal);
+      expect(changed.snapshots[0]).toMatchObject({
+        scope: { agentId: "bravo" },
+        catalog: { models: [expect.objectContaining(model("second"))] },
+      });
+      expect(changed.snapshots[0]).not.toHaveProperty("unchanged");
+    }
     for (const selection of [
       { hint: "bravo", agentId: "bravo", modelId: "second" },
       { hint: "missing", agentId: "alpha", modelId: "first" },
@@ -189,6 +232,41 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
       await expect
         .poll(() => other.snapshots)
         .toMatchObject(snapshot({ agentId: selection.agentId }, [model(selection.modelId)]));
+      expect(publications).toHaveLength(1);
+    }
+    for (const clientName of [
+      GATEWAY_CLIENT_IDS.MACOS_APP,
+      GATEWAY_CLIENT_IDS.LINUX_APP,
+      GATEWAY_CLIENT_IDS.IOS_APP,
+      GATEWAY_CLIENT_IDS.ANDROID_APP,
+    ]) {
+      const deviceIdentity = loadOrCreateDeviceIdentity({
+        path: state.path(clientName, "client", "credentials.sqlite"),
+      });
+      const pairing = await requestDevicePairing({
+        deviceId: deviceIdentity.deviceId,
+        publicKey: publicKeyRawBase64UrlFromPem(deviceIdentity.publicKeyPem),
+        clientId: clientName,
+        clientMode: GATEWAY_CLIENT_MODES.UI,
+        platform: process.platform,
+        role: "operator",
+        scopes: clientOptions.scopes,
+      });
+      expect(
+        (
+          await approveDevicePairing(pairing.request.requestId, {
+            callerScopes: clientOptions.scopes,
+          })
+        )?.status,
+      ).toBe("approved");
+      await using native = await connect({
+        clientName,
+        deviceIdentity,
+        mode: GATEWAY_CLIENT_MODES.UI,
+        modelCatalog: { agentId: "bravo" },
+      });
+      await withinTest(native.published, signal);
+      expect(native.snapshots).toMatchObject(snapshot({ agentId: "bravo" }, [model("second")]));
       expect(publications).toHaveLength(1);
     }
     const sessionKey = "agent:alpha:dashboard:12345678-1234-4123-8123-123456789abc";
@@ -212,10 +290,8 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
         modelCatalog,
         caps: ["model-selection-policy"],
       });
-      // hello-ok precedes worker-backed catalog publication; join that event
-      // instead of assuming preparation fits the polling matcher's deadline.
       await saved.published;
-      expect(saved.snapshots[0]?.catalog.models).toHaveLength(2);
+      expect(saved.snapshots[0]).toHaveProperty("catalog.models.length", 2);
       expect(saved.snapshots).toMatchObject(
         snapshot(
           { agentId: "alpha", sessionKey },
@@ -262,7 +338,6 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
             },
           };
         });
-    // Cached projections still cross the live publication authority boundary.
     const publicationSpy = holdNextPublication(publicationStarted, releasePublication);
     const replacementAccount = { authProfileId: "fixture:replacement-account" };
     const sessionChanges: unknown[] = [];
@@ -300,7 +375,6 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
       expect(getActiveGatewayRootWorkCount()).toBeGreaterThan(0);
       releasePublication.resolve();
       await expect.poll(() => getActiveGatewayRootWorkCount()).toBe(0);
-      // A response on this same socket is a delivery barrier after initial work settles.
       await expect(
         racingClient.request("models.list", { agentId: "alpha", sessionKey }),
       ).resolves.toMatchObject({
@@ -311,7 +385,7 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
         },
       });
       for (const publication of racingClient.snapshots) {
-        expect(publication.catalog.accountSelection).toMatchObject(replacementAccount);
+        expect(publication).toMatchObject({ catalog: { accountSelection: replacementAccount } });
       }
     } finally {
       releasePublication.resolve();

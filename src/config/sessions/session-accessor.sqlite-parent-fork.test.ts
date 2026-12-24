@@ -80,6 +80,25 @@ function expectForkContext(events: Record<string, unknown>[], expectedTurns: str
   return source;
 }
 
+it("copies the first user message when the parent forks before its first reply", () => {
+  const { events } = createHistory();
+  const first = timedMessageEvent("first-user", null, "2026-10-07T00:00:00.000Z", {
+    role: "user",
+    content: "parent-only marker",
+    timestamp: 0,
+  });
+  events.push(first);
+  const source = resolveParentForkSourceTranscript(events);
+  assert(source);
+  const child = buildForkedChildTranscriptEvents({
+    parentSessionFile: "parent",
+    source,
+    targetSessionId: "child",
+  });
+  expect(child.slice(1)).toEqual([first]);
+  expectForkContext(events, []);
+});
+
 it("forks only placed background results and keeps their payload through a manual trim", () => {
   const history = createHistory();
   history.turn("completed");
@@ -166,6 +185,45 @@ it.each(["command", "delivery-mirror"])(
     expectForkContext(history.events, ["completed"]);
   },
 );
+
+it("keeps the completed compaction but not a compaction inside an active tool turn", () => {
+  const history = createHistory();
+  history.turn("retired");
+  history.turn("kept");
+  history.events.push(
+    {
+      type: "thinking_level_change",
+      id: "level",
+      parentId: "kept-assistant",
+      thinkingLevel: "high",
+    },
+    { type: "custom", id: "snapshot", parentId: "level", customType: "model-snapshot" },
+  );
+  const boundary = {
+    type: "compaction",
+    id: "cut",
+    parentId: "snapshot",
+    timestamp: "2026-10-07T00:00:01.000Z",
+    firstKeptEntryId: "kept-user",
+    summary: "Earlier conversation",
+    tokensBefore: 100,
+  };
+  history.events.push(boundary);
+  history.turn("active", true);
+  history.events.push({ ...boundary, id: "busy-cut", parentId: "active-assistant" });
+  const source = resolveParentForkSourceTranscript(history.events, "last-completed")!;
+  expect(source.appendParentId).toBe("cut");
+  const child = buildForkedChildTranscriptEvents({
+    parentSessionFile: "parent-transcript",
+    source,
+    targetSessionId: "child",
+  });
+  expect(buildSessionContext(child.filter(isIndexedSessionEntry)).messages).toMatchObject([
+    { role: "compactionSummary", summary: boundary.summary },
+    { role: "user", content: "kept question" },
+    { role: "assistant", content: [{ type: "text", text: "kept answer" }] },
+  ]);
+});
 
 it("does not count retained unanswered input against an empty fork", () => {
   const history = createHistory();

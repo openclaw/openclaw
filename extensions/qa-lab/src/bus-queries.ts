@@ -60,7 +60,6 @@ export function requireQaBusMessageForAccount(params: {
     if (message.id !== params.input.messageId || message.accountId !== accountId) {
       continue;
     }
-    // Reads have no conversation selector, so never guess which chat to mutate.
     if (match) {
       throw new Error(
         `qa-bus message id is ambiguous for selected account: ${params.input.messageId}`,
@@ -146,8 +145,6 @@ export function pollQaBusEvents(params: {
       (event.kind !== "inbound-message" || !params.isAdoptedInbound(event.cursor)),
   );
   const page = matchingEvents.slice(0, limit);
-  // A limited page may advance only through events it returns. Jumping to the
-  // bus-wide cursor would make every remaining account event unreachable.
   const nextCursor = matchingEvents.length > page.length ? page.at(-1)?.cursor : params.cursor;
   return {
     cursor: nextCursor ?? params.cursor,

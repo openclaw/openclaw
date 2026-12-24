@@ -1,38 +1,43 @@
 import { realpathSync } from "node:fs";
-import { resolveConfiguredProviderDefaultApi } from "../agents/embedded-agent-runner/model.configured-overrides.js";
-import { resolveUsableCustomProviderApiKey } from "../agents/model-auth-provider-config.js";
-import { resolveManagedSecretRefRuntimeProviderAuth } from "../agents/model-auth-runtime-config.js";
+import { resolveRuntimeContextWindow } from "../agents/defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { NODE_WORKER_INFERENCE_SETUP_ERROR } from "../infra/node-runner-inventory.js";
 import type { WorkerLaunchDescriptor } from "../worker/launch-descriptor.js";
 import type { NativeInferenceStartup } from "../worker/native-inference-startup.js";
-import {
-  NativeRuntimeModelSchema,
-  type NativeRuntimeModel,
-} from "../worker/native-runtime-config.js";
-import { nativeRuntimeModelUnsupportedReason } from "../worker/native-runtime-model-support.js";
+import type { NativeRuntimeModel } from "../worker/native-runtime-config.js";
 
 type NodeWorkerNativeInferenceModel = {
   model: NativeRuntimeModel;
   credential: string;
 };
 
-/** Node-owned canonical model snapshot retained outside every worker child. */
 export type NodeWorkerNativeInferenceSnapshot = {
   models: ReadonlyMap<string, NodeWorkerNativeInferenceModel>;
 };
 
-/** Capture worker-compatible models and their already-resolved node-local credentials. */
-export function snapshotNodeWorkerNativeInference(
+export async function snapshotNodeWorkerNativeInference(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
-): NodeWorkerNativeInferenceSnapshot | undefined {
+): Promise<NodeWorkerNativeInferenceSnapshot | undefined> {
   if (platform === "win32") {
     return undefined;
   }
+  const providers = Object.entries(config.models?.providers ?? {}).filter(
+    ([, provider]) => provider.models?.length,
+  );
+  if (providers.length === 0) {
+    return undefined;
+  }
+  const {
+    NativeRuntimeModelSchema,
+    nativeRuntimeModelUnsupportedReason,
+    resolveConfiguredProviderDefaultApi,
+    resolveManagedSecretRefRuntimeProviderAuth,
+    resolveUsableCustomProviderApiKey,
+  } = await import("./node-worker-native-inference.runtime.js");
   const models = new Map<string, NodeWorkerNativeInferenceModel>();
-  for (const [providerId, provider] of Object.entries(config.models?.providers ?? {})) {
+  for (const [providerId, provider] of providers) {
     const credential =
       resolveManagedSecretRefRuntimeProviderAuth({ cfg: config, provider: providerId })?.apiKey ??
       resolveUsableCustomProviderApiKey({ cfg: config, provider: providerId, env })?.apiKey;
@@ -46,7 +51,7 @@ export function snapshotNodeWorkerNativeInference(
         providerConfig: provider,
         cfg: config,
       });
-    for (const configured of provider.models ?? []) {
+    for (const configured of provider.models) {
       const headers = { ...provider.headers, ...configured.headers };
       const parsed = NativeRuntimeModelSchema.safeParse({
         provider: providerId,
@@ -54,7 +59,7 @@ export function snapshotNodeWorkerNativeInference(
         api: configured.api ?? providerApi,
         baseUrl: configured.baseUrl ?? provider.baseUrl,
         name: configured.name,
-        contextWindow: configured.contextWindow,
+        contextWindow: resolveRuntimeContextWindow(configured),
         maxTokens: configured.maxTokens,
         reasoning: configured.reasoning,
         thinkingLevelMap: configured.thinkingLevelMap,
@@ -63,6 +68,7 @@ export function snapshotNodeWorkerNativeInference(
           output: configured.cost.output,
           cacheRead: configured.cost.cacheRead,
           cacheWrite: configured.cost.cacheWrite,
+          ...(configured.cost.unpriced?.length ? { unpriced: configured.cost.unpriced } : {}),
         },
         input: configured.input,
         headers: Object.keys(headers).length > 0 ? headers : undefined,
@@ -100,7 +106,6 @@ export function resolveNodeWorkerNativeInferenceWorkspace(
   return realpathSync(descriptor.assignment.workspaceDir);
 }
 
-/** Project the node's configured models and one exact managed workspace into a child. */
 export function projectNodeWorkerNativeInference(
   snapshot: NodeWorkerNativeInferenceSnapshot,
   descriptor: WorkerLaunchDescriptor,

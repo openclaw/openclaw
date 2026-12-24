@@ -6,22 +6,16 @@ import {
 } from "./openclaw-runtime-network.js";
 import type { SsrFPolicy } from "./openclaw-runtime-network.js";
 
-// Remote memory HTTP wrapper that applies SSRF policy and releases guarded sockets.
-
-/** Proxy mode used only for URLs that the runtime classified as env-proxy safe. */
 const MEMORY_REMOTE_TRUSTED_ENV_PROXY_MODE = "trusted_env_proxy";
 
-/** Resolve current credentials for one request, or refresh after an expired-token rejection. */
 export type RemoteEmbeddingRequestAuth = (params: {
   forceRefresh: boolean;
   signal?: AbortSignal;
 }) => Promise<Record<string, string>>;
 
-/** Build an SSRF allow policy from a configured remote base URL. */
 export const buildRemoteBaseUrlPolicy: (baseUrl: string) => SsrFPolicy | undefined =
   ssrfPolicyFromHttpBaseUrlAllowedHostname;
 
-/** Execute a remote HTTP request under SSRF guard and always release the response handle. */
 export async function withRemoteHttpResponse<T>(params: {
   url: string;
   init?: RequestInit;
@@ -75,7 +69,6 @@ export async function withRemoteHttpResponse<T>(params: {
     } finally {
       await release();
     }
-    // Release the rejected request before refreshing; never replay a batch lifecycle.
     return await request(true);
   };
   return await request(false);

@@ -3,7 +3,7 @@ import path from "node:path";
 import type { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
-import * as configEnv from "../../config/config-env-vars.js";
+import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
@@ -35,6 +35,7 @@ import { agentProcessTestEntrypoints } from "../process-runtime.test-support.js"
 import { sessionManagerOpenTranscriptCohort } from "./session-manager-core.js";
 import { sessionManagerReadInitialContext } from "./session-manager-current-turn.js";
 import { sessionScope, withSessionState } from "./session-manager-fixtures.test-support.js";
+import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
 
 function canonicalTarget(
   state: OpenClawTestState,
@@ -49,7 +50,7 @@ function canonicalTarget(
 
 async function seedHistory(target: ReturnType<typeof canonicalTarget>, text: string) {
   await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-  return SessionManager.open(target).appendMessage(makeUserMessage(text, 1));
+  await SessionManager.open(target).appendMessageAsync(makeUserMessage(text, 1));
 }
 
 function expectMessages(manager: SessionManager, ...messages: unknown[]) {
@@ -76,8 +77,6 @@ it("shares physical text strings with active history across reloads without shar
       );
     }
     await closeOpenClawAgentDatabaseByPathAsync(target.storePath);
-    // Value equality cannot distinguish physical string copies. Keep V8 diagnostics
-    // in a fresh Node isolate, including when the suite runs under Bun.
     const output = execNodeEvalSync(
       `
       import assert from "node:assert/strict";
@@ -86,6 +85,7 @@ it("shares physical text strings with active history across reloads without shar
       import { closeOpenClawAgentDatabaseByPathAsync } from ${JSON.stringify(resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.agentDatabase).href)};
       import { SessionManager } from ${JSON.stringify(resolveRuntimeWorkerUrl(agentProcessTestEntrypoints.sessionManager).href)};
       const sessionManagerReadInitialContext = Symbol.for(${JSON.stringify(Symbol.keyFor(sessionManagerReadInitialContext))});
+      const readBranch = Symbol.for(${JSON.stringify(Symbol.keyFor(sessionManagerReadTranscriptBranch))});
       setFlagsFromString("--allow-natives-syntax");
       const same = new Function("a", "b", "return %IsSameHeapObject(a, b)");
       const control = Buffer.alloc(65536, 120).toString();
@@ -96,6 +96,10 @@ it("shares physical text strings with active history across reloads without shar
       const target = ${JSON.stringify(target)};
       const ids = ${JSON.stringify(ids)};
       const manager = await SessionManager.openAsync(target, undefined, { maxBytes: 1024 * 1024, maxEvents: 20 });
+      const sealed = manager[readBranch]().find((entry) => entry.id === ids[0]).message;
+      await manager.reloadPersistedTranscriptAsync();
+      assert.equal(manager[readBranch]().find((entry) => entry.id === ids[0]).message, sealed,
+        "reload detached unchanged sealed history before any SDK exposure");
       const context = await manager[sessionManagerReadInitialContext]();
       const active = context.messages.find((message) => message.role === "toolResult");
       assert(active);
@@ -239,7 +243,6 @@ it.each(["canonical", "shared"])(
         expect(detached.buildSessionContext()).toEqual(expectedBounded);
         detached.appendMessage(makeUserMessage("detached only", 20));
         expect(probes.flatMap((probe) => probe.mock.calls)).toEqual([]);
-        // Warm admission must use the requested lane, not the cold reader's reserved-lane fallback.
         const warm = openOpenClawAgentDatabase({ agentId: database.agentId, path: database.path });
         expect(warm.db.isOpen).toBe(true);
         probes.forEach((probe) => probe.mockClear());
@@ -365,6 +368,10 @@ it("pairs current-turn entries with the complete hydrated version and captured p
     await expect(reader.readCurrentTurnEntry(request)).rejects.toThrow(
       "changed before replay admission",
     );
+    const afterAppend = await reader.readCurrentTurnEntry({ ...request, allowLaterAppends: true });
+    expect(afterAppend.anchor).toEqual(current.anchor);
+    expect(afterAppend.event).toEqual(source.getEntry(entryId));
+    expect(afterAppend.event).not.toEqual(source.getEntry(laterEntryId));
     const fencedReader = runWithSessionTranscriptReadFence(
       { ...current.anchor, logicalTurnId: "current-turn-prefix", role: "user" },
       () => prepareSessionTranscriptHydration(target, { maxBytes: 4096, maxEvents: 5 }),
@@ -633,7 +640,6 @@ it.each([
             await manager.appendMessageAsync(added);
             expectMessages(await SessionManager.openAsync(original), initial, added);
           } else {
-            // A boolean prevents a failed environment capture from printing process secrets.
             expect(JSON.stringify(manager.getSessionTarget()).includes(canary)).toBe(false);
             expect(manager.getSessionTarget()?.env?.OPENCLAW_SUPERVISOR_MODE).toBeUndefined();
             await manager.appendThinkingLevelChange("high");
@@ -754,16 +760,7 @@ it.each(["canonical", "custom"])(
       }
       env.OpenClaw_State_Dir = state.stateDir;
       env.OpenClaw_Supervisor_Mode = "external";
-      const cloneEnv = configEnv.cloneEnvWithPlatformSemantics;
-      expect(withMockedPlatform("win32", () => cloneEnv(env)).OPENCLAW_STATE_DIR).toBe(
-        state.stateDir,
-      );
-      const clone = vi
-        .spyOn(configEnv, "cloneEnvWithPlatformSemantics")
-        .mockImplementation((input) =>
-          // Only environment lookup uses Windows semantics; SQLite and paths use the actual host.
-          withMockedPlatform("win32", () => cloneEnv(input)),
-        );
+      const windowsEnv = withMockedPlatform("win32", () => cloneEnvWithPlatformSemantics(env));
       let transferred: unknown;
       const gate = pauseRead(
         layout === "canonical" ? historyLane.pool : WorkerTaskPool.prototype,
@@ -772,13 +769,13 @@ it.each(["canonical", "custom"])(
           transferred = request;
         },
       );
-      const inputTarget = { ...target, env };
+      const inputTarget = { ...target, env: windowsEnv };
       const pending = SessionManager.openAsync(inputTarget);
       const result = expect(pending).resolves.toBeInstanceOf(SessionManager);
       try {
         await gate.wait(result, "Hydration settled before the intercepted environment transfer");
-        env.OpenClaw_State_Dir = state.path("later-state");
-        env.OpenClaw_Supervisor_Mode = "changed-after-capture";
+        windowsEnv.OpenClaw_State_Dir = state.path("later-state");
+        windowsEnv.OpenClaw_Supervisor_Mode = "changed-after-capture";
         expect(process.platform).toBe(hostPlatform);
         gate.release();
         await result;
@@ -793,7 +790,6 @@ it.each(["canonical", "custom"])(
         expect(fs.existsSync(state.path("later-state"))).toBe(false);
       } finally {
         gate.release();
-        clone.mockRestore();
         gate.restore();
         await Promise.allSettled([pending]);
       }

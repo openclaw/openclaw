@@ -1,4 +1,3 @@
-import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
 import { logVerbose } from "../../../globals.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
@@ -19,7 +18,6 @@ import { matchesSubagentKillIntent } from "./subagent-control-kill-intent.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
 import {
   SUBAGENT_KILL_TASK_ERROR,
-  type SubagentCancellationControl,
   type SubagentRunKillResult,
   type SubagentKillTargetState,
 } from "./subagent-control.types.js";
@@ -32,6 +30,7 @@ import {
 } from "./subagent-registry.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentObligationRetired } from "./subagent-requester-settle-identity.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 
 type SubagentKillClaim = NonNullable<Awaited<ReturnType<typeof claimSubagentRunKill>>>;
 
@@ -39,27 +38,24 @@ type SubagentKillSettlementOwnerParams = {
   currentEntry: () => SubagentRunRecord | undefined;
   isCurrent: () => boolean;
   assertState: () => void;
+  assertCancellationCurrent: () => void;
   targetState: () => SubagentKillTargetState | undefined;
   getClaim: () => SubagentKillClaim | undefined;
-  releaseClaim: (claim: SubagentKillClaim) => Promise<boolean>;
   session: SubagentKillSession;
   stateContext: OpenClawStateWorkerContext;
-  cancellationControl: Pick<SubagentCancellationControl, "assertCurrent">;
   stopAcceptance: { accepted: boolean; queuedOnly?: boolean };
   suppressTaskDelivery?: boolean;
   withdrawQueuedReservation: () => void;
 };
 
-/** Identifies the terminal state produced by an accepted subagent kill. */
-export function isKilledSubagentTarget(state: SubagentKillTargetState): boolean {
+export function isKilledSubagentTarget(state: SubagentKillTargetState | undefined): boolean {
   return (
-    state.state === "terminal" &&
+    state?.state === "terminal" &&
     state.task.status === "cancelled" &&
     state.task.error === SUBAGENT_KILL_TASK_ERROR
   );
 }
 
-/** Owns durable kill-claim validation, release, and terminal settlement. */
 export function createSubagentKillSettlementOwner(params: SubagentKillSettlementOwnerParams) {
   const ownsIntent = (current: SubagentRunRecord | undefined, claim: SubagentKillClaim) =>
     matchesSubagentKillIntent(current?.killIntent, claim);
@@ -82,66 +78,47 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
     );
   };
 
-  const ownsSessionIncarnation = () => {
-    try {
-      params.assertState();
-      return true;
-    } catch (error) {
-      if (isSessionDeliveryGenerationRevokedError(error)) {
-        return false;
-      }
-      throw error;
+  const assertClaimCurrent = () => {
+    params.assertState();
+    if (!isCurrent()) {
+      throw new Error("Subagent kill lost its original claim.");
     }
   };
 
-  const assertCancellationCurrent = () => {
-    params.cancellationControl.assertCurrent();
-    if (!isCurrent() || !ownsSessionIncarnation()) {
-      throw new Error("Subagent ownership changed before cancellation; retry.");
-    }
-  };
+  const canRetireObligations = (entry: SubagentRunRecord) =>
+    params.isCurrent() &&
+    (isSubagentObligationRetired(entry) ||
+      (params.suppressTaskDelivery === true &&
+        entry.execution.status === "terminal" &&
+        !isSubagentPausedByYield(entry)));
 
-  const releaseChangedSession = async (
-    claim: SubagentKillClaim,
-  ): Promise<SubagentRunKillResult> => {
-    try {
-      await params.releaseClaim(claim);
-    } catch (error) {
-      if (hasSqliteWorkerOutcomeUnknown(error)) {
-        throw error;
-      }
-      return {
-        killed: false,
-        error: `Subagent session changed and its kill intent could not be released: ${formatErrorMessage(error)}`,
-      };
-    }
-    return {
-      killed: false,
-      error: "Subagent session changed while the kill was pending; retry.",
-    };
-  };
-
-  // A committed kill ends the row's completion obligation, including its owed inputs.
   const retireObligations = async (
     result: SubagentRunKillResult,
   ): Promise<SubagentRunKillResult> => {
     const current = params.currentEntry();
-    if (!current || !isSubagentObligationRetired(current)) {
+    if (result.superseded || result.declined || !current || !canRetireObligations(current)) {
       return result;
     }
+    const retiringCompletion = current.endedReason !== SUBAGENT_ENDED_REASON_KILLED;
     try {
-      // The killed row may already have a successor; retirement binds to this exact row.
-      await retireSubagentObligations(
+      const continuationRetired = await retireSubagentObligations(
         current,
         () => {
+          params.assertState();
+          if (retiringCompletion) {
+            params.assertCancellationCurrent();
+          }
           const selected = getCurrentSubagentRunOwner(subagentRuns, current);
-          if (!selected || !isSubagentObligationRetired(selected)) {
-            throw new Error("Killed subagent row changed before obligation retirement.");
+          if (!selected || !canRetireObligations(selected)) {
+            throw new Error("Subagent row changed before obligation retirement.");
           }
         },
-        { requesterNotified: params.suppressTaskDelivery },
+        {
+          requesterNotified: params.suppressTaskDelivery,
+          retirePendingDelivery: params.suppressTaskDelivery,
+        },
       );
-      return result;
+      return continuationRetired ? { ...result, continuationRetired: true } : result;
     } catch (error) {
       if (hasSqliteWorkerOutcomeUnknown(error)) {
         throw error;
@@ -152,9 +129,6 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
   };
 
   const settleKill = async (claim: SubagentKillClaim): Promise<SubagentRunKillResult> => {
-    if (!ownsSessionIncarnation()) {
-      return releaseChangedSession(claim);
-    }
     if (!isCurrent()) {
       return { killed: false, superseded: true };
     }
@@ -168,25 +142,13 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
         runId: selected.runId,
         suppressSessionEffects: params.stopAcceptance.queuedOnly,
         session: params.session,
+        killClaim: claim,
         withdrawQueuedReservation: params.withdrawQueuedReservation,
         reason: "killed",
         suppressTaskDelivery: params.suppressTaskDelivery,
         context: params.stateContext,
-        assertCurrent: () => {
-          params.assertState();
-          if (!params.stopAcceptance.accepted) {
-            params.cancellationControl.assertCurrent();
-          }
-          if (!isCurrent()) {
-            throw new Error("Subagent kill settlement lost its original claim.");
-          }
-        },
-        assertPublicationCurrent: () => {
-          params.assertState();
-          if (!isCurrent()) {
-            throw new Error("Subagent kill publication lost its original claim");
-          }
-        },
+        assertCurrent: assertClaimCurrent,
+        assertPublicationCurrent: assertClaimCurrent,
         onPublished: (count) => {
           marked = count;
         },
@@ -217,11 +179,9 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
   const settle = async (claim: SubagentKillClaim) => retireObligations(await settleKill(claim));
 
   return {
-    assertCancellationCurrent,
+    assertClaimCurrent,
     isCurrent,
     ownsIntent,
-    ownsSessionIncarnation,
-    releaseChangedSession,
     retireObligations,
     settle,
   };
@@ -236,7 +196,6 @@ export async function markSubagentRunTerminatedBestEffort(
     if (hasSqliteWorkerOutcomeUnknown(error)) {
       throw error;
     }
-    // A persistence failure must not leave the other siblings running.
     logVerbose(
       `subagents control kill: failed to persist ${params.runId ?? params.childSessionKey ?? "unknown"}: ${formatErrorMessage(error)}`,
     );
@@ -244,16 +203,11 @@ export async function markSubagentRunTerminatedBestEffort(
   }
 }
 
-/** Raw disposal may need its own session mutation, so join only after releasing the kill fence. */
 export async function settleSubagentKillSources(params: {
   cleanup?: SessionControllerStopCapture;
   execution?: RpcSourceRef;
 }): Promise<{ failure?: { error: unknown; cleanupCompleted: boolean } }> {
   const current = getCurrentSessionControllerOwner();
-  // A synchronous abort observer can revoke authority before later captured owners
-  // are touched. Join interrupted or completed custody, never those untouched peers.
-  // The caller separately selects exact execution cleanup, including terminal rows
-  // whose controller turn is still finishing.
   const inputs = new Set(
     [
       ...(params.cleanup?.inputs ?? []).filter(

@@ -6,8 +6,6 @@ import Foundation
 import Observation
 import OpenClawKit
 
-private let voiceNoteMaximumDurationSeconds: TimeInterval = 180
-
 /// Audio capture operations driven by the voice-note recorder state machine.
 @MainActor
 public protocol VoiceNoteAudioCapture: AnyObject {
@@ -61,8 +59,6 @@ public final class OpenClawVoiceNoteRecorder {
         case failed(message: String)
     }
 
-    public static let maximumDurationSeconds = voiceNoteMaximumDurationSeconds
-
     public private(set) var state: State = .idle
     public private(set) var elapsedSeconds: TimeInterval = 0
     /// Live capture level in 0...1 while recording; drives the recording waveform.
@@ -71,7 +67,6 @@ public final class OpenClawVoiceNoteRecorder {
     @ObservationIgnored public var onRecordingActiveChanged: (@MainActor (Bool) -> Void)?
 
     @ObservationIgnored private let capture: any VoiceNoteAudioCapture
-    @ObservationIgnored private let durationLimit: TimeInterval
     @ObservationIgnored private let timerIntervalNanoseconds: UInt64
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var timerTask: Task<Void, Never>?
@@ -86,16 +81,14 @@ public final class OpenClawVoiceNoteRecorder {
     /// Creates a recorder with an injectable audio capture seam.
     public init(
         capture: any VoiceNoteAudioCapture,
-        durationLimit: TimeInterval = OpenClawVoiceNoteRecorder.maximumDurationSeconds,
         timerIntervalNanoseconds: UInt64 = 100_000_000,
         now: @escaping () -> Date = Date.init)
     {
         self.capture = capture
-        self.durationLimit = durationLimit
         self.timerIntervalNanoseconds = timerIntervalNanoseconds
         self.now = now
         self.capture.setFailureHandler { [weak self] in
-            self?.captureFailed()
+            self?.interrupt()
         }
     }
 
@@ -152,6 +145,11 @@ public final class OpenClawVoiceNoteRecorder {
         self.elapsedSeconds = 0
     }
 
+    func restoreUnsentRecording(_ recording: OpenClawVoiceNoteRecording) {
+        guard self.state == .staging(recording: recording) else { return }
+        self.state = .finished(recording: recording)
+    }
+
     /// Requests permission if needed and starts a new recording.
     @discardableResult
     public func start() async -> Bool {
@@ -183,9 +181,8 @@ public final class OpenClawVoiceNoteRecorder {
             try? FileManager.default.removeItem(at: fileURL)
             self.capture.cancel()
             self.onRecordingActiveChanged?(false)
-            self.fail(message: String(
-                format: String(localized: "Could not start recording: %@"),
-                error.localizedDescription))
+            chatUILogger.error("voice note start failed: \(error.localizedDescription, privacy: .public)")
+            self.fail(message: String(localized: "Couldn’t start recording."))
             return false
         }
 
@@ -201,7 +198,8 @@ public final class OpenClawVoiceNoteRecorder {
 
         self.timerTask?.cancel()
         self.timerTask = nil
-        let duration = max(0, self.capture.stop())
+        let captured = self.capture.stop()
+        let duration = captured > 0 && captured.isFinite ? captured : self.elapsedSeconds
         let recording = OpenClawVoiceNoteRecording(fileURL: fileURL, durationSeconds: duration)
         self.elapsedSeconds = duration
         self.level = 0
@@ -252,10 +250,6 @@ public final class OpenClawVoiceNoteRecorder {
                     // Light smoothing keeps the 10 Hz meter poll from stepping visibly.
                     self.level = (self.level * 0.55) + (captureLevel * 0.45)
                 }
-                if self.elapsedSeconds >= self.durationLimit {
-                    self.finish()
-                    return
-                }
             }
         }
     }
@@ -272,11 +266,12 @@ public final class OpenClawVoiceNoteRecorder {
         }
     }
 
-    private func captureFailed() {
-        guard case let .recording(_, fileURL) = self.state else { return }
-        self.capture.cancel()
-        try? FileManager.default.removeItem(at: fileURL)
-        self.fail(message: String(localized: "Recording was interrupted. Try again."))
+    public func interrupt() {
+        if self.isRequestingPermission {
+            self.cancel()
+        } else if self.isRecording {
+            self.finish()
+        }
     }
 }
 
@@ -356,6 +351,7 @@ public final class OpenClawVoiceNoteAudioCapture: NSObject, VoiceNoteAudioCaptur
     }
 
     public func cancel() {
+        self.recorder?.delegate = nil
         self.recorder?.stop()
         self.recorder = nil
         self.deactivateAudioSession()
@@ -387,7 +383,6 @@ public final class OpenClawVoiceNoteAudioCapture: NSObject, VoiceNoteAudioCaptur
 
     private func captureDidFail() {
         guard self.recorder != nil else { return }
-        self.cancel()
         self.failureHandler?()
     }
 
@@ -401,10 +396,9 @@ public final class OpenClawVoiceNoteAudioCapture: NSObject, VoiceNoteAudioCaptur
 }
 
 func openClawVoiceNoteDurationLabel(_ durationSeconds: TimeInterval) -> String {
-    guard durationSeconds.isFinite else { return "0:00" }
-    let boundedDuration = min(
-        max(0, durationSeconds),
-        voiceNoteMaximumDurationSeconds)
-    let totalSeconds = Int(boundedDuration)
+    guard durationSeconds >= 0, let totalSeconds = Int(exactly: durationSeconds.rounded(.down)) else { return "0:00" }
+    if totalSeconds >= 3600 {
+        return String(format: "%lld:%02lld:%02lld", totalSeconds / 3600, totalSeconds / 60 % 60, totalSeconds % 60)
+    }
     return String(format: "%d:%02d", totalSeconds / 60, totalSeconds % 60)
 }

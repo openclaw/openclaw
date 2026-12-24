@@ -6,7 +6,7 @@ inputs:
   node-version:
     description: Node.js version to install.
     required: false
-    default: "24.22.1"
+    default: "24.24.0"
   semantic-checks:
     description: Prepare Linux kernel memory containment for lint, compiler and tooling tests.
     required: false
@@ -35,12 +35,20 @@ inputs:
     description: Whether to restore workspace node_modules and its local pnpm store from the exact semantic dependency cache.
     required: false
     default: "false"
+  probe-exact-store-cache:
+    description: Confirm an existing exact pnpm store without downloading it for a store-only publisher.
+    required: false
+    default: "false"
   vitest-fs-cache:
     description: Whether to restore Vitest's experimental filesystem module cache.
     required: false
     default: "false"
   vitest-worker-cache:
     description: Whether to restore content-validated compiled Vitest workers on Linux.
+    required: false
+    default: "false"
+  vitest-worker-seed:
+    description: Admit a downloaded same-run worker seed before trying the protected cache.
     required: false
     default: "false"
   vitest-worker-preset:
@@ -84,14 +92,14 @@ outputs:
     description: Exact semantic dependency cache key.
     value: ${{ steps.dependency-cache-key.outputs.key }}
   pnpm-store-cache-hit:
-    description: Whether the pnpm store restored an exact key.
+    description: Whether the exact pnpm store was restored or confirmed by a publisher lookup.
     value: ${{ steps.setup-pnpm.outputs.store-cache-hit }}
   pnpm-store-cache-key:
-    description: Exact pnpm store key used for restore or save.
+    description: Exact pnpm store key used for lookup, restore, or save.
     value: ${{ steps.setup-pnpm.outputs.store-cache-primary-key }}
   pnpm-store-cache-path:
-    description: Resolved pnpm store path.
-    value: ${{ steps.setup-pnpm.outputs.store-path }}
+    description: Workspace-relative pnpm archive path shared by cache publishers and readers.
+    value: ${{ steps.setup-pnpm.outputs.store-cache-path }}
   vitest-cache-key:
     description: Exact Vitest transform cache key.
     value: ${{ steps.vitest-cache.outputs.cache-primary-key }}
@@ -136,7 +144,7 @@ runs:
       run: |
         # Trusted CI setup owns privileged user-manager provisioning; tool wrappers never do.
         set -euo pipefail
-        trap 'echo "::error::Semantic checks require systemd, noninteractive sudo, and delegated cgroup-v2 memory controls. Provision this runner before retrying; see https://docs.openclaw.ai/ci." >&2' ERR
+        trap 'echo "::error::Semantic checks require systemd, noninteractive sudo, and delegated cgroup-v2 memory controls. Provision this runner before retrying; see https://github.com/openclaw/openclaw/blob/main/contributing/ci.md." >&2' ERR
         user="$(id -un)"
         uid="$(id -u)"
 
@@ -341,6 +349,7 @@ runs:
         # On an exact dependency-cache hit, the same archive already restored
         # the complete store. Every miss can seed it from the coarser cache,
         # including legacy Blacksmith callers that disabled that old fallback.
+        probe-exact-store-cache: ${{ inputs.install-deps == 'false' && inputs.probe-exact-store-cache || 'false' }}
         cache-mode: ${{ inputs.cache-mode != 'off' && (inputs.dependency-cache != 'true' || steps.dependency-cache.outputs.cache-hit != 'true') && 'restore' || 'off' }}
 
     - name: Restore Vitest transform cache
@@ -438,15 +447,17 @@ runs:
           export PATH="$bun_bin:$PATH"
           echo "$bun_bin" >> "$GITHUB_PATH"
         else
-          npm install -g bun@1.4.4
+          npm install -g bun@1.5.0
         fi
 
     - name: Runtime versions
       shell: bash
+      env:
+        PNPM_VERSION: ${{ steps.setup-pnpm.outputs.pnpm-version }}
       run: |
         node -v
         npm -v
-        pnpm -v
+        printf '%s\n' "$PNPM_VERSION"
         if command -v bun &>/dev/null; then bun -v; fi
 
     - name: Install dependencies
@@ -459,25 +470,43 @@ runs:
         FROZEN_LOCKFILE: ${{ inputs.frozen-lockfile }}
       run: bash "$GITHUB_ACTION_PATH/install-dependencies.sh"
 
+    - name: Restore shared full workers
+      id: vitest-worker-seed
+      if: inputs.vitest-worker-seed == 'true' && inputs.vitest-worker-cache == 'true' && inputs.vitest-worker-preset == 'full' && inputs.cache-mode != 'off' && runner.os == 'Linux'
+      continue-on-error: true
+      shell: bash
+      run: node scripts/ci-vitest-worker-seed.mts restore
+
     - name: Resolve compiled worker archive
       id: vitest-worker-cache-meta
-      if: inputs.cache-mode != 'off' && inputs.vitest-worker-cache == 'true' && runner.os == 'Linux'
+      if: inputs.cache-mode != 'off' && inputs.vitest-worker-cache == 'true' && runner.os == 'Linux' && steps.vitest-worker-seed.outputs.restored != 'true'
       shell: bash
       env:
         PRESET: ${{ inputs.vitest-worker-preset }}
-        PREFIX: ${{ github.repository }}-vitest-workers-v2-protected-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.setup-node.outputs.resolved-version }}
+        PREFIX: ${{ github.repository }}-vitest-workers-v3-protected-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.setup-node.outputs.resolved-version }}
       run: |
+        set -euo pipefail
+        # Different generator inputs cannot pass the worker owner's validation.
+        generation="$(node -e '
+          const { createHash } = require("node:crypto");
+          const { readFileSync } = require("node:fs");
+          const hash = createHash("sha256");
+          for (const file of ["package.json", "pnpm-lock.yaml"]) {
+            hash.update(createHash("sha256").update(readFileSync(file)).digest());
+          }
+          process.stdout.write(hash.digest("hex"));
+        ')"
         case "$PRESET" in
           runtime|tooling) slot="run-cache-$PRESET-0" ;;
           *) PRESET=full; slot=run-cache-0 ;;
         esac
-        echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"
+        echo "prefix=$PREFIX-$generation" >> "$GITHUB_OUTPUT"
         echo "preset=$PRESET" >> "$GITHUB_OUTPUT"
         echo "path=.artifacts/vitest-worker-cache/$slot" >> "$GITHUB_OUTPUT"
 
     - name: Restore compiled Vitest workers
       id: vitest-worker-cache
-      if: inputs.cache-mode != 'off' && inputs.vitest-worker-cache == 'true' && runner.os == 'Linux'
+      if: inputs.cache-mode != 'off' && inputs.vitest-worker-cache == 'true' && runner.os == 'Linux' && steps.vitest-worker-seed.outputs.restored != 'true'
       continue-on-error: true
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -487,7 +516,7 @@ runs:
           ${{ steps.vitest-worker-cache-meta.outputs.prefix }}-${{ steps.vitest-worker-cache-meta.outputs.preset }}-
 
     - name: Enable restored Vitest workers
-      if: inputs.cache-mode != 'off' && inputs.vitest-worker-cache == 'true' && runner.os == 'Linux' && steps.vitest-worker-cache.outputs.cache-matched-key != ''
+      if: inputs.cache-mode != 'off' && inputs.vitest-worker-cache == 'true' && runner.os == 'Linux' && steps.vitest-worker-seed.outputs.restored != 'true' && steps.vitest-worker-cache.outputs.cache-matched-key != ''
       shell: bash
       run: |
         # The worker owner validates source, toolchain, topology, output bytes,

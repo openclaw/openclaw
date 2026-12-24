@@ -84,8 +84,6 @@ export function sparkleBuildFloorsFromShortVersion(
   }
 
   if (usesMonthlyPatchSparkleBuild({ year, month, patch })) {
-    // Keep old appcast entries byte-stable, then switch to YYMMPPPPLL so
-    // monthly patches beyond 31 stay monotonic without pretending to be dates.
     const releaseKey = monthlyPatchReleaseKey(year, month, patch);
     const laneFloor = releaseKey + lane;
     if (!isSafeSparkleFloor(releaseKey) || !isSafeSparkleFloor(laneFloor)) {

@@ -1,16 +1,13 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { resolveSessionAuthSelection } from "../../agents/auth-profiles/session-override.js";
 import { getActiveNativeAttempt } from "../../agents/embedded-agent-runner/run-state.js";
 import {
   detachActiveEmbeddedRun,
   attachActiveEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
@@ -111,6 +108,7 @@ async function createAdmissionFixture() {
     resetTriggered: false,
     systemSent: true,
     sessionKey,
+    runtimePolicySessionKey: sessionKey,
     sessionId,
     storePath,
     sessionStore: { [sessionKey]: entry },
@@ -158,7 +156,7 @@ describe("prepared reply transcript identity", () => {
       const { context, sessionId, storePath } = await createAdmissionFixture();
       const sessionFile = formatSqliteSessionFileMarker({ agentId: "main", sessionId, storePath });
       const native = nativeRun();
-      const interrupted = createDeferred();
+      const interrupted = createTestCheckpoint();
       const effect = await beginSessionEffect({
         scope: storePath,
         identities: [sessionId],
@@ -197,12 +195,9 @@ describe("prepared reply transcript identity", () => {
         expect(isSessionRunActive(sessionId)).toBe(false);
         expect(getActiveNativeAttempt(sessionId)).toBeUndefined();
         if (mode === "interrupt") {
-          await withinTest(
-            awaitGateBeforeSettlement(
-              interrupted.promise,
-              pending,
-              "Sessionless interrupt bypassed its active native producer",
-            ),
+          await interrupted.waitBefore(
+            pending,
+            "Sessionless interrupt bypassed its active native producer",
             signal,
           );
           expect(native.abort).toHaveBeenCalledOnce();
@@ -245,7 +240,7 @@ describe("prepared reply transcript identity", () => {
     "keeps source-less %s admission on its physical store when session identities collide",
     async (mode, { signal }) => {
       const { context, sessionKey, sessionId, storePath } = await createAdmissionFixture();
-      const interrupted = createDeferred();
+      const interrupted = createTestCheckpoint();
       const startTurn = (scope: string) => {
         const target = captureSessionTarget({
           storeScope: scope,
@@ -294,12 +289,9 @@ describe("prepared reply transcript identity", () => {
       const pending = prepareReplyRunAdmission(preparedContext);
       try {
         if (mode === "interrupt") {
-          await withinTest(
-            awaitGateBeforeSettlement(
-              interrupted.promise,
-              pending,
-              "Admission skipped the selected store's active producer",
-            ),
+          await interrupted.waitBefore(
+            pending,
+            "Admission skipped the selected store's active producer",
             signal,
           );
           expect(selected.native.abort).toHaveBeenCalledOnce();
@@ -327,7 +319,7 @@ describe("prepared reply transcript identity", () => {
           hasQueuedFollowups: false,
         });
       } finally {
-        clearFollowupQueue(sessionKey, older.controllerInput?.mailbox);
+        clearFollowupQueue(sessionKey, "reset", older.controllerInput?.mailbox);
         for (const { native, operation } of turns) {
           detachActiveEmbeddedRun(sessionId, native, sessionKey);
           operation.complete();
@@ -382,7 +374,7 @@ describe("prepared reply transcript identity", () => {
         expect(prepared.preparedSessionState.sessionFile).toBe(sessionKey);
       } finally {
         operation.complete();
-        clearFollowupQueue(sessionKey);
+        clearFollowupQueue(sessionKey, "reset");
       }
     },
   );

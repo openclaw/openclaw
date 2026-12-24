@@ -8,6 +8,7 @@ import {
   loadUsageSessionContext,
   type UsageSessionSelection,
 } from "../../gateway/server-methods/usage-session-selection.js";
+import { SESSION_TRANSCRIPT_FOREGROUND_WORKERS } from "../../infra/worker-pool-sizing.js";
 import { loadCombinedSessionStoreForGateway as loadSdkStore } from "../../plugin-sdk/session-transcript-hit.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -35,8 +36,13 @@ import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { sessionTests } from "./session-entry-fixture.test-support.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { prepareSessionStoreTargetInventory } from "./session-store-target-inventory.js";
+import { captureSessionStoreTargetInventory } from "./session-store-target-routing.js";
 import { prepareSessionStoreTargetInventoryRead } from "./session-store-target-runtime.js";
-import { historyLane, sessionStoreLane } from "./session-transcript-worker-resources.js";
+import {
+  historyLane,
+  prepareSessionStoreCandidatesInWorker,
+  sessionStoreLane,
+} from "./session-transcript-worker-resources.js";
 import type { SessionEntry } from "./types.js";
 
 const it = sessionTests();
@@ -83,7 +89,7 @@ function selection(
 }
 
 function interceptReads(hooks: {
-  beforeRequest?: (request: unknown) => void;
+  beforeRequest?: (request: unknown, inputBytes?: number) => void;
   afterReply?: (reply: unknown) => Promise<void>;
 }) {
   const spies = [historyLane, sessionStoreLane].map(({ pool }) => {
@@ -95,7 +101,7 @@ function interceptReads(hooks: {
           ? new Proxy(prepare, {
               async apply(target, receiver, args) {
                 const request: unknown = await Reflect.apply(target, receiver, args);
-                hooks.beforeRequest?.(request);
+                hooks.beforeRequest?.(request, options?.inputBytes);
                 return request;
               },
             })
@@ -112,6 +118,129 @@ function interceptReads(hooks: {
   });
   return { [Symbol.dispose]: () => spies.forEach((spy) => spy.mockRestore()) };
 }
+
+it("reads every store page without opening missing parents outside the combined snapshot", async ({
+  state: _state,
+}) => {
+  const keys = Array.from(
+    { length: 129 },
+    (_, index) => `agent:main:session-${String(index).padStart(3, "0")}`,
+  );
+  for (const [index, key] of keys.entries()) {
+    seed("main", key, `session-${index}`, { spawnedBy: `agent:retired:parent-${index}` });
+  }
+
+  using run = vi.spyOn(sessionStoreLane.pool, "run");
+  for (const options of [{}, { configuredAgentsOnly: true }]) {
+    const { store, targetsBySessionKey } = await loadCombinedStoreAsync(fleet(), options);
+    expect(Object.keys(store).toSorted()).toEqual(keys);
+    expect(store[keys[128]!]?.spawnedBy).toBe("agent:retired:parent-128");
+    const child = targetsBySessionKey.get(keys[128]!)!;
+    expect(child.readSourceEntry("agent:retired:parent-128")).toBeUndefined();
+  }
+  expect(run.mock.calls.map(([, options]) => options?.diagnosticOperation)).not.toContain(
+    "session-target-prepare",
+  );
+});
+
+it("bounds foreign parent and alias reads to the store workers for one agent", async ({
+  state: _state,
+}) => {
+  const cfg = fleet(["main", "work"]);
+  seed("main", "agent:main:present", "present");
+  for (const parent of ["present", "a", "b", "c", "d"]) {
+    seed("work", `agent:work:child-${parent}`, `child-${parent}`, {
+      parentSessionKey: `agent:main:${parent}`,
+    });
+  }
+  let active = 0;
+  let peak = 0;
+  const { pool } = sessionStoreLane;
+  const run = pool.run.bind(pool);
+  using _ = vi.spyOn(pool, "run").mockImplementation(async (input, options) => {
+    if (options?.diagnosticOperation !== "session-target-prepare") {
+      return run(input, options);
+    }
+    active++;
+    peak = Math.max(peak, active);
+    try {
+      return await run(input, options);
+    } finally {
+      active--;
+    }
+  });
+  const { targetsBySessionKey } = await loadCombinedStoreAsync(cfg, { agentId: "work" });
+  expect(
+    targetsBySessionKey.get("agent:work:child-present")?.readSourceEntry("agent:main:present")
+      ?.sessionId,
+  ).toBe("present");
+  expect(
+    targetsBySessionKey.get("agent:work:child-d")!.readSourceEntry("agent:main:d"),
+  ).toBeUndefined();
+  expect(peak).toBeGreaterThan(0);
+  expect(peak).toBeLessThanOrEqual(SESSION_TRANSCRIPT_FOREGROUND_WORKERS);
+});
+
+it("sends only the captured state root for physical path observations", async ({ state }) => {
+  const env = {
+    HOME: state.statePath("routing-home"),
+    OPENCLAW_STATE_DIR: state.statePath("storage-root"),
+    SYNTHETIC_SETTING: "caller-only-inventory-value",
+  };
+  const cfg = fleet(["main"], { store: "~/shared.sqlite" });
+  const storePath = path.join(env.HOME, "shared.sqlite");
+  fs.mkdirSync(env.HOME);
+  fs.writeFileSync(storePath, "");
+  const inventory = captureSessionStoreTargetInventory(cfg, ["main"], env);
+  const directRequest = { inventory: true as const, ...inventory };
+  const observedRequest = { observePaths: { inventory, requiredPaths: [storePath] } };
+  const charges: Array<number | undefined> = [];
+  const requests: boolean[] = [];
+  const replies: boolean[] = [];
+  using _ = interceptReads({
+    beforeRequest(request, inputBytes) {
+      charges.push(inputBytes);
+      requests.push(serialize(request).includes(env.SYNTHETIC_SETTING));
+    },
+    async afterReply(reply) {
+      replies.push(serialize(reply).includes(env.SYNTHETIC_SETTING));
+    },
+  });
+
+  const direct = await prepareSessionStoreCandidatesInWorker(directRequest);
+  expect(direct.inventory?.env).toEqual(env);
+  expect(direct.inventory?.env).not.toBe(inventory.env);
+  expect(direct.inventory?.paths.get("main")?.configured).toBe(storePath);
+  expect(direct.candidates).toContainEqual(expect.objectContaining({ path: storePath }));
+  const observed = await prepareSessionStoreCandidatesInWorker(observedRequest);
+  expect("observations" in observed && observed.observations).toContainEqual(
+    expect.objectContaining({ lexicalPath: storePath }),
+  );
+  expect(observed.inventory).toBeUndefined();
+
+  const raw = await prepareSessionStoreCandidatesInWorker({ config: cfg, agentIds: ["main"], env });
+  expect(raw.inventory?.paths.get("main")?.configured).toBe(storePath);
+  expect(raw.inventory?.env).toEqual(env);
+  expect(charges[0]).toBeGreaterThanOrEqual(serialize(directRequest).byteLength);
+  expect(charges[1]).toBeGreaterThanOrEqual(serialize(observedRequest).byteLength);
+  expect(requests).toEqual([true, false, true]);
+  expect(replies).toEqual([true, false, true]);
+});
+
+it("keeps incognito inventory qualification with the captured state root", async ({ state }) => {
+  const env = { HOME: state.statePath("captured-home"), OPENCLAW_PROFILE: "inventory" };
+  const store = resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env });
+  const inventory = captureSessionStoreTargetInventory(fleet(["main"], { store }), ["main"], env);
+  expect(inventory.env.OPENCLAW_STATE_DIR).toBe(path.join(env.HOME, ".openclaw-inventory"));
+  for (const request of [
+    { inventory: true as const, ...inventory },
+    { observePaths: { inventory } },
+  ]) {
+    await expect(prepareSessionStoreCandidatesInWorker(request)).rejects.toThrow(
+      "Incognito session discovery requires its process-held owner",
+    );
+  }
+});
 
 it("keeps discovery payloads bounded by routing config while preserving shared ACP stores", async ({
   state,
@@ -309,7 +438,6 @@ it("refuses physical context replacement even when the original file is restored
   await closeOpenClawAgentDatabasesAsync();
   const replacement = state.statePath("replacement.sqlite");
   const retained = state.statePath("retained.sqlite");
-  // Identical valid bytes must not let a replacement physical database inherit the read.
   fs.copyFileSync(databasePath, replacement);
   let replaced = false;
   let restored = false;
