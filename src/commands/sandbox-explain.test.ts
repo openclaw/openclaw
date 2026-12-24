@@ -408,6 +408,52 @@ describe("sandbox explain command", () => {
     });
   });
 
+  it.each([
+    ["global", "main", [undefined, "main", "agent:builder:main", "global"]],
+    ["per-sender", "global", ["global"]],
+  ] as const)(
+    "reads the global sandbox override under %s scope",
+    async (scope, mainKey, sessions) => {
+      await withOpenClawTestState({ label: "sandbox-explain-global" }, async (state) => {
+        const store = path.join(state.sessionsDir("builder"), "sessions.json");
+        await replaceSessionEntry(
+          { storePath: store, sessionKey: "global" },
+          { sessionId: "shared", updatedAt: 1, sandboxMode: "off" },
+        );
+        mockCfg = config({ mode: "all" }, { builder: {} }, { session: { store, scope, mainKey } });
+
+        for (const session of sessions) {
+          expect(await explain({ session })).toMatchObject({
+            sessionKey: session === "global" ? "global" : "agent:builder:main",
+            sandbox: { sessionIsSandboxed: false },
+          });
+        }
+        expect(await explain({ session: "guest" })).toMatchObject({
+          sessionKey: "agent:builder:guest",
+          sandbox: { sessionIsSandboxed: true },
+        });
+      });
+    },
+  );
+
+  it("keeps the qualified agent when another agent owns the shared store", async () => {
+    const store = path.join(sessionDirs.make(), "shared.sqlite");
+    mockCfg = {
+      agents: {
+        ownership: "explicit",
+        entries: { alpha: {}, builder: {} },
+        defaults: { sessionStore: { agentId: "alpha" }, sandbox: { mode: "all" } },
+      },
+      session: { scope: "global", store },
+    };
+    expect(await explain({ session: "agent:builder:main" })).toMatchObject({
+      agentId: "builder",
+      sessionKey: "agent:builder:main",
+      mainSessionKey: "global",
+      sandbox: { sessionIsSandboxed: true },
+    });
+  });
+
   it("uses the sole configured agent for global sessions", async () => {
     mockCfg = config(
       { mode: "non-main" },

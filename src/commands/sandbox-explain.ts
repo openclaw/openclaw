@@ -26,7 +26,7 @@ import { normalizeAnyChannelId, normalizeChatChannelId } from "../channels/regis
 import { formatCliCommand } from "../cli/command-format.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
-import { resolveAgentMainSessionKey, resolveSessionStorePathCore } from "../config/sessions.js";
+import { canonicalizeMainSessionAlias, resolveSessionStorePathCore } from "../config/sessions.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
   buildAgentMainSessionKey,
@@ -78,9 +78,8 @@ export async function sandboxExplainCommand(
     agentId: requestedAgentId,
   });
 
-  const sessionKey = !requestedSession
-    ? resolveAgentMainSessionKey({ cfg, agentId: resolvedAgentId })
-    : requestedSession === "global"
+  const sessionKey =
+    requestedSession === "global"
       ? requestedSession
       : toAgentStoreSessionKey({
           agentId: resolvedAgentId,
@@ -93,7 +92,10 @@ export async function sandboxExplainCommand(
   });
   const sessionEntry = await readSessionEntryReadOnlyInWorker({
     agentId: resolvedAgentId,
-    sessionKey,
+    sessionKey:
+      sessionKey === "global"
+        ? sessionKey
+        : canonicalizeMainSessionAlias({ cfg, agentId: resolvedAgentId, sessionKey }),
     storePath,
   });
 

@@ -91,6 +91,7 @@ the config keys to change. **Refused bind mounts** (`sandbox.refusedBinds` in JS
 not create.
 
 `--session` also accepts short names such as `main` and channel names such as `telegram:slash:123`.
+With `session.scope` set to `global`, omitting `--session` or passing `--session main` reads the shared session's sandbox settings.
 
 ## Why recreate is needed
 
