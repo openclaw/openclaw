@@ -88,15 +88,37 @@ describe("agents skills panel (browser)", () => {
     },
   );
 
-  it("waits for the skill inventory and does not report cached omissions on read failure", async () => {
+  it("does not report missing skills before this agent has a report", async () => {
     const pending = deferred<SkillStatusReport>();
     const view = mountSkills([], {
-      configForm: { agents: { entries: { main: { skills: ["weather-lite"] } } } },
+      configForm: { agents: { defaults: { skills: ["weather-lite"] } } },
+      agentSkillsReport: null,
       agentSkillsRead: { agentId: "main", result: pending.promise },
     });
-    await view.text(["Refreshing"], ["Missing: weather-lite"]);
-    pending.reject(new Error("Workspace offline"));
-    await view.text(["Workspace offline"], ["Missing: weather-lite"]);
+    await view.text([], ["Missing: weather-lite"]);
+    pending.resolve({ workspaceDir: "workspace", managedSkillsDir: "skills", skills: [] });
+    await view.text(["Missing: weather-lite"]);
+  });
+
+  it("keeps missing inherited skills when Reset completes during Refresh", async () => {
+    const pending = deferred<SkillStatusReport>();
+    const done = deferred<void>();
+    const defaults = { skills: ["weather-lite"] };
+    const view = mountSkills([createSkill({ name: "calendar" })], {
+      configForm: { agents: { defaults, entries: { main: { skills: ["weather-lite"] } } } },
+      onClear: vi.fn(() => done.promise),
+    });
+    const next = { ...view.params, agentSkillsRead: { agentId: "main", result: pending.promise } };
+    view.update(next);
+    const missing = "Missing: weather-lite";
+    await view.text(["Refreshing", missing]);
+    view.button("Reset").click();
+    await view.text(["Saving", missing]);
+    view.update({ ...next, configForm: { agents: { defaults, entries: { main: {} } } } });
+    done.resolve();
+    await view.text(["Refreshing", "inherits the default skill allowlist", missing], ["Saving"]);
+    pending.resolve(view.params.agentSkillsReport!);
+    await view.text([missing], ["Refreshing"]);
   });
 
   it.each(["replacement", "failure", "switch"])(
