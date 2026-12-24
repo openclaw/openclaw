@@ -19,14 +19,20 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 function beat(): void {
   clearTimeout(timer);
   const now = performance.now();
-  const marks = [...onScreen]
-    .flatMap((element) => element.getAnimations({ subtree: true }))
-    .filter(
-      (mark) =>
-        mark instanceof CSSAnimation &&
-        MARKS.has(mark.animationName) &&
-        mark.effect?.getTiming().iterations === Infinity,
-    );
+  const marks = [...onScreen].flatMap((element) => {
+    const own = element
+      .getAnimations({ subtree: true })
+      .filter(
+        (mark) =>
+          mark instanceof CSSAnimation &&
+          MARKS.has(mark.animationName) &&
+          mark.effect?.getTiming().iterations === Infinity,
+      );
+    if (own.length === 0) {
+      onScreen.delete(element);
+    }
+    return own;
+  });
   const moving = marks.filter(({ playState }) => playState !== "paused");
   for (const mark of moving) {
     mark.playbackRate = 0;

@@ -39,15 +39,13 @@ it("keeps a catalog's active animation across unread changes and shows later sta
   expect(header).not.toBeNull();
   const spinner = header.querySelector<HTMLElement>(".session-run-spinner")!;
   expect(spinner).not.toBeNull();
+  await userEvent.hover(header);
+  expect(getComputedStyle(spinner).opacity).toBe("0");
+  expect(spinner.getAnimations()).toHaveLength(0);
+  await userEvent.unhover(header);
   const animation = spinner.getAnimations()[0]!;
   expect(animation).toBeDefined();
   expect(animation.playState).toBe("running");
-
-  await userEvent.hover(header);
-  expect(getComputedStyle(spinner).opacity).toBe("0");
-  expect(spinner.getAnimations()[0]).toBe(animation);
-  await userEvent.unhover(header);
-
   animation.pause();
   animation.currentTime = 500;
 

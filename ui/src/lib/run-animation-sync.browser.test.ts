@@ -40,6 +40,23 @@ describe.skipIf(navigator.userAgent.includes("jsdom"))("run animation sync", () 
     expect(animationOf(pet)!.playbackRate).toBe(1);
   });
 
+  it("lets go of a mark that went still and takes it back in step", async () => {
+    const running = start("session-glyph__ring");
+    const mark = start("session-glyph__ring");
+    await taken(running);
+    await taken(mark);
+    mark.classList.add("session-glyph__ring--queued");
+    vi.advanceTimersByTime(400);
+    const asked = vi.spyOn(mark, "getAnimations");
+    vi.advanceTimersByTime(1200);
+    expect(asked).not.toHaveBeenCalled();
+    asked.mockRestore();
+    mark.classList.remove("session-glyph__ring--queued");
+    await taken(mark);
+    vi.advanceTimersByTime(400);
+    expect(timeOf(mark)).toBe(timeOf(running));
+  });
+
   it("rests while nothing is on screen and catches up afterwards", async () => {
     const mark = start("session-run-spinner");
     mark.style.marginTop = "5000px";
