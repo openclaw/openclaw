@@ -173,6 +173,8 @@ describe("pickFallbackThinkingLevel", () => {
 
   it.each([
     ["reasoning", "reasoning.effort", "low"],
+    ["reasoning", "reasoning effort 'high' for reasoning summaries", "low"],
+    ["reasoning", "reasoning summaries for reasoning effort 'high'", undefined],
     ["thinking", "thinking.level", "low"],
     ["think", "think value", "low"],
     ["reasoning", "value", undefined],
@@ -226,6 +228,7 @@ describe("pickFallbackThinkingLevel", () => {
     "Reasoning summaries cannot be disabled for models with reasoning effort enabled",
     "Reasoning summaries are not supported for this reasoning effort.",
     "The summary is not supported with this reasoning effort.",
+    "Models with reasoning effort enabled require reasoning summaries. Supported values are: low.",
     "429 Rate limit exceeded for reasoning effort. Supported values are: low.",
     "503 Unsupported reasoning_effort. Supported values are: low.",
     "server_error: 503 Unsupported reasoning_effort. Supported values are: low.",

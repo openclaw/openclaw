@@ -12,6 +12,33 @@ import {
   isUnsupportedReasoningEffortParameterError,
 } from "../failover/message-patterns.js";
 
+const EFFORT_CONTROL =
+  /(?<![\w./-])(?:think(?:ing)?(?:[._]|\s+)(?:value|level|budget)|(?:chat_template_kwargs\.)?reasoning(?:[._]|\s+)(?:effort|level|budget))(?![\w/-]|\.[\w/-])/i;
+const SUMMARY = /\b(?:(?:reasoning|thinking)_)?summar(?:y|ies)\b/i;
+
+function withoutSummaryConstraints(message: string) {
+  if (!SUMMARY.test(message)) {
+    return message;
+  }
+  return message
+    .split(/(?<=[.!?,;])\s+/)
+    .filter((part) => {
+      const summary = part.search(SUMMARY);
+      if (summary < 0) {
+        return true;
+      }
+      // "Unsupported effort for summaries" rejects effort. A summary
+      // requirement can mention effort without rejecting it.
+      const control = part.search(EFFORT_CONTROL);
+      return (
+        control > 0 &&
+        control < summary &&
+        /\b(?:unsupported|invalid|unrecognized)\s+["']?$/i.test(part.slice(0, control))
+      );
+    })
+    .join(" ");
+}
+
 function isNonValidationStatus(status: number | undefined): boolean {
   return status !== undefined && status !== 400 && status !== 422;
 }
@@ -50,22 +77,9 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
   // Only a parent field or a missing field lets the message name the control.
   const param = error?.param;
   const parent = !param || /^(?:reasoning|think(?:ing)?)$/i.test(param);
-  // A summary requirement cannot establish mandatory effort. Keep independent
-  // effort clauses and their offers even when both share one sentence.
-  const summary = /\b(?:(?:reasoning|thinking)_)?summar(?:y|ies)\b/i;
-  const raw =
-    parent && summary.test(message)
-      ? message
-          .split(/(?<=[.!?,;])\s+/)
-          .filter((part) => !summary.test(part))
-          .join(" ")
-      : message;
+  const raw = parent ? withoutSummaryConstraints(message) : message;
   const requiresReasoning = isReasoningConstraintErrorMessage(raw);
-  const effort =
-    /(?<![\w./-])(?:think(?:ing)?(?:[._]|\s+)(?:value|level|budget)|(?:chat_template_kwargs\.)?reasoning(?:[._]|\s+)(?:effort|level|budget))(?![\w/-]|\.[\w/-])/i.test(
-      parent ? raw : param,
-    );
-  if (effort) {
+  if (EFFORT_CONTROL.test(parent ? raw : param)) {
     // Responses names the control with a dot. Use the same rejection rule
     // without giving it Completions-specific configuration advice.
     if (

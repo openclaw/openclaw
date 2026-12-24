@@ -192,6 +192,7 @@ describe("projectProviderError", () => {
       };
       const error = {
         message,
+        trace: "x".repeat(600),
         attempts: [
           { status: 400, details: { error: { message: "x".repeat(600) } } },
           shape === "json"
@@ -206,7 +207,8 @@ describe("projectProviderError", () => {
           : {
               status: 400,
               message,
-              body: shape === "wrapped" ? { error } : JSON.stringify({ error }),
+              body:
+                shape === "wrapped" ? { error, trace: "y".repeat(600) } : JSON.stringify({ error }),
               headers,
             };
       const projection = projectProviderError(source);

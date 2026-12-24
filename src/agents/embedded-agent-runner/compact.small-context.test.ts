@@ -56,6 +56,7 @@ beforeEach(async () => {
 
 type CheckpointFailure = {
   message: string;
+  trace?: string;
   param?: string;
   code?: string | number;
   attempts?: {
@@ -542,6 +543,17 @@ it.each([
       second: {
         ...effortFailure,
         attempts: [{ status: 503, details: { error: { message: "x".repeat(600) } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "verbose proxy wrapper with a transient final status",
+    {
+      second: {
+        ...effortFailure,
+        trace: "x".repeat(600),
+        attempts: [{ status: 503, details: "Invalid reasoning_effort" }],
       },
       outcome: "recovered",
     },

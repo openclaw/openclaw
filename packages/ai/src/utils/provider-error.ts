@@ -121,8 +121,13 @@ function previewErrorBody(body: string): string {
         ...(status === undefined ? {} : { status }),
         ...(selected === undefined ? {} : { details: selected }),
       };
-      const preview = { ...error, attempts: [attempt] };
-      return stableStringify(nested ? { ...payload, error: preview } : preview);
+      // Only the wrapper message is needed to pair this attempt with the
+      // displayed failure. A trace on either envelope can exhaust the budget.
+      const preview = {
+        ...(typeof error?.message === "string" ? { message: error.message } : {}),
+        attempts: [attempt],
+      };
+      return stableStringify(nested ? { error: preview } : preview);
     };
     const compact = encode(details);
     if (compact.length <= limit) {
