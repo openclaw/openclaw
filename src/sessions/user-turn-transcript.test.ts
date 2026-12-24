@@ -54,7 +54,7 @@ import {
   projectRecordedModelPrompt,
   readModelPromptProjection,
 } from "./user-turn-transcript.message.js";
-import * as persistence from "./user-turn-transcript.persistence.js";
+import * as transcriptPersistence from "./user-turn-transcript.persistence.js";
 import {
   createSqliteTranscriptTarget,
   persistUserTurnTranscript,
@@ -664,7 +664,7 @@ describe("user turn transcript persistence", () => {
           "saved runtime input",
         );
         const failure = new Error("anchor read failed");
-        using lookup = vi.spyOn(persistence, "resolveCommittedUserTurnTranscript");
+        using lookup = vi.spyOn(transcriptPersistence, "resolveCommittedUserTurnTranscript");
         if (kind === "failed") {
           lookup.mockRejectedValueOnce(failure);
         } else {

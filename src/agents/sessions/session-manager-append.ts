@@ -43,8 +43,10 @@ import {
   sessionManagerPrepareCurrentTurnReplay,
 } from "./session-manager-current-turn.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
-import { captureSessionManagerIncognitoBinding } from "./session-manager-incognito-scope.js";
-import { prepareSessionManagerSync } from "./session-manager-incognito-scope.js";
+import {
+  captureSessionManagerIncognitoBinding,
+  prepareSessionManagerSync,
+} from "./session-manager-incognito-scope.js";
 import { sessionManagerReadMessageAnchor } from "./session-manager-message-anchor.js";
 import {
   canonicalizeSessionEntry,
