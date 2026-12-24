@@ -188,6 +188,7 @@ import {
 } from "./session-history.js";
 import { captureCliRunToolAuthority } from "./tool-authority.js";
 import { isCliNativeToolCallable, normalizeCliToolName } from "./tool-policy.js";
+import { startCliHookExecution } from "./turn-admission.js";
 import {
   captureCliRunStartTime,
   type CliReusableSession,
@@ -648,12 +649,12 @@ async function prepareCliRunContextWithinReadFence(
     let handingOff = false;
     const beforePromptHooks = async () => {
       if (
-        params.beforePrompt &&
-        (promptBuildHookRunner?.hasBeforePromptBuildHooks(promptBuildHookContext) ||
-          promptBuildHookRunner?.hasHooks("agent_turn_prepare", promptBuildHookContext))
+        promptBuildHookRunner?.hasBeforePromptBuildHooks(promptBuildHookContext) ||
+        promptBuildHookRunner?.hasHooks("agent_turn_prepare", promptBuildHookContext)
       ) {
         handingOff = true;
-        await params.beforePrompt();
+        await params.beforePrompt?.();
+        await startCliHookExecution(params);
         handingOff = false;
       }
     };
@@ -664,7 +665,10 @@ async function prepareCliRunContextWithinReadFence(
         messages: (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
         hookCtx: promptBuildHookContext,
         hookRunner: promptBuildHookRunner,
-        beforePromptHooks: params.beforePrompt ? beforePromptHooks : undefined,
+        beforePromptHooks:
+          params.beforePrompt || params.onCommandStart || params.replyOperation
+            ? beforePromptHooks
+            : undefined,
         projectMemoryBudget,
       });
     } catch (error) {

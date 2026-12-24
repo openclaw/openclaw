@@ -1449,6 +1449,39 @@ describe("prepareCliRunContext", () => {
     });
   });
 
+  it.each(["agent_turn_prepare", "before_prompt_build"] as const)(
+    "awaits command start before dispatching an eligible %s hook",
+    async (hookName) => {
+      const order: string[] = [];
+      const handler = vi.fn(() => {
+        order.push("hook");
+      });
+      const { runner } = createHookRunnerWithRegistry([
+        { hookName, handler, eligibleTriggers: ["user"], conversationAccessAllowed: true },
+      ]);
+      mockGetGlobalHookRunner.mockReturnValue(runner);
+      const onCommandStart = vi.fn(async () => {
+        await Promise.resolve();
+        order.push("started");
+      });
+      await fixture.prepare({ runId: `cli-dispatch-${hookName}`, trigger: "user", onCommandStart });
+      expect(order).toEqual(["started", "hook"]);
+      order.length = 0;
+      await fixture.prepare({
+        runId: `cli-ineligible-${hookName}`,
+        trigger: "cron",
+        onCommandStart,
+      });
+      expect(order).toEqual([]);
+      const refused = new Error("command start refused");
+      onCommandStart.mockRejectedValueOnce(refused);
+      await expect(
+        fixture.prepare({ runId: `cli-refused-${hookName}`, trigger: "user", onCommandStart }),
+      ).rejects.toBe(refused);
+      expect(handler).toHaveBeenCalledOnce();
+    },
+  );
+
   it("keeps the prompt unread when queued context fails before plugin dispatch", async () => {
     const beforePrompt = vi.fn(async () => {});
     const handler = vi.fn();
@@ -1457,7 +1490,9 @@ describe("prepareCliRunContext", () => {
     using drain = vi
       .spyOn(hostHookState, "drainPluginNextTurnInjectionContext")
       .mockRejectedValueOnce(new Error("session unavailable"));
-    await fixture.prepare({ runId: "cli-drain-failure", beforePrompt });
+    const onCommandStart = vi.fn(async () => {});
+    await fixture.prepare({ runId: "cli-drain-failure", beforePrompt, onCommandStart });
+    expect(onCommandStart).not.toHaveBeenCalled();
     expect(drain).toHaveBeenCalledOnce();
     expect(handler).not.toHaveBeenCalled();
     expect(beforePrompt).not.toHaveBeenCalled();
