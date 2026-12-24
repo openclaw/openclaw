@@ -47,6 +47,7 @@ export function RealtimeTalkConversation(props: {
                 fallback={<span class="agent-chat__voice-turn-avatar" aria-hidden="true" />}
               >
                 <ChatAvatar
+                  elementRef={(element) => element.setAttribute("aria-hidden", "true")}
                   role="assistant"
                   mediaReadAllowed={props.avatar?.mediaReadAllowed}
                   assistant={props.avatar?.assistant}
