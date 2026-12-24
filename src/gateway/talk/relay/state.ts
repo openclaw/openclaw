@@ -139,6 +139,9 @@ export class TalkRealtimeRelayOutputOwnership {
 
   providerReady(): void {
     this.speechPending = false;
+    if (this.orderedSpeech && this.phase === "owned" && this.mode === "exact-response") {
+      this.finish(this.responseId);
+    }
     this.outputInterrupted = this.phase === "owned";
     this.sendNextSpeech();
   }

@@ -33,8 +33,8 @@ async function submitRelayResult(
   }
 }
 
-function isForcedConsult(session: RelaySession, callId: string): boolean {
-  return session.harness.forcedConsults.handles().some((handle) => handle.id === callId);
+function findForcedConsult(session: RelaySession, callId: string) {
+  return session.harness.forcedConsults.handles().find((handle) => handle.id === callId);
 }
 
 export function streamSteeredRelayReplies(session: RelaySession): void {
@@ -52,10 +52,8 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
     return;
   }
   const [callId, registration] = slot;
-  if (
-    !isForcedConsult(session, callId) &&
-    session.bridge.bridge.supportsToolResultContinuation !== true
-  ) {
+  const forcedConsult = findForcedConsult(session, callId);
+  if (!forcedConsult && session.bridge.bridge.supportsToolResultContinuation !== true) {
     return;
   }
   session.steeredRun = registration.run;
@@ -66,7 +64,7 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
   streamedRegistrations.add(registration);
   const { signal } = target;
   const epoch = session.toolResultEpoch;
-  if (!isForcedConsult(session, callId) && session.bridge.bridge.supportsToolResultSuppression) {
+  if (!forcedConsult && session.bridge.bridge.supportsToolResultSuppression) {
     registration.speakSteeredResult = (text) =>
       session.outputOwnership.speak(
         () => session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(text)),
@@ -93,6 +91,9 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
   const stop = () => {
     unsubscribe();
     signal.removeEventListener("abort", stop);
+    if (signal.aborted && forcedConsult) {
+      session.harness.forcedConsults.markCancelled(forcedConsult);
+    }
   };
   unsubscribe = onAgentEventForRun(target.runId, ({ stream, data }) => {
     if (
@@ -168,7 +169,7 @@ export function settleSteeredRelayConsult(runId: string): void {
       session,
       callId,
       buildAlreadyDeliveredToolResult(),
-      isForcedConsult(session, callId)
+      findForcedConsult(session, callId)
         ? { suppressResponse: true }
         : suppressedToolResultOptions(session),
     );

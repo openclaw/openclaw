@@ -1670,69 +1670,104 @@ describe("talk realtime gateway relay", () => {
             stream: "item",
             data: { kind: "preamble", phase: "end", itemId: progressText, progressText },
           }),
-        finishSpeaking: async (status: "completed" | "cancelled" = "completed") => {
+        finishSpeaking: async (
+          status: "completed" | "cancelled" = "completed",
+          responseId?: string,
+        ) => {
           if (speaking && status === "completed") {
             spoken.push(speaking);
           }
           speaking = undefined;
-          request?.onResponseDone?.({ status });
+          request?.onResponseDone?.({ status, ...(responseId ? { responseId } : {}) });
           await vi.advanceTimersByTimeAsync(0);
         },
         loseSpeech: () => {
           request?.onTranscript?.("assistant", "Check", false);
           speaking = undefined;
         },
+        checking: () =>
+          submitResult(fixture.session, callId, WORKING_RESULT, { willContinue: true }),
         finalAnswer: (result = "Original done") =>
           submitResult(fixture.session, callId, { result }),
       };
     }
 
-    it.each(["online", "reconnecting", "resumed mid-answer", "refused"] as const)(
-      "speaks each answer in full and in order (%s)",
-      async (mode) => {
-        const fixture = await createSteered("forced");
-        fixture.reply("Before the follow-up");
+    it.each([
+      "online",
+      "reconnecting",
+      "resumed mid-answer",
+      "untouched resumed",
+      "resumed exact-response",
+      "refused",
+    ] as const)("speaks each answer in full and in order (%s)", async (mode) => {
+      const fixture = await createSteered("forced");
+      fixture.reply("Before the follow-up");
+      if (mode === "untouched resumed") {
+        await fixture.checking();
+      } else {
         fixture.followUp();
-        fixture.reply("Checking");
-        if (mode === "reconnecting") {
-          fixture.bridge.isConnected.mockReturnValue(false);
-        }
-        if (mode === "resumed mid-answer") {
-          fixture.loseSpeech();
-          fixture.request?.onReady?.();
-        }
-        if (mode === "refused") {
-          const send = fixture.sendUserMessage.getMockImplementation()!;
-          fixture.sendUserMessage.mockImplementation((text: string) => {
-            if (text.includes("forty-two")) {
-              throw new Error("send rejected");
-            }
-            send(text);
-          });
-        }
-        fixture.reply("forty-two");
-        await fixture.finalAnswer();
-        await fixture.finishSpeaking();
-        if (mode === "reconnecting") {
-          fixture.bridge.isConnected.mockReturnValue(true);
-          fixture.request?.onReady?.();
-        }
-        await fixture.finishSpeaking();
-        await fixture.finishSpeaking();
-        expect(fixture.cutOff).toEqual([]);
-        expect(fixture.spoken).toEqual([
-          ...(mode === "resumed mid-answer" ? [] : ["Checking"]),
-          ...(mode === "refused" ? [] : ["forty-two"]),
-          "Original done",
-        ]);
-        expect(fixture.eventsOf("error")).toHaveLength(mode === "refused" ? 1 : 0);
-        expect(fixture.bridge.close).not.toHaveBeenCalled();
-      },
-    );
+      }
+      fixture.reply("Checking");
+      if (mode === "resumed exact-response") {
+        providerEvent(fixture.request, "response.created", { responseId: "response-a" });
+      }
+      if (mode === "reconnecting") {
+        fixture.bridge.isConnected.mockReturnValue(false);
+      }
+      if (mode === "resumed mid-answer" || mode === "untouched resumed") {
+        fixture.loseSpeech();
+        fixture.request?.onReady?.();
+      }
+      if (mode === "refused") {
+        const send = fixture.sendUserMessage.getMockImplementation()!;
+        fixture.sendUserMessage.mockImplementation((text: string) => {
+          if (text.includes("forty-two")) {
+            throw new Error("send rejected");
+          }
+          send(text);
+        });
+      }
+      fixture.reply("forty-two");
+      await fixture.finalAnswer();
+      if (mode === "resumed exact-response") {
+        fixture.loseSpeech();
+        fixture.request?.onReady?.();
+        providerEvent(fixture.request, "response.created", { responseId: "response-b" });
+      }
+      await fixture.finishSpeaking(
+        "completed",
+        mode === "resumed exact-response" ? "response-b" : undefined,
+      );
+      if (mode === "reconnecting") {
+        fixture.bridge.isConnected.mockReturnValue(true);
+        fixture.request?.onReady?.();
+      }
+      if (mode === "resumed exact-response") {
+        providerEvent(fixture.request, "response.created", { responseId: "response-c" });
+      }
+      await fixture.finishSpeaking(
+        "completed",
+        mode === "resumed exact-response" ? "response-c" : undefined,
+      );
+      await fixture.finishSpeaking();
+      expect(fixture.cutOff).toEqual([]);
+      expect(fixture.spoken).toEqual([
+        ...(mode === "resumed mid-answer" ||
+        mode === "resumed exact-response" ||
+        mode === "untouched resumed"
+          ? []
+          : ["Checking"]),
+        ...(mode === "refused" || mode === "untouched resumed" ? [] : ["forty-two"]),
+        "Original done",
+      ]);
+      expect(fixture.eventsOf("error")).toHaveLength(mode === "refused" ? 1 : 0);
+      expect(fixture.bridge.close).not.toHaveBeenCalled();
+    });
 
     it.each([
       { start: "forced", cancel: "user", interrupted: false },
       { start: "native", cancel: "user", interrupted: false },
+      { start: "forced", cancel: "source", interrupted: false },
       { start: "forced", cancel: "provider", interrupted: false },
       { start: "forced", cancel: "provider", interrupted: true },
     ] as const)(
@@ -1753,7 +1788,12 @@ describe("talk realtime gateway relay", () => {
           }
           providerEvent(fixture.request, "tool.call.cancelled", { itemId: "matched" });
         }
-        const cancelled = cancel === "user" ? fixture.cancel("user") : undefined;
+        const cancelled =
+          cancel === "user"
+            ? fixture.cancel("user")
+            : cancel === "source"
+              ? fixture.abortController.abort("client steering cancelled the run")
+              : undefined;
         await fixture.finishSpeaking(cancel === "user" || interrupted ? "cancelled" : "completed");
         await cancelled;
         fixture.reply("Too late");
