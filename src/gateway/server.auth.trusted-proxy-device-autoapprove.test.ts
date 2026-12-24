@@ -734,6 +734,7 @@ describe("trusted-proxy operator device auto-approval", () => {
 test.each(["now", "by an earlier version"])(
   "saves an automation from a browser paired with a one-time link %s",
   async (pairedBy) => {
+    onTestFinished(closeSharedProxyGateway);
     await writeGatewayAuthConfig({ mode: "trusted-proxy" });
     const port = await sharedProxyPort();
     const identityPath = deviceIdentityPath("link-automation");
@@ -793,6 +794,17 @@ test.each(["now", "by an earlier version"])(
         device: { deviceId },
       });
     });
+    await closeSharedProxyGateway();
+    await writeGatewayAuthConfig({
+      mode: "trusted-proxy",
+      allowUsers: ["operator@example.com", "added@example.com"],
+    });
+    await withBrowserWs(await sharedProxyPort(port), trustedProxyHeaders(), async (ws) => {
+      expect(await connect(ws, {})).toMatchObject({ ok: true });
+    });
+    const renewed = (await getPairedDevice(deviceId))?.tokens?.operator;
+    expect(renewed?.token).toBe(token.token);
+    expect(renewed?.person?.authPolicy.authMethod).toBe("trusted-proxy");
   },
 );
 
