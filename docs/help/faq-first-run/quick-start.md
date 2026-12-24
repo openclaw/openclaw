@@ -34,7 +34,7 @@ where to run the Gateway see
     From source (contributors/dev):
 
     ```bash
-    git clone https://github.com/openclaw/openclaw.git
+    git clone --single-branch --filter=blob:none https://github.com/openclaw/openclaw.git
     cd openclaw
     pnpm install
     pnpm build

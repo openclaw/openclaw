@@ -202,11 +202,12 @@ The guard allows routine collaboration, including project names, code, logs, and
 ```text
 /reef review list
 /reef review approve <digest>
+/reef review deny <digest>
 ```
 
 - An approved inbound message is delivered within about 30 seconds, after a final guard check. A denial returns a rejection receipt. Later messages are not held up.
-- Parked outbound sends stay local. After approval, use the `message` tool or `openclaw message send` to resend the identical message to the same friend, with the same thread and quoted message. The approval applies once, and the final guard check still runs.
-- After re-pairing or updating, you may need to approve a new review for an older held message. Updates keep your friendships and chat history.
+- When you approve an outgoing message, Reef checks it again and sends it once to the same friend, with the original thread and quote. Denying it stops the send.
+- If the message is over 30 days old, is no longer available, or no longer matches the review, submit it for a new review. You may also need a new review after pairing again or updating. Updates keep your friendships and chat history.
 - A failed send can spend the approval even if Reef cannot confirm delivery. Check with your friend before approving another attempt.
 
 `guard.rules.outbound` and `guard.rules.inbound` describe in plain prose what is okay, up to 2,000 characters each. Rules can tighten decisions ("never mention project Nightjar"), allow topics that would otherwise go to review ("medical scheduling with @doc is fine"), and name friends ("@alice may see anything work-related"). They cannot override the ban on secrets or the fixed checks. Editing rules invalidates approvals still pending under the old rules.

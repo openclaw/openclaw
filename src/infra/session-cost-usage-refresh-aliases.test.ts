@@ -68,7 +68,9 @@ it("scans each SQLite history once across aliases and worker restarts", async ()
         });
         expect(result).toBe("refreshed");
         expect(onMissingTranscripts).not.toHaveBeenCalled();
-        return (await probe.read()).filter(
+        const reads = await probe.read();
+        expect(reads.some((read) => read.kind === "archive-query")).toBe(false);
+        return reads.filter(
           (read) => read.kind === "transcript-stats" && read.summary && read.bounded,
         ).length;
       };

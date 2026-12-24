@@ -1186,6 +1186,26 @@ function Get-OpenClawCommandPath {
     return $null
 }
 
+function Write-ExecutionPolicyHint {
+    $command = Get-Command openclaw -ErrorAction SilentlyContinue
+    if ($command -and $command.CommandType -eq "Alias") {
+        $command = $command.ResolvedCommand
+    }
+    if (-not $command -or $command.CommandType -ne "ExternalScript") {
+        return
+    }
+    if ((Get-ExecutionPolicy) -notin @("Restricted", "AllSigned")) {
+        return
+    }
+    if (-not (Get-Command openclaw.cmd -ErrorAction SilentlyContinue)) {
+        return
+    }
+
+    Write-Host ""
+    Write-Host "[!] Your PowerShell execution policy may block 'openclaw'." -ForegroundColor Yellow
+    Write-Host "If it does, use openclaw.cmd instead, for example: openclaw.cmd dashboard" -ForegroundColor Cyan
+}
+
 function Invoke-OpenClawCommand {
     param(
         [Parameter(ValueFromRemainingArguments = $true)]
@@ -1197,6 +1217,8 @@ function Invoke-OpenClawCommand {
         throw "openclaw command not found on PATH."
     }
 
+    # Windows PowerShell 5.1 treats redirected native stderr warnings as PowerShell errors.
+    $ErrorActionPreference = "Continue"
     & $commandPath @Arguments
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) {
@@ -2716,6 +2738,8 @@ function Main {
             Invoke-InteractiveOpenClawCommand onboard
         }
     }
+
+    Write-ExecutionPolicyHint
 
     return $true
 }

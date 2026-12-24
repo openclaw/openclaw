@@ -859,6 +859,17 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/config/sessions/session-accessor.sqlite-model-context.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["readSessionForkTurnEntries"],
+        evidence:
+          "Only session-history-read-operation.worker.ts calls this ancestor walk, for a fork whose bounded context no longer holds the turn's input.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/session-accessor.sqlite-active-events.ts",
     [
       {
@@ -1962,6 +1973,17 @@ const reviewedOperations = new Map([
         operations: ["ensureLocal"],
         evidence:
           "Dispatch in placement-lifecycle.worker.ts and the placement-turn-claims.ts claim path run in workers; placement-store.ts uses the async worker facade.",
+      },
+    ],
+  ],
+  [
+    "src/gateway/session-group-membership.read.ts",
+    [
+      {
+        tier: "W",
+        operations: ["readSessionGroupMembership"],
+        evidence:
+          "Runtime callers are session-group-catalog.kernel.ts in the shared-state worker and openclaw-state-read-handlers.ts in the read worker; other callers are tests.",
       },
     ],
   ],

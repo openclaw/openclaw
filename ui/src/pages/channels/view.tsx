@@ -620,13 +620,8 @@ function WizardDialog(props: { controls: ChannelsProps }) {
           <Show when={step()?.step.externalUrl}>
             {(url) => (
               <div class="channels-wizard__links">
-                <a
-                  class="channels-wizard__link"
-                  href={url()}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                >
-                  {t("channels.setup.openLink")}
+                <a class="btn" href={url()} target="_blank" rel="noreferrer noopener">
+                  {t("channels.setup.openChannel", { channel: label() })}
                 </a>
               </div>
             )}

@@ -5,11 +5,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, v
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import {
   NODE_WORKER_PRIVATE_COMMANDS,
+  NODE_WORKER_SANDBOX_EXEC_COMMAND,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
   NODE_WORKER_WORKSPACE_EXEC_COMMAND,
 } from "../infra/node-commands.js";
 import * as secretRegistry from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
+import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
@@ -127,6 +129,85 @@ it("keeps a claimed worker alive across invoke cancel and reconnect until runtim
 
   expect((await store.get(input.launchId))?.state).toBe("interrupted");
 });
+
+it.skipIf(process.platform === "win32")(
+  "reports a quiet command only after the Gateway has its readiness",
+  async ({ signal }) => {
+    const fixture = worker.writeNodeWorkerFixture(tempDirs.make("node-quiet-command-"));
+    fs.mkdirSync(fixture.stateDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(fixture.stateDir, 0o700);
+    const progressAcknowledged = createDeferred();
+    const spawned = vi.spyOn(getProcessSupervisor(), "spawn");
+    onTestFinished(() => spawned.mockRestore());
+    const sent: string[] = [];
+    const results = new Map<string, { ok: boolean; payloadJSON?: string }>();
+    const request: NodeHostClient["request"] = async <T>(method: string, params?: unknown) => {
+      if (method === "node.invoke.progress") {
+        const { chunk } = params as { chunk: string };
+        if (chunk) {
+          sent.push((JSON.parse(chunk) as { kind: string }).kind);
+        }
+        await progressAcknowledged.promise;
+      } else if (method === "node.invoke.result") {
+        const result = params as { id: string; ok: boolean; payloadJSON?: string };
+        results.set(result.id, result);
+        if (result.id === "quiet") {
+          sent.push("result");
+        }
+      }
+      return {} as T;
+    };
+    const prepared = await prepareNodeHostRuntime({
+      config: { nodeHost: { skills: { enabled: false }, workerRuns: { enabled: true } } },
+      env: { ...fixture.env, PATH: process.env.PATH },
+    });
+    const runtime = prepared.start({ client: { request } });
+    const invoke = (id: string, command: string, params: unknown) =>
+      runtime.invoke({ id, nodeId: "node-1", command, paramsJSON: JSON.stringify(params) });
+    const owner = {
+      gatewayNamespace: "gateway-1",
+      environmentId: "environment-1",
+      sessionId: "session-1",
+    };
+    try {
+      await invoke("prepare", NODE_WORKER_WORKSPACE_EXEC_COMMAND, {
+        ...owner,
+        generation: 1,
+        argv: ["node", "-e", ""],
+      });
+      const { workspaceDir } = JSON.parse(results.get("prepare")?.payloadJSON ?? "{}") as {
+        workspaceDir: string;
+      };
+      spawned.mockClear();
+      const quiet = invoke("quiet", NODE_WORKER_SANDBOX_EXEC_COMMAND, {
+        ...owner,
+        ownerEpoch: 1,
+        sessionKey: "agent:main:main",
+        workspaceDir,
+        cwd: workspaceDir,
+        argv: ["/bin/sh", "-c", ":"],
+        env: {},
+        stdin: "pipe-closed",
+        pty: false,
+      });
+      await vi.waitFor(() => expect(spawned).toHaveBeenCalledOnce(), { timeout: 10_000 });
+      const run = await spawned.mock.results[0]!.value;
+      await withinTest(run.wait(), signal);
+      await withinTest(run.waitForExtinction?.() ?? Promise.resolve(), signal);
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(sent).not.toContain("result");
+      progressAcknowledged.resolve();
+      await quiet;
+      expect(sent).toEqual(["ready", "result"]);
+      expect(results.get("quiet")).toMatchObject({ ok: true });
+    } finally {
+      progressAcknowledged.resolve();
+      await runtime.close();
+    }
+  },
+);
 
 describe("dedicated worker provider identity transport", () => {
   const header = "synthetic-provider-header";

@@ -375,7 +375,7 @@ const enSettings = {
       continue: "Continue",
       finish: "Finish",
       copyText: "Copy",
-      openLink: "Open link",
+      openChannel: "Open {channel}",
       viewDocs: "View docs",
       doneTitle: "Channel configured",
       doneBody: "Settings saved. The channel reloads automatically. Check its card for status.",
@@ -1853,11 +1853,13 @@ const enSettings = {
         notifications: { title: "Notifications", hint: "Show desktop alerts for agent activity." },
         accessibility: {
           title: "Accessibility",
-          hint: "Control UI elements when an action requires it.",
+          hint: "Full access lets OpenClaw click and type in your apps.",
         },
         eventPosting: {
-          title: "Event Posting",
-          hint: "Send keyboard and pointer input when a computer action requires it.",
+          title: "Mouse and keyboard control",
+          hint: "After you grant full Accessibility access, quit and reopen OpenClaw.",
+          limitedHint:
+            "OpenClaw can click in approved apps. Typing requires full Accessibility access.",
         },
         screenRecording: {
           title: "Screen Recording",
@@ -2323,6 +2325,9 @@ const enSettings = {
         "Enter a CSS width such as 960px, 82%, min(1280px, 82%), or calc(100% - 2rem).",
       showTaskProgress: "Show task progress cards",
       showTaskProgressHint: "Show task progress in chat Details and embedded composers.",
+      githubLinks: "Open GitHub links in",
+      githubReader: "OpenClaw reader",
+      githubWebsite: "GitHub",
       openLinksExternally: "Open links outside OpenClaw",
       openLinksExternallyHint: "Use your browser instead of the OpenClaw built-in browser.",
       collapseTaskProgress: "Collapse task progress by default on desktop",

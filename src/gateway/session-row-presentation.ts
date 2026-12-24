@@ -613,7 +613,12 @@ export function prepareProjectedSessionPresentation(
               entryFilter ? canReadLinkedEntry : undefined,
               admitted,
               activeChild,
-              true,
+              (link, id) =>
+                !executionAncestors ||
+                !link.agentId ||
+                !link.storePath ||
+                executionAncestors.has(id) ||
+                isExecutionCandidate(link),
             ).active
           : subagentDescendants(record, Boolean(links?.length), admitted).active;
         temporal = runState(record.key, record.materialized.source, visible);
