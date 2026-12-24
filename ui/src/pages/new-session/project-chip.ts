@@ -6,7 +6,7 @@ import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
 import { projectSearch } from "../../lib/project-search.ts";
-import { isAbsolutePath } from "./path.ts";
+import { isAbsolutePath, sameAbsolutePath } from "./path.ts";
 
 registerNewSessionSetupEnglish();
 
@@ -67,24 +67,39 @@ export function resolveProjectChip(params: {
             : pathDisplayName(params.workspace) || t("newSession.folderPlaceholder"),
     search,
     recentItems(compare) {
-      const places = params.recents.filter((row) => row.kind !== "project");
-      let workspace = places.find(
-        (row) => row.kind === "folder" && row.folder === params.workspace,
-      );
-      if (params.workspace && !workspace) {
-        workspace = {
-          kind: "folder",
-          folder: params.workspace,
-          displayName: pathDisplayName(params.workspace),
-        };
+      const places: RecentPlace[] = [];
+      const workspace = params.workspace
+        ? {
+            kind: "folder" as const,
+            folder: params.workspace,
+            displayName: pathDisplayName(params.workspace),
+          }
+        : undefined;
+      let included = false;
+      for (const row of params.recents) {
+        if (row.kind === "project") {
+          continue;
+        }
+        if (workspace && row.kind === "folder" && sameAbsolutePath(row.folder, workspace.folder)) {
+          if (!included) {
+            places.push(workspace);
+            included = true;
+          }
+        } else {
+          places.push(row);
+        }
+      }
+      if (workspace && !included) {
         places.unshift(workspace);
       }
       if (compare) {
         places.sort(compare);
       }
       if (query) {
-        return places.filter((row) =>
-          search.matches(row.displayName, row.kind === "folder" ? row.folder : row.url),
+        return places.filter(
+          (row) =>
+            search.matches(row.displayName, row.kind === "folder" ? row.folder : row.url) ||
+            (row === workspace && sameAbsolutePath(query, workspace.folder)),
         );
       }
       const preview = places.slice(0, 5);

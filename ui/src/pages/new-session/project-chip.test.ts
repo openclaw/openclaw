@@ -47,6 +47,24 @@ describe("What chip state", () => {
     expect(state.recentItems()).toMatchObject([{ kind: "folder", folder: workspace }]);
   });
 
+  it("keeps one workspace in its recent position across equivalent paths", () => {
+    const workspace = "C:\\Work\\Console";
+    const folder = { kind: "folder" as const, folder: "C:/work/app", displayName: "app" };
+    const alias = "c:/work/console/";
+    const params = {
+      folder: workspace,
+      workspace,
+      selectedRemoteProject: null,
+      recents: [folder, { ...folder, folder: alias, displayName: "console" }],
+    };
+    const row = { kind: "folder", folder: workspace, displayName: "Console" };
+    expect(resolveProjectChip({ ...params, projectQuery: "work" }).recentItems()).toEqual([
+      folder,
+      row,
+    ]);
+    expect(resolveProjectChip({ ...params, projectQuery: alias }).recentItems()).toEqual([row]);
+  });
+
   it("omits project recents already shown in the project list", () => {
     const folderRecent = {
       kind: "folder" as const,

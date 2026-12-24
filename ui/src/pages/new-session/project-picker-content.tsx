@@ -308,8 +308,12 @@ export function ProjectPickerContent(props: ProjectChipProps) {
   const localProjects = createMemo(() =>
     search().needle ? sortedProjects().filter(search().matchesProject) : sortedProjects(),
   );
+  const checkoutDetail = (project: ProjectRecord) =>
+    search().matches(project.displayName, project.repositoryIdentity)
+      ? project.repositoryIdentity
+      : project.repoRoot;
   const checkoutSuffixes = createMemo(() =>
-    disambiguate(localProjects(), (p) => JSON.stringify([p.displayName, p.repositoryIdentity]), [
+    disambiguate(localProjects(), (p) => JSON.stringify([p.displayName, checkoutDetail(p)]), [
       (p) => p.repoRoot,
       (p) => p.id,
     ]),
@@ -610,12 +614,14 @@ export function ProjectPickerContent(props: ProjectChipProps) {
                 >
                   {(project, index) => {
                     const subtitle = () => {
-                      const identity = project().repositoryIdentity;
-                      if (!search().matches(project().displayName, identity)) {
-                        return project().repoRoot;
-                      }
+                      const detail = checkoutDetail(project());
                       const suffix = checkoutSuffixes()[index()];
-                      return identity && suffix ? `${identity} · ${suffix}` : (identity ?? suffix);
+                      if (!detail || !suffix) {
+                        return detail ?? suffix;
+                      }
+                      return detail === project().repoRoot
+                        ? `${suffix} · ${detail}`
+                        : `${detail} · ${suffix}`;
                     };
                     const icon = (
                       <ProjectRowIcon context={props.params.context} projectId={project().id} />

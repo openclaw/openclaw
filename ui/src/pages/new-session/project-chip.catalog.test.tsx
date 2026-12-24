@@ -309,6 +309,28 @@ it("sorts without dropping the search or changing the selected project", async (
   }
 });
 
+it("distinguishes same-root workspaces when only their path matches", async () => {
+  const fixture = createRepositoryFixture();
+  const projects = ["main", "work"].map((agentId) => ({
+    id: `workspace:${agentId}`,
+    agentId,
+    displayName: "beacon",
+    repoRoot: "/work/studio/beacon",
+    source: "workspace" as const,
+  }));
+  fixture.request.mockResolvedValue({ projects });
+  prepareCatalog(fixture, true);
+  const view = mountCatalog(fixture);
+  await waitForSolid(() => expect(view.getByText("workspace:main")).not.toBeNull());
+  const input = view.getByRole<HTMLInputElement>("searchbox");
+  input.value = "/work/studio";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  expect(view.getByText("workspace:main · /work/studio/beacon")).not.toBeNull();
+  view.getByRole("button", { name: /workspace:work · \/work\/studio\/beacon/ }).click();
+  expect(fixture.browser.projectId).toBe("workspace:work");
+});
+
 it("distinguishes saved checkouts of the same repository when selecting a project", async () => {
   const fixture = createRepositoryFixture();
   const { browser, request } = fixture;
