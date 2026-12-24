@@ -771,7 +771,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
 
     private(set) var openclawAutomation: Automation?
     public internal(set) var model: String?
-    /// Which provider and served model answered, as the Gateway recorded them (web isRecordedOpenAIModel).
+    /// Which provider and served model answered, as the Gateway recorded them.
     var provider: String?
     var responseModel: String?
     private(set) var modelFallback: ChatModelFallback?

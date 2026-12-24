@@ -33,7 +33,7 @@ struct ChatInlineNarrationRegressionTests {
 
     private static func project(_ messages: [OpenClawChatMessage]) -> [ChatTranscriptRow] {
         ChatTranscriptRow.collapseCompletedWork(
-            ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: messages).answeredByOpenAI()),
+            ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: messages).withFixtureAuthor()),
             runWorking: false)
     }
 

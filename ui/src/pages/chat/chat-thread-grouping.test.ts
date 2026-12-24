@@ -504,12 +504,12 @@ it.each([true, false])(
   },
 );
 
-it.each<[string, object, boolean, boolean?]>([
+it.each<[string, object, boolean, boolean?, boolean?]>([
   ["settled terminal", {}, true],
   ["explicit commentary", { phase: "commentary" }, false],
-  ["interrupted text", { openclawAbort: { aborted: true } }, true],
+  ["interrupted text", { openclawAbort: { aborted: true } }, true, false, true],
   ["legacy unphased reply", {}, true, true],
-])("preserves %s through history reload", (_name, extra, preserved, legacy) => {
+])("preserves %s through history reload", (_name, extra, preserved, legacy, failedRun) => {
   const run = { runId: "completed-run" };
   const messages = [
     nativeMessage("user", "Inspect the file", 1, run),
@@ -529,7 +529,11 @@ it.each<[string, object, boolean, boolean?]>([
       stopReason: "stop",
     }),
   ];
-  expectHistory(messages, preserved ? [0, 2, 3] : [0, 3], preserved ? [1] : [1, 2]);
+  expectHistory(
+    messages,
+    preserved ? [0, 2, 3] : [0, 3],
+    failedRun ? [] : preserved ? [1] : [1, 2],
+  );
 });
 it.each<[string, boolean, number[], number[]]>([
   ["final_answer", false, [0, 1, 2], []],
