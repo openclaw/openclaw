@@ -11,9 +11,12 @@ import {
   readSessionSqliteMigrationManifest,
 } from "../infra/session-sqlite-migration-manifest.js";
 import { installSqliteFtsTokenizerMismatch } from "../infra/sqlite-index-corruption.test-support.js";
+import { SqliteSnapshotCleanupError } from "../infra/sqlite-lifecycle-errors.js";
 import { inspectScopedMigrationSnapshot } from "../infra/sqlite-migration-scoped-snapshot.js";
+import * as snapshotSource from "../infra/sqlite-snapshot-source.js";
 import * as sqliteSnapshot from "../infra/sqlite-snapshot.js";
 import { AGENT_FTS_SCHEMAS } from "../state/openclaw-agent-fts-schema.js";
+import * as sessionWindowRepair from "../state/openclaw-agent-session-window-repair.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import * as stateFastPath from "../state/openclaw-state-db-fast-path.js";
 import * as schemaScope from "../state/schema-migration-backup-scope.js";
@@ -311,7 +314,13 @@ describe("Doctor table-scoped migration backup selection", () => {
   `);
   }
 
-  function backup(scoped = true, pending = [fixture.agent], paths = pending) {
+  function backup(
+    scoped = true,
+    pending = [fixture.agent],
+    paths = pending,
+    options: Partial<Parameters<typeof capture>[0]> & { supportedVersion?: number } = {},
+  ) {
+    const { supportedVersion = 27, ...overrides } = options;
     return capture({
       env: fixture.env,
       pendingDatabasePaths: pending,
@@ -321,8 +330,9 @@ describe("Doctor table-scoped migration backup selection", () => {
         kind: "agent",
         path: pathname,
         foundVersion: 26,
-        supportedVersion: 27,
+        supportedVersion,
       })),
+      ...overrides,
     });
   }
 
@@ -529,6 +539,15 @@ describe("Doctor table-scoped migration backup selection", () => {
     fs.copyFileSync(`${crashed}${sidecar}`, `${databasePath}${sidecar}`);
   }
 
+  function liveFamily(databasePath: string) {
+    const directory = path.dirname(databasePath);
+    const name = path.basename(databasePath);
+    return fs
+      .readdirSync(directory)
+      .filter((entry) => entry === name || entry.startsWith(`${name}-`))
+      .map((entry) => [entry, fs.readFileSync(path.join(directory, entry))]);
+  }
+
   it.each([
     ["agent", "-wal", "committed in the WAL"],
     ["agent", "-journal", "before migration"],
@@ -539,15 +558,7 @@ describe("Doctor table-scoped migration backup selection", () => {
     async (store, sidecar, committed) => {
       const databasePath = fixture[store];
       leaveUnappliedSidecar(databasePath, sidecar);
-      const live = () => {
-        const directory = path.dirname(databasePath);
-        const name = path.basename(databasePath);
-        return fs
-          .readdirSync(directory)
-          .filter((entry) => entry === name || entry.startsWith(`${name}-`))
-          .map((entry) => [entry, fs.readFileSync(path.join(directory, entry))]);
-      };
-      const before = live();
+      const before = liveFamily(databasePath);
       expect(before.map(([entry]) => entry)).toEqual([
         path.basename(databasePath),
         `${path.basename(databasePath)}${sidecar}`,
@@ -556,7 +567,7 @@ describe("Doctor table-scoped migration backup selection", () => {
       const result = await backup(true, [databasePath]);
 
       expect(result.warnings).toEqual([]);
-      expect(live()).toEqual(before);
+      expect(liveFamily(databasePath)).toEqual(before);
       const archives = listBackups(databasePath);
       expect(archives).toHaveLength(1);
       expect(archives[0]).toMatch(/\.scoped\.bak$/u);
@@ -572,6 +583,69 @@ describe("Doctor table-scoped migration backup selection", () => {
       using restored = new DatabaseSync(databasePath, { readOnly: true });
       expect(restored.prepare("SELECT value FROM small").get()?.value).toBe(committed);
       expect(restored.prepare("PRAGMA user_version").get()?.user_version).toBe(26);
+    },
+  );
+
+  it.each(["-wal", "-journal"] as const)(
+    "looks for orphan windows in a crashed store (%s) without touching it",
+    async (sidecar) => {
+      {
+        using database = new DatabaseSync(fixture.agent);
+        database.exec(`
+          CREATE TABLE session_nodes (session_key TEXT PRIMARY KEY) STRICT;
+          CREATE TABLE session_windows (session_id TEXT, session_key TEXT) STRICT;
+          INSERT INTO session_nodes VALUES ('kept');
+          INSERT INTO session_windows VALUES ('kept', 'kept');
+        `);
+      }
+      leaveUnappliedSidecar(fixture.agent, sidecar);
+      const before = liveFamily(fixture.agent);
+      const probe = vi.spyOn(sessionWindowRepair, "hasSessionWindowOrphans");
+
+      const result = await backup(true, [fixture.agent], [fixture.agent], {
+        supportedVersion: 29,
+        agentDatabaseTargets: [
+          {
+            agentId: "main",
+            path: fixture.agent,
+            realPath: fixture.agent,
+            source: "configured",
+          },
+        ],
+      });
+
+      expect(probe.mock.results).toEqual([{ type: "return", value: false }]);
+      expect(result).toMatchObject({ warnings: [] });
+      expect(liveFamily(fixture.agent)).toEqual(before);
+      expect(listBackups(fixture.agent)).toHaveLength(1);
+    },
+  );
+
+  it.each(["returns false", "throws"])(
+    "fails when the private copy of a crashed store stays behind (cleanup %s)",
+    async (outcome) => {
+      leaveUnappliedSidecar(fixture.agent, "-wal");
+      const prepare = snapshotSource.prepareSqliteReadOnlyLocation;
+      vi.spyOn(snapshotSource, "prepareSqliteReadOnlyLocation").mockImplementation(
+        async (pathname, options) => {
+          const copy = await prepare(pathname, options);
+          if (pathname !== fixture.agent) {
+            return copy;
+          }
+          return {
+            ...copy,
+            cleanupAsync: async () => {
+              await copy.cleanupAsync();
+              if (outcome === "throws") {
+                throw new SqliteSnapshotCleanupError("copy is busy");
+              }
+              return false;
+            },
+          };
+        },
+      );
+
+      await expect(backup()).rejects.toThrow(SqliteSnapshotCleanupError);
     },
   );
 

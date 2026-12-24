@@ -29,6 +29,10 @@ import {
   type SqliteIntegrityCheckOptions,
 } from "../infra/sqlite-integrity.js";
 import {
+  SqliteSnapshotCleanupError,
+  throwSqliteLifecycleErrors,
+} from "../infra/sqlite-lifecycle-errors.js";
+import {
   createScopedMigrationSnapshot,
   createScopedMigrationSnapshotSync,
   inspectScopedMigrationSnapshot,
@@ -339,28 +343,12 @@ export async function backupDoctorMigrationDatabases(params: {
       integrityChecks,
     });
   };
-  const backup = async () => {
-    const prepared = new Map<string, Awaited<ReturnType<typeof prepareSqliteReadOnlyLocation>>>();
-    try {
-      return await backupWith(async (pathname) => {
-        if (!prepared.has(pathname) && hasUnappliedSqliteSidecar(pathname)) {
-          prepared.set(
-            pathname,
-            await prepareSqliteReadOnlyLocation(pathname, { preserveSourceArtifacts: true }),
-          );
-        }
-        return prepared.get(pathname)?.location ?? pathname;
-      });
-    } finally {
-      for (const location of prepared.values()) {
-        await location.cleanupAsync();
-      }
-    }
-  };
+  const backup = () => withPreservedReadLocations(backupWith);
   // Backup verification checks the foreign keys a migration validates, so the migration's orphan
   // window repair runs first. A quarantined store stays untouched until checked Doctor recovery.
-  const orphanTargets = (params.check ? [] : (params.agentDatabaseTargets ?? [])).filter(
-    (target) => {
+  const orphanTargets = await withPreservedReadLocations(async (resolveReadLocation) => {
+    const targets: AgentDatabaseMigrationTarget[] = [];
+    for (const target of params.check ? [] : (params.agentDatabaseTargets ?? [])) {
       const migration = params.pendingMigrations?.find((entry) => entry.path === target.path);
       if (
         migration?.kind !== "agent" ||
@@ -373,12 +361,17 @@ export async function backupDoctorMigrationDatabases(params: {
           fresh: true,
         })
       ) {
-        return false;
+        continue;
       }
-      using database = openNodeSqliteDatabase(target.path, { readOnly: true });
-      return hasSessionWindowOrphans(database);
-    },
-  );
+      using database = openNodeSqliteDatabase(await resolveReadLocation(target.path), {
+        readOnly: true,
+      });
+      if (hasSessionWindowOrphans(database)) {
+        targets.push(target);
+      }
+    }
+    return targets;
+  });
   const orphanChanges =
     orphanTargets.length > 0
       ? await (
@@ -394,13 +387,13 @@ export async function backupDoctorMigrationDatabases(params: {
     result = await backup();
     result.changes = [...orphanChanges, ...result.changes];
   } catch (error) {
+    const causes = collectNestedErrorCandidates(error);
     if (
       error instanceof DoctorMaintenanceRefusalError ||
       !params.check ||
       !params.agentDatabaseTargets?.length ||
-      !collectNestedErrorCandidates(error).some(
-        (cause) => cause instanceof Error && isTerminalSqliteIntegrityError(cause),
-      )
+      causes.some((cause) => cause instanceof SqliteSnapshotCleanupError) ||
+      !causes.some((cause) => cause instanceof Error && isTerminalSqliteIntegrityError(cause))
     ) {
       throw error;
     }
@@ -436,6 +429,52 @@ function hasUnappliedSqliteSidecar(pathname: string): boolean {
   return ["-journal", "-wal"].some(
     (suffix) => (statSync(`${pathname}${suffix}`, { throwIfNoEntry: false })?.size ?? 0) > 0,
   );
+}
+
+/** Reads a crash-left database from a private copy, which must be gone before this returns. */
+async function withPreservedReadLocations<T>(
+  read: (resolveReadLocation: (pathname: string) => Promise<string>) => Promise<T>,
+): Promise<T> {
+  const prepared = new Map<string, Awaited<ReturnType<typeof prepareSqliteReadOnlyLocation>>>();
+  let failed: { cause: unknown } | undefined;
+  try {
+    return await read(async (pathname) => {
+      if (!prepared.has(pathname) && hasUnappliedSqliteSidecar(pathname)) {
+        prepared.set(
+          pathname,
+          await prepareSqliteReadOnlyLocation(pathname, {
+            preserveSourceArtifacts: true,
+            requireCleanup: true,
+          }),
+        );
+      }
+      return prepared.get(pathname)?.location ?? pathname;
+    });
+  } catch (cause) {
+    failed = { cause };
+    throw cause;
+  } finally {
+    const errors: unknown[] = [];
+    for (const [pathname, copy] of prepared) {
+      try {
+        if (!(await copy.cleanupAsync())) {
+          errors.push(
+            new SqliteSnapshotCleanupError(
+              `Doctor could not remove its private copy of ${pathname}: ${copy.location}`,
+            ),
+          );
+        }
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length > 0) {
+      throwSqliteLifecycleErrors(
+        failed ? [failed.cause, ...errors] : errors,
+        "Doctor migration backup and private copy cleanup failed",
+      );
+    }
+  }
 }
 
 export async function backupDoctorSqliteDatabases(params: {
