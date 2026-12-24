@@ -71,7 +71,9 @@ describe("direct embedded retry lifecycle", () => {
       onContextEngineTurnCandidate: vi.fn(),
     });
     expect(
-      mockedRunEmbeddedAttempt.mock.calls.map(([attempt]) => attempt.preserveActiveTurn),
+      mockedRunEmbeddedAttempt.mock.calls.map(([attempt]) =>
+        "preserveActiveTurn" in attempt ? attempt.preserveActiveTurn : undefined,
+      ),
     ).toEqual([undefined, true, true]);
   });
 
