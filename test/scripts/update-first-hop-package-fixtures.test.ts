@@ -777,3 +777,36 @@ it.skipIf(process.platform === "win32")(
     assert.equal(check(undefined, [], "1").status, 0);
   },
 );
+
+it.skipIf(process.platform === "win32")(
+  "reuses the second hop expectation but rechecks the installed build after refusal",
+  () => {
+    const root = tempDirs.make("openclaw-first-hop-refusal-");
+    const source = fs.readFileSync(
+      "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
+      "utf8",
+    );
+    const check = source.slice(
+      source.indexOf("assert_installed_build()"),
+      source.indexOf("setup_lane()"),
+    );
+    execFileSync(
+      "bash",
+      [
+        "-ec",
+        `${check}
+      package_root() { echo package; }
+      mkdir -p package/dist
+      echo future >package/dist/build-info.json
+      tar -czf future.tgz package
+      assert_installed_build future.tgz second
+      tar() { exit 2; }
+      assert_installed_build future.tgz refused second.expected
+      echo changed >package/dist/build-info.json
+      if assert_installed_build future.tgz changed second.expected 2>/dev/null; then exit 3; fi
+    `,
+      ],
+      { cwd: root },
+    );
+  },
+);
