@@ -365,32 +365,40 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           context.assertInvocationCurrent();
           stalledPhase = "capturing review changes in the sandbox helper";
           const settings = helperArgs(params);
-          helperRun = nativeGuest
-            ? sandbox.run({
-                argv: [helper, "guest", "run", directory, ...settings],
-                signal: callerSignal,
-                maxOutputBytes: MAX_REPORT_BYTES,
-              })
-            : python(
+          const captureArgs = nativeGuest
+            ? [helper, "guest", "run", directory, ...settings]
+            : [
+                PYTHON,
+                "-I",
+                "-c",
                 runReview,
-                [
-                  skillRoot,
-                  helper,
-                  directory,
-                  "--engine",
-                  "openclaw",
-                  "--native-handoff",
-                  `${directory}/handoff`,
-                  "--json-output",
-                  `${directory}/report.json`,
-                  "--status-output",
-                  `${directory}/status.json`,
-                  ...settings,
-                ],
-                callerSignal,
-                undefined,
-                MAX_REPORT_BYTES,
-              );
+                skillRoot,
+                helper,
+                directory,
+                "--engine",
+                "openclaw",
+                "--native-handoff",
+                `${directory}/handoff`,
+                "--json-output",
+                `${directory}/report.json`,
+                "--status-output",
+                `${directory}/status.json`,
+                ...settings,
+              ];
+          // Writable Docker workspaces put TMPDIR inside the reviewed checkout.
+          // The producer creates its own 0700 operation directory before capture.
+          helperRun = sandbox.run({
+            argv: [
+              "/bin/sh",
+              "-c",
+              'export TMPDIR="$1" TMP="$1" TEMP="$1"; shift; exec "$@"',
+              "autoreview-capture",
+              directory,
+              ...captureArgs,
+            ],
+            signal: callerSignal,
+            maxOutputBytes: MAX_REPORT_BYTES,
+          });
           void helperRun.then(
             () => {
               helperSettled.abort();

@@ -106,8 +106,17 @@ beforeEach(() => {
     sandbox: {
       workspaceDir: "/guest/current-repo",
       installedSkillRoots: { autoreview: "/protected/autoreview" },
-      async run({ argv, input, signal }) {
-        if (argv[0] === "/bin/sh") {
+      async run({ argv: commandArgs, input, signal }) {
+        let argv = commandArgs;
+        if (argv[3] === "autoreview-capture") {
+          expect(argv.slice(0, 3)).toEqual([
+            "/bin/sh",
+            "-c",
+            'export TMPDIR="$1" TMP="$1" TEMP="$1"; shift; exec "$@"',
+          ]);
+          expect(argv.slice(5)).toContain(argv[4]);
+          argv = argv.slice(5);
+        } else if (argv[0] === "/bin/sh") {
           return { code: guestKind === "invalid" ? 1 : 0, stdout: guestKind, stderr: "" };
         }
         guestCommands.push([...argv]);
