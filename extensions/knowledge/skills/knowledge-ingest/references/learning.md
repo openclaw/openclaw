@@ -120,7 +120,8 @@ owner's time zone).
    Reuse the text and kind of a saved outcome. Skip other duplicates.
    Skip unread, missing or empty histories without advancing their checkpoints.
    Never use listing activity as a message timestamp.
-   The batch saves lessons, replacements and checkpoint together. Recover any
+   Corrections and the checkpoint publish together. If a lesson fails validation,
+   check which independent lessons were saved before retrying. Recover any
    uncertain receipt before moving on.
 5. A published receipt has a `checkpoint` item and one `lesson…` item per new
    claim. An `alreadyPublished` result returns the original receipt for the

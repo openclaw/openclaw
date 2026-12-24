@@ -1807,7 +1807,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
     attribution: "user",
     excerpt: old,
     items: [
-      { kind: "decision", text: "The team chose acrylic." },
+      { kind: "decision", text: "The team chose acrylic.", about: "Museum signs" },
       { kind: "decision", text: "We picked acrylic." },
       { kind: "commitment", text: promiseText, due_at: "2027-05-15" },
     ],
@@ -1958,6 +1958,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
   };
   expect(pub).toMatchObject({ state: "published", through: 1003 });
   const replacement = pub.items.find((i) => i.key === "lesson0")!;
+  expect((await f.detail(replacement.id)).metadata.subject_hint).toBe("Museum signs");
   for (const copy of copies) {
     expect(await f.detail(copy.id)).toMatchObject({
       lifecycle: "superseded",

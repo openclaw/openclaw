@@ -406,9 +406,22 @@ export class StorageConversations extends StorageIngestion {
           if (duplicate && !pending) {
             return [];
           }
-          return [
-            { id, pending, lesson: input.lessons[n]!, item: duplicate ? undefined : item, n },
-          ];
+          let lesson = input.lessons[n]!;
+          if (!lesson.about && !duplicate && plannedCorrections.length) {
+            const hints = new Set<string>();
+            for (const { by, target } of plannedCorrections) {
+              if (by === "@lesson" + n) {
+                const old = data.records.find((record) => record.id === target.id);
+                if (old?.metadata.subject_hint) {
+                  hints.add(old.metadata.subject_hint);
+                }
+              }
+            }
+            if (hints.size === 1) {
+              lesson = { ...lesson, about: [...hints][0]! };
+            }
+          }
+          return [{ id, pending, lesson, item: duplicate ? undefined : item, n }];
         });
         return {
           parts: checkpointParts(data, withdrawn),
