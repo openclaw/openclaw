@@ -55,21 +55,16 @@ function fixture() {
   const tokenProvider = { getAccessToken: vi.fn(async () => "graph-token") };
   const requests: string[] = [];
   let membershipType = "standard";
+  let filesFolder: Record<string, unknown> = {
+    id: "channel-root",
+    parentReference: { driveId: "b!channel-drive" },
+  };
   const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     requests.push(url);
     expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer graph-token");
     if (url.includes("/filesFolder")) {
-      return Response.json({ parentReference: { driveId: "b!channel-drive" } });
-    }
-    if (url.includes("/drives/")) {
-      return Response.json({
-        sharePointIds: {
-          siteId: "channel-site-collection",
-          siteUrl: "https://contoso.sharepoint.com/sites/team-private",
-          webId: "channel-web",
-        },
-      });
+      return Response.json(filesFolder);
     }
     if (url.includes("/channels/")) {
       return Response.json({ membershipType });
@@ -102,6 +97,9 @@ function fixture() {
     requests,
     setMembership: (value: string) => {
       membershipType = value;
+    },
+    setFilesFolder: (value: Record<string, unknown>) => {
+      filesFolder = value;
     },
   };
 }
@@ -202,24 +200,38 @@ describe.each(["proactive", "reply"])("%s channel file sends", (lane) => {
     expect(f.activities).toEqual([]);
   });
 
-  it("uploads private/shared channel files to the channel site without an organization link", async () => {
+  it("uploads private/shared channel files to the channel drive without an organization link", async () => {
+    const drive = "https://graph.microsoft.com/v1.0/drives/b!channel-drive";
     for (const membership of ["private", "shared"]) {
       const f = fixture();
       f.setMembership(membership);
       await sendFile(lane, f);
-      expect(f.requests.some((url) => url.includes("/groups/"))).toBe(false);
-      expect(f.requests.some((url) => url.includes("createLink"))).toBe(false);
-      expect(
-        f.requests.some((url) =>
-          url.includes(
-            "/sites/contoso.sharepoint.com,channel-site-collection,channel-web/drive/root:",
-          ),
-        ),
-      ).toBe(true);
+      expect(f.requests.slice(1)).toEqual([
+        "https://graph.microsoft.com/v1.0/teams/group-a/channels/19%3Achannel-a%40thread.tacv2/filesFolder",
+        `${drive}/root:/OpenClawShared/report.txt:/content?@microsoft.graph.conflictBehavior=rename`,
+        `${drive}/items/item-a?$select=eTag,webDavUrl,name`,
+      ]);
       expect(f.activities).toHaveLength(1);
       await sendFile(lane, f);
       expect(f.requests.filter((url) => url.includes("/filesFolder"))).toHaveLength(1);
+      expect(
+        f.requests.some((url) => /\/groups\/|\/sites\/|createLink|sharePointIds/.test(url)),
+      ).toBe(false);
     }
+  });
+
+  it.each([
+    ["id", { parentReference: { driveId: "b!channel-drive" } }],
+    ["driveId", { id: "channel-root", parentReference: {} }],
+  ])("fails closed when the channel files folder has no %s", async (_missing, folder) => {
+    const f = fixture();
+    f.setMembership("private");
+    f.setFilesFolder(folder);
+    await expect(sendFile(lane, f)).rejects.toThrow("incomplete channel files folder");
+    expect(f.requests.some((url) => url.includes("/content") || url.includes("/items/"))).toBe(
+      false,
+    );
+    expect(f.activities).toEqual([]);
   });
 
   it("retains explicit sites", async () => {

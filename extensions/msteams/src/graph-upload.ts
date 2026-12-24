@@ -24,10 +24,25 @@ import { buildUserAgent } from "./user-agent.js";
 const GRAPH_SCOPE = "https://graph.microsoft.com";
 
 const teamSiteIds = new Map<string, string>();
-const channelSiteIds = new Map<string, string>();
+const channelDriveIds = new Map<string, string>();
 const TEAM_SITE_CACHE_MAX_ENTRIES = 500;
 
-export async function resolveMSTeamsSharePointSiteId(
+/**
+ * Where a Teams file send stores its upload. A site's default library gets a sharing link; a
+ * private or shared channel's own library already limits access to channel members, so it gets
+ * none.
+ */
+export type MSTeamsSharePointDrive =
+  | { siteId: string; driveId?: undefined }
+  | { driveId: string; siteId?: undefined };
+
+function sharePointDrivePath(drive: MSTeamsSharePointDrive): string {
+  return drive.driveId !== undefined
+    ? `/drives/${encodeURIComponent(drive.driveId)}`
+    : `/sites/${drive.siteId}/drive`;
+}
+
+export async function resolveMSTeamsSharePointDrive(
   params: {
     siteId?: string;
     accountId?: string | null;
@@ -36,16 +51,13 @@ export async function resolveMSTeamsSharePointSiteId(
     tokenProvider: MSTeamsAccessTokenProvider;
     serviceUrlBoundary?: MSTeamsSdkCloudOptions;
   } & MSTeamsSendHandoff,
-): Promise<{
-  siteId: string;
-  memberScoped: boolean;
-}> {
+): Promise<MSTeamsSharePointDrive> {
   if (params.siteId !== undefined) {
     const siteId = params.siteId.trim();
     if (!siteId) {
       throw new Error("channels.msteams.sharePointSiteId must not be blank");
     }
-    return { siteId, memberScoped: false };
+    return { siteId };
   }
   const ref = params.conversationRef;
   const conversation = ref.conversation;
@@ -87,17 +99,17 @@ export async function resolveMSTeamsSharePointSiteId(
     teamId,
   ];
   if (channel.membershipType !== "standard") {
-    const siteId = await resolveChannelSiteId({
+    const driveId = await resolveChannelDriveId({
       ...params,
       cacheKey: JSON.stringify([...scope, channelId]),
       channelPath,
     });
-    return { siteId, memberScoped: true };
+    return { driveId };
   }
   const cacheKey = JSON.stringify(scope);
   const cached = teamSiteIds.get(cacheKey);
   if (cached) {
-    return { siteId: cached, memberScoped: false };
+    return { siteId: cached };
   }
   const site = await requestSharePointJson<{ id?: string }>(params, {
     path: `/groups/${encodeURIComponent(teamId)}/sites/root`,
@@ -111,47 +123,35 @@ export async function resolveMSTeamsSharePointSiteId(
   }
   teamSiteIds.set(cacheKey, site.id);
   pruneMapToMaxSize(teamSiteIds, TEAM_SITE_CACHE_MAX_ENTRIES);
-  return { siteId: site.id, memberScoped: false };
+  return { siteId: site.id };
 }
 
-async function resolveChannelSiteId(
+async function resolveChannelDriveId(
   params: {
     cacheKey: string;
     channelPath: string;
     tokenProvider: MSTeamsAccessTokenProvider;
   } & MSTeamsSendHandoff,
 ): Promise<string> {
-  const cached = channelSiteIds.get(params.cacheKey);
+  const cached = channelDriveIds.get(params.cacheKey);
   if (cached) {
     return cached;
   }
-  const folder = await requestSharePointJson<{ parentReference?: { driveId?: string } }>(params, {
+  const folder = await requestSharePointJson<{
+    id?: string;
+    parentReference?: { driveId?: string };
+  }>(params, {
     path: `${params.channelPath}/filesFolder`,
     error: "Resolve Teams channel files folder failed",
     label: "msteams.graph-upload.channelFilesFolder",
   });
   const driveId = folder.parentReference?.driveId?.trim();
-  if (!driveId) {
-    throw new Error("Graph returned no drive for the channel files folder");
+  if (!folder.id?.trim() || !driveId) {
+    throw new Error("Graph returned an incomplete channel files folder (missing id or driveId)");
   }
-  // Drive resources spell it sharePointIds; driveItems use sharepointIds.
-  const drive = await requestSharePointJson<{
-    sharePointIds?: { siteId?: string; siteUrl?: string; webId?: string };
-  }>(params, {
-    path: `/drives/${encodeURIComponent(driveId)}?$select=sharePointIds`,
-    error: "Resolve Teams channel drive site failed",
-    label: "msteams.graph-upload.channelDriveSite",
-  });
-  const ids = drive.sharePointIds;
-  const hostname = ids?.siteUrl ? URL.parse(ids.siteUrl)?.hostname : undefined;
-  if (!hostname || !ids?.siteId || !ids.webId) {
-    throw new Error("Graph returned incomplete SharePoint IDs for the channel drive");
-  }
-  // Graph site IDs are the composite "{hostname},{site collection id},{web id}".
-  const siteId = `${hostname},${ids.siteId},${ids.webId}`;
-  channelSiteIds.set(params.cacheKey, siteId);
-  pruneMapToMaxSize(channelSiteIds, TEAM_SITE_CACHE_MAX_ENTRIES);
-  return siteId;
+  channelDriveIds.set(params.cacheKey, driveId);
+  pruneMapToMaxSize(channelDriveIds, TEAM_SITE_CACHE_MAX_ENTRIES);
+  return driveId;
 }
 
 const SHAREPOINT_REQUEST_TIMEOUT_LABEL = "MS Teams SharePoint request";
@@ -224,13 +224,13 @@ export interface DriveItemProperties {
 
 export async function getDriveItemProperties(
   params: {
-    siteId: string;
     itemId: string;
     tokenProvider: MSTeamsAccessTokenProvider;
-  } & MSTeamsSendHandoff,
+  } & MSTeamsSharePointDrive &
+    MSTeamsSendHandoff,
 ): Promise<DriveItemProperties> {
   const data = await requestSharePointJson<Partial<DriveItemProperties>>(params, {
-    path: `/sites/${params.siteId}/drive/items/${params.itemId}?$select=eTag,webDavUrl,name`,
+    path: `${sharePointDrivePath(params)}/items/${params.itemId}?$select=eTag,webDavUrl,name`,
     error: "Get driveItem properties failed",
     label: "msteams.graph-upload.getDriveItemProperties",
   });
@@ -252,16 +252,15 @@ export async function uploadAndShareSharePoint(
     filename: string;
     contentType?: string;
     tokenProvider: MSTeamsAccessTokenProvider;
-    siteId: string;
     chatId?: string;
     usePerUserSharing?: boolean;
-    memberScoped?: boolean;
-  } & MSTeamsSendHandoff,
+  } & MSTeamsSharePointDrive &
+    MSTeamsSendHandoff,
 ) {
   const uploadPath = `/OpenClawShared/${encodeURIComponent(params.filename)}`;
   const timeoutMs = resolveMSTeamsSharePointUploadTimeoutMs(params.buffer.length);
   const data = await requestSharePointJson<{ id?: string }>(params, {
-    path: `/sites/${params.siteId}/drive/root:${uploadPath}:/content?@microsoft.graph.conflictBehavior=rename`,
+    path: `${sharePointDrivePath(params)}/root:${uploadPath}:/content?@microsoft.graph.conflictBehavior=rename`,
     timeoutMs,
     init: () => ({
       method: "PUT",
@@ -275,7 +274,8 @@ export async function uploadAndShareSharePoint(
     throw new Error("SharePoint upload response missing required fields");
   }
   const itemId = data.id;
-  if (params.memberScoped) {
+  if (params.driveId !== undefined) {
+    // The channel library already limits access to channel members; a link would widen it.
     return { itemId };
   }
 
@@ -306,7 +306,7 @@ export async function uploadAndShareSharePoint(
     body.recipients = recipientObjectIds.map((id) => ({ objectId: id }));
   }
   await requestSharePointJson<unknown>(params, {
-    path: `/sites/${params.siteId}/drive/items/${itemId}/createLink`,
+    path: `${sharePointDrivePath(params)}/items/${itemId}/createLink`,
     beta: Boolean(recipientObjectIds),
     init: () => ({
       method: "POST",
