@@ -390,7 +390,13 @@ export class CodexAssistantProjection {
       ) {
         return [];
       }
-      const segment = this.steeringSegments.capture(itemId, sourceText, completed, steerId);
+      const segment = this.steeringSegments.capture(
+        itemId,
+        sourceText,
+        completed,
+        steerId,
+        this.preparedStreams.get(itemId)?.text ?? "",
+      );
       if (!segment) {
         return [];
       }

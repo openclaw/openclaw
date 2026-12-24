@@ -235,10 +235,17 @@ describe("Codex steering: an answer abandoned for steering guidance", () => {
 
     expect(observed.events("assistant").at(-1)).toMatchObject({
       itemId: "answer",
-      text: "",
+      text: "Committed before the steer.",
+      delta: "",
       replace: true,
     });
     expect(capture(observed, "steer-2")).toEqual([]);
+
+    await fixture.delta(observed.projector, " Resumed.", "answer");
+    expect(observed.events("assistant").at(-1)).toMatchObject({
+      text: "Committed before the steer. Shown after the refusal. Resumed.",
+      replace: true,
+    });
   });
 
   it("does not touch completed answers or committed prefixes", async () => {

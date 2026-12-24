@@ -4,6 +4,7 @@ import { prepareAgentRunTerminalReply } from "openclaw/plugin-sdk/agent-harness-
 type SteeringAssistantPrefix = {
   itemId: string;
   text: string;
+  preparedText: string;
   completed: boolean;
   split: boolean;
   segment: number;
@@ -23,7 +24,10 @@ export class CodexSteeringAssistantSegments {
   private readonly completed = new Map<string, number>();
   private readonly handoffItems = new Set<string>();
   private handoffGeneration = 0;
-  private readonly persisted = new Map<string, { text: string; nextSegment: number }>();
+  private readonly persisted = new Map<
+    string,
+    { text: string; preparedText: string; nextSegment: number }
+  >();
   private readonly pending = new Map<string, SteeringAssistantPrefix>();
   private readonly occurrences = new Map<string, AssistantOccurrences>();
   private readonly receiptIds = new Map<string, readonly string[]>();
@@ -138,10 +142,11 @@ export class CodexSteeringAssistantSegments {
     }
     this.visible.delete(itemId);
     this.retracted.add(itemId);
+    const committed = this.persisted.get(itemId)?.preparedText ?? "";
     return {
       itemId,
       occurrenceId: occurrence?.current ?? occurrence?.ids.at(-1),
-      text: "",
+      text: committed,
       delta: "",
       replace: true as const,
     };
@@ -188,6 +193,7 @@ export class CodexSteeringAssistantSegments {
     text: string | undefined,
     completed: boolean,
     steerId: string,
+    preparedText: string,
   ):
     | { itemId: string; text: string; split: boolean; occurrenceIds: readonly string[] }
     | undefined {
@@ -195,12 +201,14 @@ export class CodexSteeringAssistantSegments {
       return undefined;
     }
     let shown = text;
+    let shownPrepared = preparedText;
     if (!completed) {
       const held = this.heldAfterCut.get(itemId) ?? { text: "", raw: "", awaiting: new Set() };
       held.awaiting.add(steerId);
       this.heldAfterCut.set(itemId, held);
       if (held.raw && text.endsWith(held.raw)) {
         shown = text.slice(0, -held.raw.length);
+        shownPrepared = preparedText.slice(0, preparedText.length - held.text.length);
       }
     }
     const remainder = this.remainingText(itemId, shown);
@@ -222,6 +230,7 @@ export class CodexSteeringAssistantSegments {
     this.pending.set(mirrorItemId, {
       itemId,
       text: shown,
+      preparedText: shownPrepared,
       completed,
       split,
       segment,
@@ -246,6 +255,7 @@ export class CodexSteeringAssistantSegments {
     if (prefix.split) {
       this.persisted.set(prefix.itemId, {
         text: prefix.text,
+        preparedText: prefix.preparedText,
         nextSegment: prefix.segment + 1,
       });
     }
