@@ -12,6 +12,7 @@ import { hasModalSurface, registryFor } from "../../components/overlay-registry.
 import type { BoardProvider } from "../../lib/board/provider.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import type { BoardSnapshot } from "../../lib/board/types.ts";
+import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
 import { composedAncestors } from "../../lib/navigation-click.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
@@ -24,13 +25,26 @@ import {
 } from "./chat-pane-handoff-lifecycle.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 
+export type SplitPaneRestore = {
+  attachments: ChatAttachment[];
+  mentions?: readonly HumanMention[];
+  dictate?: boolean;
+};
 export type PendingSplitPane = {
-  open: (draft: string) => void;
+  visible: () => boolean;
+  activate: () => void;
+  selected: () => boolean;
+  isOpen: () => boolean;
+  open: (draft: string, foreground?: boolean, restore?: SplitPaneRestore) => void;
   close: () => void;
 };
 export type PaneSessionChangeOptions = {
   replace?: boolean;
-  splitRight?: { draft: string; pending?: (pane: PendingSplitPane) => void };
+  splitRight?: {
+    draft: string;
+    restore?: SplitPaneRestore;
+    pending?: (pane: PendingSplitPane) => void;
+  };
 };
 const PANE_SESSION_HANDOFF_LIMIT = 4;
 

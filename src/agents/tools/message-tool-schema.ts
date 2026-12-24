@@ -19,7 +19,7 @@ type MessageToolSchemaOptions = {
 };
 
 const MESSAGE_TOOL_SEND_TEXT_DESCRIPTION =
-  'Text for action="send". A send needs message or another send payload such as media, attachments, or presentation.';
+  "Send text, or provide media, attachments, or presentation instead.";
 
 function optionalStringSchema(description?: string) {
   return Type.Optional(Type.String(description === undefined ? undefined : { description }));
@@ -33,7 +33,6 @@ function buildRoutingSchema(options: { includeTeamId?: boolean }) {
   const props: Record<string, TSchema> = {
     channel: optionalStringSchema(),
     target: Type.Optional(channelTargetSchema()),
-    targets: Type.Optional(channelTargetsSchema()),
     accountId: optionalStringSchema(),
     dryRun: optionalBooleanSchema(),
   };
@@ -160,7 +159,7 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
           mimeType: optionalStringSchema(),
         }),
         {
-          description: "Attachments; each uses media.",
+          description: "Attachments use media.",
         },
       ),
     ),
@@ -171,10 +170,10 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
     voiceProvider: optionalStringSchema("Per-send speech provider override."),
     voiceId: optionalStringSchema("Per-send speech voice override."),
     silent: optionalBooleanSchema(),
-    forceDocument: optionalBooleanSchema("Send media as document; no compression."),
+    forceDocument: optionalBooleanSchema("Send uncompressed as a document."),
     asDocument: optionalBooleanSchema("Alias for forceDocument."),
     run: optionalBooleanSchema(
-      "Text send to another existing conversation only: also start its session with this text; the answer posts there. Needs sessions_send.",
+      "Text sends to another existing conversation: run it with this text; post the answer there. Needs sessions_send.",
     ),
   };
   if (options.clawHub) {
@@ -185,8 +184,6 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
             Type.String({
               minLength: 1,
               maxLength: 160,
-              description:
-                "App name for kind:app; otherwise a capability. Omit kind: plugins, then skills.",
             }),
           ),
           kind: Type.Optional(stringEnum(["app", "plugin", "skill"])),
@@ -194,24 +191,20 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
             Type.String({
               minLength: 1,
               maxLength: 214,
-              description:
-                "Exact plugin package name, e.g. @scope/name, when already known: shows only that plugin; no search. Excludes query/kind.",
             }),
           ),
           skill: Type.Optional(
             Type.String({
               minLength: 1,
               maxLength: 256,
-              description:
-                "Exact skill reference, e.g. @owner/slug, when already known: shows only that skill; no search. Excludes query/kind.",
             }),
           ),
         },
         {
           additionalProperties: false,
-          description: `Offer ClawHub plugins/skills as ${
+          description: `ClawHub ${
             options.clawHub === "cards" ? "cards in current chat" : "Control UI links"
-          }; user installs. Give one of query, plugin or skill.`,
+          }; user installs. Use one: query (app name for kind:app, else capability), plugin (e.g. @scope/name), skill (e.g. @owner/slug). Exact refs: no search or query/kind. No kind: search plugins, then skills.`,
         },
       ),
     );
@@ -333,6 +326,10 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
   build: () => Record<string, TSchema>;
   actions: readonly ChannelMessageActionName[];
 }> = [
+  {
+    build: () => ({ targets: Type.Optional(channelTargetsSchema()) }),
+    actions: ["broadcast"],
+  },
   {
     build: () => ({
       messageId: optionalStringSchema(
@@ -542,15 +539,14 @@ function buildMessageToolSchema(actions: readonly string[], options: MessageTool
   }
   return Type.Object({
     action: stringEnum(actions, {
-      description:
-        'Select one action. For action="send", provide message or another send payload; fields for other actions do not count as send content.',
+      description: "Action; send needs a send payload, not another action's fields.",
     }),
     ...properties,
     ...schemaOptions.extraProperties,
     final: Type.Optional(
       Type.Boolean({
         description:
-          "Source sends: false for progress, true when complete. A solo send is normally final; a direct embedded send with a non-message tool is progress if omitted. For react, use true when it is the whole reply, false or omit otherwise. A confirmed final reply ends the turn.",
+          "Source send: false=progress, true=complete. Defaults: solo=final; direct embedded with a non-message tool=progress. React: true=whole reply, else false/omit. Confirmed final ends turn.",
       }),
     ),
   });
