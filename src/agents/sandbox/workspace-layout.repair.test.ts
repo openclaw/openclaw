@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -334,50 +333,56 @@ it.each([
   },
 );
 
-it("yields a repair pass while foreground file preparation holds the lock", async ({ signal }) => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  const rootDir = path.join(state.root, "sandboxes");
-  await fs.mkdir(rootDir);
-  await fs.writeFile(path.join(rootDir, "report"), "shared");
-  const canonical = await fs.realpath(rootDir);
-  const key = createHash("sha256")
-    .update(
-      JSON.stringify(
-        [canonical, path.join(canonical, "shared-a4d26868")].map((value) =>
-          value.replaceAll("\\", "/"),
-        ),
-      ),
-    )
-    .digest("hex");
-  const context = captureOpenClawStateWorkerContext();
-  const lock = await acquireFileLock(
-    `${context.admission.databasePath}.sandbox-shared-files-v1-${key}`,
-    {
-      retries: { retries: 0, factor: 1, minTimeout: 100, maxTimeout: 100 },
-      stale: 0,
-    },
-  );
-  const config: OpenClawConfig = { agents: { defaults: { sandbox: shared(rootDir) } } };
-  const repair = runSharedSandboxWorkspaceRepair({
-    config,
-    cursor: {},
-    assertCurrent: owner.assertCurrent,
-  });
-  try {
-    await expect(withinTest(repair, signal)).resolves.toMatchObject({
-      pending: true,
-      repaired: 0,
-      warnings: [],
-      pendingRoots: [rootDir],
+it.each([false, true])(
+  "yields a repair pass while foreground file preparation holds the lock, protection %s",
+  async (protection, { signal }) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const rootDir = path.join(state.root, "sandboxes");
+    await fs.mkdir(rootDir);
+    await fs.writeFile(path.join(rootDir, "report"), "shared");
+    if (protection) {
+      const privateDir = path.join(rootDir, "private");
+      await fs.mkdir(privateDir);
+      await updateRegistry({
+        containerName: "separate-private",
+        sessionKey: "agent:private:workspace:" + "b".repeat(32),
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        image: "test",
+        workspaceDir: privateDir,
+      });
+    }
+    const identity = await fs.stat(rootDir, { bigint: true });
+    const context = captureOpenClawStateWorkerContext();
+    const lock = await acquireFileLock(
+      `${context.admission.databasePath}.sandbox-shared-files-${identity.dev}-${identity.ino}`,
+      {
+        retries: { retries: 0, factor: 1, minTimeout: 100, maxTimeout: 100 },
+        stale: 0,
+      },
+    );
+    const config: OpenClawConfig = { agents: { defaults: { sandbox: shared(rootDir) } } };
+    const repair = runSharedSandboxWorkspaceRepair({
+      config,
+      cursor: {},
+      assertCurrent: owner.assertCurrent,
     });
-  } finally {
-    await lock.release();
-    await repair.catch(() => undefined);
-  }
-  await expect(
-    runSharedSandboxWorkspaceRepair({ config, cursor: {}, assertCurrent: owner.assertCurrent }),
-  ).resolves.toMatchObject({ pending: false, repaired: 1 });
-});
+    try {
+      await expect(withinTest(repair, signal)).resolves.toMatchObject({
+        pending: true,
+        repaired: 0,
+        warnings: [],
+        pendingRoots: [rootDir],
+      });
+    } finally {
+      await lock.release();
+      await repair.catch(() => undefined);
+    }
+    await expect(
+      runSharedSandboxWorkspaceRepair({ config, cursor: {}, assertCurrent: owner.assertCurrent }),
+    ).resolves.toMatchObject({ pending: false, repaired: 1 });
+  },
+);
 
 it("propagates cancellation during discovery of an already prepared workspace", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);

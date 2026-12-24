@@ -153,6 +153,8 @@ describe("validateBindMounts", () => {
       bindResult("//Server/Share/team:/mnt").toThrow("non-absolute");
       bindResult(String.raw`\\Server\Share\team:/mnt`).toThrow("non-absolute");
       bindResult(`${project}://workspace/child`).toThrow("reserved container path");
+      bindResult(`${project}://other/share/../../workspace`).toThrow("reserved container path");
+      bindResult(`${project}:/workspace/child\\..\\..\\other`).toThrow("reserved container path");
     });
   });
 

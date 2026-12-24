@@ -99,7 +99,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for package in colima docker qemu; do
+          for package in colima docker qemu lima-additional-guestagents; do
             if ! brew list --versions "$package" >/dev/null 2>&1; then brew install "$package"; fi
           done
           mkdir -p "$HOME/.colima/qualification"

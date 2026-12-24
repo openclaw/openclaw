@@ -105,10 +105,7 @@ export async function readSandboxHostPathIdentity(value: string, allowInaccessib
   }
 }
 
-export function getSandboxHostIdentityKey(identity: {
-  dev: bigint;
-  ino: bigint;
-}): string {
+export function getSandboxHostIdentityKey(identity: { dev: bigint; ino: bigint }): string {
   return `${identity.dev}:${identity.ino}`;
 }
 

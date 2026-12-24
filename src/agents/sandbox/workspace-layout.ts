@@ -142,6 +142,9 @@ async function protectSandboxWorkspaceRoots(
       await protect();
       protectedCount++;
     } catch (cause) {
+      if (params.waitForLock === false && hasErrnoCode(cause, FILE_LOCK_TIMEOUT_ERROR_CODE)) {
+        return false;
+      }
       throw new Error(
         `Cannot preserve private workspace exclusions for ${repair.rootDir}: ${cause instanceof Error ? cause.message : String(cause)}`,
         { cause },
@@ -401,6 +404,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
       guard,
       assertCurrent,
       limit: params.cursor ? limit : undefined,
+      waitForLock: !params.cursor,
     });
   } catch (error) {
     assertAdmissionCurrent();
