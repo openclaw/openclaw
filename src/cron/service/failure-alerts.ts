@@ -443,7 +443,10 @@ export function prepareDeclaredFailureAlert(
     // Another chat uses its own topic, or the report's when it is the report's chat.
     const { threadId: _, ...failureAlert } = original;
     const defaults = resolveReportDefaults(state, announcement);
+    const configured = resolveCronFailureAlertDefaults(defaults);
     const report = resolveCronDeliveryPlan(announcement, defaults);
+    // Retargeting below also returns an alert to the chat of a muted report.
+    const reported = resolveFailureAlert(state, announcement) ?? newAlert;
     // The alert after retargeting below, which also drops an account of another channel.
     const settled = { ...failureAlert };
     clearRetargetedCronDeliveryAccount(settled, {}, oldAlert, newAlert, true);
@@ -455,12 +458,11 @@ export function prepareDeclaredFailureAlert(
     if (
       !hidden &&
       ((destination && "threadId" in destination) ||
-        (resolveCronFailureAlertDefaults(defaults)?.to &&
-          ownTopic != null &&
-          String(ownTopic) !== String(delivery?.threadId)) ||
+        (configured?.to && ownTopic != null && String(ownTopic) !== String(delivery?.threadId)) ||
         (newAlert.channel === "telegram" &&
+          [destination?.to, configured?.to].includes(newAlert.to) &&
           ADDRESS_TOPIC.test(stripPrefixes(newAlert.to ?? "", ["telegram", "tg", "group"]))) ||
-        !sameFailureAlertRecipient(report, newAlert)) &&
+        !sameFailureAlertRecipient(report, reported)) &&
       // Without any route of its own, an owned alert would become an owner repair.
       (!hasFailureRepairOwner(next) ||
         hasJobFailureDestination({ ...next, failureAlert: settled }, "announce"))

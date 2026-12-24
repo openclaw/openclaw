@@ -616,6 +616,32 @@ it("keeps the topic when a muted report never named the old chat", async () => {
   });
 });
 
+it.each([
+  ["has another topic in its address", { mode: "announce", to: `${b}:topic:42`, threadId: 1 }],
+  ["is muted", { mode: "none", to: b, threadId: 77 }],
+] as const)(
+  "a returning alert without an address uses the topic of a report that %s",
+  async (_name, route) => {
+    await withCronGatewayState(async (fixture) => {
+      const alertTo = (channel: string, to?: string) => ({
+        ...route,
+        channel: tg,
+        failureDestination: { mode: "announce" as const, channel, to },
+      });
+      const input = makeCronJob({
+        id: crypto.randomUUID(),
+        declarationKey: crypto.randomUUID(),
+        delivery: alertTo("slack", "channel:C123"),
+        failureAlert: { after: 1, threadId: 41 },
+      });
+      const job = await fixture.cron.add(input);
+      await fixture.cron.add({ ...input, delivery: alertTo(tg), failureAlert: undefined });
+      const { threadId } = route;
+      expect((await readJob(fixture, job.id))?.failureAlert).toEqual({ after: 1, threadId });
+    });
+  },
+);
+
 it("uses the configured alert topic when the report has the same default", async () => {
   await withCronGatewayState(async (fixture) => {
     const route = { channel: tg, to: b, threadId: 88 };
