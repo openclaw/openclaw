@@ -624,9 +624,12 @@ export function publishPreparedCopy(
 export function assertSqliteSnapshotPayloadRetired(prepared: PreparedSqliteReadOnlyLocation): void {
   const owner = snapshotDirectories.get(prepared.cleanupRoot ?? path.dirname(prepared.location));
   if (!owner?.retired) {
-    throw new SqliteSnapshotCleanupError("SQLite inspection snapshot cleanup failed.", {
-      cause: owner?.cleanupFailure,
-    });
+    throw new SqliteSnapshotCleanupError(
+      "SQLite inspection snapshot cleanup failed. The previous temporary copy blocked a fresh read. Retry `openclaw doctor --lint` once the temporary file is released.",
+      {
+        cause: owner?.cleanupFailure,
+      },
+    );
   }
 }
 

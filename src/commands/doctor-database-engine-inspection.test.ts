@@ -232,7 +232,7 @@ describe("Doctor physical engine inspection", () => {
                   fs.utimesSync(source, new Date(), new Date());
                   using stage = vi.spyOn(staging, "createSqliteSnapshotStagingDirectory");
                   await expect(prepareArtifactPreservingSqliteRead(source)).rejects.toThrow(
-                    /cleanup failed/,
+                    "SQLite inspection snapshot cleanup failed. The previous temporary copy blocked a fresh read. Retry `openclaw doctor --lint` once the temporary file is released.",
                   );
                   expect(stage).not.toHaveBeenCalled();
                 }
