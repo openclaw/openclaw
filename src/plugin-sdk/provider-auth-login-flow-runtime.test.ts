@@ -61,6 +61,36 @@ describe("provider channel login runtime", () => {
     resolveChoice.mockReturnValue({ status: "resolved", choice });
   });
 
+  it.each([
+    ["Ollama", "/login ollama/ollama", "discovery" as const, "On this Gateway"],
+    ["vLLM", "/login vllm/vllm", "discovery" as const, "On this Gateway"],
+    ["Acme", "/login acme/acme", "account" as const, "Add account, then choose"],
+  ] as const)(
+    "points a %s setup handoff at the Models control that lists it",
+    async (label, commandText, setupTarget, target) => {
+      resolveChoice.mockReturnValue({
+        status: "resolved",
+        choice: { ...choice, mode: "setup", label },
+        setupTarget,
+      });
+      const prepared = await prepareProviderChannelLogin({
+        commandText,
+        commandAuthorized: true,
+        senderIsOwner: true,
+        isPrivateChat: true,
+        config: { commands: { ownerAllowFrom: ["owner"] } },
+        agentId: "main",
+        refreshAuth: async () => {},
+      });
+      const text = (prepared?.status === "reply" ? prepared.reply : expect.unreachable()).text;
+      expect(text).toContain(target);
+      expect(text).not.toContain(
+        target === "On this Gateway" ? "Add account, then choose" : "On this Gateway",
+      );
+      expect(text).not.toContain("Configure Models");
+    },
+  );
+
   it("authorizes private cancellation and leaves other conversations active", async () => {
     const flows = createProviderLoginFlowRegistry();
     const first = reserveProviderLoginFlow({ flows, flowKey: "first", providerLabel: "Acme" });

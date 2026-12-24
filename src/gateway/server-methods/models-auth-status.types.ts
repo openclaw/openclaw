@@ -1,6 +1,7 @@
 import type { AuthProviderHealth, AuthProviderHealthStatus } from "../../agents/auth-health.js";
 import type { ProviderUsageSnapshot } from "../../infra/provider-usage.types.js";
 import type { ProviderNativeAuthDisplay } from "../../plugins/provider-external-auth.types.js";
+import type { ModelProviderCapability } from "../../plugins/provider-login-options.js";
 
 /** Time-bounded credential expiry projected to gateway clients. */
 export type ModelAuthExpiry = {
@@ -55,15 +56,6 @@ export type ModelAuthStatusProvider = {
     /** Normalized provider id the usage payload was fetched under. */
     providerId: ProviderUsageSnapshot["provider"];
   };
-};
-
-export type ModelProviderCapability = {
-  provider: string;
-  apiKeySupported: boolean;
-  quickApiKeySetup: boolean;
-  quickApiKeyGroupLabel?: string;
-  quickApiKeyLabel?: string;
-  loginOptions?: import("../../plugins/provider-login-options.js").ProviderLoginOption[];
 };
 
 export type ModelAuthStatusResult = {

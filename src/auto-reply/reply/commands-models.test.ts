@@ -267,6 +267,25 @@ describe("handleModelsCommand", () => {
     expectText(result?.reply?.text, "Sign-in needed", "Connect with /login anthropic.");
   });
 
+  it.each(["/models", "/models ollama"])(
+    "explains an empty %s view even with provider credentials",
+    async (command) => {
+      setCredentials(["openai"]);
+      catalog = [];
+      // November always inserts the default unless the agent's policy excludes it.
+      const result = await runModels(command, {
+        model: undefined,
+        modelPolicy: { allow: ["unlisted/*"] },
+      });
+      expectText(
+        result?.reply?.text,
+        "No models are available to this agent.",
+        "Ask the Gateway owner to connect a provider.",
+        "If you're the owner, run /login in a private chat with OpenClaw or open Models in the OpenClaw app.",
+      );
+    },
+  );
+
   it("reports sign-in needed for a logged-out configured CLI runtime", async () => {
     setCredentials([]);
     const result = await runModels("/models anthropic", cliConfig().agents?.defaults);

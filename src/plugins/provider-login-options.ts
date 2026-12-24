@@ -1,6 +1,15 @@
+import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  supportsSetupManualSecret,
+  supportsSetupTextInference,
+} from "../system-agent/setup-inference-auth-options.js";
+import { loadManifestMetadataSnapshot } from "./manifest-contract-eligibility.js";
+import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import { compareProviderAuthChoiceGroups } from "./provider-auth-choice-order.js";
 import {
   resolveManifestDeclaredProviderAuthChoices,
+  resolveManifestProviderAuthChoices,
   type ProviderAuthChoiceMetadata,
 } from "./provider-auth-choices.js";
 
@@ -30,7 +39,11 @@ export type ProviderChannelLoginChoice = {
 };
 export type ProviderOAuthLoginGroup = { pluginId: string; providerId: string; label: string };
 export type ProviderChannelLoginResolution =
-  | { status: "resolved"; choice: ProviderChannelLoginChoice }
+  | {
+      status: "resolved";
+      choice: ProviderChannelLoginChoice;
+      setupTarget?: "account" | "discovery";
+    }
   | { status: "providers"; providers: ProviderOAuthLoginGroup[] }
   | { status: "ambiguous" | "unsupported"; choices: ProviderChannelLoginChoice[] };
 
@@ -148,6 +161,7 @@ function projectChannelChoice(choice: ProviderAuthChoiceMetadata): ProviderChann
 export function resolveProviderChannelLoginChoice(
   input: string | undefined,
   params?: Parameters<typeof resolveManifestDeclaredProviderAuthChoices>[0],
+  purpose?: "handoff",
 ): ProviderChannelLoginResolution {
   const metadata = resolveManifestDeclaredProviderAuthChoices(params).filter(isEligible);
   const choices = metadata.map(projectChannelChoice);
@@ -155,9 +169,21 @@ export function resolveProviderChannelLoginChoice(
   const normalized = normalizeInput(input);
   const select = (matches: ProviderAuthChoiceMetadata[]): ProviderChannelLoginResolution => {
     const projected = matches.map(projectChannelChoice);
-    return projected.length === 1
-      ? { status: "resolved", choice: projected[0]! }
-      : { status: "ambiguous", choices: projected };
+    if (projected.length !== 1) {
+      return { status: "ambiguous", choices: projected };
+    }
+    const choice = projected[0]!;
+    if (purpose !== "handoff" || choice.mode !== "setup") {
+      return { status: "resolved", choice };
+    }
+    const match = matches[0]!;
+    const offered =
+      !match.appGuidedDiscovery &&
+      resolveModelProviderCapabilities({
+        ...params,
+        metadataSnapshot: params?.metadataSnapshot ?? loadManifestMetadataSnapshot(params ?? {}),
+      }).offersChoice(match);
+    return { status: "resolved", choice, setupTarget: offered ? "account" : "discovery" };
   };
   const family = (choice: ProviderAuthChoiceMetadata): ProviderOAuthLoginGroup => ({
     pluginId: choice.pluginId,
@@ -213,4 +239,85 @@ export function resolveProviderChannelLoginChoice(
     choice.channelLogin?.aliases?.some((alias) => normalizeInput(alias) === normalized),
   );
   return aliases.length ? select(aliases) : { status: "unsupported", choices };
+}
+
+export type ModelProviderCapability = {
+  provider: string;
+  apiKeySupported: boolean;
+  quickApiKeySetup: boolean;
+  quickApiKeyGroupLabel?: string;
+  quickApiKeyLabel?: string;
+  loginOptions?: ProviderLoginOption[];
+};
+
+export function resolveModelProviderCapabilities(params: {
+  config?: OpenClawConfig;
+  metadataSnapshot: PluginMetadataSnapshot;
+  workspaceDir?: string;
+  env?: NodeJS.ProcessEnv;
+}): {
+  capabilities: ModelProviderCapability[];
+  offersChoice: (choice: ProviderAuthChoiceMetadata) => boolean;
+  resolveProvider: (provider: string) => string;
+} {
+  const lookup = {
+    ...params,
+    env: params.env ?? process.env,
+    includeUntrustedWorkspacePlugins: false,
+  };
+  const resolveProvider = (provider: string) => resolveProviderIdForAuth(provider, lookup);
+  const { providers, modelCatalogProviders } = params.metadataSnapshot.owners;
+  const modelProviders = new Set(
+    [...providers.keys(), ...modelCatalogProviders.keys()].map(resolveProvider),
+  );
+  const quickChoices = new Set<string>();
+  const capabilities = new Map<string, ModelProviderCapability>();
+  const loginChoices = resolveManifestDeclaredProviderAuthChoices({
+    ...lookup,
+    includeWorkspacePlugins: false,
+  });
+  const loginOptions = listProviderLoginOptions(loginChoices);
+  for (const choice of resolveManifestProviderAuthChoices(lookup)) {
+    const provider = resolveProvider(choice.providerId);
+    // Setup descriptors also include tools and media-only services, not just model accounts.
+    if (!modelProviders.has(provider) || !supportsSetupTextInference(choice.onboardingScopes)) {
+      continue;
+    }
+    const current = capabilities.get(provider);
+    const apiKeySupported = choice.methodId === "api-key";
+    const quickApiKeySetup = apiKeySupported && supportsSetupManualSecret(choice);
+    if (quickApiKeySetup) {
+      quickChoices.add(formatProviderLoginChoiceRef(choice));
+    }
+    const quickApiKeyGroupLabel =
+      current?.quickApiKeyGroupLabel ?? (quickApiKeySetup ? choice.groupLabel : undefined);
+    const quickApiKeyLabel =
+      current?.quickApiKeyLabel ?? (quickApiKeySetup ? choice.choiceLabel : undefined);
+    const providerLoginOptions = loginOptions.filter(
+      (option) => resolveProvider(option.brandId) === provider,
+    );
+    capabilities.set(provider, {
+      provider,
+      apiKeySupported: current?.apiKeySupported === true || apiKeySupported,
+      quickApiKeySetup: current?.quickApiKeySetup === true || quickApiKeySetup,
+      ...(quickApiKeyGroupLabel ? { quickApiKeyGroupLabel } : {}),
+      ...(quickApiKeyLabel ? { quickApiKeyLabel } : {}),
+      ...(providerLoginOptions.length > 0 ? { loginOptions: providerLoginOptions } : {}),
+    });
+  }
+  return {
+    capabilities: [...capabilities.values()].toSorted((a, b) =>
+      a.provider.localeCompare(b.provider),
+    ),
+    resolveProvider,
+    offersChoice(choice) {
+      const id = formatProviderLoginChoiceRef(choice);
+      return (
+        quickChoices.has(id) ||
+        capabilities
+          .get(resolveProvider(choice.providerId))
+          ?.loginOptions?.some((option) => option.id === id) === true
+      );
+    },
+  };
 }

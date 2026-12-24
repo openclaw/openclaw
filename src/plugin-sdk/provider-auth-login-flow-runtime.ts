@@ -225,16 +225,23 @@ export async function prepareProviderChannelLogin(params: {
       },
     };
   }
-  const resolution = resolveProviderChannelLoginChoice(match[1]?.trim() || undefined, {
-    config: params.config,
-    workspaceDir: params.workspaceDir,
-  });
+  const resolution = resolveProviderChannelLoginChoice(
+    match[1]?.trim() || undefined,
+    {
+      config: params.config,
+      workspaceDir: params.workspaceDir,
+    },
+    "handoff",
+  );
   if (resolution.status !== "resolved") {
     return { status: "reply", reply: buildProviderLoginChoicesReply(resolution) };
   }
   const choice = resolution.choice;
   if (choice.mode !== "chat") {
-    return { status: "reply", reply: { text: formatProviderLoginControlUiHandoff(choice) } };
+    return {
+      status: "reply",
+      reply: { text: formatProviderLoginControlUiHandoff(choice, resolution.setupTarget) },
+    };
   }
   return { status: "ready", choice };
 }
@@ -471,13 +478,18 @@ export async function runProviderChannelLoginFlow(params: {
   }
 }
 
-function formatProviderLoginControlUiHandoff(choice: ProviderChannelLoginChoice): string {
+function formatProviderLoginControlUiHandoff(
+  choice: ProviderChannelLoginChoice,
+  setupTarget?: "account" | "discovery",
+): string {
   if (choice.mode === "setup") {
-    return `${choice.label} needs provider setup. In the OpenClaw app, open Models → Configure Models, then choose “${choice.label}”.`;
+    return setupTarget === "account"
+      ? `${choice.label} needs provider setup. In the OpenClaw app, open Models → Add account, then choose “${choice.label}”.`
+      : `${choice.label} needs provider setup. In the OpenClaw app, open Models → Add account → On this Gateway to look for “${choice.label}”.`;
   }
   return choice.mode === "secret"
-    ? `${choice.label} needs secure input that chat must not store. In the OpenClaw app, open Models → Connect provider, then choose “${choice.label}”.`
-    : `${choice.label} needs provider sign-in. In the OpenClaw app, open Models → Connect provider, then choose “${choice.label}”.`;
+    ? `${choice.label} needs secure input that chat must not store. In the OpenClaw app, open Models → Add account, then choose “${choice.label}”.`
+    : `${choice.label} needs provider sign-in. In the OpenClaw app, open Models → Add account, then choose “${choice.label}”.`;
 }
 
 export function buildProviderLoginChoicesReply(

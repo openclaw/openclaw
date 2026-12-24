@@ -7,7 +7,9 @@ import {
 } from "./provider-login-options.js";
 
 const declarations = vi.hoisted(() => ({ read: vi.fn() }));
-vi.mock("./provider-auth-choices.js", () => ({
+vi.mock("./provider-auth-choices.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./provider-auth-choices.js")>()),
+  resolveManifestProviderAuthChoices: declarations.read,
   resolveManifestDeclaredProviderAuthChoices: declarations.read,
 }));
 
