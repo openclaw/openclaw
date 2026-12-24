@@ -31,7 +31,9 @@ class SdkCallbackMatrixClient extends MatrixClient {
   }
 
   async readKeyBackupVersion() {
-    return await this.client.getKeyBackupVersion();
+    return await this.client.http.fetch(
+      "http://127.0.0.1:8008/_matrix/client/v3/room_keys/version",
+    );
   }
 }
 
