@@ -70,6 +70,7 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
   legacyPruningReady: boolean;
   admitLegacy?: (entry: TEntry) => Promise<string>;
   config: OpenClawConfig;
+  guard?: WorkspaceStateGuard;
   assertCurrent?: () => void;
   entries: TEntry[];
   startAfter?: string;
@@ -133,6 +134,15 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
         }
         params.assertCurrent?.();
         assertPruneCurrent();
+        if (retire === params.remove && entry.workspaceDir) {
+          const { protectSandboxWorkspaceBeforePrune } = await import("./workspace-layout.js");
+          await protectSandboxWorkspaceBeforePrune({
+            config: params.config,
+            entry,
+            guard: params.guard,
+            assertCurrent: params.assertCurrent,
+          });
+        }
         const legacyRuntimeId =
           !params.legacyPruningReady && isLegacyContainerRuntime(entry)
             ? await params.admitLegacy?.(entry)
@@ -172,6 +182,7 @@ async function pruneSandboxContainers(
     legacyPruningReady,
     admitLegacy: admitLegacy ? (entry) => admitLegacy({ kind: "container", entry }) : undefined,
     config,
+    guard,
     assertCurrent,
     entries,
     startAfter: cursor.afterContainerName,
@@ -243,11 +254,12 @@ async function pruneSandboxContainers(
         entry,
         async (current) => {
           if (
-            !legacyPruningReady &&
-            isLegacyContainerRuntime(current) &&
-            !isAdmittedPruneGeneration(current, entry)
+            current.workspaceDir !== entry.workspaceDir ||
+            (!legacyPruningReady &&
+              isLegacyContainerRuntime(current) &&
+              !isAdmittedPruneGeneration(current, entry))
           ) {
-            throw new Error("Legacy sandbox requires named workspace recovery before removal");
+            throw new Error("Sandbox changed during workspace preparation. Retry cleanup.");
           }
           using _ = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.prune.backend_remove");
           const backendId = current.backendId ?? "docker";
@@ -313,6 +325,7 @@ async function pruneSandboxBrowsers(
     legacyPruningReady,
     admitLegacy: admitLegacy ? (entry) => admitLegacy({ kind: "browser", entry }) : undefined,
     config,
+    guard,
     assertCurrent,
     entries: (await readBrowserRegistry()).entries,
     remove: async (entry, prune, assertPruneCurrent, legacyRuntimeId) => {
@@ -330,6 +343,7 @@ async function pruneSandboxBrowsers(
         assertRemovalCurrent();
         if (
           !current ||
+          current.workspaceDir !== entry.workspaceDir ||
           (!legacyPruningReady &&
             isLegacyContainerRuntime(current) &&
             !isAdmittedPruneGeneration(current, entry)) ||

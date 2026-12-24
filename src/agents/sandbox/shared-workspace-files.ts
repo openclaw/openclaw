@@ -99,21 +99,25 @@ export async function prepareSharedWorkspaceFilesProtection(params: {
   rootDir: string;
   workspaceDir: string;
   canonicalProtectedPaths: string[];
+  protectRoot?: boolean;
   guard?: WorkspaceStateGuard;
   assertCurrent?: () => void;
 }): Promise<(() => Promise<void>) | undefined> {
   params.assertCurrent?.();
   const rootDir = resolveSandboxHostPathViaExistingAncestor(params.rootDir);
   const workspaceDir = resolveSandboxHostPathViaExistingAncestor(params.workspaceDir);
+  const protectedPaths = params.canonicalProtectedPaths.filter((value) =>
+    value === rootDir ? params.protectRoot : isPathInside(rootDir, value),
+  );
+  if (protectedPaths.length === 0) {
+    return undefined;
+  }
   const key = migrationKey(rootDir, workspaceDir);
   const prior = await readSharedWorkspaceFilesMigration(key);
   params.assertCurrent?.();
   if (prior && prior.phase !== "pending") {
     return undefined;
   }
-  const protectedPaths = params.canonicalProtectedPaths.filter(
-    (value) => value !== rootDir && isPathInside(rootDir, value),
-  );
   if (protectedPaths.every((value) => prior?.protectedPaths?.includes(value))) {
     return undefined;
   }
@@ -131,6 +135,7 @@ export async function migrateSharedWorkspaceFiles(params: {
   workspaceDir: string;
   config?: OpenClawConfig;
   protectedPaths?: string[];
+  waitForLock?: boolean;
   guard?: WorkspaceStateGuard;
   assertCurrent?: () => void;
   signal?: AbortSignal;
@@ -174,7 +179,13 @@ export async function migrateSharedWorkspaceFiles(params: {
   return await withFileLock(
     `${context.admission.databasePath}.${key.replace(":", "-")}`,
     {
-      retries: { retries: 9000, factor: 1, minTimeout: 100, maxTimeout: 100 },
+      retries: {
+        retries: params.waitForLock === false ? 0 : 9000,
+        factor: 1,
+        minTimeout: 100,
+        maxTimeout: 100,
+      },
+      assertAcquireAllowed: assertCurrent,
       stale: 0,
       staleRecovery: "remove-if-definitely-stale",
     },
@@ -186,7 +197,20 @@ export async function migrateSharedWorkspaceFiles(params: {
       }
       const config = params.config ?? (await captureRuntimeConfigAsyncReader({ assertCurrent })());
       const sourceRoot = resolveSandboxHostPathViaExistingAncestor(source.rootReal);
+      const [containers, browsers, prior] = await Promise.all([
+        readRegistry(),
+        readBrowserRegistry(),
+        readSharedWorkspaceFilesMigration(key),
+      ]);
+      const registered = [...containers.entries, ...browsers.entries];
       if (
+        prior?.protectedPaths?.includes(sourceRoot) ||
+        registered.some(
+          (entry) =>
+            entry.sessionKey !== "shared" &&
+            entry.workspaceDir !== undefined &&
+            resolveSandboxHostPathViaExistingAncestor(entry.workspaceDir) === sourceRoot,
+        ) ||
         listAgentIds(config).some(
           (agentId) =>
             resolveSandboxHostPathViaExistingAncestor(resolveAgentWorkspaceDir(config, agentId)) ===
@@ -209,17 +233,11 @@ export async function migrateSharedWorkspaceFiles(params: {
         log.warn(recovery);
         return { recovery };
       }
-      const [containers, browsers, prior] = await Promise.all([
-        readRegistry(),
-        readBrowserRegistry(),
-        readSharedWorkspaceFilesMigration(key),
-      ]);
       const protectedPaths = [
         workspaceDir,
         ...(prior?.protectedPaths ?? []),
         ...(params.protectedPaths ?? []),
-        ...containers.entries.map((entry) => entry.workspaceDir),
-        ...browsers.entries.map((entry) => entry.workspaceDir),
+        ...registered.map((entry) => entry.workspaceDir),
         ...listAgentIds(config).flatMap((agentId) => [
           resolveAgentWorkspaceDir(config, agentId),
           resolveUserPath(resolveSandboxConfigForAgent(config, agentId).workspaceRoot),

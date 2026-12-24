@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { FILE_LOCK_TIMEOUT_ERROR_CODE } from "../../infra/file-lock.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
@@ -82,26 +83,36 @@ type WorkspacePreparation = Parameters<typeof migrateSharedWorkspaceFiles>[0] & 
 async function protectSandboxWorkspaceRoots(
   params: Omit<
     Parameters<typeof prepareSharedWorkspaceFilesProtection>[0],
-    "rootDir" | "workspaceDir" | "canonicalProtectedPaths"
+    "rootDir" | "workspaceDir" | "canonicalProtectedPaths" | "protectRoot"
   > & {
     configurations: SandboxConfig[];
     config?: OpenClawConfig;
-    protectedPaths: string[];
+    workspaces: Pick<SandboxRegistryEntry, "sessionKey" | "workspaceDir">[];
     limit?: number;
   },
 ) {
+  const privateRoots = new Set<string>();
+  const recordedPaths = params.workspaces.flatMap(({ sessionKey, workspaceDir }) => {
+    if (!workspaceDir) {
+      return [];
+    }
+    const canonical = resolveSandboxHostPathViaExistingAncestor(workspaceDir);
+    if (sessionKey !== "shared") {
+      privateRoots.add(canonical);
+    }
+    return [canonical];
+  });
+  const configuredPaths = params.config
+    ? listAgentIds(params.config).flatMap((agentId) => [
+        resolveAgentWorkspaceDir(params.config!, agentId),
+        sharedWorkspaceRepair(resolveSandboxConfigForAgent(params.config, agentId)).rootDir,
+      ])
+    : [];
   const canonicalProtectedPaths = [
-    ...new Set(
-      [
-        ...params.protectedPaths,
-        ...(params.config
-          ? listAgentIds(params.config).flatMap((agentId) => [
-              resolveAgentWorkspaceDir(params.config!, agentId),
-              sharedWorkspaceRepair(resolveSandboxConfigForAgent(params.config, agentId)).rootDir,
-            ])
-          : []),
-      ].map(resolveSandboxHostPathViaExistingAncestor),
-    ),
+    ...new Set([
+      ...recordedPaths,
+      ...configuredPaths.map(resolveSandboxHostPathViaExistingAncestor),
+    ]),
   ];
   const roots = new Map(
     params.configurations.map((cfg) => {
@@ -110,12 +121,13 @@ async function protectSandboxWorkspaceRoots(
     }),
   );
   let protectedCount = 0;
-  for (const repair of roots.values()) {
+  for (const [rootDir, repair] of roots) {
     try {
       const protect = await prepareSharedWorkspaceFilesProtection({
         ...params,
         ...repair,
         canonicalProtectedPaths,
+        protectRoot: privateRoots.has(rootDir),
       });
       if (!protect) {
         continue;
@@ -225,9 +237,7 @@ async function prepareSharedWorkspaceRepairs(
         : [],
     ),
   ];
-  const protectedPaths = recorded.flatMap(({ entry }) =>
-    entry.workspaceDir ? [entry.workspaceDir] : [],
-  );
+  const workspaces = recorded.map(({ entry }) => entry);
   const repairPaths = pendingMigrations.map((migration) =>
     resolveSandboxHostPathViaExistingAncestor(migration.rootDir),
   );
@@ -297,7 +307,7 @@ async function prepareSharedWorkspaceRepairs(
     repairs: repairs.toSorted((left, right) => left.rootDir.localeCompare(right.rootDir)),
     completedRoots,
     recoveryWarnings,
-    protectedPaths,
+    workspaces,
   };
 }
 
@@ -343,11 +353,15 @@ export async function runSharedSandboxWorkspaceRepair(params: {
       ? AbortSignal.any([params.signal, deadline])
       : deadline
     : params.signal;
-  const assertCurrent = () => {
-    signal?.throwIfAborted();
+  const assertAdmissionCurrent = () => {
+    params.signal?.throwIfAborted();
     params.assertCurrent();
     params.guard?.assertHost?.();
     context.admission.assertCurrent();
+  };
+  const assertCurrent = () => {
+    signal?.throwIfAborted();
+    assertAdmissionCurrent();
   };
   const guard: WorkspaceStateGuard = {
     ...params.guard,
@@ -359,7 +373,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
     },
   };
   assertCurrent();
-  const { repairs, completedRoots, recoveryWarnings, protectedPaths } =
+  const { repairs, completedRoots, recoveryWarnings, workspaces } =
     await prepareSharedWorkspaceRepairs(params.config, params.containerEntries);
   const progress = captureSharedWorkspaceProgress();
   if (repairs.length > 0) {
@@ -370,17 +384,33 @@ export async function runSharedSandboxWorkspaceRepair(params: {
     completedRoots,
     recoveryWarnings,
   );
+  assertAdmissionCurrent();
   const limit = Math.max(1, params.limit ?? (params.cursor ? 4 : repairs.length));
-  const protectedRoots = await protectSandboxWorkspaceRoots({
-    configurations: repairs.map(({ cfg }) => cfg),
-    config: params.config,
-    protectedPaths,
-    guard,
-    assertCurrent,
-    limit: params.cursor ? limit : undefined,
-  });
+  const pendingRoots = new Set(repairs.map(({ rootDir }) => rootDir));
+  let protectedRoots = false;
+  try {
+    protectedRoots = await protectSandboxWorkspaceRoots({
+      configurations: repairs.map(({ cfg }) => cfg),
+      config: params.config,
+      workspaces,
+      guard,
+      assertCurrent,
+      limit: params.cursor ? limit : undefined,
+    });
+  } catch (error) {
+    assertAdmissionCurrent();
+    if (!deadline?.aborted) {
+      throw error;
+    }
+  }
   if (!protectedRoots) {
-    return { pending: true, repaired: 0, warnings: [], registryMayHaveChanged: false };
+    return {
+      pending: true,
+      repaired: 0,
+      warnings: [],
+      registryMayHaveChanged: false,
+      pendingRoots: [...pendingRoots],
+    };
   }
   const after = params.cursor?.afterSharedWorkspaceRoot;
   const first = after
@@ -390,7 +420,6 @@ export async function runSharedSandboxWorkspaceRepair(params: {
       )
     : 0;
   const inventory = createSharedWorkspaceMigrationInventory();
-  const pendingRoots = new Set(repairs.map(({ rootDir }) => rootDir));
   const warnings: string[] = [];
   let repaired = 0;
   let registryMayHaveChanged = false;
@@ -427,7 +456,10 @@ export async function runSharedSandboxWorkspaceRepair(params: {
         ...repair,
         sharedFiles: true,
         config: params.config,
-        protectedPaths,
+        protectedPaths: workspaces.flatMap((entry) =>
+          entry.workspaceDir ? [entry.workspaceDir] : [],
+        ),
+        waitForLock: !params.cursor,
         retainedWorkspaceRoots: inventory.retainedRoots(),
         guard,
         assertCurrent,
@@ -438,13 +470,16 @@ export async function runSharedSandboxWorkspaceRepair(params: {
       repaired++;
       completed = true;
     } catch (error) {
-      failure = signal?.aborted ? undefined : error;
-      assertCurrent();
-      warnings.push(
-        `Shared workspace ${repair.rootDir} still needs preparation. ${error instanceof Error ? error.message : String(error)}`,
-      );
+      const contended = Boolean(params.cursor) && hasErrnoCode(error, FILE_LOCK_TIMEOUT_ERROR_CODE);
+      failure = signal?.aborted || contended ? undefined : error;
+      assertAdmissionCurrent();
       if (deadline?.aborted) {
         break;
+      }
+      if (!contended) {
+        warnings.push(
+          `Shared workspace ${repair.rootDir} still needs preparation. ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
     } finally {
       inventory.takeRetainedRoots();
@@ -452,12 +487,28 @@ export async function runSharedSandboxWorkspaceRepair(params: {
     }
   }
   return {
-    pending: warnings.length > 0 || visited < repairs.length,
+    pending: pendingRoots.size > 0,
     repaired,
     warnings,
     registryMayHaveChanged,
     ...(pendingRoots.size > 0 ? { pendingRoots: [...pendingRoots] } : {}),
   };
+}
+
+export async function protectSandboxWorkspaceBeforePrune(params: {
+  config: OpenClawConfig;
+  entry: Pick<SandboxRegistryEntry, "sessionKey" | "workspaceDir">;
+  guard?: WorkspaceStateGuard;
+  assertCurrent?: () => void;
+}): Promise<void> {
+  await protectSandboxWorkspaceRoots({
+    configurations: listAgentIds(params.config).map((agentId) =>
+      resolveSandboxConfigForAgent(params.config, agentId),
+    ),
+    workspaces: [params.entry],
+    guard: params.guard,
+    assertCurrent: params.assertCurrent,
+  });
 }
 
 export function createSharedSandboxWorkspacePruneAdmission(params: {
@@ -570,11 +621,8 @@ export async function admitSandboxWorkspaceLayout(
         : selected.runtime.isolationSubject,
     workspaceDir: localWorkspaceDir ?? params.workspaceDir,
   });
-  const legacyPrivateWorkspaceDirs = (
-    await Promise.all([readRegistry(), readBrowserRegistry()])
-  ).flatMap((registry) =>
-    registry.entries.flatMap((entry) => (entry.workspaceDir ? [entry.workspaceDir] : [])),
-  );
+  const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
+  const workspaces = [...containers.entries, ...browsers.entries];
   const inventory = createSharedWorkspaceMigrationInventory();
   const assertCurrent = params.assertCurrent ?? (() => {});
   const common = {
@@ -596,7 +644,7 @@ export async function admitSandboxWorkspaceLayout(
           )
         : []),
     ],
-    protectedPaths: legacyPrivateWorkspaceDirs,
+    workspaces,
     config: params.config,
     guard,
     assertCurrent,
@@ -619,7 +667,9 @@ export async function admitSandboxWorkspaceLayout(
   assertCurrent();
   return {
     ...paths,
-    legacyPrivateWorkspaceDirs,
+    legacyPrivateWorkspaceDirs: workspaces.flatMap((entry) =>
+      entry.workspaceDir ? [entry.workspaceDir] : [],
+    ),
     retainedWorkspaceRoots: inventory.retainedRoots(),
   };
 }

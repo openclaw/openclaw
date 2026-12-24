@@ -311,8 +311,9 @@ describe("maybePruneSandboxes", () => {
       lastUsedAtMs: Date.now() - 20 * 60 * 1000,
     });
     const uncertain = entry("legacy-uncertain", "main", { workspaceLayoutVersion: undefined });
+    const current = entry("current-private", "main", { workspaceDir: "/private-workspace" });
     const browser = { ...browserEntry(), workspaceLayoutVersion: undefined };
-    registryMocks.readRegistry.mockResolvedValue({ entries: [expired, idle, uncertain] });
+    registryMocks.readRegistry.mockResolvedValue({ entries: [expired, idle, uncertain, current] });
     registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [browser] });
     const layout = await import("./workspace-layout.js");
     const repair = vi.spyOn(layout, "runSharedSandboxWorkspaceRepair").mockResolvedValue({
@@ -328,12 +329,17 @@ describe("maybePruneSandboxes", () => {
       }
       return candidate.containerName === idle.containerName ? "b".repeat(64) : "a".repeat(64);
     });
+    const protect = vi
+      .spyOn(layout, "protectSandboxWorkspaceBeforePrune")
+      .mockRejectedValue(new Error("workspace exclusion unavailable"));
     const prepare = vi
       .spyOn(layout, "createSharedSandboxWorkspacePruneAdmission")
       .mockReturnValue(admit);
     try {
       await maybePruneSandboxes(pruneConfig);
+      expect(protect).toHaveBeenCalledWith(expect.objectContaining({ entry: current }));
     } finally {
+      protect.mockRestore();
       prepare.mockRestore();
       repair.mockRestore();
     }
@@ -349,6 +355,7 @@ describe("maybePruneSandboxes", () => {
     ]);
     expect(backendMocks.stopRuntime.mock.calls[0]?.[3]).toBe("b".repeat(64));
     expect(registryMocks.removeRegistryEntry).not.toHaveBeenCalledWith(uncertain.containerName);
+    expect(registryMocks.removeRegistryEntry).not.toHaveBeenCalledWith(current.containerName);
     expect(admit).toHaveBeenCalledWith({ kind: "browser", entry: browser });
   });
 

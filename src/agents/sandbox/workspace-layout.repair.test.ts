@@ -1,8 +1,12 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import { withTestTimeout } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { acquireFileLock } from "../../infra/file-lock.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
 import {
   readRegistry,
@@ -18,6 +22,7 @@ import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.
 import { captureSharedWorkspaceProgress } from "./shared-workspace-progress.js";
 import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js";
 import {
+  protectSandboxWorkspaceBeforePrune,
   ensureSandboxWorkspaceLayout,
   inspectSharedSandboxWorkspaceFileRecovery,
   inspectSharedSandboxWorkspaceRepair,
@@ -182,10 +187,10 @@ it("prepares shared roots in bounded passes and skips completed work", async () 
 
 it("protects every private exclusion in bounded passes before retiring runtimes", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
-  const roots = ["a", "b", "c"].map((name) => path.join(state.root, name));
-  const names = ["private-a", "private-b", "private-c"];
+  const roots = ["a", "b", "c", "d", "e"].map((name) => path.join(state.root, name));
+  const names = ["private-a", "private-b", "private-c", "private-d", "private-e"];
   for (const [index, rootDir] of roots.entries()) {
-    const workspaceDir = path.join(rootDir, "custom-private");
+    const workspaceDir = index === 4 ? rootDir : path.join(rootDir, "custom-private");
     await fs.mkdir(workspaceDir, { recursive: true });
     await fs.writeFile(path.join(workspaceDir, "secret"), "private");
     await fs.writeFile(path.join(rootDir, "report"), rootDir);
@@ -205,6 +210,8 @@ it("protects every private exclusion in bounded passes before retiring runtimes"
         main: {},
         second: { sandbox: shared(roots[1]!) },
         third: { sandbox: shared(roots[2]!) },
+        fourth: { sandbox: { ...shared(roots[3]!), scope: "agent" } },
+        fifth: { sandbox: { ...shared(roots[4]!), scope: "agent" } },
       },
     },
   };
@@ -222,17 +229,163 @@ it("protects every private exclusion in bounded passes before retiring runtimes"
     }
     inventory.retire(DOCKER_SANDBOX_ENGINE, "a".repeat(64), params.rootDir);
   });
-  expect(await run()).toMatchObject({ pending: true, repaired: 0, registryMayHaveChanged: false });
-  expect(await run()).toMatchObject({ pending: true, repaired: 0, registryMayHaveChanged: false });
+  expect(await run()).toMatchObject({
+    pending: true,
+    repaired: 0,
+    registryMayHaveChanged: false,
+    pendingRoots: roots.slice(0, 3),
+  });
   expect(mocks.retire).not.toHaveBeenCalled();
+  const entries = (await readRegistry()).entries;
+  for (const entry of entries.filter((candidate) => candidate.containerName !== names[0])) {
+    await protectSandboxWorkspaceBeforePrune({
+      config,
+      entry,
+      assertCurrent: owner.assertCurrent,
+    });
+    await removeRegistryEntry(entry.containerName);
+  }
   expect(await run()).toMatchObject({ pending: true, repaired: 1 });
   expect(await run()).toMatchObject({ pending: true, repaired: 1 });
   expect(await run()).toMatchObject({ pending: false, repaired: 1 });
-  for (const rootDir of roots) {
+  config.agents!.entries!.fourth!.sandbox!.scope = "shared";
+  config.agents!.entries!.fifth!.sandbox!.scope = "shared";
+  expect(await run()).toMatchObject({ pending: true, repaired: 1 });
+  expect(await run()).toMatchObject({ pending: false, repaired: 1 });
+  expect(await fs.readFile(path.join(roots[4]!, "secret"), "utf8")).toBe("private");
+  expect(await fs.readdir(path.join(roots[4]!, "shared-a4d26868"))).toEqual([]);
+  for (const rootDir of roots.slice(0, 4)) {
     expect(await fs.readFile(path.join(rootDir, "custom-private", "secret"), "utf8")).toBe(
       "private",
     );
     expect(await fs.readFile(sharedFile(rootDir, "report"), "utf8")).toBe(rootDir);
+  }
+});
+
+it.each([
+  ["protection", "deadline"],
+  ["retirement", "deadline"],
+  ["retirement", "caller"],
+  ["retirement", "owner"],
+] as const)(
+  "returns pending roots only for a local sweep budget (%s, %s)",
+  async (stage, cause) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const rootDir = path.join(state.root, "sandboxes");
+    await fs.mkdir(rootDir);
+    await fs.writeFile(path.join(rootDir, "report"), "shared");
+    const config: OpenClawConfig = {
+      agents: { defaults: { sandbox: shared(rootDir) } },
+    };
+    const caller = new AbortController();
+    const deadline = new AbortController();
+    const failure = new Error(`${cause} stopped preparation`);
+    let revoked = false;
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((milliseconds) =>
+        milliseconds === 30_000 ? deadline.signal : originalTimeout(milliseconds),
+      );
+    mocks.retire.mockImplementation((params) => {
+      if (cause === "owner") {
+        revoked = true;
+      } else {
+        (cause === "caller" ? caller : deadline).abort(failure);
+      }
+      params.assertCurrent();
+    });
+    try {
+      const repair = runSharedSandboxWorkspaceRepair({
+        config,
+        cursor: {},
+        signal: caller.signal,
+        onPreparation: () => {
+          if (stage === "protection") {
+            deadline.abort(failure);
+          }
+        },
+        assertCurrent: () => {
+          owner.assertCurrent();
+          if (revoked) {
+            throw failure;
+          }
+        },
+      });
+      if (cause === "deadline") {
+        await expect(repair).resolves.toEqual({
+          pending: true,
+          repaired: 0,
+          warnings: [],
+          registryMayHaveChanged: stage === "retirement",
+          pendingRoots: [rootDir],
+        });
+      } else {
+        await expect(repair).rejects.toBe(failure);
+      }
+      expect(mocks.retire).toHaveBeenCalledTimes(stage === "retirement" ? 1 : 0);
+      expect(await fs.readFile(path.join(rootDir, "report"), "utf8")).toBe("shared");
+    } finally {
+      timeout.mockRestore();
+    }
+  },
+);
+
+it("yields a repair pass while foreground file preparation holds the lock", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const rootDir = path.join(state.root, "sandboxes");
+  await fs.mkdir(rootDir);
+  await fs.writeFile(path.join(rootDir, "report"), "shared");
+  const canonical = await fs.realpath(rootDir);
+  const key = createHash("sha256")
+    .update(JSON.stringify([canonical, path.join(canonical, "shared-a4d26868")]))
+    .digest("hex");
+  const context = captureOpenClawStateWorkerContext();
+  const lock = await acquireFileLock(
+    `${context.admission.databasePath}.sandbox-shared-files-v1-${key}`,
+    {
+      retries: { retries: 0, factor: 1, minTimeout: 100, maxTimeout: 100 },
+      stale: 0,
+    },
+  );
+  const config: OpenClawConfig = { agents: { defaults: { sandbox: shared(rootDir) } } };
+  const repair = runSharedSandboxWorkspaceRepair({
+    config,
+    cursor: {},
+    assertCurrent: owner.assertCurrent,
+  });
+  try {
+    await expect(
+      withTestTimeout(repair, 5000, "Background preparation waited for the foreground lock"),
+    ).resolves.toMatchObject({ pending: true, repaired: 0, warnings: [], pendingRoots: [rootDir] });
+  } finally {
+    await lock.release();
+    await repair.catch(() => undefined);
+  }
+  await expect(
+    runSharedSandboxWorkspaceRepair({ config, cursor: {}, assertCurrent: owner.assertCurrent }),
+  ).resolves.toMatchObject({ pending: false, repaired: 1 });
+});
+
+it("propagates cancellation during discovery of an already prepared workspace", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const controller = new AbortController();
+  const failure = new Error("cancelled during discovery");
+  const progress = captureSharedWorkspaceProgress();
+  const plan = vi.spyOn(progress, "plan").mockImplementation(async () => {
+    controller.abort(failure);
+  });
+  try {
+    await expect(
+      runSharedSandboxWorkspaceRepair({
+        config: {},
+        cursor: {},
+        signal: controller.signal,
+        assertCurrent: owner.assertCurrent,
+      }),
+    ).rejects.toBe(failure);
+  } finally {
+    plan.mockRestore();
   }
 });
 
