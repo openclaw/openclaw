@@ -401,7 +401,17 @@ export async function finalizeCronRun(params: {
     summary = undefined;
     outputText = undefined;
   }
-  const skipQuietDelivery = prepared.deliveryRequested && quietResponse && !spawnOnlyHandoff;
+  const announcesNoticeOnly =
+    prepared.deliveryRequested &&
+    quietResponse &&
+    replyDisposition !== "silent" &&
+    !spawnOnlyHandoff &&
+    notices.length > 0;
+  if (announcesNoticeOnly) {
+    deliveryPayloads = notices;
+  }
+  const skipQuietDelivery =
+    prepared.deliveryRequested && quietResponse && !spawnOnlyHandoff && !announcesNoticeOnly;
   const noChange =
     params.automationResult?.outcome === "no_change" &&
     !hasFatalErrorPayload &&

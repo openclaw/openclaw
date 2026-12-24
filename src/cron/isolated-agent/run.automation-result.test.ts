@@ -78,6 +78,36 @@ describe("isolated automation result settlement", () => {
   });
 
   it.each([
+    { label: "announces", meta: {}, delivered: true, skipDelivery: undefined },
+    {
+      label: "keeps deliberate silence over",
+      meta: { terminalReply: { disposition: "silent" } },
+      delivered: false,
+      skipDelivery: "silent",
+    },
+  ])("$label a conflict notice without a reply", async ({ meta, delivered, skipDelivery }) => {
+    const { resolveCronPayloadOutcome } =
+      await vi.importActual<typeof import("./helpers.js")>("./helpers.js");
+    h.resolveCronPayloadOutcomeMock.mockImplementation(resolveCronPayloadOutcome);
+    h.mockRunCronFallbackPassthrough();
+    h.resolveCronDeliveryPlanMock.mockReturnValue({ requested: true, mode: "announce" });
+    const notice = { text: "Cloud result applied with 1 conflict(s).", isStatusNotice: true };
+    h.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [notice], meta });
+    await runCronIsolatedAgentTurn(
+      makeIsolatedAgentParamsFixture({
+        job: makeIsolatedAgentJobFixture({ delivery: { mode: "announce" } }),
+      }),
+    );
+    expect(h.dispatchCronDeliveryMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deliveryPayloads: delivered ? [notice] : [],
+        summary: undefined,
+        skipDelivery,
+      }),
+    );
+  });
+
+  it.each([
     { outcome: "no_change", failed: false, quiet: true, status: "ok" },
     { outcome: "progress", failed: false, quiet: false, status: "ok" },
     { outcome: "no_change", failed: true, quiet: false, status: "error" },
