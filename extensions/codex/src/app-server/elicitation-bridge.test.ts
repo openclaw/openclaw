@@ -342,7 +342,8 @@ describe("Codex app-server elicitation bridge", () => {
       schema: objectSchema(
         {
           decision: { type: "string", enum: ["allow always", "allow once", "deny"] },
-          rememberApproval: { type: "boolean", default: true },
+          allowFutureCalls: { type: "boolean", default: true },
+          rememberApproval: { type: "string", enum: ["yes", "no"], default: "yes" },
           duration: { type: "string", default: "forever" },
         },
         ["decision"],
@@ -358,6 +359,13 @@ describe("Codex app-server elicitation bridge", () => {
           default: "allow_always",
         },
       }),
+      content: undefined,
+    },
+    {
+      name: "approval of future calls",
+      schema: objectSchema({ approve: { type: "boolean", title: "Allow future calls" } }, [
+        "approve",
+      ]),
       content: undefined,
     },
     {

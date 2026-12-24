@@ -135,23 +135,19 @@ disable a plugin.
 
 ## Scheduled automations
 
-When an authenticated owner creates an automation from a Codex turn, the job
-records the app IDs and approval limits that were available. Scheduled runs use
-the narrower of those limits and your current policy. They never gain new apps or
-broader limits.
+Creating an automation from an authenticated owner’s Codex turn records available
+apps and approval limits. Scheduled runs use those limits and your current policy.
 
-- **Unattended calls:** an action must be allowed without a prompt both when the
-  job was created and when it runs. An action that needs approval is declined.
+- **Unattended calls:** actions must be allowed without a prompt at creation and execution.
 - **Access loss:** a changed account or runtime, revoked app, narrower policy, or
   unavailable inventory stops app actions and reports how to restore access.
 - **`toolsAllow`:** a finite list must match the creator's available tools. If an
   app tool name cannot be carried, the create or edit is rejected and names the
   entry. Remove the entry only if the job works without that tool.
-- **Edits:** execution or requester changes retire saved app access unless freshly
-  authorized. Reauthorize as the current requester from a Codex turn in the recorded
-  session and account, or pause and recreate under the intended account.
-- **Jobs without recorded app access:** hosted apps stay disabled. If managed settings
-  require apps, the run stops. Reauthorize or ask your administrator to allow disabling apps.
+- **Edits:** execution or requester changes retire app access. Reauthorize as the
+  current requester in the recorded Codex session and account, or pause and recreate.
+- **Without saved access:** hosted apps stay disabled. If managed settings require
+  apps, reauthorize or ask an administrator to allow disabling them.
 
 See [Automations](/automation/cron-jobs#codex-apps-in-scheduled-automations).
 
@@ -235,11 +231,7 @@ marketplace and skips it unless exactly one match exists. Plugins from
 settings and log an error; other plugins continue.
 
 Inventory or authentication failures disable hosted apps. Scheduled runs with saved
-app access stop. Native MCP approvals use the active call's plugin identity. A
-same-named configured server keeps its own policy. Incomplete plugin ownership blocks
-native approvals unless the call identifies an ordinary server. Approvals for
-configured plugins Codex reports inactive are declined. Subscription sharing keeps
-hosted apps and native plugins disabled.
+app access stop. Subscription sharing disables hosted apps and native plugins.
 
 ## Connected account apps
 
@@ -384,17 +376,13 @@ when `appServer.approvalPolicy` is `"never"`. This does not enable shell approva
 Requests with a missing or ambiguous plugin identity, a missing or mismatched turn
 id, or an unsafe schema are declined under every value.
 
-For native MCP approval requests, OpenClaw checks the active tool call's plugin
-identity. An unlisted plugin is declined. If OpenClaw cannot verify the origin,
-it declines requests governed by native plugin policy. Other delegated approvals
-require one-time human consent. One-time form responses include only recognized
-approval fields and decline forms that require other values. An explicitly configured
-MCP server keeps its own approval policy, including when a plugin advertises the
-same server name. Computer Use keeps its separate consent flow for the plugin and server
-selected at startup, even when that plugin permits destructive actions.
-A `/btw` side question applies the current native plugin settings within the
-permissions of its parent thread. To use permissions beyond the parent thread's
-grant, start a normal turn.
+Native MCP approvals use the active call’s plugin identity. OpenClaw declines
+unlisted or inactive plugins and unverified origins under native plugin policy.
+Other unverified delegated requests require one-time consent. One-time form responses
+include only recognized approval fields. Incompatible required fields cause refusal.
+Same-named configured MCP servers keep their own policy. Computer Use keeps its
+separate consent flow. `/btw` uses permissions allowed by both the parent thread
+and current plugin settings. Start a normal turn for newly granted access.
 
 Set `read_only: true` on a plugin entry to limit its connected apps to actions
 that both `app/read` and the hosted MCP server mark read-only. Missing or

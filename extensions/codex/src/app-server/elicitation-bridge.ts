@@ -802,9 +802,15 @@ function readAcceptedPropertyValue(
   persist: "always" | "session" | undefined,
   persistHintsMode: "legacy" | "explicit",
 ): JsonValue | undefined {
+  if (
+    outcome === "approved-once" &&
+    (!/^(approve|approval|allow|accept|decision)$/i.test(property.name) || isPersistField(property))
+  ) {
+    return undefined;
+  }
   if (isApprovalField(property)) {
     if (readNonBlankString(property.schema.type) === "boolean") {
-      return outcome === "approved-once" && isPersistField(property) ? undefined : true;
+      return true;
     }
     const options = readEnumOptions(property.schema);
     const choice =
@@ -814,7 +820,7 @@ function readAcceptedPropertyValue(
     return choice?.value;
   }
   if (!isPersistField(property)) {
-    return outcome === "approved-once" ? undefined : property.schema.default;
+    return property.schema.default;
   }
   if (outcome === "approved-once") {
     return undefined;
@@ -835,7 +841,7 @@ function isApprovalField(property: ApprovalPropertyContext): boolean {
 
 function isPersistField(property: ApprovalPropertyContext): boolean {
   const haystack = propertyText(property).toLowerCase();
-  return /\b(persist|persistent|permanent|remember|session|always|scope)\b|\bdon't ask (?:me )?again\b/.test(
+  return /\b(persist|persistent|permanent|remember|session|always|scope)\b|\bfuture (?:calls|requests|actions|operations)\b|\bdon't ask (?:me )?again\b/.test(
     haystack,
   );
 }
@@ -847,9 +853,7 @@ function propertyText(property: ApprovalPropertyContext): string {
     readNonBlankString(property.schema.description),
   ]
     .filter(Boolean)
-    .join(" ")
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/[_-]+/g, " ");
+    .join(" ");
 }
 
 function readPersistHints(meta: JsonObject, mode: "legacy" | "explicit" = "legacy"): string[] {
