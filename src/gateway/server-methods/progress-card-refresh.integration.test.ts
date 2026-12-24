@@ -290,7 +290,7 @@ describe("registered progress refresh admission", () => {
       expectNoChat(f);
     },
   );
-  it("keeps the cancellation cause on a terminal Refresh retry", async () => {
+  it("returns only the fixed terminal error when retrying a cancelled Refresh", async () => {
     await using f = await createFixture({ active: false, preserveContent: true });
     await putCard(f, "Old status");
     const runId = acceptedRunId(await refreshCard(f, "cancelled"));
@@ -301,13 +301,10 @@ describe("registered progress refresh admission", () => {
       pendingInputCancellation: { chat: chatRef(f.scope), endCause: "user-stop" },
     };
     const retry = await refreshCard(f, "cancelled");
-    expect(retry.mock.calls[0]?.[2]).toMatchObject({
-      message: "Chat input was cancelled: user-stop. Use a new message ID to send again.",
-      details: {
-        code: "PROGRESS_CARD_REFRESH_TERMINAL",
-        reason: "chat-input-cancelled",
-        endCause: "user-stop",
-      },
+    expect(retry.mock.calls[0]?.[2]).toStrictEqual({
+      code: "UNAVAILABLE",
+      message: "The agent could not refresh this card. Retry the refresh.",
+      details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
     });
   });
   it("deduplicates concurrent refresh bursts with distinct intents through completion", async () => {
