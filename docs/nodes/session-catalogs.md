@@ -114,9 +114,10 @@ native session instead of forking it.
 
 The catalog lists interactive (`cli`) and headless Agent SDK (`sdk-cli`) sessions.
 
-`sessions.catalog.list` and `sessions.catalog.read` require `operator.read`.
-`sessions.catalog.continue`, `sessions.catalog.import`, and `sessions.catalog.archive`
-require `operator.write`.
+`sessions.catalog.list` and `sessions.catalog.read` require `operator.read` for
+Gateway-local rows; paired-node Claude rows invoke node commands and require
+`operator.write`. `sessions.catalog.continue`, `sessions.catalog.import`, and
+`sessions.catalog.archive` require `operator.write`.
 
 An `operator.admin` connection sees every row. On a Gateway with profiles for two or
 more people, other callers see and use only rows whose `createdActor.id` matches

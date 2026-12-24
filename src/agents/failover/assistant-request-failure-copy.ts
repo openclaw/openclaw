@@ -15,6 +15,7 @@ import {
   formatTransportErrorCopy,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-limit.js";
 import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
@@ -85,7 +86,7 @@ const STORAGE_FAILURE_COPY: Record<GatewayStorageFailure, string> = {
 const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> = {
   codex_node_disconnected: "Codex execution node disconnected. Start a fresh attempt.",
   node_runner_update_required:
-    "The device worker requires an update before it can host sessions. Run `openclaw update`, reconnect it, then run `openclaw node restart` on a headless node before trying again.",
+    "The device worker requires an update before it can host sessions. On the device, stop the node, run `openclaw update`, then start the node again, even if the update fails. If the update succeeds but the device is still refused, this Gateway may need a newer release than the device's update channel offers.",
   "runner-offline":
     "The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
 };
@@ -409,6 +410,8 @@ export function appendProviderErrorDetail(
   return appendSanitizedErrorDetail(copy, message, shared);
 }
 
+const CLAUDE_USAGE_ADDRESS = " claude.ai/settings/usage ";
+
 function appendSanitizedErrorDetail(
   copy: string,
   message: string | undefined,
@@ -419,7 +422,10 @@ function appendSanitizedErrorDetail(
       ? ""
       : shared
         ? sanitizeSharedErrorMessage(message)
-        : stripIdentifiers(sanitizeProviderErrorMessage(message));
+        : sanitizeProviderErrorMessage(message)
+            .split(CLAUDE_USAGE_ADDRESS)
+            .map(stripIdentifiers)
+            .join(CLAUDE_USAGE_ADDRESS);
   return !detail ||
     copy.includes(ERROR_DETAILS_SEPARATOR) ||
     copy.includes(detail) ||
@@ -447,7 +453,11 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
       ? attempt.error
       : undefined
     : error.rawError;
-  if (raw && formatTransportErrorCopy(raw)) {
+  if (
+    raw &&
+    (formatTransportErrorCopy(raw) ||
+      (selected.reason === "rate_limit" && readStandaloneClaudeLimitReset(raw)))
+  ) {
     return text;
   }
   if (selected.reason === "timeout" && (selected.timeout || selected.cliTimeout)) {

@@ -35,11 +35,7 @@ import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-even
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
 import { formatFastModeConfirmation } from "../../shared/fast-mode.js";
 import { sameModelRoute } from "../../shared/model-key.js";
-import {
-  formatThinkingLevels,
-  isThinkingLevelSupported,
-  resolveSupportedThinkingLevel,
-} from "../thinking.js";
+import { prepareThinkingPolicy } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
 import {
   maybeHandleUnexpectedDirectiveArguments,
@@ -222,6 +218,7 @@ export async function handleDirectiveOnly(
         model: modelSelection.model,
         catalog: thinkingCatalog ?? [],
         rawRuntime: directives.rawModelRuntime,
+        prepareNativeCatalog: (operation) => operation(),
         sessionEntry,
         profileOverride,
       })
@@ -265,10 +262,11 @@ export async function handleDirectiveOnly(
     agentRuntime: thinkingRuntime,
   };
   const requestedLevel = directives.thinkLevel;
+  const checkThinking = directives.hasThinkDirective && !directives.clearThinkLevel;
+  const selectedPolicy =
+    checkThinking && requestedLevel ? prepareThinkingPolicy(thinkingPolicy) : undefined;
   const needsThinkingPolicy =
-    directives.hasThinkDirective &&
-    !directives.clearThinkLevel &&
-    (!requestedLevel || !isThinkingLevelSupported({ ...thinkingPolicy, level: requestedLevel }));
+    checkThinking && (!requestedLevel || !selectedPolicy?.supports(requestedLevel));
   const fallback =
     !modelSelection && needsThinkingPolicy
       ? await resolveFallbackThinkingPolicy({
@@ -283,8 +281,9 @@ export async function handleDirectiveOnly(
         })
       : undefined;
   const active = fallback ?? thinkingPolicy;
-  const thinkingOptions = () =>
-    formatThinkingLevels(active.provider, active.model, ", ", active.catalog, active.agentRuntime);
+  let policy = fallback ? undefined : selectedPolicy;
+  const activePolicy = () => (policy ??= prepareThinkingPolicy(active));
+  const thinkingOptions = () => activePolicy().labels().join(", ");
   const speedModel = resolveSessionSpeedModelRef(params.cfg, sessionEntry, activeAgentId);
   const speedModelChanged =
     modelSelection && speedModel && !sameModelRoute(modelSelection, speedModel);
@@ -324,10 +323,7 @@ export async function handleDirectiveOnly(
               }),
             })
           : currentThinkLevel;
-      const level = resolveSupportedThinkingLevel({
-        ...active,
-        level: target ?? "off",
-      });
+      const { level } = activePolicy().select(target ?? "off");
       return acknowledgeIgnoredDirective(
         withOptions(`Current thinking level: ${level}.`, `default, ${thinkingOptions()}`),
         "hasThinkDirective",
@@ -451,11 +447,7 @@ export async function handleDirectiveOnly(
     return unexpectedArguments;
   }
 
-  if (
-    needsThinkingPolicy &&
-    requestedLevel &&
-    (!fallback || !isThinkingLevelSupported({ ...fallback, level: requestedLevel }))
-  ) {
+  if (needsThinkingPolicy && requestedLevel && !activePolicy().supports(requestedLevel)) {
     return rejectModelTransaction(
       `Thinking level "${directives.thinkLevel}" is not supported for ${active.provider}/${active.model}. Use one of: ${thinkingOptions()}.`,
     );

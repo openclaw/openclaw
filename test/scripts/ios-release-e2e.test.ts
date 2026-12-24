@@ -1749,9 +1749,8 @@ it.each([
       stdout.write("simslim 0.11.0");
     } else if (args.includes("scripts/ios-simulator-prepare.sh")) {
       stderr.write("private simulator output\nOPENCLAW_SIMULATOR_TIM");
-      stderr.write("ING phase=cold-boot seconds=1.250 exit=0\n");
       stderr.write(
-        `OPENCLAW_SIMULATOR_TIMING phase=configure seconds=2.500 exit=${scenario === "simulator-timing-failure" ? 23 : 0}\n`,
+        `ING phase=configure seconds=2.500 exit=${scenario === "simulator-timing-failure" ? 23 : 0}\n`,
       );
       if (scenario === "simulator-timing-failure") {
         return 23;
@@ -2288,7 +2287,6 @@ it.each([
               operation: "simulator-slim",
               status: scenario === "simulator-timing-failure" ? "failed" : "passed",
               preparationTimings: [
-                { phase: "cold-boot", seconds: 1.25, exitCode: 0 },
                 {
                   phase: "configure",
                   seconds: 2.5,

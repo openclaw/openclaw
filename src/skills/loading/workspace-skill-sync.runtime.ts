@@ -30,7 +30,7 @@ import type {
 } from "../types.js";
 import { resolveSkillTelemetrySource } from "./source.js";
 import { prepareWorkspaceSkills } from "./workspace-skill-loader.js";
-import { SKILLS_SYNC_BATCH_CONCURRENCY } from "./workspace-skill-sync-files.js";
+import { SKILLS_SYNC_BATCH_SIZE } from "./workspace-skill-sync-files.js";
 
 const skillsLogger = createSubsystemLogger("skills");
 const skillsSyncQueue = new KeyedAsyncQueue();
@@ -371,8 +371,8 @@ export async function syncWorkspaceSkills(params: {
     const batchFallbackPlanIndices = new Set<number>();
     const failedPlanIndices = new Set<number>();
     if (batchCopies.length > 1) {
-      for (let offset = 0; offset < batchCopies.length; offset += SKILLS_SYNC_BATCH_CONCURRENCY) {
-        const wave = batchCopies.slice(offset, offset + SKILLS_SYNC_BATCH_CONCURRENCY);
+      for (let offset = 0; offset < batchCopies.length; offset += SKILLS_SYNC_BATCH_SIZE) {
+        const wave = batchCopies.slice(offset, offset + SKILLS_SYNC_BATCH_SIZE);
         phases.mark("attempt.setup.sandbox.layout.skills_sync.copy_tree");
         let batchResult: Awaited<ReturnType<typeof filesystem>>;
         let batchThrew = false;

@@ -139,6 +139,8 @@ export async function handleChatSendWithStorage(
     messageInjectionTarget,
     replaceQuestion,
   } = admission;
+  const queuedInputAdmission = readQueuedChatInputAdmission(clientRunId);
+  queuedInputAdmission?.onAdmitted?.();
   diagnostics.setRunIdentity(admittedSessionId, clientRunId);
   const phase = diagnostics.scope("attachments");
   const preparedAttachments = await prepareChatSendAttachments({
@@ -314,7 +316,6 @@ export async function handleChatSendWithStorage(
       userTurn,
     });
     const { ctx, isInternalTextSlashCommandTurn } = preparedUserTurn;
-    const queuedInputAdmission = readQueuedChatInputAdmission(clientRunId);
     commitFreshInput =
       !queuedInputAdmission &&
       ((commitInitialInput && !requiresRuntimeApprovedChatInput(client)) ||
@@ -442,6 +443,9 @@ export async function handleChatSendWithStorage(
     }
     if (commitFreshInput) {
       inputAdmissionAttempted = true;
+      if (!isInternalTextSlashCommandTurn) {
+        admission.sourceRef.adapter.sessionLifecycleState = "started";
+      }
       using transcriptPhase = diagnostics.scope("detail.persist.transcript");
       const persistedUserTurn = await persistGatewayUserTurnTranscript({
         sessionLifecyclePatch: isInternalTextSlashCommandTurn

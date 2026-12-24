@@ -8,7 +8,10 @@ import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-scr
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { openAiAuthor } from "./chat-flow.test-support.ts";
 import { openMockAbortableRun } from "./chat-run-lifecycle.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI chat run lifecycle",
@@ -275,6 +278,7 @@ suite.define(() => {
   it("excludes a reply-less failed turn's idle time from the next successful turn", async () => {
     const page = await newPage();
     const sessionKey = "agent:main:dashboard:failed-turn-elapsed";
+    const chunk = await holdModuleResponse(page, /\/assets\/chat-failed-reply-[^/]+\.js$/u);
     const gateway = await installMockGateway(page, { sessionKey });
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
     const composer = page.locator(".agent-chat__input textarea");
@@ -318,15 +322,27 @@ suite.define(() => {
       state: "error",
       errorMessage: diagnostic,
     });
-    const failedAlert = page.locator(".chat-error--reply");
-    await failedAlert.waitFor();
-    expect(await failedAlert.locator(".app-toast__message").textContent()).toBe(renderedDiagnostic);
-    expect(await failedAlert.locator(".app-toast__message").getAttribute("role")).toBe("alert");
-    expect(await failedAlert.locator(".app-toast__description").count()).toBe(0);
+    const failedAlert = page.locator(".chat-run-failure-row");
+    try {
+      await chunk.request;
+      await failedAlert.waitFor();
+      expect(await failedAlert.locator(".chat-run-failure__title").textContent()).toBe(
+        renderedDiagnostic,
+      );
+      expect(await failedAlert.locator(".chat-run-failure__heading svg").count()).toBe(1);
+    } finally {
+      chunk.release();
+    }
+    await failedAlert.getByRole("alert").waitFor();
+    expect(await failedAlert.locator(".chat-run-failure__title").textContent()).toBe(
+      renderedDiagnostic,
+    );
+    expect(await page.locator(".chat-footer .chat-error").count()).toBe(0);
+    expect(await failedAlert.locator(".chat-run-failure__details").count()).toBe(0);
     expect(
       await failedAlert.getByRole("button", { name: "Show details", exact: true }).count(),
     ).toBe(0);
-    expect(await page.locator(".chat-group.assistant").count()).toBe(0);
+    expect(await page.locator(".chat-group.assistant:not(.chat-run-failure-row)").count()).toBe(0);
     expect(await stopButton(page).count()).toBe(0);
 
     await page.clock.setFixedTime(firstStartedAt + 981_000);

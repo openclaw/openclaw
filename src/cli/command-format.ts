@@ -23,6 +23,14 @@ export function formatRecoveryCommand(
   return formatCommand(command, env, selected);
 }
 
+export function formatNonDevRecoveryCommand(
+  command: string,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const profile = env.OPENCLAW_PROFILE?.trim();
+  return !profile || profile === "dev" ? command : formatRecoveryCommand(command, env);
+}
+
 function formatCommand(
   command: string,
   env: Record<string, string | undefined>,

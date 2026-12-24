@@ -171,9 +171,10 @@ export async function inspectPluginMigrationAvailability(params: {
             if (unavailable || !plugin) {
               unavailablePluginIds.push(pluginId);
             }
+            const source = context.records[pluginId]?.source;
             const availableWithoutPackageConvergence =
               (bundled && !blocked) ||
-              (!unavailable && context.records[pluginId]?.source === "path") ||
+              (!unavailable && (source === "path" || source === "archive")) ||
               (plugin?.origin === "config" &&
                 rehearsalRoot !== undefined &&
                 isPathInside(rehearsalRoot, plugin.rootDir) &&

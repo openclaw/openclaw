@@ -5,6 +5,7 @@ import {
   execRequestMatches,
   readExecRequestOwners,
   type ExecRequestIdentity,
+  type ExecRequestOwner,
   type ExecRequestSelection,
 } from "../infra/exec-request-context.js";
 import {
@@ -249,7 +250,7 @@ export async function stopSessionExecProcesses(
   );
 }
 
-export function captureExecRequestCancellation(
+function collectExecRequestOwners(
   target: ExecRequestSelection,
   accept: (identity: ExecRequestIdentity) => boolean = () => true,
   options?: { includeIndependentServices?: boolean },
@@ -280,6 +281,38 @@ export function captureExecRequestCancellation(
     ),
   ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
   const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
+  return { owners, queued, initialSessions, sessionOwners, serviceWakes };
+}
+
+export function captureExecRequestPresence() {
+  const byRun = new Map<string, ExecRequestOwner[]>();
+  for (const owner of collectExecRequestOwners({}).owners) {
+    for (const runId of owner.turnRunIds) {
+      const bucket = byRun.get(runId) ?? [];
+      bucket.push(owner);
+      byRun.set(runId, bucket);
+    }
+  }
+  return (target: ExecRequestIdentity & { runId: string }) => {
+    const candidates = byRun.get(target.runId);
+    return (
+      candidates !== undefined &&
+      (candidates.some((owner) => execRequestMatches(owner, target)) ||
+        activeExecRequestOwners(target, () => true).length > 0)
+    );
+  };
+}
+
+export function captureExecRequestCancellation(
+  target: ExecRequestSelection,
+  accept?: (identity: ExecRequestIdentity) => boolean,
+  options?: { includeIndependentServices?: boolean },
+) {
+  const { owners, queued, initialSessions, sessionOwners, serviceWakes } = collectExecRequestOwners(
+    target,
+    accept,
+    options,
+  );
   const matching = (session: ProcessSession) =>
     sessionOwners(session).some((owner) => owners.has(owner));
   const capturedSessions = initialSessions.filter(matching);

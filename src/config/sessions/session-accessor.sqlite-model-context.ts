@@ -409,6 +409,7 @@ export function readSessionTranscriptModelContext(
   scope: SessionTranscriptReadScope,
   through?: TranscriptEntryAnchor,
   limits?: SessionModelContextLimits,
+  kind: "model" | "fork" = "model",
 ): SessionTranscriptModelContext {
   if (
     limits &&
@@ -427,7 +428,7 @@ export function readSessionTranscriptModelContext(
         limits,
       );
     },
-    { kind: "model", through, limits },
+    { kind, through, limits },
   );
   return result.found ? result.value : { events: [] };
 }
@@ -490,12 +491,16 @@ function withTranscriptContextSnapshot<T>(
   scope: SessionTranscriptReadScope,
   read: (snapshot: TranscriptContextSnapshot) => T,
   selection:
-    | { kind: "model"; through?: TranscriptEntryAnchor; limits?: SessionModelContextLimits }
+    | {
+        kind: "model" | "fork";
+        through?: TranscriptEntryAnchor;
+        limits?: SessionModelContextLimits;
+      }
     | { kind: "messages"; seed?: SessionContextSeedRequest },
 ): { found: true; value: T } | { found: false } {
-  const { through, limits } = selection.kind === "model" ? selection : {};
+  const { through, limits } = selection.kind === "messages" ? {} : selection;
   const seed = selection.kind === "messages" ? selection.seed : undefined;
-  const compactedReader = !isMainThread && (selection.kind === "messages" || limits !== undefined);
+  const compactedReader = !isMainThread && (selection.kind !== "model" || limits !== undefined);
   const resolved = resolveSqliteTranscriptReadScope(scope);
   return withOpenClawAgentDatabaseReadOnly(
     (database) =>
@@ -557,11 +562,11 @@ function withTranscriptContextSnapshot<T>(
                   .select([
                     "seq",
                     transcriptEventModelNavigationSql(database.db).as("navigation_json"),
-                    (selection.kind === "model"
+                    (selection.kind !== "messages"
                       ? transcriptEventModelBytesSql(database.db)
                       : sql.lit(0)
                     ).as("model_bytes"),
-                    (selection.kind === "model"
+                    (selection.kind !== "messages"
                       ? transcriptEventRetainedModelBytesSql(database.db)
                       : sql.lit(null)
                     ).as("retained_bytes"),
@@ -609,7 +614,7 @@ function withTranscriptContextSnapshot<T>(
             readRows,
             readCompacted:
               compactedReader &&
-              (!fence || (selection.kind === "model" && !through)) &&
+              (!fence || (selection.kind !== "messages" && !through)) &&
               !isPostgresSqlConnection(database.db)
                 ? () =>
                     readCompactedModelContextNavigation(database, resolved, readRows, {

@@ -28,6 +28,7 @@ import { createModelSpeedPolicyResolver } from "../../agents/model-fast-mode.js"
 import {
   nativeRuntimeRejectsAudio,
   selectedAccountAudioInput,
+  selectedRuntimeRejectsRecording,
   createConfiguredInputLookup,
   supportsRecordingInput,
   supportsRecordingRuntime,
@@ -587,7 +588,14 @@ export async function prepareModelsListResult({
           entry,
           route ?? entry,
         );
-        const nativeDenied = nativeRuntimeRejectsAudio(nativeVariant, route ?? entry);
+        const nativeDenied =
+          selectedRuntimeRejectsRecording(decisions, runtimeId, credential) ||
+          nativeRuntimeRejectsAudio(
+            nativeVariant,
+            route ?? entry,
+            evaluation.selectedProfileId,
+            decisions,
+          );
         const recording =
           !nativeDenied &&
           supportsRecordingRuntime(runtimeId) &&

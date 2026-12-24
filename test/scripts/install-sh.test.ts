@@ -1452,6 +1452,34 @@ EOF
 
   defineInstallerNpmConfigContract(installerContract);
 
+  it.each([
+    { flags: "", destination: "checkout" },
+    { flags: "--git-dir '/explicit git target'", destination: "/explicit git target" },
+  ])("previews the effective Git destination: $destination", ({ flags, destination }) => {
+    const result = runInstallShell(
+      `source "${SCRIPT_PATH}"
+       curl() { exit 91; }
+       wget() { exit 91; }
+       install_openclaw_from_git() { exit 92; }
+       check_existing_openclaw() { return 1; }
+       parse_args --runtime node --install-method git --dry-run --no-prompt ${flags}
+       main`,
+      {
+        OPENCLAW_GIT_DIR: undefined,
+        OPENCLAW_DRY_RUN: undefined,
+        OPENCLAW_INSTALL_METHOD: undefined,
+        TERM: "dumb",
+      },
+    );
+
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const output = stripVTControlCharacters(result.stdout);
+    expect(output).toContain(
+      `Git directory: ${destination === "checkout" ? process.cwd() : destination}\n`,
+    );
+    expect(output).toContain("Dry run complete (no changes made)");
+  });
+
   it("uses OPENCLAW_HOME for git defaults", () => {
     const tmp = tempDirs.make("openclaw-install-home-");
     const osHome = join(tmp, "os-home");
@@ -2327,16 +2355,19 @@ EOF
     },
   );
 
-  it("installs Homebrew lazily before macOS Git installs", () => {
-    const result = runSuccessfulInstall(`${strictInstaller}
+  it("installs Git through Homebrew when the macOS Git stub fails", () => {
+    runSuccessfulInstall(`${strictInstaller}
       OS=macos
-      install_homebrew() { echo "install_homebrew"; }
-      run_quiet_step() { echo "run_quiet_step:$*"; return 0; }
-      install_git
+      real_git="$(type -P git)"
+      ln -s "$(type -P false)" "$HOME/git"
+      PATH="$HOME/bin:$HOME:$PATH"
+      install_homebrew() { mkdir "$HOME/bin"; }
+      brew() { [[ "$*" == "install git" ]] && ln -s "$real_git" "$HOME/bin/git"; }
+      INSTALL_METHOD=npm check_git
+      INSTALL_METHOD=git
+      check_git || install_git
+      git --version
     `);
-    expect(result.stdout).toMatch(
-      /install_homebrew\s+run_quiet_step:Installing Git brew install git/,
-    );
   });
 
   it("stops when npm is missing even if Node.js is compatible", () => {
@@ -4961,6 +4992,82 @@ describe("install.sh Windows-side OpenClaw on WSL", () => {
     const clean = warn("/usr/bin:/bin");
     expect(clean).toContain("PATH missing npm global bin dir");
     expect(clean).not.toContain("Until then");
+  });
+});
+
+describe("install.sh with another openclaw earlier on PATH", () => {
+  it.each([
+    { name: "another install", linked: false, nvm: false, staged: false },
+    { name: "another install ahead of nvm", linked: false, nvm: true, staged: false },
+    { name: "another install, Gateway stopped", linked: false, nvm: false, staged: true },
+    { name: "a link to the new install", linked: true, nvm: false, staged: false },
+  ])("names the openclaw that comes first: $name", ({ linked, nvm, staged }) => {
+    const home = tempDirs.make("openclaw-install-path-order-");
+    const newBin = join(home, nvm ? ".nvm/versions/node/v24.19.0/bin" : ".npm-global/bin");
+    const firstBin = join(home, "first-bin");
+    for (const [bin, label] of [
+      [newBin, "new"],
+      [firstBin, "other"],
+    ] as const) {
+      mkdirSync(bin, { recursive: true });
+      if (linked && bin === firstBin) {
+        symlinkSync(join(newBin, "openclaw"), join(bin, "openclaw"));
+      } else {
+        writeFileSync(join(bin, "openclaw"), `#!/bin/sh\necho ${label}-openclaw\n`, {
+          mode: 0o755,
+        });
+      }
+    }
+    const env = {
+      HOME: home,
+      PATH: `${firstBin}:${newBin}:/usr/bin:/bin`,
+      SHELL: "/bin/bash",
+      NVM_DIR: nvm ? join(home, ".nvm") : "",
+      NEW_BIN: newBin,
+    };
+    const { stdout } = runSuccessfulInstall(
+      `${strictInstaller}
+      PATH="$NEW_BIN:$PATH"
+      INSTALL_METHOD=npm NO_ONBOARD=1 OPENCLAW_BIN="$NEW_BIN/openclaw"
+      npm_global_bin_dir() { printf '%s\\n' "$NEW_BIN"; }
+      if ${staged}; then
+        verify_mode=stopped NPM_GATEWAY_RELEASE='{"version":"2026.12.18"}'
+        node() { printf '2026.12.18'; }
+      fi
+      finish_install true true "" false`,
+      env,
+    );
+
+    if (staged) {
+      expect(stdout).toContain("OpenClaw 2026.12.18 is prepared for the next Gateway start.");
+      expect(stdout).toContain("The Gateway is still stopped.");
+    } else {
+      expect(stdout.includes("Upgrade complete")).toBe(linked);
+      expect(stdout.includes("Installed; one shell setup step remains")).toBe(!linked);
+    }
+    if (linked) {
+      expect(stdout).not.toContain("Another openclaw");
+      return;
+    }
+    expect(stdout).toContain("Another openclaw comes before the new install on PATH");
+    expect(stdout).toContain(`First on PATH: ${join(firstBin, "openclaw")}\n`);
+    expect(stdout).toContain(`New install: ${join(newBin, "openclaw")}\n`);
+    expect(stdout.includes("For future shells, add the command")).toBe(!nvm);
+    if (nvm) {
+      expect(stdout).toContain(
+        `If a new terminal does not inherit an nvm bin directory on PATH, load nvm after any startup file line that adds ${firstBin}.`,
+      );
+      expect(stdout).toContain(
+        "If the older OpenClaw still comes first in a new terminal, run the command above there.",
+      );
+    } else {
+      expect(stdout).toContain(`after any line that adds ${firstBin}.`);
+    }
+    expect(stdout).not.toMatch(/not on PATH|run: nvm use/);
+    const command = stdout.match(/For this shell, run:\n {4}(.+)/)?.[1];
+    expect(runSuccessfulInstall(`openclaw; ${command}; openclaw`, env).stdout).toBe(
+      "other-openclaw\nnew-openclaw\n",
+    );
   });
 });
 
