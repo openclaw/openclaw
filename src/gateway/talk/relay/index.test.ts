@@ -1662,12 +1662,13 @@ describe("talk realtime gateway relay", () => {
     ["stop", "held", []],
     ["native follow-up", "held", ["forty-two", "Original task complete"]],
     ["reconnect", "offline", ["forty-two", "Original task complete"]],
+    ["resume pending request", "resume", ["forty-two", "Original task complete"]],
     ["stop during reconnect", "offline", []],
     ["rejected reply", "idle", ["Original task complete"]],
     ["queued rejected reply", "held", ["Original task complete"]],
   ] as const)("delivers or cancels steered replies (%s)", async (mode, phase, answers) => {
     const stopped = mode.startsWith("stop");
-    const reconnect = phase === "offline";
+    const reconnect = phase === "offline" || phase === "resume";
     const rejected = mode.includes("rejected");
     const immediate = phase === "idle";
     const fixture = await createForcedRunRelay({ supportsToolResultSuppression: false });
@@ -1706,7 +1707,7 @@ describe("talk realtime gateway relay", () => {
     }
     segment("progress", "Checking the number");
     expect(received).toHaveBeenCalledOnce();
-    if (reconnect || immediate) {
+    if (phase === "offline" || immediate) {
       await fixture.responseDone();
     }
     fixture.bridge.isConnected.mockReturnValue(!reconnect);
@@ -1732,10 +1733,12 @@ describe("talk realtime gateway relay", () => {
       if (!reconnect && !immediate) {
         await fixture.responseDone();
       }
-      if (!rejected) {
-        expect(received).toHaveBeenLastCalledWith(expect.stringContaining("forty-two"));
-      }
+      const beforeFinal = received.mock.calls.at(-1)?.[0];
       await fixture.responseDone();
+      await fixture.responseDone();
+      if (!rejected) {
+        expect(beforeFinal).toEqual(expect.stringContaining("forty-two"));
+      }
     }
     expect(await final).not.toBe(false);
     expect(received.mock.calls.map(([text]) => text)).toEqual([
@@ -1745,6 +1748,26 @@ describe("talk realtime gateway relay", () => {
     expect(fixture.abortController.signal.aborted).toBe(stopped);
     expect(fixture.bridge.close).not.toHaveBeenCalled();
     expect(fixture.eventsOf("error")).toHaveLength(rejected ? 1 : 0);
+  });
+
+  it("reports native settlement failure without rejecting accepted input", async () => {
+    const fixture = await createForcedRunRelay({ supportsToolResultSuppression: false });
+    fixture.request?.onTranscript?.("user", "What is the number?", true);
+    consultCall(fixture.request, "native-item", "native-followup", "What is the number?");
+    await registerRun(fixture.session, "native-followup", "run-followup");
+    fixture.bridge.submitToolResult.mockImplementationOnce(() => {
+      throw new Error("private-native-send-detail");
+    });
+    await expect(settleSteeredRelayConsult("run-followup", "run-1")).resolves.toBeUndefined();
+    expect(fixture.bridge.submitToolResult).toHaveBeenCalledExactlyOnceWith(
+      "native-followup",
+      DELIVERED_RESULT,
+      undefined,
+    );
+    expect(fixture.eventsOf("error")).toHaveLength(1);
+    expect(JSON.stringify(fixture.eventsOf("error"))).not.toContain("private-native-send-detail");
+    expect(fixture.abortController.signal.aborted).toBe(false);
+    expect(fixture.bridge.close).not.toHaveBeenCalled();
   });
 
   it.each([
