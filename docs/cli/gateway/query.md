@@ -81,16 +81,18 @@ The Gateway spends at most 15 seconds on the request. `--timeout` only sets how
 long the CLI waits, 10 seconds by default, so pass a value above `15000` to
 receive the reply sent at that deadline:
 
-| Reply at the deadline                 | Exit status | JSON fields                                                                                     |
-| ------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------- |
-| Retained totals, complete             | `0`         | `cacheStatus.status` is `fresh`. No `partial`.                                                  |
-| Retained totals, possibly incomplete  | `0`         | `cacheStatus.status` is `partial`, `stale`, or `refreshing`. `partial.reason` is `time-budget`. |
-| No retained totals for the same query | `1`         | An `UNAVAILABLE` error instead of totals.                                                       |
+| Reply at the deadline                 | Exit code | JSON fields                                                                                     |
+| ------------------------------------- | --------- | ----------------------------------------------------------------------------------------------- |
+| Retained totals, complete             | `0`       | `cacheStatus.status` is `fresh`. No `partial`.                                                  |
+| Retained totals, possibly incomplete  | `2`       | `cacheStatus.status` is `partial`, `stale`, or `refreshing`. `partial.reason` is `time-budget`. |
+| No retained totals for the same query | `1`       | An `UNAVAILABLE` error instead of totals.                                                       |
 
-Exit status `0` does not mean the totals are complete. A script that needs
-complete totals should require `cacheStatus.status` to be `fresh`, and run the
-command again later otherwise. `partial` marks only the deadline reply, so its
-absence alone does not mean the totals are complete.
+With exit code `2`, the totals are still printed. Run the command again later for
+complete ones.
+
+Exit code `0` does not mean the totals are complete: a reply sent before the
+deadline can also be incomplete. A script that needs complete totals should
+require `cacheStatus.status` to be `fresh`.
 
 ### `gateway stability`
 

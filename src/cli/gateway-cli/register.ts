@@ -18,6 +18,7 @@ import {
   resolveGatewayRpcOptionsWithLocalPort,
 } from "../gateway-rpc.js";
 import { formatHelpExamples } from "../help-format.js";
+import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
 import { setCommandJsonMode } from "../program/json-mode.js";
@@ -364,6 +365,9 @@ export function registerGatewayCli(program: Command) {
           await printGatewayResult(rpcOpts.json, summary, async (rich) =>
             (await loadCostUsageRenderer()).renderGatewayCostUsageSummary(summary, days, rich),
           );
+          if (summary.partial) {
+            exitCliAfterOutput(defaultRuntime, 2);
+          }
         }, "Gateway usage cost failed"),
       ),
   );
