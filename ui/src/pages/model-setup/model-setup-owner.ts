@@ -30,11 +30,16 @@ import { createModelSetupDetectRequest, createModelSetupVerifyRequest } from "./
 import {
   activationTargetId,
   createModelSetupState,
-  isSavedSignIn,
   updateModelSetupWizardDraft,
   type ModelSetupActivationState,
 } from "./state.ts";
 import { ModelSetupWizardRunner, type ModelSetupWizardCompletion } from "./wizard-runner.ts";
+
+export type ModelSetupFirstRunState = {
+  unresolved: boolean;
+  detected: boolean;
+  candidates: SystemAgentSetupDetectResult["candidates"];
+};
 
 export type ModelSetupPageProps = {
   routeData?: ModelSetupRouteData;
@@ -42,11 +47,9 @@ export type ModelSetupPageProps = {
   agentLabel?: string;
   credentialChoices?: readonly string[];
   onClose?: () => void;
-  onFirstRunState?: (state: { unresolved: boolean; detected: boolean; found: boolean }) => void;
+  onFirstRunState?: (state: ModelSetupFirstRunState) => void;
   resultsBelow?: boolean;
-  /** Provider whose saved sign-in alone does not finish setup: its free start can still fail. */
-  freeProviderId?: string;
-  hideFreeSignIn?: boolean;
+  hiddenSignInProviderId?: string;
 };
 
 export function createModelSetup(
@@ -192,7 +195,7 @@ export function createModelSetup(
   const [detectionIdentity, setDetectionRequest] = createSignal<ModelSetupDetection>();
 
   let feedbackState: ModelSetupActivationState | undefined;
-  let reported = { unresolved: false, detected: false, found: false };
+  let reported: ModelSetupFirstRunState = { unresolved: false, detected: false, candidates: [] };
 
   function afterRender() {
     if (!connected) {
@@ -212,16 +215,13 @@ export function createModelSetup(
       detected:
         reported.detected ||
         (state.detectionRequest === null && state.pageState.phase !== "loading"),
-      found:
-        state.pageState.phase === "ready" &&
-        state.pageState.result.candidates.some(
-          (candidate) => !isSavedSignIn(candidate, props.freeProviderId),
-        ),
+      candidates:
+        state.pageState.phase === "ready" ? state.pageState.result.candidates : reported.candidates,
     };
     if (
       next.unresolved !== reported.unresolved ||
       next.detected !== reported.detected ||
-      next.found !== reported.found
+      next.candidates !== reported.candidates
     ) {
       reported = next;
       props.onFirstRunState?.(next);
@@ -556,7 +556,7 @@ export function createModelSetup(
       embedded: routeData()?.firstRun !== true,
       discoveryOpen: routeData()?.firstRun !== true || props.discoveryOpen === true,
       resultsBelow: props.resultsBelow === true,
-      hiddenSignInProviderId: props.hideFreeSignIn ? props.freeProviderId : undefined,
+      hiddenSignInProviderId: props.hiddenSignInProviderId,
       agentLabel: props.agentLabel ?? "",
       credentialChoices: props.credentialChoices ?? [],
       onClose: props.onClose,
