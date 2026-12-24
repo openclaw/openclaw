@@ -151,7 +151,7 @@ export function registerMemorySwitch(api: OpenClawPluginApi, stores: Stores) {
     const previous = saved?.id === id ? saved.agents : undefined;
     const agents: Batch["agents"] = previous
       ? previous.filter((agent) => roster.has(agent.id))
-      : Array.from(roster, (id) => ({ id, status: "pending" }));
+      : Array.from(roster, (agentId) => ({ id: agentId, status: "pending" }));
     if (retry) {
       const agentIds = agents
         .filter((agent) => agent.status === "failed" && agent.sources?.includes("sessions"))

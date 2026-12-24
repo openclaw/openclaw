@@ -16,8 +16,13 @@ export async function openMemoryHistoryReader(
 }
 
 export async function openMemoryHistoryRecovery(params: MemoryHistoryOpenParams) {
-  const { signal, assertCurrent, close, isEligible } = await openHistorySources(params);
-  return { signal, assertCurrent, close, isEligible };
+  const reader = await openHistorySources(params);
+  return {
+    signal: reader.signal,
+    assertCurrent: () => reader.assertCurrent(),
+    close: () => reader.close(),
+    isEligible: (sourcePath: string) => reader.isEligible(sourcePath),
+  };
 }
 
 async function openHistorySources(params: MemoryHistoryOpenParams): Promise<MemoryHistoryReader> {

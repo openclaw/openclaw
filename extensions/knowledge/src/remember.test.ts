@@ -373,7 +373,7 @@ it("retains paid history lessons for their shared-store owner and preserves norm
     "current permission",
   );
   {
-    using _eligibility = vi.spyOn(f.sourceReader, "isEligible").mockResolvedValue(false);
+    using _ = vi.spyOn(f.sourceReader, "isEligible").mockResolvedValue(false);
     await expect(f.run()).rejects.toThrow("source is excluded");
     await expect(f.service.resume({ requestId: pending }, f.owner)).rejects.toThrow(
       "source is excluded",
@@ -402,9 +402,7 @@ it("retains paid history lessons for their shared-store owner and preserves norm
   await expect(f.run()).rejects.toThrow("Current history grant refused");
   expect(copiedReader.mutation(f.access, pending).receipt).toEqual(accepted);
   {
-    using _open = vi
-      .spyOn(f.sourceReader, "open")
-      .mockRejectedValue(new Error("source unavailable"));
+    using _ = vi.spyOn(f.sourceReader, "open").mockRejectedValue(new Error("source unavailable"));
     await expect(f.run()).rejects.toThrow("source unavailable");
     expect(copiedReader.mutation(f.access, pending).receipt?.state).toBe("published");
   }

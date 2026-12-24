@@ -244,7 +244,8 @@ it("reads selected raw history without embedding secrets while honoring source s
             context: { authority: { kind: "operator", scopes: [] }, assertCurrent() {} },
           }),
       );
-      using _recoveryOwner = { [Symbol.dispose]: () => recovery.close() };
+      using recoveryOwner = { [Symbol.dispose]: () => recovery.close() };
+      void recoveryOwner;
       await expect(recovery.isEligible(sourcePath)).resolves.toBe(true);
       await expect(recovery.isEligible(groupPath)).resolves.toBe(false);
       expect("open" in recovery).toBe(false);
