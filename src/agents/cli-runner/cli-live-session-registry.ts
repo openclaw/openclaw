@@ -18,7 +18,7 @@ import {
 import { AGENT_LANE_SUBAGENT } from "../lanes.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
-import { recordAgentCleanupFailure } from "../run-cleanup-timeout.js";
+import { captureAgentCleanupScope, recordAgentCleanupFailure } from "../run-cleanup-timeout.js";
 import { resolveModelCallUrgency } from "../run-trigger.js";
 import { preserveCliRequiredCleanupStop, runCliCleanup } from "./cleanup.js";
 import { createCliFailoverError } from "./exit-error.js";
@@ -62,7 +62,10 @@ const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
 
 let unconfirmedStartups = 0;
 const starting = new Set<AbortSignal>();
-const requiredCleanupWaits = new WeakSet<AbortSignal>();
+const requiredCleanupWaits = new WeakMap<
+  AbortSignal,
+  ReturnType<typeof captureAgentCleanupScope>
+>();
 const slotDeadlines = new WeakMap<OperationalRunInstanceRef, number>();
 const waiters: Array<{
   signal: AbortSignal;
@@ -258,7 +261,7 @@ export async function prepareCliLiveSessionStart(
   }
   const entry = { key, signal, foreground, ready: createDeferredCore() };
   if (live || retiring) {
-    requiredCleanupWaits.add(signal);
+    requiredCleanupWaits.set(signal, captureAgentCleanupScope());
   }
   try {
     await waitForAdmission(
@@ -513,8 +516,9 @@ export function createSessionLimitError(context: PreparedCliRunContext, signal?:
     "Too many CLI live sessions are active.",
     CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
   );
-  if (signal && requiredCleanupWaits.has(signal)) {
-    recordAgentCleanupFailure();
+  const cleanupScope = signal && requiredCleanupWaits.get(signal);
+  if (cleanupScope) {
+    cleanupScope(recordAgentCleanupFailure);
     preserveCliRequiredCleanupStop(failure);
   }
   return failure;
