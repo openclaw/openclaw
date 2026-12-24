@@ -162,7 +162,7 @@ describe("prepared reply routing", () => {
     const scope = { agentId: "main", sessionKey: "agent:main:notice-first" };
     const delivery = createSessionEventReplyDelivery({
       ...scope,
-      options: { ...scope, deliver: false },
+      options: { ...scope, source: "session", deliver: false },
       signal: new AbortController().signal,
       target: () => undefined,
       route: () => undefined,
