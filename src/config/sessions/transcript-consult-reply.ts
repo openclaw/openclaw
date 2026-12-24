@@ -1,6 +1,19 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 
+export function readAssistantConsultReply(message: unknown, runId: string) {
+  const entry = asOptionalRecord(message);
+  if (entry?.role !== "assistant" || readSessionTranscriptRunId(entry) !== runId) {
+    return undefined;
+  }
+  // Mirrored progress can have the same run ID and stop reason as the answer.
+  const metadata = asOptionalRecord(entry["__openclaw"]);
+  if (metadata?.mirrorOrigin !== undefined && metadata.runTerminal !== true) {
+    return undefined;
+  }
+  return { entry, metadata };
+}
+
 export function findSavedAssistantTranscriptReply(
   messages: readonly unknown[],
   runId: string,
@@ -8,17 +21,13 @@ export function findSavedAssistantTranscriptReply(
   readVisibleText: (message: unknown) => string | undefined,
 ): { id: string; text: string } | undefined {
   for (const message of messages.toReversed()) {
-    const entry = asOptionalRecord(message);
-    if (entry?.role !== "assistant" || readSessionTranscriptRunId(entry) !== runId) {
+    const reply = readAssistantConsultReply(message, runId);
+    if (!reply) {
       continue;
     }
-    const metadata = asOptionalRecord(entry["__openclaw"]);
+    const { entry, metadata } = reply;
     const id = metadata?.id;
     if (typeof id !== "string" || !id) {
-      continue;
-    }
-    // Mirrored progress can have the same run ID and stop reason as the answer.
-    if (metadata?.mirrorOrigin !== undefined && metadata.runTerminal !== true) {
       continue;
     }
     if ("messageId" in answer && id !== answer.messageId) {

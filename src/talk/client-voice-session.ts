@@ -1,5 +1,4 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   appendTranscriptMessage,
   publishTranscriptUpdate,
@@ -17,6 +16,7 @@ import {
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
+import { readAssistantConsultReply } from "../config/sessions/transcript-consult-reply.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -28,7 +28,6 @@ import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-e
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { captureGatewayRootWorkReleaseObserver } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
-import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
 import {
@@ -312,11 +311,11 @@ async function attachSpokenResponse(
   const updated = await rewritePreparedTranscriptMessageAtAnchor(
     anchor,
     (value) => {
-      const message = asOptionalRecord(value);
-      if (message?.role !== "assistant" || readSessionTranscriptRunId(message) !== params.runId) {
+      const reply = readAssistantConsultReply(value, params.runId);
+      if (!reply) {
         return undefined;
       }
-      const metadata = asOptionalRecord(message["__openclaw"]);
+      const { entry: message, metadata } = reply;
       if (metadata?.spokenResponse !== undefined) {
         alreadySaved = metadata.spokenResponse === params.text;
         return undefined;
