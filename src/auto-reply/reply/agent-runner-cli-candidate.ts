@@ -319,9 +319,6 @@ export async function runCliFallbackCandidate(
           startedAt: cliLifecycleStartedAt,
           onAgentRunStart: params.notifyAgentRunStart,
           onCliLaunch: turn.followupRun.run.internalEventExecution?.onCliLaunch,
-          deferLifecycleStartUntilExecution: turn.followupRun.run.scheduledAutomation
-            ? true
-            : undefined,
           suppressAssistantBridge: turn.followupRun.run.silentExpected,
           onActivity: () => turn.replyOperation?.recordActivity(),
           onErrorBeforeLifecycle:

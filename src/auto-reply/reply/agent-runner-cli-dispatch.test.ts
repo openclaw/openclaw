@@ -113,7 +113,10 @@ describe("runCliAgentWithLifecycle", () => {
         runId,
         onAgentRunStart: started,
         onItemEvent: outcome === "progress off" ? undefined : onItemEvent,
-        runParams: createRunParams(runId),
+        runParams: createRunParams(runId, {
+          provider:
+            outcome === "cancelled" || outcome === "progress off" ? "fixture-sdk" : "claude-cli",
+        }),
       });
       if (outcome === "refused") {
         await expect(pending).rejects.toBe(refusal);

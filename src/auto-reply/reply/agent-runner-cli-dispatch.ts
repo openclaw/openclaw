@@ -203,7 +203,6 @@ type RunCliAgentWithLifecycleParams = {
   startedAt?: number;
   onAgentRunStart?: () => void;
   onCliLaunch?: () => void;
-  deferLifecycleStartUntilExecution?: true;
   suppressAssistantBridge?: boolean;
   onActivity?: () => void;
   preserveProgressCallbackStartOrder?: boolean;
@@ -301,10 +300,6 @@ async function runCliAgentWithLifecycleInternal(
       data: { phase: "start", startedAt },
     });
   };
-  const deferClaudeStart = params.runParams.provider === "claude-cli";
-  if (!deferClaudeStart && !params.deferLifecycleStartUntilExecution) {
-    startLifecycle();
-  }
   const progressStartOrder = createAgentEventDeliveryStartOrder({
     preserveCallbackStartOrder: params.preserveProgressCallbackStartOrder === true,
   });
@@ -498,45 +493,25 @@ async function runCliAgentWithLifecycleInternal(
     await params.runParams.awaitSessionDiffBaseline?.();
     const rawResult = await runCliAgent({
       ...params.runParams,
-      ...(params.deferLifecycleStartUntilExecution
-        ? {
-            beforePrompt: async () => {
-              if (params.runParams.beforePrompt) {
-                await params.runParams.beforePrompt();
-              }
-              if (!deferClaudeStart && !lifecycleStarted) {
-                params.runParams.abortSignal?.throwIfAborted();
-                params.runParams.assertCurrent?.();
-                startLifecycle();
-              }
-            },
-          }
-        : {}),
-      ...(deferClaudeStart || params.deferLifecycleStartUntilExecution
-        ? {
-            onExecutionPhase: (info) => {
-              if (
-                !lifecycleStarted &&
-                (info.phase === "process_spawned" || info.phase === "model_call_started")
-              ) {
-                params.onCliLaunch?.();
-                startLifecycle();
-              } else if (!deferClaudeStart && info.phase === "before_agent_reply") {
-                startLifecycle();
-              }
-              if (lifecycleStarted || info.phase === "before_agent_reply") {
-                params.runParams.onExecutionPhase?.(info);
-              }
-            },
-          }
-        : {}),
+      onExecutionPhase: (info) => {
+        if (
+          !lifecycleStarted &&
+          (info.phase === "process_spawned" || info.phase === "model_call_started")
+        ) {
+          params.onCliLaunch?.();
+          startLifecycle();
+        }
+        if (lifecycleStarted || info.phase === "before_agent_reply") {
+          params.runParams.onExecutionPhase?.(info);
+        }
+      },
       emitCommentaryText: params.runParams.emitCommentaryText ?? Boolean(params.onCommentaryText),
     });
     const restartAbortReason = params.runParams.abortSignal?.reason;
     if (isAgentRunRestartAbortReason(restartAbortReason)) {
       throw restartAbortReason;
     }
-    if (deferClaudeStart && !lifecycleStarted && !rawResult.meta.aborted) {
+    if (!lifecycleStarted && !rawResult.meta.aborted) {
       startLifecycle();
     }
     const result = params.transformResult?.(rawResult) ?? rawResult;

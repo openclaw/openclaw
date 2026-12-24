@@ -26,6 +26,7 @@ import {
 import type { CliBackendLiveSessionHandle } from "../plugins/cli-backend.types.js";
 import type { getProcessSupervisor } from "../process/supervisor/index.js";
 import type { RunExit } from "../process/supervisor/types.js";
+import { hasReplyOperationExecutionStarted } from "../sessions/session-controller.state.js";
 import { resolveSkillEnvFromSnapshot } from "../skills/runtime/env-overrides.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
@@ -55,6 +56,7 @@ import {
 } from "./cli-runner/execute.test-support.js";
 import * as cliHelpers from "./cli-runner/helpers.js";
 import { cliBackendLog } from "./cli-runner/log.js";
+import { runWithCliTurn } from "./cli-runner/turn-admission.js";
 import type { PreparedCliRunContext } from "./cli-runner/types.js";
 
 const executePreparedCliRun = wrapPreparedCliRunWithTestAdmission(executePreparedCliRunImpl);
@@ -1184,6 +1186,76 @@ describe("runCliAgent spawn path", () => {
       if (action === "stop") {
         expect(exposed).not.toHaveBeenCalled();
         expect(submitted).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.for(["stop", "resume"] as const)(
+    "defers SDK reply execution during slot admission: %s",
+    async (action, { onTestFinished }) => {
+      const { waiting, handles } = await occupyLiveSlots(onTestFinished);
+      const context = buildPreparedCliRunContext({
+        provider: "codex-cli",
+        timeoutMs: 10_000,
+        sessionKey: "agent:main:sdk-slot",
+        backend: {
+          command: resolveTestNodeExecPath(),
+          input: "stdin",
+          output: "jsonl",
+          liveSession: "claude-stdio",
+        },
+      });
+      context.params.provider = "fixture-sdk";
+      context.backendResolved.id = context.params.provider;
+      context.backendResolved.pluginId = "fixture-sdk";
+      const controller = new AbortController();
+      context.params.abortSignal = controller.signal;
+      const submitted = vi.fn();
+      context.executionTarget = {
+        kind: "plugin",
+        async *execute(request) {
+          const live = expectDefined(request.liveSession, "SDK live session");
+          const handle: CliBackendLiveSessionHandle = {
+            generation: "sdk",
+            fingerprint: live.fingerprint,
+            isIdle: () => false,
+            close: () => live.remove(handle),
+            waitForExit: async () => {},
+          };
+          live.register(handle);
+          handles.push(handle);
+          live.activate(handle);
+          submitted();
+          yield { type: "result", subtype: "success", result: "ok", is_error: false };
+        },
+      };
+      const pending = runWithCliTurn(context.params, async (params) => {
+        context.params = {
+          ...params,
+          admittedRunContext: expectDefined(params.admittedRunContext, "SDK admission"),
+        };
+        await executePreparedCliRun(context);
+        return { meta: { durationMs: 1 } };
+      });
+      try {
+        await awaitGateBeforeSettlement(waiting.promise, pending, "SDK turn did not queue");
+        const operation = expectDefined(context.params.replyOperation, "SDK operation");
+        expect(hasReplyOperationExecutionStarted(operation)).toBe(false);
+        expect(submitted).not.toHaveBeenCalled();
+        if (action === "stop") {
+          controller.abort();
+          await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+          expect(hasReplyOperationExecutionStarted(operation)).toBe(false);
+          expect(submitted).not.toHaveBeenCalled();
+        } else {
+          expectDefined(handles.shift(), "occupied handle").close("abort");
+          await pending;
+          expect(hasReplyOperationExecutionStarted(operation)).toBe(true);
+          expect(submitted).toHaveBeenCalledOnce();
+        }
+      } finally {
+        controller.abort();
+        await pending.catch(() => {});
       }
     },
   );

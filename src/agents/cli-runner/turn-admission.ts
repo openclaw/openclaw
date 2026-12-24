@@ -123,17 +123,13 @@ export async function runWithCliTurn(
         diagnosticOwner,
         replyOperation: operation,
         abortSignal: signal,
-      };
-      if (isClaudeCliBackend(params.provider)) {
-        admittedParams.onExecutionPhase = (info) => {
+        onExecutionPhase: (info) => {
           if (info.phase === "process_spawned" || info.phase === "model_call_started") {
             markStarted(operation);
           }
           params.onExecutionPhase?.(info);
-        };
-      } else {
-        markStarted(operation);
-      }
+        },
+      };
       const caller = getGatewayToolCallerIdentity();
       try {
         return await withGatewayToolCallerIdentity(
