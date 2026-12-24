@@ -37,7 +37,10 @@ import type {
   GatewayPortHealthSnapshot,
   UnavailablePluginHealthSummary,
 } from "./restart-health.types.js";
-import { allListenersOwnedByRuntimePid } from "./restart-port-ownership.js";
+import {
+  allListenersOwnedByRuntimePid,
+  listenerOwnedByRuntimePid,
+} from "./restart-port-ownership.js";
 
 export const GATEWAY_RESTART_PROBE_TIMEOUT_MS = 3_000;
 
@@ -550,6 +553,18 @@ export async function inspectGatewayPortHealth(params: {
     return { portUsage, healthy: false };
   }
   const expectedListenerPid = params.expectedListenerPid;
+  // A replacement can acquire its lock before it binds. Never send the probe
+  // to a listener already identified as a different process.
+  if (
+    expectedListenerPid !== undefined &&
+    portUsage.listeners.some(
+      (listener) =>
+        listener.pid !== undefined &&
+        !listenerOwnedByRuntimePid({ listener, runtimePid: expectedListenerPid }),
+    )
+  ) {
+    return { portUsage, healthy: false };
+  }
   const listenerOwnershipVerified =
     expectedListenerPid !== undefined &&
     allListenersOwnedByRuntimePid(portUsage.listeners, expectedListenerPid);

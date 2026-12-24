@@ -87,6 +87,18 @@ it("follows the new lock port when a foreground Gateway restarts in place", asyn
   );
 });
 
+it("does not probe a different Gateway occupying the replacement port", async () => {
+  const previousLockIdentity = mockGatewayLockReplacement({ port: 19773, pid: 4300 });
+  inspectPortUsage.mockResolvedValue(
+    portUsage([{ pid: 4400, commandLine: "openclaw-gateway" }], { port: 19773 }),
+  );
+
+  const snapshot = await waitForListener({ previousLockIdentity });
+
+  expect(snapshot.healthy).toBe(false);
+  expect(callGateway).not.toHaveBeenCalled();
+});
+
 it("checks replacement ownership and health in the selected Gateway state directory", async () => {
   const env = { OPENCLAW_STATE_DIR: "/tmp/openclaw-selected-gateway" };
   const previousLockIdentity = mockGatewayLockReplacement();
