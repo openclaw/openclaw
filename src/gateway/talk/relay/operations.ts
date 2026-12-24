@@ -10,6 +10,7 @@ import {
   type RealtimeVoiceAgentControlResult,
 } from "../../../talk/agent-run-control.js";
 import { withClientVoiceSessionSettlement } from "../../../talk/client-voice-session-lifecycle.js";
+import { readSpeakableRealtimeVoiceToolResult } from "../../../talk/consult-question.js";
 import type {
   RealtimeVoiceCloseOptions,
   RealtimeVoiceToolResultOptions,
@@ -32,6 +33,7 @@ import {
 import { createRelayAgentRunRegistration } from "./agent-consult.js";
 import { scheduleRelayCancellationDeadline } from "./cancellation-deadline.js";
 import {
+  buildAlreadyDeliveredToolResult,
   submitForcedTalkRealtimeRelayToolResult,
   submitRelayAgentControlProviderResults,
 } from "./forced-consults.js";
@@ -374,7 +376,14 @@ export function submitTalkRealtimeRelayToolResult(params: {
   ) {
     throw new Error("Realtime provider does not support suppressed tool results");
   }
-  const final = params.options?.willContinue !== true;
+  const speak = session.activeAgentToolCalls.get(params.callId)?.speakSteeredResult;
+  const text =
+    speak && !params.options?.suppressResponse
+      ? readSpeakableRealtimeVoiceToolResult(params.result, { maxChars: Number.MAX_SAFE_INTEGER })
+      : undefined;
+  const result = text ? buildAlreadyDeliveredToolResult() : params.result;
+  const options = text ? { ...params.options, suppressResponse: true } : params.options;
+  const final = options?.willContinue !== true;
   const turnId = ensureRelayTurn(session);
   const epoch = session.toolResultEpoch;
   const onAccepted = () => {
@@ -387,6 +396,9 @@ export function submitTalkRealtimeRelayToolResult(params: {
         return;
       }
     }
+    if (text) {
+      speak?.(text);
+    }
     broadcastToolResultToOwner(session, {
       callId: params.callId,
       turnId,
@@ -398,8 +410,8 @@ export function submitTalkRealtimeRelayToolResult(params: {
     const completion = submitFinalProviderToolResult({
       session,
       callId: params.callId,
-      result: params.result,
-      options: params.options,
+      result,
+      options,
       onAccepted,
     });
     return trackToolResultCompletion(session.pendingFinalToolResults, params.callId, completion);
@@ -407,8 +419,8 @@ export function submitTalkRealtimeRelayToolResult(params: {
   const submit = () =>
     session.bridge.submitToolResult(
       resolveRelayProviderToolCallId(session, params.callId),
-      params.result,
-      params.options,
+      result,
+      options,
     );
   const pendingWorking = session.pendingWorkingToolResults.get(params.callId);
   if (pendingWorking) {

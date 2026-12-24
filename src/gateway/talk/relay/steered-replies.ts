@@ -2,7 +2,10 @@ import { onAgentEventForRun } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
 import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
-import { buildAlreadyDeliveredToolResult } from "./forced-consults.js";
+import {
+  buildAlreadyDeliveredToolResult,
+  buildForcedConsultSpeechPrompt,
+} from "./forced-consults.js";
 import { submitTalkRealtimeRelayToolResult } from "./operations.js";
 import { suppressedToolResultOptions } from "./provider-results.js";
 import { relaySessions, type RelayAgentRunRegistration, type RelaySession } from "./state.js";
@@ -63,6 +66,16 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
   streamedRegistrations.add(registration);
   const { signal } = target;
   const epoch = session.toolResultEpoch;
+  if (!isForcedConsult(session, callId) && session.bridge.bridge.supportsToolResultSuppression) {
+    registration.speakSteeredResult = (text) =>
+      session.outputOwnership.speak(
+        () => session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(text)),
+        () =>
+          !signal.aborted &&
+          session.toolResultEpoch === epoch &&
+          relaySessions.get(session.id) === session,
+      );
+  }
   const deliver = (text: string) => {
     if (text.trim()) {
       void submitRelayResult(session, callId, { result: text }, { willContinue: true });

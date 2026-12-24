@@ -36,7 +36,7 @@ const FORCED_CONSULT_CHECKING_PROMPT = [
   "Do not answer the request yet. Wait for the OpenClaw result before giving the actual answer.",
 ].join(" ");
 
-function buildForcedConsultSpeechPrompt(text: string): string {
+export function buildForcedConsultSpeechPrompt(text: string): string {
   return [
     "OpenClaw finished checking. Speak this result naturally and concisely.",
     "Do not mention tool calls, JSON, or internal routing.",
@@ -301,14 +301,18 @@ export function submitRealtimeAgentConsultWorkingResponse(
   return trackToolResultCompletion(session.pendingWorkingToolResults, callId, completion);
 }
 
-function speakForcedConsult(session: RelaySession, callId: string, prompt: string): void {
+function speakForcedConsult(
+  session: RelaySession,
+  consult: RealtimeVoiceForcedConsultHandle,
+  prompt: string,
+): void {
   const epoch = session.toolResultEpoch;
   session.outputOwnership.speak(
     () => session.bridge.sendUserMessage(prompt),
     () =>
       relaySessions.get(session.id) === session &&
       session.toolResultEpoch === epoch &&
-      !session.toolCalls.hasCancelled(callId),
+      !session.harness.forcedConsults.isCancelled(consult),
   );
 }
 
@@ -383,10 +387,10 @@ export function submitForcedTalkRealtimeRelayToolResult(
     const working = asOptionalRecord(params.result)?.status === "working";
     const submissions: Array<void | Promise<void>> = [];
     if (!suppressResponse && working) {
-      speakForcedConsult(session, callId, FORCED_CONSULT_CHECKING_PROMPT);
+      speakForcedConsult(session, forcedConsult, FORCED_CONSULT_CHECKING_PROMPT);
     } else if (!suppressResponse && text) {
       if (providerOptions || openNativeCallIds.length === 0) {
-        speakForcedConsult(session, callId, buildForcedConsultSpeechPrompt(text));
+        speakForcedConsult(session, forcedConsult, buildForcedConsultSpeechPrompt(text));
       } else {
         for (const id of openNativeCallIds) {
           submissions.push(
@@ -426,7 +430,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
       return;
     }
     if (!suppressResponse && text && (openNativeCallIds.length === 0 || providerOptions)) {
-      speakForcedConsult(session, callId, buildForcedConsultSpeechPrompt(text));
+      speakForcedConsult(session, forcedConsult, buildForcedConsultSpeechPrompt(text));
     }
     broadcastToolResultToOwner(session, {
       callId,

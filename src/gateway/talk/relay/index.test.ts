@@ -1682,7 +1682,8 @@ describe("talk realtime gateway relay", () => {
           request?.onTranscript?.("assistant", "Check", false);
           speaking = undefined;
         },
-        finalAnswer: () => submitResult(fixture.session, callId, { result: "Original done" }),
+        finalAnswer: (result = "Original done") =>
+          submitResult(fixture.session, callId, { result }),
       };
     }
 
@@ -1729,34 +1730,80 @@ describe("talk realtime gateway relay", () => {
       },
     );
 
-    it("drops waiting answers when the caller stops", async () => {
-      const fixture = await createSteered("forced");
-      fixture.followUp();
-      fixture.reply("Checking");
-      fixture.reply("forty-two");
-      const cancelled = fixture.cancel("user");
-      await fixture.finishSpeaking("cancelled");
-      await cancelled;
-      fixture.reply("Too late");
-      await fixture.finishSpeaking();
-      expect(fixture.abortController.signal.aborted).toBe(true);
-      expect(fixture.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("Checking"),
-      );
-    });
+    it.each([
+      { start: "forced", cancel: "user", interrupted: false },
+      { start: "native", cancel: "user", interrupted: false },
+      { start: "forced", cancel: "provider", interrupted: false },
+      { start: "forced", cancel: "provider", interrupted: true },
+    ] as const)(
+      "drops waiting answers after cancellation ($start, $cancel, interrupted=$interrupted)",
+      async ({ start, cancel, interrupted }) => {
+        const fixture = await createSteered(start, {
+          supportsToolResultSuppression: start === "native",
+          supportsToolResultContinuation: start === "native" || cancel === "provider",
+        });
+        fixture.followUp();
+        fixture.reply("Checking");
+        fixture.reply("forty-two");
+        if (cancel === "provider") {
+          consultCall(fixture.request, "matched", "matched", "Start the original task");
+          await vi.advanceTimersByTimeAsync(0);
+          if (interrupted) {
+            fixture.request?.onClearAudio("barge-in");
+          }
+          providerEvent(fixture.request, "tool.call.cancelled", { itemId: "matched" });
+        }
+        const cancelled = cancel === "user" ? fixture.cancel("user") : undefined;
+        await fixture.finishSpeaking(cancel === "user" || interrupted ? "cancelled" : "completed");
+        await cancelled;
+        fixture.reply("Too late");
+        await fixture.finishSpeaking();
+        expect(fixture.abortController.signal.aborted).toBe(true);
+        if (cancel === "user") {
+          expect(fixture.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+            expect.stringContaining("Checking"),
+          );
+        } else {
+          expect(fixture.sendUserMessage.mock.calls.map(([text]) => text).join(" ")).not.toMatch(
+            /forty-two|Too late/,
+          );
+        }
+      },
+    );
 
-    it("answers through a provider-started consult without prompting over speech", async () => {
-      const fixture = await createSteered("native");
-      fixture.followUp();
-      fixture.reply("forty-two");
-      await fixture.finalAnswer();
-      expect(fixture.bridge.submitToolResult.mock.calls).toEqual([
-        ["native", WORKING_RESULT, { willContinue: true }],
-        ["native", { result: "forty-two" }, { willContinue: true }],
-        ["native", { result: "Original done" }, undefined],
-      ]);
-      expect(fixture.sendUserMessage).not.toHaveBeenCalled();
-    });
+    it.each([false, true])(
+      "answers through a provider-started consult (suppression=%s)",
+      async (suppression) => {
+        const fixture = await createSteered("native", {
+          supportsToolResultSuppression: suppression,
+        });
+        const finalText = suppression ? "Detail. ".repeat(250) + "Original done" : "Original done";
+        fixture.followUp();
+        fixture.reply("forty-two");
+        await fixture.finalAnswer(finalText);
+        await fixture.finishSpeaking();
+        await fixture.finishSpeaking();
+        expect(fixture.bridge.submitToolResult.mock.calls).toEqual([
+          ["native", WORKING_RESULT, { willContinue: true }],
+          [
+            "native",
+            suppression ? DELIVERED_RESULT : { result: "forty-two" },
+            { willContinue: true, ...(suppression ? { suppressResponse: true } : {}) },
+          ],
+          [
+            "native",
+            suppression ? DELIVERED_RESULT : { result: finalText },
+            suppression ? { suppressResponse: true } : undefined,
+          ],
+        ]);
+        if (suppression) {
+          expect(fixture.spoken).toEqual(["forty-two", finalText]);
+          expect(fixture.cutOff).toEqual([]);
+        } else {
+          expect(fixture.sendUserMessage).not.toHaveBeenCalled();
+        }
+      },
+    );
 
     it.each([false, true])(
       "speaks the final after a matching provider call carried the first answer (held acceptance=%s)",
