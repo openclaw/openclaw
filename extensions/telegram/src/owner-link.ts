@@ -75,8 +75,12 @@ export async function linkTelegramOwner(params: {
       fetcher,
     );
     const reply = await readTelegramDiagnosticJson(response, REQUEST_TIMEOUT_MS);
-    const updates = isRecord(reply) && Array.isArray(reply.result) ? reply.result : [];
-    return updates.map((update) => readLinkedSender(update, code)).find(Boolean);
+    if (!isRecord(reply) || !Array.isArray(reply.result)) {
+      const reason = isRecord(reply) && typeof reply.description === "string" && reply.description;
+      return { problem: reason || `HTTP ${response.status}` };
+    }
+    const sender = reply.result.map((update) => readLinkedSender(update, code)).find(Boolean);
+    return { sender };
   };
 
   await showTelegramLink(prompter, url);
@@ -96,7 +100,15 @@ export async function linkTelegramOwner(params: {
     if (answer === "skip") {
       return undefined;
     }
-    sender = await findSender().catch(() => undefined);
+    const check = await findSender().catch(() => ({ problem: t("wizard.telegram.linkNoReply") }));
+    if ("problem" in check) {
+      await prompter.note(
+        t("wizard.telegram.linkCheckFailed", { reason: check.problem }),
+        t("wizard.telegram.linkTitle"),
+      );
+      continue;
+    }
+    sender = check.sender;
     if (!sender) {
       await prompter.openUrl?.(url);
       await prompter.note(t("wizard.telegram.linkNotSeen"), t("wizard.telegram.linkTitle"));

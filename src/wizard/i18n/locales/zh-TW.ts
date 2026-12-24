@@ -692,7 +692,10 @@ export const zh_TW = {
       allowFromPrompt: "Telegram allowFrom（數字傳送者 ID）",
       allowlistTitle: "Telegram 允許清單",
       botToken: "Telegram bot token",
+      linkCheckFailed:
+        "Telegram 無法檢查你的訊息：{reason}\n如果提示需要等待，請稍後再試。如果有其他程式正在使用此機器人，請先停止該程式。你也可以略過，稍後使用配對碼。",
       linkConfirm: "剛才是 {account}。只允許此帳號傳送訊息給 @{bot} 嗎？",
+      linkNoReply: "未收到 Telegram 的有效回覆。",
       linkNotSeen:
         "OpenClaw 尚未收到你的「開始」訊息。請開啟連結並再次點按「開始」，或略過並稍後使用配對碼。",
       linkOffer: "現在將你自己的 Telegram 帳號連接到 @{bot} 嗎？",

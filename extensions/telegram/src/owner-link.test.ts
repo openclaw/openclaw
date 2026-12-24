@@ -31,7 +31,9 @@ async function runSetup(params: {
   skipAfter?: number;
   previousToken?: string;
   failures?: number;
+  failure?: { status: number; body: string };
   direct?: Record<string, object>;
+  accounts?: Record<string, object>;
 }) {
   let code = "";
   let polls = 0;
@@ -49,9 +51,11 @@ async function runSetup(params: {
             }))
           : [];
       const failed = polls <= (params.failures ?? 0);
-      response.statusCode = failed ? 429 : 200;
+      response.statusCode = failed ? (params.failure?.status ?? 502) : 200;
       response.setHeader("content-type", "application/json");
-      response.end(failed ? "busy" : JSON.stringify({ ok: true, result }));
+      response.end(
+        failed ? (params.failure?.body ?? "busy") : JSON.stringify({ ok: true, result }),
+      );
     });
   });
   await new Promise<void>((resolve) => {
@@ -76,6 +80,7 @@ async function runSetup(params: {
         telegram: {
           apiRoot,
           direct: params.direct,
+          accounts: params.accounts,
           ...(params.previousToken ? { botToken: params.previousToken } : {}),
         },
       },
@@ -139,6 +144,43 @@ describe("connecting your own Telegram account during setup", () => {
       failures: 1,
     });
     expect(telegram).toMatchObject({ dmPolicy: "allowlist", allowFrom: ["42"] });
+  });
+
+  it("shows Telegram's reason when it refuses the check", async () => {
+    const { telegram, prompter } = await runSetup({
+      messages: () => [],
+      failures: 1,
+      failure: {
+        status: 409,
+        body: JSON.stringify({
+          ok: false,
+          error_code: 409,
+          description: "Conflict: can't use getUpdates method while webhook is active",
+        }),
+      },
+      skipAfter: 1,
+    });
+    expect(telegram?.allowFrom).toBeUndefined();
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining("while webhook is active"),
+      "Connect your Telegram account",
+    );
+    expect(prompter.note).not.toHaveBeenCalledWith(
+      expect.stringContaining("hasn't received your Start message"),
+      expect.anything(),
+    );
+  });
+
+  it("leaves another bot's access alone", async () => {
+    const alerts = { botToken: "alerts-token" };
+    const { telegram } = await runSetup({
+      messages: (code) => [{ text: `/start ${code}`, id: 42 }],
+      accounts: { alerts },
+    });
+    expect(telegram?.accounts?.default).toMatchObject({ dmPolicy: "allowlist", allowFrom: ["42"] });
+    expect(telegram?.accounts?.alerts).toEqual(alerts);
+    expect(telegram?.allowFrom).toBeUndefined();
+    expect(telegram?.dmPolicy).not.toBe("allowlist");
   });
 
   it("keeps pairing and leaves unrelated messages for the bot when skipped", async () => {

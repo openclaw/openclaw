@@ -1,4 +1,5 @@
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
+import { patchScopedAccountConfig } from "openclaw/plugin-sdk/setup";
 import {
   createEnvPatchedAccountSetupAdapter,
   patchChannelConfigForAccount,
@@ -80,11 +81,21 @@ export function applyTelegramAllowFrom(
   accountId: string,
   allowFrom: string[],
 ) {
+  const patch = { dmPolicy: "allowlist", allowFrom };
+  if (cfg.channels?.telegram?.accounts !== undefined) {
+    return patchScopedAccountConfig({
+      cfg,
+      channelKey: channel,
+      accountId,
+      patch,
+      scopeDefaultToAccounts: true,
+    });
+  }
   return patchChannelConfigForAccount({
     cfg,
     channel,
     accountId,
-    patch: { dmPolicy: "allowlist", allowFrom },
+    patch,
     setupSurface: telegramSetupAdapter,
   });
 }

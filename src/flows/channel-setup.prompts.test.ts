@@ -107,6 +107,11 @@ it.each([
   { name: "fills in the only allowed account", allowFrom: ["42"], expected: "42" },
   { name: "does not guess between accounts", allowFrom: ["42", "43"], expected: undefined },
   { name: "does not fill in a wildcard", allowFrom: ["*"], expected: undefined },
+  {
+    name: "does not fill in an access group",
+    allowFrom: ["accessGroup:operators"],
+    expected: undefined,
+  },
 ])("$name for the operator ID", async ({ allowFrom, expected }) => {
   vi.mocked(getChannelSetupPlugin).mockReturnValueOnce({
     config: { resolveAllowFrom: () => allowFrom },
