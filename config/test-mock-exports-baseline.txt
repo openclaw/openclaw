@@ -5101,7 +5101,6 @@
 ["src/plugins/provider-discovery.catalog-copy-work.test.ts","./provider-discovery.runtime.js","baf75e23134f1e851bd2d7a228ed9162b71f98fa344973f6cbeef4bfcf9e2dbe",1]
 ["src/plugins/provider-discovery.runtime.test.ts","./providers.js","04340ae12f84e860da52a1c366f49b42998fe9d74865f2c124e0e8fe682ca321",1]
 ["src/plugins/provider-discovery.runtime.test.ts","./providers.runtime.js","7307753c09e4fae1404b762cca2891661949ad2949f34e25cca43117dc9bb605",1]
-["src/plugins/provider-login-options.test.ts","./provider-auth-choices.js","902deb11e12cd4fba8eb347970f20265f3a582b850db04033318cf9f703cdad2",1]
 ["src/plugins/provider-model-compat.prepared.test.ts","../agents/provider-attribution.js","4c43c9023a8e64e15c37c96fd8d4e5549c44894ee0bd65895c0f309dbb768cd1",1]
 ["src/plugins/provider-openai-chatgpt-oauth.test.ts","../plugin-sdk/facade-runtime.js","c09d52b0f560507822987cc5121502db022a73cf1f0bdd4ad4b1ec2bf440c3d7",1]
 ["src/plugins/provider-openai-chatgpt-oauth.test.ts","./provider-hook-runtime.js","ed5ed6852d08f703956079d8e6618fd22704a159c0604e71bbc55457ef7a936c",1]

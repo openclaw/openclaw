@@ -35,10 +35,10 @@ Use `himalaya` for IMAP/SMTP email from shell.
 
 ```bash
 himalaya --version
-himalaya account configure
+himalaya account check
 ```
 
-Config path: `~/.config/himalaya/config.toml`.
+Config path: `~/.config/himalaya/config.toml`. Write it by hand from `references/configuration.md` (current Himalaya has no setup wizard), then run `himalaya account check`.
 
 Prefer password managers/keyrings for credentials; do not paste secrets into chat/logs.
 
