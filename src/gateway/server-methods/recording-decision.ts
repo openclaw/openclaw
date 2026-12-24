@@ -11,10 +11,13 @@ import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { previewModelFallbackAttempt } from "../../agents/model-fallback-plan.js";
 import { resolveFallbackAuthProfileId } from "../../agents/model-fallback-rate-limit.js";
 import {
+  nativeRuntimeRejectsAudio,
   selectedAccountAudioInput,
+  selectedRuntimeRejectsRecording,
   hasAuthoredInputWithoutAudio,
   recordingDestinationRevision,
   supportsRecordingInput,
+  supportsRecordingRuntime,
 } from "../../agents/model-input.js";
 import {
   resolveDefaultModelForAgent,
@@ -167,7 +170,8 @@ export function recordingDecision(input: {
     isDefaultAgentRuntimeId(runtime) || row?.agentRuntime?.id === runtime
       ? row
       : row?.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
-  if (!choice || (choice.agentRuntime && choice.agentRuntime.id !== "openclaw")) {
+  const runtimeId = choice?.agentRuntime?.id ?? "openclaw";
+  if (!choice || !supportsRecordingRuntime(runtimeId)) {
     return unavailable;
   }
   const profile = resolveFallbackAuthProfileId({
@@ -187,14 +191,24 @@ export function recordingDecision(input: {
         })
       : facts?.projector;
   const logical = findSelectedCatalogEntry({ catalog: chosen?.snapshot.entries, provider, model });
-  const { entry, evaluation } =
-    (logical && chosen?.prepareRuntimeVariant(logical, "openclaw")()) ?? {};
+  const { entry, evaluation, sourceEntry } =
+    (logical && chosen?.prepareRuntimeVariant(logical, runtimeId)()) ?? {};
   const requiredProfile = named ? profile : entry && chosen?.pinnedProfileForEntry(entry);
+  const profileId = evaluation?.selectedProfileId ?? profile;
   const pickerAccountUnavailable =
     choice.unavailableReason === "auth-failed" ||
     choice.unavailableReason === "missing-auth" ||
     choice.unavailableReason === "cooldown";
   if (
+    (chosen &&
+      selectedRuntimeRejectsRecording(chosen, runtimeId, evaluation?.selectedCredential)) ||
+    (entry &&
+      nativeRuntimeRejectsAudio(
+        sourceEntry,
+        evaluation?.selectedRoute ?? entry,
+        profileId,
+        chosen,
+      )) ||
     (choice.available === false &&
       !(named && pickerAccountUnavailable && evaluation?.availability === true) &&
       !(attempt.cooldownProbe && choice.unavailableReason === "cooldown")) ||
@@ -204,7 +218,6 @@ export function recordingDecision(input: {
   ) {
     return unavailable;
   }
-  const profileId = evaluation?.selectedProfileId ?? profile;
   const accountAudio =
     entry && chosen
       ? selectedAccountAudioInput(chosen, profileId, entry, evaluation?.selectedRoute ?? entry)
@@ -241,8 +254,9 @@ export function recordingDecision(input: {
     agentId,
     provider,
     model,
-    runtime: choice.agentRuntime?.id ?? "openclaw",
+    runtime: runtimeId,
     profileId,
+    auth: chosen,
     api: evaluation?.selectedRoute?.api ?? entry?.api,
     baseUrl: evaluation?.selectedRoute?.baseUrl ?? entry?.baseUrl,
   });

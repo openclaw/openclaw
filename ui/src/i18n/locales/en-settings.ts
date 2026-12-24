@@ -1408,6 +1408,8 @@ const enSettings = {
       replace: "Replace",
       replaceNamed: "Replace API key",
       replaceFor: "Replace the API key for {account}",
+      shared: "Shared with all agents",
+      agentOnly: "Only for {agent}",
       configAndAccount: "Provider settings and {account}",
       saved: "API key saved.",
       outsideOrder: "{name} is saved but hasn’t been tested. OpenClaw won’t use it automatically.",

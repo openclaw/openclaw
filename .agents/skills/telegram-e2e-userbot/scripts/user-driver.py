@@ -47,14 +47,14 @@ TDLIB_CACHE_ROOT = Path(
 CREDENTIAL_STATE_MISSING_GROUP = "credential_state_missing_group"
 
 
-def remaining_request_timeout(deadline):
+def remaining_request_timeout(deadline, cap=10):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise DriverError(
             "Timed out during Telegram credential readiness",
             tdlib_timed_out=True,
         )
-    return min(10, remaining)
+    return min(cap, remaining)
 
 
 class DriverError(RuntimeError):
@@ -631,7 +631,7 @@ class UserDriver:
         print(link)
         print("")
 
-    def load_credential_chat(self, chat_id, deadline):
+    def load_credential_chat(self, chat_id, deadline, *, page_timeout):
         for chat_list_type in ("chatListMain", "chatListArchive"):
             while True:
                 try:
@@ -641,7 +641,7 @@ class UserDriver:
                             "chat_list": {"@type": chat_list_type},
                             "limit": 100,
                         },
-                        timeout=remaining_request_timeout(deadline),
+                        timeout=remaining_request_timeout(deadline, page_timeout),
                     )
                 except DriverError as load_error:
                     if load_error.tdlib_method == "loadChats" and load_error.tdlib_code == 404:
@@ -664,7 +664,7 @@ class UserDriver:
             diagnostic_code=CREDENTIAL_STATE_MISSING_GROUP,
         )
 
-    def resolve_chat(self, chat, *, credential_deadline=None):
+    def resolve_chat(self, chat, *, credential_deadline=None, page_timeout=10):
         chat = chat or default_chat(self.config, self.bot_config)
         if not chat:
             raise DriverError("Missing chat. Pass --chat or configure defaultChatId. Run `user-driver.py chats --json` to list chats visible to the tester account.")
@@ -692,7 +692,7 @@ class UserDriver:
                 raise
             chat_id = int(chat)
             if credential_deadline is not None:
-                return self.load_credential_chat(chat_id, credential_deadline)
+                return self.load_credential_chat(chat_id, credential_deadline, page_timeout=page_timeout)
             try:
                 self.client.request(
                     {
@@ -1955,6 +1955,7 @@ def write_ndjson(payload):
 
 
 def command_serve(args):
+    startup_deadline = time.monotonic() + args.timeout_ms / 1000
     config, bot_config = load_config()
     driver = UserDriver(config, bot_config)
     driver.client.set_startup_phase("authorize")
@@ -1968,7 +1969,15 @@ def command_serve(args):
     selected_chats = {chat_id}
     for target in getattr(args, "observe_chat", []):
         driver.client.set_startup_phase("observer-chat")
-        selected = driver.resolve_chat(target)
+        try:
+            selected = driver.resolve_chat(target, credential_deadline=startup_deadline, page_timeout=30)
+        except DriverError as error:
+            if error.diagnostic_code != CREDENTIAL_STATE_MISSING_GROUP:
+                raise
+            raise DriverError(
+                "Observer chat missing after exhausting main and archived chats. "
+                "Ask the QA pool owner to verify the forum ID and tester membership."
+            ) from error
         driver.client.set_startup_phase("observer-chat-access")
         driver.check_group_write_access(selected, tester["id"])
         selected_chats.add(selected)

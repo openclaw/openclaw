@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { z } from "zod";
@@ -31,10 +34,43 @@ function isRuntimeContextCarrier(item: Record<string, unknown>): boolean {
   );
 }
 
-it(
-  "keeps the provider input prefix across a rate-limited tool continuation retry",
+const engineId = "retry-summary";
+
+async function writeSummaryEngine(root: string) {
+  await fs.writeFile(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: engineId, version: "1.0.0", openclaw: { extensions: ["./index.cjs"] } }),
+  );
+  await fs.writeFile(
+    path.join(root, "openclaw.plugin.json"),
+    JSON.stringify({ id: engineId, configSchema: { type: "object", additionalProperties: false } }),
+  );
+  await fs.writeFile(
+    path.join(root, "index.cjs"),
+    `module.exports = {id: "retry-summary", register(api) {
+    api.registerContextEngine("retry-summary", () => ({
+      info: {id:"retry-summary",name:"Retry summary",ownsCompaction:true,transcriptSemantics:{currentTurnFence:"before-current-turn-entry-v1",turnAdvancementIdempotency:"atomic-idempotent-v1"}},
+      async ingest(){return {ingested:false}},
+      async assemble(){return {messages:[{role:"user", content:"QA_PRIOR_SUMMARY",timestamp:1}],estimatedTokens:10}},
+      async compact(){return {ok:true,compacted:false}},
+      async commitTurn(){return {status:"committed"}},
+      async dispose(){}
+    }));
+  }};`,
+  );
+}
+
+it.for(["legacy", "summary", "summary-initial"])(
+  "keeps the provider input prefix across a rate-limited retry (%s)",
   { timeout: 180_000 },
-  async () => {
+  async (engine, { onTestFinished }) => {
+    const initial = engine === "summary-initial";
+    const root =
+      engine !== "legacy" ? await fs.mkdtemp(path.join(os.tmpdir(), "retry-summary-")) : undefined;
+    if (root) {
+      onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+      await writeSummaryEngine(root);
+    }
     const gatewayOwner = createQaLiveLaneGateway();
     await runQaGatewayFixture(
       async () => {
@@ -46,16 +82,32 @@ it(
           transport: { requiredPluginIds: [], createGatewayConfig: () => ({}) },
           transportBaseUrl: "http://127.0.0.1",
           controlUiEnabled: false,
+          mutateConfig: (cfg) =>
+            root
+              ? {
+                  ...cfg,
+                  plugins: {
+                    ...cfg.plugins,
+                    enabled: true,
+                    allow: [...(cfg.plugins?.allow ?? []), engineId],
+                    load: { paths: [...(cfg.plugins?.load?.paths ?? []), root] },
+                    slots: { ...cfg.plugins?.slots, contextEngine: engineId },
+                    entries: { ...cfg.plugins?.entries, [engineId]: { enabled: true } },
+                  },
+                }
+              : cfg,
         });
         const provider = expectDefined(mock, "mock provider");
         const sessionKey = `agent:qa:gateway-rate-limit-cache-${randomUUID()}`;
         const marker = randomUUID();
         const turns = [
-          `Provider HTTP 429 after tool QA check ${marker}: read QA_KICKOFF_TASK.md, then reply.`,
+          initial
+            ? `Provider HTTP 429 initial QA check ${marker}: reply exactly FIRST_REQUEST_OK.`
+            : `Provider HTTP 429 after tool QA check ${marker}: read QA_KICKOFF_TASK.md, then reply.`,
           "Gateway chat RPC QA. Reply exactly `RATE_LIMIT_CACHE_TURN_TWO_OK`.",
         ];
 
-        for (const message of turns) {
+        for (const message of root ? turns.slice(0, 1) : turns) {
           const started = await sendChat(gateway, sessionKey, message);
           expect(started.status).toBe("started");
           expect(await waitForRun(gateway, started.runId)).toMatchObject({ status: "ok" });
@@ -63,13 +115,15 @@ it(
         const response = await fetch(`${provider.baseUrl}/debug/requests`);
         const requests = requestsSchema
           .parse(await response.json())
-          .filter((entry) => entry.model === "gpt-5.6-luna" && entry.raw.includes(marker))
+          .filter((entry) => entry.model === "gpt-5.6-luna")
           .toSorted((a, b) => a.cursor - b.cursor);
         expect(
           requests.filter((entry) => entry.errorCode === "rate_limit_exceeded"),
-          "the tool continuation was rate limited",
+          "one request was rate limited",
         ).toHaveLength(1);
-        expect(requests.at(-1)?.raw).toContain("RATE_LIMIT_CACHE_TURN_TWO_OK");
+        if (!root) {
+          expect(requests.at(-1)?.raw).toContain("RATE_LIMIT_CACHE_TURN_TWO_OK");
+        }
 
         const inputs = requests.map((entry) => {
           const body = inputSchema.parse(JSON.parse(entry.raw));
@@ -78,6 +132,24 @@ it(
             .filter((item) => !isRuntimeContextCarrier(item))
             .map((item) => JSON.stringify(item));
         });
+        const failed = requests.findIndex((entry) => entry.errorCode === "rate_limit_exceeded");
+        if (initial) {
+          expect(failed).toBe(0);
+        }
+        const retry = expectDefined(inputs[failed + 1], "post-429 request");
+        const facts = (items: string[]) => ({
+          summary: items.filter((i) => i.includes("QA_PRIOR_SUMMARY")).length,
+          user: items.filter((i) => i.includes(marker)).length,
+          calls: items.filter((i) => JSON.parse(i).type === "function_call").length,
+          results: items.filter((i) => JSON.parse(i).type === "function_call_output").length,
+        });
+        expect(facts(inputs[failed]!)).toEqual({
+          summary: root ? 1 : 0,
+          user: 1,
+          calls: initial ? 0 : 1,
+          results: initial ? 0 : 1,
+        });
+        expect(facts(retry)).toEqual(facts(inputs[failed]!));
         for (const [offset, current] of inputs.slice(1).entries()) {
           const previous = inputs[offset]!;
           expect(

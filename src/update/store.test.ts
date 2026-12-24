@@ -277,6 +277,7 @@ it("shortens grace only for preparation with a v2 trial and protects both trial 
 
 it("publishes the prepared tree by rename and replaces only an unstarted trial", async () => {
   const dir = await prefix();
+  await fs.mkdir(path.join(dir, "releases"), { recursive: true });
   const stage = await allocateStaging({ id: "candidate" }, dir);
   await fs.mkdir(stage.releaseRoot, { recursive: true });
   expect(path.basename(stage.path)).toMatch(/^\.staging-[0-9a-f-]{36}$/);
@@ -311,6 +312,7 @@ it("publishes the prepared tree by rename and replaces only an unstarted trial",
 
 it("keeps bundled plugin dependency links resolvable inside the published release", async () => {
   const dir = await prefix();
+  await fs.mkdir(path.join(dir, "releases"), { recursive: true });
   const stage = await allocateStaging({ id: "candidate" }, dir);
   const storePkg = path.join(
     stage.releaseRoot,
@@ -383,6 +385,7 @@ it("keeps bundled plugin dependency links resolvable inside the published releas
 
 it("rewrites a link chain when the outer link is visited before its inner hop", async () => {
   const dir = await prefix();
+  await fs.mkdir(path.join(dir, "releases"), { recursive: true });
   const stage = await allocateStaging({ id: "candidate" }, dir);
   const root = stage.releaseRoot;
   const pkg = path.join(root, "vendor", "package");
@@ -412,6 +415,7 @@ it.each(["relative", "external", "dangling"] as const)(
   "leaves %s dist links verbatim across the publish rename",
   async (kind) => {
     const dir = await prefix();
+    await fs.mkdir(path.join(dir, "releases"), { recursive: true });
     const stage = await allocateStaging({ id: "candidate" }, dir);
     const linkParent = path.join(stage.releaseRoot, "dist", "extensions", "plugin", "node_modules");
     await fs.mkdir(linkParent, { recursive: true });
