@@ -160,6 +160,7 @@ export async function startBrowserBridgeServer(params: {
     server: null,
     port,
     resolved: params.resolved,
+    showOpenedTabs: params.resolveSandboxNoVncToken !== undefined,
     profiles: new Map(),
   };
 

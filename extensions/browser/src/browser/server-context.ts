@@ -174,7 +174,7 @@ function createProfileContext(
     openTab: (url, options) =>
       withLease(options?.signal, async (signal) => {
         const tab = await rawTabOps.openTab(url, { ...options, signal });
-        if (state().resolved.showOpenedTabs) {
+        if (state().showOpenedTabs) {
           await rawSelection
             .focusTab(tab.targetId, { signal })
             .catch(() => signal.throwIfAborted());

@@ -389,7 +389,9 @@ describe("sandbox browser lifecycle", () => {
       if (cdpSourceRange) {
         expect(envEntries).toContain(`OPENCLAW_BROWSER_CDP_SOURCE_RANGE=${cdpSourceRange}`);
       }
-      expect(latestBridgeResolved().showOpenedTabs).toBe(true);
+      expect(
+        bridgeMocks.startBrowserBridgeServer.mock.calls.at(-1)?.[0].resolveSandboxNoVncToken,
+      ).toBeTypeOf("function");
       expect(latestBridgeResolved().profiles).toMatchObject({
         openclaw: { cdpPort: 49100, cdpUrl: `http://openclaw:${cdpAuthToken}@127.0.0.1:49100` },
       });
@@ -476,6 +478,9 @@ describe("sandbox browser lifecycle", () => {
         ),
       ).toStrictEqual([]);
       expect(result?.noVncUrl).toBeUndefined();
+      expect(
+        bridgeMocks.startBrowserBridgeServer.mock.calls.at(-1)?.[0].resolveSandboxNoVncToken,
+      ).toBeUndefined();
     }
   });
 

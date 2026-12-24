@@ -694,7 +694,7 @@ describe("browser tab selection and ownership", () => {
     async ({ showOpenedTabs, failActivation, activated }) => {
       mockCreatedTarget("CREATED", "http://127.0.0.1:3009");
       const state = makeState("openclaw");
-      state.resolved.showOpenedTabs = showOpenedTabs;
+      state.showOpenedTabs = showOpenedTabs;
       const { fetchMock } = setup(async (url) => {
         if (url.includes("/json/list")) {
           return Response.json([page("FIRST"), page("CREATED", "http://127.0.0.1:3009")]);

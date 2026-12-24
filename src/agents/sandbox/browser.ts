@@ -531,7 +531,6 @@ async function ensureSandboxBrowserContainer(
         color: DEFAULT_OPENCLAW_BROWSER_COLOR,
         executablePath: undefined,
         headless,
-        showOpenedTabs: noVncEnabled,
         noSandbox: false,
         attachOnly: true,
         defaultProfile: DEFAULT_OPENCLAW_BROWSER_PROFILE_NAME,
@@ -561,7 +560,7 @@ async function ensureSandboxBrowserContainer(
         authToken: desiredAuthToken,
         authPassword: desiredAuthPassword,
         onEnsureAttachTarget,
-        resolveSandboxNoVncToken: consumeNoVncObserverToken,
+        resolveSandboxNoVncToken: noVncEnabled ? consumeNoVncObserverToken : undefined,
       });
       params.assertCurrent?.();
       BROWSER_BRIDGES.set(params.scopeKey, {

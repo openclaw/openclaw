@@ -47,6 +47,13 @@ describe("startBrowserBridgeServer auth", () => {
     },
   );
 
+  it("shows opened tabs only for a bridge with a sandbox live view", async () => {
+    const watched = await startBridge({ ...tokenAuth, resolveSandboxNoVncToken: () => null });
+    const unwatched = await startBridge(tokenAuth);
+    expect(watched.state.showOpenedTabs).toBe(true);
+    expect(unwatched.state.showOpenedTabs).toBe(false);
+  });
+
   it("requires auth params", async () => {
     await expect(startBridge()).rejects.toThrow(/requires auth/i);
   });
