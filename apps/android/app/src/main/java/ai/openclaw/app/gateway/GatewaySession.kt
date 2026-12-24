@@ -1130,6 +1130,7 @@ class GatewaySession(
     private var connectHandshakeJob: Job? = null
 
     private var networkRestoreProbe: Job? = null
+    private var networkRestoreProbeTimeoutMs = 0L
 
     @Volatile
     private var tickIntervalMs = 30_000L
@@ -1611,7 +1612,8 @@ class GatewaySession(
 
     fun probeAfterNetworkRestore(timeoutMs: Long = 15_000) {
       synchronized(lifecycleLock) {
-        if (!isReady() || networkRestoreProbe?.isActive == true) return
+        if (!isReady() || (networkRestoreProbe?.isActive == true && timeoutMs <= networkRestoreProbeTimeoutMs)) return
+        networkRestoreProbe?.cancel()
         val probe =
           connectionScope.launch(lifecycleDispatcher, start = CoroutineStart.LAZY) {
             try {
@@ -1624,6 +1626,7 @@ class GatewaySession(
             }
           }
         networkRestoreProbe = probe
+        networkRestoreProbeTimeoutMs = timeoutMs
         probe.start()
       }
     }
