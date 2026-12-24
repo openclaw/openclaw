@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -105,10 +105,38 @@ describe("ClawRouter managed gateway contract", () => {
     const gatewayReadiness = await waitForGatewayReadiness(instance);
     expect(gatewayReadiness).toMatchObject({ ready: true, failing: [] });
 
-    const listedModels = JSON.parse(
-      await cli(["models", "list", "--all", "--provider", "clawrouter", "--refresh", "--json"]),
-    );
-    expect(listedModels.models).toEqual([expect.objectContaining({ key: MODEL_REF })]);
+    const listModels = async (...flags: string[]): Promise<unknown[]> => {
+      const output = await cli([
+        "models",
+        "list",
+        "--all",
+        "--provider",
+        "clawrouter",
+        ...flags,
+        "--json",
+      ]);
+      return JSON.parse(output).models;
+    };
+    // A cold refresh can return the prior snapshot while discovery is still publishing.
+    const initial = await listModels("--refresh");
+    const models = initial.length
+      ? initial
+      : await vi.waitUntil(
+          async () => {
+            const published = await listModels();
+            return published.length ? published : undefined;
+          },
+          { timeout: 15_000 },
+        );
+    expect(models).toEqual([expect.objectContaining({ key: MODEL_REF })]);
+    expect(
+      router.requests.some(
+        ({ method, path: requestPath, authorization }) =>
+          method === "GET" &&
+          requestPath === "/v1/catalog" &&
+          authorization === `Bearer ${API_KEY}`,
+      ),
+    ).toBe(true);
 
     const probe = await cli([
       "models",
