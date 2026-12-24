@@ -572,6 +572,12 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
       expect(f.run(["--version"])).toEqual(selectedRelease);
       await expectMissing(configPath);
       await expectMissing(unrelated);
+      if (kind === "forwarded") {
+        await fs.unlink(f.launcher);
+        await fs.unlink(path.join(stateDir, "bin/openclaw"));
+        await refresh(path.join(stateDir, "npm/lib/node_modules/openclaw/openclaw.mjs"));
+        expect(f.run(["--version"])).toEqual(selectedRelease);
+      }
       expect(await fs.readFile(otherShim, "utf8")).toBe(previousOther);
     },
   );

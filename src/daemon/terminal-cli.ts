@@ -170,7 +170,12 @@ export async function installGatewayTerminalCli(params: {
     const entrypoint = layout?.entrypoint;
     const packageRoot = layout?.packageRoot;
     const runtime = command.programArguments[0] ?? "";
-    const releaseLauncher = index === undefined ? undefined : command.programArguments[index];
+    const commandEntrypoint = index === undefined ? undefined : command.programArguments[index];
+    const forwardedEntrypoint =
+      commandEntrypoint && resolveGitReleaseEntrypointForForwardingTree(commandEntrypoint);
+    const releaseLauncher =
+      (forwardedEntrypoint && resolveGitReleaseLauncherForEntrypoint(forwardedEntrypoint)) ??
+      commandEntrypoint;
     const { isManagedReleaseLauncher } = await import("../update/launcher.js");
     const usesReleaseLauncher =
       releaseLauncher !== undefined && (await isManagedReleaseLauncher(releaseLauncher, env));
