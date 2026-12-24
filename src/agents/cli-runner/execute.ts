@@ -320,13 +320,20 @@ export async function executePreparedCliRun(
       }
     : backend;
   const inputImages = promptContext?.forkInputImages ?? imagePayload.images ?? [];
-  if (params.beforePrompt && !nodePlacement && !manualCompaction && backendResolved.encodeInput) {
-    await params.beforePrompt();
+  const useManagedClaudeLiveSession =
+    acceptsCliLiveSession(context) && !params.onSuccessfulAuthBinding;
+  let encodedInput: ReturnType<NonNullable<typeof backendResolved.encodeInput>>;
+  if (
+    !useManagedClaudeLiveSession &&
+    !nodePlacement &&
+    !manualCompaction &&
+    backendResolved.encodeInput
+  ) {
+    if (params.beforePrompt) {
+      await params.beforePrompt();
+    }
+    encodedInput = backendResolved.encodeInput({ prompt, images: inputImages });
   }
-  const encodedInput =
-    !nodePlacement && !manualCompaction
-      ? backendResolved.encodeInput?.({ prompt, images: inputImages })
-      : undefined;
   // The node accepts only flags in argv. Even native commands like /compact
   // travel through its stdin field, regardless of the local backend's input mode.
   const { argsPrompt, stdin } = nodePlacement
@@ -350,8 +357,6 @@ export async function executePreparedCliRun(
     cliSessionId: useResume ? resolvedSessionId : undefined,
     ownerKey: cliLiveOwnerKey,
   });
-  const useManagedClaudeLiveSession =
-    acceptsCliLiveSession(context) && !params.onSuccessfulAuthBinding;
   const sentPrompt = composeCliPromptContext(prompt, promptContext);
   options?.onPromptPrepared?.(sentPrompt);
   let diagnostics: ReturnType<typeof createClaudeCliModelCallDiagnostics>;

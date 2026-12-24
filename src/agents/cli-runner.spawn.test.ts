@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type TestContext, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
@@ -18,6 +18,7 @@ import {
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
 } from "../infra/diagnostic-events.js";
+import { withScheduledNoticePrompt } from "../infra/scheduled-notice.js";
 import {
   resetDiagnosticRunActivityForTest,
   startDiagnosticRunActivityTracking,
@@ -202,11 +203,16 @@ describe("runCliAgent spawn path", () => {
       prompt,
       backend: { args: ["-p", "--output-format", "json"], output: "json" },
     });
-    context.backendResolved.encodeInput = (input) => ({
-      stdin: `${JSON.stringify(input)}\n`,
-      args: ["--input-format", "stream-json", "--output-format", "stream-json"],
-      output: "jsonl",
-    });
+    const exposure = vi.fn(async () => {});
+    context.params.beforePrompt = exposure;
+    context.backendResolved.encodeInput = (input) => {
+      expect(exposure).toHaveBeenCalledOnce();
+      return {
+        stdin: `${JSON.stringify(input)}\n`,
+        args: ["--input-format", "stream-json", "--output-format", "stream-json"],
+        output: "jsonl",
+      };
+    };
     mockSuccessfulCliRun(
       `${JSON.stringify({ type: "system", subtype: "init" })}\n${CLAUDE_OK_JSONL}`,
     );
@@ -1096,10 +1102,7 @@ describe("runCliAgent spawn path", () => {
     }
   });
 
-  it("keeps a queued turn's skill values out of another CLI child", async ({ onTestFinished }) => {
-    const key = "CLI_FIXTURE_DISPLAY_MODE";
-    vi.stubEnv(key, undefined);
-    onTestFinished(() => void vi.unstubAllEnvs());
+  async function occupyLiveSlots(onTestFinished: TestContext["onTestFinished"]) {
     const waiting = createDeferred();
     const handles: CliBackendLiveSessionHandle[] = [];
     onTestFinished(() => {
@@ -1132,6 +1135,64 @@ describe("runCliAgent spawn path", () => {
       finishCliLiveSessionTurn(signal);
       handles.push(handle);
     }
+    return { waiting, handles };
+  }
+
+  it.for(["stop", "resume"] as const)(
+    "keeps managed images behind slot admission: %s",
+    async (action, { onTestFinished }) => {
+      const { waiting, handles } = await occupyLiveSlots(onTestFinished);
+      const prompt = "Describe the attached image";
+      const images = [{ type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" }];
+      const context = buildPreparedCliRunContext({ prompt, timeoutMs: 10_000 });
+      context.preparedBackend.backend.command = resolveTestNodeExecPath();
+      context.preparedBackend.backend.liveSession = "claude-stdio";
+      const controller = new AbortController();
+      context.params.abortSignal = controller.signal;
+      const encode = vi.fn(() => ({ stdin: "unexpected" }));
+      context.backendResolved.encodeInput = encode;
+      const exposed = vi.fn(async () => {});
+      context.params.beforePrompt = exposed;
+      const submitted = vi.fn();
+      context.executionTarget = {
+        kind: "plugin",
+        async *execute(request) {
+          submitted(request.prompt, request.images);
+          yield { type: "result", subtype: "success", result: "ok", is_error: false };
+        },
+      };
+      const pending = withScheduledNoticePrompt(context.params.runId, exposed, () =>
+        executePreparedCliRun(context, undefined, { promptImages: images }),
+      );
+      try {
+        await awaitGateBeforeSettlement(waiting.promise, pending, "image did not wait for a slot");
+        expect(encode).not.toHaveBeenCalled();
+        expect(exposed).not.toHaveBeenCalled();
+        expect(submitted).not.toHaveBeenCalled();
+        if (action === "resume") {
+          expectDefined(handles.shift(), "occupied handle").close("abort");
+          await pending;
+          expect(exposed).toHaveBeenCalledExactlyOnceWith("transport");
+          expect(exposed).toHaveBeenCalledBefore(submitted);
+          expect(submitted).toHaveBeenCalledExactlyOnceWith(prompt, images);
+        }
+      } finally {
+        controller.abort();
+        await pending.catch(() => {});
+      }
+      expect(encode).not.toHaveBeenCalled();
+      if (action === "stop") {
+        expect(exposed).not.toHaveBeenCalled();
+        expect(submitted).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("keeps a queued turn's skill values out of another CLI child", async ({ onTestFinished }) => {
+    const key = "CLI_FIXTURE_DISPLAY_MODE";
+    vi.stubEnv(key, undefined);
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const { waiting } = await occupyLiveSlots(onTestFinished);
     const turn = (mode: string) => {
       const context = buildPreparedCliRunContext({
         sessionId: mode,
