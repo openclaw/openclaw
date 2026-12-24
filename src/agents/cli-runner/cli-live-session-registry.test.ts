@@ -410,6 +410,36 @@ describe("generic plugin-owned live session registry", () => {
     },
   );
 
+  it("does not stop fallback for a warm replacement that never began after the slot deadline", async () => {
+    const first = await registeredOwner();
+    for (let index = 1; index < 16; index++) {
+      await registeredOwner();
+    }
+    const attempt = await createOwner();
+    attempt.context.params.trigger = "event";
+    vi.useFakeTimers();
+    try {
+      const refused = expect(attempt.reserve()).rejects.toMatchObject({
+        code: "cli_live_session_limit",
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await refused;
+      await closeCliLiveSession(first.context, "restart");
+      const warm = await registeredOwner({ sessionId: attempt.sessionId });
+      const scope = createAgentCleanupScope();
+      const error = await scope
+        .run(() => attempt.capability.restart())
+        .catch((reason: unknown) => reason);
+      expect(error).toMatchObject({ code: "cli_live_session_limit" });
+      expect(hasModelFallbackStop(error)).toBe(false);
+      expect(scope.outcome).toBe("closed");
+      expect(warm.close).not.toHaveBeenCalled();
+      expect(warm.capability.current()).toBe(warm.session);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not charge a completed cleanup callback as a capacity wait on fresh retries", async () => {
     const prior = await registeredOwner();
     await closeCliLiveSession(prior.context, "restart");

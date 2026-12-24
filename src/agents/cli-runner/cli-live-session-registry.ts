@@ -247,7 +247,7 @@ export async function prepareCliLiveSessionStart(
     }
   }
   const entry = { key, signal, foreground, ready: createDeferredCore() };
-  if (live || retiring) {
+  if (retiring) {
     requiredCleanupWaits.set(signal, captureAgentCleanupScope());
   }
   try {
@@ -255,6 +255,9 @@ export async function prepareCliLiveSessionStart(
       context,
       signal,
       () => {
+        if (live) {
+          requiredCleanupWaits.set(signal, captureAgentCleanupScope());
+        }
         const cleanup =
           live || retiring
             ? restartCliLiveSession(context, signal).then(() => {
