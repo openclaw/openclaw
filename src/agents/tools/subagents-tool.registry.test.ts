@@ -1,9 +1,16 @@
 import { expect, it, vi } from "vitest";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  createCatalogCodeModeHarness,
+  resetCodeModeTestState,
+  resultDetails,
+  resultText,
+} from "../code-mode.test-support.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import { persistRegistryFixture } from "../subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../subagents/registry/subagent-registry-state.js";
+import { clearToolSearchCatalog } from "../tool-search-catalog.js";
 import { createSubagentsTool } from "./subagents-tool.js";
 
 const ownerKey = "agent:main:main";
@@ -60,15 +67,72 @@ it("alerts a polling parent to results awaiting delivery outside the recent wind
     subagentRuns.set(consumed.runId, consumed);
     expect((await list()).details).not.toHaveProperty("pendingResultCount");
 
-    const pending = createRun({ runId: "pending", endedAt, expectsCompletionMessage: true });
+    for (const status of ["failed", "suspended"] as const) {
+      subagentRuns.set(
+        status,
+        createRun({ runId: status, endedAt, expectsCompletionMessage: true, delivery: { status } }),
+      );
+    }
+    const stalled = await list();
+    expect(stalled.details).toMatchObject({
+      pendingResultCount: 2,
+      queuedResultCount: 0,
+      text: expect.stringContaining("2 failed or suspended"),
+    });
+    expect(resultText(stalled)).not.toContain("sessions_yield");
+
+    const pending = createRun({
+      runId: "pending",
+      childSessionKey: wake.childSessionKey,
+      endedAt,
+      expectsCompletionMessage: true,
+    });
     subagentRuns.set(wake.runId, wake);
     subagentRuns.set(pending.runId, pending);
     const result = await list();
-    expect(result.details).toMatchObject({ active: [], recent: [], pendingResultCount: 2 });
-    expect(result.content).toContainEqual({
-      type: "text",
-      text: expect.stringMatching(/yield.*instead of polling/),
+    expect(result.details).toMatchObject({
+      active: [],
+      recent: [],
+      pendingResultCount: 4,
+      queuedResultCount: 2,
+      text: expect.stringMatching(/2 queued.*2 failed or suspended.*sessions_yield/),
     });
+  });
+});
+
+it("shows waiting results once on Code Mode exec and wait even when JS selects only active and recent", async () => {
+  await withRegistry(async () => {
+    const pending = createRun({
+      runId: "pending",
+      endedAt: Date.now() - 120_000,
+      expectsCompletionMessage: true,
+    });
+    subagentRuns.set(pending.runId, pending);
+    const h = createCatalogCodeModeHarness([createTool()]);
+    try {
+      const first = await h.execute(`
+        await yield_control();
+        const list = await subagents({ action: "list", recentMinutes: 1 });
+        json({ active: list.active, recent: list.recent });
+      `);
+      expect(first.details).toMatchObject({ status: "waiting" });
+      const last = await h.tools[1]!.execute("resume", { runId: resultDetails(first).runId });
+      expect(last.details).toMatchObject({
+        status: "completed",
+        output: [{ type: "json", value: { active: [], recent: [] } }],
+      });
+      for (const result of [first, last]) {
+        expect(resultText(result)).toMatch(/1 queued.*sessions_yield/);
+      }
+      const forwarded = await h.execute(
+        'text((await subagents({ action: "list" })).text);',
+        "forward",
+      );
+      expect(resultText(forwarded).split("sessions_yield")).toHaveLength(2);
+    } finally {
+      clearToolSearchCatalog(h.ctx);
+      await resetCodeModeTestState();
+    }
   });
 });
 

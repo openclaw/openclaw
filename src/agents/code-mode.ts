@@ -44,6 +44,7 @@ import { telemetry } from "./code-mode-state.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
 import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import { executionTitleSchema } from "./schema/typebox.js";
+import { readPendingSubagentResults } from "./subagents/registry/subagent-pending-results.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
 import { describeRequiredHumanActionTool } from "./tool-description-presets.js";
 import { resolveToolResultBudget } from "./tool-result-limits.js";
@@ -428,6 +429,13 @@ export function createCodeModeTools(
     );
     if (completed?.retryWarnings) {
       controlResult.content.push({ type: "text", text: RETRY_WARNING });
+    }
+    const notice = readPendingSubagentResults(ctx)?.note;
+    if (
+      notice &&
+      !controlResult.content.some((part) => part.type === "text" && part.text.includes(notice))
+    ) {
+      controlResult.content.push({ type: "text", text: notice });
     }
     if (result.status === "completed") {
       runtime?.clearToolText();

@@ -14,6 +14,7 @@ import { resolveRecordedRequester } from "./subagent-child-owner-match.js";
 import { hasSubagentKill, isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
 import { hasSubagentControllerInput } from "./subagent-controller-inputs.js";
 import {
+  hasQueuedSubagentCompletion,
   isSubagentRetirementSettled,
   isTerminalDiscardedSubagentRun,
 } from "./subagent-delivery-state.js";
@@ -238,7 +239,6 @@ export function listUnsettledRequesterChildrenInRuns(params: {
     ) {
       continue;
     }
-    const delivery = entry.delivery?.status;
     const wakeArmed = entry.requesterSettleWake !== undefined;
     let state: UnsettledRequesterChild["state"];
     if (!hasSubagentRunEnded(entry)) {
@@ -248,7 +248,7 @@ export function listUnsettledRequesterChildrenInRuns(params: {
       state = "running";
     } else if (isSubagentPausedByYield(entry)) {
       state = entry.waitForMessage ? "paused" : "running";
-    } else if (wakeArmed || delivery === "pending" || delivery === "in_progress") {
+    } else if (hasQueuedSubagentCompletion(entry)) {
       state = "completing";
     } else {
       continue;

@@ -344,6 +344,14 @@ export function isSubagentDeliveryClosed(
   );
 }
 
+export function hasQueuedSubagentCompletion(entry: SubagentRunRecord): boolean {
+  return (
+    entry.requesterSettleWake !== undefined ||
+    entry.delivery?.status === "pending" ||
+    entry.delivery?.status === "in_progress"
+  );
+}
+
 export function hasOutstandingSubagentCompletion(entry: SubagentRunRecord): boolean {
   if (
     entry.execution.status !== "terminal" ||

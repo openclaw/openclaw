@@ -26,7 +26,9 @@ describe("sessions_spawn with retained completion deliveries", () => {
       const entry = createSubagentRunRecord({
         runId: `suspended-${index}`,
         childSessionKey: `agent:main:subagent:suspended-${index}`,
-        requesterSessionKey: `agent:main:dashboard:requester-${index}`,
+        requesterSessionKey:
+          index === 0 ? "agent:main:main" : `agent:main:dashboard:requester-${index}`,
+        expectsCompletionMessage: true,
         endedAt: Date.now() - 60_000,
         outcome: { status: "ok" },
         delivery: { status: "suspended", suspendedAt: Date.now(), suspendedReason: "expiry" },
@@ -62,7 +64,13 @@ describe("sessions_spawn with retained completion deliveries", () => {
 
       const result = await tool.execute("start-visible", { task: "investigate", visible: true });
 
-      expect(result.details).toMatchObject({ status: "accepted", runId: "run-visible" });
+      expect(result.details).toMatchObject({
+        status: "accepted",
+        runId: "run-visible",
+        pendingResultCount: 1,
+        queuedResultCount: 0,
+        note: expect.stringContaining("1 failed or suspended"),
+      });
       expect(callGateway).toHaveBeenCalledExactlyOnceWith(
         "sessions.create",
         expect.objectContaining({ parentSessionKey: "agent:main:main" }),
