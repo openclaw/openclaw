@@ -24,13 +24,14 @@ const fixture = `
     <span id="roster" data-art="--spinner-mask-avatar" class="session-glyph__ring"></span>
   </span>
   <div class="chat-activity-pills">
-    <span id="pill" data-art="--spinner-mask-small" class="activity-pill__spinner"></span>
-    <span class="activity-pill__badge"><span id="pill-badge" data-art="--spinner-mask-small" class="activity-pill__spinner"></span></span>
+    <span id="pill" data-art="--spinner-mask" class="activity-pill__spinner"></span>
+    <span class="activity-pill__badge"><span id="pill-badge" data-art="--spinner-mask-small" class="activity-pill__spinner activity-pill__spinner--running"></span></span>
     <span class="activity-pill__flow" style="display:block;position:relative;width:40px;height:20px">
       <span id="atlas" class="activity-pill__atlas"></span>
     </span>
   </div>
   <span id="processes" data-art="--spinner-mask-small" class="chat-details-processes__spinner"></span>
+  <button class="chat-details-processes__stop"><span id="stop" data-art="--spinner-mask" class="chat-details-processes__spinner"></span></button>
   <span id="subagents" data-art="--spinner-mask-small" class="chat-details-subagents__spinner"></span>
   <span class="session-worker-stop__button-state">
     <span id="worker-stop" data-art="--spinner-mask" class="btn__spinner"></span>
@@ -68,11 +69,12 @@ describe.skipIf(!hasBrowserLayout)("spinner art", () => {
   it("animates unmasked hosts around their static masked art", () => {
     document.body.innerHTML = fixture;
     const spinners = [...document.querySelectorAll<HTMLElement>("[data-art]")];
-    expect(spinners).toHaveLength(18);
+    expect(spinners).toHaveLength(19);
     for (const spinner of spinners) {
       const { id, dataset } = spinner;
       const { animationName, color, width, height } = getComputedStyle(spinner);
-      expect(`${id} ${animationName}`).toMatch(/-spin$|run-breathe$/);
+      const fullCircle = /small|avatar/.test(dataset.art!);
+      expect(`${id} ${animationName}`).toMatch(fullCircle ? /run-breathe$/ : /-spin$/);
       expect(paint(spinner)).toBe(
         `${id}: ${animationName} | none | rgba(0, 0, 0, 0) | ${width} ${height}`,
       );
@@ -80,9 +82,6 @@ describe.skipIf(!hasBrowserLayout)("spinner art", () => {
         `${id}::before: none | ${tokenMask(dataset.art!)} | ${color} | ${width} ${height}`,
       );
     }
-
-    const loading = document.querySelector<HTMLElement>("#loading")!;
-    expect(getComputedStyle(loading).animationName).toBe("btn-spinner-spin");
 
     const atlas = document.querySelector<HTMLElement>("#atlas")!;
     const { width, height } = getComputedStyle(atlas);

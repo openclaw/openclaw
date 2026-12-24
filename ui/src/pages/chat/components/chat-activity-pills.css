@@ -141,13 +141,16 @@
   stroke-width: 3;
 }
 .chat-activity-pills .activity-pill__spinner {
-  --spinner-art: var(--spinner-mask-small);
   display: inline-block;
   width: 14px;
   height: 14px;
   flex: none;
   color: var(--accent);
   border-radius: 999px;
+  animation: btn-spinner-spin 1.6s linear infinite;
+}
+.chat-activity-pills .activity-pill__spinner--running {
+  --spinner-art: var(--spinner-mask-small);
   animation: run-breathe 4.8s ease-in-out infinite;
 }
 .chat-activity-pills .activity-pill__badge .activity-pill__spinner {
