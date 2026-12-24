@@ -156,7 +156,7 @@ describe("config observe recovery promotion", () => {
       parsed: grown.parsed,
       resolved: grown.resolved,
     });
-    expect(compensation).toBeDefined();
+    expect(compensation).not.toBeNull();
     expect(warn.mock.calls.map(([message]) => String(message)).join("\n")).not.toContain(
       "baseline advance did not settle",
     );
