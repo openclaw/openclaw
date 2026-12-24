@@ -192,7 +192,9 @@ People always own the sessions they create. `sessions.others` controls sessions 
 | `"invited"` | Visible only while the person is a member. Gateway-wide cost and meeting transcript archives are denied. |
 | `"view"`    | Read only. Shows complete shared transcripts, tool output included, from every agent.                    |
 | `"suggest"` | View, plus suggest messages.                                                                             |
-| `"write"`   | Take part. Drafts and incognito sessions stay private.                                                   |
+| `"write"`   | Take part, excluding drafts and incognito sessions.                                                      |
+
+Drafts are not a security boundary: people allowed unsandboxed commands can still read them. A role's [`sandbox: "required"`](#sandbox-requirement) blocks this for covered session commands; [exclusions apply](#sandbox-exclusions).
 
 The creator or an admin adds members directly or by an @mention in the chat. On `"view"` and `"suggest"` roles, a mention works only with `maxInvitedAccess`. Removing a member revokes access.
 
@@ -233,7 +235,7 @@ File tools stay in the session root. Commands start there but are not confined t
 - Participants can never use the `openclaw` tool or change config, roles, members or plugins, even with `"*"`.
 - The list does not sandbox plugins, MCP servers, desktop access or channel credentials.
 - Participant turns need the **OpenClaw** runtime on the Gateway, not a CLI harness or a remote worker.
-- Participants get Code Mode only with the QuickJS [executor](/tools/code-mode/executors).
+- Participants get Code Mode only with the QuickJS [executor](/tools/code-mode/executors). Each participant's `store` and `load` use their own values, separate from the owner's and other participants'.
 
 **Tool access requests.** When a participant's message needs a tool they do not have, the session creator gets a request in the Control UI or app, not in chat channels:
 
@@ -344,7 +346,7 @@ Configure these paths before you admit people you do not trust with the host.
 - Code Mode with the default `node` executor runs in the Gateway process. Use the [QuickJS executor](/tools/code-mode/executors#choose-an-executor).
 - [CLI backends](/gateway/cli-backends) such as Claude CLI run their own tools on the Gateway host. Exclude them with `modelPolicy`.
 - A role with `operator.write` or `operator.admin` can run commands on a paired node with `node.invoke`. Node policy and approvals still apply. The guest preset lacks these scopes.
-- `sessions.others: "view"` shows complete shared transcripts. Keep sensitive work in drafts.
+- `sessions.others: "view"` shows complete shared transcripts.
 - GitHub publication uses the shared account. See [Workflow and CI changes](/gateway/config-tools/github-identity#workflow-and-ci-changes).
 
 ### Scope ceiling

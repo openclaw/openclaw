@@ -38,6 +38,7 @@ import {
   hasRpcSourceForController,
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { hasScheduledReplyOwner } from "../../sessions/session-controller.steer.js";
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
 import { beginAgentJob } from "../agent-turn/agent-job.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
@@ -254,6 +255,14 @@ export async function admitChatSend(
     ...(progressRefresh ? { controlUiVisible: false, projectSessionActive: false } : {}),
     lifecycleGeneration,
   });
+  const reservedInput = admittedRunAbort.entry?.input;
+  if (
+    reservedInput &&
+    p.queueMode === "steer" &&
+    hasScheduledReplyOwner(reservedInput.mailbox.owner.active)
+  ) {
+    reservedInput.scheduledAtAdmission = true;
+  }
   const runInterruptCapture =
     admittedRunAbort.entry?.input.policy.mode === "interrupt" && !request.humanAddressed
       ? captureSessionControllerInterruptBefore(admittedRunAbort.entry.input)

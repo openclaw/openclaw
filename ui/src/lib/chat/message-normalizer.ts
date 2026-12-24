@@ -12,6 +12,7 @@ import {
   extractCanvasShortcodes,
   isCanvasBoardWidgetName,
 } from "../../../../src/chat/canvas-render.js";
+import { readExternalReplyReference } from "../../../../src/chat/external-reply.js";
 import { readMessageClientSources } from "../../../../src/chat/message-client-source.js";
 import {
   isToolCallContentType,
@@ -612,6 +613,8 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
   const timestamp = asFiniteNumber(m.timestamp) ?? Date.now();
   const id = readStringField(m, "id");
   const openClawMeta = asOptionalRecord(m["__openclaw"]);
+  const externalReply =
+    role === "user" ? readExternalReplyReference(openClawMeta?.externalReply) : undefined;
   const structuredReplyToId = readStringField(openClawMeta, "replyToId")?.trim() ?? "";
   if (structuredReplyToId) {
     replyTarget = { kind: "id", id: structuredReplyToId };
@@ -648,6 +651,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
           },
         }
       : {}),
+    ...(externalReply ? { externalReply } : {}),
     ...(replyTarget ? { replyTarget } : {}),
   };
   if (original && asFiniteNumber(m.timestamp) !== undefined) {

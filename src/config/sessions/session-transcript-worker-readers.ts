@@ -409,9 +409,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-activity-summary-source", ...input }),
     (value) => value.source,
   ),
-  async run(prepare, inputBytes) {
+  async run(prepare, inputBytes, onReadTiming) {
     return this.runRequest(prepare, inputBytes, (value) => value, undefined, undefined, {
       diagnosticOperation: "history-page",
+      onReadTiming,
     });
   },
   async readTranscript(input, signal, observeEventJson) {

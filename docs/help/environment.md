@@ -151,6 +151,10 @@ When you are signed in to ClawHub, OpenClaw reports the skills and plugins that 
 
 This also removes the analytics label from plugin searches in the Control UI and the label that says where a plugin install started. That label is sent even when you are not signed in. See [Telemetry controls](/gateway/telemetry#telemetry-controls). The older name `CLAWDHUB_DISABLE_TELEMETRY` still works.
 
+## uv package links
+
+OpenClaw ignores `UV_FIND_LINKS` in the workspace `.env`. If you rely on a local wheel directory or another package source, set `UV_FIND_LINKS` in the shell that starts OpenClaw or in the trusted global `.env` before restarting. Otherwise, uv may use a different source or fail to find a package.
+
 ## Yarn registry settings
 
 OpenClaw ignores `YARN_REGISTRY`, `YARN_NPM_REGISTRY_SERVER`, `YARN_NPM_AUTH_TOKEN`, and `YARN_NPM_AUTH_IDENT` in workspace `.env` files. If you use a private registry, set them in the process environment or in the global `.env`, then restart OpenClaw. Otherwise Yarn may use its default registry or fail to authenticate.

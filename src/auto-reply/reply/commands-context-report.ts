@@ -49,7 +49,7 @@ import {
   latestRunCacheHitRate,
   promptCacheHitRate,
 } from "../../shared/prompt-cache-hit-rate.js";
-import { formatUsd } from "../../utils/usage-format.js";
+import { formatUsd, formatUsdLowerBound } from "../../utils/usage-format.js";
 import type { ReplyPayload } from "../types.js";
 import type { HandleCommandsParams } from "./commands-types.js";
 import { renderContextTreemapPng } from "./context-treemap.js";
@@ -180,7 +180,9 @@ function formatContextBudget(params: {
         totalRate === null ? null : `${formatPromptCacheHitRate(totalRate)} cache`,
         total.totalCost === 0 && total.missingCostEntries > 0
           ? "unpriced"
-          : `${partial ? "≥ " : ""}${formatUsd(total.totalCost)}`,
+          : partial
+            ? `≥ ${formatUsdLowerBound(total.totalCost)}`
+            : formatUsd(total.totalCost),
       ].filter(Boolean)
     : [];
   if (latestRun.length || sessionTotal.length) {

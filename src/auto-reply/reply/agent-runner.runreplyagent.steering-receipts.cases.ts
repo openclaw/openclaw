@@ -6,6 +6,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import * as controllerMailbox from "../../sessions/session-controller.mailbox.js";
@@ -41,6 +42,7 @@ type SteeringReceiptFixture = {
     runOverrides?: Partial<FollowupRun["run"]>;
     bindActiveAuthority?: boolean;
     attachSteerBackend?: boolean;
+    activeBackendRunId?: string;
   }) => { followupRun: FollowupRun; run: () => Promise<unknown> };
   makeSessionEntry: (overrides?: Partial<SessionEntry>) => SessionEntry;
   makeSessionFixture: (
@@ -75,7 +77,9 @@ export function registerSteeringReceiptCases({
         sessionId: "session",
         resetTriggered: false,
       });
+      const activeBackendRunId = "strict-steering";
       const candidate = createMinimalRun({
+        activeBackendRunId,
         isActive: true,
         shouldSteer: true,
         resolvedQueueMode: "steer",
@@ -105,6 +109,9 @@ export function registerSteeringReceiptCases({
       );
       active.setPhase("running");
       try {
+        if (allowCollaborativeSteering === false) {
+          registerAgentRunContext(activeBackendRunId, { sessionEventDelivery: false });
+        }
         await candidate.run();
         expect(runState.admission).toEqual({
           status: "skipped",
@@ -119,6 +126,7 @@ export function registerSteeringReceiptCases({
         expect(getExistingFollowupQueue("main")?.items ?? []).toEqual([]);
         expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
       } finally {
+        clearAgentRunContext(activeBackendRunId);
         active.complete();
         clearSessionQueues(["main"], "reset");
       }

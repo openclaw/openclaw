@@ -154,6 +154,7 @@ export type EmbeddedAgentRunMeta = {
   yielded?: boolean;
   yieldAcknowledgment?: string;
   continuationPending?: true;
+  providerRefusalHandoff?: true;
   error?: {
     kind:
       | "context_overflow"

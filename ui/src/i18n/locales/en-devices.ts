@@ -113,7 +113,7 @@ const enDevices = {
       backgroundStopUnavailableTitle:
         "If someone loses access, this device can’t confirm that their background commands have stopped.",
       backgroundStopUpdateCli:
-        "Run openclaw update on this device. For an installed service, run openclaw node restart. If you started it in a terminal, stop and rerun your openclaw node run command.",
+        "If the node runs as a service, run openclaw node stop, openclaw update, then openclaw node start, even if the update fails. If you installed it with npx or started it in a terminal, follow the steps in the docs.",
       backgroundStopUpdateMac:
         "In the OpenClaw Mac app, go to Dashboard → Settings → Updates → This Mac and choose Check for Updates. Reopen the app if it doesn’t relaunch.",
       backgroundStopUpdateOther: "Update OpenClaw on this device, then reconnect it.",

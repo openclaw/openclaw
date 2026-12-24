@@ -34,6 +34,9 @@ export function prepareSessionForkContext(
   events: readonly unknown[],
   read: SessionModelContextForkRead,
 ): SessionModelContextForkFacts {
+  if (read === "history") {
+    return {};
+  }
   const branch = new SessionManagerNavigation({ events }).getBranch();
   if (typeof read === "object") {
     const { messages } = buildSessionContext(branch);

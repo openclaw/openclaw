@@ -273,6 +273,16 @@ export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSess
   );
 }
 
+export function listRunningYieldedCommands(
+  chat: ExecChat,
+  matches: (session: ProcessSession) => boolean,
+): ProcessSession[] {
+  return listYieldAwaitableExecs(chat).filter(
+    (session) =>
+      session.resumesYieldedRun === true && !session.independentService && matches(session),
+  );
+}
+
 export function listUnclaimedExecExits(chat: ExecChat, scopeKey: string | undefined) {
   return listFinishedSessions().filter(
     (session) =>
@@ -919,6 +929,19 @@ export function listRunningSessions() {
   return Array.from(runningSessions.values()).filter((s) => s.backgrounded);
 }
 
+export function hasRunningCommandFromRun(runId: string): boolean {
+  for (const session of runningSessions.values()) {
+    if (
+      session.backgrounded &&
+      !session.independentService &&
+      matchesExecRequestTurn({ runId: session.startedByRunId }, { runId })
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function listFinishedSessions() {
   return Array.from(finishedSessions.values());
 }
@@ -993,7 +1016,7 @@ function scheduleSweeper() {
     observeDurableProcesses &&
     [...activeExecSessions.values()].some(({ session }) => session.durable)
   ) {
-    nextExpiration = Math.min(nextExpiration, now + 5_000);
+    nextExpiration = Math.min(nextExpiration, now + 250);
   }
   if (!Number.isFinite(nextExpiration)) {
     stopSweeper();

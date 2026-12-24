@@ -7,6 +7,7 @@ import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import {
   filterMessagingToolMediaDuplicates,
+  filterMessagingToolReplyPayload,
   resolveMessagingToolPayloadDedupe,
 } from "./reply-payloads-dedupe.js";
 
@@ -119,6 +120,79 @@ describe("filterMessagingToolMediaDuplicates", () => {
   );
 });
 
+describe("filterMessagingToolReplyPayload completion", () => {
+  const file = "https://example.com/a.pdf";
+  const partial = { partialDelivery: true as const };
+  it.each([
+    {
+      name: "a complete retry after a partly failed send",
+      targets: [{ text: "Done.", ...partial }, { text: "Done." }],
+      payload: { text: "Done." },
+      delivered: true,
+    },
+    {
+      name: "a complete retry with a file after a partly failed send",
+      targets: [
+        { text: "Report", mediaUrls: [file], ...partial },
+        { text: "Report", mediaUrls: [file] },
+      ],
+      payload: { text: "Report", mediaUrls: [file] },
+      delivered: true,
+    },
+    {
+      name: "an unrelated partly failed send",
+      targets: [{ text: "Working", ...partial }, { text: "Done." }],
+      payload: { text: "Done." },
+      delivered: true,
+    },
+    {
+      name: "a file that only the partly failed send contained",
+      targets: [{ mediaUrls: [file], ...partial }, { text: "Report" }],
+      payload: { text: "Report", mediaUrls: [file] },
+      delivered: false,
+    },
+    {
+      name: "a sent file and caption with speech that was not sent yet",
+      targets: [{ text: "Report", mediaUrls: [file] }],
+      payload: setReplyPayloadMetadata(
+        { text: "Report", mediaUrls: [file] },
+        { tts: { tagged: true, text: "Spoken." } },
+      ),
+      delivered: false,
+    },
+    {
+      name: "a sent caption with speech that was not sent yet",
+      targets: [{ text: "Report ready" }],
+      payload: setReplyPayloadMetadata(
+        { text: "Report ready" },
+        { tts: { tagged: true, text: "Spoken." } },
+      ),
+      delivered: false,
+    },
+    {
+      name: "the answer to an earlier message",
+      targets: [{ text: "Earlier" }],
+      payload: setReplyPayloadMetadata({ text: "Earlier" }, { precedingInputAnswer: true }),
+      delivered: false,
+    },
+  ] as {
+    name: string;
+    targets: Partial<MessagingToolSend>[];
+    payload: ReplyPayload;
+    delivered: boolean;
+  }[])("reports $name as delivered: $delivered", ({ targets, payload, delivered }) => {
+    const onDeliveredTerminalDuplicate = vi.fn();
+    filterMessagingToolReplyPayload({
+      payload,
+      messageProvider: "telegram",
+      originatingTo: "123",
+      messagingToolSentTargets: targets.map(sentTarget),
+      onDeliveredTerminalDuplicate,
+    });
+    expect(onDeliveredTerminalDuplicate).toHaveBeenCalledTimes(delivered ? 1 : 0);
+  });
+});
+
 it.each(["raw source", "staged reference"] as const)(
   "keeps staged attachment metadata when deduping its %s",
   (reference) => {
@@ -148,6 +222,10 @@ describe("resolveMessagingToolPayloadDedupe route matching", () => {
   beforeEach(() => resetPluginRuntimeStateForTest());
   it.each(["", "message"])("matches current route with provider placeholder %j", (provider) => {
     expect(matchesRoute({ provider })).toBe(true);
+  });
+
+  it("does not match a partly delivered send", () => {
+    expect(matchesRoute({ partialDelivery: true })).toBe(false);
   });
 
   it("does not match when route accounts differ", () => {
