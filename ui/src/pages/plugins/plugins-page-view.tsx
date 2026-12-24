@@ -33,10 +33,12 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { observeResize } from "../../lib/reactive/observers.ts";
+import { PluginCatalogFilterMenu } from "./catalog-filter-menu.tsx";
 import { renderPluginCatalogResults as PluginCatalogResults } from "./catalog-results.tsx";
 import "./custom-elements.ts";
 import { renderPluginConsentDialog as PluginConsentDialog } from "./consent-dialog.tsx";
 import { pluginDetailLocation, type InstalledPluginDetailTab } from "./detail-tabs.ts";
+import { clearPluginDiscoveryFilters, selectPluginDiscoveryShelf } from "./discovery-selection.ts";
 import {
   pluginRowKey,
   renderPluginRowMessage as PluginRowMessageView,
@@ -442,6 +444,12 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
               page().context.navigate(tab);
             }
           }}
+          filter={() => (
+            <PluginCatalogFilterMenu
+              selection={discovery()}
+              onUpdate={(update) => page().selectDiscovery(update)}
+            />
+          )}
           secondaryAction={{
             label: t("pluginsPage.pluginSettings"),
             icon: <Icon name="settings" />,
@@ -545,31 +553,16 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                   inventory={page().state.result?.plugins}
                   entryHref={(id) => pathForPluginCatalogEntry(id, page().context.basePath)}
                   onIntentChange={(intent) =>
-                    page().selectDiscovery({
-                      intent,
-                      category: null,
-                      capabilities: discovery().capabilities,
-                    })
+                    page().selectDiscovery((current) =>
+                      selectPluginDiscoveryShelf(current, { intent, category: null }),
+                    )
                   }
                   onCategoryChange={(category) =>
-                    page().selectDiscovery({
-                      intent: "all",
-                      category,
-                      capabilities: discovery().capabilities,
-                    })
+                    page().selectDiscovery((current) =>
+                      selectPluginDiscoveryShelf(current, { intent: "all", category }),
+                    )
                   }
-                  onRemoveCapability={(slug) => {
-                    const { intent, category, capabilities } = discovery();
-                    page().selectDiscovery({
-                      intent,
-                      category,
-                      capabilities:
-                        capabilities
-                          ?.split(",")
-                          .filter((selected) => selected !== slug)
-                          .join(",") || undefined,
-                    });
-                  }}
+                  onClearFilters={() => page().selectDiscovery(clearPluginDiscoveryFilters)}
                   onQueryChange={(nextQuery) => page().updateDiscoveryQuery(nextQuery)}
                   onOpenEntry={(id) => {
                     const top = catalogPanel.closest<HTMLElement>(".content")?.scrollTop;
