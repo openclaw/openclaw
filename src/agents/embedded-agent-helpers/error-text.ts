@@ -232,6 +232,14 @@ export function formatAssistantErrorText(
   if (failoverReason === "context_overflow") {
     return CONTEXT_OVERFLOW_ERROR_MESSAGE;
   }
+  // An HTTP validation headline can accompany a sign-in failure.
+  // Preserve the classified reason before using the schema fallback.
+  if (
+    providerRuntimeFailureKind === "schema" &&
+    (failoverReason === "auth" || failoverReason === "auth_permanent")
+  ) {
+    return renderAssistantRequestFailureCopy(classifiedFacts);
+  }
   // Recovery and field-specific advice must agree with saved history.
   // Keep generic provider details behind replay and tool recovery below.
   const formatCopy = renderAssistantFormatFailureCopy(

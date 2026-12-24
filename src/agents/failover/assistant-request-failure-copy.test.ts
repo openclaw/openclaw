@@ -467,6 +467,36 @@ describe("renderAssistantRequestFailureCopy", () => {
     },
   );
 
+  it.each([400, 422])("keeps sign-in guidance ahead of a bare %i validation error", (status) => {
+    const detail = { param: "reasoning.summary", message: "Invalid summary value. Try concise." };
+    const project = (code: string) =>
+      makeAssistant(
+        projectProviderError({
+          status,
+          message: String(status),
+          body: { error: { ...detail, code } },
+        }),
+      );
+    for (const [code, reason] of [
+      ["invalid_api_key", "auth"],
+      ["DEACTIVATED_WORKSPACE", "auth_permanent"],
+    ] as const) {
+      const rejected = project(code);
+      const recovery = renderAssistantRequestFailureCopy({ reason });
+      expect(recovery).toBeTruthy();
+      for (const msg of [rejected, structuredClone(rejected)]) {
+        expect([formatAssistantErrorText(msg), ...copies(msg)]).toEqual([
+          recovery,
+          recovery,
+          recovery,
+        ]);
+      }
+    }
+    for (const text of copies(project("invalid_value"))) {
+      expect(text).toContain("reasoning summary setting");
+    }
+  });
+
   it.each([...OVERRIDE_CODES, "incomplete_tool_call"])(
     "keeps recovery for %s ahead of detached configuration advice",
     (code) => {
