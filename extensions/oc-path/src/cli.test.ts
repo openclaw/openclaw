@@ -72,6 +72,22 @@ describe("openclaw path CLI", () => {
     });
   });
 
+  it("refuses dotted JSONL insertions but edits quoted plus keys", async () => {
+    const { filePath } = fileFixture("events.jsonl");
+    const options = { file: filePath, json: true };
+    const before = '{"+status":"keep"}\n';
+    writeFileSync(filePath, before);
+    const denied = createTestRuntime();
+    await pathSetCommand("oc://events.jsonl/L1.+status", "changed", options, denied);
+    expect(JSON.parse(stdoutText(denied))).toMatchObject({ ok: false, reason: "not-writable" });
+    expect(readFileSync(filePath, "utf8")).toBe(before);
+
+    const literal = createTestRuntime();
+    await pathSetCommand('oc://events.jsonl/L1."+status"', "changed", options, literal);
+    expect(literal.exitCode).toBe(0);
+    expect(readFileSync(filePath, "utf8")).toBe('{"+status":"changed"}\n');
+  });
+
   it("reads and edits fields dotted onto a JSONL line selector", async () => {
     const { filePath } = fileFixture("events.jsonl");
     const options = { file: filePath, json: true };
