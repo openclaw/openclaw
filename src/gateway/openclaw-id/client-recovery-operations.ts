@@ -116,6 +116,18 @@ export async function recoveryMembership(
   return { membership, digest };
 }
 
+function unchangedPending(previous: ClientTrust | undefined, next: Omit<Subject, "pending">) {
+  const before = previous?.subjects.find(
+    (s) => s.registration.accountId === next.registration.accountId,
+  );
+  return before?.pending &&
+    isDeepStrictEqual(before.registration, next.registration) &&
+    isDeepStrictEqual(before.member, next.member) &&
+    isDeepStrictEqual(before.devices, next.devices)
+    ? before.pending
+    : null;
+}
+
 export async function advance(
   previous: ClientTrust | undefined,
   binding: Binding,
@@ -151,7 +163,9 @@ export async function advance(
     ...(previous?.delivery?.pending
       ? { stagedGrantDigest: previous.delivery.pending.target.checkpoint.grantDigest }
       : {}),
-    subjects: membership.map((subject) => Object.assign({ pending: null }, subject)),
+    subjects: membership.map((subject) =>
+      Object.assign({ pending: unchangedPending(previous, subject) }, subject),
+    ),
     notices: previous?.notices ?? [],
   };
 }

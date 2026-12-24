@@ -31,20 +31,19 @@ export function ChatRunFailureNotice(props: {
   feedback?: ControlUiSurfaceProps["run-failure-feedback"];
   title: string;
   description?: string;
+  card?: boolean;
   details?: string;
   files?: string;
   repeatCount?: number;
   actions: readonly ChatRunFailureAction[];
-  waiting?: { resetAt: number; time: string; title: string; cancel: () => void };
+  waiting?: { resetAt: number; time: string; dated: boolean; title: string; cancel: () => void };
   onFocusComposer?: () => void;
 }) {
-  const waiting = () => (props.description ? props.waiting : undefined);
+  const isCard = () => Boolean(props.card || props.description);
+  const waiting = () => (isCard() ? props.waiting : undefined);
   return (
     <openclaw-chat-run-failure-notice style={{ display: "contents" }}>
-      <div
-        class={["chat-run-failure", { "chat-run-failure--card": Boolean(props.description) }]}
-        role="status"
-      >
+      <div class={["chat-run-failure", { "chat-run-failure--card": isCard() }]} role="status">
         <div class="chat-run-failure__body">
           <ChatRunFailureHeading
             repeatCount={props.repeatCount}
@@ -54,7 +53,7 @@ export function ChatRunFailureNotice(props: {
               <Show when={waiting()}>
                 {(wait) => (
                   <Show
-                    when={wait().resetAt - readVisibleTime(1_000) <= 60_000}
+                    when={!wait().dated && wait().resetAt - readVisibleTime(1_000) <= 60_000}
                     fallback={t("chat.recovery.tryingAt", { time: wait().time })}
                   >
                     <ChatRetryStatus retryAt={wait().resetAt} />
@@ -74,7 +73,7 @@ export function ChatRunFailureNotice(props: {
               {props.details}
             </p>
           </Show>
-          <Show when={props.description && (waiting() || props.actions.length > 0)}>
+          <Show when={isCard() && (waiting() || props.actions.length > 0)}>
             <div class="chat-run-failure__actions">
               <For
                 each={

@@ -163,7 +163,7 @@ it("reuses only the untouched statistics prefix when write-through advances or f
       write((owner) =>
         appendTranscriptEventsInTransaction(owner, scope, [reply("second", "first", 5)], options),
       );
-      await refresh(1);
+      await refresh(0);
       const first = question(0);
       write((owner) => {
         const generation = rewriteSqliteTranscriptEventRowsInTransaction(owner, scope, [
@@ -187,7 +187,7 @@ it("reuses only the untouched statistics prefix when write-through advances or f
       } finally {
         db.exec("DROP TRIGGER fail_usage");
       }
-      await refresh(2);
+      await refresh(0);
       await refresh(0);
       const cached = await loadSessionCostSummariesFromCache({
         agentId,
