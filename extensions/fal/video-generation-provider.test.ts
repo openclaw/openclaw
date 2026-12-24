@@ -231,8 +231,13 @@ describe("fal video generation provider", () => {
   it.each(
     (
       [
-        ["2.5", "1080P", "1080p", "30"],
-        ["2.5/flash", "720P", "720p", "30"],
+        ["2.0/mini", "1080P", "720p", "15"],
+        ["2.0/us", "4K", "4k", "15"],
+        ["2.5", "4K", "4k", "30"],
+        ["2.5/flash", "1080P", "720p", "30"],
+        ["2.5/us", "4K", "4k", "30"],
+        ["2.6", "480P", "720p", "30"],
+        ["2.6/flash", "1080P", "1080p", "30"],
       ] as const
     ).flatMap(([version, resolution, sentResolution, duration]) =>
       ["text-to-video", "image-to-video"].map((mode) => ({
@@ -282,6 +287,13 @@ describe("fal video generation provider", () => {
       });
     },
   );
+  it("discovers all 27 Seedance endpoints", () => {
+    expect(
+      buildFalVideoGenerationProvider().models?.filter((model) =>
+        model.startsWith("bytedance/seedance-"),
+      ),
+    ).toHaveLength(27);
+  });
   function mockFalProviderRuntime() {
     vi.spyOn(providerAuth, "resolveApiKeyForProvider").mockResolvedValue({
       apiKey: "fal-key",
@@ -514,55 +526,62 @@ describe("fal video generation provider", () => {
     },
   );
 
-  it("submits Seedance 2 reference-to-video requests with image, video, and audio URLs", async () => {
-    mockCompletedFalVideoJob(releasedVideo(), { seed: 1234 });
+  it.each([
+    referenceModel,
+    "bytedance/seedance-2.0/mini/reference-to-video",
+    "bytedance/seedance-2.5/flash/reference-to-video",
+  ])(
+    "submits Seedance 2 reference-to-video requests with image, video, and audio URLs to %s",
+    async (model) => {
+      mockCompletedFalVideoJob(releasedVideo(), { seed: 1234 });
 
-    const result = await generateVideo({
-      model: referenceModel,
-      prompt: "Blend @Image1, @Image2, @Video1, @Video2, and @Audio1 into one short film",
-      durationSeconds: 8,
-      aspectRatio: "9:16",
-      resolution: "480P",
-      audio: false,
-      inputImages: [
-        ...mixedReferences("https://example.com/reference-1.png", "image", "image/webp"),
-        { buffer: Buffer.from("image") },
-      ],
-      inputVideos: [
-        ...mixedReferences("https://example.com/reference-1.mp4", "video", "video/quicktime"),
-        { buffer: Buffer.from("video"), mimeType: " " },
-      ],
-      inputAudios: [
-        ...mixedReferences("https://example.com/reference-1.mp3", "audio", "audio/wav"),
-        { buffer: Buffer.from("audio") },
-      ],
-    });
+      const result = await generateVideo({
+        model,
+        prompt: "Blend @Image1, @Image2, @Video1, @Video2, and @Audio1 into one short film",
+        durationSeconds: 8,
+        aspectRatio: "9:16",
+        resolution: "480P",
+        audio: false,
+        inputImages: [
+          ...mixedReferences("https://example.com/reference-1.png", "image", "image/webp"),
+          { buffer: Buffer.from("image") },
+        ],
+        inputVideos: [
+          ...mixedReferences("https://example.com/reference-1.mp4", "video", "video/quicktime"),
+          { buffer: Buffer.from("video"), mimeType: " " },
+        ],
+        inputAudios: [
+          ...mixedReferences("https://example.com/reference-1.mp3", "audio", "audio/wav"),
+          { buffer: Buffer.from("audio") },
+        ],
+      });
 
-    expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${referenceModel}`);
-    expect(getSubmitBody()).toEqual({
-      prompt: "Blend @Image1, @Image2, @Video1, @Video2, and @Audio1 into one short film",
-      image_urls: [
-        "https://example.com/reference-1.png",
-        dataUrl("image", "image/webp"),
-        "data:image/png;base64,aW1hZ2U=",
-      ],
-      video_urls: [
-        "https://example.com/reference-1.mp4",
-        dataUrl("video", "video/quicktime"),
-        "data:video/mp4;base64,dmlkZW8=",
-      ],
-      audio_urls: [
-        "https://example.com/reference-1.mp3",
-        dataUrl("audio", "audio/wav"),
-        "data:audio/mpeg;base64,YXVkaW8=",
-      ],
-      aspect_ratio: "9:16",
-      resolution: "480p",
-      duration: "8",
-      generate_audio: false,
-    });
-    expect(result.metadata).toEqual({ requestId: "req-123", seed: 1234 });
-  });
+      expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}`);
+      expect(getSubmitBody()).toEqual({
+        prompt: "Blend @Image1, @Image2, @Video1, @Video2, and @Audio1 into one short film",
+        image_urls: [
+          "https://example.com/reference-1.png",
+          dataUrl("image", "image/webp"),
+          "data:image/png;base64,aW1hZ2U=",
+        ],
+        video_urls: [
+          "https://example.com/reference-1.mp4",
+          dataUrl("video", "video/quicktime"),
+          "data:video/mp4;base64,dmlkZW8=",
+        ],
+        audio_urls: [
+          "https://example.com/reference-1.mp3",
+          dataUrl("audio", "audio/wav"),
+          "data:audio/mpeg;base64,YXVkaW8=",
+        ],
+        aspect_ratio: "9:16",
+        resolution: "480p",
+        duration: "8",
+        generate_audio: false,
+      });
+      expect(result.metadata).toEqual({ requestId: "req-123", seed: 1234 });
+    },
+  );
 
   it("rejects video, audio, and multiple image references for non-reference fal models", async () => {
     await expectRejected(

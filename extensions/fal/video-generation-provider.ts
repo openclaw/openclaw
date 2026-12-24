@@ -40,8 +40,13 @@ const PROMPT_ONLY_CONTROLS = {
 const SEEDANCE_RESOLUTIONS_BY_VERSION = {
   "2.0": ["480p", "720p", "1080p", "4k"],
   "2.0/fast": ["480p", "720p"],
+  "2.0/mini": ["480p", "720p"],
+  "2.0/us": ["480p", "720p", "1080p", "4k"],
   "2.5": ["480p", "720p", "1080p", "4k"],
   "2.5/flash": ["480p", "720p"],
+  "2.5/us": ["480p", "720p", "1080p", "4k"],
+  "2.6": ["720p", "1080p", "4k"],
+  "2.6/flash": ["720p", "1080p"],
 } as const;
 const SEEDANCE_CONTROLS = new Map<
   string,
@@ -53,9 +58,7 @@ const SEEDANCE_CONTROLS = new Map<
 >(
   Object.entries(SEEDANCE_RESOLUTIONS_BY_VERSION).flatMap(([version, resolutions]) => {
     const isVersion20 = version.startsWith("2.0");
-    const modes = isVersion20
-      ? ["text-to-video", "image-to-video", "reference-to-video"]
-      : ["text-to-video", "image-to-video"];
+    const modes = ["text-to-video", "image-to-video", "reference-to-video"];
     return modes.map(
       (mode) =>
         [
