@@ -349,13 +349,6 @@ export function captureApiRejection(message = "", details?: unknown): ApiRejecti
   if (!body || !message) {
     return { message };
   }
-  // A thrown SDK error may omit its HTTP status from the displayed text.
-  const response = asOptionalRecord(body.response);
-  const status = [body.status, body.statusCode, response?.status, response?.statusCode].find(
-    (value): value is number =>
-      typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599,
-  );
-  const result = status === undefined ? { message } : { message, status };
   const outer = asOptionalRecord(body.error) ?? body;
   const proxy = Array.isArray(outer.attempts);
   const info = apiErrorInfo(proxy ? { error: outer } : body);
@@ -363,17 +356,32 @@ export function captureApiRejection(message = "", details?: unknown): ApiRejecti
     stripRetryTiming(extractLeadingHttpStatus(value)?.rest ?? value.trim());
   const wrapped = proxy && readStringField(outer, "message");
   const actual = text(message);
-  if (
-    !info.message ||
-    (!info.param && !proxy) ||
-    (text(info.message) !== actual && (!wrapped || text(wrapped) !== actual))
-  ) {
-    return typeof details === "string" ? { message } : result;
+  const matched =
+    info.message && (text(info.message) === actual || (wrapped && text(wrapped) === actual))
+      ? info.message
+      : undefined;
+  if (typeof details === "string" && !matched) {
+    return { message };
+  }
+  // A thrown SDK error may omit its HTTP status from the displayed text.
+  const response = asOptionalRecord(body.response);
+  const status = [body.status, body.statusCode, response?.status, response?.statusCode].find(
+    (value): value is number =>
+      typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599,
+  );
+  // A detached proxy body can report a different status. The transport's
+  // displayed HTTP status wins over that body, even when the messages match.
+  const result =
+    status === undefined || (typeof details === "string" && extractErrorHttpStatus(message))
+      ? { message }
+      : { message, status };
+  if (!matched || (!info.param && !info.code && !proxy)) {
+    return result;
   }
   return {
     ...result,
     rejection: {
-      message: info.message,
+      message: matched,
       ...(info.param ? { param: info.param } : {}),
       ...(info.code ? { code: info.code } : {}),
     },

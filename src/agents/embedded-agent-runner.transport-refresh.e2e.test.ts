@@ -327,9 +327,12 @@ it.each(["rejecting release", "hung release", "rejecting discard"] as const)(
   },
 );
 
-it.each([true, false])(
-  "only resends a reasoning retry when its body changes (clamped=%s)",
-  async (clamped) => {
+it.each(["clamped", "changed", "cycle"] as const)(
+  "only resends a changed request after an effort rejection (%s)",
+  async (scenario) => {
+    const cycle = scenario === "cycle";
+    const clamped = scenario === "clamped";
+    const levels = cycle ? ["low", "medium", "high"] : ["low", "high"];
     const { getProviderPromptState, wrapStreamFnWithProviderPromptState } =
       await import("./embedded-agent-runner/provider-prompt-state.js");
     const initial = config();
@@ -337,11 +340,14 @@ it.each([true, false])(
       reasoning: true,
       compat: {
         supportsReasoningEffort: true,
-        thinkingLevels: ["low", "high"],
-        supportedReasoningEfforts: ["low", "high"],
+        thinkingLevels: levels,
+        supportedReasoningEfforts: levels,
       },
     });
-    const message = "Unsupported reasoning_effort. Supported values are: low.";
+    const lowOffer = "Unsupported reasoning_effort. Supported values are: low.";
+    const message = cycle
+      ? "Unsupported reasoning_effort. Supported values are: medium, low."
+      : lowOffer;
     const failures: { errorBody?: string; errorCode?: string; errorType?: string }[] = [];
     const send = vi
       .fn<typeof fetch>(async () =>
@@ -363,12 +369,22 @@ it.each([true, false])(
           { status: 400 },
         ),
       );
+    if (cycle) {
+      send.mockResolvedValueOnce(
+        Response.json(
+          {
+            error: { message: lowOffer, type: "invalid_request_error", param: "reasoning_effort" },
+          },
+          { status: 400 },
+        ),
+      );
+    }
     const runtime = createNodeLlmRuntime(createApiRegistry(), { buildModelFetch: () => send });
     registerBuiltInApiProviders(runtime.registry);
     await publish(initial);
     attempt.mockImplementation(async (params) => {
       const { model, runId, sessionId, thinkLevel } = params;
-      if (thinkLevel !== "high" && thinkLevel !== "low") {
+      if (thinkLevel !== "high" && thinkLevel !== "low" && thinkLevel !== "medium") {
         throw new Error("Unexpected attempt level");
       }
       const stream = await wrapStreamFnWithProviderPromptState({
@@ -376,7 +392,9 @@ it.each([true, false])(
         effectiveContextTokenBudget: 16_000,
         streamFn: (...args) => runtime.streamSimple(...args),
         transformPayload: async (body) =>
-          clamped ? Object.assign({}, body, { reasoning_effort: "high" }) : body,
+          (clamped || cycle) && thinkLevel === "low"
+            ? Object.assign({}, body, { reasoning_effort: "high" })
+            : body,
       })(
         model,
         { messages: [{ role: "user", content: params.prompt, timestamp: 1 }] },
@@ -398,8 +416,8 @@ it.each([true, false])(
         ),
       });
     });
-    const result = run(initial, "effort-guard-" + clamped, true, "high");
-    if (clamped) {
+    const result = run(initial, "effort-guard-" + scenario, true, "high");
+    if (clamped || cycle) {
       await expect(result).rejects.toMatchObject({
         name: "FailoverError",
         reason: "format",
@@ -407,14 +425,26 @@ it.each([true, false])(
         code: "400",
         rawError: "400 " + message,
       });
-      expect(failures).toHaveLength(2);
+      expect(failures).toHaveLength(cycle ? 3 : 2);
       expect(failures[0]?.errorBody).toContain('"param":"reasoning_effort"');
-      expect(failures[1]).toEqual(failures[0]);
+      expect(failures.at(-1)).toEqual(failures[0]);
+      if (cycle) {
+        expect(failures[1]?.errorBody).toContain(lowOffer);
+      }
     } else {
       expect((await result).payloads?.[0]?.text).toBe("recovered");
     }
-    expect(attempt.mock.calls.map(([p]) => p.thinkLevel)).toEqual(["high", "low"]);
-    expect(send).toHaveBeenCalledTimes(clamped ? 1 : 2);
+    expect(attempt.mock.calls.map(([p]) => p.thinkLevel)).toEqual(
+      cycle ? ["high", "medium", "low"] : ["high", "low"],
+    );
+    const sent = await Promise.all(
+      send.mock.calls.map(([input, init]) => new Request(input, init).json()),
+    );
+    expect(sent).toMatchObject(
+      clamped
+        ? [{ reasoning_effort: "high" }]
+        : [{ reasoning_effort: "high" }, { reasoning_effort: cycle ? "medium" : "low" }],
+    );
   },
 );
 

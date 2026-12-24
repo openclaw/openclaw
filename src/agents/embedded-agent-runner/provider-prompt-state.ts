@@ -65,11 +65,14 @@ type ProviderPromptSnapshot = {
   };
 };
 
-type ThinkingRequest = Pick<ProviderPromptSnapshot, "scopeDigest" | "digest" | "wire"> & {
+type ThinkingRequest = {
   api: string;
+  key: string;
+  wire: NonNullable<ProviderPromptSnapshot["wire"]>;
+  rejected?: Map<string, Error>;
 };
 
-type ThinkingRetry = ThinkingRequest & { level: ThinkLevel; error: Error };
+type ThinkingRetry = { level: ThinkLevel; rejected: Map<string, Error> };
 
 const thinkingAttempt = Symbol.for("openclaw.thinkingAttempt");
 
@@ -368,12 +371,15 @@ async function recordProviderPrompt(params: {
   if (snapshot.wire && params.thinking && params.preparedRequest) {
     const { digest, scopeDigest } = snapshot;
     const api = params.preparedRequest.model.api;
-    const { retry } = params;
-    if (retry?.scopeDigest === scopeDigest && retry.digest === digest && retry.api === api) {
-      params.thinking.current = retry;
-      throw retry.error;
+    // A later offer can encode the first rejected body again. Carry only
+    // scoped digests and projected errors through this chain of effort changes.
+    const key = scopeDigest + "/" + digest;
+    const rejected = params.retry?.rejected;
+    params.thinking.current = { api, key, wire: snapshot.wire, rejected };
+    const prior = rejected?.get(key);
+    if (prior) {
+      throw prior;
     }
-    params.thinking.current = { scopeDigest, digest, api, wire: snapshot.wire };
   }
   params.state.lastAttempt = snapshot;
   // Publish only admitted input. A policy refusal, failed encoding or rejected
@@ -412,15 +418,19 @@ export function markRejectedThinkingRequest(params: {
   if (!attempt?.current || attempt.route !== params.route || !params.message) {
     return;
   }
-  const { api, wire } = attempt.current;
-  if (params.responseApi ? params.responseApi !== api : (wire?.response?.status ?? 0) < 400) {
+  const { api, key, wire, rejected = new Map<string, Error>() } = attempt.current;
+  // A suppressed request has no new HTTP response. Keep its original
+  // rejection if the provider offered another eligible level.
+  const prior = rejected.has(key);
+  if (
+    params.responseApi ? params.responseApi !== api : !prior && (wire.response?.status ?? 0) < 400
+  ) {
     return;
   }
-  attempt.retry = {
-    ...attempt.current,
-    level: params.level,
-    error: rejectedModelRequestError(params.message, params),
-  };
+  if (!prior) {
+    rejected.set(key, rejectedModelRequestError(params.message, params));
+  }
+  attempt.retry = { level: params.level, rejected };
 }
 
 export function markLastProviderPromptContextRejected(

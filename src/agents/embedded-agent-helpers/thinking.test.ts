@@ -29,6 +29,22 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBe(expected);
   });
 
+  it.each([
+    ["429 ", { status: 400, param: "reasoning_effort" }, undefined],
+    ["", { status: 503 }, undefined],
+    ["", { status: 422 }, "low"],
+    ["", { status: 503, message: "unrelated" }, "low"],
+  ] as const)("matches status to the displayed error (%s%j)", (prefix, fields, expected) => {
+    const message = "Unsupported reasoning_effort. Supported values are: low.";
+    const detail = JSON.stringify({ message, ...fields });
+    expect(
+      pickFallbackThinkingLevel({
+        ...captureApiRejection(prefix + message, detail),
+        attempted: new Set(["high"]),
+      }),
+    ).toBe(expected);
+  });
+
   it("does not change effort when the provider rejects the parameter itself", () => {
     const message = "The requested parameter is not supported for this model";
     const error = { message, param: "reasoning.effort", code: "unsupported_parameter" };
