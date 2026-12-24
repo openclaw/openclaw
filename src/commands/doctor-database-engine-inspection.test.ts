@@ -3,8 +3,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { hasLocalAuthProfileStoreSourceAsync } from "../agents/auth-profiles/source-check.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import * as sqliteWorker from "../infra/sqlite-readonly-worker.js";
 import { withSqliteSnapshotReuse } from "../infra/sqlite-snapshot-reuse.js";
 import {
   getArtifactPreservingSqliteRead,
@@ -88,7 +90,7 @@ describe("Doctor physical engine inspection", () => {
     expect(fs.readdirSync(path.join(root, "voice-calls", "state"))).toEqual(["openclaw.sqlite"]);
   });
 
-  it.each(["unchanged", "linked", "stale", "unused"])(
+  it.each(["unchanged", "linked", "stale", "unused", "auth-first"])(
     "hands off the %s agent image and awaits retirement",
     (scenario) =>
       withOpenClawTestState(
@@ -123,6 +125,19 @@ describe("Doctor physical engine inspection", () => {
                   expect(fs.existsSync(image)).toBe(true);
                   if (scenario === "unused") {
                     return image;
+                  }
+                  if (scenario === "auth-first") {
+                    const read = vi.spyOn(sqliteWorker, "runSqliteReadOnlyWorker");
+                    try {
+                      expect(await hasLocalAuthProfileStoreSourceAsync(path.dirname(source))).toBe(
+                        false,
+                      );
+                      expect(
+                        read.mock.calls.map(([file, options]) => [file, options.mode]),
+                      ).toEqual([[fs.realpathSync(image), "auth-profile-rows"]]);
+                    } finally {
+                      read.mockRestore();
+                    }
                   }
                   if (scenario === "stale") {
                     using db = openNodeSqliteDatabase(source);
