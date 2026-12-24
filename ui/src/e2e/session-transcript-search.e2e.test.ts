@@ -204,6 +204,65 @@ suite.define(() => {
     await captureUiProof("04-matching-chat.png");
   });
 
+  it.each([
+    { name: "desktop", width: 1280 },
+    { name: "phone", width: 390 },
+  ])("lists the other forks that share a match and opens one ($name)", async ({ name, width }) => {
+    page = await newPage(844, width);
+    const sessions = [
+      { ...sessionRow("launch", "Launch planning"), sessionId: "session-launch" },
+      { ...sessionRow("budget", "Launch budget"), sessionId: "session-budget" },
+      {
+        ...sessionRow("regional", "Launch readiness for the regional release and its partners"),
+        sessionId: "session-regional",
+      },
+    ];
+    await installMockGateway(page, {
+      sessions,
+      methodResponses: {
+        "sessions.search": {
+          sessions,
+          results: [
+            {
+              ...searchHit("launch", "The nebula launch checklist is ready for final review."),
+              otherForks: ["budget", "regional"].map((fork) => ({
+                sessionKey: "agent:main:" + fork,
+                sessionId: "session-" + fork,
+              })),
+            },
+            searchHit("budget", "Nebula launch costs are only in this fork.", "assistant", 0.5),
+          ],
+        },
+      },
+    });
+    const { input } = await openSearch(page);
+    await input.fill("nebula launch");
+    await input.press("Enter");
+    const list = page.locator(".sessions-transcript-search__list");
+    const summary = list.getByText("Also in other forks: 2", { exact: true });
+    await summary.waitFor();
+    expect(await list.locator("details").count()).toBe(1);
+    await captureUiProof("forks-closed-" + name + ".png");
+    await summary.click();
+    const fork = list.getByRole("link", { name: "Launch budget", exact: true });
+    await fork.waitFor({ state: "visible" });
+    expect(await list.locator("details a").allTextContents()).toEqual([
+      "Launch budget",
+      "Launch readiness for the regional release and its partners",
+    ]);
+    await captureUiProof("forks-open-" + name + ".png");
+    expect(await list.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await fork.click();
+    await expect
+      .poll(() => (page ? new URL(page.url()).pathname : ""))
+      .toBe(controlUiSessionPath("agent:main:budget"));
+    const opened = new URL(page.url()).searchParams;
+    expect([opened.get("message"), opened.get("transcript")]).toEqual([
+      "message-launch",
+      "session-budget",
+    ]);
+  });
+
   it("keeps a long match and its sender visible without sideways scrolling on a phone", async () => {
     page = await newPage(844, 390);
     const session = sessionRow(

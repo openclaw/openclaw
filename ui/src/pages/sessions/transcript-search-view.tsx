@@ -268,29 +268,71 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
                 const timestampTitle = createMemo(() =>
                   hit.timestamp > 0 ? formatMs(hit.timestamp) : timestamp(),
                 );
+                const forks = createMemo(() =>
+                  (hit.otherForks ?? []).map((fork) => ({
+                    label: naming().titles.get(fork.sessionKey) ?? fork.sessionKey,
+                    target: messageSearchDestination(
+                      { ...hit, ...fork },
+                      {
+                        basePath: props.basePath,
+                        fallbackAgentId: props.agentId,
+                        mainKey: props.mainKey,
+                      },
+                    ),
+                  })),
+                );
                 return (
-                  <a
-                    class="sessions-transcript-search__result"
-                    href={target().href}
-                    onClick={(event: MouseEvent) =>
-                      handleNavigationClick(event, () =>
-                        props.onNavigateToMessage(target().options),
-                      )
-                    }
-                  >
-                    <span class="sessions-transcript-search__result-header">
-                      <strong>{label()}</strong>
-                      <span class="muted" title={timestampTitle()}>
-                        {t(`sessionsView.${hit.role}`)} · {timestamp()}
-                      </span>
-                    </span>
-                    <span class="sessions-transcript-search__snippet">{hit.snippet}</span>
-                    <Show
-                      when={label() !== hit.sessionKey && naming().duplicateTitles.has(label())}
+                  <div class="sessions-transcript-search__match">
+                    <a
+                      class="sessions-transcript-search__result"
+                      href={target().href}
+                      onClick={(event: MouseEvent) =>
+                        handleNavigationClick(event, () =>
+                          props.onNavigateToMessage(target().options),
+                        )
+                      }
                     >
-                      <span class="sessions-transcript-search__key">{hit.sessionKey}</span>
+                      <span class="sessions-transcript-search__result-header">
+                        <strong>{label()}</strong>
+                        <span class="muted" title={timestampTitle()}>
+                          {t(`sessionsView.${hit.role}`)} · {timestamp()}
+                        </span>
+                      </span>
+                      <span class="sessions-transcript-search__snippet">{hit.snippet}</span>
+                      <Show
+                        when={label() !== hit.sessionKey && naming().duplicateTitles.has(label())}
+                      >
+                        <span class="sessions-transcript-search__key">{hit.sessionKey}</span>
+                      </Show>
+                    </a>
+                    <Show when={forks().length > 0}>
+                      <details class="sessions-transcript-search__forks">
+                        <summary>
+                          {t("sessionsView.transcriptSearchOtherForks", {
+                            count: String(forks().length),
+                          })}
+                        </summary>
+                        <ul>
+                          <For each={forks()}>
+                            {(fork) => (
+                              <li>
+                                <a
+                                  href={fork.target.href}
+                                  onClick={(event: MouseEvent) =>
+                                    handleNavigationClick(event, () =>
+                                      props.onNavigateToMessage(fork.target.options),
+                                    )
+                                  }
+                                >
+                                  {fork.label}
+                                </a>
+                              </li>
+                            )}
+                          </For>
+                        </ul>
+                      </details>
                     </Show>
-                  </a>
+                  </div>
                 );
               }}
             </For>
