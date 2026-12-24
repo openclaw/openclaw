@@ -1,5 +1,9 @@
 import type { ManagedMediaKind } from "./managed-image-attachments.media-kind.js";
 
+export class ManagedMediaTooLargeError extends Error {
+  override name = "ManagedImageAttachmentError";
+}
+
 export function createManagedImageAttachmentError(message: string) {
   const error = new Error(message);
   error.name = "ManagedImageAttachmentError";
@@ -18,6 +22,16 @@ export function getSanitizedManagedImageAttachmentError(
       error.message.startsWith("Invalid image data URL"))
   ) {
     return error;
+  }
+  if (
+    error instanceof Error &&
+    error.name === "MediaFetchError" &&
+    "code" in error &&
+    error.code === "max_bytes"
+  ) {
+    return new ManagedMediaTooLargeError(
+      `Managed ${kind} attachment ${JSON.stringify(label)} is too large to download`,
+    );
   }
   return createManagedImageAttachmentError(
     `Managed ${kind} attachment ${JSON.stringify(label)} could not be prepared`,

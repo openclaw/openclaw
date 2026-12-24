@@ -35,6 +35,7 @@ import { deliverQueuedSessionDelivery } from "./server-restart-sentinel.js";
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   resetGeneratedMediaTaskActivityForTests();
   resetGlobalHookRunner();
 });
@@ -322,6 +323,67 @@ describe("original requester media handoff", () => {
         "discord",
         { accountId: "images" },
       ),
+  );
+
+  const largeMp4 = () => {
+    const bytes = new Uint8Array(16 * 1024 * 1024 + 1);
+    bytes.set(Buffer.from("0000001c6674797069736f6d0000020069736f6d69736f326d703431", "hex"));
+    return new Response(bytes, { headers: { "content-type": "video/mp4" } });
+  };
+  it.each([
+    { name: "over the chat limit", respond: largeMp4, query: "?signature=a_b", shown: true },
+    {
+      name: "over the download limit",
+      respond: () =>
+        new Response("x", {
+          headers: { "content-type": "video/mp4", "content-length": "200000000" },
+        }),
+      query: "",
+      shown: true,
+    },
+    { name: "with a key in its link", respond: largeMp4, query: "?api_key=private", shown: false },
+    {
+      name: "behind a sign-in",
+      respond: () =>
+        new Response("no", { status: 401, headers: { "content-length": "200000000" } }),
+      query: "",
+      shown: false,
+    },
+  ])("handles a hosted video $name in web chat", ({ respond, query, shown }) =>
+    withMediaSession(async ({ scope, original, queueContext, pending, drain }) => {
+      const url = `https://93.184.216.34/video.mp4${query}`;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => respond()),
+      );
+      const { id } = await queue.enqueueClaimedSessionDelivery(
+        {
+          kind: "agentTurn",
+          sessionKey: scope.sessionKey,
+          messageId: "large-hosted-video",
+          route: { channel: "webchat", to: scope.sessionKey, chatType: "direct" },
+          inputProvenance: {
+            kind: "inter_session",
+            sourceChannel: "internal",
+            sourceTool: "video_generate",
+          },
+          sourceReplyDeliveryMode: "automatic",
+          expectedMediaUrls: [url],
+          expectedMediaAttachments: { [url]: { type: "video", url, mimeType: "video/mp4" } },
+          suppressTextDelivery: true,
+        },
+        0,
+        queueContext,
+      );
+      await drain(id);
+
+      const transcript = JSON.stringify(
+        await loadTranscriptEvents({ ...scope, sessionId: original.sessionId }),
+      );
+      expect(transcript.includes(`[Open video](<${url}>)`)).toBe(shown);
+      expect(transcript.includes(url)).toBe(shown);
+      expect(await pending()).toHaveLength(shown ? 0 : 1);
+    }, "webchat"),
   );
 
   it.each([
