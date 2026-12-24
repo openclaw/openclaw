@@ -35,7 +35,7 @@ openclaw gateway --port 18789 --verbose
 openclaw gateway --force
 ```
 
-`--force` does not replace a Gateway that is already running with the same profile. Use `openclaw gateway restart` for that.
+To replace a Gateway that is already running with the same profile, use `openclaw gateway restart` with that profile. `--force` does not do that, but in an interactive terminal it does stop another profile's Gateway on the same port.
 
   </Step>
 

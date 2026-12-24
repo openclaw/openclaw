@@ -84,7 +84,9 @@ Otherwise the Gateway can keep running after the wrapper is killed.
 
 `--force` does not replace a Gateway that already uses the same state directory.
 Startup exits with code `78`, and the first Gateway keeps running. To replace it,
-run `openclaw gateway restart` with the same profile.
+run `openclaw gateway restart` with the same profile. In an interactive terminal,
+`--force` does stop a Gateway on that port if it uses a different state directory,
+such as another profile's.
 
 For `--bind custom`, set `gateway.customBindHost` to an IPv4 address. Unless it is
 `0.0.0.0`, the Gateway also needs `127.0.0.1` on the same port and fails to start

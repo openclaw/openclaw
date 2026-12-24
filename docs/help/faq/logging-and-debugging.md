@@ -32,7 +32,7 @@ read_when:
     openclaw gateway restart
     ```
 
-    `openclaw gateway restart` also restarts a Gateway you run by hand in another terminal. `openclaw gateway --force` does not replace that Gateway. It only stops another program that uses the port. See [Gateway](/gateway).
+    `openclaw gateway restart` also restarts a Gateway you run by hand in another terminal. If you started it with `--profile`, use the same `--profile` here. `openclaw gateway --force` does not replace that Gateway. It stops other programs on the port, and in an interactive terminal that includes another profile's Gateway. See [Gateway](/gateway).
 
   </Accordion>
 

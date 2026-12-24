@@ -44,6 +44,8 @@ openclaw honcho setup
 openclaw gateway restart
 ```
 
+If no Gateway is running and you have no background service, run `openclaw gateway` instead of the last command.
+
 Setup prompts for your API credentials, writes the config, and offers to migrate existing workspace memory files.
 
 The API key comes from [Honcho](https://honcho.dev), not OpenClaw. You need it only for the managed API at `api.honcho.dev`. You can also run Honcho yourself, with no key.

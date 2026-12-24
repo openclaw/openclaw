@@ -107,7 +107,7 @@ export function addGatewayRunCommand(cmd: Command, hooks: GatewayRunCommandHooks
     .addOption(new Option("--update-canary").hideHelp())
     .option(
       "--force",
-      "Kill another program on the target port before starting. Does not replace this profile's running Gateway; use gateway restart",
+      "Kill another program on the target port before starting. In an interactive terminal, this includes another profile's Gateway. To replace this profile's Gateway, use gateway restart with the same --profile",
       false,
     )
     .option("--verbose", "Verbose logging to stdout/stderr", false)
