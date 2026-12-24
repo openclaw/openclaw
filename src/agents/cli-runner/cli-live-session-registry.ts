@@ -202,30 +202,31 @@ async function waitForAdmission(
   const foreground = isForegroundStart(context);
   const instance = context.params.admittedRunContext.operationalRunInstance;
   const now = performance.now();
-  const deadline = slotDeadlines.get(instance) ?? now + INTERNAL_SLOT_WAIT_MS;
-  if (!foreground && deadline <= now) {
+  const deadline = slotDeadlines.get(instance);
+  if (deadline !== undefined && deadline <= now) {
     throw createSessionLimitError(context, signal);
   }
   onWait?.(true);
-  if (foreground) {
-    await racePromiseWithAbortSignal(wait, signal);
-  } else {
-    slotDeadlines.set(instance, deadline);
-    try {
+  try {
+    if (foreground) {
+      await racePromiseWithAbortSignal(wait, signal);
+    } else {
+      const internalDeadline = deadline ?? now + INTERNAL_SLOT_WAIT_MS;
+      slotDeadlines.set(instance, internalDeadline);
       signal.throwIfAborted();
       await raceWithTimeout(
         wait(),
-        Math.ceil(deadline - now),
+        Math.ceil(internalDeadline - now),
         () => {
           slotDeadlines.set(instance, 0);
           throw createSessionLimitError(context, signal);
         },
         { signal },
       );
-    } finally {
-      if (signal.aborted) {
-        slotDeadlines.set(instance, 0);
-      }
+    }
+  } finally {
+    if (signal.aborted) {
+      slotDeadlines.set(instance, 0);
     }
   }
   signal.throwIfAborted();

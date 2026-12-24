@@ -536,6 +536,47 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it("shares an expired foreground wait across CLI candidates but not across turns", async () => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution();
+    const [first, second] = await fillLiveSessions(owner);
+    assert(first && second);
+    const { context } = await createExecution({ timeoutMs: 30_000 });
+    context.params.trigger = "user";
+    const started = vi.fn();
+    const refused = vi.fn();
+    const run = (candidate: PreparedCliRunContext) =>
+      runTurn(candidate, started, { liveSession: true }).catch(refused);
+    const primary = run(context);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(refused).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await primary;
+    expect(refused).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE }),
+    );
+    const fallback = run({ ...context, modelId: "another-cli-model" });
+    const { context: fresh } = await createExecution({ timeoutMs: 30_000 });
+    fresh.params.trigger = "user";
+    const freshTurn = run(fresh);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refused).toHaveBeenCalledTimes(2);
+      expect(started).not.toHaveBeenCalled();
+      first.handle.close("idle");
+      await vi.advanceTimersByTimeAsync(0);
+      await freshTurn;
+      expect(started).toHaveBeenCalledOnce();
+      await run(context);
+      expect(started).toHaveBeenCalledTimes(2);
+      expect(refused).toHaveBeenCalledTimes(2);
+    } finally {
+      second.handle.close("idle");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await Promise.all([fallback, freshTurn]);
+    }
+  });
+
   it("unblocks all 16 parents waiting without deadlines but keeps a user queued", async ({
     onTestFinished,
   }) => {
