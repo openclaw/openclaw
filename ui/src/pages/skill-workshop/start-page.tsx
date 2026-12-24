@@ -280,15 +280,16 @@ function LearnedSkills(
     onQuery: (query: string) => void;
   },
 ) {
-  const needle = createMemo(() =>
-    foldSearchCase(props.query.trim().normalize("NFKC")).normalize("NFC"),
-  );
+  const needle = createMemo(() => foldSearchCase(props.query.trim()).normalize("NFC"));
   const matches = (skills: SkillRowEntry[]) =>
     !needle()
       ? skills
       : skills.filter((skill) => {
           const text = "description" in skill ? skill.name + " " + skill.description : skill.name;
-          return foldSearchCase(text.normalize("NFKC")).normalize("NFC").includes(needle());
+          return (
+            text.toLowerCase().includes(props.query.trim().toLowerCase()) ||
+            foldSearchCase(text).normalize("NFC").includes(needle())
+          );
         });
   const filtered = createMemo(() => ({
     active: matches(props.library.active),

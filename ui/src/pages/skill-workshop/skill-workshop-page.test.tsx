@@ -90,11 +90,11 @@ const button = (page: HTMLElement, name: string, pressed?: boolean) =>
   queryByRole<HTMLButtonElement>(page, "button", { name, pressed });
 const title = (page: HTMLElement) => text(page, ".sw-detail h1");
 const summary = (page: HTMLElement) => text(page, ".plugin-catalog-detail__summary");
-it.each(["guide", "J\u030C", " Cafe\u0301 ", "ＧＵＩＤＥ"])(
+it.each(["guide", "J\u030C", " Cafe\u0301 ", "ｶﾞｲﾄ"])(
   "keeps the learned skill count and rows together for %s",
   async (term) => {
     const skills = [
-      { ...skill, description: "Café guide ǰ" },
+      { ...skill, description: "Café guide ǰ ｶﾞｲﾄﾞ" },
       { ...skill, name: "other", description: "Schedule" },
     ];
     const past = [archived("old-guide", VERSION, false), archived("retired", VERSION, false)];
