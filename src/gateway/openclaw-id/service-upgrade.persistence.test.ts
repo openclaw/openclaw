@@ -1468,6 +1468,21 @@ it("offers v2 setup as soon as the last pending unlink settles without restartin
   }
 });
 
+it("names missing v2 settings instead of offering an upgrade", async ({ state: _state }) => {
+  const { owner, restart } = await start();
+  await owner.stop();
+  const service = restart(undefined, true);
+  try {
+    expect((await service.protocolStatus(true, true)).upgrade).toMatchObject({
+      state: "unavailable",
+      reason: "An admin needs to add these OpenClaw ID settings first: relay URL.",
+    });
+    expect(await service.localSetup()).toBeNull();
+  } finally {
+    await service.stop();
+  }
+});
+
 it("explains leftover v1 unlink records without offering v1 or clearing them", async ({
   state: _state,
 }) => {

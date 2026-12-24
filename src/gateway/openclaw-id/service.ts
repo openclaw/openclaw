@@ -89,6 +89,13 @@ type OpenClawIdLogger = {
 
 const refusal = (code: string, detail: string): AuthorityRefusal => ({ ok: false, code, detail });
 
+const V2_SETTING_NAMES = {
+  issuerUrl: "issuer URL",
+  discoveryUrl: "discovery URL",
+  loaderDomain: "loader domain",
+  relayUrl: "relay URL",
+};
+
 function unconfiguredProductionStatus(config: GatewayOpenClawIdConfig | undefined) {
   const missing = (["issuerUrl", "discoveryUrl", "loaderDomain", "relayUrl"] as const).filter(
     (key) => !(key === "relayUrl" ? (config?.relayUrls?.[0] ?? config?.relayUrl) : config?.[key]),
@@ -1335,6 +1342,11 @@ export function createOpenClawIdService(params: {
           ? async () => {
               if (!config?.clientId) {
                 return SIGN_IN_CLIENT_MISSING;
+              }
+              const missing = unconfiguredProductionStatus(config)?.missing;
+              if (missing) {
+                const names = missing.map((key) => V2_SETTING_NAMES[key]).join(", ");
+                return `An admin needs to add these OpenClaw ID settings first: ${names}.`;
               }
               transportProblem ??= import("./tunnel-runtime.js").then((runtimeModule) =>
                 runtimeModule.tunnelTransportProblem(params.log.warn),
