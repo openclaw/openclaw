@@ -239,6 +239,39 @@ describe("projectProviderError", () => {
       expect(readProviderFailure(JSON.parse(serialized), projection.errorMessage)).toBeUndefined();
     },
   );
+  it.each([{ code: 503 }, { type: "overloaded_error" }])(
+    "retains both labels of one failure through copy and replay (%j)",
+    (labels) => {
+      const error = {
+        param: "reasoning.effort",
+        message: "Invalid value",
+        code: "invalid_value",
+        type: "invalid_request_error",
+      };
+      const details = { ...labels, error };
+      const message = JSON.stringify({ attempts: [{ details: { error } }] });
+      for (const source of [
+        new APIError(422, details, undefined, new Headers()),
+        new APIError(400, { message, attempts: [{ details }] }, undefined, new Headers()),
+        { status: 422, message: error.message, ...details },
+      ]) {
+        const projected = projectProviderError(source);
+        const failure = captureApiRejection(projected.errorMessage, { ...projected });
+        const replay = projectProviderError(rejectedModelRequestError(failure.message, failure));
+        for (const current of [
+          captureApiRejection(source.message, source),
+          failure,
+          captureApiRejection(replay.errorMessage, replay),
+        ]) {
+          expect(current.rejection).toMatchObject({
+            ...error,
+            additionalLabels: [String(Object.values(labels)[0])],
+          });
+        }
+      }
+    },
+  );
+
   it.each([400, 503])(
     "preserves a matching upstream status alongside rendered JSON (%i)",
     (status) => {

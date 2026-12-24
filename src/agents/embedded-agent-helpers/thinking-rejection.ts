@@ -76,7 +76,7 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
   if (
     isNonValidationStatus(error?.upstreamStatus) ||
     (error && isNonValidationStatus(extractErrorHttpStatus(message)?.code)) ||
-    [message, code, type, ...(params.rejection?.additionalLabels ?? [])].some(
+    [message, code, type, ...(error?.additionalLabels ?? [])].some(
       (value) =>
         value &&
         ((/^[45]\d{2}$/.test(value) && isNonValidationStatus(Number(value))) ||

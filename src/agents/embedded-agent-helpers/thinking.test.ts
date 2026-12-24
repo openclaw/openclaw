@@ -68,6 +68,36 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBe("low");
   });
 
+  it.each([
+    [{ code: 503 }, undefined],
+    [{ code: "429" }, undefined],
+    [{ type: "overloaded_error" }, undefined],
+    [{ code: "invalid_api_key" }, undefined],
+    [{ code: 422 }, { level: "low" }],
+  ] as const)("honors all labels of the selected failure (%j)", (labels, expected) => {
+    const error = {
+      param: "reasoning.effort",
+      code: "invalid_value",
+      type: "invalid_request_error",
+      message: "Invalid value. Supported values are: low.",
+    };
+    const earlier = { code: 503, details: { error } };
+    for (const last of [{ ...labels, details: { error } }, { details: { ...labels, error } }]) {
+      const body = { code: "server_error", attempts: [earlier, last] };
+      const message = JSON.stringify(body);
+      const projected = projectProviderError({ status: 400, message, body });
+      for (const failure of [
+        { message },
+        { message: JSON.stringify({ ...labels, error }) },
+        captureApiRejection(projected.errorMessage, projected),
+      ]) {
+        expect(resolveThinkingRetry({ ...failure, attempted: new Set(["high"]) })).toEqual(
+          expected,
+        );
+      }
+    }
+  });
+
   it("honors failure labels from either copy of the same effort rejection", () => {
     const validation = { code: "invalid_value", type: "invalid_request_error" };
     const attempt = (labels: object) => ({

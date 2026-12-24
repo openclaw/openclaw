@@ -61,7 +61,7 @@ type CheckpointFailure = {
   code?: string | number;
   attempts?: {
     status?: number;
-    details?: string | { error: CheckpointFailure | { code: string } } | CheckpointFailure;
+    details?: string | (CheckpointFailure & { error?: CheckpointFailure });
   }[];
   type?: string;
   status?: number;
@@ -615,6 +615,23 @@ it.each([
           attempts: [{ status: 422, details: { error: structuredEffort } }],
         }),
         attempts: [{ status: 422, details: { error: { ...structuredEffort, code: 503 } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "a 503 beside the nested validation code on the last attempt",
+    {
+      second: {
+        message: "All target providers failed.",
+        attempts: [
+          {
+            details: {
+              code: 503,
+              error: { message: "Invalid value", param: "reasoning.effort", code: "invalid_value" },
+            },
+          },
+        ],
       },
       outcome: "recovered",
     },

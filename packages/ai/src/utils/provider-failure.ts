@@ -117,6 +117,7 @@ export function apiErrorInfo(
   purpose: ErrorDetailPurpose = "display",
 ) {
   let payload = initialPayload;
+  let selectedAttempt: ErrorPayload | undefined;
   const statuses: unknown[] = [];
   const httpCode = status === undefined ? undefined : String(status);
   const maxDepth = 4;
@@ -142,6 +143,7 @@ export function apiErrorInfo(
     if (purpose === "display" && !isErrorPayloadObject(details)) {
       break;
     }
+    selectedAttempt = finalAttempt;
     payload =
       typeof details === "string" ? { message: details } : (asOptionalRecord(details) ?? {});
     statuses.push(purpose === "rejection" ? rejectionStatus(finalAttempt) : finalAttempt.status);
@@ -151,15 +153,14 @@ export function apiErrorInfo(
   const error = asOptionalRecord(payload.error);
   const errorCode = readStringField(error, "code");
   const errorType = readStringField(error, "type");
-  const type = error
+  const nestedType = error
     ? errorCode !== undefined && !errorType
       ? errorCode
       : errorType
     : typeof payload.message === "string"
       ? readStringField(payload, "error")
       : undefined;
-  // A proxy may report a validation status and a separate upstream
-  // failure code. Keep both so neither can mask the other.
+  const type = nestedType ?? readStringField(payload, "type");
   const providerCode = error?.code ?? payload.code;
   const code = isErrorStatus(providerCode)
     ? String(providerCode)
@@ -177,8 +178,17 @@ export function apiErrorInfo(
   return {
     httpCode,
     ...(attemptStatus === undefined ? {} : { upstreamStatus: attemptStatus }),
-    type: type ?? readStringField(payload, "type"),
+    type,
     ...(code === undefined ? {} : { code }),
+    // Only the last attempt, its details and its nested error describe
+    // this failure. An outer proxy label can describe a different request.
+    ...(purpose === "rejection" &&
+      extraFailureLabels(code, type, [
+        selectedAttempt?.code,
+        selectedAttempt?.type,
+        payload.code,
+        payload.type,
+      ])),
     ...(param === undefined ? {} : { param }),
     message: nested
       ? message
@@ -189,6 +199,19 @@ export function apiErrorInfo(
 
 function isErrorStatus(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 400 && value <= 599;
+}
+
+// A validation label and an upstream failure code can coexist in one
+// attempt or arrive in separate copies. Neither may mask the other.
+function extraFailureLabels(code: string | undefined, type: string | undefined, values: unknown[]) {
+  const labels = new Set<string>();
+  for (const value of values) {
+    const label = isErrorStatus(value) ? String(value) : normalizeOptionalString(value);
+    if (label && label !== code && label !== type) {
+      labels.add(label);
+    }
+  }
+  return labels.size ? { additionalLabels: [...labels] } : {};
 }
 
 // Keep the last validation status only if the selected path contains no
@@ -414,20 +437,21 @@ export function captureApiRejection(
     const param = prior?.param ?? info.param;
     const code = prior?.code ?? info.code ?? (proxy ? undefined : result.errorCode);
     const type = prior?.type ?? info.type ?? (proxy ? undefined : result.errorType);
-    // The display can label a validation error while its matching SDK copy
-    // reports an upstream failure. Keep both facts for the retry classifier.
-    const additionalLabels = new Set(prior?.additionalLabels);
-    for (const label of [info.code, info.type]) {
-      if (label && label !== code && label !== type) {
-        additionalLabels.add(label);
-      }
-    }
     result.rejection = {
       message: prior?.message ?? info.message ?? "",
       ...(param ? { param } : {}),
       ...(code ? { code } : {}),
       ...(type && type !== code ? { type } : {}),
-      ...(additionalLabels.size ? { additionalLabels: [...additionalLabels] } : {}),
+      ...extraFailureLabels(code, type, [
+        ...(prior?.additionalLabels ?? []),
+        info.code,
+        info.type,
+        ...(info.additionalLabels ?? []),
+        // Direct SDK errors can label the same field separately. A status
+        // echoed as the display code is already recorded on the response.
+        !proxy && result.errorCode !== String(status) ? result.errorCode : undefined,
+        !proxy ? result.errorType : undefined,
+      ]),
     };
     selectedProxy = proxy;
   }
