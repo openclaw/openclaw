@@ -1,5 +1,5 @@
 ---
-summary: "Day-to-day Compose commands, operational accordions, and image maintenance"
+summary: "Day-to-day Compose commands, common fixes, and how published images are refreshed"
 read_when:
   - You removed ClawDock and need the plain Compose commands
   - You hit EACCES, DNS, or rebuild problems
@@ -8,33 +8,22 @@ title: "Docker Compose operations and image maintenance"
 sidebarTitle: "Compose operations"
 ---
 
-The Compose command table that replaced ClawDock, the operational accordions, and how published images are refreshed. Part of the [Docker](/install/docker) guide.
+Run a Docker deployment day to day. Part of the [Docker](/install/docker) guide.
 
-## ClawDock migration
+## Compose commands
 
-ClawDock has been removed. Use Docker Compose directly for day-to-day operations.
-Existing copies downloaded with `curl` are not automatically uninstalled. Remove
-the `source ~/.clawdock/clawdock-helpers.sh` line from your shell startup file
-(`~/.zshrc` or `~/.bashrc`), then start a new shell. If you sourced a checkout copy
-from `scripts/clawdock/` or the older `scripts/shell-helpers/` path, remove that
-source line instead. Keep your OpenClaw state, credentials, workspace, project
-`.env`, and volumes.
-
-Run commands from the directory containing your `docker-compose.yml`. **Keep the
-same Compose file set and order on every command** so mounts and settings remain
-intact. With default file discovery, Compose loads `docker-compose.override.yml`
-automatically when present. Extra and sandbox files need explicit `-f` options;
-when using `-f`, include the standard override too if you use one. For example,
-if your deployment uses all four files:
+Run commands from the directory with your `docker-compose.yml`. **Use the same Compose
+files in the same order every time**, or you lose mounts and settings. Compose loads
+`docker-compose.override.yml` by itself only when you do not pass `-f`. If your deployment
+uses all four files:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.override.yml \
   -f docker-compose.extra.yml -f docker-compose.sandbox.yml ps
 ```
 
-Use only the files your deployment already uses. The commands below show the
-default file set; insert your existing `-f` options after `docker compose` when
-needed. See [Manual flow](/install/docker#manual-flow) for setup and extra mounts.
+Leave out files you do not use, and add your `-f` options to the commands below. See
+[Manual flow](/install/docker#manual-flow) for extra mounts.
 
 | Task             | Command                                                            |
 | ---------------- | ------------------------------------------------------------------ |
@@ -55,27 +44,23 @@ adjust the printed dashboard URL as described in [Containerized Gateway](/instal
 Use [Health checks](/install/docker#health-checks) to verify the gateway and
 [Update OpenClaw](/install/docker-vm-runtime#update-openclaw) for image updates.
 
-The `openclaw-cli` service shares the Gateway's PID namespace
-(`pid: "service:openclaw-gateway"`) as well as its network, so ownership checks
-can see the Gateway's processes and config or channel changes reach the running
-Gateway. Keep both settings if you define your own CLI service; sharing the
-network alone does not share the PID namespace. Stopping or recreating the
-Gateway container also ends any running `openclaw-cli` container.
-You can also run the TUI inside the Gateway container with
-`docker compose exec openclaw-gateway openclaw tui`. A different PID namespace
-cannot inspect the original Gateway's processes. `tui --local` starts an embedded
-agent and is not a PID-namespace workaround for shared state.
+`openclaw-cli` shares the Gateway container's network and process namespace. If you define
+your own CLI service, keep both `network_mode: "service:openclaw-gateway"` and
+`pid: "service:openclaw-gateway"`. Stopping the Gateway container also stops any running CLI
+container. To use the TUI, run `docker compose exec openclaw-gateway openclaw tui`.
 
-A new Gateway container on the same state volume waits while the previous
-Gateway's heartbeat is fresh. If the previous owner crashed, the replacement
-automatically takes over once the heartbeat is more than 90 seconds old. A
-restart of the same container with its default hostname can take over
-immediately. See [Container restarts and replacements](/gateway/gateway-lock#container-restarts-and-replacements).
+After a crash, a new Gateway container can wait up to 90 seconds before it takes over. See
+[Container restarts and replacements](/gateway/gateway-lock#container-restarts-and-replacements).
 
-Token setup belongs to the [Docker setup flow](/install/docker#containerized-gateway).
-If you need the Control UI token, read `OPENCLAW_GATEWAY_TOKEN` privately from the
-project `.env`. [`config get <path>`](/cli/config) redacts sensitive values; it
-does not reveal the full token.
+To find the Control UI token, read `OPENCLAW_GATEWAY_TOKEN` in `.env`. `config get` hides
+secrets.
+
+### ClawDock migration
+
+ClawDock has been removed. Delete the line that sources `clawdock-helpers.sh` from
+`~/.zshrc` or `~/.bashrc`, then start a new shell. Keep your state, `.env`, and volumes.
+
+## Common tasks and fixes
 
 <AccordionGroup>
   <Accordion title="Enable agent sandbox for Docker gateway">
@@ -92,7 +77,7 @@ does not reveal the full token.
     ./scripts/docker/setup.sh
     ```
 
-    The script mounts `docker.sock` only after sandbox prerequisites pass. If sandbox setup can't complete, it resets `agents.defaults.sandbox.mode` to `off`. Codex code mode is disabled for turns where the OpenClaw sandbox is active (see [Sandboxing § Docker backend](/gateway/sandboxing#docker-backend)); never mount the host Docker socket into agent sandbox containers.
+    If sandbox setup can't complete, the script sets `agents.defaults.sandbox.mode` to `off`. Never mount the host Docker socket into agent sandbox containers. See [Docker backend](/gateway/sandboxing#docker-backend).
 
   </Accordion>
 
@@ -107,11 +92,11 @@ does not reveal the full token.
   </Accordion>
 
   <Accordion title="Shared-network security note">
-    `openclaw-cli` uses `network_mode: "service:openclaw-gateway"` and `pid: "service:openclaw-gateway"` so CLI commands can reach the gateway over `127.0.0.1` and verify that it owns the shared state. Treat this as a shared trust boundary: the CLI container can also see and signal Gateway processes. The compose config drops `NET_RAW`/`NET_ADMIN` and enables `no-new-privileges` on both `openclaw-gateway` and `openclaw-cli`.
+    The CLI container can reach the Gateway over `127.0.0.1` and can see and signal its processes. Trust it as much as the Gateway. The Compose file drops `NET_RAW`/`NET_ADMIN` and enables `no-new-privileges` on both `openclaw-gateway` and `openclaw-cli`.
   </Accordion>
 
   <Accordion title="Docker Desktop DNS failures in openclaw-cli">
-    Some Docker Desktop setups fail DNS lookups from the shared-network `openclaw-cli` sidecar after `NET_RAW` is dropped, showing up as `EAI_AGAIN` during npm-backed commands like `openclaw plugins install`. Keep the default hardened compose file for normal operation. The override below restores default capabilities for the `openclaw-cli` container only — use it for the one-off command that needs registry access, not as your default invocation:
+    On some Docker Desktop setups, commands such as `openclaw plugins install` fail with `EAI_AGAIN`. The override below gives the `openclaw-cli` container its default capabilities back. Use it only for the command that needs it:
 
     ```bash
     printf '%s\n' \
@@ -123,42 +108,21 @@ does not reveal the full token.
     docker compose -f docker-compose.yml -f docker-compose.cli-no-dropped-caps.local.yml run --rm openclaw-cli plugins install <package>
     ```
 
-    If you already created a long-running `openclaw-cli` container, recreate it with the same override — `docker compose exec`/`docker exec` can't change Linux capabilities on an already-created container.
-
   </Accordion>
 
   <Accordion title="Permissions and EACCES">
     The image runs as `node` (UID 1000). For a first-run permission error, [prepare the host directories](/install/docker#prepare-the-host-directories), including the auth-profile secrets directory. If an existing installation still fails, check the owner and permissions of the specific OpenClaw file or directory named in the error. Do not recursively change ownership of a mounted project.
 
-    The same mismatch can show up as `blocked plugin candidate: suspicious ownership (... uid=1000, expected uid=0 or root)` followed by `plugin present but blocked` — the process uid and the mounted plugin directory owner disagree. Prefer running as the default uid 1000 and fixing the bind mount ownership. Only chown `/path/to/openclaw-config/npm` to `root:root` if you intentionally run OpenClaw as root long term.
+    `blocked plugin candidate: suspicious ownership (... uid=1000, expected uid=0 or root)` followed by `plugin present but blocked` means the process user does not own the mounted plugin directory. Run as the default uid 1000 and fix the ownership of the bind mount. Only chown `/path/to/openclaw-config/npm` to `root:root` if you intentionally run OpenClaw as root long term.
 
   </Accordion>
 
   <Accordion title="Faster rebuilds">
-    Use the repo-root `Dockerfile` instead of replacing it with a shortened
-    single-stage example. Its `workspace-deps` stage extracts the package
-    manifests required by `pnpm-workspace.yaml`. Build and production dependency
-    stages share those inputs and run separate frozen-lockfile installs. This
-    keeps both dependency layers cacheable without omitting `packages/*`, selected
-    `extensions/*`, or other required workspace metadata.
-
-    The `runtime-assets` stage inherits `production-deps` and overlays `/app`
-    from `runtime-build-output`, a copy of `build` with dependency trees removed.
-    This reuses the fresh production install's layers while preserving compiled
-    workspace packages and native addon outputs. It does not run `pnpm prune`
-    on dependencies inherited from an image layer; pnpm 12 can fail that operation
-    with `EXDEV` on OverlayFS. The `build` target retains development dependencies
-    for live-test containers.
-
-    The same Dockerfile preserves the production runtime contract: digest-pinned
-    Node and Bun bases, non-root uid 1000, `tini`, the built-in health check, and
-    the `/usr/local/bin/openclaw` symlink. Dependabot refreshes the reviewed base
-    digests; do not replace them with floating `FROM node:24-trixie` tags.
-
+    Extend the repo-root `Dockerfile` instead of writing a shorter one. Its dependency layers stay cached between builds. Keep the pinned base images, the uid 1000 user, `tini`, the health check, and the `/usr/local/bin/openclaw` link.
   </Accordion>
 
   <Accordion title="Power-user container options">
-    The default image is security-first and runs as non-root `node`. For a more full-featured container:
+    The default image runs as non-root `node`. To add more:
 
     1. **Persist `/home/node`**: `export OPENCLAW_HOME_VOLUME="openclaw_home"`
     2. **Bake system deps**: `export OPENCLAW_IMAGE_APT_PACKAGES="git curl jq"`
@@ -173,32 +137,20 @@ does not reveal the full token.
   </Accordion>
 
   <Accordion title="Base image metadata">
-    The runtime image uses `node:24.22.1-trixie-slim` (Debian 13) and runs `tini` as PID 1 so zombie processes are reaped and signals handled correctly in long-running containers. Node 24 stays aligned with Docker release CI. It publishes OCI base-image annotations including `org.opencontainers.image.base.name` and `org.opencontainers.image.source`. Dependabot refreshes the pinned Node base digest, and each build applies current Debian point-release updates. See [OCI image annotations](https://github.com/opencontainers/image-spec/blob/main/annotations.md).
+    The runtime image uses `node:24.24.0-trixie-slim` (Debian 13), with `tini` as PID 1. It publishes [OCI annotations](https://github.com/opencontainers/image-spec/blob/main/annotations.md) including `org.opencontainers.image.base.name` and `org.opencontainers.image.source`.
   </Accordion>
 </AccordionGroup>
 
 ## CLI invocations against the Gateway
 
-CLI cost depends on the command: some commands load plugins and open database
-connections, while lightweight commands such as `config file` do less work.
-Running CLI jobs inside the Gateway container
-(`docker compose exec openclaw-gateway openclaw <command>`) or through the one-shot
-`openclaw-cli` service (`docker compose run --rm openclaw-cli <command>`) still
-competes for the same host resources and shared OpenClaw state. The supplied
-Compose file reserves no CPU or memory for those jobs. Avoid overlapping
-scheduled CLI polls on a busy host; use the Gateway's
-[HTTP probes](/install/docker#health-checks) for routine health checks.
+CLI commands use the same CPU, memory, and state as the Gateway. For routine health checks,
+use the [HTTP probes](/install/docker#health-checks) instead of polling the CLI.
 
 ## Stop grace period
 
-The default Gateway shutdown budget is 325 seconds, and generated managed services
-allow 330 seconds before forced stop. An observed shorter supervisor deadline can
-reduce the effective budget. Once shutdown begins, the Gateway attempts to save
-restart markers, cancels active work, and waits for accepted persistence and
-resource cleanup. It does not wait for active model replies to finish.
-
-Give Docker enough time for that cleanup. For a deployment using the default
-budget, add this service setting to your existing Compose configuration:
+The Gateway can need up to 325 seconds to save its state and stop. It does not wait for
+active replies to finish. If Docker stops it sooner, cleanup can be cut short. Add this to
+your Compose configuration:
 
 ```yaml
 services:
@@ -206,31 +158,18 @@ services:
     stop_grace_period: 340s
 ```
 
-A shorter external deadline can force termination before process cleanup and
-database close complete. Increasing this grace does not override another
-supervisor's shorter deadline. See
-[systemd stop deadlines](/gateway/restart-recovery#systemd-stop-deadlines).
-
-For SQLite-backed agent databases, interrupted cleanup can prevent a clean-close
-seal. Without a reusable seal, an otherwise current-schema database can use
-bounded admission; Gateway startup never runs a full integrity scan. Doctor
-migrations, repairs, and explicit verification keep their checks. A forced stop does not necessarily trigger a full
-foreground session scan, and this SQLite file-seal policy does not describe
-PostgreSQL-backed agent data. See
-[integrity and recovery](/reference/database-schemas/integrity-and-recovery).
-
 ## Image contents and security scanning
 
-Runtime images contain production Node.js dependencies only. Release builds pin the base image by digest and apply current Debian security updates with `apt-get dist-upgrade`; the `-browser` variant installs the Chromium version pinned by its Playwright release.
+Images contain production Node.js dependencies and current Debian security updates. The `-browser` variant adds the Chromium version from its Playwright release.
 
 Scanner totals can include Debian findings that the distribution marks `wont-fix`. To rebuild locally against current base and package metadata, run `docker build --pull -t openclaw:local .`.
 
 ## Weekly image refreshes
 
-The `latest*`, `main*`, and `extended-stable*` moving tags are rebuilt weekly from the same tagged release source so they pick up current OS security updates between OpenClaw releases. Stable and extended-stable refreshes remain separate, and beta images are not rebuilt on this schedule.
+The `latest*`, `main*`, and `extended-stable*` moving tags are rebuilt weekly from the same release source, with current OS security updates. Beta images are not.
 
-Each refresh also publishes a dated tag such as `2026.8.1-r20260820` (plus `-slim` and `-browser` variants). Plain version tags and dated `-rYYYYMMDD` tags are immutable; pin either form when you do not want a deployment to follow a moving tag.
+Each refresh also publishes a dated tag such as `2026.8.1-r20260820` (plus `-slim` and `-browser` variants). Version tags and dated `-rYYYYMMDD` tags never change. Pin one when you do not want to follow a moving tag.
 
 ## Running on a VPS?
 
-See [Hetzner (Docker VPS)](/install/hetzner) and [Docker VM Runtime](/install/docker-vm-runtime) for shared VM deployment steps including binary baking, persistence, and updates.
+See [Hetzner (Docker VPS)](/install/hetzner) and [Docker VM Runtime](/install/docker-vm-runtime) for VM deployment steps.

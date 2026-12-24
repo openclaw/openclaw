@@ -136,6 +136,7 @@ it("selects recorded baselines and verifies their bytes before choosing restart 
   const inspect = ({ version, tarball }: ReturnType<typeof makeSource>) =>
     inspectSource(root, tarball, { version });
   const contracts = [restart, cleanup, empty].map(inspect);
+  expect(contracts.map((row) => row.bridgeFreeFirstHop)).toEqual([false, false, true]);
   const missingChunks = contracts.map((row) => row.expectedMissingChunk);
   expect(missingChunks).toEqual(["shared-DFJEouXv.js", null, null]);
   expect(contracts.slice(1).map(({ negativeControl }) => negativeControl)).toEqual([
@@ -155,6 +156,19 @@ it("selects recorded baselines and verifies their bytes before choosing restart 
   expect(() => inspectSource(root, restart.tarball)).toThrow(
     "unrecorded first-hop source requires an explicit expected missing chunk",
   );
+});
+
+it("strips generated files absent from the recorder, including the isolation helper", () => {
+  const generated = ["old-abcdefgh.mjs", "update-compat-isolated-bridge.mjs"];
+  const root = makePackageFixture({
+    bridges: false,
+    distFiles: Object.fromEntries(generated.map((name) => [name, `${bridgeHeader}\nexport {};\n`])),
+  });
+  expect(removeBridges(root).toSorted()).toEqual(generated.map((name) => `dist/${name}`));
+  expect(readJson(path.join(root, "dist/postinstall-inventory.json"))).toEqual([
+    "dist/build-info.json",
+    "dist/index.js",
+  ]);
 });
 
 it.each(["candidate", "harness"])("removes %s bridges, retaining stable/native entries", (kind) => {
@@ -239,6 +253,9 @@ it("packs distinct self-update targets without changing the candidate artifact",
     const output = path.join(root, `future-${sequence}.tgz`);
     const input = sequence === 0 ? candidate : path.join(root, `future-${sequence - 1}.tgz`);
     const receipt = pack(input, output, sequence);
+    if (process.platform === "linux") {
+      expect(fs.readFileSync(output)[8], "gzip XFL must indicate fastest compression").toBe(4);
+    }
     const unpacked = path.join(root, `unpacked-${sequence}`);
     fs.mkdirSync(unpacked);
     tar("-xzf", output, "-C", unpacked);
@@ -308,9 +325,20 @@ it.skipIf(process.platform === "win32")("routes recorded sources", () => {
   const dockerArgs = path.join(root, "docker-args.json");
   makePackageFixture({ root: path.join(root, "package") });
   const sourceTarballs: Record<string, string> = {};
-  const releases = sourceVersions.map((version, index) => {
+  const versions = [...sourceVersions, "2026.9.4", "2026.9.5"];
+  const releases = versions.map((version, index) => {
     const { tarball, integrity } = makeSource(version, path.join(root, version));
     sourceTarballs[version] = tarball;
+    if (version === "2026.9.4") {
+      return {
+        version,
+        integrity,
+        chunks: [recordedChunk("cleanup-12345678.js", "src/cli/runtime-cleanup.ts", "cleanup")],
+      };
+    }
+    if (version === "2026.9.5") {
+      return { version, integrity, chunks: [] };
+    }
     return { version, integrity, chunks: [recordedChunk(legacyChunks[index]!)] };
   });
   writeJson(path.join(root, "package/dist/update-compat-inventory.json"), { releases });
@@ -323,6 +351,13 @@ it.skipIf(process.platform === "win32")("routes recorded sources", () => {
   writeFiles(
     bin,
     {
+      tar: `#!/bin/sh
+if [ "$1" = -xOf ] && [ "$2" = "$OPENCLAW_UPDATE_FIRST_HOP_CANDIDATE_PACKAGE_TGZ" ]; then
+  echo "redundant candidate metadata scan" >&2
+  exit 1
+fi
+exec "${execFileSync("sh", ["-c", "command -v tar"], { encoding: "utf8" }).trim()}" "$@"
+`,
       docker: `#!${process.execPath}
 import fs from "node:fs";
 import path from "node:path";
@@ -346,6 +381,9 @@ if (process.argv[2] === "run") {
     candidate: inspect("candidate"), negative: inspect("negative"), future: inspect("future"), original: inspect("original") }));
 }
 `,
+      ...(process.platform === "linux"
+        ? { shasum: "#!/bin/sh\necho unexpected-shasum >&2\nexit 1\n" }
+        : {}),
       npm: `#!${process.execPath}
 import fs from "node:fs";
 import path from "node:path";
@@ -383,7 +421,7 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
   );
   expect(result.status, result.stdout + result.stderr).toBe(0);
   const invocations = readJsonLines<string[]>(dockerArgs);
-  expect(invocations).toHaveLength(3);
+  expect(invocations).toHaveLength(versions.length);
   const firstFixture = readJson(path.join(root, "artifacts/first-hop-fixture.json"));
   const secondFixture = readJson(path.join(root, "artifacts/second-hop-fixture.json"));
   expect(secondFixture).toMatchObject({
@@ -394,14 +432,25 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
   const summary = readJson(path.join(root, "artifacts/summary.json"));
   for (const artifact of summary.sources) {
     const fixtureDirectory = path.join(root, "artifacts", artifact.source.version);
+    if (artifact.source.version === "2026.9.4") {
+      expect(artifact.negative.sha256).toBe(firstFixture.targetSha256);
+      expect(fs.existsSync(path.join(fixtureDirectory, "negative-fixture.json"))).toBe(false);
+      continue;
+    }
     const negativeFixture = readJson(path.join(fixtureDirectory, "negative-fixture.json"));
     expect(readJson(path.join(fixtureDirectory, "second-hop-fixture.json"))).toEqual(secondFixture);
     expect(negativeFixture).toMatchObject({
       sourceSha256: firstFixture.targetSha256,
       sourceVersion: negativeFixture.targetVersion,
-      removedCompatibilityChunks: [`dist/${artifact.source.expectedMissingChunk}`],
+      removedCompatibilityChunks: artifact.source.bridgeFreeFirstHop
+        ? []
+        : [`dist/${artifact.source.expectedMissingChunk}`],
     });
     const roles = ["candidate", "negative", "future", "original"];
+    const inputs = fs.readFileSync(path.join(fixtureDirectory, "inputs.txt"), "utf8");
+    for (const role of roles) {
+      expect(inputs).toContain(`${artifact[role].sha256}  `);
+    }
     expect(roles.map((role) => artifact[role].sha256)).toEqual([
       firstFixture.targetSha256,
       negativeFixture.targetSha256,
@@ -418,7 +467,7 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
   for (const [index, args] of invocations.entries()) {
     expect(args[args.indexOf("--cgroupns") + 1]).toBe("private");
     expect(args.find((arg) => arg.startsWith(expectedChunkEnv))).toBe(
-      expectedChunkEnv + summary.sources[index].source.expectedMissingChunk,
+      expectedChunkEnv + (summary.sources[index].source.expectedMissingChunk ?? ""),
     );
     const timeout = args.slice(args.indexOf("timeout"), args.indexOf("timeout") + 3);
     expect(timeout).toEqual(["timeout", "--kill-after=30s", "3200s"]);
@@ -438,7 +487,7 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
   }
   expect(
     summary.sources.map((entry: { source: { version: string } }) => entry.source.version),
-  ).toEqual(sourceVersions);
+  ).toEqual(versions);
 });
 function transitionEvidence(root: string, ...args: string[]) {
   const executable = "scripts/e2e/lib/external-package-transition.mjs";

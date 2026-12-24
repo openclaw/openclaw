@@ -1,5 +1,5 @@
 export type { ApiProvider } from "@openclaw/ai";
-export { resolveProviderContext } from "@openclaw/ai/provider-types";
+export { PROVIDER_MODEL_INPUT, resolveProviderContext } from "@openclaw/ai/provider-types";
 export { resolveOpenAIRequestReasoning } from "../../packages/ai/src/providers/openai-request-reasoning.js";
 export {
   resolveOpenAIModelReasoningEfforts,
@@ -7,6 +7,7 @@ export {
 } from "../../packages/ai/src/providers/openai-reasoning-effort.js";
 export { resolveOpenAIReasoningEffortMap } from "../../packages/ai/src/transports/openai-reasoning-compat.js";
 export type {
+  AudioContent,
   ProviderContext,
   ProviderModel,
   ProviderStreamFunction,

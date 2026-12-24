@@ -1,3 +1,4 @@
+import { truncate } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { updateStatusCommand } from "./status.js";
@@ -90,4 +91,17 @@ it("copies the state database once while a live writer commits between status se
   expect(report).not.toHaveProperty("migrationWarningsError");
   expect(report).not.toHaveProperty("inspectionErrors");
   expect(copies.count).toBe(1);
+});
+
+it("reports how to inspect update history when its frozen snapshot would be too large", async () => {
+  await truncate(await createStateDatabase(), 256 * 1024 * 1024);
+  copies.count = 0;
+
+  await updateStatusCommand({ json: true });
+
+  const report = runtime.writeJson.mock.lastCall?.[0];
+  expect(report).toMatchObject({
+    runStatusError: expect.stringContaining("openclaw gateway call update.status"),
+  });
+  expect(copies.count).toBe(0);
 });

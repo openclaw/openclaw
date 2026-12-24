@@ -121,6 +121,7 @@ export function commitSessionActorMemoryWorkerTranscript(
         message: result.message,
         messageId: result.messageId,
         messageSeq: ++messageSeq,
+        ...(result.anchor ? { anchor: result.anchor } : {}),
       });
     }
     state.hot.entry = {

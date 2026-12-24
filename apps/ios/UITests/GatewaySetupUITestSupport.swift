@@ -1,9 +1,20 @@
 import XCTest
 
 @MainActor
-func submitGatewaySetupLink(in app: XCUIApplication, enterCode: (XCUIElement) -> Void) {
-    XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
-    app.buttons["Continue"].tap()
+func submitGatewaySetupLink(
+    in app: XCUIApplication,
+    dismissSystemPrompt: (() -> Void)? = nil,
+    enterCode: (XCUIElement) -> Void)
+{
+    dismissSystemPrompt?()
+    let introContinue = app.buttons["Continue"].firstMatch
+    XCTAssertTrue(introContinue.wait(for: \.isHittable, toEqual: true, timeout: 15))
+    introContinue.tap()
+    dismissSystemPrompt?()
+    if dismissSystemPrompt != nil, !introContinue.waitForNonExistence(timeout: 3) {
+        introContinue.tap()
+    }
+    XCTAssertTrue(introContinue.waitForNonExistence(timeout: 8), "Continue must advance past the intro")
 
     // Local Network permission can interrupt the next app interaction on a fresh simulator.
     let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -19,10 +30,12 @@ func submitGatewaySetupLink(in app: XCUIApplication, enterCode: (XCUIElement) ->
 
     XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
     app.buttons["Connect Manually"].tap()
+    dismissSystemPrompt?()
     let setup = app.textFields["Enter setup code"]
     XCTAssertTrue(setup.waitForExistence(timeout: 5))
     setup.tap()
     enterCode(setup)
+    dismissSystemPrompt?()
     app.buttons["Apply"].tap()
     let connect = app.buttons["Onboarding.SetupLink.Connect"]
     XCTAssertTrue(connect.waitForExistence(timeout: 5))

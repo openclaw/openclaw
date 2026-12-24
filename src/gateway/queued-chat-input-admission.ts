@@ -18,6 +18,7 @@ type QueuedChatInputTarget = {
 type QueuedChatInputAdmission = {
   target: QueuedChatInputTarget;
   requestFingerprint: string;
+  onAdmitted?: () => void;
   requesterProfile?: PreparedRequesterProfile;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };

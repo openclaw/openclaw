@@ -165,10 +165,23 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
       );
       expect(f.context()).toMatchObject({
         BodyForAgent: expect.stringContaining("bot hello from voice"),
+        RawBody: "",
+        Transcript: "bot hello from voice",
         MediaTranscribedIndexes: [0],
       });
     },
   );
+
+  it("retains the genuine caption separately from preflight framing", async () => {
+    transcribe.mockResolvedValue("spoken words");
+    const f = setup();
+    await f.voice({ body: "Keep **this** caption", filename: "voice.ogg" });
+    expect(f.context()).toMatchObject({
+      RawBody: "Keep **this** caption",
+      Transcript: "spoken words",
+      BodyForAgent: expect.stringContaining("[Audio, machine-transcribed."),
+    });
+  });
 
   it("downloads encrypted image attachments when the top-level URL is blank", async () => {
     download.mockResolvedValue({
@@ -256,6 +269,26 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
       BodyForAgent: expect.stringContaining("bot can you hear this encrypted voice note"),
       MediaPath: "/tmp/inbound/encrypted-voice.ogg",
       WasMentioned: true,
+    });
+  });
+
+  it.each([
+    { msgtype: "m.audio", body: "example.com", filename: "voice.ogg", caption: "example.com" },
+    { msgtype: "m.audio", body: "voice.ogg", filename: undefined, caption: "" },
+    { msgtype: "m.audio", body: "voice.ogg", filename: "voice.ogg", caption: "" },
+    { msgtype: "m.file", body: "voice.ogg", filename: "voice.ogg", caption: "" },
+  ])("prepares audio body $body from $msgtype with filename $filename", async (input) => {
+    const { body, filename, msgtype, caption } = input;
+    const harness = setup();
+    await harness.voice({
+      body,
+      filename,
+      ...(msgtype === "m.file" ? { msgtype, info: { mimetype: "application/octet-stream" } } : {}),
+    });
+    expect(harness.context()).toMatchObject({
+      RawBody: caption,
+      CommandBody: caption || media.placeholder,
+      BodyForAgent: caption || media.placeholder,
     });
   });
 

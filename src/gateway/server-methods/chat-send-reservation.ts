@@ -19,11 +19,20 @@ export function createPendingChatSendReservationAccess(params: {
   const { now, sessionKey, backingSessionId, rawSessionKey, selectedAgent, timeoutMs } =
     params.session;
   const { turnKind } = params.request;
-  const read = () =>
-    readPreRegisteredRun({
+  const read = () => {
+    const pending = readPreRegisteredRun({
       key,
       entry: params.context.dedupe.get(key),
     });
+    return (
+      pending && {
+        ...pending,
+        owned:
+          pending.runId === runId &&
+          normalizeOptionalString(pending.payload.attemptId) === params.attemptId,
+      }
+    );
+  };
   return {
     read,
     abort: (stopReason: string) =>
@@ -31,6 +40,8 @@ export function createPendingChatSendReservationAccess(params: {
         context: params.context,
         runId,
         stopReason,
+        admission: params,
+        reservation: read(),
         attemptId: params.attemptId,
         requestIdentity: params.requestIdentity,
       }),
@@ -60,12 +71,10 @@ export function createPendingChatSendReservationAccess(params: {
     },
     clear: () => {
       const pending = read();
-      if (
-        pending?.runId === runId &&
-        normalizeOptionalString(pending.payload.attemptId) === params.attemptId
-      ) {
+      if (pending?.owned) {
         params.context.dedupe.delete(key);
       }
+      return pending;
     },
     markInputAccepted: (unstaged: boolean) => {
       const accepted = params.context.dedupe.get("chat:" + runId);

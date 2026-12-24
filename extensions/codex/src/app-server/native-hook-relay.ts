@@ -468,6 +468,9 @@ export function createCodexNativeHookRelay(params: {
   }
   return {
     ...relay,
+    get expiresAtMs() {
+      return relay.expiresAtMs;
+    },
     childRouteSignal: childRoutes.signal,
     unregister: () => {
       foregroundClosed = true;

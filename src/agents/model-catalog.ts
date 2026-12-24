@@ -30,6 +30,7 @@ const log = createSubsystemLogger("model-catalog");
 export type BuildPreparedModelCatalogParams = {
   agentDir: string;
   authCredentials: Readonly<AuthStorageData>;
+  selectedProfileIds?: ReadonlyMap<string, string>;
   config: OpenClawConfig;
   models: ReadonlyArray<Parameters<typeof modelCatalogRowToEntry>[0]>;
   readOnly?: boolean;
@@ -75,13 +76,14 @@ function mergeCatalogEntries(
   models: ModelCatalogEntry[],
   entries: ModelCatalogEntry[],
   options?: {
+    identityKeyOf?: ReturnType<typeof createModelCatalogIdentityKeyResolver>;
     catalogRoutes?: ModelCatalogRouteVariantCollector;
     routeVariantIndex?: Map<string, number>;
     preserveBaseCompat?: boolean;
     matchSupplementalRoutes?: boolean;
   },
 ): void {
-  const identityKeyOf = createModelCatalogIdentityKeyResolver();
+  const identityKeyOf = options?.identityKeyOf ?? createModelCatalogIdentityKeyResolver();
   const keyOf = options?.routeVariantIndex
     ? (entry: ModelCatalogEntry) => catalogRouteVariantKey(entry, identityKeyOf(entry))
     : identityKeyOf;
@@ -347,11 +349,14 @@ export async function buildPreparedModelCatalogSnapshot(
     });
     models.push(model);
   }
+  const manifestKeyOf = createModelCatalogIdentityKeyResolver();
   const orderedRegistryModels = assignProviderModelOrder(models, declaredManifestModels, {
     appendUnknown: false,
+    identityKeyOf: manifestKeyOf,
   });
   models.splice(0, models.length, ...orderedRegistryModels);
   mergeCatalogEntries(routeVariants.entries, orderedRegistryModels, {
+    identityKeyOf: manifestKeyOf,
     routeVariantIndex: routeVariants.indexByKey,
   });
   const dynamicManifestKeys = new Set(
@@ -369,7 +374,6 @@ export async function buildPreparedModelCatalogSnapshot(
         : [],
     ),
   ]);
-  const manifestKeyOf = createModelCatalogIdentityKeyResolver();
   const discoveredKeys = new Set(models.map(manifestKeyOf));
   const discoveredByRoute = new Map(
     orderedRegistryModels.map((entry) => [
@@ -385,14 +389,34 @@ export async function buildPreparedModelCatalogSnapshot(
   );
   const enrichedManifestModels = manifestModels.map((entry) => {
     const discovered = discoveredByRoute.get(catalogRouteVariantKey(entry, manifestKeyOf(entry)));
-    return discovered?.inference
-      ? Object.assign({}, entry, { inference: discovered.inference })
-      : entry;
+    if (!discovered) {
+      return entry;
+    }
+    const patch: Partial<ModelCatalogEntry> = {};
+    if (discovered.inference) {
+      patch.inference = discovered.inference;
+    }
+    if (discovered.input && entry.input) {
+      if (discovered.inference?.audioInput === false && entry.input.includes("audio")) {
+        const filtered = entry.input.filter((modality) => modality !== "audio");
+        patch.input = filtered.length > 0 ? filtered : ["text"];
+      } else if (
+        discovered.inference?.audioInput !== false &&
+        discovered.inference?.chat !== false &&
+        entry.api !== "anthropic-messages" &&
+        discovered.input.includes("audio") &&
+        !entry.input.includes("audio")
+      ) {
+        patch.input = [...entry.input, "audio"];
+      }
+    }
+    return Object.keys(patch).length > 0 ? Object.assign({}, entry, patch) : entry;
   });
   mergeCatalogEntries(routeVariants.entries, enrichedManifestModels, {
+    identityKeyOf: manifestKeyOf,
     routeVariantIndex: routeVariants.indexByKey,
   });
-  mergeCatalogEntries(models, enrichedManifestModels);
+  mergeCatalogEntries(models, enrichedManifestModels, { identityKeyOf: manifestKeyOf });
   logStage("manifest-models-merged", `entries=${models.length}`);
   const configuredCatalogParams = {
     cfg,
@@ -421,12 +445,14 @@ export async function buildPreparedModelCatalogSnapshot(
       params.authCredentials,
       cfg,
       workspaceDir,
+      params.selectedProfileIds,
     );
     const resolveProviderApiKey = (providerId?: string) =>
       providerId?.trim()
         ? resolveProviderApiKeyForProvider(providerId)
         : { apiKey: undefined, discoveryApiKey: undefined };
     const supplemental = await augmentModelCatalogWithProviderPlugins({
+      providerOutcomes: params.providerOutcomes,
       providerIds: params.providerIds,
       config: cfg,
       workspaceDir,

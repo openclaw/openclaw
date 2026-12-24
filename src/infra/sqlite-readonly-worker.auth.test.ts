@@ -34,6 +34,7 @@ import * as directoryWatch from "./directory-watch-host.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "./node-sqlite.js";
 import { SQLITE_READONLY_CHILD_ARG } from "./runtime-process-entrypoints.js";
 import { cleanupSnapshotOperations } from "./sqlite-readonly-location-cleanup.js";
+import { withSqliteAuthReaderReuse } from "./sqlite-readonly-worker-context.js";
 import { seedAuthProfileRows } from "./sqlite-readonly-worker.auth-fixture.test-support.js";
 import {
   createSqliteReadOnlyWorkerScope,
@@ -250,6 +251,22 @@ function read(
   });
 }
 
+it("queues detached CLI auth reads without sharing rows or cancelling other reads", async () => {
+  const first = createAuthDatabase("first-key");
+  const second = createAuthDatabase("second-key");
+  await withSqliteAuthReaderReuse(async () => {
+    const firstRead = runInDetachedAsyncContext(() => read(first.source, "canonical"));
+    const abort = new AbortController();
+    const cancelled = read(first.source, "canonical", abort.signal);
+    const secondRead = runInDetachedAsyncContext(() => read(second.source, "canonical"));
+    const reason = new Error("cancel this read only");
+    abort.abort(reason);
+    await expect(cancelled).rejects.toBe(reason);
+    await expect(Promise.all([firstRead, secondRead])).resolves.toEqual([first.rows, second.rows]);
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+});
+
 it.each(["delete", "drained-wal", "journal"])(
   "reads custodied auth rows without bypassing journal recovery (%s)",
   async (kind) => {
@@ -425,7 +442,7 @@ describe.each([
   { label: "broker", broker: true, sourceKind: "canonical" },
 ] as const)("auth SQLite transport: $label", (transport) => {
   it.skipIf(transport.broker && skipBroker)(
-    "serializes fresh auth reads and retains the process across scope close",
+    "spreads fresh auth reads over bounded processes and retains them across scope close",
     async () => {
       const { source, store, rows: expectedRows } = createAuthDatabase();
       const writer = openNodeSqliteDatabase(source);
@@ -441,6 +458,7 @@ describe.each([
               Array.from({ length: 4 }, () => read(source, transport.sourceKind)),
             );
             expect(rows).toEqual(Array.from({ length: 4 }, () => expectedRows));
+            const concurrentSpawns = (brokerSpawn ?? vi.mocked(spawn)).mock.calls.length;
             writer.prepare("UPDATE auth_profile_state SET state_json = ?").run('{"lastGood":{}}');
             expect((await read(source, transport.sourceKind)).state).toEqual({
               status: "readable",
@@ -476,6 +494,7 @@ describe.each([
               state: { status: "unreadable" },
               cacheable: false,
             });
+            expect((brokerSpawn ?? vi.mocked(spawn)).mock.calls.length).toBe(concurrentSpawns);
             const child =
               transport.label === "broker"
                 ? brokerSpawn?.mock.results[0]?.value
@@ -484,10 +503,12 @@ describe.each([
           });
         await (broker ? runWithSpawnBroker(broker, reading) : reading());
         const spawning = transport.label === "broker" ? brokerSpawn! : vi.mocked(spawn);
-        expect(spawning).toHaveBeenCalledTimes(1);
-        expect(spawning.mock.results[0]?.value.exitCode).toBeNull();
+        const children = spawning.mock.results.map((result) => result.value as ChildProcess);
+        expect(children.length).toBeGreaterThanOrEqual(1);
+        expect(children.length).toBeLessThanOrEqual(4);
+        expect(children.map((child) => child.exitCode)).toEqual(children.map(() => null));
         await cleanupSnapshotOperations();
-        expect(spawning.mock.results[0]?.value.connected).toBe(false);
+        expect(children.map((child) => child.connected)).toEqual(children.map(() => false));
       } finally {
         writer.close();
         await broker?.close();

@@ -2,6 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
+import { splitPromptArgs } from "../../utils/shell-argv.js";
 import type { ExplicitSkillSelection, SkillCommandSpec } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
 import {
@@ -114,13 +115,42 @@ export function resolveSkillCommandInvocation(params: {
   return command ? { command, args: invocation[2]?.trim() || undefined } : null;
 }
 
-export function expandBundleCommandPromptTemplate(template: string, args?: string): string {
+export function expandBundleCommandPromptTemplate(
+  template: string,
+  args?: string,
+  bundleFormat?: SkillCommandSpec["bundleFormat"],
+): string {
   const normalizedArgs = args?.trim() ?? "";
-  if (template.includes("$ARGUMENTS")) {
-    return template.replaceAll("$ARGUMENTS", () => normalizedArgs).trim();
+  if (bundleFormat !== "claude") {
+    if (template.includes("$ARGUMENTS")) {
+      return template.replaceAll("$ARGUMENTS", () => normalizedArgs).trim();
+    }
+    const rendered = template.trim();
+    return normalizedArgs ? `${rendered}\n\nUser input:\n${normalizedArgs}` : rendered;
   }
-  const rendered = template.trim();
-  return normalizedArgs ? `${rendered}\n\nUser input:\n${normalizedArgs}` : rendered;
+  let positional: string[] | undefined;
+  let usedArgs = false;
+  const rendered = template
+    .replace(
+      /(?:(?<!\\)\\)?\$(?:ARGUMENTS(?:\[(\d+)\])?|(\d+))/gu,
+      (placeholder, index: string | undefined, shorthand: string | undefined) => {
+        if (placeholder.startsWith("\\")) {
+          return placeholder.slice(1);
+        }
+        const position = index ?? shorthand;
+        const value =
+          position === undefined
+            ? normalizedArgs
+            : (positional ??= splitPromptArgs(normalizedArgs))[Number(position)];
+        if (value === undefined) {
+          return placeholder;
+        }
+        usedArgs = true;
+        return value;
+      },
+    )
+    .trim();
+  return normalizedArgs && !usedArgs ? `${rendered}\n\nUser input:\n${normalizedArgs}` : rendered;
 }
 
 export function expandExplicitSkillReferences(params: {
@@ -140,6 +170,7 @@ export function expandExplicitSkillReferences(params: {
       body: expandBundleCommandPromptTemplate(
         leadingInvocation.command.promptTemplate,
         leadingInvocation.args,
+        leadingInvocation.command.bundleFormat,
       ),
       skills: [leadingInvocation.command],
     };

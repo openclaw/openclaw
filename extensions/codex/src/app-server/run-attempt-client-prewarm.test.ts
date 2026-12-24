@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({
   debug: vi.fn(),
   getLeasedSharedCodexAppServerClient: vi.fn(),
   getSharedCodexAppServerClient: vi.fn(),
+  resolveCodexProviderWebSearchSupport: vi.fn(),
+  shouldEnableCodexAppServerHostedWebSearchSurface: vi.fn(() => false),
 }));
 
 vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => ({
@@ -36,8 +38,15 @@ vi.mock("./auth-bridge.js", async (importOriginal) => ({
   resolveCodexAppServerAuthAccountCacheKey: async () => undefined,
 }));
 
+vi.mock("./provider-capabilities.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./provider-capabilities.js")>()),
+  resolveCodexProviderWebSearchSupport: mocks.resolveCodexProviderWebSearchSupport,
+}));
+
 vi.mock("./dynamic-tool-build.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./dynamic-tool-build.js")>()),
+  shouldEnableCodexAppServerHostedWebSearchSurface:
+    mocks.shouldEnableCodexAppServerHostedWebSearchSurface,
   shouldEnableCodexAppServerNativeToolSurface: () => false,
 }));
 
@@ -84,6 +93,10 @@ describe("Codex attempt client prewarm", () => {
     mocks.debug.mockReset();
     mocks.getSharedCodexAppServerClient.mockReset();
     mocks.getSharedCodexAppServerClient.mockResolvedValue({});
+    mocks.resolveCodexProviderWebSearchSupport.mockReset();
+    mocks.resolveCodexProviderWebSearchSupport.mockResolvedValue("supported");
+    mocks.shouldEnableCodexAppServerHostedWebSearchSurface.mockReset();
+    mocks.shouldEnableCodexAppServerHostedWebSearchSurface.mockReturnValue(false);
   });
 
   it.each(
@@ -186,5 +199,20 @@ describe("Codex attempt client prewarm", () => {
     await vi.waitFor(() => {
       expect(mocks.debug).toHaveBeenCalledWith("codex app-server client prewarm failed", { error });
     });
+  });
+
+  it("probes provider web search support when hosted search stays enabled without native local tools", async () => {
+    mocks.shouldEnableCodexAppServerHostedWebSearchSurface.mockReturnValue(true);
+    const input = createInput();
+    input.params.authProfileStore = { version: 1, profiles: {} };
+    const runtime = await prepareCodexAttemptRuntime(input);
+    try {
+      expect(runtime.nativeToolSurfaceEnabled).toBe(false);
+      expect(runtime.hostedWebSearchSurfaceEnabled).toBe(true);
+      expect(runtime.nativeProviderWebSearchSupport).toBe("supported");
+      expect(mocks.resolveCodexProviderWebSearchSupport).toHaveBeenCalledOnce();
+    } finally {
+      runtime.nativeExecutionPolicy.release();
+    }
   });
 });

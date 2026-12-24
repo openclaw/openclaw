@@ -41,8 +41,18 @@ const batch: DecisionBatchV2 = {
   },
 };
 
+const enabledProviders = providers.filter(
+  (row) => process.env.OPENCLAW_LIVE_TEST === "1" && Boolean(process.env[row.key]),
+);
+
+if (enabledProviders.length === 0) {
+  it("Decision provider live coverage disabled (opt-in)", () => {
+    expect(enabledProviders).toHaveLength(0);
+  });
+}
+
 for (const row of providers) {
-  it.runIf(process.env.OPENCLAW_LIVE_TEST === "1" && Boolean(process.env[row.key]))(
+  it.runIf(enabledProviders.includes(row))(
     `evaluates a synthetic batch through native ${row.provider}`,
     async () => {
       const apiKey = process.env[row.key];

@@ -46,9 +46,27 @@ export function listRuntimePluginIdsFromRegistry(registry: PluginRegistry): stri
   );
 }
 
+const explicitScopedRegistries = new WeakSet<PluginRegistry>();
+
+export function markRegistryExplicitPluginScope(registry: PluginRegistry): void {
+  explicitScopedRegistries.add(registry);
+}
+
 export function listLoadedRuntimePluginIds(): string[] {
   const registry = getActivePluginRegistry();
   return registry ? listRuntimePluginIdsFromRegistry(registry) : [];
+}
+
+export function resolveActiveRuntimePluginBaseIds(): string[] | undefined {
+  const registry = getActivePluginRegistry();
+  if (!registry) {
+    return undefined;
+  }
+  const activePluginIds = listRuntimePluginIdsFromRegistry(registry);
+  if (activePluginIds.length > 0) {
+    return activePluginIds;
+  }
+  return explicitScopedRegistries.has(registry) ? [] : undefined;
 }
 
 export function registryContainsRuntimePluginIds(

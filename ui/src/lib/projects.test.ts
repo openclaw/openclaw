@@ -74,7 +74,6 @@ it("shares one cold read across chat and the picker, preserving recents", async 
   expect(picker).toBe(h.store);
   const pending = h.store.pendingRead;
   expect(pending).not.toBeNull();
-  expect(picker.pendingRead).toBe(pending);
   expect(h.store.refresh()).toBe(pending);
   await pending;
   expect(h.store.pendingRead).toBeNull();

@@ -18,6 +18,7 @@ import {
   createWorkerEnvironmentAccess,
   createWorkerEnvironmentProcessObservation,
   createWorkerEnvironmentTransportLifecycle,
+  type WorkerEnvironmentNodeTunnel,
 } from "./environment-access.js";
 import {
   createWorkerEnvironmentErrorRecorder,
@@ -450,10 +451,20 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     credentialBroker.clear();
     options.liveEvents?.clear();
     await step("bundle-transfers", () => options.stopNodeWorkerBundleTransfers?.());
+    const drainAcceptedOperations = () =>
+      step("accepted-operations", async () => {
+        while (activeOperations.size > 0) {
+          await Promise.allSettled(activeOperations);
+        }
+      });
+    const operationsSettled = (async () => {
+      await step("reconciliation", () => reconcileInFlight?.catch(() => {}));
+      await drainAcceptedOperations();
+    })();
     try {
       await step("tunnels", () =>
         joinWorkerTunnelStops([
-          environmentAccess.stopAllTunnels(),
+          environmentAccess.stopAllTunnels(operationsSettled),
           options.nodePortalCarrier?.stopAll(),
         ]),
       );
@@ -464,12 +475,8 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
         failures.push(error);
       }
     } finally {
-      await step("reconciliation", () => reconcileInFlight?.catch(() => {}));
-      await step("accepted-operations", async () => {
-        while (activeOperations.size > 0) {
-          await Promise.allSettled(activeOperations);
-        }
-      });
+      await operationsSettled;
+      await drainAcceptedOperations();
       const cancellations = await step("inference-cancellations", () =>
         Promise.allSettled(inferenceCancellations),
       );
@@ -568,6 +575,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     list: environmentAccess.list,
     listForNode: (nodeId: string) =>
       store.list().filter((environment) => environment.nodeDeviceId === nodeId),
+    listSessionAttachmentRecords: store.listSessionAttachmentRecords,
     listForDisplay: environmentAccess.listForDisplay,
     readPreparedPoolSummary: preparedPool.summary,
     readReadyWorkerTarget: preparedPool.target,
@@ -590,6 +598,21 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     supportsExecutionMode: (profileId: string, mode: WorkerExecutionMode) => {
       const profile = options.getConfig().cloudWorkers?.profiles?.[profileId];
       return profile ? providerSupportsExecutionMode(profile.provider, mode) : false;
+    },
+    sandboxExecTargetError: (profileId: string, machineClass?: string, os?: string) => {
+      const profile = options.getConfig().cloudWorkers?.profiles?.[profileId];
+      const target = profile
+        ? options
+            .resolveProvider(profile.provider)
+            ?.resolveNodeRuntimeTarget?.(
+              requireWorkerProfile(profile.settings ?? {}),
+              machineClass,
+              os,
+            )
+        : undefined;
+      return target?.platform === "win32"
+        ? `Worker profile ${profileId} targets native Windows, which can't host OpenClaw sessions yet. Choose a Linux or macOS target, or run the session on the Gateway.`
+        : undefined;
     },
     requiresNodeEnrollment: (profileId: string, providerId?: string) => {
       const id = providerId ?? options.getConfig().cloudWorkers?.profiles?.[profileId]?.provider;
@@ -727,6 +750,15 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     createGatewayTools: options.createGatewayTools,
     prepareComputer: options.prepareComputer,
     resolveSshIdentity: environmentAccess.resolveSshIdentity,
+    openNodeSandboxProcess: async (
+      ...args: Parameters<NonNullable<WorkerEnvironmentNodeTunnel["openSandboxProcess"]>>
+    ) => {
+      const open = options.nodeTunnelManager?.openSandboxProcess;
+      if (!open) {
+        throw new Error("Device worker node sandbox transport is unavailable");
+      }
+      return await open(...args);
+    },
     attachSession: credentialBroker.attachSession,
     takeMintedCredential: credentialBroker.takeMintedCredential,
     acquireTurnCredential: credentialBroker.acquireTurnCredential,

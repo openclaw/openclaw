@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { exactToolGrant, type ToolGrant } from "../../shared/tool-grant.js";
 import { createClaudeMcpCliBackend } from "../cli-backends.test-support.js";
 import { cliRuntimeExecutionMetadata } from "../cli-runtime-execution.js";
 import { resolveAgentHarnessSessionExecutionRestriction } from "../harness/execution-environment.js";
@@ -240,6 +241,17 @@ it("leaves node-placed Claude turns on their unmediated native surface", async (
   );
 });
 
+it("offers a CLI run only the names of an exact cap", async () => {
+  const offered = async (toolsAllow: ToolGrant) =>
+    (
+      await resolveCliRuntimeToolPolicy(
+        makeInput({ params: { sessionEntry: undefined, toolsAllow } }),
+      )
+    ).params.cliToolAvailability?.openClaw;
+  expect(await offered(["write"])).toEqual(["write", "apply_patch"]);
+  expect(await offered(exactToolGrant(["write"]))).toEqual(["write"]);
+});
+
 const sandboxConfig: OpenClawConfig = {
   agents: { defaults: { sandbox: { mode: "all" } } },
   tools: { sandbox: { tools: { alsoAllow: ["group:web"] } } },
@@ -252,7 +264,7 @@ const sandboxSearch = makeInput(
   ordinary,
 );
 
-it.each<[string, Overrides, string[], string?]>([
+it.each<[string, Overrides, string[], string?, string?]>([
   ["optional sandbox", {}, ["WebSearch"]],
   [
     "full permissions",
@@ -282,9 +294,10 @@ it.each<[string, Overrides, string[], string?]>([
   ],
   [
     "required sandbox",
-    { params: { sessionEntry: { ...session, sandbox: "required" } } },
+    { params: { sessionEntry: { ...session, sandbox: "required", execHost: "sandbox" } } },
     [],
     "sandbox-required",
+    "this requirement cannot be removed",
   ],
   [
     "sandbox execution target",
@@ -295,10 +308,11 @@ it.each<[string, Overrides, string[], string?]>([
     },
     [],
     "sandbox-required",
+    "ask an administrator to review the execution host setting",
   ],
 ])(
   "preserves sandboxed CLI search and admission for %s",
-  async (_name, overrides, native, reason) => {
+  async (_name, overrides, native, reason, guidance) => {
     const request = makeInput(overrides, sandboxSearch);
     const result = await resolveCliRuntimeToolPolicy(request);
     expect(result.params.cliToolAvailability?.native).toEqual(native);
@@ -313,6 +327,9 @@ it.each<[string, Overrides, string[], string?]>([
       entry: result.params.sessionEntry ?? session,
     });
     expect(restriction?.reason).toBe(reason);
+    if (guidance) {
+      expect(restriction?.message).toContain(guidance);
+    }
   },
 );
 

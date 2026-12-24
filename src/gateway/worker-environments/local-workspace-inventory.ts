@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { splitNullBuffer } from "../../agents/worktrees/git-path-inventory.js";
 import { requireGitBuffer } from "../../agents/worktrees/git.js";
-import { timeWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
+import { startWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
 import type { ManagedWorktreeRecord } from "../../agents/worktrees/types.js";
 import type { LocalWorkspaceSyncTarget } from "./local-workspace-checkpoint.js";
 import type {
@@ -61,28 +61,42 @@ export function createLocalWorkspaceManifestReader(params: {
     }
     params.current();
     let omissions: LocalWorkspaceStore["omissions"];
-    for (const target of targets) {
-      markProbe?.(target);
-      const selected = row;
-      const snapshot = await timeWorktreePreparationPhase(
-        target === "canonical" ? "synchronizeCanonical" : "synchronizeProjection",
-        async () => {
-          try {
-            return await params.store.manifest(selected, {
-              kind: "probe",
-              target,
-              omitOversizedFiles: target === "canonical" ? true : undefined,
-              canonicalRoot: params.owner.worktree.path,
-            });
-          } catch {
-            params.store.signal.throwIfAborted();
-            params.store.assertCurrent();
-            return undefined;
-          }
-        },
-      );
+    const pending = [...targets];
+    while (pending.length) {
+      const target = pending.shift()!;
+      let finish: (() => void) | undefined;
+      const probe = (direction: LocalWorkspaceSyncTarget): LocalWorkspaceManifestAction => {
+        finish?.();
+        markProbe?.(direction);
+        finish = startWorktreePreparationPhase(
+          direction === "canonical" ? "synchronizeCanonical" : "synchronizeProjection",
+        );
+        return {
+          kind: "probe",
+          target: direction,
+          omitOversizedFiles: direction === "canonical" ? true : undefined,
+          canonicalRoot: params.owner.worktree.path,
+        };
+      };
+      let snapshot: LocalWorkspaceManifestValue;
+      try {
+        snapshot = await params.store.manifest(
+          row,
+          probe(target),
+          undefined,
+          target === "canonical" && pending[0] === "projection"
+            ? () => probe(pending.shift()!)
+            : undefined,
+        );
+      } catch {
+        params.store.signal.throwIfAborted();
+        params.store.assertCurrent();
+        return undefined;
+      } finally {
+        finish?.();
+      }
       params.store.assertCurrent();
-      if (snapshot?.kind !== "scan" || snapshot.resultingRoot !== snapshot.previousRoot) {
+      if (snapshot.kind !== "scan" || snapshot.resultingRoot !== snapshot.previousRoot) {
         return undefined;
       }
       if (target === "canonical") {
@@ -98,9 +112,9 @@ export function createLocalWorkspaceManifestReader(params: {
   return {
     repair,
     probeUnchanged,
-    read: async (action: LocalWorkspaceManifestAction) => {
+    read: async (action: LocalWorkspaceManifestAction, assertCurrent?: () => void) => {
       try {
-        return await params.store.manifest(params.current(), action);
+        return await params.store.manifest(params.current(), action, assertCurrent);
       } catch (error) {
         if (
           !(error instanceof Error) ||
@@ -109,7 +123,7 @@ export function createLocalWorkspaceManifestReader(params: {
           throw error;
         }
         await repair();
-        return await params.store.manifest(params.current(), action);
+        return await params.store.manifest(params.current(), action, assertCurrent);
       }
     },
   };
@@ -208,7 +222,7 @@ export async function selectLocalWorkspaceCanonicalPaths(params: {
 export async function prepareLocalWorkspaceBuildInputs(params: {
   worktree: Pick<ManagedWorktreeRecord, "path" | "repoRoot" | "removedAt" | "snapshotRef">;
   projection: Pick<LocalWorkspaceProjection, "source_paths_json" | "baseline_ref">;
-  signal: AbortSignal;
+  signal?: AbortSignal;
   assertCurrent: () => void;
   retainSourcePaths: (sourcePaths: string) => Promise<void>;
 }) {
@@ -307,6 +321,14 @@ export function localWorkspaceManifestDocument(
   retained?: string[],
   pathPolicy: WorkspaceManifestPathPolicy = "current",
 ) {
+  return archiveDocument(localWorkspaceManifestFromNodes(nodes, baseCommit, retained), pathPolicy);
+}
+
+export function localWorkspaceManifestFromNodes(
+  nodes: Iterable<LocalWorkspaceManifestNode>,
+  baseCommit: string,
+  retained?: string[],
+): WorkerWorkspaceManifest {
   const manifest: WorkerWorkspaceManifest = {
     version: 1,
     baseCommit,
@@ -321,7 +343,7 @@ export function localWorkspaceManifestDocument(
       manifest.entries.push(node);
     }
   }
-  return archiveDocument(manifest, pathPolicy);
+  return manifest;
 }
 
 function archiveDocument(

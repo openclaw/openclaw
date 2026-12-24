@@ -374,10 +374,15 @@ describe("setup inference discovery deadline", () => {
         profiles: { "fixture:saved": { provider: "fixture", mode: "api_key" } },
       };
       fixture.loadAuthProfileStore.mockReturnValue(savedStore(retry ? savedSetup() : undefined));
-      fixture.withSetupProviderAuthMethod.mockImplementation(async (_params, consume) =>
-        consume({ method: { starterModel: "fixture/saved-model" } }),
+      const token = { ...choice, methodId: "setup-token", choiceId: "token" };
+      const key = { ...choice, methodId: "api-key" };
+      fixture.withSetupProviderAuthMethod.mockImplementation(async (params, consume) =>
+        consume({
+          method:
+            params.choice.methodId === "api-key" ? { starterModel: "fixture/saved-model" } : {},
+        }),
       );
-      const result = await detectWithProvider(async () => null);
+      const result = await detectWithProvider(async () => null, [], { choices: [token, key] });
       expect(result.candidates).toMatchObject([
         {
           kind: "saved-auth:fixture%3Asaved",

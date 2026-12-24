@@ -1,4 +1,4 @@
-import { copyFileSync, renameSync, unlinkSync } from "node:fs";
+import { copyFileSync, renameSync } from "node:fs";
 import path from "node:path";
 import { constants, DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
@@ -7,7 +7,6 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import {
-  readSqliteDatabaseCleanClose,
   readSqliteDatabaseIntegrityVerification,
   revokeSqliteDatabaseAdmissionsForPath,
 } from "../infra/sqlite-database-admission.js";
@@ -75,7 +74,6 @@ it("preserves full verification across a disposable startup checkpoint write", a
     { env, atomic: true },
   );
   expect(exec.mock.calls.filter(([sql]) => /PRAGMA busy_timeout/iu.test(sql))).toEqual([]);
-  expect(readSqliteDatabaseCleanClose(state.path)).toBe(true);
   const reopened = openState({ env });
   expect(readSqliteDatabaseIntegrityVerification(nativeDatabase(reopened.db))).toEqual(verified);
   expect(
@@ -152,7 +150,6 @@ it("repairs canonical indexes and shares admission until the final handle closes
   repaired.db.exec("CREATE TABLE checkonce_later (value TEXT)");
   assertRuntimeSchema(nativeDatabase(repaired.db), pathname);
   closeState();
-  unlinkSync(`${pathname}.seal`);
   observation.queries.length = 0;
   expect(openState({ env }).db.isOpen).toBe(true);
   expect(validationStatements(observation.queries)).toEqual([]);
@@ -226,7 +223,9 @@ it("validates a replacement file before reusing a shared-state pathname", () => 
   const { env } = replacedState(`PRAGMA user_version = ${SCHEMA_VERSION + 1};
     UPDATE schema_meta SET app_version = '2026.10.8' WHERE meta_key = 'primary'`);
   const observation = observeSqliteReadSql(StatementSync.prototype);
-  expect(() => openState({ env })).toThrow(/OpenClaw 2026\.10\.8;.*doctor --fix/isu);
+  expect(() => openState({ env })).toThrow(
+    /OpenClaw 2026\.10\.8, a different build with a newer schema/u,
+  );
   expect(validationStatements(observation.queries).length).toBeGreaterThan(0);
 });
 

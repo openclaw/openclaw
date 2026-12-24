@@ -176,10 +176,6 @@ export function renderSidebarUpdateSurface(params: {
   const snapshot = () => params.context.overlays.snapshot;
   const gateway = () => params.context.gateway.snapshot;
   const canCheck = () => canCallGatewayMethod(gateway(), "update.status", "operator.admin");
-  const statusBanner = () => {
-    const banner = snapshot().updateStatusCheckBanner;
-    return banner ? { ...banner, source: "read" as const } : snapshot().updateStatusBanner;
-  };
   const prepareRetry = async () => {
     const canRetry = () => {
       const liveGateway = context.gateway.snapshot;
@@ -221,7 +217,7 @@ export function renderSidebarUpdateSurface(params: {
         canCallGatewayMethod(context.gateway.snapshot, "update.run", "operator.admin")
       }
       onCheckStatus={canCheck() ? () => context.overlays.refreshUpdateStatus() : undefined}
-      statusBanner={statusBanner()}
+      statusBanner={snapshot().updateStatusBanner}
       watchUpdateProgress={params.watchUpdateProgress}
       canUpdate={canCheck() && canCallGatewayMethod(gateway(), "update.run", "operator.admin")}
       canNativeUpdate={canCallGatewayMethod(gateway(), "update.run", "operator.admin")}
@@ -285,13 +281,18 @@ export function SidebarIssueItem(props: {
   });
   const visibleFacts = createMemo(() => {
     const action = props.item.action;
+    if (action.kind === "gatewayHealth") {
+      return action.facts;
+    }
     return action.kind === "askCustodian"
       ? action.alert.facts.filter((fact) => fact !== props.item.label)
       : action.kind === "openClawIdBrowserApproval"
         ? props.item.detail.split("\n")
         : action.kind === "openClawIdRecovery"
           ? [props.item.detail]
-          : [];
+          : action.kind === "openClawIdStandby"
+            ? props.item.detail.split("\n")
+            : [];
   });
   return (
     <Show
@@ -321,34 +322,60 @@ export function SidebarIssueItem(props: {
                 <For each={visibleFacts()}>{(fact) => <li>{fact}</li>}</For>
               </ul>
             ) : null}
-            <div class="sidebar-issues-panel__actions">
-              <Show when={props.item.inlineAction}>
-                {(action) => (
-                  <button
-                    ref={sidebarAttentionFocusRef()}
-                    type="button"
-                    class="sidebar-issues-panel__action sidebar-issues-panel__action--primary"
-                    onClick={() => props.handlers.onNavigate(action().routeId)}
-                  >
-                    {action().label}
-                  </button>
-                )}
-              </Show>
-              <button
-                ref={sidebarAttentionFocusRef()}
-                type="button"
-                class={[
-                  "sidebar-issues-panel__action",
-                  { "sidebar-issues-panel__action--primary": !props.item.inlineAction },
-                ]}
-                onClick={() => props.handlers.onOpen(props.item)}
-              >
-                {props.item.action.kind === "openClawIdRecovery" ||
-                props.item.action.kind === "openClawIdBrowserApproval"
-                  ? props.item.action.label
-                  : askBrandLabel()}
-              </button>
-            </div>
+            <Show
+              when={
+                props.item.action.kind !== "openClawIdStandby" &&
+                (props.item.action.kind !== "gatewayHealth" || props.item.action.canOpenChat)
+              }
+            >
+              <div class="sidebar-issues-panel__actions">
+                <Show when={props.item.inlineAction}>
+                  {(action) => (
+                    <button
+                      ref={sidebarAttentionFocusRef()}
+                      type="button"
+                      class="sidebar-issues-panel__action sidebar-issues-panel__action--primary"
+                      onClick={() => props.handlers.onNavigate(action().routeId)}
+                    >
+                      {action().label}
+                    </button>
+                  )}
+                </Show>
+                <button
+                  ref={sidebarAttentionFocusRef()}
+                  type="button"
+                  class={[
+                    "sidebar-issues-panel__action",
+                    { "sidebar-issues-panel__action--primary": !props.item.inlineAction },
+                  ]}
+                  onClick={() => props.handlers.onOpen(props.item)}
+                >
+                  {props.item.action.kind === "openClawIdRecovery" ||
+                  props.item.action.kind === "openClawIdBrowserApproval"
+                    ? props.item.action.label
+                    : props.item.action.kind === "gatewayHealth"
+                      ? t("attention.gatewayHealth.investigate")
+                      : askBrandLabel()}
+                </button>
+                <Show when={props.item.action.kind === "gatewayHealth" ? props.item.action : null}>
+                  {(health) => (
+                    <button
+                      ref={sidebarAttentionFocusRef()}
+                      type="button"
+                      class="sidebar-issues-panel__action"
+                      onClick={() =>
+                        props.handlers.onOpen({
+                          ...props.item,
+                          action: { ...health(), repair: true },
+                        })
+                      }
+                    >
+                      {t("attention.gatewayHealth.repair")}
+                    </button>
+                  )}
+                </Show>
+              </div>
+            </Show>
           </div>
         </details>
       }

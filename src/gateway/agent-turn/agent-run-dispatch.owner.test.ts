@@ -161,7 +161,7 @@ describe("Gateway dispatch run ownership", () => {
     });
   }
 
-  function holdCommand(result: () => CommandResult = commandResult) {
+  function holdCommand(result: () => CommandResult) {
     const finish = createDeferred();
     mocks.agentCommand.mockImplementationOnce(async () => {
       await finish.promise;

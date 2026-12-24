@@ -94,6 +94,7 @@ export async function createCopilotSessionSetup(params: {
     if (!promptToolPolicy) {
       throw new Error("Copilot ordinary attempts require a prompt tool policy.");
     }
+    const callableToolNames = () => promptPolicyResult?.callableToolNames ?? [];
     promptBuild = await resolveAgentHarnessBeforePromptBuildResult({
       prompt: input.prompt,
       developerInstructions: {
@@ -150,7 +151,12 @@ export async function createCopilotSessionSetup(params: {
               ? `${isMinimal ? "## Subagent Context" : "## Conversation Context"}\n${extraSystemPrompt}`
               : undefined,
           ];
-          return sections.filter((section) => section?.trim()).join("\n\n") || undefined;
+          const instructions = sections.filter((section) => section?.trim()).join("\n\n");
+          // Keep profile guidance inside the replaceable instructions so the
+          // SDK and llm_input receive the same final hook result on every turn.
+          return (
+            input.runtimePlan?.prompt.formatModelProfileInstructions?.(instructions) ?? instructions
+          );
         },
       },
       messages,
@@ -158,8 +164,13 @@ export async function createCopilotSessionSetup(params: {
       bootstrapContextRunKind: input.bootstrapContextRunKind,
       toolAuthority: {
         fingerprint: input.toolAuthorityFingerprint,
-        activeToolNames: () => promptPolicyResult?.callableToolNames ?? [],
+        activeToolNames: callableToolNames,
         assertActive: ordinaryAttemptInput.hostCapabilities.assertActive,
+      },
+      execContext: {
+        execOverrides: input.execOverrides,
+        bashElevated: input.bashElevated,
+        toolNames: callableToolNames,
       },
     });
   }
@@ -267,6 +278,7 @@ export async function createCopilotSessionSetup(params: {
     : sessionConfig;
   return {
     attemptInput,
+    toolNames: promptPolicyResult?.callableToolNames ?? [],
     compactionSessionConfig,
     emitLlmInput,
     hasNativePromptHook,

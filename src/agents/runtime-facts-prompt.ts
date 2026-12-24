@@ -1,7 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getUpdateSchedule } from "../infra/update-status-state.js";
+import { isSecretEgressProxyActive } from "../secrets/egress-proxy/registry.js";
 import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
+import type { ExecElevatedDefaults } from "./bash-tools.exec-types.js";
 import { buildTemporalContextText, TEMPORAL_CONTEXT_HEADING } from "./date-time.js";
+import type { ResolveExecDefaultsParams } from "./exec-defaults.js";
 import {
   getOpenClawSystemUpdateKind,
   readRuntimeContextFragments,
@@ -25,6 +29,36 @@ import {
 import { TURN_ENVIRONMENT_HEADING } from "./system-prompt-runtime.js";
 import { NO_RUN_GRANTED_TOOLS, RUN_GRANTED_TOOLS_HEADING } from "./tool-search-directory.js";
 import { WATCHED_SESSIONS_HEADING } from "./watched-sessions-prompt.js";
+
+export type TurnFactsParams = Omit<ExecutionHostRuntimeFactsParams, "includeEmptySnapshots"> &
+  ResolveExecDefaultsParams & { bashElevated?: ExecElevatedDefaults };
+
+export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<string | undefined> {
+  const campaign = getUpdateSchedule()?.campaign;
+  if (!params.sessionKey || !campaign || (campaign.holdUntilMs ?? 0) > Date.now()) {
+    return undefined;
+  }
+  const { capabilityToolNames: tools, bashElevated: elevated } = params;
+  const prefix = ["", "gateway_", "sandbox_"].find(
+    (p) => tools.has(`${p}exec`) && tools.has(`${p}process`),
+  );
+  if (prefix === undefined || isSecretEgressProxyActive()) {
+    return undefined;
+  }
+  const { resolveExecElevatedMode } = await import("./bash-tools.exec-target.js");
+  const { resolveExecDefaultsAsync } = await import("./exec-defaults.js");
+  const exec = await resolveExecDefaultsAsync({
+    ...params,
+    elevatedRequested: resolveExecElevatedMode({ elevated }, undefined) !== "off",
+  });
+  if (exec.effectiveHost !== "gateway") {
+    return undefined;
+  }
+  const { canStartDurableExecProcess } = await import("./bash-process-durable.js");
+  return (await canStartDurableExecProcess(params))
+    ? `A Gateway update restart is pending. For this turn only: for unattended non-PTY \`${prefix}exec\` work over 2 minutes that needs no input and may keep running if this request is stopped, use \`background: true\` with \`timeoutSeconds\` so it survives the restart.`
+    : undefined;
+}
 
 type Snapshot = {
   kind: RuntimeContextFragment["kind"];
@@ -80,7 +114,7 @@ export function omitCarriedSnapshots(
 }
 
 export async function buildRuntimeFactsContext(
-  params: Omit<ExecutionHostRuntimeFactsParams, "includeEmptySnapshots"> & {
+  params: TurnFactsParams & {
     cfg: OpenClawConfig;
     executionHost?: boolean;
     userMessage?: PersistedUserTurnMessage;
@@ -92,6 +126,10 @@ export async function buildRuntimeFactsContext(
     params.executionHost === false
       ? []
       : await buildExecutionHostRuntimeFacts({ ...params, includeEmptySnapshots: true });
+  const hint = params.executionHost === false ? undefined : await pendingUpdateExecHint(params);
+  if (hint) {
+    facts.push({ kind: "runtime-instruction", text: hint });
+  }
   const canSpawn = params.capabilityToolNames.has("sessions_spawn");
   const subagentContext = await buildActiveSubagentRuntimeContext({
     cfg: params.cfg,

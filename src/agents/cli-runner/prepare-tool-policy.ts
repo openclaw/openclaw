@@ -1,3 +1,4 @@
+import { type ToolGrant, isExactToolGrant } from "../../shared/tool-grant.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import { hashCliSessionText } from "../cli-session.js";
 import {
@@ -9,13 +10,24 @@ import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/att
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
-import { copyToolAllowlist } from "../tool-policy-shared.js";
+import { copyToolGrant } from "../tool-policy-shared.js";
 import { expandToolGroups } from "../tool-policy.js";
-import { resolveToolSearchConfig } from "../tool-search-config.js";
+import { resolveAgentToolSearchOverride, resolveToolSearchConfig } from "../tool-search-config.js";
 import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
 import { isClaudeServerSideTool } from "./prepare-claude.js";
 import { resolveCliRuntimeToolsAllow } from "./tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
+
+export function canUseHostCliTools(
+  host: ReturnType<typeof resolveExecConfigState>["host"],
+  entry: RunCliAgentParams["sessionEntry"],
+): boolean {
+  return (
+    host !== "sandbox" &&
+    host !== "node" &&
+    (entry?.permissionMode === undefined || entry.permissionMode === "full")
+  );
+}
 
 export async function resolveCliRuntimeToolPolicy(input: {
   params: RunCliAgentParams;
@@ -31,12 +43,12 @@ export async function resolveCliRuntimeToolPolicy(input: {
   skipsTurnPreparation: boolean;
 }): Promise<{
   params: RunCliAgentParams;
-  runtimeToolsAllowPolicy: string[] | undefined;
+  runtimeToolsAllowPolicy: ToolGrant | undefined;
   managedNativeTools: readonly string[];
   nativeExecutionTools: readonly string[] | undefined;
 }> {
   let { params } = input;
-  let runtimeToolsAllowPolicy: string[] | undefined;
+  let runtimeToolsAllowPolicy: ToolGrant | undefined;
   let managedNativeTools: string[] = [];
   if (params.toolsAllow !== undefined) {
     if (params.cliToolAvailability !== undefined) {
@@ -45,9 +57,12 @@ export async function resolveCliRuntimeToolPolicy(input: {
     if (resolveCliRuntimeToolsAllow(params.toolsAllow) === undefined) {
       params = { ...params, toolsAllow: undefined };
     } else {
-      runtimeToolsAllowPolicy = copyToolAllowlist(params.toolsAllow);
-      const fallbackOpenClawTools = expandToolGroups(params.toolsAllow);
+      runtimeToolsAllowPolicy = copyToolGrant(params.toolsAllow);
+      const cap = params.toolsAllow;
+      const exact = isExactToolGrant(cap);
+      const fallbackOpenClawTools = exact ? [...cap.allow] : expandToolGroups(cap);
       if (
+        !exact &&
         fallbackOpenClawTools.includes("write") &&
         !fallbackOpenClawTools.includes("apply_patch")
       ) {
@@ -124,13 +139,8 @@ export async function resolveCliRuntimeToolPolicy(input: {
             : undefined,
       })
     : undefined;
-  const mediatedExecution =
-    canMediateExecution &&
-    (sandbox?.sandboxed ||
-      exec.host === "sandbox" ||
-      exec.host === "node" ||
-      (params.sessionEntry?.permissionMode !== undefined &&
-        params.sessionEntry.permissionMode !== "full"));
+  const hostToolsAllowed = canUseHostCliTools(exec.host, params.sessionEntry);
+  const mediatedExecution = canMediateExecution && (sandbox?.sandboxed || !hostToolsAllowed);
   const ordinaryClaudeMediation =
     input.backendId === "claude-cli" &&
     input.bundleMcp &&
@@ -141,13 +151,7 @@ export async function resolveCliRuntimeToolPolicy(input: {
     params.cliToolAvailability === undefined &&
     exec.host !== "node";
   const canKeepSandboxServerTools =
-    !input.isSideQuestion &&
-    sandbox?.sandboxed &&
-    !sandbox.sandboxRequired &&
-    exec.host !== "sandbox" &&
-    exec.host !== "node" &&
-    (params.sessionEntry?.permissionMode === undefined ||
-      params.sessionEntry.permissionMode === "full");
+    !input.isSideQuestion && sandbox?.sandboxed && !sandbox.sandboxRequired && hostToolsAllowed;
   if (
     (params.trustedInternalHandoff ||
       senderRestricted ||
@@ -327,6 +331,7 @@ export function keptManagedNativeTools(
 export function withCliToolSearch(
   params: RunCliAgentParams,
   nativeToolSearch: string | undefined,
+  agentId: string,
 ): RunCliAgentParams {
   const availability = params.cliToolAvailability;
   if (
@@ -335,7 +340,10 @@ export function withCliToolSearch(
     !availability ||
     params.disableTools ||
     availability.openClaw.length === 0 ||
-    !resolveToolSearchConfig(params.config).enabled
+    !(
+      resolveAgentToolSearchOverride(params.config, agentId) ??
+      resolveToolSearchConfig(params.config).enabled
+    )
   ) {
     return params;
   }

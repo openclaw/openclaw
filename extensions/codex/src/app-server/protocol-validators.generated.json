@@ -357,6 +357,7 @@
                 "apiKeySpendLimitExceeded",
                 "projectSpendLimitExceeded",
                 "organizationSpendLimitExceeded",
+                "gatewaySpendLimitExceeded",
                 "rateLimitExceeded",
                 "flexUnavailable",
                 "serverOverloaded",
@@ -2909,6 +2910,20 @@
             }
           ]
         },
+        "itemsRevision": {
+          "anyOf": [
+            {
+              "default": null,
+              "description": "Opaque revision of the thread's persisted items.\n\nSee `thread/turns/list` for when you can reuse item pages across resume.",
+              "type": "string"
+            },
+            {
+              "default": null,
+              "description": "Opaque revision of the thread's persisted items.\n\nSee `thread/turns/list` for when you can reuse item pages across resume.",
+              "type": "null"
+            }
+          ]
+        },
         "model": { "type": "string" },
         "modelProvider": { "type": "string" },
         "multiAgentMode": {
@@ -3004,6 +3019,10 @@
             "$ref": "./CodexAppServerProtocolDefinitions.json#/definitions/LegacyAppPathString"
           },
           "type": "array"
+        },
+        "isolatedDynamicTools": {
+          "description": "True only when the host applied the requested dynamic-only startup policy.",
+          "type": "boolean"
         },
         "model": { "type": "string" },
         "modelProvider": { "type": "string" },

@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { createComponent, createSignal } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { retainGatewayResponsePayload } from "../../../../../packages/gateway-client/src/protocol-request.js";
 import type { ClawHubRecommendation } from "../../../../../src/shared/clawhub-recommendations.js";
 import { createDeferred as deferred } from "../../../../../test/helpers/promise.js";
@@ -11,6 +11,7 @@ import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import * as toast from "../../../lib/toast.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -112,12 +113,7 @@ describe("ClawHub chat recommendations", () => {
     iconFetch.catalog.mockReset().mockResolvedValue(null);
     iconFetch.plugin.mockReset().mockResolvedValue(null);
   });
-  afterEach(() => {
-    document.body.replaceChildren();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  useMockCleanup({ clearBody: true, realTimers: true, unstubGlobals: true });
 
   it("shares card wakeups and skips snapshots that cannot change load admission", () => {
     const { client } = createClient(async () => detail(false));
@@ -469,7 +465,7 @@ describe("ClawHub chat recommendations", () => {
     expect(notify).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ severity: "warning", message: "Link a phone to finish setup." }),
     );
-    expect(part(card, "installed svg")).toBeNull();
+    expect(part(card, "installed svg")).not.toBeNull();
     expect(part(card, "install")).toBeNull();
     expect(part(card, "dismiss")).toBeNull();
     expect(part(card, "listing")).not.toBeNull();
@@ -594,7 +590,7 @@ describe("ClawHub chat recommendations", () => {
         expect.anything(),
       );
       expect(part(card, "status")?.textContent?.trim()).toBe("Installed");
-      expect(part(card, "installed svg")).toBeNull();
+      expect(part(card, "installed svg")).not.toBeNull();
       expect(part(card, "status .btn__spinner")).toBeNull();
       part(card, "sign-in")!.click();
       await waitForSolid(() =>

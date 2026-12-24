@@ -309,7 +309,7 @@ export const en = {
       localGateway: "Gateway: runs locally, private to this machine (token auth).",
       applyPrompt: "Say **yes** and I'll set all of that up now.",
       security:
-        "Heads up: your agent gets real access to this machine — https://docs.openclaw.ai/security",
+        "Heads up: your agent gets real access to this machine — https://docs.openclaw.ai/gateway/security",
       afterSetup:
         "Afterwards: `talk to agent` to meet your agent right here. Channels are optional: use `connect discord`, `connect slack`, `connect telegram`, `connect whatsapp` (or `channels` for the full list) if you want to chat from another service.",
       setupModelNext:
@@ -401,6 +401,8 @@ export const en = {
       savedSignInModel:
         "Model ID to verify with this saved {provider} sign-in (no provider prefix)",
       savedSignInModelNoProfile: "Enter only the model ID. The saved sign-in stays the same.",
+      savedSignInModelNotFound:
+        'This model was not found. To try another model with a saved sign-in, choose "{group}" below.',
       foundNothing: "No existing AI access was detected on this machine.",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "Recommended installs",
@@ -553,7 +555,7 @@ export const en = {
       containerBrewManual:
         "Use a custom image with Homebrew preinstalled or install those dependencies manually.",
       containerInstallsTitle: "Container skill installs",
-      docsLine: "Docs: https://docs.openclaw.ai/skills",
+      docsLine: "Docs: https://docs.openclaw.ai/tools/skills",
       enterEnv: "Enter {env}",
       homebrewCommand: "Show Homebrew install command?",
       homebrewInstallTitle: "Homebrew install",
@@ -1280,7 +1282,7 @@ export const en = {
       containerSystemdUnavailable:
         "Systemd user services are not available inside this container. OpenClaw is skipping only the background service install; run the Gateway in the foreground or use your container supervisor.",
       securityReminder:
-        "Running agents on your computer is risky — harden your setup: https://docs.openclaw.ai/security",
+        "Running agents on your computer is risky — harden your setup: https://docs.openclaw.ai/gateway/security",
       secretRefAuthFailed: "Could not resolve {field} SecretRef for setup auth.",
       skipHealthNextTime: "Or skip this check next time: {command}",
       skipControlUi: "Skipping Control UI/TUI prompts.",

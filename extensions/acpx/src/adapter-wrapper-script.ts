@@ -118,6 +118,7 @@ export function buildAdapterWrapperScript(params: {
   displayName: string;
   packageSpec: string;
   binName: string;
+  standalone: boolean;
   installedBinPath?: string;
   envSetup: string;
   envConfigSetup?: string;
@@ -132,7 +133,7 @@ import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
 function main() {
-${params.envSetup}
+${params.envSetup}${params.standalone ? "\ndelete env.BUN_BE_BUN;" : ""}
 const stderrLogFileNamePrefix = ${params.stderrLogFileNamePrefix ? JSON.stringify(params.stderrLogFileNamePrefix) : "undefined"};
 const stderrLogMaxChars = 256 * 1024;
 
@@ -334,7 +335,7 @@ function resolveNpmCliPath() {
   return existsSync(candidate) ? candidate : undefined;
 }
 
-const npmCliPath = resolveNpmCliPath();
+const npmCliPath = ${params.standalone ? "undefined" : "resolveNpmCliPath()"};
 // npm reads .npmrc and local packages from its prefix; keep that out of the workspace.
 const npmPrefixArg = "--prefix=" + path.dirname(fileURLToPath(import.meta.url));
 const installedBinPath = ${params.installedBinPath ? JSON.stringify(params.installedBinPath) : "undefined"};

@@ -680,7 +680,7 @@ describe("Code Mode swarm host bridge", () => {
     },
   );
 
-  it("reuses a registered collector for the same invocation without double-spawn", async () => {
+  it.each([true, false])("reuses a collector once (return result: %s)", async (visible) => {
     let persisted:
       | {
           status: "accepted";
@@ -706,13 +706,17 @@ describe("Code Mode swarm host bridge", () => {
     swarmMocks.resolveSwarmLaunchReplay.mockImplementation(
       async () => persisted ?? { status: "missing" },
     );
-    const code = 'return await agents.run("Research");';
+    const code = `${visible ? "return" : ""} await agents.run("Research");`;
 
     const first = await runSwarmCode(harness, code);
     const replayed = await runSwarmCode(harness, code);
 
-    expect(first).toMatchObject({ status: "completed", value: "restored" });
-    expect(replayed).toMatchObject({ status: "completed", value: "restored" });
+    const expected = visible
+      ? { value: "restored" }
+      : { warnings: [expect.stringContaining("Check for effects before retrying")] };
+    for (const result of [first, replayed]) {
+      expect(result).toMatchObject({ status: "completed", ...expected });
+    }
     expect(harness.spawnTool.execute).toHaveBeenCalledTimes(1);
     expect(swarmMocks.resolveSwarmLaunchReplay).toHaveBeenCalledTimes(2);
     expect(swarmMocks.waitForCollectorCompletion).toHaveBeenCalledTimes(2);

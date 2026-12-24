@@ -1,6 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { getInternalToolExecutionPreparer as getPreparer } from "../../packages/agent-core/src/internal-hooks.js";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
 import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
@@ -11,6 +10,7 @@ import {
   wrapToolWithBeforeToolCallHook as wrap,
 } from "./agent-tools.before-tool-call.wrapper.js";
 import * as metadata from "./before-tool-call-metadata.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import {
@@ -39,16 +39,14 @@ const expectRetired = (result: Promise<unknown>) =>
   expect(result).rejects.toThrow("reloaded or disabled");
 
 it.each(["execute", "prepare"] as const)("cancels guarded %s", async (phase) => {
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const controller = new AbortController();
   const owner = createOwner("wrapped-authority");
   const source = createTool();
   let callerSession: string | undefined;
   source.prepareBeforeToolCallParams = async (params) => {
     callerSession = callerIdentity()?.sessionKey;
-    entered.resolve();
-    await release.promise;
+    await gate.hold();
     return params;
   };
   const original = wrapToolWithAbortSignal(
@@ -60,14 +58,14 @@ it.each(["execute", "prepare"] as const)("cancels guarded %s", async (phase) => 
     phase === "execute"
       ? rebuilt.execute("canceled-preparation", {})
       : getPreparer(rebuilt)!({ toolCallId: "canceled-preparation", args: {} });
-  await entered.promise;
+  await gate.entered;
   controller.abort();
   try {
     expect(callerSession).toBe("agent:main:m");
     await expect(pending).rejects.toThrow("Aborted");
     expect(source.execute).not.toHaveBeenCalled();
   } finally {
-    release.resolve();
+    gate.release();
     const result = await pending.catch(() => undefined);
     if (result && "dispose" in result) {
       result.dispose();

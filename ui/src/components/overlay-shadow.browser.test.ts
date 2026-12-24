@@ -14,9 +14,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function shadow(mode: ShadowRootMode = "closed", parent: ParentNode = document.body) {
+function shadow(parent: ParentNode = document.body) {
   const host = element("div", parent);
-  return host.attachShadow({ mode });
+  return host.attachShadow({ mode: "closed" });
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, root: ParentNode) {
@@ -62,7 +62,7 @@ function frame() {
 }
 
 it("keeps closed-shadow clicks and inside-to-outside gestures inside their starting branch", async () => {
-  const current = fixture(shadow("closed", shadow()));
+  const current = fixture(shadow(shadow()));
   const outside = element("button", document.body);
   let selectedWhileOpen = false;
   current.action.addEventListener("click", () => {
@@ -134,7 +134,7 @@ it.each(["pointerdown", "pointermove", "focusin"] as const)(
   "delivers %s policy facts once with the closed-root target before its handler",
   async (type) => {
     const received: [string, EventTarget | null][] = [];
-    const current = fixture(shadow("closed", shadow()), {
+    const current = fixture(shadow(shadow()), {
       onInteraction(event, target) {
         if (event.type === type) {
           received.push(["policy", target]);

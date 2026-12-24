@@ -2,10 +2,13 @@ import { createHash } from "node:crypto";
 import { tokTypes } from "acorn";
 import type { CatalogSource } from "./tool-search-protocol.js";
 
-type CompactCatalogEntry = {
+type CatalogName = {
   id: string;
   source: CatalogSource;
   name: string;
+};
+
+type CompactCatalogEntry = CatalogName & {
   label?: string;
   description: string;
   input?: string;
@@ -55,8 +58,8 @@ function suffixedCallableName(base: string, id: string, used: ReadonlySet<string
   throw new Error("could not allocate a unique code mode callable name");
 }
 
-function selectEffectiveEntries(entries: readonly CompactCatalogEntry[]): CompactCatalogEntry[] {
-  const winners = new Map<string, CompactCatalogEntry>();
+function selectEffectiveEntries<T extends CatalogName>(entries: readonly T[]): T[] {
+  const winners = new Map<string, T>();
   for (const entry of entries) {
     if (entry.source === "mcp") {
       continue;
@@ -69,10 +72,10 @@ function selectEffectiveEntries(entries: readonly CompactCatalogEntry[]): Compac
   return [...winners.values()];
 }
 
-export function createCodeModeCatalogBindings(
-  entries: readonly CompactCatalogEntry[],
+export function bindCodeModeCatalogNames<T extends CatalogName>(
+  entries: readonly T[],
   options?: { reservedNames?: Iterable<string> },
-): CodeModeCatalogBinding[] {
+) {
   const used = new Set([...CODE_MODE_RESERVED_GLOBAL_NAMES, ...(options?.reservedNames ?? [])]);
   const candidates = selectEffectiveEntries(entries)
     .map((entry) => {
@@ -87,25 +90,14 @@ export function createCodeModeCatalogBindings(
         left.base.localeCompare(right.base) ||
         left.entry.id.localeCompare(right.entry.id),
     );
-  const bindings: CodeModeCatalogBinding[] = [];
+  const bindings: { entry: T; callableName: string }[] = [];
   for (const candidate of candidates) {
     let callableName = candidate.base;
     if (RESERVED_WORDS.has(callableName) || used.has(callableName)) {
       callableName = suffixedCallableName(candidate.base, candidate.entry.id, used);
     }
     used.add(callableName);
-    const { id, source, name, label, description, input, output } = candidate.entry;
-    const binding: CodeModeCatalogBinding = {
-      id,
-      source,
-      name,
-      label,
-      description,
-      input,
-      output,
-      callableName,
-    };
-    bindings.push(binding);
+    bindings.push({ entry: candidate.entry, callableName });
   }
   bindings.sort((left, right) => left.callableName.localeCompare(right.callableName));
   return bindings;
@@ -115,7 +107,18 @@ export function createCodeModeCatalogProjection(
   entries: readonly CompactCatalogEntry[],
   options?: { reservedNames?: Iterable<string>; mcpIds?: Iterable<string> },
 ) {
-  const bindings = createCodeModeCatalogBindings(entries, options);
+  const bindings: CodeModeCatalogBinding[] = bindCodeModeCatalogNames(entries, options).map(
+    ({ entry: { id, source, name, label, description, input, output }, callableName }) => ({
+      id,
+      source,
+      name,
+      label,
+      description,
+      input,
+      output,
+      callableName,
+    }),
+  );
   return {
     bindings,
     guestBindings: bindings.map(({ id: _id, ...binding }) => binding),

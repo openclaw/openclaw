@@ -6,7 +6,6 @@ import { speechProvider as provider } from "./speech-provider.test-support.js";
 import {
   resolveTtsProviderAsync,
   resolvePreparedTtsProvider,
-  resolveTtsProviderCandidates,
   resolveTtsProviderOrder,
 } from "./tts-provider-resolution.js";
 import { resolveTtsConfig, type TtsUserPrefs } from "./tts-settings.js";
@@ -110,7 +109,7 @@ describe("speech provider registry", () => {
     expect(await resolveTtsProviderAsync(config, "/unused", registry, {})).toBe("fallback");
   });
 
-  it("orders normalized speech models once for status and individually for synthesis", () => {
+  it("orders normalized speech-eligible providers once for status", () => {
     const inventory = [
       provider("google", { autoSelectOrder: 50, models: ["google-speech"] }),
       provider("openai", { autoSelectOrder: 10, models: ["gpt-4o-mini-tts"] }),
@@ -135,14 +134,6 @@ describe("speech provider registry", () => {
       ],
     };
     const cfg = { agents: { defaults: { voiceModel } } };
-    mocks.listSpeechProviders.mockReturnValue(inventory);
-    const candidates = resolveTtsProviderCandidates("google", cfg);
-    expect(candidates.map((item) => [item.provider, item.voiceModel?.model])).toEqual([
-      ["google", "google-speech"],
-      ["elevenlabs", "eleven_multilingual_v2"],
-      ["elevenlabs", "eleven_flash_v2"],
-      ["openai", undefined],
-    ]);
     expect(resolveTtsProviderOrder("google", cfg, inventory)).toEqual([
       "google",
       "elevenlabs",

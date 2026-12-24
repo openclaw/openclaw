@@ -388,6 +388,61 @@ describe("session cost usage SQLite cache", () => {
     });
   });
 
+  it("refreshes a one-row estimate before pruning a grown usage cache", async () => {
+    const stateDir = tempDirs.make("openclaw-usage-cache-prune-plan-");
+    await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+      const agentId = "prune-cache";
+      const db = requireNativeSqliteDatabase(openOpenClawAgentDatabase({ agentId }).db);
+      db.exec(`
+        INSERT INTO cache_entries (scope, key, value_json, updated_at)
+          VALUES ('session-cost-usage-rollup-v3', 'gone.jsonl', '{}', 1);
+        ANALYZE main.cache_entries;
+        WITH RECURSIVE items(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM items WHERE i < 1024)
+        INSERT INTO cache_entries (scope, key, value_json, updated_at)
+          SELECT 'unrelated', 'keep-' || i, '{}', 2 FROM items;
+      `);
+      const estimate = db.prepare(
+        "SELECT CAST(stat AS INTEGER) AS n FROM sqlite_stat1 WHERE idx = 'sqlite_autoindex_cache_entries_1'",
+      );
+      expect(estimate.get()?.n).toBe(1);
+      await pruneUsageCostRollupsForTest({
+        agentId,
+        liveKeys: new Set(),
+        rows: [{ key: "gone.jsonl", updatedAt: 1, valueJson: "{}" }],
+      });
+      expect(estimate.get()?.n).toBeGreaterThan(1);
+      const remaining = db.prepare("SELECT scope, count(*) AS n FROM cache_entries GROUP BY scope");
+      expect(remaining.all()).toEqual([{ scope: "unrelated", n: 1024 }]);
+    });
+  });
+
+  it("refreshes a stale child estimate before pruning usage quarters", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const agentId = "prune-quarters";
+      const { row } = await cacheSession(agentId, state.path("gone.jsonl"));
+      const db = requireNativeSqliteDatabase(openOpenClawAgentDatabase({ agentId }).db);
+      db.exec(`
+        INSERT INTO session_usage_tools (source_id, quarter_time, tool, calls)
+          SELECT source_id, quarter_time, 'first', 1 FROM session_usage_quarters LIMIT 1;
+        ANALYZE main.session_usage_tools;
+        ANALYZE main.session_usage_sources;
+        WITH RECURSIVE items(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM items WHERE i < 1024)
+        INSERT INTO session_usage_tools (source_id, quarter_time, tool, calls)
+          SELECT source_id, quarter_time, 'tool-' || i, 1
+          FROM session_usage_tools CROSS JOIN items WHERE tool = 'first';
+      `);
+      const estimate = db.prepare(
+        "SELECT max(CAST(stat AS INTEGER)) AS n FROM sqlite_stat1 WHERE tbl = ?",
+      );
+      expect(estimate.get("session_usage_tools")?.n).toBe(1);
+      await pruneUsageCostRollupsForTest({ agentId, liveKeys: new Set(), rows: [row] });
+      expect(estimate.get("session_usage_tools")?.n).toBeGreaterThan(1);
+      expect(estimate.get("session_usage_sources")?.n).toBe(1);
+      expect(db.prepare("SELECT count(*) AS n FROM session_usage_tools").get()?.n).toBe(0);
+      expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    });
+  });
+
   it("prunes stale rollups off-thread while preserving each snapshot comparison", async () => {
     const stateDir = tempDirs.make("openclaw-usage-cache-prune-batch-");
     await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
@@ -563,6 +618,56 @@ it("writes SQLite refreshes only to session_usage_* tables and retires migrated 
       ["session-cost-usage-rollup-v3", "unmigrated-key"],
       ["unrelated-scope", "keep-me"],
     ]);
+  });
+});
+
+it("lists non-SQLite usage source updates without scanning historical SQLite rows", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const {
+      readNonSqliteSessionUsageUpdatesInDatabase,
+      readSessionUsageSourceCheckpointsInDatabase,
+    } = await import("./session-cost-usage-partitions.worker.js");
+    const { ensureSessionUsageTables } =
+      await import("../state/openclaw-agent-session-usage-schema.js");
+    const { USAGE_COST_ROLLUP_FACTS_PREFIXES } =
+      await import("./session-cost-usage-rollup-codec.js");
+    const agentId = "full-refresh-scoped-read";
+    const db = openOpenClawAgentDatabase({ agentId }).db;
+    const validFacts = `${USAGE_COST_ROLLUP_FACTS_PREFIXES[0]}"checkpoint":{}}`;
+    runOpenClawAgentWriteTransaction(
+      (owner) => {
+        ensureSessionUsageTables(owner.db);
+        const ins = owner.db.prepare(
+          `INSERT INTO session_usage_sources
+            (rollup_key, pricing_fingerprint, rollup_updated_at, rollup_facts, facts_updated_at, session_id, checkpoint_mtime_ms, checkpoint_generation, timed, scanned_at, applied_seq)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1)`,
+        );
+        ins.run("sqlite:a:s:hist-1", "fp-1", 500, validFacts, 500, "hist-1", 500, "g1", 500);
+        ins.run(
+          "sqlite:a:s:live-fresh",
+          "fp-1",
+          1_000,
+          validFacts,
+          1_000,
+          "live-fresh",
+          1_000,
+          "g1",
+          1_000,
+        );
+        ins.run("/tmp/archive.jsonl.zst", "fp-1", 900, validFacts, 900, null, 900, null, 900);
+      },
+      { agentId },
+    );
+    const nonSqlite = readNonSqliteSessionUsageUpdatesInDatabase(db);
+    expect(nonSqlite).toBeDefined();
+    expect([...nonSqlite!.entries()]).toEqual([["/tmp/archive.jsonl.zst", 900]]);
+    const liveCheckpoints = readSessionUsageSourceCheckpointsInDatabase(
+      db,
+      ["sqlite:a:s:live-fresh", "sqlite:a:s:live-missing"],
+      { includeFacts: false },
+    );
+    expect([...liveCheckpoints!.keys()]).toEqual(["sqlite:a:s:live-fresh"]);
+    expect(liveCheckpoints!.get("sqlite:a:s:live-fresh")?.factsValid).toBe(true);
   });
 });
 

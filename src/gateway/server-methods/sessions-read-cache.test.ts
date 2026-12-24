@@ -44,6 +44,7 @@ import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
 import {
   clearStoredSessionRowTranscriptForTest,
@@ -137,14 +138,11 @@ it.each([
       const profileId = ensureProfileForEmail("invited-reader@example.test").id;
       const cfg: OpenClawConfig = {
         agents: { entries: { main: {} } },
-        gateway: {
-          roles: {
-            default: "guest",
-            definitions: {
-              guest: { agents: "*", scopes: [...scopes], sessions: { others: "invited" } },
-            },
-          },
-        },
+        gateway: gatewayWithRole("guest", {
+          agents: "*",
+          scopes: [...scopes],
+          sessions: { others: "invited" },
+        }),
       };
       setRuntimeConfigSnapshot(cfg);
       const context = requestContext(cfg);

@@ -71,6 +71,7 @@ export type AgentsApiToolExecutionResult = AgentsApiFunctionResult & {
 
 export type AgentsApiToolSurface = {
   declarations: AgentToolParam.AgentToolConfigParamFunction[];
+  callableToolNames: string[];
   execute: (call: AgentsApiFunctionCall) => Promise<AgentsApiToolExecutionResult>;
   delivery: ToolDelivery;
   runtimeFacts: Pick<AgentHarnessAttemptResult, "acceptedSessionSpawns">;
@@ -263,6 +264,9 @@ export async function buildAgentsApiToolSurface(
 
   return {
     declarations,
+    callableToolNames: entries
+      .filter(({ tool }) => readToolExecutionRefusal(tool.execute)?.pureGate !== true)
+      .map(({ tool }) => tool.name),
     delivery,
     runtimeFacts,
     toolMetas,

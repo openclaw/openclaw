@@ -6,11 +6,8 @@ import {
   createCronRegressionState,
   createDueIsolatedJob,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import {
   createUpdateRun,
@@ -149,14 +146,7 @@ it("finishes startup and writes update history while cron host callbacks are sta
       const update = createUpdateRun({ trigger: "cli" }, options);
       const startup = runMissedJobs(state, { deferAgentWork: true });
       settled = Promise.allSettled([startup]);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          fault.held,
-          startup,
-          "Startup completed without pausing its host",
-        ),
-        signal,
-      );
+      await waitForGate(fault.held, startup, "Startup completed without pausing its host", signal);
       recordUpdateRunStep(
         update.runId,
         { step: "cron-independent-history", status: "completed", endedAtMs: now },
@@ -166,9 +156,10 @@ it("finishes startup and writes update history while cron host callbacks are sta
       expect(await withinTest(settled, signal)).toMatchObject([{ status: "fulfilled" }]);
       expect(runCommandJob).toHaveBeenCalledOnce();
       const jobs = (await loadCronStore(storePath)).jobs;
-      expect(jobs.find(({ id }) => id === deferred.id)?.state.startupCatchupAtMs).toBeGreaterThan(
-        now,
-      );
+      const deferredState = jobs.find(({ id }) => id === deferred.id)?.state;
+      expect(deferredState?.nextRunAtMs).toBe(now);
+      expect(deferredState?.admissionDeferred?.retryAtMs).toBeGreaterThan(now);
+      expect(deferredState?.startupCatchupAtMs).toBeUndefined();
       expect(jobs.find(({ id }) => id === immediate.id)?.state.lastRunStatus).toBe("ok");
       const db = openOpenClawStateDatabase().db;
       expect(getUpdateRun(update.runId, options)?.steps).toContainEqual(

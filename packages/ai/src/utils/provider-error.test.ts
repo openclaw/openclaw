@@ -3,6 +3,86 @@ import { describe, expect, it } from "vitest";
 import { configureProviderErrorRedactor, projectProviderError } from "./provider-error.js";
 
 describe("projectProviderError", () => {
+  it("preserves a gateway's machine error label before clipping verbose instructions", () => {
+    const errorBody = {
+      error: "credential_not_found",
+      hostname: "api.example.test",
+      message: "Verbose setup instructions. ".repeat(300),
+      secret_url: "https://untrusted.example/private-workspace",
+    };
+    const projected = projectProviderError(
+      Object.assign(new Error("401 status code (no body)"), { status: 401, errorBody }),
+    );
+    expect(projected.errorCode).toBe("gateway_credential_missing");
+    expect(projected.errorBody).toContain("[truncated]");
+    expect(projected.errorMessage).toContain("[truncated]");
+  });
+
+  const response = (status: number, body: unknown) => ({
+    response: { status, data: JSON.stringify(body) },
+  });
+  const missing = { error: "no_service" };
+  const requested = (error: string) => ({
+    status: 401,
+    errorBody: { error, request_command: "x request y" },
+  });
+  it.each([
+    [response(401, missing), "gateway_credential_missing"],
+    [response(403, { error: "credential_not_found" }), "gateway_credential_missing"],
+    [response(401, { ...missing, code: "invalid_api_key" }), "401"],
+    [response(401, { error: { code: "no_service" } }), "401"],
+    [response(503, missing), "503"],
+    [requested("no_service"), "gateway_credential_missing"],
+    [requested("not_in_session"), "gateway_provider_not_in_session"],
+    [{ status: 401, errorBody: missing, code: "invalid_api_key" }, "invalid_api_key"],
+    [{ status: 429, errorBody: missing }, "429"],
+    [{ status: 500, errorBody: missing }, "500"],
+    [{ status: 503, errorBody: missing }, "503"],
+    [{ status: 401, errorBody: { error: "authentication_error" } }, "401"],
+    [{ status: 401, errorBody: { error: "Private setup instructions" } }, "401"],
+  ])("projects %j as %s", (input, expected) => {
+    expect(projectProviderError(input).errorCode).toBe(expected);
+  });
+
+  it.each(["ERR_BAD_REQUEST", "ERR_BAD_RESPONSE"])(
+    "keeps a gateway label over generic SDK code %s",
+    (code) => {
+      const errorBody = { error: "no_service", message: "verbose instructions ".repeat(300) };
+      const projected = projectProviderError({ status: 401, code, errorBody });
+      expect(projected.errorCode).toBe("gateway_credential_missing");
+      expect(projected.errorBody).toContain("[truncated]");
+    },
+  );
+  it("retains only a compatible gateway label in a message-only response before clipping", () => {
+    const body = { message: "setup instructions ".repeat(250), error: "credential_not_found" };
+    const json = JSON.stringify(body);
+    for (const prefix of [
+      "",
+      "401 ",
+      "HTTP 403: ",
+      "Anthropic API error (401): ",
+      "Example Service API error HTTP 401: ",
+      "Example Service API error 403: ",
+    ]) {
+      const projected = projectProviderError(new Error(prefix + json));
+      expect(projected.errorMessage).toContain("[truncated]");
+      expect(projected.errorCode).toBe("gateway_credential_missing");
+    }
+    const message = "401 " + json;
+    for (const fields of [
+      { message: "unrelated prose " + json },
+      { message: "HTTP 503: " + json },
+      { message: "Example Service API error HTTP 503: " + json },
+      { message, status: 503 },
+      { message, code: "invalid_api_key" },
+      { message, errorBody: { error: { code: "invalid_api_key" } } },
+      { message: JSON.stringify({ ...body, code: "invalid_api_key" }) },
+      { message: json.slice(0, -1) },
+    ]) {
+      expect(projectProviderError(fields).errorCode).not.toBe("gateway_credential_missing");
+    }
+  });
+
   const malformed = "[Malformed diagnostic JSON redacted]";
   const projectBody = (body: unknown) => projectProviderError({ status: 500, body });
   const serialize = (error: unknown) => JSON.stringify(projectProviderError(error));

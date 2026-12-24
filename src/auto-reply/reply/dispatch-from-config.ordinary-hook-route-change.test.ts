@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import {
@@ -34,7 +34,7 @@ it.each(["runtime-loader", "before-dispatch"] as const)(
     let phase = "first";
     const beforeEffects: SessionKeys[] = [];
     const replyEffects: [...SessionKeys, string | undefined][] = [];
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createRouteChangeBarrier();
     const harness = await createHookHarness({
       label: `ordinary-hook-${checkpoint}`,
@@ -91,11 +91,7 @@ it.each(["runtime-loader", "before-dispatch"] as const)(
       () => undefined,
       (error: unknown) => error,
     );
-    await awaitGateBeforeSettlement(
-      entered.promise,
-      first,
-      `Dispatch completed before the ${checkpoint} barrier`,
-    );
+    await entered.waitBefore(first, `Dispatch completed before the ${checkpoint} barrier`);
     current = workBinding;
     release.resolve();
     expect.soft(await first).toMatchObject({ code: "SESSION_WORK_START_CHANGED" });
@@ -134,7 +130,7 @@ it.each(["ordinary", "registered-command", "stable-plugin-command"] as const)(
     const inboundClaim = vi.fn(async () => ({ handled: true }));
     const preparations: (string | undefined)[] = [];
     const claims: SessionKeys[] = [];
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createRouteChangeBarrier();
     const harness = await createHookHarness({
       label: `ordinary-hook-between-handlers-${input}`,
@@ -189,8 +185,7 @@ it.each(["ordinary", "registered-command", "stable-plugin-command"] as const)(
       () => undefined,
       (error: unknown) => error,
     );
-    await awaitGateBeforeSettlement(
-      entered.promise,
+    await entered.waitBefore(
       first,
       "Dispatch completed before the first registered handler barrier",
     );

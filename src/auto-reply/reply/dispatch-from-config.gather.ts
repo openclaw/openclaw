@@ -46,6 +46,7 @@ import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { FinalizedRuntimeMsgContext as FinalizedMsgContext } from "../templating.js";
 import { normalizeVerboseLevel } from "../thinking.js";
+import { throwIfDispatchInterrupted } from "./dispatch-from-config.abort.js";
 import {
   resolveBoundAcpDispatchRuntimeOwner,
   resolveBoundAcpDispatchSessionKey,
@@ -187,6 +188,7 @@ export async function gatherDispatchRequest(
     const reason = aborted ? "reply_operation_aborted" : refusal.code;
     noteDispatchProcessedOutcome({ outcome, reason });
     messageAuditTerminal?.note(outcome, { reason });
+    throwIfDispatchInterrupted(params.replyOptions?.abortSignal?.reason);
     return {
       status: "complete" as const,
       result: { queuedFinal, counts: dispatcher.getQueuedCounts() },
@@ -303,6 +305,7 @@ export async function gatherDispatchRequest(
   };
   const finishReplyOperationAborted = () => {
     recordProcessed("skipped", { reason: "reply_operation_aborted" });
+    throwIfDispatchInterrupted(params.replyOptions?.abortSignal?.reason);
     return {
       status: "complete" as const,
       result: {

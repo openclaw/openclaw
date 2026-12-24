@@ -127,7 +127,8 @@ it.each([
   { buildId: "stale-build", protocol: PROTOCOL_VERSION },
   { buildId: "stale-build", protocol: PROTOCOL_VERSION + 1 },
   { buildId: "stale-build", protocol: PROTOCOL_VERSION - 1 },
-])("rejects $protocol / $buildId", async ({ buildId, protocol }) => {
+  { buildId: "stale-build", protocol: PROTOCOL_VERSION, credentials: false },
+])("rejects $protocol / $buildId", async ({ buildId, protocol, credentials = true }) => {
   const connectionWork = new GatewayConnectionWork();
   const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await withDeadline(once(wss, "listening"), "listen");
@@ -192,8 +193,7 @@ it.each([
           client: { ...client, ...(buildId ? { buildId } : {}) },
           role: "operator",
           caps: [],
-          auth: { token: "test-token" },
-          device,
+          ...(credentials ? { auth: { token: "test-token" }, device } : {}),
         }),
       ),
     );

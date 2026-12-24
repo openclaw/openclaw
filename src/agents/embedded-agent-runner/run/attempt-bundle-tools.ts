@@ -1,7 +1,7 @@
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../../../plugins/plugin-registry.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
-import { isExactToolGrant } from "../../../shared/tool-grant.js";
+import { readToolGrant, isExactToolGrant } from "../../../shared/tool-grant.js";
 import { isDeliverableMessageChannel } from "../../../utils/message-channel-normalize.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createBundleLspToolRuntime } from "../../agent-bundle-lsp-runtime.js";
@@ -24,12 +24,8 @@ import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
 import { normalizeAgentRuntimeTools } from "../../runtime-plan/tools.js";
-import { createRuntimeToolMatcher } from "../../tool-policy-match.js";
-import {
-  attachToolAllowlistIntersection,
-  readToolAllowlistIntersection,
-  replaceWithEffectiveToolAllowlist,
-} from "../../tool-policy.js";
+import { createRuntimeToolMatcher, intersectRuntimeToolGrants } from "../../tool-policy-match.js";
+import { replaceWithEffectiveToolAllowlist } from "../../tool-policy.js";
 import { filterRuntimeCompatibleTools } from "../../tool-schema-projection.js";
 import {
   withRuntimeToolSchemaQuarantine,
@@ -39,8 +35,8 @@ import { captureFinalEffectiveCronCreatorToolAllowlist } from "../../tools/cron-
 import { applyFinalEffectiveToolPolicy } from "../effective-tool-policy.js";
 import { log } from "../logger.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
-import { applyEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan.js";
 import {
+  applyEmbeddedToolGrant,
   shouldCreateBundleLspRuntimeForGrant,
   shouldCreateBundleMcpRuntimeForGrant,
 } from "./attempt-tool-grant.js";
@@ -61,7 +57,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   const {
     cronCreatorToolAllowlist,
     cronCreatorToolAllowlistCaptureRef,
-    effectiveToolsAllow,
+    effectiveToolsAllow: runtimeAllow,
     fixedListing,
     inheritedToolAllowlist,
     childToolPolicyCapture,
@@ -108,6 +104,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     runtimeCapabilityProfile.policy.globalPolicy?.deny?.some((name) => name.trim() === "*") !==
       true;
   const participationCeiling = readRunOperatorAuthority(params.attempt)?.participationCeiling;
+  const effectiveToolsAllow = params.attempt.exactToolGrant ?? runtimeAllow;
   let clientTools = auxiliaryToolsEnabled ? params.attempt.clientTools : undefined;
   if (clientTools && effectiveToolsAllow) {
     const matchesRuntime = createRuntimeToolMatcher(effectiveToolsAllow);
@@ -120,19 +117,11 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   }
   const participationAllow =
     participationCeiling && participationToolPolicy(participationCeiling).allow;
-  const bundleToolsAllow = participationAllow
-    ? attachToolAllowlistIntersection(
-        [...participationAllow],
-        [
-          ...readToolAllowlistIntersection(participationAllow)!,
-          ...(params.attempt.toolsAllow
-            ? (readToolAllowlistIntersection(params.attempt.toolsAllow) ?? [
-                params.attempt.toolsAllow,
-              ])
-            : []),
-        ],
-      )
-    : params.attempt.toolsAllow;
+  const runGrant = readToolGrant(params.attempt);
+  const bundleToolsAllow =
+    participationAllow && runGrant
+      ? intersectRuntimeToolGrants(runGrant, participationAllow)
+      : (runGrant ?? participationAllow);
   const bundleRuntimeAllow = fixedListing ? undefined : bundleToolsAllow;
   const bundleLspAllow = fixedListing ? participationAllow || undefined : bundleToolsAllow;
   const bundleMetadataSnapshot = params.setup.getCurrentAttemptPluginMetadataSnapshot();
@@ -246,7 +235,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       : undefined;
     phases.mark("attempt.bundle-tools.policy");
     const applyRuntimeAllowlist = (bundleTools: typeof toolsRaw) =>
-      applyEmbeddedAttemptToolsAllow(bundleTools, effectiveToolsAllow, {
+      applyEmbeddedToolGrant(bundleTools, effectiveToolsAllow, {
         toolMeta: (tool) => getPluginToolMeta(tool),
       });
     const applyBundlePolicy = (bundledTools: typeof toolsRaw, listing = false) =>
@@ -310,7 +299,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       if (childToolPolicyCapture?.refresh || inheritedToolAllowlist?.length) {
         const finalTools = [
           ...executable,
-          ...applyEmbeddedAttemptToolsAllow(
+          ...applyEmbeddedToolGrant(
             toolsEnabled ? additionalInheritedToolNamesRef.map((name) => ({ name })) : [],
             effectiveToolsAllow,
           ),

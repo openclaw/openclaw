@@ -9,9 +9,11 @@ import type {
   StreamApprovalProposal,
 } from "../../../packages/gateway-protocol/src/schema/approvals.js";
 import type { ExecApprovalCommandSpan } from "../../../src/infra/exec-approvals-core.ts";
+import { beginControlUiInteraction, classifyControlUiErrorOutcome } from "./interaction-timing.ts";
 
 export type ExecApprovalRequestPayload = {
   command: string;
+  acceptsNote?: boolean;
   turnActor?: ApprovalTurnActor;
   warningText?: string | null;
   streamProposal?: StreamApprovalProposal;
@@ -211,6 +213,7 @@ function parseApprovalRequested(
           request: {
             ...source,
             command,
+            ...(request.acceptsNote === true ? { acceptsNote: true } : {}),
             warningText: readStringValue(request.warningText) ?? null,
             streamProposal: parseStreamProposal(request.streamProposal),
             cwd: readStringValue(request.cwd) ?? null,
@@ -297,12 +300,26 @@ export async function resolveApprovalRequest(
   client: NonNullable<ExecApprovalPromptState["client"]>,
   approval: ExecApprovalRequest,
   decision: ExecApprovalDecision,
+  note?: string,
 ): Promise<void> {
-  await client.request("approval.resolve", {
-    id: approval.id,
-    kind: approval.kind,
-    decision,
-  });
+  const approvalTiming = beginControlUiInteraction("approval_resolve");
+  try {
+    await client.request("approval.resolve", {
+      id: approval.id,
+      kind: approval.kind,
+      decision,
+      ...(note ? { note } : {}),
+    });
+    approvalTiming?.finish("ok");
+  } catch (err) {
+    const outcome = classifyControlUiErrorOutcome(err);
+    if (outcome) {
+      approvalTiming?.finish(outcome);
+    } else {
+      approvalTiming?.cancel();
+    }
+    throw err;
+  }
 }
 
 export async function loadSystemAgentApprovalEvidence(

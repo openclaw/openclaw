@@ -48,7 +48,10 @@ describe("read-only SQLite transcript statistics", () => {
 
     const compressedBytes = Buffer.byteLength(compressedJson);
     const identityBytes = Buffer.byteLength(identityJson);
-    const result = readOnlySqliteDbStats({ agentId: "main", storePath: sqlitePath, sqlitePath });
+    const result = readOnlySqliteDbStats(
+      { agentId: "main", storePath: sqlitePath, sqlitePath },
+      "quick",
+    );
     expect(result).toMatchObject({
       ok: true,
       stats: {
