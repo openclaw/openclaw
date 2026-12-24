@@ -8,6 +8,7 @@ import {
   applyAnthropicPayloadPolicyToParams,
   resolveAnthropicFastMode,
   composeProviderStreamWrappers,
+  createAnthropicHostedWebSearchWrapper,
   createAnthropicThinkingPrefillPayloadWrapper,
   createPayloadPatchStreamWrapper,
   isAnthropicOAuthApiKey,
@@ -23,6 +24,7 @@ import {
   supportsAnthropicPriorityTier,
   type AnthropicServiceTier,
 } from "./fast-mode-policy.js";
+import { resolveNativeWebSearch } from "./native-web-search-policy.js";
 
 const log = createSubsystemLogger("anthropic-stream");
 
@@ -271,5 +273,15 @@ export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): S
           )
       : undefined,
   );
-  return createAnthropicThinkingPrefillWrapper(wrapped);
+  return createAnthropicHostedWebSearchWrapper(
+    createAnthropicThinkingPrefillWrapper(wrapped),
+    ctx.nativeWebSearchAllowedByToolPolicy,
+    ({ model }) =>
+      resolveNativeWebSearch({
+        config: ctx.config,
+        provider: model.provider,
+        api: ctx.sourceApi ?? model.api,
+        baseUrl: model.baseUrl,
+      }),
+  );
 }

@@ -1,3 +1,4 @@
+import { parseBoolean } from "@openclaw/normalization-core/boolean-coercion";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import pMap from "p-map";
 import { Type } from "typebox";
@@ -14,7 +15,11 @@ import {
 import { classifySessionKeyShape, isIncognitoSessionKey } from "../../routing/session-key.js";
 import { getSessionStateVersions } from "../../sessions/session-state-events.js";
 import { largestFittingValue } from "../../shared/largest-fitting-value.js";
-import { sessionToolListPages } from "../../shared/session-tool-list-page.js";
+import {
+  type SessionToolInventoryPage,
+  sessionToolInventoryPages,
+  sessionToolListPages,
+} from "../../shared/session-tool-list-page.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
 import { requesterProfileSchema, stringEnum } from "../schema/typebox.js";
 import {
@@ -89,6 +94,7 @@ const SessionsListToolSchema = Type.Object({
 
 const SessionsListOutputSchema = Type.Object(
   {
+    batchInventory: Type.Optional(Type.Literal(true)),
     count: Type.Number(),
     sessions: Type.Array(SessionListRowSchema),
     hasMore: Type.Boolean(),
@@ -126,6 +132,8 @@ function projectInventoryActor(actor: NonNullable<SessionListRow["createdActor"]
 }
 
 export function createSessionsListTool(opts?: {
+  compact?: (page: unknown) => boolean;
+  inventoryScan?: (offset: number, fullInventory: boolean, archived: boolean | "all") => unknown;
   agentSessionKey?: string;
   sessionReadAgentOnly?: boolean;
   excludeSessionKey?: string;
@@ -193,7 +201,7 @@ export function createSessionsListTool(opts?: {
         ? requesterAgentId
         : readToolStringParam(params, "agentId");
       const search = readToolStringParam(params, "search");
-      const archived = params.archived === "all" ? "all" : params.archived === true;
+      const archived = params.archived === "all" ? "all" : parseBoolean(params.archived) === true;
       const profileParams = opts?.sessionReadAgentOnly ? {} : params;
       const relationship = readToolStringParam(profileParams, "relationship", {
         required: profileParams.relationship !== undefined,
@@ -267,13 +275,34 @@ export function createSessionsListTool(opts?: {
         kind: ReturnType<typeof classifySessionListKind>;
       }> = [];
       const seenSessions = new Set<string>();
+      const fullInventory =
+        agentId === requesterAgentId &&
+        params.excludeSubagents === true &&
+        !allowedKinds &&
+        !activeMinutes &&
+        params.activeOnly !== true &&
+        !search &&
+        !label &&
+        !relationship &&
+        !ownerId &&
+        !creatorId &&
+        !projectId &&
+        !workspaceDir &&
+        typeof params.group !== "string" &&
+        typeof params.pinned !== "boolean" &&
+        typeof params.hasBoard !== "boolean";
+      const scan = opts?.inventoryScan?.(initialOffset, fullInventory, archived);
+      const inventory: SessionToolInventoryPage | undefined =
+        scan && typeof scan === "object" ? { scan, pending: [] } : undefined;
+      let unstable = false;
       const outputLimit = Math.min(limit ?? 100, 200);
       const splitFirstPage = requireSessionReadOwner && Boolean(search) && outputLimit < 200;
       let offset = initialOffset;
       let nextOffset: number | undefined;
       for (let pageIndex = 0; sessions.length < outputLimit; pageIndex += 1) {
-        const pageSize =
-          splitFirstPage && pageIndex < 2
+        const pageSize = inventory
+          ? outputLimit
+          : splitFirstPage && pageIndex < 2
             ? pageIndex === 0
               ? outputLimit
               : 200 - outputLimit
@@ -305,6 +334,11 @@ export function createSessionsListTool(opts?: {
         if (search) {
           sessionToolListPages.add(pageParams);
         }
+        if (inventory) {
+          inventory.verify = undefined;
+          inventory.accept = undefined;
+          sessionToolInventoryPages.set(pageParams, inventory);
+        }
         const page = await gatewayCall<{
           sessions?: GatewaySessionListRow[];
           hasMore?: boolean;
@@ -314,6 +348,9 @@ export function createSessionsListTool(opts?: {
           ...(signal ? { signal } : {}),
           params: pageParams,
         });
+        if (inventory && !inventory.accept) {
+          unstable = true;
+        }
         const pageSessions = Array.isArray(page?.sessions) ? page.sessions : [];
         if (pageSessions.length > pageSize) {
           throw new Error(`sessions.list returned more than the requested ${pageSize}-row page`);
@@ -356,6 +393,7 @@ export function createSessionsListTool(opts?: {
           }
           const identity = JSON.stringify([resolvedAgentId, key, readStringValue(entry.sessionId)]);
           if (seenSessions.has(identity)) {
+            unstable = true;
             continue;
           }
           seenSessions.add(identity);
@@ -646,7 +684,13 @@ export function createSessionsListTool(opts?: {
         const retained = rows.flatMap((row, index) =>
           unavailableRows.has(row) || !visible[index]
             ? []
-            : [{ row, offset: sessions[index]!.offset }],
+            : [
+                {
+                  row,
+                  offset: sessions[index]!.offset,
+                  createdAt: sessions[index]!.entry.createdAt,
+                },
+              ],
         );
         const retainedRows = retained.map(({ row }) => row);
         let enrichmentOmitted = false;
@@ -676,6 +720,32 @@ export function createSessionsListTool(opts?: {
         const fits = (count: number) => fitsText(JSON.stringify(resultFor(count)));
         let count = retainedRows.length;
         let result = resultFor(count);
+        if (
+          opts?.compact?.({
+            ...result,
+            sessions: retained.map(({ row, createdAt }) => ({
+              key: row.key,
+              label: row.label,
+              displayName: row.displayName,
+              archived: row.archived,
+              updatedAt: row.updatedAt,
+              createdAt,
+            })),
+            listOffset: initialOffset,
+            unstable:
+              unstable ||
+              retainedRows.length !== rows.length ||
+              (inventory !== undefined && nextOffset === undefined && !inventory.verify?.()),
+            archived,
+            fullInventory,
+          })
+        ) {
+          if (nextOffset !== undefined) {
+            inventory?.accept?.(nextOffset);
+          }
+          const page = { ...result, sessions: [], batchInventory: true as const };
+          return textResult(JSON.stringify(page), page);
+        }
         let text = JSON.stringify(result);
         if (fitsText(text)) {
           return textResult(text, result);

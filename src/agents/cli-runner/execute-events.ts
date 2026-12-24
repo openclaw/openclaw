@@ -39,6 +39,7 @@ import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { resolveCliToolTerminalReason } from "../run-termination.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { isToolResultError } from "../tool-result-error.js";
+import { settleRecreatedNotice } from "../worktrees/recreated-notice.js";
 import { cliAssistantItemId } from "./assistant-identity.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
 import { normalizeCliToolName } from "./tool-policy.js";
@@ -96,6 +97,7 @@ export function createCliEventHandlers(params: {
       return;
     }
     signaledPhases.add(phase);
+    settleRecreatedNotice(runParams.sessionKey, runParams);
     runParams.onExecutionPhase?.({
       phase,
       provider: runParams.provider,

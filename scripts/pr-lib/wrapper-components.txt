@@ -176,6 +176,7 @@ packages/openclaw-id-protocol/src/statements/validate.ts
 packages/openclaw-id-protocol/src/v2/generation.ts
 packages/openclaw-id-protocol/src/version.ts
 packages/plugin-package-contract/package.json
+packages/plugin-package-contract/src/capabilities.ts
 packages/plugin-package-contract/src/categories.ts
 packages/plugin-package-contract/src/index.ts
 packages/plugin-package-contract/src/recommended-prompts.ts
@@ -213,6 +214,7 @@ packages/worker-runtime/src/worker-task-pool-core.ts
 packages/worker-runtime/src/worker-task-pool-owned.ts
 packages/worker-runtime/src/worker-task-pool-resources.ts
 packages/worker-runtime/src/worker-task-pool-retirement.ts
+packages/worker-runtime/src/worker-task-pool-stall.ts
 packages/worker-runtime/src/worker-task-pool-worker.ts
 packages/worker-runtime/src/worker-task-server.ts
 packages/worker-runtime/src/worker.ts
@@ -2242,6 +2244,7 @@ src/shared/run-failure-notice.ts
 src/shared/sandbox-workspace-paths.ts
 src/shared/search-case.ts
 src/shared/settle-within.ts
+src/shared/shell-quote.ts
 src/shared/store-writer-acquisitions.ts
 src/shared/store-writer-queue.ts
 src/shared/subagent-completion.ts
@@ -2812,12 +2815,16 @@ packages/ai/src/providers/openai-responses-terminal-usage.ts
 packages/ai/src/providers/simple-options.ts
 packages/ai/src/providers/tool-result-text.ts
 packages/ai/src/providers/transform-messages.ts
+packages/ai/src/providers/web-citation-link.ts
 packages/ai/src/replay-turn-classification.ts
 packages/ai/src/session-resources.ts
 packages/ai/src/stream.ts
 packages/ai/src/tool-arguments-replay.ts
 packages/ai/src/transcript-transform.ts
+packages/ai/src/transports/anthropic-endpoint.ts
+packages/ai/src/transports/anthropic-messages-api.ts
 packages/ai/src/transports/anthropic-prewarm.ts
+packages/ai/src/transports/anthropic-search-replay.ts
 packages/ai/src/transports/host-policy.ts
 packages/ai/src/transports/json-unsafe-integers.ts
 packages/ai/src/transports/model-request-body.ts
@@ -2831,6 +2838,7 @@ packages/ai/src/transports/openai-responses-endpoint.ts
 packages/ai/src/transports/openai-responses-payload-policy.ts
 packages/ai/src/transports/openai-responses-service-tier.ts
 packages/ai/src/transports/openai-responses-stream-errors.ts
+packages/ai/src/transports/provider-replay-context.ts
 packages/ai/src/transports/transport-stream-shared.ts
 packages/ai/src/types.ts
 packages/ai/src/utils/compaction-threshold.ts
@@ -3058,6 +3066,7 @@ src/config/sessions/session-transcript-report-policy.ts
 src/config/sessions/session-transcript-replay.types.ts
 src/config/sessions/session-transcript-rewrite-effects.ts
 src/config/sessions/session-transcript-search-policy.ts
+src/config/sessions/session-transcript-search-sqlite.ts
 src/config/sessions/session-transcript-search-tokens.ts
 src/config/sessions/session-transcript-turn-state.ts
 src/config/sessions/session-window-created-at.ts
@@ -3097,6 +3106,7 @@ src/shared/automation-creation.ts
 src/shared/automation-saved-definition.ts
 src/shared/chat-content.ts
 src/shared/chat-envelope.ts
+src/shared/claude-cli-usage-limit.ts
 src/shared/failure-causes.ts
 src/shared/keyboard-shortcuts.generated.ts
 src/shared/keyboard-shortcuts.ts
@@ -3210,6 +3220,9 @@ src/tui/tui-history-full-text.ts
 packages/gateway-client/src/request-error.ts
 packages/gateway-client/src/protocol-request.ts
 packages/gateway-protocol/src/connect-error-details.ts
+packages/gateway-protocol/src/node-permissions.ts
+packages/gateway-protocol/src/node-presence.ts
+packages/gateway-protocol/src/schema/nodes.ts
 packages/gateway-protocol/src/startup-unavailable.ts
 src/agents/agent-bundle-mcp-manager-catalog.ts
 src/agents/agent-bundle-mcp-runtime-owner.ts

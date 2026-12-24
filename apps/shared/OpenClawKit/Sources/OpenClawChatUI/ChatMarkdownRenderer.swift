@@ -874,6 +874,9 @@ private struct ChatMarkdownDisclosureView: View {
                 typography: self.typography,
                 textColor: self.textColor)
                 #if os(iOS)
+                    .transformEnvironment(\.openClawChatFaviconHosts) { [isExpanded] hosts in
+                        if !isExpanded, hosts != nil { hosts = [] }
+                    }
                     .padding(.leading, self.contentInset)
                     .overlay(alignment: .leading) {
                         Rectangle()

@@ -14,6 +14,12 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.19" href="/releases/2026.12.19">
+    More reliable setup and updates, fixes for missing replies, and more model choices for chat.
+  </Card>
+  <Card title="v2026.12.18" href="/releases/2026.12.18">
+    Try Claude Opus 5.6 and Sonnet 5.6, ask a side question about a file while OpenClaw works, and review suggestions for recurring automations.
+  </Card>
   <Card title="v2026.12.17" href="/releases/2026.12.17">
     Patch fixes for interrupted chats, message delivery, updates and model settings.
   </Card>

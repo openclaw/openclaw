@@ -259,13 +259,11 @@ it.skipIf(process.platform === "win32")(
 );
 
 const runFile = promisify(execFile);
-const DOCTOR_HINT = "openclaw doctor --fix";
-
 // A placement row written by an older release keeps execution_mode worker-turn. The
-// runtime refuses it with a Doctor hint; Doctor moves it to remote-exec, and the next
-// turn behaves like a local session.
+// Gateway start moves it to remote-exec, so the next turn behaves like a local session
+// and Doctor has nothing left to change.
 it.skipIf(process.platform === "win32")(
-  "migrates a stored worker-turn placement with Doctor and then runs it like local",
+  "migrates a stored worker-turn placement at Gateway start and then runs it like local",
   async (context) => {
     const owner = createQaGatewayChild();
     const provider = scriptedProvider();
@@ -393,28 +391,6 @@ it.skipIf(process.platform === "win32")(
           }
         });
         await reconnect();
-        const refused = await send(paired, "paired-before");
-        expect(refused.status).not.toBe("ok");
-        expect(JSON.stringify(await visible(paired, "paired")) + JSON.stringify(refused)).toContain(
-          DOCTOR_HINT,
-        );
-        expect(provider.requests.filter((r) => r.id === "paired-before")).toEqual([]);
-
-        // Doctor migrates the unclaimed row; a second run changes nothing.
-        await gateway.restartAfterStateMutation(async ({ stateDir, runtimeEnv }) => {
-          const migrated = { mode: "remote-exec", claim: null, environment: "remote-exec" };
-          expect(modeOf(stateDir)).toEqual({
-            ...migrated,
-            mode: "worker-turn",
-            environment: "worker-turn",
-          });
-          await doctor(runtimeEnv);
-          expect(modeOf(stateDir)).toEqual(migrated);
-          await doctor(runtimeEnv);
-          expect(modeOf(stateDir)).toEqual(migrated);
-        });
-        await reconnect();
-
         expect((await send(local, "local-after")).status).toBe("ok");
         expect((await send(paired, "paired-after")).status).toBe("ok");
         const steps = (id: string) =>
@@ -425,6 +401,12 @@ it.skipIf(process.platform === "win32")(
           (await visible(local, "local")).slice(-2),
         );
         expect(await readFile(path.join(folder, "out.txt"), "utf8")).toBe("RUNNER-TOOL-OUT\n");
+        await gateway.restartAfterStateMutation(async ({ stateDir, runtimeEnv }) => {
+          const migrated = { mode: "remote-exec", claim: null, environment: "remote-exec" };
+          expect(modeOf(stateDir)).toEqual(migrated);
+          await doctor(runtimeEnv);
+          expect(modeOf(stateDir)).toEqual(migrated);
+        });
         expect(provider.errors).toEqual([]);
       },
       async () => {

@@ -28,6 +28,14 @@ const store = vi.hoisted(() => ({
 }));
 vi.mock("../server-methods/personal-profile-authorization.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server-methods/personal-profile-authorization.js")>()),
+  currentPersonalProfileClient: (opts: {
+    client: { connect: { scopes: string[] }; roleLowered?: boolean };
+  }) => {
+    if (opts.client.roleLowered) {
+      throw new Error("Personal profile requires current operator.admin permission.");
+    }
+    return opts.client;
+  },
   preparePersonalProfileAction: vi.fn(
     async (
       opts: {

@@ -17,7 +17,11 @@ import { listSessionPendingInputs } from "../config/sessions/session-pending-inp
 import { GatewayConnectionWork } from "../gateway/server-connection-work.js";
 import { prepareGatewayRunShutdown } from "../gateway/server-run-shutdown.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
-import { enqueueSystemEvent, peekSystemEventEntries } from "../infra/system-events.js";
+import {
+  consumeSelectedSystemEventEntries,
+  enqueueSystemEvent,
+  peekSystemEventEntries,
+} from "../infra/system-events.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
@@ -154,7 +158,7 @@ else if (args.includes('show')) {
   if (!value) { console.log('LoadState=not-found'); process.exitCode = 4; }
   else console.log('LoadState=loaded\\nActiveState=active\\nSubState=' +
     (value.state === 'running' ? 'running' : 'exited') + '\\nMainPID=' +
-    (value.state === 'running' ? '4321' : '0') + '\\nExecMainCode=1\\nExecMainStatus=' +
+    (value.state === 'running' ? process.ppid : '0') + '\\nExecMainCode=1\\nExecMainStatus=' +
     (value.exitCode || 0) + '\\nResult=' + (value.exitCode ? 'exit-code' : 'success'));
 } else process.exitCode = 1;
 `;
@@ -274,6 +278,54 @@ async function launch(
   assert.ok(result.details?.status === "running", JSON.stringify(result));
   assert.ok(result.details.sessionId);
   return { id: result.details.sessionId, content: result.content };
+}
+
+for (const [exitTick, expectedReads] of [
+  [2, 2],
+  [43, 5],
+] as const) {
+  void it(`notices a durable exit without a PID at tick ${exitTick} with ${expectedReads} status reads`, async (t) => {
+    await scenario(async (state) => {
+      let now = Math.floor(performance.now());
+      t.mock.method(performance, "now", () => now);
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      await initializeDurableProcesses();
+      const { id } = await launch(state, true);
+      const session = getSession(id)!;
+      let exited = false;
+      const read = t.mock.method(systemdDurableSupervisor, "read", async () =>
+        exited
+          ? ({
+              state: "exited",
+              exitCode: 0,
+              exitSignal: null,
+              reason: "exit",
+              result: "success",
+            } as const)
+          : ({ state: "running" } as const),
+      );
+      try {
+        for (let tick = 1; tick <= exitTick; tick++) {
+          exited = tick === exitTick;
+          now += 250;
+          t.mock.timers.tick(250);
+          await session.durable!.drain();
+          await nextTurn();
+        }
+        assert.equal(read.mock.callCount(), expectedReads);
+        await waitForExecSession(session);
+        assert.equal(session.exitCode, 0);
+        const wakes = peekSystemEventEntries(sessionKey).filter(
+          (event) => event.contextKey === `exec:${processSessionInstanceId(session)}`,
+        );
+        assert.equal(wakes.length, 1);
+        consumeSelectedSystemEventEntries(sessionKey, wakes);
+      } finally {
+        t.mock.timers.reset();
+        t.mock.restoreAll();
+      }
+    });
+  });
 }
 
 void it("observes durable completion outside the initiating request context", async (t) => {
@@ -917,7 +969,6 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
         await disposeDurableProcesses();
         assert.equal(hasExecYieldWake({ agentId: "main", sessionKey }), false);
         assert.deepEqual(await store.list(), []);
-        const { consumeSelectedSystemEventEntries } = await import("../infra/system-events.js");
         consumeSelectedSystemEventEntries(sessionKey, peekSystemEventEntries(sessionKey));
       } finally {
         suspended!.release("fixture complete");

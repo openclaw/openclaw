@@ -59,8 +59,13 @@ import { retainLinkFaviconCache } from "../link-favicon-cache.ts";
 import { splitChatConstruction, yieldChatTask } from "../yield-chat-task.ts";
 import { ChatConversationLoading } from "./chat-conversation-loading.tsx";
 import { ChatConversationMobile } from "./chat-conversation-presentation.ts";
-import { CHAT_HISTORY_BOUNDARY_HEIGHT_PX, ChatHistoryBoundary } from "./chat-history-boundary.tsx";
+import {
+  CHAT_CONTEXT_BOUNDARY_HEIGHT_PX,
+  CHAT_HISTORY_BOUNDARY_HEIGHT_PX,
+  ChatHistoryBoundary,
+} from "./chat-history-boundary.tsx";
 import { handoffRetiringChatHistoryAction } from "./chat-history-focus.ts";
+import { ChatErrorBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
 import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import {
@@ -190,11 +195,13 @@ export function ChatThread(input: ChatThreadInput) {
           return (
             <>
               {ready() ? (
-                <ChatThreadContent
-                  {...input}
-                  presented={isPresented()}
-                  projectAutomations={projectAutomations()}
-                />
+                <ChatErrorBoundary>
+                  <ChatThreadContent
+                    {...input}
+                    presented={isPresented()}
+                    projectAutomations={projectAutomations()}
+                  />
+                </ChatErrorBoundary>
               ) : (
                 <div
                   class={[
@@ -389,7 +396,7 @@ function ChatThreadContent(
         </Show>
       </Show>
       <Show when={localMessages() && !search().read().open}>
-        <div class="chat-history-boundary">
+        <div class="chat-history-boundary chat-history-boundary--context">
           <span class="chat-history-boundary__line" aria-hidden="true" />
           <button
             type="button"
@@ -416,7 +423,7 @@ function ChatThreadContent(
         ? CHAT_HISTORY_BOUNDARY_HEIGHT_PX
         : (input.historySupplement?.height ?? 0);
     const contextHeight =
-      localMessages() && !search().read().open ? CHAT_HISTORY_BOUNDARY_HEIGHT_PX : 0;
+      localMessages() && !search().read().open ? CHAT_CONTEXT_BOUNDARY_HEIGHT_PX : 0;
     return height + contextHeight === 0
       ? null
       : { content: headerContent, height: height + contextHeight };

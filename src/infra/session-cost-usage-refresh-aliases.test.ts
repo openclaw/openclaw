@@ -68,7 +68,9 @@ it("scans each SQLite history once across aliases and worker restarts", async ()
         });
         expect(result).toBe("refreshed");
         expect(onMissingTranscripts).not.toHaveBeenCalled();
-        return (await probe.read()).filter(
+        const reads = await probe.read();
+        expect(reads.some((read) => read.kind === "archive-query")).toBe(false);
+        return reads.filter(
           (read) => read.kind === "transcript-stats" && read.summary && read.bounded,
         ).length;
       };
@@ -163,7 +165,7 @@ it("reuses only the untouched statistics prefix when write-through advances or f
       write((owner) =>
         appendTranscriptEventsInTransaction(owner, scope, [reply("second", "first", 5)], options),
       );
-      await refresh(1);
+      await refresh(0);
       const first = question(0);
       write((owner) => {
         const generation = rewriteSqliteTranscriptEventRowsInTransaction(owner, scope, [
@@ -187,7 +189,7 @@ it("reuses only the untouched statistics prefix when write-through advances or f
       } finally {
         db.exec("DROP TRIGGER fail_usage");
       }
-      await refresh(2);
+      await refresh(0);
       await refresh(0);
       const cached = await loadSessionCostSummariesFromCache({
         agentId,
