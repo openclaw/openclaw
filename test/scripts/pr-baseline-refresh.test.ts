@@ -434,7 +434,7 @@ syncBuiltinESMExports();
       if (phase === "restore") {
         setup = `pr_git() {
         if [ "$1" = --literal-pathspecs ] && [ "$2" = restore ]; then
-          command git restore --source="$(jq -r .target .local/review-transition.json)" --staged --worktree -- docs/fix.md
+          command git restore --source="$(jq -r .target .local/review-transition.json)" --staged --worktree -- upstream.txt
           return 91
         fi
         command git "$@"
@@ -446,6 +446,9 @@ syncBuiltinESMExports();
       }`;
       }
       reject(f.refresh("", setup, env));
+      if (phase === "restore") {
+        expect(f.git("diff", "--cached", "--name-only")).toBe("upstream.txt");
+      }
       const journalPath = join(f.root, ".local/review-transition.json");
       const journal = JSON.parse(readFileSync(journalPath, "utf8"));
       expect(journal).toMatchObject({ source: f.source, mode: "prep" });
