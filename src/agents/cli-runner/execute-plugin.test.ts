@@ -356,6 +356,41 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
+  it("rechecks an old unconfirmed exit when only launch memory blocks a waiter", async () => {
+    vi.useFakeTimers();
+    setCapacity(64, 16);
+    const { context: owner } = await createExecution();
+    const [first] = await fillLiveSessions(owner);
+    assert(first);
+    const exit = vi
+      .spyOn(first.handle, "waitForExit")
+      .mockRejectedValue(new Error("not confirmed"));
+    first.handle.close("abort");
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(vi.getTimerCount()).toBe(0);
+    hostMemory.availableBytes.mockReturnValue(2 * 1024 ** 3);
+    const controller = new AbortController();
+    const { context } = await createExecution({ abortSignal: controller.signal });
+    context.params.trigger = "user";
+    const launched = vi.fn();
+    const pending = runTurn(context, launched, { liveSession: true }).catch(
+      (error: unknown) => error,
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(100);
+      expect(launched).not.toHaveBeenCalled();
+      exit.mockResolvedValue(undefined);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(launched).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      controller.abort();
+      exit.mockResolvedValue(undefined);
+      await pending;
+      await disposeAllCliLiveSessions();
+    }
+  });
+
   it("keeps a user queued for ordinary capacity below the extra process floor", async () => {
     vi.useFakeTimers();
     setCapacity(64, 16, "host");

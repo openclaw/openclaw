@@ -1141,18 +1141,19 @@ describe("runCliAgent spawn path", () => {
         skillsSnapshot: { prompt: "", skills: [{ name: "display" }] },
       });
     const first = turn("queued");
+    first.preparedBackend.backend.command = resolveTestNodeExecPath();
     first.preparedBackend.backend.liveSession = "claude-stdio";
     const controller = new AbortController();
     first.params.abortSignal = controller.signal;
     const submitted = vi.fn();
     first.executionTarget = {
       kind: "plugin",
-      execute: async function* () {
+      async *execute() {
         submitted();
         yield { type: "result", result: "unexpected" };
       },
     };
-    const pending = executePreparedCliRun(first).catch((error: unknown) => error);
+    const pending = executePreparedCliRun(first);
     try {
       await awaitGateBeforeSettlement(
         waiting.promise,
@@ -1171,7 +1172,7 @@ describe("runCliAgent spawn path", () => {
       expect(process.env[key]).toBeUndefined();
     } finally {
       controller.abort();
-      await pending;
+      await pending.catch(() => {});
     }
     expect(submitted).not.toHaveBeenCalled();
   });

@@ -170,7 +170,6 @@ function makeRoomForWaiters(eligible: typeof waiters): void {
     return;
   }
   if (unconfirmedExits.size > 0) {
-    scheduleExitRecheck();
     const demand = eligible.find((entry) => !entry.checkedDetached);
     if (demand) {
       demand.checkedDetached = true;
@@ -238,6 +237,7 @@ function admitWaitingStarts(): void {
     try {
       const result = tryReserveSlot(next.context, next.signal, next.foreground);
       if (result !== "reserved") {
+        scheduleExitRecheck();
         if (result === "capacity") {
           makeRoomForWaiters(eligible);
         }
