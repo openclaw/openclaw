@@ -37,6 +37,7 @@ import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import type { ExecApprovalFollowupOutcome } from "./bash-tools.exec-result.types.js";
 import {
@@ -297,6 +298,24 @@ describe("processGatewayAllowlist", () => {
       ...overrides,
     });
   }
+
+  it("uses the prepared Windows command on first explicit approval", async () => {
+    mockAllowlist({
+      segments: [{ raw: 'echo ok ""', argv: ["echo", "ok", ""], resolution: null }],
+    });
+    durableApprovalMock.mockReturnValue(false);
+    requiresApprovalMock.mockReturnValue(true);
+    approvalDecisionMock.mockResolvedValueOnce("allow-once");
+    const command = 'echo ok ""';
+    const rendered = '"echo" "ok" ""';
+    enforcedCommandMock.mockReturnValue({ ok: true, command: rendered });
+    const result = await withMockedPlatform("win32", () =>
+      runGatewayAllowlist({ command, ask: "on-miss", turnSourceChannel: "webchat" }),
+    );
+    expect(result.deniedResult).toBeUndefined();
+    expect(result.execCommandOverride).toBe(rendered);
+    expectAuthorization({ source: "explicit-approval" });
+  });
 
   function mockAllowlist(overrides: Partial<MockAllowlistResult> = {}) {
     allowlistMock.mockReturnValue({

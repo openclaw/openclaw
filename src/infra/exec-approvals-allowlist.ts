@@ -668,7 +668,7 @@ async function resolveSegmentAllowlistMatch(params: {
     : undefined;
   const delegate =
     isShellWrapperInvocation &&
-    (carrier || inlineCommand === null) &&
+    (carrier || inlineCommand === null || isWindowsPlatform(params.context.platform)) &&
     (remote
       ? shellIdentity
       : await canDelegateLocalShell(allowlistSegment, params.context.platform));
@@ -759,7 +759,12 @@ async function resolveSegmentAllowlistMatch(params: {
     shellScriptMatch && script ? { ...shellScriptMatch, resolvedPath: script.trustPath } : match;
   return {
     effectiveArgv,
-    inlineCommand: powerShellFileScriptArgv || opaquePosixShellWrapper ? null : inlineCommand,
+    inlineCommand:
+      powerShellFileScriptArgv ||
+      opaquePosixShellWrapper ||
+      (isWindowsPlatform(params.context.platform) && !delegate)
+        ? null
+        : inlineCommand,
     match: launchers ? match : null,
     matches: launchers && selected ? [...launchers, selected] : [],
   };

@@ -73,6 +73,27 @@ it("preserves script grants for physical installed Git for Windows shells", asyn
         allowlist: [rule],
       });
       expect(result.allowlistSatisfied, shell).toBe(allowed);
+      const inline = [shells[0]!, script, "", "report", " ", ""]
+        .map((token) => `"${token}"`)
+        .join(" ");
+      const outerArgv = [shell, "-c", inline];
+      const outer = { ...segments[0]!, argv: outerArgv, raw: outerArgv.join(" ") };
+      const outerRule = {
+        pattern: shell,
+        source: "allow-always" as const,
+        argPattern: buildCwdBoundHashedArgPattern(outerArgv, root, "win32"),
+      };
+      for (const [allowlist, expected] of [
+        [[rule], allowed],
+        [[outerRule], true],
+      ] as const) {
+        const nested = await evaluateExecAllowlist({
+          ...context,
+          analysis: { ok: true, segments: [outer] },
+          allowlist: [...allowlist],
+        });
+        expect(nested.allowlistSatisfied, `${shell} inline`).toBe(expected);
+      }
       if (allowed) {
         for (const changed of [
           [shell, script, "report"],

@@ -519,6 +519,8 @@ export async function processGatewayAllowlist(
         })
       : undefined;
   const boundApprovedCommand = reviewedCommand?.ok ? reviewedCommand.command : undefined;
+  const humanApprovedCommand =
+    boundApprovedCommand ?? (process.platform === "win32" ? plannedCommand : enforcedCommand);
   const approvedEnforcedCommand = boundApprovedCommand ?? autoReviewEnforcedCommand;
   const unpinnedEligibility =
     autoReviewEnforcedCommand !== undefined
@@ -714,7 +716,7 @@ export async function processGatewayAllowlist(
       return denyHeadlessApproval();
     }
 
-    bindApprovalExecution(boundApprovedCommand ?? enforcedCommand);
+    bindApprovalExecution(humanApprovedCommand);
     const registerGatewayApproval = async (approvalId: string) =>
       await registerExecApprovalRequestForHostOrThrow({
         approvalTransport: params.approvalTransport,
@@ -906,7 +908,7 @@ export async function processGatewayAllowlist(
             : enforcement(
                 decision === null && fallbackSecurity === "allowlist"
                   ? fallbackEnforcedCommand
-                  : (boundApprovedCommand ?? enforcedCommand),
+                  : humanApprovedCommand,
               ),
       };
     };
