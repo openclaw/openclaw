@@ -11,7 +11,7 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agentId: string) {
   const manager = attempt.sessionManager;
-  if (!manager || attempt.sessionPersistence !== "detached" || attempt.compactionForbidden) {
+  if (!manager || attempt.sessionPersistence !== "detached" || attempt.freshMemoryFlushPrompt) {
     return undefined;
   }
   const entries = manager[sessionManagerReadTranscriptBranch]();

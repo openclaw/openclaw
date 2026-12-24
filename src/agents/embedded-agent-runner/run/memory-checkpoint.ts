@@ -9,6 +9,8 @@ export type MemoryCheckpointContext = {
   authProfileId?: string;
   authProfileIdSource: "auto" | "user";
   contextTokenBudget: number;
+  sessionUserProfileId?: string;
+  reusePrompt?: boolean;
   signal?: AbortSignal;
 };
 
@@ -28,18 +30,19 @@ export function buildAttemptMemoryCheckpoint(
     sessionId: string;
     provider: string;
     modelId: string;
+    sessionUserProfileId?: string;
     abortSignal?: AbortSignal;
     runtimePlan?: Pick<AgentRuntimePlan, "auth">;
   },
   contextTokenBudget: number,
   attemptSignal?: AbortSignal,
-): (() => Promise<string>) | undefined {
+): ((reusePrompt?: boolean) => Promise<string>) | undefined {
   const checkpoint = attempt.beforeRecoveryCompaction;
   if (!checkpoint) {
     return undefined;
   }
   const forwardedAuthProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
-  return async () =>
+  return async (reusePrompt) =>
     await checkpoint({
       sessionId: attempt.sessionId,
       provider: attempt.provider,
@@ -47,6 +50,10 @@ export function buildAttemptMemoryCheckpoint(
       ...(forwardedAuthProfileId ? { authProfileId: forwardedAuthProfileId } : {}),
       authProfileIdSource: attempt.runtimePlan?.auth.forwardedAuthProfileSource ?? "auto",
       contextTokenBudget,
+      ...(attempt.sessionUserProfileId
+        ? { sessionUserProfileId: attempt.sessionUserProfileId }
+        : {}),
+      ...(reusePrompt ? { reusePrompt } : {}),
       ...((attemptSignal ?? attempt.abortSignal)
         ? { signal: attemptSignal ?? attempt.abortSignal }
         : {}),

@@ -64,9 +64,12 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
     authProfileId?: string;
     authProfileIdSource: "auto" | "user";
     contextTokenBudget: number;
+    sessionUserProfileId?: string;
+    reusePrompt?: boolean;
     signal?: AbortSignal;
   }) => Promise<string>;
   disableCompactionRecovery?: true;
+  freshMemoryFlushPrompt?: true;
   onMemoryFlushModelProgress?: () => void;
   joinObservation?: ReplyMessageJoinObservation;
   resolvedModelSelection?: ResolvedRunEntryModelSelection;

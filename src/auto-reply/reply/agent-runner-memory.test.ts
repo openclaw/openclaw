@@ -446,6 +446,30 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
+  it.each([
+    { reusePrompt: true, outcome: "completed" },
+    { reusePrompt: false, outcome: "failed" },
+  ])(
+    "retries an overflowing flush only when it reused the session prompt ($reusePrompt)",
+    async ({ reusePrompt, outcome }) => {
+      const storePath = path.join(rootDir, "sessions.json");
+      const sessionEntry = createFlushSessionEntry();
+      await writeTestSessionStore(storePath, "main", sessionEntry);
+      runEmbeddedAgentMock.mockRejectedValueOnce(
+        new Error("This model's maximum context length is 32768 tokens."),
+      );
+      const result = await runDefaultMemoryFlush(sessionEntry, {
+        storePath,
+        recoveryContextTokenBudget: 32_768,
+        reusePrompt,
+      });
+      expect(result.outcome).toBe(outcome);
+      expect(
+        runEmbeddedAgentMock.mock.calls.map(([params]) => params.freshMemoryFlushPrompt),
+      ).toEqual(reusePrompt ? [undefined, true] : [true]);
+    },
+  );
+
   it("restores the running phase when the flush ends", async () => {
     const storePath = path.join(rootDir, "sessions.json");
     const sessionEntry = createFlushSessionEntry({ totalTokens: 20_000 });

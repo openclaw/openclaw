@@ -29,8 +29,10 @@ it.each([
   "scheduled-personal-plugin",
   "scheduled-unprofiled-write-only",
   "scheduled-different-profile",
+  "threshold",
   "overflow",
   "different-model",
+  "hosted-search",
   "rate-limited",
 ] as const)(
   "selects the cache-eligible prefix without widening the %s flush",
@@ -44,7 +46,7 @@ it.each([
       await bindSessionMcpRuntimeTestScheduler();
       const model = "flush-wire-model";
       const provider = "openai";
-      const api = "openai-completions";
+      const api = arm === "hosted-search" ? "openai-responses" : "openai-completions";
       const pluginId = "flush-proof";
       const relativePath = "memory/note.md";
       const destination = state.path("receipt");
@@ -98,6 +100,9 @@ it.each([
       if (codeMode) {
         config.tools!.codeMode = true;
       }
+      if (arm === "hosted-search") {
+        config.tools!.allow = undefined;
+      }
       if (arm !== "overflow") {
         delete config.tools!.toolSearch;
       }
@@ -124,7 +129,7 @@ it.each([
       await upsertSessionEntryCore(target, entry);
       const host = getAiTransportHost();
       const requests: Array<{
-        tools: Array<{ function: { name: string } }>;
+        tools: Array<{ type: string; function: { name: string } }>;
         messages: Array<{ role: string; content: unknown }>;
         prompt_cache_key?: string;
       }> = [];
@@ -197,7 +202,10 @@ it.each([
         model,
         operatorProfileId: "wire-operator",
         sessionUserProfileId:
-          pluginPlan || arm === "scheduled-different-profile" || arm === "overflow"
+          pluginPlan ||
+          arm === "scheduled-different-profile" ||
+          arm === "threshold" ||
+          arm === "overflow"
             ? "wire-session-user"
             : undefined,
         thinkLevel: "off" as const,
@@ -256,7 +264,9 @@ it.each([
         } else {
           const result = await runMemoryFlushIfNeeded({
             cfg: config,
-            ...(arm === "overflow" ? { recoveryContextTokenBudget: 64_000 } : {}),
+            ...(arm === "overflow" || arm === "threshold" || arm === "hosted-search"
+              ? { recoveryContextTokenBudget: 64_000, reusePrompt: arm !== "overflow" }
+              : {}),
             defaultModel: provider + "/" + model,
             sessionEntry: entry,
             sessionStore: { [sessionKey]: entry },
@@ -282,6 +292,11 @@ it.each([
           return;
         }
         assert.isDefined(flush, "expected a first memory-flush provider request");
+        if (arm === "hosted-search") {
+          expect(source!.tools.some((tool) => tool.type === "web_search")).toBe(true);
+          expect(flush.tools).toEqual(source!.tools);
+          return;
+        }
         expect(source!.messages.some((m) => m.role === "tool")).toBe(true);
         const sourceToolNames = source!.tools.map((tool) => tool.function.name);
         if (codeMode) {

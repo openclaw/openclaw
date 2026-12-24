@@ -729,6 +729,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       attempt.toolOverrides?.webSearch !== false &&
       (!attempt.toolExecutionAllow ||
         attempt.sessionForkRequest !== undefined ||
+        attempt.memoryFlushPin !== undefined ||
         isToolExecutionAllowed(attempt.toolExecutionAllow, "web_search")),
     runtimeToolAllowlist:
       attempt.exactToolGrant && !createExactToolMatcher(attempt.exactToolGrant)("web_search")

@@ -360,6 +360,7 @@ export {
 
 export type EmbeddedAgentParams = Pick<
   RunEmbeddedAgentInternalParams,
+  | "beforeRecoveryCompaction"
   | "currentInboundContext"
   | "onDeferredLifecycleOwner"
   | "onCompactionAccounting"
