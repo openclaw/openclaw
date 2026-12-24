@@ -237,6 +237,21 @@ export async function readCheckoutDiffRevision(
     hasExcludesFile ||= /excludesfile\s*=/i.test(config);
     hasSparseCheckoutConfig ||= /sparsecheckout/i.test(config);
   }
+  const indexPath = nodePath.join(gitDir, "index");
+  if (summaryOnly && !hasSparseCheckoutConfig && readStat(indexPath)?.isFile()) {
+    try {
+      await using file = await fs.promises.open(indexPath, "r");
+      const header = Buffer.allocUnsafe(12);
+      const { bytesRead } = await file.read(header, 0, 12, 0);
+      if (
+        bytesRead === 12 &&
+        header.toString("ascii", 0, 4) === "DIRC" &&
+        header.readUInt32BE(8) > remaining
+      ) {
+        return unavailableDiffRevision(timing, "oversized");
+      }
+    } catch {}
+  }
   if (hasExcludesFile) {
     const excludes = await runSessionGitDiscovery(root, [
       "config",
