@@ -395,6 +395,23 @@ describe("handleEmbeddedPromptFailure", () => {
     },
   );
 
+  it("honors the selected proxy status when a thrown message lacks the HTTP prefix", async () => {
+    const message = "Unsupported reasoning_effort. Supported values are: low.";
+    const error = {
+      message,
+      trace: "x".repeat(600),
+      attempts: [{ status: 503, details: { message: "Invalid reasoning_effort" } }],
+    };
+    const input = makeParams({
+      promptError: Object.assign(new Error(message), {
+        response: { status: 400, data: { error } },
+      }),
+      attemptedThinking: new Set(["high"]),
+      failover: { advanceAuthProfile: vi.fn(async () => false) },
+    });
+    await expect(handleEmbeddedPromptFailure(input)).rejects.toMatchObject({ message });
+  });
+
   it("recovers an admitted effort from a matching SDK response body", async () => {
     const error = {
       message: "Unsupported value. Supported values are: low.",

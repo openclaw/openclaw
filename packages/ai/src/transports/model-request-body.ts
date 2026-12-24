@@ -1,5 +1,6 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { ProviderErrorProjection } from "../utils/provider-error.js";
+import { linkProviderFailure } from "../utils/provider-failure.js";
 
 const REQUEST_BODY = Symbol("modelRequestBody");
 const payloadObservers = new WeakMap<object, { wrapped?: object; isObserver?: () => boolean }>();
@@ -143,13 +144,11 @@ type ModelRequestBodyState = {
 // surface the same bounded diagnostic. The next offer can depend on its field.
 export function rejectedModelRequestError(
   message: string,
-  {
-    errorCode,
-    errorType,
-    errorBody,
-  }: Pick<ProviderErrorProjection, "errorCode" | "errorType" | "errorBody">,
+  failure: Pick<ProviderErrorProjection, "errorCode" | "errorType" | "errorBody">,
 ): Error {
-  return Object.assign(new Error(message), { errorCode, errorType, errorBody });
+  const { errorCode, errorType, errorBody } = failure;
+  const error = Object.assign(new Error(message), { errorCode, errorType, errorBody });
+  return linkProviderFailure(error, failure);
 }
 
 export function modelRequestBodyState(

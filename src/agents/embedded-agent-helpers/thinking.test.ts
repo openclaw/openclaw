@@ -15,6 +15,107 @@ const example = makeProviderModelFixture<"openai-completions">({
 });
 
 describe("pickFallbackThinkingLevel", () => {
+  it.each([
+    ["large object", 400, "medium"],
+    ["large object", 503, undefined],
+    ["opaque JSON", 400, undefined],
+    ["opaque JSON", 503, undefined],
+    ["truncated history", 503, undefined],
+    ["truncated list", 503, undefined],
+  ] as const)("never borrows a wrapper offer from a %s (%s)", (shape, status, expected) => {
+    const message = "Unsupported reasoning_effort. Supported values are: low.";
+    const detail = {
+      message: "Unsupported value. Supported values are: medium.",
+      param: "reasoning.effort",
+    };
+    const earlier =
+      shape === "truncated history"
+        ? Array.from({ length: 66 }, () => ({ status: 400, details: { message } }))
+        : [];
+    const error = {
+      message,
+      trace:
+        shape === "truncated list"
+          ? Array.from({ length: 66 }, () => ({}))
+          : shape === "truncated history"
+            ? ""
+            : "x".repeat(17_000),
+      attempts: [...earlier, { status, details: { error: detail } }],
+    };
+    const projection = projectProviderError({
+      status: 400,
+      message,
+      body: shape === "opaque JSON" ? JSON.stringify({ error }) : { error },
+    });
+    if (shape === "large object" || shape === "opaque JSON") {
+      expect(projection.errorBody).toBe("[Oversized diagnostic JSON redacted]");
+    }
+    expect(
+      pickFallbackThinkingLevel({
+        ...captureApiRejection(projection.errorMessage, projection),
+        attempted: new Set(["high"]),
+      }),
+    ).toBe(expected);
+  });
+
+  it("keeps the last plain-text offer before a transport retry delay", () => {
+    const message = "400 Unsupported reasoning_effort. Supported values are: medium, low.";
+    expect(
+      pickFallbackThinkingLevel({
+        message: message + "; Retry-After: 5 seconds",
+        attempted: new Set(["high", "medium"]),
+      }),
+    ).toBe("low");
+  });
+
+  it("uses the selected proxy path independently of nested traces and routing notes", () => {
+    fc.assert(
+      fc.property(
+        fc.array(
+          fc.tuple(
+            fc.constantFrom(400, 422, 401, 429, 503),
+            fc.constantFrom("attempt", "details", "error"),
+            fc.constantFrom("status", "statusCode"),
+          ),
+          { minLength: 1, maxLength: 4 },
+        ),
+        fc.constantFrom("reasoning.effort", "reasoning.summary"),
+        fc.integer({ min: 0, max: 1024 }),
+        fc.boolean(),
+        (statuses, param, size, note) => {
+          const message = "Unsupported reasoning_effort. Supported values are: low.";
+          let error: Record<string, unknown> = {
+            message: "Unsupported value. Supported values are: low.",
+            param,
+          };
+          for (const [status, source, field] of statuses.toReversed()) {
+            const details: Record<string, unknown> = { error };
+            const attempt: Record<string, unknown> = { details };
+            if (source !== "attempt") {
+              attempt.status = 400;
+            }
+            const targets = { attempt, details, error };
+            targets[source][field] = status;
+            error = { message, trace: "x".repeat(size), attempts: [{ status: 503 }, attempt] };
+          }
+          const projection = projectProviderError({
+            status: 400,
+            message,
+            error: { ...error, ...(note ? { metadata: { raw: "Routing note" } } : {}) },
+          });
+          const retry = pickFallbackThinkingLevel({
+            ...captureApiRejection(projection.errorMessage, projection),
+            attempted: new Set(["high"]),
+          });
+          const valid =
+            param === "reasoning.effort" && statuses.every(([s]) => s === 400 || s === 422);
+          expect(retry).toBe(valid ? "low" : undefined);
+        },
+      ),
+      { numRuns: 512, seed: 25122027 },
+    );
+  });
+
   it("preserves the rejected field and status independently of unrelated metadata", () => {
     fc.assert(
       fc.property(
@@ -317,6 +418,8 @@ describe("pickFallbackThinkingLevel", () => {
   it.each([
     "Reasoning is required. Reasoning summaries are optional.",
     "Reasoning is required, while reasoning summaries are optional.",
+    "Reasoning is required while reasoning summaries are optional.",
+    "Reasoning summaries are optional but reasoning is required.",
     "Reasoning is required, even when reasoning summaries are disabled. Unsupported reasoning effort 'off'.",
     "Invalid value for 'reasoning.effort' with reasoning summaries enabled.",
     "Reasoning effort 'off' is not supported with reasoning summaries.",

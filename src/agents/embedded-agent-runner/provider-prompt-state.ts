@@ -25,6 +25,7 @@ import type {
   PreparedProviderRequest,
   SessionForkContextSnapshot,
 } from "../../sessions/session-fork-context.types.js";
+import type { ApiRejection } from "../../shared/assistant-error-format.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
 import type { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
@@ -407,16 +408,15 @@ export function beginThinkingAttempt(
   };
 }
 
-export function markRejectedThinkingRequest(params: {
-  runId: string;
-  route: ReadonlySet<ThinkLevel>;
-  level: ThinkLevel;
-  message?: string;
-  errorCode?: string;
-  errorType?: string;
-  errorBody?: string;
-  responseApi?: string;
-}) {
+export function markRejectedThinkingRequest(
+  params: Partial<ApiRejection> & {
+    runId: string;
+    route: ReadonlySet<ThinkLevel>;
+    level: ThinkLevel;
+    errorBody?: string;
+    responseApi?: string;
+  },
+) {
   const attempt = providerPromptStates.get(params.runId)?.[thinkingAttempt];
   if (!attempt?.current || attempt.route !== params.route || !params.message) {
     return;

@@ -154,18 +154,21 @@ export async function handleEmbeddedAssistantFailure(input: {
   } = projectAgentRunAttemptTerminal(attempt.terminal);
   const terminalInterrupted = isEmbeddedRunTerminalInterrupted(terminalState.outcome);
   const { signalOwnedInterruption } = terminalState;
-  const fallbackThinking =
+  const rejection =
     runtime.thinking?.kind === "native"
       ? undefined
-      : pickFallbackThinkingLevel({
-          ...captureApiRejection(failedAssistant?.errorMessage, failedAssistant),
-          responseApi: failedAssistant?.api,
-          thinkingExplicit: runInput.runParams.thinkingExplicit,
-          attempted: runtime.attemptedThinking,
-          model: runtime.effectiveModel,
-          canRetry: runtime.canRetryThinkingLevel,
-          retryOnLevel: runtime.retryOnLevel,
-        });
+      : captureApiRejection(failedAssistant?.errorMessage, failedAssistant);
+  const fallbackThinking =
+    rejection &&
+    pickFallbackThinkingLevel({
+      ...rejection,
+      responseApi: failedAssistant?.api,
+      thinkingExplicit: runInput.runParams.thinkingExplicit,
+      attempted: runtime.attemptedThinking,
+      model: runtime.effectiveModel,
+      canRetry: runtime.canRetryThinkingLevel,
+      retryOnLevel: runtime.retryOnLevel,
+    });
   const authFailure = isAuthAssistantError(failedAssistant);
   const rateLimitFailure = isRateLimitAssistantError(failedAssistant);
   const billingFailure = isBillingAssistantError(failedAssistant);
@@ -213,9 +216,7 @@ export async function handleEmbeddedAssistantFailure(input: {
       runId: runInput.runParams.runId,
       level: fallbackThinking,
       route: runtime.attemptedThinking,
-      message: failedAssistant?.errorMessage,
-      errorCode: failedAssistant?.errorCode,
-      errorType: failedAssistant?.errorType,
+      ...rejection,
       errorBody: failedAssistant?.errorBody,
       responseApi: failedAssistant?.api,
     });

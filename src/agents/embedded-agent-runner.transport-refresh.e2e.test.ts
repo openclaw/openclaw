@@ -335,12 +335,14 @@ it.each([
   "proxy-offer",
   "proxy-summary",
   "proxy-transient",
+  "proxy-note",
   "structured",
 ] as const)("only resends a changed request after an effort rejection (%s)", async (scenario) => {
   const cycle = scenario === "cycle";
-  const clamped = scenario === "clamped";
+  const note = scenario === "proxy-note";
+  const clamped = scenario === "clamped" || note;
   const summary = scenario === "summary" || scenario === "proxy-summary";
-  const noRetry = summary || scenario === "proxy-transient";
+  const noRetry = summary || scenario === "proxy-transient" || note;
   const levels = cycle ? ["low", "medium", "high"] : ["low", "high"];
   const { getProviderPromptState, wrapStreamFnWithProviderPromptState } =
     await import("./embedded-agent-runner/provider-prompt-state.js");
@@ -369,6 +371,7 @@ it.each([
     "proxy-offer": "Proxy rejected request.",
     "proxy-summary": lowOffer,
     "proxy-transient": lowOffer,
+    "proxy-note": lowOffer,
     structured: valueOffer,
   }[scenario];
   const error = {
@@ -381,7 +384,8 @@ it.each([
     ...(scenario === "proxy-summary"
       ? { attempts: [{ details: { error: rejectedSummary } }] }
       : {}),
-    ...(scenario === "proxy-transient"
+    ...(note ? { metadata: { raw: "Routing note" } } : {}),
+    ...(scenario === "proxy-transient" || note
       ? { attempts: [{ status: 503, details: { error: { message: "Invalid reasoning_effort" } } }] }
       : {}),
   };
@@ -455,7 +459,7 @@ it.each([
       reason: "format",
       status: 400,
       code: "400",
-      rawError: "400 " + message,
+      rawError: "400 " + message + (note ? "\nRouting note" : ""),
     });
     expect(failures).toHaveLength(noRetry ? 1 : cycle ? 3 : 2);
     expect(failures[0]?.errorBody).toContain(

@@ -3,7 +3,16 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveProviderErrorRetrySeconds } from "../internal/retry-after.js";
-import { projectDiagnosticValue, redactDiagnosticText } from "./credential-redaction.js";
+import {
+  isRedactedDiagnosticJson,
+  projectDiagnosticValue,
+  redactDiagnosticText,
+} from "./credential-redaction.js";
+import {
+  captureApiRejection,
+  replayedProviderFailure,
+  rememberProviderFailure,
+} from "./provider-failure.js";
 
 const MAX_ERROR_BODY_LENGTH = 4000;
 
@@ -100,82 +109,6 @@ function truncateField(text: string, maxLength: number): string {
   return text.length <= maxLength ? text : `${truncateUtf16Safe(text, maxLength)}... [truncated]`;
 }
 
-function previewErrorBody(body: string): string {
-  const limit = 500;
-  if (body.length <= limit) {
-    return body;
-  }
-  // Keep the matching failure from a redacted diagnostic. Clipping JSON in
-  // the middle can turn a summary error or a 503 into an effort rejection.
-  const payload = safeParseJsonRecord(body);
-  const wrapper = asOptionalRecord(payload?.error);
-  const outer = wrapper ?? payload;
-  const attempts = outer?.attempts;
-  const last = Array.isArray(attempts) ? asOptionalRecord(attempts.at(-1)) : undefined;
-  const encode = (selected?: unknown) => {
-    if (!last) {
-      return stableStringify(selected);
-    }
-    // Only the wrapper message is needed to match a proxy failure. A trace
-    // on either envelope can otherwise displace the final upstream status.
-    const preview = {
-      ...(typeof outer?.message === "string" ? { message: outer.message } : {}),
-      attempts: [
-        {
-          ...(last.status === undefined ? {} : { status: last.status }),
-          ...(selected === undefined ? {} : { details: selected }),
-        },
-      ],
-    };
-    return stableStringify(wrapper ? { error: preview } : preview);
-  };
-  if (last) {
-    const compact = encode(last.details);
-    if (compact.length <= limit) {
-      return compact;
-    }
-  }
-
-  // Apply the same field budget to ordinary errors and proxy details.
-  // A provider code can rule out a retry even if the message is too long.
-  const detail = last ? asOptionalRecord(last.details) : payload;
-  const nested = asOptionalRecord(detail?.error);
-  const source = nested ?? detail;
-  const keepLabels = (value: Record<string, unknown> | undefined) =>
-    Object.fromEntries(
-      Object.entries(value ?? {}).filter(
-        ([key, field]) =>
-          ["code", "type", "param", "status", "statusCode"].includes(key) &&
-          (typeof field === "string" || typeof field === "number"),
-      ),
-    );
-  const labels = keepLabels(source);
-  const envelope = nested ? keepLabels(detail) : {};
-  if (!last && !Object.keys(labels).length && !Object.keys(envelope).length) {
-    return truncateField(body, limit);
-  }
-  const candidates =
-    typeof source?.message === "string" && source.message.length <= limit
-      ? [{ ...labels, message: source.message }, labels]
-      : [labels];
-  for (const fields of candidates) {
-    if (!Object.keys(fields).length || (!last && !("message" in fields))) {
-      continue;
-    }
-    const labeled = encode(nested ? { ...envelope, error: fields } : fields);
-    if (labeled.length <= limit) {
-      return labeled;
-    }
-  }
-  if (last) {
-    const statusOnly = encode();
-    if (statusOnly.length <= limit) {
-      return statusOnly;
-    }
-  }
-  return truncateField(body, limit);
-}
-
 function stringifyField(value: unknown, maxLength?: number): string | undefined {
   if (value === undefined || value === null) {
     return undefined;
@@ -189,7 +122,7 @@ function stringifyField(value: unknown, maxLength?: number): string | undefined 
   return maxLength === undefined ? text : truncateField(text, maxLength);
 }
 
-function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderErrorProjection {
+function buildProjection(snapshot: unknown, signal?: AbortSignal) {
   const error = asOptionalRecord(snapshot);
   const response = asOptionalRecord(error?.response);
   const nestedError =
@@ -217,6 +150,9 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
   if (status !== undefined && originalMessage && !originalMessage.startsWith(String(status))) {
     errorMessage = `${status}: ${errorMessage}`;
   }
+  // The SDK message identifies the failing request. A routing note appended
+  // for display must neither break that match nor supply a retry offer.
+  const providerMessage = errorMessage;
   const metadata = asOptionalRecord(nestedError?.metadata);
   const rawMetadata = stringifyField(metadata?.raw, MAX_ERROR_BODY_LENGTH);
   if (rawMetadata && !errorMessage.includes(rawMetadata)) {
@@ -264,13 +200,31 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
     readProviderErrorField(error, "errorType") ??
     readProviderErrorField(error, "type") ??
     readProviderErrorField(nestedError, "type");
-  return {
+  const projection: ProviderErrorProjection = {
     stopReason: signal?.aborted ? "aborted" : "error",
     errorMessage: stringifyField(errorMessage, 4096) ?? "Unknown provider error",
     ...(errorCode ? { errorCode: truncateUtf16Safe(errorCode, 256) } : {}),
     ...(errorType ? { errorType: truncateUtf16Safe(errorType, 256) } : {}),
-    ...(body ? { errorBody: previewErrorBody(body) } : {}),
+    ...(body ? { errorBody: truncateField(body, 500) } : {}),
   };
+  // The redacted object still has the selected status even when the JSON
+  // formatter has to omit the entire body. Never keep the SDK response.
+  const diagnostic = asOptionalRecord(bodyValue) ?? body;
+  const failure = captureApiRejection(providerMessage, {
+    status,
+    errorBody: diagnostic,
+    errorCode,
+    errorType,
+    param: error?.param,
+    message: providerMessage,
+  });
+  if (isRedactedDiagnosticJson(diagnostic)) {
+    // Without the original details a wrapper alone cannot confirm rejection.
+    failure.rejection = { message: "" };
+  } else if (!failure.rejection && rawMetadata) {
+    failure.rejection = { message: providerMessage, code: errorCode, type: errorType };
+  }
+  return { projection, failure };
 }
 
 export function projectProviderError(
@@ -278,6 +232,10 @@ export function projectProviderError(
   signal?: AbortSignal,
 ): ProviderErrorProjection {
   try {
+    const replay = replayedProviderFailure(error);
+    if (replay) {
+      return { ...replay, stopReason: signal?.aborted ? "aborted" : replay.stopReason };
+    }
     const retryAfterSeconds = resolveProviderErrorRetrySeconds(error);
     let localSnapshot = projectDiagnosticValue(error);
     let localServiceFailure = false;
@@ -296,7 +254,7 @@ export function projectProviderError(
     try {
       snapshot = providerErrorRedactor?.(localSnapshot) ?? localSnapshot;
     } catch {}
-    const projection = buildProjection(snapshot, signal);
+    const { projection, failure } = buildProjection(snapshot, signal);
     if (localServiceFailure) {
       projection.errorCode = LOCAL_SERVICE_ERROR_CODE;
     } else if (projection.errorCode === LOCAL_SERVICE_ERROR_CODE) {
@@ -312,7 +270,7 @@ export function projectProviderError(
       const suffix = `; Retry-After: ${retryAfterSeconds} seconds`;
       projection.errorMessage = `${truncateUtf16Safe(projection.errorMessage, 4096 - suffix.length)}${suffix}`;
     }
-    return projection;
+    return rememberProviderFailure(projection, failure);
   } catch {
     return {
       stopReason: signal?.aborted ? "aborted" : "error",

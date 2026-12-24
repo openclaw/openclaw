@@ -515,6 +515,29 @@ it.each([
     },
   ],
   [
+    "nested 503 behind a verbose proxy trace",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [
+          {
+            status: 400,
+            details: {
+              error: {
+                message: "Invalid reasoning_effort",
+                trace: "x".repeat(600),
+                attempts: [
+                  { status: 503, details: { error: { message: "Invalid reasoning_effort" } } },
+                ],
+              },
+            },
+          },
+        ],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
     "long proxy history ending in a transient failure",
     {
       second: {

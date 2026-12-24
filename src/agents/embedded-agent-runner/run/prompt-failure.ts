@@ -281,8 +281,9 @@ export async function handleEmbeddedPromptFailure(input: {
   if (!recordedTerminalStop && runtime.thinking?.kind !== "native") {
     // Use the same bounded provider projection for field matching and replay.
     const projection = projectProviderError(terminal.promptError);
+    const rejection = captureApiRejection(errorText, terminal.promptError, projection);
     const fallbackThinking = pickFallbackThinkingLevel({
-      ...captureApiRejection(errorText, terminal.promptError, projection),
+      ...rejection,
       thinkingExplicit: runInput.runParams.thinkingExplicit,
       attempted: runtime.attemptedThinking,
       model: runtime.effectiveModel,
@@ -292,12 +293,11 @@ export async function handleEmbeddedPromptFailure(input: {
     if (fallbackThinking) {
       markRejectedThinkingRequest({
         errorBody: projection.errorBody,
-        errorCode: projection.errorCode,
-        errorType: projection.errorType,
+        ...rejection,
+        message: projection.errorMessage,
         runId: runInput.runParams.runId,
         level: fallbackThinking,
         route: runtime.attemptedThinking,
-        message: errorText,
       });
       log.warn(
         `unsupported thinking level for ${preparedRuntime.provider}/${preparedRuntime.modelId}; retrying with ${fallbackThinking}`,

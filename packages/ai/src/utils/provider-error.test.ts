@@ -1,6 +1,8 @@
 import { APIError } from "openai/core/error";
 import { describe, expect, it } from "vitest";
+import { rejectedModelRequestError } from "../transports/model-request-body.js";
 import { configureProviderErrorRedactor, projectProviderError } from "./provider-error.js";
+import { captureApiRejection, readProviderFailure } from "./provider-failure.js";
 
 describe("projectProviderError", () => {
   it("preserves a gateway's machine error label before clipping verbose instructions", () => {
@@ -183,7 +185,7 @@ describe("projectProviderError", () => {
     );
   });
   it.each(["sdk", "wrapped", "json", "redacted"] as const)(
-    "bounds proxy previews without losing the selected attempt or overriding redaction (%s)",
+    "selects a redacted upstream failure independently of the display preview (%s)",
     (shape) => {
       const message = "All target providers failed.";
       const last = {
@@ -214,15 +216,27 @@ describe("projectProviderError", () => {
       const projection = projectProviderError(source);
       expect(projection).toMatchObject({ errorCode: "400", retryAfterMs: 7000 });
       expect(projection.errorMessage).toContain(message);
-      expect(projection.errorBody?.length).toBeLessThanOrEqual(500);
-      expect(JSON.stringify(projection)).not.toContain("synthetic-credential");
+      expect(projection.errorBody?.length).toBeLessThanOrEqual(515);
+      const serialized = JSON.stringify(projection);
+      expect(serialized).not.toContain("synthetic-credential");
       if (shape === "redacted") {
         expect(projection.errorBody).toBe(malformed);
+        expect(captureApiRejection(projection.errorMessage, projection).rejection).toEqual({
+          message: "",
+        });
         return;
       }
-      const body = JSON.parse(projection.errorBody ?? "null");
-      const preview = { message, attempts: [last] };
-      expect(body).toEqual(shape === "sdk" ? preview : { error: preview });
+      expect(projection.errorBody).toMatch(/\.\.\. \[truncated\]$/);
+      expect(serialized).not.toContain("Invalid value");
+      const failure = captureApiRejection(projection.errorMessage, projection);
+      expect(failure.rejection).toEqual({
+        message: "Invalid value",
+        code: "503",
+        param: "reasoning.effort",
+        upstreamStatus: 503,
+      });
+      expect(captureApiRejection("400 Unrelated error", projection).rejection).toBeUndefined();
+      expect(readProviderFailure(JSON.parse(serialized), projection.errorMessage)).toBeUndefined();
     },
   );
   it.each([{ code: 503 }, { type: "overloaded_error" }])(
@@ -233,11 +247,37 @@ describe("projectProviderError", () => {
         attempts: [{ details: { error: { ...label, message: "x".repeat(600) } } }],
       };
       const projected = projectProviderError(new APIError(400, error, undefined, new Headers()));
-      expect(projected.errorBody?.length).toBeLessThanOrEqual(500);
-      expect(JSON.parse(projected.errorBody ?? "null")).toEqual({
-        message: error.message,
-        attempts: [{ details: { error: label } }],
+      expect(projected.errorBody).toContain("[truncated]");
+      expect(captureApiRejection(projected.errorMessage, projected).rejection).toMatchObject(
+        "code" in label ? { code: "503" } : label,
+      );
+    },
+  );
+  it.each(["text", "json"])(
+    "replays a %s rejection with its original preview and retry delay",
+    (format) => {
+      const error = {
+        message: "Unsupported reasoning_effort. Supported values are: low.",
+        trace: "x".repeat(600),
+      };
+      const headers = new Headers({ "retry-after": "5" });
+      const first = projectProviderError(
+        format === "json"
+          ? new APIError(400, error, undefined, headers)
+          : new APIError(400, undefined, error.message, headers),
+      );
+      if (format === "json") {
+        expect(first.errorBody).toContain("[truncated]");
+      } else {
+        expect(first.errorBody).toBeUndefined();
+      }
+      expect(first.retryAfterMs).toBe(5000);
+      const rejection = captureApiRejection(first.errorMessage, first);
+      const replay = rejectedModelRequestError(rejection.message, {
+        ...rejection,
+        errorBody: first.errorBody,
       });
+      expect(projectProviderError(replay)).toEqual(first);
     },
   );
   it("retains the upstream status when the last detail alone exceeds the preview", () => {
@@ -249,15 +289,24 @@ describe("projectProviderError", () => {
       ],
     };
     const projected = projectProviderError(new APIError(400, error, undefined, new Headers()));
-    expect(projected.errorBody?.length).toBeLessThanOrEqual(500);
-    expect(JSON.parse(projected.errorBody ?? "null")).toEqual({
-      message: error.message,
-      attempts: [{ status: 503 }],
-    });
+    expect(projected.errorBody?.length).toBeLessThanOrEqual(515);
+    expect(captureApiRejection(projected.errorMessage, projected).rejection?.upstreamStatus).toBe(
+      503,
+    );
     const long = { ...error, message: "y".repeat(600) };
     const clipped = projectProviderError(new APIError(400, long, undefined, new Headers()));
     expect(clipped.errorBody).toContain("... [truncated]");
     expect(clipped.errorBody?.length).toBeLessThanOrEqual(515);
+    const failure = captureApiRejection(clipped.errorMessage, clipped);
+    expect(failure.rejection?.upstreamStatus).toBe(503);
+    const replay = projectProviderError(
+      rejectedModelRequestError(failure.message, {
+        ...failure,
+        errorBody: clipped.errorBody,
+      }),
+    );
+    expect(captureApiRejection(replay.errorMessage, replay)).toEqual(failure);
+    expect(replay.errorBody).toBe(clipped.errorBody);
   });
   it("does not split surrogate pairs when truncating response bodies", () => {
     const body = `${"x".repeat(499)}😀tail`;

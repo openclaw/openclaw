@@ -2,6 +2,7 @@ import {
   extractErrorHttpStatus,
   isNonValidationStatus,
   parseApiErrorInfo,
+  stripRetryTiming,
   type ApiRejection,
 } from "../../shared/assistant-error-format.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
@@ -15,14 +16,16 @@ import {
 
 const EFFORT_CONTROL =
   /(?<![\w./-])(?:think(?:ing)?(?:[._]|\s+)(?:value|level|budget)|(?:chat_template_kwargs\.)?reasoning(?:[._]|\s+)(?:effort|level|budget))(?![\w/-]|\.[\w/-])/i;
-const SUMMARY = /\b(?:(?:reasoning|thinking)_)?summar(?:y|ies)\b/i;
+const SUMMARY = /\b(?:(?:reasoning|thinking)(?:[._]|\s+))?summar(?:y|ies)\b/i;
 
 function withoutSummaryConstraints(message: string) {
   if (!SUMMARY.test(message)) {
     return message;
   }
+  // A fresh reasoning subject can introduce its own requirement even
+  // when the provider separates the two clauses without punctuation.
   return message
-    .split(/(?<=[.!?,;])\s+/)
+    .split(/(?<=[.!?,;])\s+|\s+(?=reasoning\s+(?:is|cannot)\b)/i)
     .filter((part) => {
       const summary = part.search(SUMMARY);
       if (summary < 0) {
@@ -32,15 +35,16 @@ function withoutSummaryConstraints(message: string) {
       // requirement can mention effort without rejecting it.
       const beforeSummary = part.slice(0, summary);
       return (
-        EFFORT_CONTROL.test(beforeSummary) &&
-        /\b(?:unsupported|invalid|unrecognized|not allowed|not supported)\b/i.test(beforeSummary)
+        isReasoningConstraintErrorMessage(beforeSummary) ||
+        (EFFORT_CONTROL.test(beforeSummary) &&
+          /\b(?:unsupported|invalid|unrecognized|not allowed|not supported)\b/i.test(beforeSummary))
       );
     })
     .join(" ");
 }
 
 export function readThinkingRejection(params: Partial<ApiRejection>) {
-  const envelope = params.message?.trim() ?? "";
+  const envelope = stripRetryTiming(params.message?.trim() ?? "");
   // The proxy and its last attempt can report different statuses. Neither
   // an auth failure nor a rate limit proves these request bytes were invalid.
   if (
@@ -49,7 +53,7 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
   ) {
     return undefined;
   }
-  const error = parseApiErrorInfo(envelope, "rejection") ?? params.rejection;
+  const error = params.rejection ?? parseApiErrorInfo(envelope, "rejection");
   const message = error ? (error.message ?? "") : envelope;
   // A parsed attempt owns its own labels. Falling through to the wrapper
   // can hide its offer. Projected labels still survive a truncated body.
