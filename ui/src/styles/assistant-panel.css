@@ -82,6 +82,12 @@ openclaw-assistant-panel {
   }
 }
 
+.assistant-panel--sheet {
+  max-height: var(--shell-canvas-height);
+  padding: var(--safe-area-top) var(--safe-area-right) var(--shell-safe-area-bottom)
+    var(--safe-area-left);
+}
+
 [data-ipad-browser]
   .shell
   > :has(~ [data-assistant-sheet]):not(.nav-drawer, .shell-nav-backdrop, .sr-only) {

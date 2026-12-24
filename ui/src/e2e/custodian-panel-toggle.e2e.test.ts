@@ -374,6 +374,20 @@ suite.define(() => {
       await drawer.press("Enter");
       await page.getByRole("button", { name: "Talk to your Home agent" }).press("Enter");
       await sheet.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
+      const homeInput = sheet.locator("openclaw-home-session textarea:visible").first();
+      await homeInput.fill("Can we meet at the east gate?");
+      await page.evaluate(() => {
+        Object.defineProperty(window.visualViewport!, "height", { configurable: true, value: 820 });
+        window.visualViewport!.dispatchEvent(new Event("resize"));
+      });
+      const send = sheet.locator(".chat-send-btn--send:visible");
+      await expect
+        .poll(() => send.evaluate((button) => button.getBoundingClientRect().bottom))
+        .toBeLessThanOrEqual(820);
+      await page.evaluate(() => {
+        Reflect.deleteProperty(window.visualViewport!, "height");
+        window.visualViewport!.dispatchEvent(new Event("resize"));
+      });
       await close.tap();
       expect(await drawer.evaluate((node) => node === document.activeElement)).toBe(true);
       expect(await draft.inputValue()).toBe("Keep the original schedule");
