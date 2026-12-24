@@ -285,9 +285,6 @@ export async function fetchClawHubSkillListing(
     return undefined;
   }
   return {
-    displayName: readRequiredClawHubStringField(listing, "displayName", "skill listing"),
-    summary: readClawHubStringField(listing, "summary", "skill listing"),
-    icon: readClawHubStringField(listing, "icon", "skill listing"),
     official: readClawHubBooleanField(listing, "isOfficial", "skill listing"),
   };
 }
