@@ -45,7 +45,6 @@ type CliLiveSessionRecord = {
   owner: PreparedCliRunContext["preparedBackend"];
   cleanup?: () => Promise<void>;
   cleanupPromise?: Promise<void>;
-  exitUnconfirmed?: boolean;
   slowRetirement?: boolean;
   capture?: {
     token: string;
@@ -72,7 +71,6 @@ const waiters: Array<{
   signal: AbortSignal;
   foreground: boolean;
   key: string;
-  recheckedExit?: boolean;
   checkedDetached?: boolean;
   ready: Deferred;
 }> = [];
@@ -121,10 +119,7 @@ function tryReserveSlot(signal: AbortSignal, foreground: boolean): boolean {
 }
 
 function makeRoomForWaiters(eligible: typeof waiters): void {
-  const retiring = Array.from(retiringSessions);
-  const pending = retiring.filter(
-    ([, record]) => !record.exitUnconfirmed && !record.slowRetirement,
-  );
+  const pending = Array.from(retiringSessions.values()).filter((record) => !record.slowRetirement);
   if (pending.length >= waiters.length) {
     return;
   }
@@ -141,14 +136,6 @@ function makeRoomForWaiters(eligible: typeof waiters): void {
   if (idle) {
     idle.handle.close("idle");
     return;
-  }
-  const demand = eligible.find((entry) => !entry.recheckedExit);
-  const uncertain = retiring.filter(([, record]) => record.exitUnconfirmed);
-  if (demand && uncertain.length) {
-    demand.recheckedExit = true;
-    for (const [key, record] of uncertain) {
-      void settleRetirement(key, record);
-    }
   }
 }
 
@@ -392,8 +379,9 @@ async function releaseDetachedExit(record: CliLiveSessionRecord): Promise<void> 
   await record.cleanup?.();
 }
 
-function detachUnconfirmedExit(record: CliLiveSessionRecord, error: OwnedStdioCleanupError): void {
-  const startup = getOwnedStdioStartupCleanup(error);
+function detachUnconfirmedExit(record: CliLiveSessionRecord, error: unknown): void {
+  const startup =
+    error instanceof OwnedStdioCleanupError ? getOwnedStdioStartupCleanup(error) : undefined;
   if (startup) {
     unconfirmedStartups++;
     void startup
@@ -428,11 +416,9 @@ async function recheckUnconfirmedExits(): Promise<void> {
 }
 
 function settleRetirement(key: string, record: CliLiveSessionRecord): Promise<void> {
-  if (record.cleanupPromise && !record.exitUnconfirmed) {
+  if (record.cleanupPromise) {
     return record.cleanupPromise;
   }
-  record.exitUnconfirmed = false;
-  record.slowRetirement = false;
   const grace = setTimeout(() => {
     record.slowRetirement = true;
     admitWaitingStarts();
@@ -443,12 +429,8 @@ function settleRetirement(key: string, record: CliLiveSessionRecord): Promise<vo
       try {
         await record.handle.waitForExit();
       } catch (error) {
-        if (error instanceof OwnedStdioCleanupError) {
-          retiringSessions.delete(key);
-          detachUnconfirmedExit(record, error);
-        } else {
-          record.exitUnconfirmed = true;
-        }
+        retiringSessions.delete(key);
+        detachUnconfirmedExit(record, error);
         admitWaitingStarts();
         throw error;
       }

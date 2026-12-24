@@ -474,38 +474,44 @@ describe("generic plugin-owned live session registry", () => {
     },
   );
 
-  it("charges terminal owner loss without pinning a conversation or poisoning disposal", async () => {
-    const cleanup = vi.fn(async () => {});
-    const original = await registeredOwner({ deferExit: true, cleanup });
-    const failure = new OwnedStdioCleanupError("relay lost");
-    original.session.close("idle");
-    const joining = await createOwner({ sessionId: original.sessionId });
-    const observed = expect(joining.reserve()).rejects.toBe(failure);
-    original.exited.reject(failure);
-    await observed;
-    expect(hasModelFallbackStop(failure)).toBe(true);
-    try {
-      const retry = await registeredOwner({ sessionId: original.sessionId });
-      for (let index = 2; index < 16; index++) {
-        await registeredOwner();
+  it.each(["native", "ordinary plugin"])(
+    "charges terminal owner loss without pinning a conversation or poisoning disposal: %s",
+    async (kind) => {
+      const cleanup = vi.fn(async () => {});
+      const original = await registeredOwner({ deferExit: true, cleanup });
+      const failure =
+        kind === "native"
+          ? new OwnedStdioCleanupError("relay lost")
+          : new Error("plugin exit unconfirmed");
+      original.session.close("idle");
+      const joining = await createOwner({ sessionId: original.sessionId });
+      const observed = expect(joining.reserve()).rejects.toBe(failure);
+      original.exited.reject(failure);
+      await observed;
+      expect(hasModelFallbackStop(failure)).toBe(true);
+      try {
+        const retry = await registeredOwner({ sessionId: original.sessionId });
+        for (let index = 2; index < 16; index++) {
+          await registeredOwner();
+        }
+        const extra = await createOwner();
+        const started = vi.fn();
+        const pending = extra.reserve().then(started);
+        await nextTurn();
+        expect(started).not.toHaveBeenCalled();
+        expect(() => extra.register()).toThrow("requires a reserved slot");
+        await closeCliLiveSession(retry.context, "restart");
+        await pending;
+        extra.register();
+        await disposeAllCliLiveSessions();
+        expect(cleanup).not.toHaveBeenCalled();
+      } finally {
+        original.waitForExit.mockResolvedValue(undefined);
+        await disposeAllCliLiveSessions();
       }
-      const extra = await createOwner();
-      const started = vi.fn();
-      const pending = extra.reserve().then(started);
-      await nextTurn();
-      expect(started).not.toHaveBeenCalled();
-      expect(() => extra.register()).toThrow("requires a reserved slot");
-      await closeCliLiveSession(retry.context, "restart");
-      await pending;
-      extra.register();
-      await disposeAllCliLiveSessions();
-      expect(cleanup).not.toHaveBeenCalled();
-    } finally {
-      original.waitForExit.mockResolvedValue(undefined);
-      await disposeAllCliLiveSessions();
-    }
-    expect(cleanup).toHaveBeenCalledOnce();
-  });
+      expect(cleanup).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([true, false])(
     "bounds detached cleanup without demand (early proof=%s)",
@@ -616,22 +622,37 @@ describe("generic plugin-owned live session registry", () => {
     }
   });
 
-  it("requires fresh exit confirmation for a replacement after process ownership is lost", async () => {
+  it("requires fresh exit confirmation before reusing an ordinary plugin's last slot", async () => {
     const cleanup = vi.fn(async () => {});
     const original = await registeredOwner({ cleanup });
+    for (let index = 1; index < 16; index++) {
+      await registeredOwner();
+    }
+    const successor = await createOwner({ sessionId: original.sessionId });
     const lost = new Error("process exit unconfirmed");
     original.waitForExit.mockRejectedValueOnce(lost).mockRejectedValueOnce(lost);
-    original.session.close("idle");
-    await expect(closeCliLiveSession(original.context, "restart")).rejects.toBe(lost);
-    const successor = await createOwner({ sessionId: original.sessionId });
-    await expect(successor.reserve()).rejects.toBe(lost);
-    expect(cleanup).not.toHaveBeenCalled();
-    expect(() => successor.register()).toThrow("cleanup has not settled");
-    await successor.reserve();
-    successor.register();
-    expect(original.waitForExit).toHaveBeenCalledTimes(3);
-    expect(cleanup).toHaveBeenCalledOnce();
-    expect(successor.capability.current()).toBe(successor.session);
+    vi.useFakeTimers();
+    try {
+      original.session.close("idle");
+      await expect(closeCliLiveSession(original.context, "restart")).rejects.toBe(lost);
+      const settled = vi.fn();
+      const pending = successor.reserve().then(settled, settled);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(settled).not.toHaveBeenCalled();
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(() => successor.register()).toThrow("requires a reserved slot");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledExactlyOnceWith(undefined);
+      await pending;
+      successor.register();
+      expect(original.waitForExit).toHaveBeenCalledTimes(3);
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(successor.capability.current()).toBe(successor.session);
+    } finally {
+      successor.controller.abort();
+      await disposeAllCliLiveSessions();
+      vi.useRealTimers();
+    }
   });
 
   it("joins natural retirement that starts while restart is awaiting the previous owner", async () => {

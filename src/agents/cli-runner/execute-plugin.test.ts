@@ -21,6 +21,7 @@ import { callGatewayTool } from "../tools/gateway.js";
 import {
   closeCliLiveSession,
   createCliLiveSessionCapability,
+  disposeAllCliLiveSessions,
   prepareCliLiveSessionStart,
   restartCliLiveSession,
 } from "./cli-live-session-registry.js";
@@ -697,7 +698,7 @@ describe("plugin-owned CLI execution host boundary", () => {
       if (outcome === "stalled") {
         exit.mockReturnValueOnce(stalled.promise);
       } else {
-        exit.mockRejectedValueOnce(new Error("exit unconfirmed"));
+        exit.mockRejectedValue(new Error("exit unconfirmed"));
       }
       vi.spyOn(second.handle, "isIdle").mockReturnValue(true);
       const confirmed = createDeferred();
@@ -718,6 +719,8 @@ describe("plugin-owned CLI execution host boundary", () => {
         confirmed.resolve();
         await waiting;
         stalled.resolve();
+        exit.mockResolvedValue(undefined);
+        await disposeAllCliLiveSessions();
         const { context: retry } = await createExecution();
         retry.params.sessionId = "busy-0";
         await restartCliLiveSession(retry);
@@ -894,7 +897,7 @@ describe("plugin-owned CLI execution host boundary", () => {
         await pending;
         await closeCliLiveSession(owner, "restart");
         if (outcome === "second fails") {
-          await restartCliLiveSession(other);
+          await disposeAllCliLiveSessions();
         }
       }
     },
