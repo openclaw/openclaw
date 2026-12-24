@@ -7,7 +7,6 @@ import { statIfExists } from "../../../infra/path-existence.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../../../infra/runtime-worker-url.js";
 import { isSqliteFilePath } from "../../../infra/sqlite-file-path.js";
-import { runVolumeIo } from "../../../infra/volume-io.js";
 import {
   resolveCommandProcessSignal,
   withCommandProcessScope,
@@ -55,16 +54,8 @@ export async function captureLocalReadFile(
   params: ReadFilePageParams,
   signal?: AbortSignal,
 ): Promise<ReadFilePage> {
-  const ordinary = await runVolumeIo(
-    filePath,
-    async () =>
-      (await requiresIsolatedRead(filePath))
-        ? undefined
-        : await captureReadFilePage(filePath, params, signal),
-    signal,
-  );
-  if (ordinary) {
-    return ordinary;
+  if (!(await requiresIsolatedRead(filePath))) {
+    return captureReadFilePage(filePath, params, signal);
   }
   const broker = getSpawnBroker();
   if (broker) {

@@ -1,7 +1,6 @@
 import path from "node:path";
 import { root as fsRoot } from "../infra/fs-safe.js";
 import { canAccess } from "../infra/path-existence.js";
-import { runVolumeIo } from "../infra/volume-io.js";
 import { createSkillReadPathResolver } from "../skills/runtime/resource-root.js";
 import {
   resolvePromptSkillReadRoots,
@@ -295,19 +294,14 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         }
       : options.workspaceOnly && !sandbox
         ? {
-            readDirectory: (filePath, signal) =>
-              runVolumeIo(
-                filePath,
-                async () => {
-                  const root = await fsRoot(options.containmentRoot);
-                  return (
-                    await root.list(path.relative(options.containmentRoot, filePath), {
-                      withFileTypes: true,
-                    })
-                  ).map(({ name, isDirectory }) => ({ name, isDirectory }));
-                },
-                signal,
-              ),
+            readDirectory: async (filePath) => {
+              const root = await fsRoot(options.containmentRoot);
+              return (
+                await root.list(path.relative(options.containmentRoot, filePath), {
+                  withFileTypes: true,
+                })
+              ).map(({ name, isDirectory }) => ({ name, isDirectory }));
+            },
           }
         : undefined;
     if (!sandbox || readDirectory) {

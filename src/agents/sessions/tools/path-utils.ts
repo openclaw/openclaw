@@ -63,13 +63,9 @@ export function resolveLocalPathToCwd(filePath: string, cwd: string): string {
   return resolveToCwd(preserveAtPrefixedRelativePath(localPath, cwd), cwd);
 }
 
-export async function resolveLocalPathToCwdAsync(
-  filePath: string,
-  cwd: string,
-  signal?: AbortSignal,
-): Promise<string> {
+export async function resolveLocalPathToCwdAsync(filePath: string, cwd: string): Promise<string> {
   const localPath = normalizeLocalWindowsDrivePath(filePath);
-  return resolveToCwd(await preserveLocalAtPrefixedRelativePath(localPath, cwd, signal), cwd);
+  return resolveToCwd(await preserveLocalAtPrefixedRelativePath(localPath, cwd), cwd);
 }
 
 function collectReadPathVariants(filePath: string, includeNfd: boolean): string[] {

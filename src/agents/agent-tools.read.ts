@@ -2,7 +2,6 @@ import path from "node:path";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { Static, TSchema } from "typebox";
 import { Value } from "typebox/value";
-import { runVolumeIo } from "../infra/volume-io.js";
 import { sniffMimeFromBase64 } from "../media/sniff-mime-from-base64.js";
 import { clampNumber } from "../utils.js";
 import {
@@ -471,7 +470,6 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
           rawFilePath,
           options?.resolutionCwd ?? root,
           options?.bridge,
-          signal,
         );
         if (!filePath.trim()) {
           throw malformedXmlArgValuePathError(key);
@@ -493,14 +491,9 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
         const sandboxPath = workspaceMapping?.hostPath ?? candidate;
         const additionalRoots = workspaceMapping ? [] : (options?.additionalRoots ?? []);
         let sandboxResult: { resolved: string } | undefined;
-        const ownFile = options?.bridge ? undefined : options?.ownFile;
-        const ownPath = ownFile
-          ? await runVolumeIo(
-              path.resolve(sandboxPath),
-              () => ownFile(path.resolve(sandboxPath)),
-              signal,
-            )
-          : undefined;
+        const ownPath = options?.bridge
+          ? undefined
+          : await options?.ownFile?.(path.resolve(sandboxPath));
         try {
           if (options?.bridge && !legacyBridge && !workspaceMapping) {
             throw new Error(
@@ -511,17 +504,12 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
             !ownPath &&
             (!options?.bridge || legacyBridge || options.readPathValidation !== "bridge")
           ) {
-            sandboxResult = await runVolumeIo(
-              path.resolve(options?.resolutionCwd ?? guardedRoot, sandboxPath),
-              () =>
-                assertSandboxPathWithinAnyRoot({
-                  cwd: !workspaceMapping ? options?.resolutionCwd : undefined,
-                  filePath: sandboxPath,
-                  roots: [guardedRoot, ...additionalRoots],
-                  allowLinkedWorktrees: !options?.bridge && options?.allowLinkedWorktrees,
-                }),
-              signal,
-            );
+            sandboxResult = await assertSandboxPathWithinAnyRoot({
+              cwd: !workspaceMapping ? options?.resolutionCwd : undefined,
+              filePath: sandboxPath,
+              roots: [guardedRoot, ...additionalRoots],
+              allowLinkedWorktrees: !options?.bridge && options?.allowLinkedWorktrees,
+            });
           }
         } catch (error) {
           throw withWorkspaceRecoveryHint(
@@ -673,13 +661,7 @@ export function createOpenClawReadTool(
     execute: async (toolCallId, params, signal) => {
       const record = getToolParamsRecord(params);
       const normalizedRecord = record
-        ? await normalizeFileToolPathParamsFromKeys(
-            record,
-            ["path"],
-            options?.cwd,
-            options?.bridge,
-            signal,
-          )
+        ? await normalizeFileToolPathParamsFromKeys(record, ["path"], options?.cwd, options?.bridge)
         : undefined;
       assertRequiredParams(normalizedRecord, REQUIRED_PARAM_GROUPS.read, base.name);
       const filePath =

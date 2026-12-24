@@ -9,7 +9,6 @@ import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classif
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { hasErrnoCode, toErrorObject } from "../../../infra/errors.js";
 import { shortenPathWithHome } from "../../../infra/home-display.js";
-import { runVolumeIo } from "../../../infra/volume-io.js";
 import type { ImageContent, TextContent } from "../../../llm/types.js";
 import {
   classifyMediaReferenceSource,
@@ -208,7 +207,7 @@ const COMPACT_RESOURCE_FILE_NAMES = new Set(["AGENTS.md", "AGENTS.MD", "CLAUDE.m
 
 interface ReadOperations {
   resolveQueueKey?: (absolutePath: string, signal?: AbortSignal) => string | Promise<string>;
-  resolvePath?: (filePath: string, cwd: string, signal?: AbortSignal) => string | Promise<string>;
+  resolvePath?: (filePath: string, cwd: string) => string | Promise<string>;
   decodeText?: (params: { buffer: Buffer; absolutePath: string }) => string | Buffer;
   readFile: (absolutePath: string, signal?: AbortSignal) => Promise<Buffer>;
   access: (absolutePath: string, signal?: AbortSignal) => Promise<void>;
@@ -310,25 +309,20 @@ function getCompactReadClassification(
   return undefined;
 }
 
-async function resolveLocalReadPath(
-  filePath: string,
-  cwd: string,
-  signal?: AbortSignal,
-): Promise<string> {
+async function resolveLocalReadPath(filePath: string, cwd: string): Promise<string> {
   const normalizedMediaSource = normalizeMediaReferenceSource(filePath);
   if (classifyMediaReferenceSource(normalizedMediaSource).isMediaStoreUrl) {
     return await resolveMediaReferenceLocalPath(normalizedMediaSource);
   }
-  return await resolveLocalPathToCwdAsync(filePath, cwd, signal);
+  return await resolveLocalPathToCwdAsync(filePath, cwd);
 }
 
 async function resolveReadToolInputPath(
   ops: ReadOperations,
   filePath: string,
   cwd: string,
-  signal?: AbortSignal,
 ): Promise<string> {
-  return await (ops.resolvePath?.(filePath, cwd, signal) ?? resolveToCwd(filePath, cwd));
+  return await (ops.resolvePath?.(filePath, cwd) ?? resolveToCwd(filePath, cwd));
 }
 
 async function resolveReadToolPathFromAbsolute(
@@ -354,9 +348,7 @@ async function resolveReadToolPathFromAbsolute(
       note: `[Resolved filename: ${basename(absolutePath)} -> ${basename(selected.absolutePath)}.]`,
     };
   }
-  const suggestion = suggestPaths
-    ? await runVolumeIo(absolutePath, () => suggestLocalReadPaths(absolutePath), signal)
-    : "";
+  const suggestion = suggestPaths ? await suggestLocalReadPaths(absolutePath) : "";
   throw Object.assign(
     new Error(`File not found: ${absolutePath}.${suggestion}`, { cause: selected.error }),
     {
@@ -493,9 +485,7 @@ function createReadToolDefinitionInternal(
             let version: string | undefined;
             let sha256: string | undefined;
             try {
-              const inputPathResolution = resolveReadToolInputPath(ops, path, cwd, signal);
-              const runFileIo = <T>(filePath: string, task: () => Promise<T>) =>
-                runVolumeIo(filePath, task, signal);
+              const inputPathResolution = resolveReadToolInputPath(ops, path, cwd);
               const queueKeysResolution = inputPathResolution.then(
                 async (absoluteInputPath) =>
                   await Promise.all(
@@ -522,14 +512,8 @@ function createReadToolDefinitionInternal(
                     absoluteInputPath,
                     signal,
                     skillRoot
-                      ? (candidate) =>
-                          runFileIo(candidate, async () =>
-                            assertSkillReadableFile(selectedPath(candidate)),
-                          )
-                      : ops === defaultReadOperations
-                        ? (candidate) =>
-                            runFileIo(candidate, () => assertLocalReadableFile(candidate))
-                        : ops.access,
+                      ? async (candidate) => assertSkillReadableFile(selectedPath(candidate))
+                      : ops.access,
                     !skillRoot && ops === defaultReadOperations,
                   );
                   assertFileToolNotAborted(signal);

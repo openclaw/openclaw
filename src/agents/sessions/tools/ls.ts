@@ -3,7 +3,6 @@ import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import type { DirectoryEntry } from "../../../infra/directory-entries.js";
 import { toErrorObject } from "../../../infra/errors.js";
 import { resolveIdentityPathViaExistingAncestor } from "../../../infra/path-existence.js";
-import { runVolumeIo } from "../../../infra/volume-io.js";
 import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../../openclaw-id-key-path.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { bindAgentToolReplaySafety } from "../../tool-replay-safety.js";
@@ -26,14 +25,11 @@ export interface LsOperations {
 }
 
 const defaultLsOperations: LsOperations = {
-  readDirectory: async (absolutePath, signal) => {
-    const entries = await runVolumeIo(
-      absolutePath,
-      () => readdir(absolutePath, { withFileTypes: true }),
-      signal,
-    );
-    return entries.map((entry) => ({ name: entry.name, isDirectory: entry.isDirectory() }));
-  },
+  readDirectory: async (absolutePath) =>
+    (await readdir(absolutePath, { withFileTypes: true })).map((entry) => ({
+      name: entry.name,
+      isDirectory: entry.isDirectory(),
+    })),
 };
 
 function formatLsContinuation(after: string): string {
@@ -60,15 +56,11 @@ export function createLsTool(
 
       const runListing = async () => {
         try {
-          const dirPath = await resolvePath(path || ".", cwd, signal);
+          const dirPath = await resolvePath(path || ".", cwd);
           assertNotOpenClawIdKey(dirPath);
           const directory = options?.operations
             ? dirPath
-            : await runVolumeIo(
-                dirPath,
-                () => resolveIdentityPathViaExistingAncestor(dirPath),
-                signal,
-              );
+            : await resolveIdentityPathViaExistingAncestor(dirPath);
           assertNotOpenClawIdKey(directory);
           const effectiveLimit = normalizePositiveLimit(limit, DEFAULT_LIMIT);
           const directoryEntries = await ops.readDirectory(dirPath, signal);

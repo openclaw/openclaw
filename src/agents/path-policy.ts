@@ -5,7 +5,6 @@ import { isWindowsDrivePath } from "@openclaw/fs-safe/archive";
 import { pathExistsSync } from "../infra/fs-safe.js";
 import { canAccess } from "../infra/path-existence.js";
 import { normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
-import { runVolumeIo } from "../infra/volume-io.js";
 import { normalizeFileReferencePrefix, resolveSandboxInputPath } from "./sandbox-paths.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 
@@ -125,17 +124,13 @@ export function literalAtPathCandidate(filePath: string): string | undefined {
 export async function preserveLocalAtPrefixedRelativePath(
   filePath: string,
   cwd: string,
-  signal?: AbortSignal,
 ): Promise<string> {
   const literalPath = literalAtPathCandidate(filePath);
   if (!literalPath) {
     return filePath;
   }
   const [literalAncestor = filePath] = filePath.split(process.platform === "win32" ? /[\\/]/ : "/");
-  const ancestorPath = path.resolve(cwd, literalAncestor);
-  return (await runVolumeIo(ancestorPath, () => canAccess(ancestorPath), signal))
-    ? literalPath
-    : filePath;
+  return (await canAccess(path.resolve(cwd, literalAncestor))) ? literalPath : filePath;
 }
 
 export function preserveAtPrefixedRelativePath(filePath: string, cwd: string): string;
