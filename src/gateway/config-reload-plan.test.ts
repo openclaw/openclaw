@@ -13,6 +13,7 @@ import {
   resolveConfigReloadMetadata,
   resolvePluginInstallReloadMetadata,
 } from "./config-reload-plan.js";
+import { resolveRuntimeReloadPaths } from "./config-reload-recovery.js";
 
 describe("Gateway core reload policy", () => {
   beforeEach(() => setActivePluginRegistry(createEmptyPluginRegistry()));
@@ -477,6 +478,35 @@ describe("Gateway core reload policy", () => {
         resolvePluginInstallReloadMetadata(prevConfig, nextConfig),
       );
     };
+
+    it("publishes ClawHub presentation changes without selecting a runtime replacement", () => {
+      const id = "acme.maps";
+      const record = { source: "clawhub", clawhubPackage: id, version: "1.0.0", integrity: "same" };
+      const presentation = { packageName: id, version: record.version, displayName: "Maps" };
+      const saved = { ...record, clawhubReleasePresentation: presentation };
+      const renamed = {
+        ...record,
+        clawhubReleasePresentation: { ...presentation, displayName: "Maps Plus" },
+      };
+      for (const [before, after] of [
+        [record, saved],
+        [saved, renamed],
+        [renamed, record],
+      ] as const) {
+        const plan = planInstallChange({ [id]: after }, { [id]: before });
+        expect(plan.reloadPlugins).toBe(true);
+        expect(plan.changedPaths).not.toHaveLength(0);
+        expect(resolveRuntimeReloadPaths(plan)).toEqual([]);
+      }
+      const changed = planInstallChange(
+        { [id]: { ...renamed, integrity: "different" } },
+        { [id]: saved },
+      );
+      expect(resolveRuntimeReloadPaths(changed)).toContain(`plugins.installs.${id}.integrity`);
+      const otherId = `${id}.clawhubReleasePresentation`;
+      const added = planInstallChange({ [id]: saved, [otherId]: install }, { [id]: record });
+      expect(resolveRuntimeReloadPaths(added)).toContain(`plugins.installs.${otherId}`);
+    });
 
     it.each(["installedAt", "resolvedAt", "acceptedSurfaceAt"])(
       "does not reload plugins when only %s is re-stamped",

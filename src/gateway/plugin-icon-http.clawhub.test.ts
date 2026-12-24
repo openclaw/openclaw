@@ -568,6 +568,45 @@ it.each([
   },
 );
 
+it("starts publisher metadata before a slow pin settles without fetching unverified artwork", async () => {
+  const pin = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  mocks.resolveIconSource.mockResolvedValue([
+    {
+      ...source,
+      legacyRelease: {
+        baseUrl: source.baseUrl,
+        packageName,
+        version: "1.0.0",
+        integrity: "a".repeat(64),
+        pinned: true,
+      },
+    },
+  ]);
+  mocks.fetchMetadata.mockImplementation(async (input) => {
+    if ((input instanceof Request ? input.url : String(input)) !== metadataUrl) {
+      return pin.promise;
+    }
+    started.resolve();
+    return Response.json({
+      package: { name: packageName, latestVersion: "1.0.0", icon: packageUrl },
+      owner: { image: publisherUrl },
+    });
+  });
+  const image = request();
+  try {
+    await started.promise;
+    expect(mocks.readRemoteMediaBuffer).not.toHaveBeenCalled();
+  } finally {
+    pin.resolve(new Response("removed", { status: 404 }));
+  }
+  expect((await image).status).toBe(200);
+  expectPublicVersionAndPublisher();
+  expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
+    publisherUrl,
+  ]);
+});
+
 it.each(["icon", "details"])(
   "shares a pending history scan when %s starts first",
   async (first) => {

@@ -11,6 +11,7 @@ import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../plug
 import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { isPlainObject } from "../utils.js";
 import { canHotReloadGatewayAuthCredentials } from "./auth-resolve.js";
+import { diffConfigPaths } from "./config-diff.js";
 import { haveSameOperatorRoleSourcePolicies } from "./operator-role-source-policy.js";
 
 export type ChannelKind = ChannelId;
@@ -81,6 +82,7 @@ type ReloadRule = Omit<ReloadPolicy, "prefixes"> & { prefix: string };
 type GatewayReloadPlanOptions = {
   pluginLifecycle?: GatewayReloadPlan["pluginLifecycle"];
   noopPaths?: Iterable<string>;
+  presentationPaths?: Iterable<string>;
   forceChangedPaths?: Iterable<string>;
   candidateConfig?: OpenClawConfig;
   previousConfig?: OpenClawConfig;
@@ -545,6 +547,7 @@ export function resolvePluginInstallReloadMetadata(prevConfig: unknown, nextConf
   const ids = new Set([...Object.keys(prevInstalls), ...Object.keys(nextInstalls)]);
   const noopPaths: string[] = [];
   const forceChangedPaths: string[] = [];
+  const presentationPaths: string[] = [];
 
   for (const id of ids) {
     const prevRecord = prevInstalls[id];
@@ -552,6 +555,15 @@ export function resolvePluginInstallReloadMetadata(prevConfig: unknown, nextConf
     if (!isPlainObject(prevRecord) || !isPlainObject(nextRecord)) {
       forceChangedPaths.push(`plugins.installs.${id}`);
       continue;
+    }
+    if (prevRecord.source === "clawhub" && nextRecord.source === "clawhub") {
+      presentationPaths.push(
+        ...diffConfigPaths(
+          prevRecord.clawhubReleasePresentation,
+          nextRecord.clawhubReleasePresentation,
+          `plugins.installs.${id}.clawhubReleasePresentation`,
+        ),
+      );
     }
     for (const key of PLUGIN_INSTALL_TIMESTAMP_KEYS) {
       if (prevRecord[key] !== nextRecord[key]) {
@@ -566,7 +578,7 @@ export function resolvePluginInstallReloadMetadata(prevConfig: unknown, nextConf
     }
   }
 
-  return { noopPaths, forceChangedPaths };
+  return { noopPaths, forceChangedPaths, presentationPaths };
 }
 
 function extractAccountIdFromPath(channel: ChannelId, path: string): string | null {
@@ -601,6 +613,7 @@ export function buildGatewayReloadPlan(
   options: GatewayReloadPlanOptions = {},
 ): GatewayReloadPlan {
   const noopPaths = new Set(options.noopPaths);
+  const presentationPaths = new Set(options.presentationPaths);
   const forceChangedPaths = new Set(options.forceChangedPaths);
   const roleLivePolicyOnly =
     haveSameOperatorRoleSourcePolicies(
@@ -646,6 +659,12 @@ export function buildGatewayReloadPlan(
       matchesReloadPrefix(path, "gateway.roles") &&
       !forceChangedPaths.has(path)
     ) {
+      plan.noopPaths.push(path);
+      continue;
+    }
+    // Publish the new metadata snapshot, but keep display-only paths out of runtime replacement.
+    if (presentationPaths.has(path) && !forceChangedPaths.has(path)) {
+      plan.reloadPlugins = true;
       plan.noopPaths.push(path);
       continue;
     }

@@ -321,6 +321,10 @@ export function resolveConfigReloadDelta(
       {
         pluginLifecycle,
         noopPaths: [...configInstallMetadata.noopPaths, ...installMetadata.noopPaths],
+        presentationPaths: [
+          ...configInstallMetadata.presentationPaths,
+          ...installMetadata.presentationPaths,
+        ],
         forceChangedPaths: [
           ...configInstallMetadata.forceChangedPaths,
           ...installMetadata.forceChangedPaths,
