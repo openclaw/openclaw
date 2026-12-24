@@ -10,7 +10,7 @@ export type { ModelSelectionScope } from "../config/types.agent-defaults.js";
 const QUOTED_ATOM_PATTERN = String.raw`"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"`;
 const QUOTED_ATOM_RE = new RegExp(`^${QUOTED_ATOM_PATTERN}$`);
 const QUOTED_MODEL_PREFIX_RE = new RegExp(`^${QUOTED_ATOM_PATTERN}`, "i");
-const UNQUOTED_MODEL_REF_PATTERN = String.raw`[A-Za-z0-9_.:@-]+(?:\/[A-Za-z0-9_.:@-]+)*`;
+const UNQUOTED_MODEL_REF_PATTERN = String.raw`[\p{L}\p{M}\p{N}_.:@-]+(?:\/[\p{L}\p{M}\p{N}_.:@-]+)*`;
 const MODEL_REF_PATTERN = String.raw`(?:(?:${QUOTED_ATOM_PATTERN}|${UNQUOTED_MODEL_REF_PATTERN})@${QUOTED_ATOM_PATTERN}|${QUOTED_ATOM_PATTERN}|${UNQUOTED_MODEL_REF_PATTERN})`;
 const MODEL_RUNTIME_VALUE_PATTERN = String.raw`[A-Za-z0-9_.:-]+`;
 const MODEL_SCOPE_OPTION_PATTERN = String.raw`(?:--session|-s|--agent|-a|--global|-g)(?=$|\s)`;
@@ -23,7 +23,7 @@ const MODEL_OPTIONS_ONLY_DIRECTIVE_PATTERN = new RegExp(
 );
 const MODEL_DIRECTIVE_PATTERN = new RegExp(
   String.raw`(?<!\S)\/model(?=$|\s|:)(?:\s*:)?(?:\s*((?!${MODEL_OPTION_PATTERN})${MODEL_REF_PATTERN}))?${MODEL_TRAILING_OPTIONS_PATTERN}`,
-  "i",
+  "iu",
 );
 
 const MODEL_SCOPE_OPTIONS = new Map<string, ModelSelectionScope>([

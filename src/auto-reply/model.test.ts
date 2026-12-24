@@ -5,6 +5,8 @@ describe("extractModelDirective", () => {
   it.each([
     ["-s opus", undefined, undefined, "opus"],
     ['"openrouter/free"', "openrouter/free", undefined, ""],
+    ["lab/模型２ --runtime codex", "lab/模型２", "codex", ""],
+    ["cafe\u0301，继续", "cafe\u0301", undefined, "，继续"],
     ["--runtime codex", undefined, "codex", ""],
     ["runtime=codex", undefined, "codex", ""],
     ["harness=codex", undefined, "codex", ""],

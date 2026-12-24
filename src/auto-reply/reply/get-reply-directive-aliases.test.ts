@@ -297,6 +297,12 @@ describe("reply directive resolution", () => {
       expected: { rawModelDirective: "localfast" },
     },
     {
+      body: "/model 数学",
+      cfg: configWithModelAlias("数学"),
+      cleaned: "",
+      expected: { rawModelDirective: "数学", modelDirectiveSource: "model" },
+    },
+    {
       body: "/default",
       cfg: { commands: { text: true } },
       cleaned: "",
