@@ -351,7 +351,10 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           if (this.assistantTurn?.delegationId) {
             this.setDelegationDelivery(this.assistantTurn.delegationId, null);
           }
-          this.assistantTurn = { id: event.turn.id, delegationId: this.pendingDelegationDeliveryId };
+          this.assistantTurn = {
+            id: event.turn.id,
+            delegationId: this.pendingDelegationDeliveryId,
+          };
           this.pendingDelegationDeliveryId = undefined;
         } else if (event.turn?.role === "user") {
           this.discardPendingDelegationDelivery();

@@ -68,23 +68,23 @@ type OpenAIQuicksilverSessionRequest = Pick<
   initialItems?: RealtimeVoiceAgentConsultTranscriptEntry[];
   ownerConnId?: string;
 } & (
-  | (RealtimeVoiceBrowserSessionCreateRequest & {
-      gaSession?: Record<string, unknown> & { model: string };
-      gaSideband?: never;
-    })
-  | (Omit<RealtimeVoiceBrowserSessionCreateRequest, "clientControl" | "gatewayControl"> & {
-      clientControl: { owner: "gateway" };
-      gatewayControl: RealtimeVoiceGatewayControl;
-      gaSession: Record<string, unknown> & { model: string };
-      gaSideband: {
-        createBridge: (params: {
-          apiKey: string;
-          callId: string;
-          onTerminal: () => void;
-        }) => RealtimeVoiceBridge;
-      };
-    })
-);
+    | (RealtimeVoiceBrowserSessionCreateRequest & {
+        gaSession?: Record<string, unknown> & { model: string };
+        gaSideband?: never;
+      })
+    | (Omit<RealtimeVoiceBrowserSessionCreateRequest, "clientControl" | "gatewayControl"> & {
+        clientControl: { owner: "gateway" };
+        gatewayControl: RealtimeVoiceGatewayControl;
+        gaSession: Record<string, unknown> & { model: string };
+        gaSideband: {
+          createBridge: (params: {
+            apiKey: string;
+            callId: string;
+            onTerminal: () => void;
+          }) => RealtimeVoiceBridge;
+        };
+      })
+  );
 
 type PreparedOpenAIQuicksilverSessionRequest = OpenAIQuicksilverSessionRequest & {
   model: string;
