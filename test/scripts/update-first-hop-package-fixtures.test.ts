@@ -286,6 +286,11 @@ it("packs distinct self-update targets without changing the candidate artifact",
   expect(receipts[2]?.sourceSha256).toBe(receipts[1]?.targetSha256);
   expect(fs.readFileSync(candidate)).toEqual(original);
   expect(() => packFuture(candidate, candidate)).toThrow("new tarball path");
+  if (process.platform === "linux") {
+    const truncated = path.join(root, "truncated.tgz");
+    fs.writeFileSync(truncated, original.subarray(0, -8));
+    expect(() => packFuture(truncated, path.join(root, "invalid.tgz"))).toThrow();
+  }
   expect(fs.readFileSync(candidate)).toEqual(original);
 });
 
@@ -323,13 +328,19 @@ it.skipIf(process.platform === "win32")("routes recorded sources", () => {
     bin,
     {
       tar: `#!/bin/sh
-if [ "$2" = "$OPENCLAW_UPDATE_FIRST_HOP_CANDIDATE_PACKAGE_TGZ" ]; then
-  if [ "$1" != -xzf ] || ! mkdir "$2.extracted"; then
+operation="$1"
+archive="$2"
+case "$1" in
+  -I) operation="$3"; archive="$4" ;;
+  -z) operation="$2"; archive="$3" ;;
+esac
+if [ "$archive" = "$OPENCLAW_UPDATE_FIRST_HOP_CANDIDATE_PACKAGE_TGZ" ]; then
+  if [ "$operation" != -xf ] || ! mkdir "$archive.extracted"; then
     echo "redundant candidate metadata scan" >&2
     exit 1
   fi
 fi
-case "$1:$2" in
+case "$operation:$archive" in
   -xOf:*/first-hop.tgz|-xOf:*/future.tgz) echo "redundant fixture scan" >&2; exit 1 ;;
 esac
 exec "${execFileSync("sh", ["-c", "command -v tar"], { encoding: "utf8" }).trim()}" "$@"
@@ -397,6 +408,7 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
     30_000,
   );
   expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(fs.existsSync(`${tarball}.extracted`)).toBe(true);
   const invocations = readJsonLines<string[]>(dockerArgs);
   expect(invocations).toHaveLength(versions.length);
   const firstFixture = readJson(path.join(root, "artifacts/first-hop-fixture.json"));
