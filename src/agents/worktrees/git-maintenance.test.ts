@@ -11,6 +11,10 @@ import {
 import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as containerEnvironment from "../../infra/container-environment.js";
+import {
+  StateDatabaseAdmissionPendingError,
+  StateDatabaseOfflineMaintenanceError,
+} from "../../infra/gateway-state-owner-record.js";
 import * as gitExec from "../../infra/git-exec.js";
 import { cleanScratch, closeScratchCleanupCursor } from "../../infra/scratch-cleanup.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
@@ -19,6 +23,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
+import * as stateLease from "../../state/openclaw-state-lease.js";
 import { resolveSandboxConfigForAgent } from "../sandbox/config.js";
 import { translateSandboxMountSources } from "../sandbox/docker-mount-source.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../sandbox/shared.js";
@@ -74,10 +79,30 @@ it.skipIf(process.platform !== "linux")("inherits Linux resource limits for Git"
   ).toEqual(inheritedLimits);
 });
 
-it.each(["held", "acquired during the pass", "held with graph updates disabled"])(
+async function withLeaseCleanupFailure(error: Error, run: () => Promise<void>) {
+  const acquire = stateLease.withOpenClawStateLeaseAsync;
+  using lease = vi.spyOn(stateLease, "withOpenClawStateLeaseAsync");
+  lease.mockImplementation(async (...args) => {
+    const result = await acquire(...args);
+    if (args[0].scope === "projects.git-maintenance") {
+      throw error;
+    }
+    return result;
+  });
+  await run();
+}
+
+const graphLockCases = [
+  "held",
+  "acquired during the pass",
+  "acquired during the pass with busy lease cleanup",
+  "held with graph updates disabled",
+];
+
+it.each(graphLockCases)(
   "keeps loose-object maintenance running with the commit-graph lock %s",
   async (scenario) => {
-    const raced = scenario === "acquired during the pass";
+    const raced = scenario.startsWith("acquired during the pass");
     const prefix = raced && process.platform !== "win32" ? "worktree-graph-\n" : "worktree-graph-";
     const repo = await initRepo(tempDirs.make(prefix));
     await insertRegistryWorktree(env, makeWorktreeRecord(repo, "graph-lock"));
@@ -110,9 +135,19 @@ it.each(["held", "acquired during the pass", "held with graph updates disabled"]
       const now = Date.now;
       using clock = vi.spyOn(Date, "now");
       clock.mockImplementation(() => now() - 61 * 60_000);
-      await maintain({ automatic: true, progress });
+      const run = () => maintain({ automatic: true, progress });
+      if (scenario.endsWith("busy lease cleanup")) {
+        await withLeaseCleanupFailure(storageFailure("busy"), run);
+      } else {
+        await run();
+      }
     }
     expect(progress.result).toMatchObject({ deferredCount: raced ? 1 : 0, failedCount: 0 });
+    if (raced) {
+      expect(progress.result.gitMaintenance?.stage).toBe("throttled");
+      expect(progress.result.issues).toHaveLength(1);
+      expect(progress.result.issues[0]?.reason).toContain("commit-graph is locked");
+    }
     expect(await fs.readFile(lock, "utf8")).toBe("writer");
     const packs = await fs.readdir(path.join(repo, ".git/objects/pack"));
     expect(packs.some((name) => name.endsWith(".pack"))).toBe(true);
@@ -139,17 +174,21 @@ it("keeps a directory blocking the commit-graph lock visible as a failure", asyn
   expect((await fs.stat(lock)).isDirectory()).toBe(true);
 });
 
-it.each([
+const lockCases = [
   { failure: "busy", deferred: true },
   { failure: "ambiguous", deferred: false },
   { failure: "combined", deferred: false },
   { failure: "untyped", deferred: false },
-])("handles $failure storage failure during pack preparation", async ({ failure, deferred }) => {
-  const repo = await initRepo(tempDirs.make("worktree-pack-busy-"));
-  await insertRegistryWorktree(env, makeWorktreeRecord(repo, "pack-busy"));
-  await requireGit(repo, ["pack-objects", "--revs", path.join(repo, ".git/objects/pack/pack")], {
-    input: "HEAD\n",
-  });
+];
+
+function storageFailure(failure: string) {
+  if (failure === "pending admission") {
+    return new StateDatabaseAdmissionPendingError("state.sqlite", "admission pending");
+  }
+  if (failure === "offline maintenance" || failure === "combined maintenance") {
+    const busy = new StateDatabaseOfflineMaintenanceError("state.sqlite", "offline maintenance");
+    return failure === "combined maintenance" ? new AggregateError([busy]) : busy;
+  }
   const error =
     failure === "ambiguous"
       ? new SqliteWorkerError("database is locked", "outcome-unknown")
@@ -159,6 +198,16 @@ it.each([
   if (failure !== "untyped") {
     Object.assign(error, { errcode: 5 });
   }
+  return error;
+}
+
+it.each(lockCases)("handles $failure during pack preparation", async ({ failure, deferred }) => {
+  const repo = await initRepo(tempDirs.make("worktree-pack-busy-"));
+  await insertRegistryWorktree(env, makeWorktreeRecord(repo, "pack-busy"));
+  await requireGit(repo, ["pack-objects", "--revs", path.join(repo, ".git/objects/pack/pack")], {
+    input: "HEAD\n",
+  });
+  const error = storageFailure(failure);
   const maintain = createWorktreeGitMaintenance(env);
   const first = new WorktreeGcProgress();
   using lifecycle = vi
@@ -177,6 +226,57 @@ it.each([
   expect(lifecycle).toHaveBeenCalledTimes(deferred ? 2 : 1);
   expect(next.result.gitMaintenance?.stage).toBe(deferred ? "completed" : "suspended");
 });
+
+it.each([
+  ...lockCases,
+  { failure: "pending admission", deferred: true },
+  { failure: "offline maintenance", deferred: true },
+  { failure: "combined maintenance", deferred: false },
+  { failure: "checkpoint", deferred: false },
+  { failure: "full pass", deferred: true },
+])(
+  "handles $failure storage failure at Git maintenance completion",
+  async ({ failure, deferred }) => {
+    const repo = await initRepo(tempDirs.make("worktree-maintenance-cleanup-"));
+    await insertRegistryWorktree(env, makeWorktreeRecord(repo, "cleanup"));
+    const maintain = createWorktreeGitMaintenance(env);
+    if (failure !== "full pass") {
+      const warm = new WorktreeGcProgress();
+      await maintain({ automatic: true, progress: warm });
+      expect(warm.result.gitMaintenance?.stage).toBe("completed");
+    }
+    const error = storageFailure(failure);
+    const first = new WorktreeGcProgress();
+    await withLeaseCleanupFailure(error, async () => {
+      await maintain({
+        automatic: true,
+        checkBacklog: true,
+        progress: first,
+        checkpoint: async ({ gitMaintenance }) => {
+          if (failure === "checkpoint" && gitMaintenance?.stage === "completed") {
+            throw error;
+          }
+        },
+      });
+    });
+    expect(first.result).toMatchObject(
+      deferred
+        ? { failedCount: 0, deferredCount: 1, gitMaintenance: { stage: "throttled" } }
+        : { failedCount: 1, deferredCount: 0, gitMaintenance: { stage: "suspended" } },
+    );
+    if (deferred) {
+      expect(first.result.issues[0]?.reason).toBe(
+        "Git maintenance finished. The state database was busy while finalizing the lease. Maintenance will retry automatically.",
+      );
+      const scheduled = new WorktreeGcProgress();
+      await maintain({ automatic: true, progress: scheduled });
+      expect(scheduled.result.gitMaintenance?.stage).toBe("throttled");
+    }
+    const next = new WorktreeGcProgress();
+    await maintain({ automatic: true, checkBacklog: true, progress: next });
+    expect(next.result.gitMaintenance?.stage).toBe(deferred ? "completed" : "suspended");
+  },
+);
 
 it("folds the small promisor tail before large history packs", async () => {
   const repo = await initRepo(tempDirs.make("worktree-small-tail-"));
