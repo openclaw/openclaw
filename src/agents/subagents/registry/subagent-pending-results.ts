@@ -42,17 +42,14 @@ export function readPendingSubagentResults(params: {
   for (const entry of runs) {
     if (
       entry.requesterSessionKey !== sessionKey ||
-      (entry.requesterAgentId ?? sessionOwner) !== agentId
+      (entry.requesterAgentId ?? sessionOwner) !== agentId ||
+      !isSystemEventStoreCurrent(sessionKey, entry.requesterStorePath, agentId)
     ) {
       continue;
     }
     recordLatestSubagentRun(latest, entry.childSessionKey, entry);
     const state = "task" in entry ? getPendingSubagentResultState(entry) : entry.pendingResult;
-    if (
-      !state ||
-      (entry.requesterStorePath !== undefined &&
-        !isSystemEventStoreCurrent(sessionKey, entry.requesterStorePath, agentId))
-    ) {
+    if (!state) {
       continue;
     }
     pendingResultCount++;

@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { publishSystemEventStoreResolver } from "../../infra/system-event-ownership.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   createCatalogCodeModeHarness,
@@ -106,6 +107,50 @@ it("alerts a polling parent to results awaiting delivery outside the recent wind
     const historical = await list();
     expect(historical.details).toMatchObject({ pendingResultCount: 3, queuedResultCount: 0 });
     expect(resultText(historical)).not.toContain("sessions_yield");
+  });
+});
+
+it("filters foreign and unbound store records before selecting the latest child generation", async () => {
+  await withRegistry(async () => {
+    const endedAt = Date.now() - 120_000;
+    const childKey = "agent:main:subagent:store-check";
+    publishSystemEventStoreResolver(() => "/stores/current");
+    try {
+      const current = createRun({
+        runId: "current",
+        childSessionKey: childKey,
+        generation: 1,
+        requesterStorePath: "/stores/current",
+        endedAt,
+        expectsCompletionMessage: true,
+      });
+      const foreignSuccessor = createRun({
+        runId: "foreign-successor",
+        childSessionKey: childKey,
+        generation: 2,
+        requesterStorePath: "/stores/foreign",
+        endedAt,
+        expectsCompletionMessage: true,
+      });
+      const unbound = createRun({
+        runId: "unbound",
+        generation: 1,
+        requesterStorePath: undefined,
+        endedAt,
+        expectsCompletionMessage: true,
+      });
+      subagentRuns.set(current.runId, current);
+      subagentRuns.set(foreignSuccessor.runId, foreignSuccessor);
+      subagentRuns.set(unbound.runId, unbound);
+      const result = await createTool().execute("list", { action: "list", recentMinutes: 1 });
+      expect(result.details).toMatchObject({
+        pendingResultCount: 1,
+        queuedResultCount: 1,
+        text: expect.stringMatching(/1 queued.*sessions_yield/),
+      });
+    } finally {
+      publishSystemEventStoreResolver(undefined);
+    }
   });
 });
 
