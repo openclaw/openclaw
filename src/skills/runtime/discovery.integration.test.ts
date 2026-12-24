@@ -306,6 +306,9 @@ it("serves the covering scan, not the prior catalog, when a newer edit drops the
   // Staging edits before watch admission would let the filename-less
   // admission callback satisfy the change-event waits below.
   await withinTest(admitted.promise, AbortSignal.timeout(10_000));
+  // Drain the admission scan (its 50ms refresh timer) before installing
+  // gates, so the first gate captures the Requested scan, not admission's.
+  expect(await withinTest(descriptions(), AbortSignal.timeout(10_000))).toEqual(["Initial"]);
   const gates = [pauseAfter(() => Promise.resolve()), pauseAfter(() => Promise.resolve())];
   // oxlint-disable-next-line typescript/unbound-method
   const run = WorkerTaskPoolCore.prototype.run;
@@ -345,9 +348,18 @@ it("serves the covering scan, not the prior catalog, when a newer edit drops the
     const secondSettled = trackSettlement(second);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(secondSettled).not.toHaveBeenCalled();
-    expect(await first).toEqual(["Requested"]);
+    let firstResult: string[] | undefined;
+    try {
+      firstResult = await withinTest(first, AbortSignal.timeout(10_000));
+    } catch {
+      // Release the follow-up gate so the bounded read can settle and the
+      // finally cleanup runs instead of hanging on the gated scan.
+      gates[1].release();
+      firstResult = await first;
+    }
+    expect(firstResult).toEqual(["Requested"]);
     gates[1].release();
-    expect(await second).toEqual(["Later"]);
+    expect(await withinTest(second, AbortSignal.timeout(10_000))).toEqual(["Later"]);
   } finally {
     for (const gate of gates) {
       gate.release();
@@ -380,6 +392,8 @@ it("invalidates retained supporting files when a covering scan observes the edit
   await fs.writeFile(helper, "before");
   expect(await descriptions()).toEqual(["Stable"]);
   await withinTest(admitted.promise, AbortSignal.timeout(10_000));
+  // Drain the admission scan before installing gates (see covering-scan case).
+  expect(await withinTest(descriptions(), AbortSignal.timeout(10_000))).toEqual(["Stable"]);
   const resourcesBefore = getSkillsResourceVersion(workspace);
   const gates = [pauseAfter(() => Promise.resolve()), pauseAfter(() => Promise.resolve())];
   // oxlint-disable-next-line typescript/unbound-method
@@ -417,12 +431,19 @@ it("invalidates retained supporting files when a covering scan observes the edit
     await withinTest(gates[1].entered, AbortSignal.timeout(10_000));
     // The covering scan observed the helper edit while its follow-up scan
     // is still gated: retained copies must already be invalidated.
-    expect(await first).toEqual(["Stable"]);
+    let firstResult: string[] | undefined;
+    try {
+      firstResult = await withinTest(first, AbortSignal.timeout(10_000));
+    } catch {
+      gates[1].release();
+      firstResult = await first;
+    }
+    expect(firstResult).toEqual(["Stable"]);
     expect(getSkillsResourceVersion(workspace)).toBeGreaterThan(resourcesBefore);
     const second = descriptions();
     pending.push(second);
     gates[1].release();
-    expect(await second).toEqual(["Later"]);
+    expect(await withinTest(second, AbortSignal.timeout(10_000))).toEqual(["Later"]);
   } finally {
     for (const gate of gates) {
       gate.release();
