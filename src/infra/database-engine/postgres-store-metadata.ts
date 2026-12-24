@@ -64,38 +64,32 @@ export async function withPostgresConnection<T>(
     await client.connect();
     signal?.throwIfAborted();
     if (control && signal) {
-      const connected = await control.connect().then(
-        () => true,
-        (error: unknown) => {
-          if (!allowSingleConnection || !hasErrnoCode(error, "53300")) {
-            throw error;
-          }
-          return false;
-        },
+      const result = await client.query<Backend>(
+        "SELECT pid, backend_start::text AS started, set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false) FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+        [`${POSTGRES_LOCK_TIMEOUT_MS}ms`, `${POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS}ms`],
       );
       signal.throwIfAborted();
-      await client.query(
-        "SELECT set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false)",
-        [
-          `${POSTGRES_LOCK_TIMEOUT_MS}ms`,
-          connected ? `${POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS}ms` : "1s",
-        ],
-      );
-      signal.throwIfAborted();
-      if (connected) {
-        const result = await client.query<Backend>(
-          "SELECT pid, backend_start::text AS started FROM pg_stat_activity WHERE pid = pg_backend_pid()",
-        );
-        backend = result.rows[0];
+      const work = result.rows[0];
+      if (!work) {
+        throw new DatabasePortDataError("Cannot identify the PostgreSQL backend for cancellation.");
+      }
+      try {
+        await control.connect();
         signal.throwIfAborted();
-        if (!backend) {
-          throw new DatabasePortDataError(
-            "Cannot identify the PostgreSQL backend for cancellation.",
-          );
+        await control.query("SELECT 1");
+        backend = work;
+      } catch (error) {
+        signal.throwIfAborted();
+        const unavailable =
+          hasErrnoCode(error, "53300") ||
+          (error instanceof Error && error.message === "Query read timeout");
+        if (!allowSingleConnection || !unavailable) {
+          throw error;
         }
-      } else {
+        await client.query("SET statement_timeout = '1s'");
         signal.removeEventListener("abort", abort);
       }
+      signal.throwIfAborted();
     }
     const result = await run(client);
     signal?.throwIfAborted();
