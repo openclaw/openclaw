@@ -25,7 +25,11 @@ import {
 import { applyTestPluginDefaults, normalizePluginsConfig } from "./config-state.js";
 import type { PluginMetadataSnapshotScopeRunner } from "./current-plugin-metadata-snapshot.js";
 import { createInstalledPluginEnabledPredicate } from "./installed-plugin-index.js";
-import { acquirePluginRegistryForInspection, loadPluginRegistryHandle } from "./loader.js";
+import {
+  acquirePluginRegistryForInspection,
+  loadOpenClawPluginsAsync,
+  loadPluginRegistryHandle,
+} from "./loader.js";
 import {
   isManifestPluginAvailableForControlPlane,
   loadManifestContractSnapshot,
@@ -388,17 +392,38 @@ export async function acquireStandalonePluginToolRegistry(
             },
           },
           loadState,
+          "sync",
         ),
       ).filter((tool) => !tool.requiredClientCaps?.length);
     },
   };
 }
 
-export function resolvePluginTools(params: PluginToolResolutionParams): AnyAgentTool[] {
-  return resolvePluginToolsSynchronously(resolvePluginToolsSteps(params));
+export function resolvePluginTools(
+  params: PluginToolResolutionParams,
+  mode: "async",
+): Promise<AnyAgentTool[]>;
+export function resolvePluginTools(params: PluginToolResolutionParams): AnyAgentTool[];
+export function resolvePluginTools(
+  params: PluginToolResolutionParams,
+  mode: "sync" | "async" = "sync",
+) {
+  const steps = resolvePluginToolsSteps(params, mode);
+  return mode === "async" ? resolvePluginToolsAsync(steps) : resolvePluginToolsSynchronously(steps);
 }
 
-function resolvePluginToolsSynchronously(steps: Generator<Promise<void>, AnyAgentTool[], void>) {
+type ResolutionSteps = Generator<Promise<void>, AnyAgentTool[], void>;
+
+async function resolvePluginToolsAsync(steps: ResolutionSteps) {
+  let step = steps.next();
+  while (!step.done) {
+    await step.value;
+    step = steps.next();
+  }
+  return step.value;
+}
+
+function resolvePluginToolsSynchronously(steps: ResolutionSteps) {
   const step = steps.next();
   if (!step.done) {
     void step.value.catch(() => {});
@@ -409,17 +434,19 @@ function resolvePluginToolsSynchronously(steps: Generator<Promise<void>, AnyAgen
 
 export function* resolvePluginToolsSteps(
   params: PluginToolResolutionParams,
-): Generator<Promise<void>, AnyAgentTool[], void> {
+  mode: "sync" | "async",
+): ResolutionSteps {
   const loadState = resolvePluginToolLoadState(params);
   return loadState && loadState.onlyPluginIds.length > 0
-    ? yield* resolvePluginToolsFromRegistry(params, loadState)
+    ? yield* resolvePluginToolsFromRegistry(params, loadState, mode)
     : [];
 }
 
 function* resolvePluginToolsFromRegistry(
   params: PluginToolResolutionParams,
   loadState: PluginToolLoadState,
-): Generator<Promise<void>, AnyAgentTool[], void> {
+  mode: "sync" | "async",
+): ResolutionSteps {
   const { context, env, onlyPluginIds, allowlist, snapshot } = loadState;
   const workspace = captureAgentWorkspaceReadiness(params.context.sessionKey);
   const tools: AnyAgentTool[] = [];
@@ -460,10 +487,23 @@ function* resolvePluginToolsFromRegistry(
       !samePluginToolSource(inspection?.manifests.get(pluginId), snapshot.byPluginId.get(pluginId)),
   );
   if (missingPluginIds.length > 0) {
-    const registry = loadPluginRegistryHandle({
-      ...loadState.loadOptions,
-      onlyPluginIds: missingPluginIds,
-    });
+    const options = { ...loadState.loadOptions, onlyPluginIds: missingPluginIds };
+    // A cold tool owner may copy a full dependency tree. Async callers can
+    // prepare it off-thread even when there is no workspace wait.
+    const load = () =>
+      mode === "async" ? loadOpenClawPluginsAsync(options) : loadPluginRegistryHandle(options);
+    const loaded = inspection ? inspection.withSupplementalCache(load) : load();
+    let registry!: PluginRegistry;
+    if (loaded instanceof Promise) {
+      yield loaded.then((value) => {
+        registry = value;
+      });
+      // Release can run between promise settlement and the generator resuming.
+      inspection?.assertCurrent();
+      params.assertInvocationCurrent?.();
+    } else {
+      registry = loaded;
+    }
     const registrations = preparePluginToolRegistry(registry, snapshot).registrations;
     for (const pluginId of missingPluginIds) {
       owners.set(pluginId, { registry, tools: registrations.get(pluginId) ?? [] });
@@ -579,6 +619,7 @@ function* resolvePluginToolsFromRegistry(
       ) {
         workspace.assertCurrent();
         yield workspace.waitUntilReady();
+        inspection?.assertCurrent();
         workspace.assertCurrent();
         factoryContext.assertInvocationCurrent?.();
       }

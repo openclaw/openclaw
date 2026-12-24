@@ -148,11 +148,15 @@ function AgentSkillsContent(
     rawSkills().map((skill) => ({
       skill,
       text: normalizeLowercaseStringOrEmpty(
-        [skill.name, skill.description, skill.source].join(" "),
-      ).normalize("NFC"),
+        [skill.emoji, skill.name, skill.description, skill.source].join(" "),
+      )
+        .normalize("NFC")
+        .replaceAll("\u00a0", " "),
     })),
   );
-  const filter = createMemo(() => normalizeLowercaseStringOrEmpty(params.filter).normalize("NFC"));
+  const filter = createMemo(() =>
+    normalizeLowercaseStringOrEmpty(params.filter).normalize("NFC").replaceAll("\u00a0", " "),
+  );
   const filtered = createMemo(
     () =>
       filter()
@@ -172,6 +176,13 @@ function AgentSkillsContent(
       : rawSkills().length,
   );
   const inventoryReady = createMemo(() => !params.readError && Boolean(params.report));
+  const missing = createMemo(() => {
+    if (!inventoryReady() || !allowSet().size) {
+      return [];
+    }
+    const listed = new Set(rawSkills().map((skill) => skill.name));
+    return [...allowSet()].filter((name) => !listed.has(name));
+  });
 
   return (
     <>
@@ -340,6 +351,11 @@ function AgentSkillsContent(
           </div>
         )}
       </SettingsSection>
+      <Show when={missing().length > 0}>
+        <InlineAlert tone="warning">
+          {t("agents.skillsPanel.missing", { items: missing().join(", ") })}
+        </InlineAlert>
+      </Show>
     </>
   );
 }

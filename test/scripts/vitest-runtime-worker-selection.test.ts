@@ -391,6 +391,11 @@ it.each([
     runtime: false,
   },
   {
+    name: "a test whose helper names a built test-only path",
+    files: ["src/cli/update-cli/update-command-candidate-authority.process.test.ts"],
+    runtime: false,
+  },
+  {
     name: "a mixed selection",
     files: [
       "src/gateway/server-startup-early.test.ts",

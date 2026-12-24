@@ -21,7 +21,7 @@ import { PublicationFiles } from "./src/publication-files.js";
 import { digest } from "./src/scan-primitives.js";
 import { isKnowledgeSchemaCurrent } from "./src/storage-schema.js";
 import type { StorageTables } from "./src/storage-tables.js";
-import { scopeKey, type Plan } from "./src/storage-types.js";
+import { isSingleRecordUpdate, scopeKey, type Plan } from "./src/storage-types.js";
 import { checkpointKey, Manifest } from "./src/store-manifest.js";
 import { StoreRegistry } from "./src/store-registry.js";
 
@@ -106,19 +106,10 @@ function checkFiles(files: PublicationFiles, review: Review, current: ReturnType
   const [page, manifest] = plan.changes;
   requireMatch(
     plan.scope === row.scope &&
-      !plan.members &&
-      !plan.restored &&
-      !plan.rememberPlan &&
-      !plan.memoryImportRows &&
-      !plan.source &&
-      !plan.conversationWindow &&
-      plan.changes.length === 2 &&
+      isSingleRecordUpdate(plan, receipt) &&
       page &&
       manifest &&
-      plan.records?.length === 1 &&
-      isDeepStrictEqual(plan.records[0], record) &&
-      !receipt.operation &&
-      !receipt.items &&
+      isDeepStrictEqual(plan.records?.[0], record) &&
       receipt.state === "accepted" &&
       receipt.requestId === row.request &&
       record.metadata.id === record.id &&
@@ -143,10 +134,7 @@ function checkFiles(files: PublicationFiles, review: Review, current: ReturnType
     requireMatch(
       change.stage === `${prefix}.stage` &&
         change.backup === `${prefix}.before` &&
-        change.before !== null &&
-        files.readBytes(change.path)?.equals(Buffer.from(change.before)) &&
-        files.read(change.stage) === null &&
-        files.read(change.backup) === null,
+        files.isUntouchedUpdate(change),
       "file changed or installation started",
     );
   }

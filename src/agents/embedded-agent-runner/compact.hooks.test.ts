@@ -1119,6 +1119,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       conversationCapabilityProfile: {
         policy: { explicitToolAllowlist: expect.arrayContaining([toolName]) },
       },
+      skillEnv: { SKILL_FIXTURE_KEY: "own" },
     });
     expect(mockCallArg(createAgentSessionMock)).toMatchObject({
       tools: expect.arrayContaining([toolName]),

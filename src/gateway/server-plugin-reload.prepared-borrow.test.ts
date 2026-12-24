@@ -420,6 +420,48 @@ it.each(["plugin", "gateway"])("publishes before draining replies (%s commit)", 
   }),
 );
 
+it.each([1, 2])(
+  "bounds hot reload recovery during an active turn (retirements: %i)",
+  (retirements) =>
+    withOpenClawTestState({ label: "prepared-reload-retirement" }, async (state) => {
+      const config = { ...modelConfig(state.workspaceDir), plugins: { enabled: false } };
+      await using fixture = await createPublishedPluginFixture(state, config);
+      await fixture.publish();
+      const held = await fixture.acquireTurn();
+      const next = { ...config, auth: { order: { fixture: ["fixture:new"] } } };
+      setRuntimeConfigSnapshot(next);
+      const lifetime = await import("../agents/prepared-model-runtime.plugin-lifetime.js");
+      const publish = lifetime.publishPreparedPluginGeneration;
+      const { resetPluginCache } = await import("../plugins/plugin-cache.js");
+      let attempts = 0;
+      using publication = vi
+        .spyOn(lifetime, "publishPreparedPluginGeneration")
+        .mockImplementation((owner, generation) => {
+          if (++attempts <= retirements) {
+            resetPluginCache();
+          }
+          publish(owner, generation);
+        });
+      const refresh = fixture.refresh(next);
+      const waiting = loadPublishedGatewayReplyDispatchRuntime({ agentId: "main" });
+      if (retirements === 2) {
+        await Promise.all([
+          expect(refresh).rejects.toThrow("Prepared plugin generation retired before publication"),
+          expect(waiting).rejects.toThrow(),
+        ]);
+        expect(publication).toHaveBeenCalledTimes(2);
+        expect(held.snapshot.config.auth).not.toEqual(next.auth);
+        return;
+      }
+      const [, reply] = await Promise.all([refresh, waiting]);
+      expect(publication).toHaveBeenCalledTimes(2);
+      expect(reply?.config.auth).toEqual(next.auth);
+      const later = await fixture.acquireTurn();
+      expect(later.snapshot.config.auth).toEqual(next.auth);
+      expect(held.snapshot.config.auth).not.toEqual(next.auth);
+    }),
+);
+
 it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
   "borrows unchanged Gateway instances into prepared turns across %s",
   (change) =>

@@ -11,6 +11,7 @@ import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-admitted-read.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { expectForkTurn, forkTurnCases } from "./session-fork-turn.test-support.js";
 import * as pages from "./session-model-context-pages.js";
 import { readSessionTranscriptModelContextInWorker } from "./session-transcript-read-worker-runtime.js";
 
@@ -98,5 +99,9 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL completed-turn reads", () => 
       limits,
     );
     expect(JSON.stringify(actual)).toBe(JSON.stringify(canonical));
+  });
+
+  it.each(forkTurnCases)("reads the turn of a fork with $name", async (testCase) => {
+    await expectForkTurn(testCase, admit);
   });
 });

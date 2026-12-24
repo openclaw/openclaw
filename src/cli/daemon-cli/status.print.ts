@@ -35,7 +35,7 @@ import {
 import { defaultRuntime } from "../../runtime.js";
 import { displayPath } from "../../utils.js";
 import { formatCliCommand } from "../command-format.js";
-import { quoteCliArg } from "../quote-cli-arg.js";
+import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
 import {
   createCliStatusTextStyles,
   formatGatewayCrashHistory,
@@ -115,7 +115,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   if (service.command?.programArguments?.length) {
     printInfo(
       managerUnavailable ? "Recorded command:" : "Command:",
-      terminalText`${service.command.programArguments.join(" ")}`,
+      terminalText`${formatServiceCommand(service.command.programArguments)}`,
     );
   }
   if (service.command?.sourcePath) {
