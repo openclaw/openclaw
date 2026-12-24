@@ -89,6 +89,21 @@ describe("Matrix formatting migration goldens", () => {
       ].join("\n"),
       mentions: {},
     });
+    const redacted = renderMatrixMarkdownTables(`||hidden||\n\n${table}`, "bullets");
+    expect(markdownToMatrixBody(redacted)).toBe(
+      "[Spoiler]\n\nQ1\n• Chart: [Image]\n\nQ2\n• Chart: Plot",
+    );
+    expect(markdownToMatrixHtml(redacted)).toContain(
+      "• Chart: https://example.test/q1.png?a=1&amp;b=2",
+    );
+  });
+
+  it("keeps protected image addresses and labels out of a redacted Matrix body", () => {
+    const markdown = "||![private](https://example.test/hidden.png)||\n\n![](assets/plot.png)";
+    expect(markdownToMatrixBody(markdown)).toBe("[Spoiler]\n\n[Image]");
+    expect(markdownToMatrixHtml(markdown)).toBe(
+      "<p><span data-mx-spoiler>private</span></p>\n<p>[Image]</p>",
+    );
   });
 
   it("pairs spoilers across a soft line break within one paragraph", () => {

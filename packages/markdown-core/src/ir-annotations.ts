@@ -92,8 +92,13 @@ export function appendImageAlternative(
   target: AnnotationTarget,
   annotated: AssistantTranscriptRoleImageMeta["assistantTranscriptRoleImage"] | undefined,
   token: ImageToken,
+  emptyImageText?: string,
 ): void {
   const meta = annotated ?? { text: imageAlternativeText(token), spans: [] };
+  if (emptyImageText && !meta.text.trim()) {
+    target.text += emptyImageText;
+    return;
+  }
   if (!meta.text) {
     return;
   }

@@ -186,6 +186,7 @@ type RenderState = RenderTarget & {
   table: TableState | null;
   hasTables: boolean;
   collectedTables: MarkdownTableMeta[];
+  emptyImageText?: string;
   horizontalRuleText: string;
   preserveSourceBlockSpacing: boolean;
   headingLineEnd: number | undefined;
@@ -215,6 +216,7 @@ export type MarkdownParseOptions = {
   blockquotePrefix?: string;
   autolink?: boolean;
   tableMode?: MarkdownTableMode;
+  emptyImageText?: string;
   horizontalRuleText?: string;
   preserveSourceBlockSpacing?: boolean;
   preserveDunderIdentifiers?: boolean;
@@ -959,7 +961,7 @@ function renderTokens(tokens: MarkdownToken[], state: RenderState): void {
         }
         const meta = (token.meta as AssistantTranscriptRoleImageMeta | undefined)
           ?.assistantTranscriptRoleImage;
-        appendImageAlternative(resolveRenderTarget(state), meta, token);
+        appendImageAlternative(resolveRenderTarget(state), meta, token, state.emptyImageText);
         break;
       }
       case "softbreak":
@@ -1317,6 +1319,7 @@ export function markdownToIRWithMeta(
     table: null,
     hasTables: false,
     collectedTables: [],
+    emptyImageText: options.emptyImageText,
     horizontalRuleText: options.horizontalRuleText ?? "───",
     preserveSourceBlockSpacing: options.preserveSourceBlockSpacing ?? false,
     headingLineEnd: undefined,
