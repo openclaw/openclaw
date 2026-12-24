@@ -18,10 +18,6 @@ const foundationSessionKey = "agent:main:usage-cost-proof";
 const convergeSessionKey = "agent:main:usage-converge-proof";
 const SAME_THREAD_MESSAGE = "same-thread-probe-seven";
 
-// Socket-double usage conditions. The held refresh response is answered with the
-// agent-scoped aggregates only when the request actually carried the resolved
-// agentId; without it the double answers as an all-agents read would, so a
-// regression of the scoping fix changes the numbers on the card.
 const AGENT_COST = 5;
 const ALL_AGENTS_COST = 71;
 const AGENT_TOKENS = 5_000;
@@ -81,9 +77,6 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
-// The Gateway prepares Control UI assets asynchronously after boot and answers
-// 503 + Retry-After while they are not ready; the pairing CLI probes them and
-// fails on a 503. Wait for the UI root to leave the preparing state first.
 async function waitForControlUiAssetsReady(baseUrl: string): Promise<void> {
   await expect
     .poll(
@@ -139,9 +132,6 @@ suite.define(() => {
       });
       const startedAt = Date.now();
       const elapsed = () => Date.now() - startedAt;
-      // Redacted trace: frame methods/ids/timings, request metadata, and derived
-      // card facts only. No payloads, message content, URLs, credentials, or
-      // session identifiers (everything is synthetic).
       const trace: Array<Record<string, unknown>> = [];
       const cardSnapshots: Array<{
         atMs: number;
@@ -274,8 +264,6 @@ suite.define(() => {
                         agentScope: meta.params.agentScope,
                       });
                       if (role === "command") {
-                        // Answer the command's window read with a non-fresh cache so the
-                        // card publishes as partial and schedules the background refresh.
                         const payload = asRecord(frame.payload);
                         note("rewriting command window read to partial cache");
                         ws.send(
@@ -286,7 +274,6 @@ suite.define(() => {
                         );
                         return;
                       }
-                      // Hold the refresh's window read open; the test releases it later.
                       held.push({ id: String(frame.id), frame, params: meta.params });
                       note(`HELD refresh window read id=${String(frame.id).slice(0, 8)}`);
                       trace.push({
@@ -350,7 +337,6 @@ suite.define(() => {
             const controls = chatControls(page);
             const paneText = async () => (await controls.pane.textContent()) ?? "";
 
-            // 1. Submit /usage cost against the non-fresh (socket-double) cache.
             commandSent = true;
             await controls.composer.fill("/usage cost");
             await controls.composer.press("Control+Enter");
@@ -367,20 +353,16 @@ suite.define(() => {
               facts: cardSnapshotFacts(await paneText()),
             });
 
-            // The command's own window read was agent-scoped.
             expect(windowReads[0]?.role).toBe("command");
             expect(windowReads[0]?.agentId).toBe("main");
             expect(windowReads[0]?.projection).toBe("overview");
 
-            // 2. The background refresh re-reads with the resolved agent (the scoping fix)
-            // and its window response is held open.
             await expect.poll(() => held.length, { timeout: 60_000, interval: 500 }).toBe(1);
             expect(windowReads[1]?.role).toBe("refresh");
             expect(windowReads[1]?.agentId).toBe("main");
             expect(windowReads[1]?.projection).toBe("overview");
             note("refresh window read captured and held; agentId present");
 
-            // 3. A same-thread message is delivered while the refresh read is still held.
             await controls.composer.fill(SAME_THREAD_MESSAGE);
             await controls.send.click();
             await expect
@@ -401,7 +383,6 @@ suite.define(() => {
               facts: cardSnapshotFacts(await paneText()),
             });
 
-            // 4. The send triggers a same-thread history reload; the partial card survives it.
             await expect
               .poll(async () => (await paneText()).includes(SAME_THREAD_MESSAGE), {
                 timeout: 20_000,
@@ -421,7 +402,6 @@ suite.define(() => {
             });
             note("card survived same-thread history reload after send");
 
-            // 5. Release the held response: fresh cache + the requested agent's totals.
             const todayKey = new Date().toISOString().slice(0, 10);
             const heldParams = held[0]?.params ?? {};
             const cost = heldParams.agentId === "main" ? AGENT_COST : ALL_AGENTS_COST;
@@ -443,7 +423,6 @@ suite.define(() => {
               },
             });
 
-            // 6. The one card updates in place: warning gone, agent-scoped totals shown.
             await expect
               .poll(
                 async () => {
@@ -630,7 +609,6 @@ suite.define(() => {
             await new Promise((resolve) => {
               setTimeout(resolve, 5_000);
             });
-            // Attempt a late release; it must not apply (socket gone / refresh cancelled on connection change).
             try {
               releaseHeld?.({
                 ...asRecord(held[0]?.frame.payload),

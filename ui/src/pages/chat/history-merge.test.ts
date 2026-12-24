@@ -686,3 +686,36 @@ it("keeps a local-presentation usage card above the first message when the threa
 
   expect(indexOfId("usage-card-1")).toBeLessThan(indexOfId("srv-1"));
 });
+
+it("retains the local-presentation usage card when the same session advances to a new leaf", () => {
+  const owner = emptyPane();
+  const scope: SessionProjectionScope = {
+    sessionKey: "agent:main:shared",
+    sessionId: "shared-session",
+    activeLeafEntryId: "leaf-1",
+  };
+  const card = {
+    role: "system",
+    content: "Usage cost (partial)",
+    timestamp: 1,
+    __openclaw: { id: "usage-card-1", localPresentation: true },
+  };
+  const indexOfId = (id: string) =>
+    owner.chatMessages.findIndex((msg) => readSessionMessageIdentity(msg)?.id === id);
+
+  snapshot(owner, [persistedMessage("user", "earlier", "srv-earlier", 1)], { scope });
+  publishMessages(owner, [...owner.chatMessages, card], { scope });
+  expect(indexOfId("usage-card-1")).toBeGreaterThan(indexOfId("srv-earlier"));
+
+  snapshot(
+    owner,
+    [
+      persistedMessage("user", "earlier", "srv-earlier", 1),
+      persistedMessage("user", "later", "srv-later", 2),
+    ],
+    { scope: { ...scope, activeLeafEntryId: "leaf-2" } },
+  );
+
+  expect(indexOfId("usage-card-1")).toBeGreaterThan(-1);
+  expect(indexOfId("usage-card-1")).toBeLessThan(indexOfId("srv-later"));
+});

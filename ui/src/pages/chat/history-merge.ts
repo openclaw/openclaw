@@ -436,7 +436,25 @@ export function getChatSessionProjection(
   const current = chatSessionProjections.get(owner)?.projection;
   const scopeChanged = current !== undefined && chatProjectionScopeChanged(current.scope, scope);
   if (scopeChanged) {
-    return createSessionProjection(scope);
+    const leafOnlyChange =
+      current.scope.sessionKey === scope.sessionKey &&
+      current.scope.sessionId === scope.sessionId &&
+      current.scope.agentId === scope.agentId &&
+      current.scope.lifecycleRevision === scope.lifecycleRevision;
+    const cardIndex = leafOnlyChange
+      ? current.entries.findLastIndex(
+          (entry) => entry.live && isLocalPresentationMessage(entry.message),
+        )
+      : -1;
+    if (cardIndex < 0) {
+      return createSessionProjection(scope);
+    }
+    const retained = current.entries.slice(0, cardIndex + 1);
+    return {
+      ...createSessionProjection(scope),
+      entries: retained,
+      messages: retained.map((entry) => entry.message),
+    };
   }
   if (!current) {
     const projection = admitRetainedSubmissionProjection(
