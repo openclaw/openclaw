@@ -67,7 +67,7 @@ import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
-import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { racePromiseWithAbortSignal, raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
 import {
   assertAgyDefaultMode,
@@ -701,18 +701,13 @@ export async function runAcpHarnessAttempt(params: {
     delivery = delivery.then(() => deliver(event));
     return delivery;
   };
-  let submittedSteer: Promise<void> | undefined;
   let flushBeforeSteer: ((persist?: () => Promise<void>) => Promise<void>) | undefined;
   let releaseSteers: (() => Promise<void>) | undefined;
   const drainSteers = async () => {
     steerTurn = undefined;
     try {
-      await Promise.race([
-        submittedSteer,
-        submittedSteer && sleepWithAbort(ACP_STEER_SETTLEMENT_TIMEOUT_MS, signal).catch(() => {}),
-      ]);
-      delivery = delivery.then(() => flushBeforeSteer?.());
       await delivery;
+      await flushBeforeSteer?.();
     } finally {
       flushBeforeSteer = undefined;
       await segmentWrite;
@@ -755,7 +750,6 @@ export async function runAcpHarnessAttempt(params: {
       if (!steerTurn || !canSteer()) {
         throw new Error(`${params.label} is not accepting input for this turn`);
       }
-      submittedSteer = settledSteer.promise;
       let submitting = false;
       const submission = runtime.steerTurn({
         handle: steerTurn.handle,
@@ -775,8 +769,33 @@ export async function runAcpHarnessAttempt(params: {
           submitting = true;
         },
       });
+      const reply = racePromiseWithAbortSignal(submission, deadline);
+      const steered = options?.userTurnTranscriptRecorder;
+      const committed = createDeferred<void>();
+      const persist = async () => {
+        try {
+          await steered?.persistApproved();
+          if (steered && !steered.hasPersisted()) {
+            throw new Error("ACP steered input was not committed to its transcript");
+          }
+        } catch (error) {
+          result = { transcriptCommit: "unconfirmed", errorMessage: formatErrorMessage(error) };
+        }
+        committed.resolve();
+      };
+      const place = () => (flushBeforeSteer ? flushBeforeSteer(persist) : persist());
+      const timely = raceWithTimeout(
+        reply.then(() => true),
+        ACP_STEER_SETTLEMENT_TIMEOUT_MS,
+        () => false,
+        { signal },
+      ).catch(() => false);
+      const reserve = (save: typeof persist) => async () =>
+        steered && (await timely) ? save() : undefined;
+      delivery = delivery.then(reserve(place), reserve(persist));
+      let slot = delivery;
       try {
-        await (deadline ? racePromiseWithAbortSignal(submission, deadline) : submission);
+        await reply;
       } catch (error) {
         if (!deadline?.aborted || !submitting) {
           throw error;
@@ -787,32 +806,17 @@ export async function runAcpHarnessAttempt(params: {
         };
       }
       lastActivityAtMs = Date.now();
-      const steered = options?.userTurnTranscriptRecorder;
       if (steered) {
         steered.markSentToProvider?.();
-        const committed = createDeferred<void>();
-        const persist = async () => {
-          try {
-            await steered.persistApproved();
-            if (!steered.hasPersisted()) {
-              throw new Error("ACP steered input was not committed to its transcript");
-            }
-          } catch (error) {
-            result = { transcriptCommit: "unconfirmed", errorMessage: formatErrorMessage(error) };
-          } finally {
-            committed.resolve();
-          }
-        };
-        delivery = delivery.then(
-          () => (flushBeforeSteer ? flushBeforeSteer(persist) : persist()),
-          persist,
-        );
-        await delivery.catch(() => {});
-        options?.onQueueAccepted?.(true);
-        settledSteer.resolve();
+        if (!(await timely)) {
+          slot = delivery = delivery.then(steerTurn ? place : persist, persist);
+        }
+        await slot.catch(() => {});
+      }
+      options?.onQueueAccepted?.(true);
+      settledSteer.resolve();
+      if (steered && options?.waitForTranscriptCommit !== false) {
         await committed.promise;
-      } else {
-        options?.onQueueAccepted?.(true);
       }
     } finally {
       settledSteer.resolve();
@@ -1638,33 +1642,25 @@ export async function runAcpHarnessAttempt(params: {
     let assistantItemId = `${requestId}:acp:assistant`;
     let steered = false;
     let steeredSilence = false;
-    const pending: Array<
-      | {
-          text: string;
-          idempotencyKey: string;
-          timestamp: number;
-          answer: boolean;
-          preambleId?: string;
-        }
-      | { tool: string }
-      | { steer: () => Promise<void> }
-    > = [];
-    let beforeTools: number | undefined;
-    let textStartedAt: number | undefined;
-    const rememberText = (value: string, idempotencyKey: string, answer = false) => {
-      pending.splice(beforeTools ?? pending.length, 0, {
-        text: value,
-        idempotencyKey,
-        timestamp: textStartedAt ?? Date.now(),
-        answer,
-        preambleId: lastCommentaryItemId,
-      });
-      textStartedAt = lastCommentaryItemId = undefined;
-      beforeTools =
-        steered && !answer
-          ? pending.findIndex((row, i) => i > (beforeTools ?? pending.length) && "steer" in row)
-          : -1;
-      beforeTools = beforeTools === -1 ? undefined : beforeTools;
+    type TextRow = {
+      text: string;
+      key: string;
+      timestamp: number;
+      answer?: boolean;
+      preambleId?: string;
+    };
+    let pending: Array<TextRow | { tool: string } | { steer: () => Promise<void> }> = [];
+    // First unfilled text row.
+    const openText = () => pending.find((row): row is TextRow => "text" in row && !row.text);
+    const startText = () => {
+      const row = { text: "", key: assistantItemId, timestamp: Date.now() };
+      pending.push(row);
+      return row;
+    };
+    const rememberText = (value: string, key: string, answer = false) => {
+      const row = openText() ?? startText();
+      Object.assign(row, { text: value, key, answer, preambleId: lastCommentaryItemId });
+      lastCommentaryItemId = undefined;
     };
     const elicit = createLazyAcpElicitationHandler({
       sourceSessionKey: sessionKey,
@@ -1716,7 +1712,9 @@ export async function runAcpHarnessAttempt(params: {
       if (!replace && next.length === publishedLength) {
         return;
       }
-      textStartedAt ??= Date.now();
+      if (!publishedLength && !openText()) {
+        startText();
+      }
       const delta = replace ? "" : next.slice(publishedLength);
       publishedLength = next.length;
       hasPublishedAssistantText = true;
@@ -1778,7 +1776,6 @@ export async function runAcpHarnessAttempt(params: {
         rememberText(visible, assistantItemId, true);
         assistantItemId = `${requestId}:acp:assistant:${++assistantMessageIndex}`;
       }
-      beforeTools = undefined;
       text = notice ? (visible ? notice[0].trimStart() : text) : "";
       if (text && continuing) {
         segmentText = text;
@@ -1797,8 +1794,16 @@ export async function runAcpHarnessAttempt(params: {
         }
       }
     };
-    const flushPending = async (steering: boolean) => {
-      for (let row; (row = pending[0]);) {
+    const finished = (row: (typeof pending)[number]) =>
+      !("tool" in row && runningTools.has(row.tool));
+    let requestCompleted = false;
+    const flushPending = async (steering: boolean, until?: TextRow) => {
+      const answer = pending.findLast((row) => "text" in row && row.answer);
+      const last = requestCompleted && !text && !segmentText ? answer : undefined;
+      for (let row, left = pending.length; left && (row = pending[0]) && finished(row); left--) {
+        if (row === until) {
+          break;
+        }
         try {
           if ("steer" in row) {
             await row.steer();
@@ -1806,15 +1811,15 @@ export async function runAcpHarnessAttempt(params: {
             for (const item of toolCalls.transcript(attribution, requestId, row.tool)) {
               await append(item.message, item.idempotencyKey, "tool", assertActive);
             }
-          } else {
+          } else if (row.text) {
             const message = {
               ...createAgentHarnessAssistantMessage(attribution, row.text, {
                 aborted: false,
                 timestamp: row.timestamp,
               }),
-              __openclaw: { mirrorOrigin: "acpx", runTerminal: false },
+              __openclaw: { mirrorOrigin: "acpx", runTerminal: row === last ? undefined : false },
             };
-            await append(message, row.idempotencyKey, "assistant", assertActive);
+            await append(message, row.key, "assistant", assertActive);
             if (row.preambleId) {
               emitAgentEvent({
                 ...eventTarget,
@@ -1856,24 +1861,28 @@ export async function runAcpHarnessAttempt(params: {
       }
     };
     let messageEnded = false;
+    // Hold behind open text, save now, or save in the background when the next message starts.
     const flushSegment = async (persist?: () => Promise<void>, resolved = false) => {
       await segmentWrite;
-      if (!persist && !pending.some((row) => "steer" in row)) {
+      const held = pending.some((row) => "steer" in row);
+      if (!persist && !held) {
         return;
       }
       steered = true;
-      if (!signal.aborted && (persist || segmentMessageId)) {
-        if (persist && segmentMessageId && !messageEnded) {
-          beforeTools ??= pending.length;
-          pending.push({ steer: persist });
-          return;
-        }
+      const hold = persist && segmentMessageId && !messageEnded && !signal.aborted;
+      if (hold && (!openText() || (pendingNewAssistantStream && !held))) {
+        startText();
+      } else if (!hold && !signal.aborted && (persist || segmentMessageId)) {
         queueText();
       } else if (resolved && !signal.aborted) {
         return;
       }
       if (persist) {
-        pending.push({ steer: persist });
+        pending = pending.filter(finished);
+        pending.push({ steer: persist }, ...Array.from(runningTools, (tool) => ({ tool })));
+      }
+      if (hold) {
+        return flushPending(true, openText());
       }
       if (resolved && steerTurn && !signal.aborted) {
         segmentWrite = flushPending(true).catch((error: unknown) =>
@@ -1993,6 +2002,7 @@ export async function runAcpHarnessAttempt(params: {
             ? event.stream === "thought"
             : event.toolCallId && !toolUpdates.has(event.toolCallId))
         ) {
+          // A new command can run for minutes; do not leave the steer unsaved behind it.
           messageEnded = true;
           await flushSegment();
         }
@@ -2052,9 +2062,6 @@ export async function runAcpHarnessAttempt(params: {
           fallbackBoundary = true;
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
-            if (steerable && (!segmentMayBeSilent || text.trim())) {
-              beforeTools ??= pending.length;
-            }
           }
           const commentary = (!segmentText || !segmentMayBeSilent ? visibleText() : text).trim();
           if (commentary && !preToolEmitted && !delivered?.aborted && !input.silentExpected) {
@@ -2079,9 +2086,12 @@ export async function runAcpHarnessAttempt(params: {
           }
           steeredSilence = false;
           if (event.toolCallId) {
+            if (steerable && !toolUpdates.has(event.toolCallId)) {
+              pending.push({ tool: event.toolCallId });
+            }
             if (event.status === "completed" || event.status === "failed") {
               runningTools.delete(event.toolCallId);
-            } else {
+            } else if (!toolUpdates.has(event.toolCallId)) {
               runningTools.add(event.toolCallId);
             }
           }
@@ -2098,10 +2108,7 @@ export async function runAcpHarnessAttempt(params: {
               tool: event.title ?? event.kind ?? "tool",
             });
           }
-          const completed = await toolCalls.observe(event);
-          if (steerable && completed) {
-            pending.push({ tool: completed });
-          }
+          await toolCalls.observe(event);
           await input.onToolResult?.({ text: event.text });
         }
       }),
@@ -2165,6 +2172,7 @@ export async function runAcpHarnessAttempt(params: {
       };
     };
     const finishRequest = async (mayRetry: boolean) => {
+      requestCompleted = !approvalFailure && outcome.terminalStatus !== "cancelled";
       await drainSteers();
       assertActive();
       finishSegment();
@@ -2190,6 +2198,7 @@ export async function runAcpHarnessAttempt(params: {
       turn.text = AGY_RETRY_PROMPT;
       turn.requestId = retryRequestId(requestId);
       delete turn.attachments;
+      requestCompleted = false;
       outcome = await consumeAcpTurnStream(stream);
       backendError = await finishRequest(false);
     }
@@ -2324,12 +2333,8 @@ export async function runAcpHarnessAttempt(params: {
       };
     }
     if (steered) {
-      if (
-        beforeTools !== undefined &&
-        beforeTools < pending.length &&
-        text &&
-        !isSilentReplyText(text)
-      ) {
+      pending = pending.filter(finished);
+      if (openText() && pending.at(-1) !== openText() && text && !isSilentReplyText(text)) {
         queueText(true);
       }
       await flushPending(false);

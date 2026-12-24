@@ -130,9 +130,9 @@ export function createAcpToolCallProjection(params: {
     });
   };
   return {
-    async observe(event: ToolCallEvent): Promise<string | undefined> {
+    async observe(event: ToolCallEvent): Promise<void> {
       if (!event.toolCallId) {
-        return undefined;
+        return;
       }
       const rawInput = asOptionalRecord(event.rawInput);
       let call = calls.get(event.toolCallId);
@@ -169,7 +169,7 @@ export function createAcpToolCallProjection(params: {
         await publishStart(call, params.takeFollowsAssistantText?.() === true);
       }
       if (call.result || !terminal) {
-        return undefined;
+        return;
       }
       const isError = event.status === "failed";
       const output = readOutput(event);
@@ -181,7 +181,6 @@ export function createAcpToolCallProjection(params: {
         unknown: false,
         endedAt: Date.now(),
       });
-      return call.id;
     },
     async settle(): Promise<void> {
       for (const call of calls.values()) {

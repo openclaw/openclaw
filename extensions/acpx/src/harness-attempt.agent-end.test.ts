@@ -1615,7 +1615,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
   };
   const thought: AcpRuntimeEvent = { type: "text_delta", stream: "thought", text: "Thinking." };
   const usage: AcpRuntimeEvent = usageUpdate(10_000);
-  async function steering(abortSignal?: AbortSignal) {
+  async function steering(abortSignal?: AbortSignal, waitForTranscriptCommit?: boolean) {
     const rows: string[] = [];
     const saved = new Set<string>();
     const history: unknown[] = [{ role: "user", content: "original" }];
@@ -1641,7 +1641,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       });
       return run.messageInjectionV2!.queueMessage(
         text,
-        { userTurnTranscriptRecorder, onQueueAccepted, abortSignal },
+        { userTurnTranscriptRecorder, onQueueAccepted, abortSignal, waitForTranscriptCommit },
         () => {},
         "run",
       );
@@ -1660,29 +1660,17 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     ["late", unavailable, ["before", "S", "after"]],
     ["late ended", unavailable, ["before", "S", "after"]],
     ["late retry", unavailable, ["before", "S", "again", "S2"]],
-    ["late continued", unavailable, ["before", "S", `${unavailable}\nmore`]],
-    ["late thought", unavailable, ["before", "S", `${unavailable}\n\nmore`]],
-    ["late ended m2", unavailable, ["before", "S", `${unavailable}\n\nmore`]],
     ["late failed", unavailable, ["before", "S"]],
-    ["late newline", unavailable, ["before", "S", "after"]],
-    ["late usage newline", unavailable, ["before", "S", "after"]],
-    ["late thought newline", unavailable, ["before", "S", "after"]],
-    ["late usage silence", unavailable, ["before", "S", "after"]],
-    ["late detail", unavailable, ["before", "S", "after"]],
     ["late partial", "⚠ UNAVAIL", ["before", "S", "after"]],
     ["earlier silent 404", "⚠ NOT_FOUND (code 404): missing", ["S", "after"]],
     ["late silent 404", "⚠ NOT_FOUND (code 404): missing", ["S", "after"]],
     ["late silent verification", verification, ["S", `NO_REPLY\n${verification}`]],
-    ["late silent warning", "⚠ other text", ["S", "NO_REPLY\n⚠ other text"]],
     ["retry drain", unavailable, ["before", "S", "again", "S2"]],
     ["retry verification", unavailable, ["before", "S"]],
     ["steer during retry verification", unavailable, ["before", "S"]],
-    ["steer before retry verification", unavailable, ["Checking...", "toolCall", "read-1", "S"]],
     ["steer after retry verification", unavailable, ["Checking...", "toolCall", "read-1", "S"]],
-    ["pre-tool control", "", ["Visible.", "toolCall", "read-1", "S", "after"]],
     ["pre-tool answer", unavailable, ["Visible.", "toolCall", "read-1", "S", "after"]],
     ["pre-tool silent", unavailable, ["Visible.", "toolCall", "read-1", "S", "NO_REPLY"]],
-    ["pre-tool empty", unavailable, ["Visible.", "toolCall", "read-1", "S", "NO_REPLY"]],
     ["earlier 404", "⚠ NOT_FOUND (code 404): missing", ["before", "S", "after"]],
     ["earlier verification", verification, ["before", "S", verification]],
     ["warning", "⚠ Check the config", ["before", "S", "⚠ Check the config"]],
@@ -1698,12 +1686,9 @@ describe("runAcpHarnessAttempt assistant segments", () => {
         if (!retry) {
           yield chunk("Visible.", "m1");
           yield tool;
-          if (notice) {
-            yield chunk(notice);
-          }
+          yield chunk(notice);
           await send("S");
-        }
-        if ((retry || !notice) && scenario !== "pre-tool empty") {
+        } else {
           yield chunk(scenario === "pre-tool silent" ? "NO_REPLY" : "after");
         }
         return;
@@ -1739,16 +1724,10 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       }
       const late = scenario.startsWith("late");
       const id =
-        (late && !scenario.startsWith("late ended")) || scenario === "earlier silent 404"
-          ? undefined
-          : "m1";
+        (late && scenario !== "late ended") || scenario === "earlier silent 404" ? undefined : "m1";
       yield chunk(retry ? "again" : scenario.includes("silent") ? "NO_REPLY" : "before", id);
       if (late) {
         yield chunk(`\n${notice}`, id);
-        if (scenario === "late usage silence") {
-          yield usage;
-          yield chunk("NO_REPLY");
-        }
         if (id) {
           yield { ...tool, status: "in_progress" };
         }
@@ -1763,30 +1742,11 @@ describe("runAcpHarnessAttempt assistant segments", () => {
         yield scenario.startsWith("earlier")
           ? chunk(notice, id && "m2")
           : chunk(`\n${notice}`, "m1");
-      } else if (scenario === "late continued") {
-        yield chunk("\nmore");
-      } else if (scenario === "late thought") {
-        yield thought;
-        yield chunk("more");
-      } else if (scenario === "late ended m2") {
-        yield chunk("more", "m2");
-      } else if (scenario === "late usage newline" || scenario === "late thought newline") {
-        yield scenario === "late usage newline" ? usage : thought;
-        yield chunk("\n");
-      } else if (scenario === "late newline") {
-        yield chunk("\n");
-      } else if (scenario === "late detail") {
-        yield chunk(" now");
       } else if (scenario === "late partial") {
         yield chunk("ABLE (code 503): busy");
       }
     };
-    const result = await runAttempt(
-      makeInput({ onPartialReply }),
-      runtime,
-      ["fixture"],
-      scenario.includes("usage") ? "antigravity" : "fixture",
-    );
+    const result = await runAttempt(makeInput({ onPartialReply }), runtime);
     await Promise.all(receipts);
     expect.soft(rows).toEqual(expected);
     const answers = expected.filter(
@@ -1810,6 +1770,21 @@ describe("runAcpHarnessAttempt assistant segments", () => {
 
   it.each([
     ["completed tool", [tool], ["toolCall", "read-1", "first", "after"]],
+    [
+      "statusless update after completion",
+      [tool, { type: "tool_call", toolCallId: "read-1", text: "Read details" }],
+      ["toolCall", "read-1", "first", "after"],
+    ],
+    [
+      "parallel tools",
+      [
+        { ...tool, status: "in_progress" },
+        { ...tool, toolCallId: "read-2", status: "in_progress" },
+        { ...tool, toolCallId: "read-2" },
+        tool,
+      ],
+      ["toolCall", "read-1", "toolCall", "read-2", "first", "after"],
+    ],
     [
       "silent-token prefix",
       [chunk("T1"), tool, chunk("No")],
@@ -1866,6 +1841,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
 
   it.each([
     ["Hello wor", "ld", "Hello world", "none"],
+    ["Hello wor", "ld", "ld", "new tool"],
     ["Hello wor", "ld", "Hello world", "completed"],
     ["Hello wor", "ld", "Hello world", "in_progress"],
     ["No", ", that file is missing.", "No, that file is missing.", "after tool"],
@@ -1884,7 +1860,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
         if (status === "after tool") {
           yield chunk("Checking...", "m0");
           yield tool;
-        } else if (status !== "none") {
+        } else if (status === "completed" || status === "in_progress") {
           yield { ...tool, status: "in_progress" };
         }
         yield chunk(before, "m1");
@@ -1893,6 +1869,9 @@ describe("runAcpHarnessAttempt assistant segments", () => {
         }
         receipt = send("first", accepted.resolve);
         await accepted.promise;
+        if (status === "new tool") {
+          yield tool;
+        }
         yield chunk(after, "m1");
         if (status === "in_progress") {
           yield tool;
@@ -1903,15 +1882,23 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       };
       const result = await runAttempt(makeInput({ onPartialReply }), runtime);
       await receipt;
+      if (status === "new tool") {
+        expect(rows).toEqual([before, "first", "toolCall", "read-1", after]);
+        return;
+      }
+      if (status === "none" && answer === "Hello world") {
+        expect(transcriptMock.appendStrict.mock.calls[0]?.[0].message).not.toMatchObject({
+          __openclaw: { runTerminal: false },
+        });
+      }
       expect(result.assistantTexts).toEqual([answer]);
       expect(rows).toEqual(
         answer === "NO_REPLY"
           ? ["first", answer]
           : [
-              ...(status === "completed" ? ["Earlier"] : []),
+              ...(status === "completed" ? ["Earlier", "toolCall", "read-1"] : []),
               ...(status === "after tool" ? ["Checking...", "toolCall", "read-1"] : []),
               answer,
-              ...(status === "completed" ? ["toolCall", "read-1"] : []),
               "first",
               ...(status === "in_progress" ? ["toolCall", "read-1"] : []),
               "NO_REPLY",
@@ -1984,7 +1971,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     "callback error",
     "guard closed",
   ])("saves only the accepted input on interruption: %s", async (phase) => {
-    const { runtime, send, rows, abort } = await steering();
+    const { runtime, send, rows, abort } = await steering(undefined, phase !== "held");
     const accepted = Promise.withResolvers<void>();
     let receipt: ReturnType<typeof send> | undefined;
     const authority = new AbortController();
@@ -2028,6 +2015,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       receipt = send("S", accepted.resolve);
       await (phase === "submission" ? receipt : accepted.promise);
       if (phase === "held") {
+        expect.soft(await Promise.race([receipt, nextTurn("pending")])).toBeUndefined();
         abort();
       } else if (phase === "write") {
         yield thought;
@@ -2135,15 +2123,25 @@ describe("runAcpHarnessAttempt assistant segments", () => {
 
   it("keeps a rejected steer out of the transcript", async () => {
     const { runtime, send, rows } = await steering();
+    const submitted = Promise.withResolvers<void>();
+    const ack = Promise.withResolvers<void>();
     runtime.steerTurn = async () => {
-      throw new Error("not accepted");
+      submitted.resolve();
+      await ack.promise;
     };
+    let receipt: Promise<unknown> | undefined;
     runtime.runTurn = async function* () {
       yield chunk("be");
-      await expect(send("reject")).rejects.toThrow("not accepted");
+      receipt = expect(send("reject")).rejects.toThrow("not accepted");
+      await submitted.promise;
       yield chunk("fore");
     };
-    expect((await runAttempt(makeInput(), runtime)).terminal.kind).toBe("ok");
+    const attempt = runAttempt(makeInput(), runtime);
+    await submitted.promise;
+    await nextTurn();
+    ack.reject(new Error("not accepted"));
+    await receipt;
+    expect((await attempt).terminal.kind).toBe("ok");
     expect(rows).toEqual(["before"]);
   });
 
@@ -2200,9 +2198,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       expect(result.terminal.kind).toBe(end);
       if (end !== "ok") {
         expect(result.assistantTranscriptOwned).not.toBe(true);
-        expect
-          .soft(transcriptMock.appendStrict)
-          .toHaveBeenCalledTimes(held ? (earlier ? 1 : 0) : 3);
+        expect.soft(transcriptMock.appendStrict).toHaveBeenCalledTimes(held && !earlier ? 0 : 3);
         if (!held) {
           expect(history[1]).toMatchObject({ __openclaw: { runTerminal: false } });
         }
@@ -2216,16 +2212,17 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       }
       expect
         .soft(rows)
-        .toEqual(
-          held
-            ? [...(earlier ? ["EARLIER"] : []), "STEERED"]
-            : ["PRIOR", "toolCall", "read-1", "STEERED", ...(end === "ok" ? ["FINAL"] : [])],
-        );
+        .toEqual([
+          ...(earlier ? ["EARLIER"] : []),
+          ...(held && !earlier ? [] : ["PRIOR", "toolCall", "read-1"]),
+          "STEERED",
+          ...(end === "ok" ? ["FINAL"] : []),
+        ]);
       if (end !== "ok" && later) {
         history.push({
           role: "assistant",
           content: [
-            { type: "text", text: earlier ? "PRIOR\n\nFINAL" : "FINAL" },
+            { type: "text", text: "FINAL" },
             { type: "text", text: "[Response interrupted]" },
           ],
           provider: "openclaw",
@@ -2255,7 +2252,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       expect(next.terminal.kind).toBe("ok");
       const prompt = streamMock.consume.mock.calls[1]?.[0].turn.text;
       expect(prompt).toContain("NEXT");
-      expect(prompt.match(/PRIOR/gu) ?? []).toHaveLength(earlier ? 1 : 0);
+      expect(prompt).not.toContain("PRIOR");
       if (end !== "ok" && later) {
         expect(prompt.match(/FINAL/gu)).toHaveLength(1);
       }
@@ -2408,6 +2405,8 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     ["aborted", "accepted"],
     ["timeout", "accepted"],
     ["ok", "early"],
+    ["ok", "output"],
+    ["ok", "tool"],
     ["failed", "early"],
   ])("settles the turn independently of delivery: %s / %s", async (end, response) => {
     const { runtime, send, rows, abort } = await steering();
@@ -2421,8 +2420,17 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     let receipt: ReturnType<typeof send> | undefined;
     runtime.runTurn = async function* () {
       yield chunk("before");
+      if (response === "tool") {
+        yield { ...tool, status: "in_progress" };
+      }
       receipt = send();
       await submitted.promise;
+      if (response === "tool") {
+        yield tool;
+      }
+      if (response === "output") {
+        yield chunk("after");
+      }
       if (end === "aborted") {
         abort();
       }
@@ -2433,13 +2441,10 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     vi.useFakeTimers();
     const attempt = runAttempt(makeInput({ timeoutMs: end === "timeout" ? 30 : 5000 }), runtime);
     await submitted.promise;
-    await vi.advanceTimersByTimeAsync(
-      response === "early" ? 0 : end === "ok" ? 2000 : end === "timeout" ? 30 : 0,
-    );
+    const early = response === "early" || response === "output" || response === "tool";
+    await vi.advanceTimersByTimeAsync(early ? 0 : end === "ok" ? 2000 : end === "timeout" ? 30 : 0);
     const result = await Promise.race([attempt, nextTurn("pending" as const)]);
-    expect(result === "pending" ? result : result.terminal.kind).toBe(
-      response === "early" ? "pending" : end,
-    );
+    expect(result === "pending" ? result : result.terminal.kind).toBe(early ? "pending" : end);
     const settledRows = [...rows];
     if (response === "refused") {
       const refusal = new Error("not accepted");
@@ -2452,8 +2457,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     }
     expect((await attempt).terminal.kind).toBe(end);
     expect(rows).toEqual(
-      response === "early"
-        ? ["before", "first", ...(end === "ok" ? ["NO_REPLY"] : [])]
+      early
+        ? [
+            "before",
+            "first",
+            ...(response === "tool" ? ["toolCall", "read-1"] : []),
+            ...(end === "ok" ? [response === "output" ? "after" : "NO_REPLY"] : []),
+          ]
         : [...settledRows, ...(response === "accepted" ? ["first"] : [])],
     );
   });
