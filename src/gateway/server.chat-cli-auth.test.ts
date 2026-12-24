@@ -30,14 +30,22 @@ import {
 import { loadGatewaySessionEntryReadOnlyAsync } from "./session-utils.js";
 import * as gatewayFixture from "./test-helpers.e2e.js";
 
+// Load lazy RPC and reply code before timing the six-turn restart and account changes.
+// Do not start a session, probe credentials, or populate account state here.
+await Promise.all([
+  import("./server-methods/chat-send-external-entry.js"),
+  import("./server-methods/agent.js"),
+  import("../auto-reply/reply/get-reply-from-config.runtime.js").then((runtime) =>
+    runtime.prewarmConfigDrivenReplyRuntime(),
+  ),
+]);
+
 const savedCredential = {
   type: "token",
   provider: "anthropic",
   token: "synthetic-pasted-anthropic-token",
 } satisfies AuthProfileCredential;
 
-// Only the external executable is a fixture. The registered Gateway, Anthropic
-// plugin, profile selection, credential transport, and transcript writer are real.
 const cases: {
   name: string;
   order: NonNullable<OpenClawConfig["auth"]>["order"];
@@ -97,11 +105,9 @@ describe.for(cases)("Gateway $name", (testCase) => {
   let fixture: CliAuthFixture;
   let caseWork: Promise<void> | undefined;
 
-  // Cold Gateway bootstrap uses the fixture budget; the test deadline covers account transitions.
   beforeEach(async ({ signal, onTestFinished }) => {
     caseWork = undefined;
     const acquisition = prepareCliAuthFixture(testCase, signal);
-    // Hook cancellation still joins acquisition; cleanup cannot race a late Gateway start.
     onTestFinished(async () => {
       await caseWork?.catch(() => undefined);
       const acquired = await acquisition.catch(() => undefined);
@@ -150,7 +156,6 @@ async function prepareCliAuthFixture(
   signal: AbortSignal,
 ) {
   signal.throwIfAborted();
-  // Each case changes startup auth configuration and owns an empty native-login root.
   const state = await createOpenClawTestState({
     label: "chat-cli-auth",
     env: createClaudeCliGatewayEnv(),
@@ -158,8 +163,6 @@ async function prepareCliAuthFixture(
   let gateway: CliAuthGateway | undefined;
   try {
     signal.throwIfAborted();
-    // Persisted native continuity must exercise Claude's hashed long-path key,
-    // including on CI hosts whose temporary roots would otherwise be short.
     const workspaceDir =
       nativeContinuity && state.workspaceDir.length <= 200
         ? path.join(state.workspaceDir, "w".repeat(201 - state.workspaceDir.length))
@@ -207,7 +210,6 @@ async function prepareCliAuthFixture(
         }),
       );
     }
-    // An empty persisted store would hide the hook's no-source shortcut regression.
     if (!hookAccounts) {
       await writeProfiles(state, credential ? { "anthropic:pasted": credential } : {});
     }
@@ -264,17 +266,16 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
       `http://127.0.0.1:${provider.claim.port}/inference`,
     );
     const launchLog = path.join(nativeRoot, "execution-launches.log");
-    const settleCatalogs = async () => {
-      for (const agentId of ["main", "missing", "native"]) {
+    const settleCatalogs = async (agentIds = ["main", "native"]) => {
+      for (const agentId of agentIds) {
         const input = { config: cfg, agentId, agentDir: state.agentDir(agentId) };
         const owner = await loadPreparedModelRuntimeSnapshot(input);
         await owner.loadFullModelCatalog?.({ refresh: true, wait: true });
       }
     };
-    // Native catalog probes only initialize; saved-credential launches must never be excluded.
     const launches = async () =>
       (await fs.readFile(launchLog, "utf8")).split("\n").filter((line) => line === "saved").length;
-    await settleCatalogs();
+    await settleCatalogs(["main", "missing", "native"]);
     const key = (agentId: string) => `hook:account-proof:${agentId}`;
     const canonicalKey = (agentId: string) => `agent:${agentId}:${key(agentId)}`;
     const post = async (agentId: string, model?: string, sessionKey = key(agentId)) => {
@@ -305,7 +306,6 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
       });
       expect(requests.slice(before)).toEqual([`Bearer ${credential}`]);
     };
-    // Fresh persistent hooks create their own session before selecting its agent default.
     for (const agentId of ["main", "missing"]) {
       expect(await hasAnyAuthProfileStoreSourceAsync(state.agentDir(agentId))).toBe(false);
       const before = [await launches(), requests.length];
@@ -313,7 +313,6 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
         agentId,
         agentId === "main" ? `${modelRef}@anthropic:missing` : undefined,
       );
-      // Soft checks expose both independent no-source regressions when run on the base.
       expect.soft(result).toMatchObject({ status: 502, body: { ok: false } });
       expect.soft([await launches(), requests.length]).toEqual(before);
     }
@@ -350,7 +349,6 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
     let beforeRevocation: number[] = [];
     const originalMemory = cliSessions.ensureCliLiveSessionMemory;
     const revokeBeforeLaunch: typeof originalMemory = async (context, runSignal) => {
-      // Remove both owners after credential preparation, before the fresh child starts.
       for (const agentId of ["main", "native"]) {
         expect(
           await removeAuthProfilesAcrossOwnerStores({
@@ -394,7 +392,6 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
     expect(await post("native")).toMatchObject({ status: 502, body: { ok: false } });
     expect([await launches(), requests.length]).toEqual(beforeRevocation);
 
-    // Chat uses the reply renderer; hooks above retain their separate cron error surface.
     for (const agentId of ["main", "native"]) {
       await state.writeAuthProfiles(
         { version: 1, profiles: { "anthropic:pasted": savedCredential } },
@@ -504,8 +501,6 @@ async function executeCliAuthCase(
       key: personalKey,
       model: modelRef,
     });
-    // Removed personal accounts leave their exact session pin behind. Re-selecting
-    // the same model must report recovery without exposing that private locator.
     const personalProfileId = `personal:${randomUUID()}:${randomUUID()}`;
     const retainedPin = {
       authProfileOverride: personalProfileId,
@@ -517,7 +512,7 @@ async function executeCliAuthCase(
     await expect(
       fixture.gateway.client.request("sessions.patch", { key: personalKey, model: modelRef }),
     ).rejects.toMatchObject({
-      message: `A runtime is not available for ${modelRef}: selected personal account is unavailable. Restore that account, or change the explicit or default account selection.`,
+      message: `Runtime "claude-cli" is not available for ${modelRef}: selected personal account is unavailable. Restore that account, or change the explicit or default account selection.`,
     });
     expect((await loadGatewaySessionEntryReadOnlyAsync(personalKey)).entry).toMatchObject(
       retainedPin,

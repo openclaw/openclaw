@@ -143,7 +143,8 @@ describe("application mention Inbox", () => {
       sessionKey: mention.sessionKey,
       agentId: mention.agentId,
       messageId: mention.messageId,
-      errorMessage: "Your message was posted, but invitations could not be confirmed.",
+      errorMessage:
+        "Your message was posted, but the people you mentioned may not get an Inbox notification. You don’t need to post it again.",
     };
     harness.emitEvent("mentions.failed", { ...payload, gatewayInstanceId: "boot-old" });
     expect(showToast).not.toHaveBeenCalled();
@@ -500,7 +501,6 @@ describe("application mention Inbox", () => {
       expect(request).toHaveBeenCalledTimes(3);
       expect(request).toHaveBeenLastCalledWith("mentions.list", {});
 
-      // Resolve the old read only after reconnect, when its transport facts match again.
       stale.resolve(result(99, []));
       await flushMicrotasks();
       expect(capability.snapshot).toMatchObject({ phase: "loading", items: [mention] });

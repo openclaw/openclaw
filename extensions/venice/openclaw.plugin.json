@@ -1,6 +1,9 @@
 {
   "id": "venice",
   "categories": ["models"],
+  "homepage": "https://venice.ai/",
+  "privacyPolicyUrl": "https://venice.ai/legal/privacy-policy",
+  "termsOfServiceUrl": "https://venice.ai/legal/tos",
   "activation": {
     "onStartup": false
   },

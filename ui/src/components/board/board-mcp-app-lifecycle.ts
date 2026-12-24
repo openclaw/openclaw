@@ -38,14 +38,12 @@ export function createBoardMcpAppLifecycle(host: {
   let renewalTimer: number | undefined;
   let expiryTimer: number | undefined;
   const visibility = new NearViewportObserver(600, visibilityChanged);
-  // The lease owner keeps synchronous admission; rendering receives the same facts together.
   const read = () => ({
     state,
     loading,
     active: host.active(),
     nearVisible: visibility.nearVisible,
   });
-  // Later activity publishes with visibility from synchronize(), never independently.
   const [snapshot, setSnapshot] = createSignal(untrack(read));
   const publish = () => {
     if (host.connected()) {

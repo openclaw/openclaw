@@ -11,7 +11,6 @@ import {
   type SlackQaWebClient,
 } from "./slack-live.contracts.js";
 
-// SDK errors can contain headers/tokens. Keep only Slack's error code and required scopes.
 export function sanitizeSlackFailure(
   error: unknown,
   context?: { operation: string; detail?: string },
@@ -72,7 +71,6 @@ export function createSlackE2eObservations(params: {
       }
       driverScopes = driver.response_metadata?.scopes;
       sutScopes = sut.response_metadata?.scopes;
-      // History checks both actors' channel access without requiring extra conversations.info scopes.
       for (const [actor, client] of [
         ["driver", params.driverClient],
         ["SUT", params.sutClient],

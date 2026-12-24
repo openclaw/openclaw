@@ -1,15 +1,32 @@
 import type { SessionsDispatchResult } from "../../../packages/gateway-protocol/src/schema/session-placement.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { readGatewayRunId } from "../subagents/spawn/subagent-spawn-gateway.js";
 import type { InProcessGatewayCaller } from "./in-process-gateway.js";
 import { runWithScopedSessionAccess } from "./scoped-session-access.js";
+
+export type InheritedChildPlacement = NonNullable<
+  ReturnType<typeof getPluginRuntimeGatewayRequestScope>
+>["inheritedChildPlacement"];
+
+/** The placed parent's child placement, when this spawn runs inside that parent's turn. */
+export function readInheritedChildPlacement(
+  parentSessionKey: string | undefined,
+): InheritedChildPlacement {
+  const inherited = getPluginRuntimeGatewayRequestScope()?.inheritedChildPlacement;
+  return inherited && parentSessionKey && inherited.parentSessionKey === parentSessionKey
+    ? inherited
+    : undefined;
+}
 
 export async function startVisibleCloudSession(params: {
   cfg: OpenClawConfig;
   key: string;
   sessionId: string;
-  /** Exact `sessions.dispatch` selector; the Gateway validates it and never falls back. */
-  target: { profileId: string; os?: string; machineClass?: string } | { deviceId: string };
+  target:
+    | { profileId: string; os?: string; machineClass?: string }
+    | { deviceId: string }
+    | { inherit: NonNullable<InheritedChildPlacement>; agentId: string };
   task: string;
   runTimeoutSeconds: number;
   callGateway: InProcessGatewayCaller;
@@ -32,15 +49,26 @@ export async function startVisibleCloudSession(params: {
       signal: params.signal,
       run: async () => {
         params.assertActive();
-        const dispatched = await params.callGateway<SessionsDispatchResult>(
-          "sessions.dispatch",
-          { key: params.key, ...params.target },
-          {
-            signal: params.signal,
-            timeoutMs: null,
-            sessionMutationCommitGuard: params.assertActive,
-          },
-        );
+        const dispatched =
+          "inherit" in params.target
+            ? await params.target.inherit.place(
+                {
+                  sessionId: params.sessionId,
+                  sessionKey: params.key,
+                  agentId: params.target.agentId,
+                },
+                params.assertActive,
+                params.signal,
+              )
+            : await params.callGateway<SessionsDispatchResult>(
+                "sessions.dispatch",
+                { key: params.key, ...params.target },
+                {
+                  signal: params.signal,
+                  timeoutMs: null,
+                  sessionMutationCommitGuard: params.assertActive,
+                },
+              );
         params.assertActive();
         if (
           dispatched.key !== params.key ||
@@ -50,8 +78,6 @@ export async function startVisibleCloudSession(params: {
           throw new Error("Cloud dispatch did not confirm the created session as active");
         }
         placement = dispatched.placement;
-        // The initiating admission is excluded from its own placement barrier;
-        // external replacement/reclaim cannot race this child's first task.
         let admissionOpen = true;
         try {
           const response = await params.launchAgent(
@@ -72,8 +98,6 @@ export async function startVisibleCloudSession(params: {
               params.assertActive();
             },
           );
-          // Native launch preserves acceptance instead of dropping the receipt
-          // when parent authority closes immediately after the child is admitted.
           acceptedRunId = readGatewayRunId(response);
         } finally {
           admissionOpen = false;
@@ -86,9 +110,6 @@ export async function startVisibleCloudSession(params: {
       },
     });
   } catch (error) {
-    // Admission is closed before exact-run cleanup, so even a timed-out launch
-    // cannot commit later after an authoritative abort miss. Preserve the
-    // session/lease for placement recovery; never leave an unregistered run active.
     if (placement) {
       await params.terminateRun(acceptedRunId ?? taskRunId);
     }

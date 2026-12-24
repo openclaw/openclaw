@@ -221,7 +221,6 @@ it("publishes a same-model Retry-After cooldown before waiting so another run se
     await expect(
       f.controller.maybeRetryTransient({ reason: "rate_limit", retryAfterMs }),
     ).resolves.toBe(false);
-    // Success reset errorCount to 0; rate limits never add to the local failure counters.
     const persisted = loadPersistedAuthProfileStore(f.ownerDir)?.usageStats?.[f.profileId];
     expect(persisted?.failureCounts).toBeUndefined();
     expect(persisted?.errorCount).toBe(0);
@@ -333,7 +332,6 @@ it.each(["unchanged", "credential"] as const)(
           };
           return true;
         });
-        // The worker reduces current usage rather than this caller's older view.
         store.usageStats = { [profileId]: { lastUsed: 99 } };
         const entered = createDeferredCore();
         const response = createDeferredCore<Response>();
@@ -465,7 +463,6 @@ it.each(["sibling rotation", "sibling addition", "selected rotation"] as const)(
       try {
         await awaitGateBeforeSettlement(gate.entered, pending, "Usage settled before dispatch");
         if (mutation === "selected rotation") {
-          // A foreign credential commit does not publish this process's mutation lineage.
           writeAuthProfileJsonCell(
             f.database.db,
             "store",

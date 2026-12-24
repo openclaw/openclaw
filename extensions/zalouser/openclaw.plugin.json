@@ -10,6 +10,8 @@
   },
   "name": "Zalo Personal",
   "description": "OpenClaw Zalo Personal Account plugin via native zca-js integration.",
+  "homepage": "https://zalo.me/en/",
+  "privacyPolicyUrl": "https://zalo.me/zalo/policy/",
   "activation": {
     "onStartup": false
   },

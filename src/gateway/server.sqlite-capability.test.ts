@@ -1,9 +1,9 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { startGatewayServer } from "./server.js";
 
 const admission = vi.hoisted(() => ({
@@ -19,13 +19,11 @@ vi.mock("../infra/gateway-lock.js", () => ({ acquireGatewayLock: admission.acqui
 afterEach(() => vi.restoreAllMocks());
 
 it("admits SQLite before ownership without eagerly constructing database schemas", async () => {
-  const entered = createDeferredCore();
-  const decided = createDeferredCore();
+  const gate = createEnteredGate();
   const reachedState = new Error("state ownership reached");
   const statements = vi.spyOn(DatabaseSync.prototype, "exec");
   admission.initialize.mockImplementationOnce(() => {
-    entered.resolve();
-    return decided.promise;
+    return gate.hold();
   });
   admission.acquireLock.mockImplementationOnce(async () => {
     throw reachedState;
@@ -36,10 +34,10 @@ it("admits SQLite before ownership without eagerly constructing database schemas
   );
   const outcome = expect(starting).rejects.toBe(reachedState);
   try {
-    await Promise.race([entered.promise, starting]);
+    await Promise.race([gate.entered, starting]);
     expect(admission.acquireLock).not.toHaveBeenCalled();
   } finally {
-    decided.resolve();
+    gate.release();
     await outcome;
   }
   expect(admission.acquireLock).toHaveBeenCalledOnce();

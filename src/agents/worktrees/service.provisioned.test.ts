@@ -64,7 +64,6 @@ async function initializeRepository(root: string, gitTemplate: string): Promise<
   await git(repo, "init", "-b", "main", `--template=${gitTemplate}`);
   await git(repo, "config", "user.name", "OpenClaw Test");
   await git(repo, "config", "user.email", "openclaw-test@example.invalid");
-  // The template is copied recursively; background maintenance can unlink files mid-copy.
   await git(repo, "config", "maintenance.auto", "false");
   await fs.writeFile(path.join(repo, "README.md"), "base\n");
   await git(repo, "add", "README.md");
@@ -155,7 +154,6 @@ describe("ManagedWorktreeService provisioned state", () => {
         return await realRun(cwd, args, options);
       });
 
-    // Exercise the typed worker used for capacity estimates, then the registered service flow.
     const inspection = await gitWorker.runGitWorkerOperation({
       type: "worktree.provisioning-inspection",
       input: { sourceRoot: repo },
@@ -199,7 +197,6 @@ describe("ManagedWorktreeService provisioned state", () => {
     await expect(fs.stat(path.join(created.path, "visible.local"))).rejects.toMatchObject({
       code: "ENOENT",
     });
-    // Only paths actually created are returned; an existing checkout file is not owned.
     const destination = path.join(root, "destination");
     await fs.mkdir(destination);
     await fs.writeFile(path.join(destination, ".env.local"), "destination-owned\n");
@@ -216,7 +213,6 @@ describe("ManagedWorktreeService provisioned state", () => {
     expect(await fs.readFile(path.join(destination, ".env.local"), "utf8")).toBe(
       "destination-owned\n",
     );
-    // Copy-time inspection keeps skipping sources that cannot be inspected.
     const lstat = fs.lstat;
     const unreadable = Object.assign(new Error("synthetic unreadable source"), { code: "EACCES" });
     vi.spyOn(fs, "lstat").mockImplementation((target, options) =>
@@ -299,7 +295,6 @@ describe("ManagedWorktreeService provisioned state", () => {
     await git(repo, "commit", "-m", "include prepared build state");
     const prepared = path.join(repo, "prepared");
     await fs.mkdir(prepared);
-    // The output sorts first; recreating times would make its input appear newer.
     const entries = [
       { name: "artifact", content: "compiled output\n", seconds: 1_700_000_010 },
       { name: "input", content: "build input\n", seconds: 1_700_000_000 },
@@ -347,7 +342,6 @@ describe("ManagedWorktreeService provisioned state", () => {
       for (const name of [...names, "literalZ.local", "unselected.local"]) {
         await fs.writeFile(path.join(repo, name), "bytes:" + name);
       }
-      // A tracked wildcard lookalike must not suppress the literal untracked filename.
       await git(repo, "add", "-f", "literalZ.local");
       await git(repo, "commit", "-m", "track wildcard lookalike");
 
@@ -540,7 +534,6 @@ describe("ManagedWorktreeService provisioned state", () => {
       .mockImplementation(async (argv, options) => {
         if (argv.includes("--literal-pathspecs") && argv.includes("--ignored")) {
           membershipStarted = true;
-          // Use a real held child to exercise cancellation at the process boundary.
           return await runCommand(
             [
               process.execPath,
@@ -569,7 +562,6 @@ describe("ManagedWorktreeService provisioned state", () => {
         Promise.race([
           receipts.waitFor(marker, "ready"),
           pending.then(() => {
-            // The fixture writes its PID before it can send a receipt or exit.
             const value = existsSync(marker)
               ? Number.parseInt(readFileSync(marker, "utf8"), 10)
               : Number.NaN;
@@ -585,7 +577,6 @@ describe("ManagedWorktreeService provisioned state", () => {
       expect(membershipStarted).toBe(true);
       expect(isPidAlive(pid!)).toBe(true);
       abort.abort(new Error("fixture membership cancelled"));
-      // Removal awaits the command runner, which joins its child and process cleanup.
       expect(await withinTest(pending, signal)).toBe(true);
       expect(isPidAlive(pid!)).toBe(false);
       expect(await fs.readFile(path.join(created.path, "settings.local"), "utf8")).toBe(
@@ -775,12 +766,9 @@ describe("ManagedWorktreeService provisioned state", () => {
     );
     const bytes = await fs.readFile(index);
     const file = path.join(created.path, "README.md");
-    await fs.writeFile(file, "edit\n"); // Same length as the committed "base\n".
+    await fs.writeFile(file, "edit\n");
     await fs.utimes(file, 1_600_000_000, 1_600_000_000);
     const stat = await fs.stat(file, { bigint: true });
-    // Model an edit within the filesystem's timestamp resolution: cache stat
-    // fields match the edit, but its blob still names the old content. Git's
-    // index timestamp must force a content check even when every stat matches.
     expect(bytes.readUInt32BE(8)).toBe(1);
     for (const [offset, value] of [
       [0, stat.ctimeNs / 1_000_000_000n],

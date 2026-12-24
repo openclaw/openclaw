@@ -16,8 +16,6 @@ import {
 const dirs = useStateDatabaseTempDirs();
 const initialize = useManagedWorktreeTestRepository();
 
-// Included in the native Windows CI inventory; also exercises the POSIX path
-// locally. No simulated platform or filesystem mode stands in for Windows.
 it.each([
   { missing: false, keepGitLink: false },
   { missing: true, keepGitLink: true },

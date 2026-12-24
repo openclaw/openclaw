@@ -11,7 +11,6 @@ export type OAuthLoopbackCallbackResult =
   | { type: "oauth_error"; error: string; errorDescription?: string };
 
 export type OAuthLoopbackCallbackServer = {
-  /** Bound redirect; differs from the requested one only when it asked for port 0. */
   redirectUrl: string;
   waitForCallback: () => Promise<OAuthLoopbackCallbackResult>;
   complete: (response: RenderedResponse & { status: number }) => Promise<void>;
@@ -109,7 +108,6 @@ function prepareResponse(
   response.setHeader("Access-Control-Max-Age", "600");
 }
 
-/** Binds the authoritative loopback redirect before returning, then waits separately. */
 export async function startOAuthLoopbackCallbackServer(params: {
   redirectUrl: string | URL;
   expectedState: string;
@@ -121,10 +119,6 @@ export async function startOAuthLoopbackCallbackServer(params: {
   resolveCorsOrigin?: CorsOriginResolver;
   renderSuccess?: () => RenderedResponse;
   renderError?: (message: string) => RenderedResponse;
-  /**
-   * When set, a provider refusal (`error=`) keeps the listener open so the user can go back
-   * and allow access; the refusal is reported here instead of settling the wait.
-   */
   onRefusal?: (error: string) => void;
 }): Promise<OAuthLoopbackCallbackServer> {
   const redirectUrl = new URL(params.redirectUrl);
@@ -161,7 +155,6 @@ export async function startOAuthLoopbackCallbackServer(params: {
         params.signal,
         () => new Error("OAuth callback cancelled"),
       );
-  // URL parsing bounds the port; 0 asks the first bind for a free one.
   let port = redirectUrl.port ? Number(redirectUrl.port) : 80;
   const callbackPath = redirectUrl.pathname || "/";
   const { createServer } = await import("node:http");
@@ -194,7 +187,6 @@ export async function startOAuthLoopbackCallbackServer(params: {
   const settleResult = (result: OAuthLoopbackCallbackResult, response: ServerResponse) => {
     received = true;
     if (params.deferResponse) {
-      // Admission consumes the callback, but cancellation owns the socket until verification ends.
       pendingResponse = response;
       response.once("close", () => {
         if (!response.writableFinished) {
@@ -335,7 +327,6 @@ export async function startOAuthLoopbackCallbackServer(params: {
     throw new Error("OAuth callback cancelled");
   }
   try {
-    // A partial localhost bind lets browsers choose an unserved family, so fail as one unit.
     for (const address of addresses) {
       const server = createServer(handleRequest);
       servers.push(server);
@@ -348,7 +339,6 @@ export async function startOAuthLoopbackCallbackServer(params: {
         if (!bound || typeof bound === "string") {
           throw new Error("OAuth callback failed to bind a TCP port");
         }
-        // Later loopback families must serve the same redirect as the first bind.
         port = bound.port;
         redirectUrl.port = String(port);
       }
@@ -381,13 +371,6 @@ export async function startOAuthLoopbackCallbackServer(params: {
   };
 }
 
-/**
- * Waits for the browser to return to the loopback listener and, at the same time, for the
- * person to paste the address the browser ended on. The first answer wins and the paste is
- * cancelled. Without a listener (busy port) only the paste answers; a failed listener leaves
- * the paste open. A failed paste (the person cancelled) ends the wait. `paste` resolves only
- * with input that answers this sign-in; the pasted address's parameters reach the caller.
- */
 export async function waitForOAuthRedirect(params: {
   server: Pick<OAuthLoopbackCallbackServer, "waitForCallback"> | undefined;
   paste: ((signal: AbortSignal) => Promise<string>) | undefined;
@@ -413,7 +396,6 @@ export async function waitForOAuthRedirect(params: {
     return { type: "authorization_code", code, state: params.expectedState, parameters };
   });
   const listened = params.server?.waitForCallback();
-  // The losing wait settles after the winner; its rejection is expected.
   void pasted?.catch(() => undefined);
   void listened?.catch(() => undefined);
   const answers = [

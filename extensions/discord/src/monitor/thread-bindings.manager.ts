@@ -19,6 +19,7 @@ import { registerSessionBindingAdapterV2 } from "openclaw/plugin-sdk/thread-bind
 import { warnPluginSdkDeprecation } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
 import { createDiscordRestClient } from "../client.js";
 import { getChannel } from "../internal/discord.js";
+import { getOptionalDiscordRuntime } from "../runtime.js";
 import {
   createThreadForBinding,
   createWebhookForChannel,
@@ -58,6 +59,7 @@ import {
   resolvePreparedThreadBindingLifecycle,
   resolveThreadBindingMaxAgeMs,
   THREAD_BINDING_TOUCH_PERSIST_MIN_INTERVAL_MS,
+  THREAD_BINDINGS_STATE,
   shouldDefaultPersist,
 } from "./thread-bindings.state.js";
 import {
@@ -112,6 +114,8 @@ function createLoadedThreadBindingManager(
     return existing;
   }
 
+  THREAD_BINDINGS_STATE.ownerRuntime =
+    getOptionalDiscordRuntime() ?? THREAD_BINDINGS_STATE.ownerRuntime;
   const persist = params.persist ?? shouldDefaultPersist();
   PERSIST_BY_ACCOUNT_ID.set(accountId, persist);
   const idleTimeoutMs = normalizeThreadBindingDurationMs(
@@ -161,10 +165,15 @@ function createLoadedThreadBindingManager(
   const runSweepOnce = async () => {
     const bindings = manager.listBindings();
     let rest: ReturnType<typeof createDiscordRestClient>["rest"] | null = null;
+    const resolveRest = () => {
+      rest ??= createDiscordRestClient({
+        cfg: resolveCurrentCfg(),
+        accountId,
+        token: resolveCurrentToken(),
+      }).rest;
+      return rest;
+    };
     for (const snapshotBinding of bindings) {
-      // Re-read live state after any awaited work from earlier iterations.
-      // This avoids unbinding based on stale snapshot data when activity touches
-      // happen while the sweeper loop is in-flight.
       const binding = getCurrentBinding(snapshotBinding.threadId);
       if (!binding || stopping) {
         continue;
@@ -177,11 +186,23 @@ function createLoadedThreadBindingManager(
       });
       const { expiresAt, reason } = lifecycle;
       if (expiresAt != null && reason && now >= expiresAt) {
+        let sendFarewell = isDirectConversationBindingId(binding.threadId);
+        if (!sendFarewell) {
+          try {
+            const channel = await getChannel(resolveRest(), binding.threadId);
+            sendFarewell =
+              "thread_metadata" in channel && channel.thread_metadata?.archived === false;
+          } catch (err) {
+            logVerbose(
+              `discord thread binding expiry check failed for ${binding.threadId}: ${summarizeDiscordError(err)}`,
+            );
+          }
+        }
         await manager.unbindThread({
           threadId: binding.threadId,
           expected: binding,
           reason,
-          sendFarewell: true,
+          sendFarewell,
           farewellText: resolveThreadBindingFarewellText({
             reason,
             idleTimeoutMs: lifecycle.idleTimeoutMs,
@@ -193,20 +214,13 @@ function createLoadedThreadBindingManager(
       if (isDirectConversationBindingId(binding.threadId)) {
         continue;
       }
-      if (!rest) {
-        try {
-          rest = createDiscordRestClient({
-            cfg: resolveCurrentCfg(),
-            accountId,
-            token: resolveCurrentToken(),
-          }).rest;
-        } catch {
-          return;
-        }
+      try {
+        rest = resolveRest();
+      } catch {
+        return;
       }
       try {
         const channel = await getChannel(rest, binding.threadId);
-        // A completed probe only owns the manager and binding that started it.
         if (getCurrentBinding(binding.threadId) !== binding) {
           continue;
         }
@@ -221,7 +235,7 @@ function createLoadedThreadBindingManager(
             threadId: binding.threadId,
             expected: binding,
             reason: "thread-archived",
-            sendFarewell: true,
+            sendFarewell: false,
           });
         }
       } catch (err) {
@@ -287,8 +301,6 @@ function createLoadedThreadBindingManager(
             defaultMaxAgeMs: maxAgeMs,
           }),
         });
-        // Use bot send path for farewell messages so unbound threads don't process
-        // webhook echoes as fresh inbound events when allowBots is enabled.
         void maybeSendBindingMessage({
           cfg,
           record: removed,
@@ -423,7 +435,6 @@ function createLoadedThreadBindingManager(
         const existingValue = manager.getByThreadId(threadId);
         const previous =
           existingValue?.targetSessionKey === targetSessionKey &&
-          // ACP and ordinary targets share the public session kind, including legacy ACP-coerced rows.
           (existingValue.targetKind === "subagent") === (targetKind === "subagent")
             ? existingValue
             : undefined;
@@ -485,7 +496,6 @@ function createLoadedThreadBindingManager(
           metadata,
         };
 
-        // A confirmed native create must be published even if its initiator was revoked in flight.
         if (!nativeBindingCreated) {
           assertCurrent?.();
         }
@@ -597,8 +607,6 @@ function createLoadedThreadBindingManager(
           sweepPromise = undefined;
         });
     }, THREAD_BINDINGS_SWEEP_INTERVAL_MS);
-    // Keep the production process free to exit, but avoid breaking fake-timer
-    // sweeper tests where unref'd intervals may never fire.
     if (shouldDefaultPersist()) {
       sweepTimer.unref();
     }

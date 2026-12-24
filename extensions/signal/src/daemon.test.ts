@@ -73,7 +73,6 @@ async function freshDaemonEnvironment(values: Record<string, string> = {}) {
   for (const [name, value] of Object.entries(values)) {
     vi.stubEnv(name, value);
   }
-  // The notice is once per process; each case needs a fresh module.
   vi.resetModules();
   const { spawnSignalDaemon: spawnFresh } = await import("./daemon.js");
   return () => spawnFresh({ cliPath: "signal-cli", httpHost: "127.0.0.1", httpPort: 8080 });
@@ -123,7 +122,6 @@ describe("spawnSignalDaemon", () => {
         listener.close((error) => (error ? reject(error) : resolve()));
       });
     }
-    // The released port is unowned; let the kernel choose this free probe.
     await expect(
       assertSignalDaemonEndpointAvailable({ httpHost: "127.0.0.1", httpPort: 0 }),
     ).resolves.toBeUndefined();

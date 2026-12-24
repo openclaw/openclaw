@@ -1,4 +1,3 @@
-// Applies private POSIX modes without rejecting filesystems that cannot enforce chmod.
 import { randomUUID } from "node:crypto";
 import { chmodSync, fchmodSync, fstatSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -32,9 +31,7 @@ function filesystemRejectsChmod(target: string): boolean {
   } finally {
     try {
       unlinkSync(probePath);
-    } catch {
-      // The probe is best-effort cleanup after a failed capability check.
-    }
+    } catch {}
   }
 }
 
@@ -49,20 +46,13 @@ function canIgnorePrivateChmodError(
   if (code !== "EROFS" && code !== "EPERM") {
     return false;
   }
-  // WSL's EROFS only admits already-private paths. Ambiguous EPERM can also
-  // admit a broad path when its filesystem demonstrably rejects chmod.
   return restrictive || (code === "EPERM" && filesystemRejectsChmod(target));
 }
 
-/**
- * Applies a private POSIX mode, reporting unsupported filesystems without
- * weakening real permission failures.
- */
 export function applyPrivateModeSync(
   target: string,
   mode: number,
 ): { applied: true } | { applied: false; error: unknown } {
-  // A same-mode chmod can change ctime and invalidate read-only inspection evidence.
   if ((statSync(target).mode & 0o7777) === mode) {
     return { applied: true };
   }
@@ -83,21 +73,11 @@ export function applyPrivateModeSync(
   }
 }
 
-/**
- * Applies a private POSIX mode to an already-admitted descriptor.
- *
- * A pathname chmod re-resolves every component, so an alias introduced above or
- * at the target between admission and mutation would receive the mode instead.
- * Binding the change to the open descriptor keeps it on the object the caller
- * verified. The pathname is still used to probe filesystem chmod support, which
- * writes a throwaway probe beside the target rather than touching it.
- */
 export function applyPrivateModeToFdSync(
   fd: number,
   target: string,
   mode: number,
 ): { applied: true } | { applied: false; error: unknown } {
-  // A same-mode chmod can change ctime and invalidate read-only inspection evidence.
   if ((fstatSync(fd).mode & 0o7777) === mode) {
     return { applied: true };
   }

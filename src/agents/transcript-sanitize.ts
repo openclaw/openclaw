@@ -1,4 +1,5 @@
 import { isOpenAIResponsesApi } from "@openclaw/ai/internal/openai-responses-payload-policy";
+import { sanitizeAnthropicSearchReplay } from "@openclaw/ai/internal/shared";
 import {
   sanitizeInlineImageBase64,
   sanitizeInlineImageDataUrlForStorage,
@@ -77,7 +78,6 @@ const OPENAI_COMPLETIONS_APIS = new Set([
   "openclaw-openai-completions-transport",
 ]);
 const OPAQUE_REPLAY_TOKEN_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
-// Transport replay fences use the two-word base-36 output from shortHash.
 const OPENAI_REPLAY_CONTEXT_HASH_RE = /^[a-z0-9]{2,16}$/;
 
 function isOpenAIReplayContextHash(value: unknown): value is string {
@@ -127,7 +127,6 @@ function isStructurallyValidOpaqueReplayToken(value: unknown): value is string {
   );
 }
 
-/** Gemini encrypted reasoning joins opaque segments with dots; every segment must be intact. */
 function isDotJoinedOpaqueReplayToken(value: unknown): value is string {
   return typeof value === "string" && value.split(".").every(isStructurallyValidOpaqueReplayToken);
 }
@@ -161,11 +160,6 @@ function isOpenAIResponseItemId(
   return isSafeReplayIdentifier(value, isGitHubCopilotResponsesRoute(route) ? 64 : 512);
 }
 
-/**
- * Keep only the Responses item-recovery receipt. Older provider compaction checkpoints
- * (Anthropic `compaction` blocks, Responses compaction items) are dropped: no transport
- * replays them, and the transcript still holds every message they summarized.
- */
 function sanitizeItemRecoveryReplayState(
   value: unknown,
   route: TranscriptAssistantRoute | undefined,
@@ -257,7 +251,7 @@ function sanitizeOpenAIReasoningReplayMetadata(
   };
 }
 
-export function sanitizeOpenAIReasoningSignature(
+function sanitizeOpenAIReasoningSignature(
   value: string,
   route: TranscriptAssistantRoute | undefined,
 ): string | undefined {
@@ -314,10 +308,6 @@ export function sanitizeOpenAIReasoningSignature(
 
 const REASONING_DETAIL_REPLAY_FIELDS = new Set(["type", "data", "id", "format", "index"]);
 
-/**
- * Validated form of a serialized `reasoning.encrypted` detail: the stored string when it holds only
- * replay fields, otherwise a copy without the other fields. Undefined when invalid.
- */
 export function sanitizeOpenAICompletionsToolSignature(value: string): string | undefined {
   const parsed = safeParseJsonRecord(value);
   if (
@@ -337,7 +327,6 @@ export function sanitizeOpenAICompletionsToolSignature(value: string): string | 
   ) {
     return undefined;
   }
-  // A record with only replay fields keeps its bytes, so history replays the request that sent it.
   if (Object.keys(parsed).every((key) => REASONING_DETAIL_REPLAY_FIELDS.has(key))) {
     return value;
   }
@@ -381,12 +370,9 @@ function sanitizeTranscriptStructuredValue(
     return value;
   }
   if (seen.has(value)) {
-    // Circular refs serialize as a stable marker instead of crashing persistence.
     return "[Circular]";
   }
   if (!isPlainTranscriptObject(value)) {
-    // Non-plain instances can carry runtime state; leave them untouched instead
-    // of cloning unexpected prototypes into transcripts.
     return value;
   }
 
@@ -400,7 +386,9 @@ function sanitizeTranscriptStructuredValue(
   let next: Record<string, unknown> | null = source !== value ? source : null;
   for (const [key, item] of Object.entries(source)) {
     if (location === "root" && source.role === "assistant" && key === "providerReplay") {
-      const sanitizedReplay = sanitizeItemRecoveryReplayState(item, currentAssistantRoute);
+      const sanitizedReplay =
+        sanitizeAnthropicSearchReplay(item, currentAssistantRoute) ??
+        sanitizeItemRecoveryReplayState(item, currentAssistantRoute);
       if (sanitizedReplay !== undefined) {
         if (sanitizedReplay !== item) {
           next ??= cloneTranscriptEnvelope(source);
@@ -487,7 +475,6 @@ function sanitizeTranscriptStructuredValue(
   return next ?? value;
 }
 
-/** Normalize transcript images and provider replay metadata without changing source text. */
 export function sanitizeTranscriptMessage(message: AgentMessage): AgentMessage {
   return sanitizeTranscriptStructuredValue(
     message,

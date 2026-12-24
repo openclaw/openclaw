@@ -21,20 +21,14 @@ const write = (name: string, text: string) => fs.writeFileSync(path.join(dir, na
 const writeScripts = (scripts: Record<string, string>) =>
   write("package.json", JSON.stringify({ packageManager: packageJson.packageManager, scripts }));
 
-// Real guard, real freshness selector and a real `node` check runner; only the
-// checker is a fixture that echoes working-tree bytes like markdownlint's MD051 context.
 beforeEach(() => {
   dir = createContentGuardFixture(tempDirs);
-  // pnpm resolves its own pin even for `run`; reuse its locked metadata without registry access.
   write("pnpm-workspace.yaml", "offline: true\nfrozenLockfile: true\n");
   write("pnpm-lock.yaml", `---\n${environment}\n---\nlockfileVersion: '9.0'\nimporters: {}\n`);
   const script = path.join(dir, "scripts/pre-commit/check-staged-freshness.mts");
   fs.rmSync(script);
   fs.symlinkSync(path.join(process.cwd(), "scripts/pre-commit/check-staged-freshness.mts"), script);
-  writeScripts({
-    "lint:docs": "node lint-docs.cjs",
-    "protocol:check": "node protocol-check.cjs",
-  });
+  writeScripts({ "lint:docs": "node lint-docs.cjs" });
   write(
     "lint-docs.cjs",
     `const fs = require("node:fs");
@@ -44,12 +38,11 @@ for (const file of ["docs/page.md", "notes.txt"].filter(fs.existsSync)) {
 process.exit(1);
 `,
   );
-  // The protocol stand-in fails on any working-tree bytes it would import.
-  write("protocol-check.cjs", 'console.error("protocol models drift"); process.exit(1);\n');
+  write("scripts/check-protocol.mts", 'console.error("protocol models drift"); process.exit(1);\n');
   stage(dir, "docs/page.md", "# Page\n");
   stage(dir, "packages/gateway-protocol/src/schema/logs-chat.ts", "export const a = 1;\n");
   stage(dir, "src/gateway/methods/core-method-policy.ts", "export const b = 1;\n");
-  run(dir, "git", ["add", "package.json", "lint-docs.cjs", "protocol-check.cjs"]);
+  run(dir, "git", ["add", "package.json", "lint-docs.cjs", "scripts/check-protocol.mts"]);
   run(dir, "git", ["commit", "-qm", "fixture", "--no-verify"]);
 });
 
@@ -66,7 +59,6 @@ describe("pre-commit freshness checks", () => {
   });
 
   it.each([0, 1])("runs package-script checks and preserves exit code %i", (exitCode) => {
-    // Quoted executables take the package-manager path, not the direct-node fast path.
     writeScripts({ "lint:docs": 'node "lint-docs.cjs"' });
     run(dir, "git", ["add", "package.json"]);
     stage(
@@ -106,11 +98,10 @@ process.exit(${exitCode});`,
   it("skips working-tree checks for unstaged edits outside their trigger paths", () => {
     const schema = "packages/gateway-protocol/src/schema/logs-chat.ts";
     stage(dir, schema, "export const a = 2;\n");
-    expect(runFailure(dir, "bash", ["git-hooks/pre-commit"]).stderr).toContain(
-      "protocol generated models failed",
-    );
+    const failure = runFailure(dir, "bash", ["git-hooks/pre-commit"]).stderr;
+    expect(failure).toContain("protocol models drift");
+    expect(failure).toContain("protocol generated models failed");
 
-    // protocol-gen imports this owner, but it is not a protocol trigger path.
     fs.appendFileSync(
       path.join(dir, "src/gateway/methods/core-method-policy.ts"),
       "export const = ;\n",

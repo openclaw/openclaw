@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -13,7 +14,11 @@ import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { encodeTarEntry } from "./backup-tar.test-support.js";
 import type { BackupManifest } from "./backup-verify-manifest.js";
 import * as backupVerifySpool from "./backup-verify-spool.js";
-import { backupVerifyCommand, verifyBackupArchive } from "./backup-verify.js";
+import {
+  backupVerifyCommand,
+  verifyBackupArchive,
+  verifyCreatedBackupArchive,
+} from "./backup-verify.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 vi.mock("tar/raw", async (importOriginal) => {
@@ -299,14 +304,12 @@ describe("backupVerifyCommand", () => {
         ];
       }
       const manifest = encodeTarEntry({
-        // Repeated separators are accepted archive spelling, including for a final manifest.
         path: `${TEST_ARCHIVE_ROOT}//manifest.json`,
         contents: JSON.stringify(content),
       });
       const global = await createRegisteredAgentPayload("main", agentPath);
       const opaque = Buffer.from("opaque candidate");
       const payload = Buffer.concat([
-        // Discover this owner from the later global database, after its bytes have passed.
         ...(hasGlobal
           ? [
               encodeTarEntry({
@@ -529,14 +532,32 @@ describe("backupVerifyCommand", () => {
       error: /belongs to agent worker; requested agent main/iu,
     },
   ])("rejects a custom agent SQLite snapshot with the $name", async ({ role, agentId, error }) => {
-    await expectRejectedArchive(
+    const payload = await agentPayload(role, agentId);
+    const archivePath = await createArchiveFixture(
       await agentFixture(
         "/tmp/workspace/custom-agent",
         { kind: "workspace", sourcePath: "/tmp/workspace" },
-        await agentPayload(role, agentId),
+        payload,
       ),
-      error,
     );
+    await expect(verifyBackupArchive(archivePath)).rejects.toThrow(error);
+    const entryPath = `${buildBackupArchivePath(TEST_ARCHIVE_ROOT, "/tmp/workspace/custom-agent")}/openclaw-agent.sqlite`;
+    await expect(
+      verifyCreatedBackupArchive(
+        archivePath,
+        new Map([
+          [
+            entryPath,
+            {
+              role: "agent" as const,
+              agentId: "main",
+              sha256: createHash("sha256").update(payload).digest("hex"),
+              sizeBytes: payload.length,
+            },
+          ],
+        ]),
+      ),
+    ).rejects.toThrow(error);
   });
 
   it.runIf(process.platform === "win32")(
@@ -1053,7 +1074,6 @@ describe("backupVerifyCommand", () => {
       await expectRejectedArchive(
         {
           manifestAssetArchivePath: payloadArchivePath,
-          // Inventory failures must win over a manifest body collected earlier in the scan.
           manifestContent: "{invalid",
           payloads: options.payloads,
           buildTarEntries: options.buildTarEntries,

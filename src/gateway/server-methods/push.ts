@@ -28,7 +28,6 @@ import type {
 } from "../../infra/push-web-store.records.js";
 import {
   WebPushSubscriptionBindingError,
-  broadcastWebPush,
   clearBoundWebPushSubscription,
   withBoundWebPushSubscriptionByEndpoint,
   registerWebPushSubscription,
@@ -43,7 +42,10 @@ import {
 } from "../../state/user-preferences.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { prepareDeviceTokenBindingLookup } from "../openclaw-id/device-token-binding.js";
+import { openClawIdGrantPrincipalSchema } from "../openclaw-id/tunnel-principal-schema.js";
+import { isOpenClawIdTunnelPrincipalCurrent } from "../openclaw-id/tunnel-principal.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
+import { sendWebPushTest } from "../web-push-authority.js";
 import { resolveNodePushTransport } from "./node-push-transport.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -237,8 +239,6 @@ export const pushHandlers = {
             overrideEnvironment,
           })
         ) {
-          // Clear only the exact registration we tested; a reconnect may have
-          // written a newer token while the push request was in flight.
           await clearApnsRegistrationIfCurrent({
             nodeId,
             registration,
@@ -289,11 +289,18 @@ export const pushHandlers = {
         try {
           const requester = createWebPushRequestGuard(options);
           const principal = client?.internal?.openclawIdPrincipal;
-          const devicePeer = principal ? await prepareDeviceTokenBindingLookup() : undefined;
+          const grant = principal && openClawIdGrantPrincipalSchema.safeParse(principal).data;
+          const devicePeer =
+            principal && !grant ? await prepareDeviceTokenBindingLookup() : undefined;
           const guard = requester.prepareMutation();
           const assertCurrent = () => {
             guard.assertCurrent();
-            if (principal && devicePeer?.(deviceId, "operator") !== principal.peerKey) {
+            if (
+              principal &&
+              (grant
+                ? !isOpenClawIdTunnelPrincipalCurrent(principal)
+                : devicePeer?.(deviceId, "operator") !== principal.peerKey)
+            ) {
               throw new Error(
                 "OpenClaw ID browser binding is unavailable; reconnect before subscribing",
               );
@@ -303,7 +310,11 @@ export const pushHandlers = {
           const subscription = await registerWebPushSubscription({
             endpoint: params.endpoint,
             keys: params.keys,
-            binding: { deviceId, userProfileId: userProfileId ?? null },
+            binding: {
+              deviceId,
+              userProfileId: userProfileId ?? null,
+              ...(grant ? { openclawIdPrincipal: grant } : {}),
+            },
             guard: { ...guard, assertCurrent },
           });
           respond(true, { subscriptionId: subscription.subscriptionId }, undefined);
@@ -441,14 +452,18 @@ export const pushHandlers = {
   "push.web.test": defineValidatedGatewayHandler(
     "push.web.test",
     validateWebPushTestParams,
-    async ({ params, respond }) => {
+    async ({ params, respond, context }) => {
       const title = normalizeOptionalString(params.title) ?? "OpenClaw";
       const body = normalizeOptionalString(params.body) ?? "Web push test notification";
 
       await respondUnavailableOnThrow(respond, async () => {
-        const results = await broadcastWebPush({ title, body });
+        const results = await sendWebPushTest(context.getRuntimeConfig, { title, body });
         if (results.length === 0) {
-          respondError(respond, ErrorCodes.INVALID_REQUEST, "no web push subscriptions registered");
+          respondError(
+            respond,
+            ErrorCodes.INVALID_REQUEST,
+            "No browsers can receive a test notification.",
+          );
           return;
         }
         if (!results.some((result) => result.ok)) {

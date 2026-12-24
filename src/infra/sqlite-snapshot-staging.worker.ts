@@ -61,7 +61,6 @@ async function closeResource(directory?: string): Promise<void> {
   }
   if (directories.size === 0) {
     try {
-      // Failed allocation may retain a child even without publishing a directory.
       await runtime.close();
     } catch (error) {
       errors.push(error);

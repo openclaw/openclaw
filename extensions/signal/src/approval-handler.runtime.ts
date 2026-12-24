@@ -64,8 +64,6 @@ function readSignalApprovalRuntimeContext(context: unknown) {
   };
 }
 
-// Signal cannot edit, so the prompt and its outcome are both new messages. Core delivery
-// records them in the receiving chat's history; the requesting chat's own turn keeps its own.
 async function sendSignalApprovalMessage(params: {
   cfg: OpenClawConfig;
   target: { to: string; accountId: string; baseUrl?: string; account?: string };
@@ -79,9 +77,7 @@ async function sendSignalApprovalMessage(params: {
     to: params.target.to,
     accountId: params.target.accountId,
     payloads: [{ text: params.text }],
-    // A replayed prompt after a restart would ask about an approval that no longer exists.
     skipQueue: true,
-    // Keep the monitor's daemon endpoint and account for this send.
     deps: {
       signal: (to: string, text: string, opts: Parameters<typeof sendMessageSignal>[2]) =>
         sendMessageSignal(to, text, {

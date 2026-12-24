@@ -70,7 +70,6 @@ export function resolveNodeTargets(
   return list;
 }
 
-/** One label and value in a device's facts; the wrapper keeps both on the shared grid. */
 export function DeviceFact(props: {
   label: string;
   children: JSX.Element;
@@ -112,8 +111,6 @@ export function DeviceIdentityFacts(props: { id: string; remoteIp?: string }) {
   );
 }
 
-// Node-controlled lists are unbounded input; cap the rendered items so a
-// hostile or chatty node cannot bloat the inventory render.
 const COMMAND_LINE_LIMIT = 16;
 
 function CappedList(props: { values: readonly string[] }) {
@@ -140,7 +137,6 @@ export function CommandFact(props: { values: readonly string[] }) {
   );
 }
 
-/** Only `true` entries are requested access, matching the Gateway's reapproval rule. */
 export function PermissionFact(props: { permissions?: Readonly<Record<string, boolean>> }) {
   const granted = createMemo(() =>
     Object.entries(props.permissions ?? {})
@@ -157,7 +153,6 @@ export function PermissionFact(props: { permissions?: Readonly<Record<string, bo
   );
 }
 
-/** Parts wrap whole; the stylesheet draws the separators, so none can end a line. */
 export function MetaLine(props: { parts: readonly string[]; plain?: boolean }) {
   return (
     <Show when={props.parts.length > 0}>
@@ -174,10 +169,8 @@ export function MetaLine(props: { parts: readonly string[]; plain?: boolean }) {
   );
 }
 
-/** One expandable row: what it is at a glance, everything else on demand. */
 export function DeviceDisclosure(props: {
   setting: SettingIdentifier;
-  /** A link names a setting inside, so the body renders for the link to open it. */
   revealed?: boolean;
   deviceId?: string;
   name: string;
@@ -186,13 +179,9 @@ export function DeviceDisclosure(props: {
   status?: JSX.Element;
   children: JSX.Element;
 }) {
-  // Keep drafts and nested disclosures alive after first open. Unopened bodies
-  // intentionally do not participate in browser find-in-page.
   const [hasOpened, setHasOpened] = createSignal(false);
   let details: HTMLDetailsElement;
   onSettled(() => {
-    // Native toggle can arrive after the first expanded paint. Attribute
-    // delivery also covers programmatic opening, before the next frame.
     const observer = new MutationObserver(() => {
       if (details.open) {
         setHasOpened(true);
@@ -237,7 +226,6 @@ export function DeviceDisclosure(props: {
   );
 }
 
-/** A note and its action share one line at every width. */
 export function PolicyActionRow(props: {
   class?: string;
   title?: JSX.Element;
@@ -283,7 +271,6 @@ export function PolicyFailure(props: {
   );
 }
 
-/** The id only says something when it differs from the name. */
 export function agentDisplayName(agent: { id: string; name?: string }): string {
   const name = agent.name?.trim();
   if (!name) {

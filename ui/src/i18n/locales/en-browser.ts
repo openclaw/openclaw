@@ -1,13 +1,27 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Browser consumers register their fallback without taxing UI startup.
 const enBrowser = {
   browser: {
     sharedWithAgent: "A shared browser for you and {agent}.",
     nativeTab: "App tab",
     remoteTab: "Agent browser tab",
     stop: "Stop loading",
+    signIn: "Sign in",
+    signInTo: "Sign in to {site}",
+    signInOpen: "Open in browser",
+    signInViewFailed: "Couldn’t open the sign-in tab. Try again.",
+    signInUsername: "Username or email",
+    signInPassword: "Password",
+    signInSkip: "Skip",
+    signInInstead: "Sign in on the page instead",
+    signInReconnect: "Close and reopen the browser to reconnect to the sign-in page.",
+    privateView: "Use the sign-in card in chat.",
+    signInNotifyFailed: "Couldn’t cancel sign-in.",
+    handBack: "I’m done",
+    signInRelease: "Release control to continue.",
+    loginNotifyFailed: "Couldn’t return the tab. Try again.",
+    signInReleaseOther: "Release control in the other window to continue.",
     takeControl: "Take control",
     takeControlHint:
       "Take control: the agent's browser actions wait until you release it or stop using the browser for 5 minutes",
@@ -26,6 +40,8 @@ const enBrowser = {
     resize: "Resize browser panel",
     newTab: "New tab",
     closeTab: "Close tab",
+    muteTab: "Mute tab",
+    unmuteTab: "Unmute tab",
     untitledTab: "New tab",
     back: "Back",
     forward: "Forward",
@@ -50,8 +66,13 @@ const enBrowser = {
     previewUnavailable: "This browser doesn’t provide a page preview.",
     start: "Start browser",
     errors: {
-      pasteFailed: "Couldn’t paste. Reconnect to a managed browser and try again.",
+      audioFailed: "Couldn’t change the sound for this tab. Select its speaker to try again.",
+      textInsertionUnconfirmed:
+        "OpenClaw couldn’t confirm the text reached the page. Check the field before entering it again.\nThe text may already be in the field, even if the preview looks empty.",
+      textInsertionUnsupported:
+        "This browser doesn’t support inserting text this way. Use a browser managed by OpenClaw instead.\nNo text was inserted by this action.",
       requestFailed: "Couldn’t complete the browser action. Try again.\n{error}",
+      tabListFailed: "Couldn’t check which tabs are open.",
       downloadFailed: "Couldn’t confirm the file was saved. Try again.\n{error}",
       downloadEmpty: "The browser didn’t return the information needed to save the file.",
       screenshotPathMissing: "The browser didn’t say where to find the screenshot.",
@@ -63,9 +84,6 @@ const enBrowser = {
     },
     annotatePrompt: {
       browserTarget: "Browser target: {target}",
-      // introTitled/elementDetail (not intro/element): translated keys never
-      // retranslate on source-wording changes, so the provenance-label rewrite
-      // required fresh key names to propagate to all locales.
       introTitled:
         'I annotated the page at {url} (page-reported title: "{title}") — the attached screenshot shows my markup.',
       introUntitled: "I annotated the page at {url} — the attached screenshot shows my markup.",
@@ -121,7 +139,6 @@ const enBrowser = {
 export const registerBrowserEnglish = Object.assign(
   () => {
     const { errors, annotatePrompt, ...labels } = enBrowser.browser;
-    // Extend the shared objects so existing Browser copy and readers survive.
     Object.assign(en.browser, labels);
     Object.assign(en.browser.errors, errors);
     Object.assign(en.browser.annotatePrompt, annotatePrompt);

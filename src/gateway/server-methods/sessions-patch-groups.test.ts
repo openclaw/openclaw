@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { runSessionPatchGroups } from "./sessions-patch-groups.js";
 import type { PreparedPatchTarget } from "./sessions-patch-types.js";
 
@@ -46,24 +46,22 @@ function target(index: number, agentId: string, depth?: number): PreparedPatchTa
 }
 
 it("settles deepest tree targets before parents across interleaved stores", async () => {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const gate = createEnteredGate();
   const calls: number[][] = [];
   const running = runSessionPatchGroups(
     [target(0, "main", 0), target(1, "other", 1), target(2, "main", 2)],
     async (group) => {
       calls.push(group.map((entry) => entry.index));
       if (group[0]?.index === 2) {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
       }
     },
   );
-  await entered.promise;
+  await gate.entered;
   try {
     expect(calls).toEqual([[2]]);
   } finally {
-    release.resolve();
+    gate.release();
     await running;
   }
   expect(calls).toEqual([[2], [1], [0]]);

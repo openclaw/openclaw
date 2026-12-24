@@ -3,7 +3,6 @@ import { selectGitHubPublicationDeferralsInDatabase } from "../gateway/github-pu
 import { githubPublicationEffectFacts } from "../gateway/github-publication-execution-effects.js";
 import {
   claimGitHubPublicationExecutionInDatabase,
-  bindAcceptedGitHubPublicationClaimSnapshotInDatabase,
   markSharedGitHubPublicationReportedInDatabase,
   createGitHubPublicationExecutionStoreInDatabase,
   deferGitHubPublicationRequestsInDatabase,
@@ -78,8 +77,6 @@ function assertMutationSource(
     return;
   }
   const { selector } = source;
-  // Validate authoritative postimages before COMMIT, so even a mismatched input
-  // receipt cannot use a different session's live source capability.
   for (const row of result.rows) {
     if (
       row.session_id !== selector.sessionId ||
@@ -161,7 +158,6 @@ function personalMutation(database: OpenClawStateDatabase, input: PersonalPublic
       ];
     case "updateHead":
     case "complete":
-    case "recordEffect":
     case "interrupt": {
       const values = githubPublicationEffectFacts(input, "needs_confirmation");
       return [
@@ -205,7 +201,7 @@ function repositoryMutation(database: OpenClawStateDatabase, input: RepositoryPu
       ];
     case "updateHead":
     case "complete":
-    case "recordEffect":
+    case "recordPush":
     case "interrupt": {
       const values = githubPublicationEffectFacts(
         input,
@@ -245,7 +241,6 @@ function repositoryMutation(database: OpenClawStateDatabase, input: RepositoryPu
         selectGitHubPublicationDeferralsInDatabase(database.db, "repository", input.selection),
       );
     case "retire": {
-      // Recovery observed the stale source while holding the workspace reservation.
       const row = repository.failStaleRepositoryGitHubPublicationInDatabase(
         database,
         input.row,
@@ -266,9 +261,6 @@ function repositoryMutation(database: OpenClawStateDatabase, input: RepositoryPu
 
 function sharedMutation(database: OpenClawStateDatabase, input: SharedPublicationMutation) {
   switch (input.operation) {
-    case "bindAcceptedSnapshot":
-      return [bindAcceptedGitHubPublicationClaimSnapshotInDatabase(database, input.input)];
-
     case "report": {
       const row = markSharedGitHubPublicationReportedInDatabase(database, input.requestId);
       return row ? [row] : [];

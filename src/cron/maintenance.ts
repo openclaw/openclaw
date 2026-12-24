@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
+  clearPromptCacheKeepWarmState,
   nextPromptCacheKeepWarmDueAtMs,
   notePromptCacheKeepWarmChange,
-  promptCacheKeepWarmState,
 } from "../agents/prompt-cache-keep-warm-candidates.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { SessionAncestryChangedError } from "../config/sessions/session-registry-maintenance.js";
 import { SessionTargetDiscoveryRevokedError } from "../config/sessions/session-transcript-worker-resources.js";
 import type { GatewayScheduler, GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
@@ -42,20 +43,14 @@ let unsubscribeSessionChanges: (() => void) | undefined;
 let unsubscribeHistoryChanges: (() => void) | undefined;
 let unsubscribeDatabaseLifecycle: (() => void) | undefined;
 
-/**
- * Keep-warm pings run beside retention, never inside its single-flight sweep: one pass at a
- * time, which reports its own next wake.
- */
 function startPromptCacheKeepWarm(signal: AbortSignal) {
   const now = scope?.now() ?? Date.now();
   if (promptCacheKeepWarmPass || nextPromptCacheSweepAtMs > now) {
     return;
   }
   nextPromptCacheSweepAtMs = Infinity;
-  // Admit before importing the agent runtime. The pass rechecks after the asynchronous
-  // import because config and available memory can change while it is loading.
   if (getRuntimeConfig().agents?.defaults?.promptCacheKeepWarm === false) {
-    promptCacheKeepWarmState.candidates.clear();
+    clearPromptCacheKeepWarmState();
     return;
   }
   if (isMemoryPressureHigh()) {
@@ -88,7 +83,6 @@ function startPromptCacheKeepWarm(signal: AbortSignal) {
 async function sweep(signal: AbortSignal, getCronStorePath: () => string) {
   startPromptCacheKeepWarm(signal);
   if (isMemoryPressureHigh()) {
-    // Retention is best effort; leave scarce memory to requests before opening its workers.
     const now = scope?.now() ?? Date.now();
     if (nextHistorySweepAtMs <= now) {
       nextHistorySweepAtMs = now + 60_000;
@@ -118,7 +112,6 @@ async function sweep(signal: AbortSignal, getCronStorePath: () => string) {
           }
         }
         if (nextRegistrySweepAtMs <= now) {
-          // Receipts arriving during the sweep can schedule another pass independently.
           nextRegistrySweepAtMs = Infinity;
           try {
             const result = await runSessionRegistryMaintenance({
@@ -153,13 +146,17 @@ async function sweep(signal: AbortSignal, getCronStorePath: () => string) {
               nextRegistrySweepAtMs,
               (scope?.now() ?? Date.now()) + 60_000,
             );
-            const reason = isAgentDatabaseDeletionSnapshotChangedError(error)
-              ? "agent-database-snapshot-changed"
-              : error instanceof SessionTargetDiscoveryRevokedError ||
-                  error instanceof AgentDatabaseExecutionAdmissionClosedError
-                ? "agent-database-closing"
-                : undefined;
-            if (!reason) {
+            let reason: string;
+            if (isAgentDatabaseDeletionSnapshotChangedError(error)) {
+              reason = "agent-database-snapshot-changed";
+            } else if (
+              error instanceof SessionTargetDiscoveryRevokedError ||
+              error instanceof AgentDatabaseExecutionAdmissionClosedError
+            ) {
+              reason = "agent-database-closing";
+            } else if (error instanceof SessionAncestryChangedError) {
+              reason = "session-ancestry-changed";
+            } else {
               throw error;
             }
             log.warn("Session registry maintenance deferred", {
@@ -181,26 +178,21 @@ async function sweep(signal: AbortSignal, getCronStorePath: () => string) {
     if (nextRegistrySweepAtMs <= now) {
       nextRegistrySweepAtMs = now + 60_000;
     }
-    // Cancellation before admission is expected; admitted failures still need reporting.
     if (admitted || (!signal.aborted && !isGatewayRestartDrainError(error))) {
       log.warn("Cron maintenance failed", { error });
     }
   }
 }
 
-/** Gateway lifecycle owns retention even when scheduled execution is disabled. */
 export function startCronMaintenance(scheduler: GatewayScheduler, getCronStorePath: () => string) {
   if (scope && !scope.signal.aborted) {
     return;
   }
   scope = scheduler.scope();
-  // Notifications can borrow startup admission; retention keeps the Gateway owner context.
   const scheduleSweep = AsyncLocalStorage.bind(() => {
     if (!scope || scope.signal.aborted || scheduledSweep) {
       return;
     }
-    // The in-flight pass rearms its own wake; due receipts must not spin the scheduler
-    // while the lazy import or a ping is still settling.
     const atMs = Math.min(
       nextHistorySweepAtMs,
       nextRegistrySweepAtMs,
@@ -222,7 +214,6 @@ export function startCronMaintenance(scheduler: GatewayScheduler, getCronStorePa
   });
   scheduleMaintenance = scheduleSweep;
   lastRegistrySuccessAtMs = null;
-  // The first keep-warm pass recovers sessions whose cache a restart left warm.
   nextHistorySweepAtMs = nextRegistrySweepAtMs = nextPromptCacheSweepAtMs = scope.now() + 5_000;
   const invalidateHistory = () => {
     if (scope) {
@@ -241,8 +232,6 @@ export function startCronMaintenance(scheduler: GatewayScheduler, getCronStorePa
     }
   });
   unsubscribeSessionChanges = sessionChanges.subscribeFacts((change) => {
-    // An opt-out parks keep-warm at Infinity; enabling after a disabled startup must
-    // rearm the initial recovery without waiting for another transcript change.
     if ("all" in change && change.scope === "config" && scope) {
       nextPromptCacheSweepAtMs = Math.min(nextPromptCacheSweepAtMs, scope.now() + 5_000);
     }

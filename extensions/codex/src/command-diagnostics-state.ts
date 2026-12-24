@@ -31,7 +31,6 @@ export type PendingCodexDiagnosticsConfirmation = {
   createdAt: number;
 };
 
-/** Runtime state for diagnostics upload throttling and confirmation handshakes. */
 export const codexDiagnosticsFeedbackState = {
   lastUploadByThread: new Map<string, number>(),
   lastUploadByScope: new Map<string, number>(),

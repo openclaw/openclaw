@@ -47,14 +47,26 @@ struct ChatAssistantRunGroup: Identifiable {
     var includesLive = false
 
     var answerID: UUID? {
-        self.parts.reversed().compactMap { part -> UUID? in
+        for part in self.parts.reversed() {
             if case let .row(.message(message)) = part, message.presentationOwnsFooter,
                message.isCompletedReply { return message.presentationID }
-            return nil
-        }.first
+        }
+        return nil
     }
 
     /// Merge live starts and durable receipts before either platform groups its rows.
+    /// `run:call` keys of tool calls the transcript records; a live step hands off only to its own run's call.
+    static func recordedToolCalls(in messages: [OpenClawChatMessage]) -> Set<String> {
+        Set(messages.flatMap { message in
+            // A nested call also stands for its retired dispatcher envelope.
+            message.content.filter(\.isToolCall).flatMap { block in
+                [block.id ?? "", block.parentToolCallId].compactMap { id in
+                    id.flatMap { id in message.workRunID.map { "\($0):\(id)" } }
+                }
+            }
+        })
+    }
+
     static func orderedParts(_ rows: [ChatTranscriptRow], tools: [OpenClawChatPendingToolCall]) -> [Part] {
         guard !tools.isEmpty else { return rows.map(Part.row) }
         let liveOwners = Dictionary(grouping: tools, by: \.id).mapValues { Set($0.compactMap(\.runID)) }
@@ -73,19 +85,11 @@ struct ChatAssistantRunGroup: Identifiable {
         var parts = rows.map(Part.row)
         // Use the producer's start time, not the active-first tool list order.
         // Persisted calls take over their live copy without duplicating activity.
-        let recordedCalls = Set(rows.flatMap { row -> [String] in
-            let messages: [OpenClawChatMessage] = switch row {
+        let recordedCalls = Self.recordedToolCalls(in: rows.flatMap { row -> [OpenClawChatMessage] in
+            switch row {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
             default: []
-            }
-            return messages.flatMap { message in
-                // A nested call also stands for its retired dispatcher envelope.
-                message.content.filter(\.isToolCall).flatMap { block in
-                    [block.id ?? "", block.parentToolCallId].compactMap { id in
-                        id.flatMap { id in message.workRunID.map { "\($0):\(id)" } }
-                    }
-                }
             }
         })
         for tool in tools.sorted(by: {
@@ -193,6 +197,11 @@ extension ChatTranscriptRow {
             let runs = work.messages.map(\.workRunID)
             guard let first = runs.first, let first, runs.allSatisfy({ $0 == first }) else { return nil }
             return first
+        #if os(iOS)
+        case let .pluginViews(views): return views.runID
+        #endif
+        case let .delegatedActivity(activity):
+            return activity.runID
         case .systemNotice, .historyDivider:
             return nil
         }

@@ -164,6 +164,7 @@ export function projectSettledProviderFailureAttempt(
     getCompactionCount: () => 0,
     getHeartbeatToolResponse: () => undefined,
     getItemLifecycle: () => base.itemLifecycle,
+    getLastAssistantMessageStartIndex: () => 0,
     getLastAssistantTextMessageIndex: () => undefined,
     getKeptAnswer: () => undefined,
     getLastCompactionTokensAfter: () => undefined,

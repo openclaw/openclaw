@@ -1,4 +1,3 @@
-/* The Apps page reads in the standard wide page column, under its header. */
 openclaw-apps-page:not(.mcp-app-workspace) > .settings-workspace > .settings-workspace__body {
   width: 100%;
   max-width: 1120px;
@@ -10,14 +9,10 @@ openclaw-apps-page:not(.mcp-app-workspace) > .settings-workspace > .settings-wor
   margin-top: 26px;
 }
 
-/* Cards intentionally do not sit inside a .settings-group surface (one level
-   of elevation only), so the section gap is applied here. */
 .apps-section > .settings-section__heading {
   margin: 0 0 var(--space-3);
 }
 
-/* Cards sit two per row in the page column; an odd last card keeps its cell
-   width and leaves the other one empty. */
 .apps-page {
   container-type: inline-size;
 }
@@ -28,18 +23,14 @@ openclaw-apps-page:not(.mcp-app-workspace) > .settings-workspace > .settings-wor
   gap: var(--space-4, 16px);
 }
 
-/* A native setup report belongs to Chrome, not to the neighboring Plugins card. */
 .apps-grid:has(.native-chrome-setup) {
   align-items: start;
 }
 
-/* An ordinary browser has no native controls and needs no flex gap for them. */
 .apps-card__body > openclaw-native-chrome-setup:empty {
   display: none;
 }
 
-/* Horizontal card: the art fills the left edge to edge, the copy and actions
-   sit on the right. */
 .apps-card {
   display: flex;
   flex-direction: row;
@@ -79,8 +70,6 @@ openclaw-apps-page:not(.mcp-app-workspace) > .settings-workspace > .settings-wor
   object-fit: cover;
 }
 
-/* Per-theme art variants; the app root always carries data-theme-mode
-   (bootstrap.ts), dark stays the fallback to match the dark-default tokens. */
 .apps-card__art .apps-card__art-img--light {
   display: none;
 }
@@ -102,9 +91,6 @@ openclaw-apps-page:not(.mcp-app-workspace) > .settings-workspace > .settings-wor
   padding: 14px 16px 16px;
 }
 
-/* The badge sits right after the name. Wrapping keeps the nowrap badge from
-   squeezing the title into a mid-word break on narrow cards: the badge drops
-   to its own line instead. */
 .apps-card__title-row {
   display: flex;
   flex-wrap: wrap;
@@ -118,8 +104,6 @@ openclaw-apps-page:not(.mcp-app-workspace) > .settings-workspace > .settings-wor
   color: var(--text);
 }
 
-/* Basis must stay auto: a 0% basis would let the badge share the line and
-   squeeze the title again. */
 .apps-card__title {
   flex: 0 1 auto;
   margin: 0;
@@ -165,7 +149,6 @@ openclaw-apps-page:not(.mcp-app-workspace) > .settings-workspace > .settings-wor
   font-size: var(--control-ui-text-sm);
 }
 
-/* Community reads as one line: its label, then the links as compact buttons. */
 .apps-community {
   display: flex;
   flex-wrap: wrap;
@@ -215,8 +198,6 @@ openclaw-apps-page:not(.mcp-app-workspace) > .settings-workspace > .settings-wor
   }
 }
 
-/* Narrow columns read one card per row; at phone widths the art goes back on
-   top of the copy. */
 @container (max-width: 760px) {
   .apps-grid {
     grid-template-columns: minmax(0, 1fr);

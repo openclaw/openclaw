@@ -426,7 +426,6 @@ await awaitRelease("command", "release");`,
         command,
         "Workspace command settled before starting",
       ).catch((error: unknown) => {
-        // The command can settle before its receipt crosses the separate socket.
         if (!fs.existsSync(started)) {
           throw error;
         }

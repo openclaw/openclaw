@@ -1,3 +1,4 @@
+import Observation
 import OpenClawChatUI
 import XCTest
 @testable import OpenClaw
@@ -6,6 +7,24 @@ import XCTest
 final class RootSearchLocalProjectionTests: XCTestCase {
     private func page(_ id: String, _ title: String) -> RootSearchPage {
         RootSearchPage(id: id, title: title, systemImage: "doc", kind: .skill, target: .newChat)
+    }
+
+    func testPluginsOpenWhileSkillsAreLoading() async {
+        let model = RootSearchModel()
+        let published = XCTestExpectation(description: "Plugin names appeared")
+        withObservationTracking { _ = model.plugins } onChange: { published.fulfill() }
+
+        await model.loadCatalog(agentID: "main", namesOnly: true) { request in
+            if request.method == "plugins.list" {
+                return Data(#"{"plugins":[{"name":"Alpine"}]}"#.utf8)
+            }
+            _ = await XCTWaiter.fulfillment(of: [published], timeout: 3)
+            await MainActor.run {
+                XCTAssertEqual(model.plugins.first?.target, .settings(.plugins, query: "Alpine"))
+            }
+            return Data(#"{"skills":[{"name":"Reader"}]}"#.utf8)
+        }
+        XCTAssertEqual(model.skills.first?.target, .settings(.skills, query: "Reader"))
     }
 
     func testLateCatalogKeepsOrderAndRefreshesPageMetadata() {
@@ -28,6 +47,17 @@ final class RootSearchLocalProjectionTests: XCTestCase {
         results.update(query: "  \n", base: source(), catalog: source())
         XCTAssertTrue(results.pages.isEmpty)
         XCTAssertEqual(projections, 0)
+    }
+
+    func testUnchangedQueryDropsRenamedPageAndShowsReplacement() {
+        var results = RootSearchPageResults()
+        results.update(query: "backup", base: [], catalog: [self.page("one", "Nightly backup")])
+        let renamed = self.page("one", "Weekly report")
+        let replacement = self.page("two", "Hourly backup")
+        results.update(query: "backup", base: [], catalog: [renamed, replacement])
+        XCTAssertEqual(results.pages, [replacement])
+        results.update(query: "backup", base: [], catalog: [self.page("two", "Cleanup")])
+        XCTAssertTrue(results.pages.isEmpty)
     }
 
     func testRecentsResolveCurrentRowsInCapturedKeyOrder() {
@@ -57,5 +87,18 @@ final class RootSearchLocalProjectionTests: XCTestCase {
         XCTAssertEqual(model.sessionsByKey[key]?.label, "Renamed")
         model.applyRoster(.init(sessions: [], isCached: false, isComplete: true))
         XCTAssertNil(model.sessionsByKey[key])
+    }
+
+    func testNewPageDoesNotCompeteWithFullAutomationLimit() {
+        var results = RootSearchPageResults()
+        func item(_ id: String, _ title: String, _ kind: RootSearchPage.Kind) -> RootSearchPage {
+            RootSearchPage(id: id, title: title, systemImage: "clock", kind: kind, target: .newChat)
+        }
+        let full = (0..<RootSearchRanking.catalogLimit).map { item("cron:\($0)", "Daily desk \($0)", .automation) }
+        let exact = item("cron:new", "Desk", .automation)
+        let desktop = item("page:desktop", "Desktop", .page)
+        results.update(query: "desk", base: [], catalog: full)
+        results.update(query: "desk", base: [desktop], catalog: [exact] + full)
+        XCTAssertEqual(results.pages, full + [desktop])
     }
 }

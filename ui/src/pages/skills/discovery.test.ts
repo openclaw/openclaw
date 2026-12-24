@@ -27,7 +27,6 @@ function renderDiscovery(
   return container;
 }
 
-/** Installed skills sit in one summary line until the Installed chip lists them. */
 function showInstalled(container: HTMLElement) {
   [...container.querySelectorAll<HTMLButtonElement>(".plugin-catalog-chip")]
     .find((chip) => chip.textContent === "Installed")!
@@ -88,64 +87,151 @@ describe("unified skill discovery", () => {
     expect(search).toHaveBeenCalledOnce();
 
     const input = page.querySelector<HTMLInputElement>('input[name="skills-search"]')!;
+    input.value = "re";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+    );
+    await Promise.resolve();
+    expect(search).toHaveBeenCalledOnce();
     input.value = "repo";
     input.dispatchEvent(new Event("input", { bubbles: true }));
+    const submit = () =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    submit();
+    submit();
+    await Promise.resolve();
+    expect(search).toHaveBeenCalledTimes(2);
     await waitForFast(() => expect(card()?.textContent).toContain("Revised summary"));
+    submit();
+    expect(search).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["", "calendar"])(
-    "waits for an accepted library before claiming empty discovery (query=%s)",
-    (clawhubQuery) => {
-      const props = { report: createReport([]), clawhubQuery, clawhubResults: [] };
-      const container = renderDiscovery({ ...props, libraryEntries: undefined });
+  it("returns to the open overview while refreshing it and never replays it across a reconnect", async () => {
+    const initial = remoteSkill("alice", "first", "First");
+    const updated = remoteSkill("alice", "new", "New");
+    const refresh = Promise.withResolvers<{ results: (typeof initial)[] }>();
+    const feed = vi
+      .fn()
+      .mockResolvedValueOnce({ results: [initial] })
+      .mockResolvedValueOnce({ results: [remoteSkill()] })
+      .mockReturnValueOnce(refresh.promise)
+      .mockResolvedValueOnce({ results: [remoteSkill()] })
+      .mockImplementation(() => new Promise(() => {}));
+    const { page, connection, context } = mountSkills(async (method) =>
+      method === "skills.search"
+        ? feed()
+        : method === "skills.library.list"
+          ? personalLibrary
+          : createReport([]),
+    );
+    const row = (slug: string) =>
+      page.querySelector('[data-skill-id="remote:@alice/' + slug + '"]');
+    const input = page.querySelector<HTMLInputElement>('input[name="skills-search"]')!;
+    const type = (value: string) => {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      flush();
+    };
+    await waitForFast(() => expect(row("first")).not.toBeNull());
+    type("repo");
+    await waitForFast(() => expect(row("repo")).not.toBeNull());
+    type("");
+    await waitForFast(() => expect(row("first")).not.toBeNull());
+    expect(feed).toHaveBeenCalledTimes(3);
+    expect(row("repo")).toBeNull();
+    refresh.resolve({ results: [updated] });
+    await waitForFast(() => expect(row("new")).not.toBeNull());
+    expect(row("first")).toBeNull();
+    type("repo");
+    await waitForFast(() => expect(row("repo")).not.toBeNull());
+    const connected = context.gateway.snapshot;
+    connection.publish({ ...connected, phase: "reconnecting" });
+    connection.publish(connected);
+    await waitForFast(() => expect(feed).toHaveBeenCalledTimes(5));
+    type("");
+    await waitForFast(() => expect(feed).toHaveBeenCalledTimes(6));
+    expect(row("new")).toBeNull();
+  });
+
+  it("retires restored cards on refresh failure and retries without the old cursor", async () => {
+    const failed = Promise.withResolvers<never>();
+    const overview = vi
+      .fn()
+      .mockResolvedValueOnce({ results: [remoteSkill()], nextCursor: "old" })
+      .mockReturnValueOnce(failed.promise)
+      .mockResolvedValueOnce({ results: [remoteSkill("alice", "fresh", "Fresh")] });
+    const feed = vi.fn((params: unknown) => {
+      if (
+        params &&
+        typeof params === "object" &&
+        ("cursor" in params || ("query" in params && params.query))
+      ) {
+        return { results: [] };
+      }
+      return overview();
+    });
+    const { page } = mountSkills(async (method, params) =>
+      method === "skills.search"
+        ? feed(params)
+        : method === "skills.library.list"
+          ? personalLibrary
+          : createReport([]),
+    );
+    const card = () => page.querySelector('[data-skill-id="remote:@alice/repo"]');
+    const input = page.querySelector<HTMLInputElement>('input[name="skills-search"]')!;
+    await waitForFast(() => expect(card()).not.toBeNull());
+    input.value = "other";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await waitForFast(() =>
+      expect(page.querySelector(".settings-empty"), "empty query result").not.toBeNull(),
+    );
+    input.value = "";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitForFast(() => expect(card()).not.toBeNull());
+    failed.reject(new Error("Feed unavailable"));
+    const alert = () => page.querySelector('[role="alert"]');
+    await waitForFast(() => expect(alert()?.textContent).toContain("Feed unavailable"));
+    expect(card()).toBeNull();
+    alert()!.querySelector("button")!.click();
+    await waitForFast(() =>
+      expect(page.querySelector('[data-skill-id="remote:@alice/fresh"]')).not.toBeNull(),
+    );
+    expect(overview).toHaveBeenCalledTimes(3);
+    expect(feed.mock.lastCall?.[0]).toEqual({ limit: 20 });
+  });
+
+  describe.each(["", "calendar"])("discovery (query=%s)", (clawhubQuery) => {
+    it.each([
+      { source: "pending library", error: null },
+      { source: "failed first report", error: "Installed skill inventory unavailable" },
+    ])("waits for known inventory with a $source", ({ error }) => {
+      const props = { clawhubQuery, clawhubResults: [], report: createReport([]), error };
+      const unknown = error ? { ...props, report: null } : { ...props, libraryEntries: undefined };
+      const container = renderDiscovery(unknown);
+      const alert = () => container.querySelector('[role="alert"]')?.textContent ?? null;
+      expect(alert()).toBe(error);
       expect(container.querySelector(".settings-empty")).toBeNull();
       expect(container.querySelector<HTMLInputElement>('input[type="search"]')?.disabled).toBe(
         false,
       );
 
-      renderDiscovery(
-        { ...props, libraryEntries: undefined, clawhubResults: [remoteSkill()] },
-        container,
-      );
-      expect(container.querySelector('[data-skill-id="remote:@alice/repo"]')).not.toBeNull();
-
-      // An accepted empty library remains known during later refreshes or failures.
-      renderDiscovery({ ...props, libraryEntries: [], readCategories: () => null }, container);
-      expect(container.querySelector(".settings-empty")?.textContent).toBe(
-        clawhubQuery ? "No skills match your search." : "No skills yet. Search ClawHub to add one.",
-      );
-    },
-  );
-
-  it.each(["", "calendar"])(
-    "does not infer empty discovery from a failed first report (query=%s)",
-    (clawhubQuery) => {
-      const error = "Installed skill inventory unavailable";
-      const container = renderDiscovery({ report: null, error, clawhubQuery, clawhubResults: [] });
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(error);
-      expect(container.querySelector(".settings-empty")).toBeNull();
-      expect(container.querySelector<HTMLInputElement>('input[type="search"]')?.disabled).toBe(
-        false,
-      );
-
-      renderDiscovery(
-        { report: null, error, clawhubQuery, clawhubResults: [remoteSkill()] },
-        container,
-      );
+      renderDiscovery({ ...unknown, clawhubResults: [remoteSkill()] }, container);
       expect(container.querySelector('[data-skill-id="remote:@alice/repo"]')).not.toBeNull();
       expect(container.querySelector(".settings-empty")).toBeNull();
 
-      // An accepted empty report remains known even if its later refresh fails.
       renderDiscovery(
-        { report: createReport([]), error, clawhubQuery, clawhubResults: [] },
+        error ? props : { ...props, libraryEntries: [], readCategories: () => null },
         container,
       );
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(error);
+      expect(alert()).toBe(error);
       expect(container.querySelector(".settings-empty")?.textContent).toBe(
         clawhubQuery ? "No skills match your search." : "No skills yet. Search ClawHub to add one.",
       );
-    },
-  );
+    });
+  });
 
   it("shows first content before installed status and adopts the route result once", async () => {
     const entry = libraryEntry();
@@ -334,7 +420,6 @@ describe("unified skill discovery", () => {
       },
       clawhubResults: [remoteSkill()],
     });
-    // The local namesake stays an installed skill; the registry row keeps its own Add action.
     expect(shelfText(container)).toContain("Repo");
     expect(container.querySelectorAll(".plugin-catalog-card")).toHaveLength(1);
     expect(container.querySelectorAll(".plugin-catalog-card__install")).toHaveLength(1);
@@ -367,6 +452,35 @@ describe("unified skill discovery", () => {
     inputs[0]!.value = "calendar";
     inputs[0]!.dispatchEvent(new Event("input", { bubbles: true }));
     expect(onClawHubQueryChange).toHaveBeenCalledWith("calendar");
+  });
+
+  it("merges a discovery page without comparing every remote row with every installation", () => {
+    let originReads = 0;
+    let sourceReads = 0;
+    const skills = Array.from({ length: 52 }, (_, i) => ({
+      ...createSkill({ name: "Installed " + i, skillKey: "installed-" + i }),
+      get source() {
+        sourceReads++;
+        return "workspace";
+      },
+      get clawhub() {
+        originReads++;
+        return undefined;
+      },
+    }));
+    const rows = Array.from({ length: 20 }, (_, i) => remoteSkill("alice", "remote-" + i));
+    const libraries = Array.from({ length: 10 }, (_, i) =>
+      libraryEntry({ skillId: "lib-" + i, name: "command-" + i }),
+    );
+    const container = renderDiscovery({
+      report: createReport(skills),
+      clawhubResults: rows,
+      libraryEntries: libraries,
+    });
+    expect(shelfText(container)).toContain("62");
+    expect(container.querySelector('[data-skill-id="remote:@alice/remote-0"]')).not.toBeNull();
+    expect(originReads).toBeLessThanOrEqual(skills.length * 3);
+    expect(sourceReads).toBeLessThanOrEqual(skills.length * 3);
   });
 
   it("deduplicates verified registry identity without hiding namesakes or another publisher", () => {

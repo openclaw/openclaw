@@ -102,7 +102,61 @@ suite.define(() => {
     );
   });
 
-  // Narrow phones drop the big title but keep the heading for assistive tech.
+  it("shows every filter without scrolling the desktop popover", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, colorScheme: "dark" },
+      async ({ page }) => {
+        const owners = ["Ada", "Grace"].map((label) => ({
+          type: "human",
+          id: label.toLowerCase(),
+          identity: { type: "profile", id: label.toLowerCase() },
+          label,
+        }));
+        const sessions = [sessionRow("agent:main:notes", "Planning notes", 1)];
+        const gateway = await installMockGateway(page, {
+          sessionGroups: ["Research"],
+          methodResponses: {
+            "sessions.list": {
+              count: sessions.length,
+              defaults: { contextTokens: null, model: null, modelProvider: null },
+              owners,
+              path: "",
+              sessions,
+              ts: 1,
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "sessions");
+        await page.locator(".session-row").first().waitFor();
+        await page
+          .locator(".sessions-controls")
+          .getByRole("button", { name: "Filters", exact: true })
+          .click();
+        const popover = page.locator(".sessions-filter-popover:popover-open");
+        await expect.poll(() => popover.getAttribute("data-phase")).toBe("open");
+        for (const name of ["Group", "Person", "Group by", "Sort"]) {
+          await popover.getByRole("combobox", { name, exact: true }).waitFor();
+        }
+        await popover.locator(".sessions-filter-popover__more > summary").click();
+        await popover.getByLabel("Limit", { exact: true }).waitFor();
+        await popover.getByRole("button", { name: "Refresh", exact: true }).waitFor();
+        expect(
+          await popover.evaluate((element) => ({
+            horizontal: element.scrollWidth - element.clientWidth,
+            vertical: element.scrollHeight - element.clientHeight,
+          })),
+        ).toEqual({ horizontal: 0, vertical: 0 });
+        await browserExpect(
+          popover.getByRole("checkbox", { name: "Global session", exact: true }),
+        ).toHaveAccessibleDescription("Shared by all senders");
+        await popover.getByText("Unknown sender", { exact: true }).click();
+        await gateway.waitForRequest("sessions.list", {
+          match: { source: "sessions-page", includeUnknown: true },
+        });
+      },
+    );
+  });
+
   it.each([390, 620])("keeps the phone list controls usable at %i px", async (width) => {
     await suite.withPage(
       { viewport: { width, height: 900 }, colorScheme: "dark" },
@@ -171,7 +225,6 @@ suite.define(() => {
         const headerPicker = page.locator(".sessions-hub-header openclaw-agent-select");
         await headerPicker.waitFor({ state: "attached" });
         expect(await headerPicker.isVisible()).toBe(false);
-        // The header's new-session action covers this one on phones.
         expect(await controls.getByRole("link", { name: "New session" }).isVisible()).toBe(false);
         await page.locator(".session-row").first().waitFor();
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
@@ -208,8 +261,10 @@ suite.define(() => {
           await choice.selectOption({ label: value });
           await expect.poll(() => choice.locator("option:checked").textContent()).toBe(value);
         }
-        await sheet.getByRole("button", { name: "Descending", exact: true }).click();
-        await sheet.getByRole("button", { name: "Ascending", exact: true }).waitFor();
+        const ascending = sheet.getByRole("button", { name: "Ascending", exact: true });
+        await browserExpect(ascending).toHaveAttribute("aria-pressed", "false");
+        await ascending.click();
+        await browserExpect(ascending).toHaveAttribute("aria-pressed", "true");
         await sheet.getByRole("button", { name: "Close" }).last().click();
         await sheet.waitFor({ state: "hidden" });
 

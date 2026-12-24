@@ -31,12 +31,12 @@ vi.mock("../../plugins/memory-state.js", () => ({
   resolveLoadedMemoryProviderKind: () => "native",
 }));
 
+import { mainSessionTarget } from "../../../test/helpers/main-session-target.js";
 import { mintCliMcpClientGrant } from "./mcp-client-grant.js";
 import { resolveCliMcpMemoryAudience } from "./mcp-memory-audience.js";
 
 const STORE_PATH = "/tmp/openclaw-cli-mcp-memory-audience/main.sqlite";
 
-// One admitted owner CLI turn over a current direct root row.
 function admittedTurn() {
   const sessionKey = `agent:main:telegram:direct:${randomUUID()}`;
   const entry = {
@@ -48,18 +48,12 @@ function admittedTurn() {
   fakeSessionOwner.rows.set(sessionKey, entry);
   return {
     sessionKey,
-    entry,
     run: {
       config: {},
       sessionId: entry.sessionId,
       senderIsOwner: true,
       sessionEntry: entry,
-      sessionTarget: {
-        agentId: "main",
-        sessionId: entry.sessionId,
-        sessionKey,
-        storePath: STORE_PATH,
-      },
+      sessionTarget: mainSessionTarget(entry.sessionId, sessionKey, STORE_PATH),
     },
     grant: { agentId: "main", sessionKey },
   };

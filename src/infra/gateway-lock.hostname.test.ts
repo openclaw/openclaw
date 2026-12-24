@@ -46,7 +46,7 @@ function renamedHost(kind: string) {
     local: localMachine,
     oldBoot: kind === "different boot",
     legacy: true,
-    dead: darwin && (kind === "exited" || kind === "reused"),
+    dead: (darwin || process.platform === "linux") && (kind === "exited" || kind === "reused"),
   };
 }
 
@@ -104,7 +104,6 @@ it.each(
       if (row.legacy) {
         expect(acquire).toThrow();
       } else {
-        // An unparseable record keeps its ownership as ordinary contention.
         expect(acquire).toThrow(
           row.kind === "malformed owner machine"
             ? "Stop the holder before retrying"
@@ -130,7 +129,6 @@ it.runIf(process.platform === "darwin" || process.platform === "linux").each([
 ])(
   "reads a same-boot live owner's SQLite metadata with $kind machine evidence",
   async ({ ownerAvailable, localAvailable }) => {
-    // The real snapshot child observes the same machine, outside this process's mocks.
     const nativeMachine = machineIdentity.readProcessMachineIdentity();
     vi.spyOn(machineIdentity, "readProcessMachineIdentity").mockReturnValue(
       localAvailable ? nativeMachine : null,

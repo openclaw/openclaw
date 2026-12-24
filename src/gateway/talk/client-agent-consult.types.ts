@@ -12,7 +12,7 @@ import type { TalkRunCancelContext } from "./realtime-run-control.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 
 export type TalkRequesterFinalBinding = {
-  append: (text: string) => boolean;
+  append: (text: string, hasPendingSiblings?: boolean) => boolean;
 };
 
 export type TalkAgentConsultRequest = Parameters<RealtimeVoiceAgentConsultRunner>[0] & {
@@ -44,7 +44,6 @@ export type ReusableTalkAgentConsult = (
   signal: AbortSignal,
   assertCurrent?: () => void,
   source?: TalkAgentConsultSource,
-  /** Mailbox input reserved when the tool call arrived; the run adopts it. */
   sourceInput?: SessionControllerInput,
 ) => Promise<{ text: string }>;
 

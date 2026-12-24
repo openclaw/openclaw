@@ -11,6 +11,7 @@ import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.j
 import { sqliteReadOnlyOperationRequiresProcessRetirement } from "./sqlite-readonly-operation-lifecycle.js";
 import {
   readOnlyWorkerScope,
+  shouldReuseBusySqliteAuthReader,
   type SqliteReadOnlyWorkerScope,
 } from "./sqlite-readonly-worker-context.js";
 import type {
@@ -44,8 +45,6 @@ export function createSqliteReadOnlyWorkerPool(
     launch: SqliteReadOnlyWorkerLaunch & { pooledRead: true },
   ) => SqliteReadOnlyWorkerSession,
 ) {
-  // Process reuse is bounded independently of request scopes. Each slot serializes
-  // its requests; cancellation retires only the active child, never another slot.
   const scopedReadWorkers: Array<{
     launch?: SqliteReadOnlyWorkerLaunch;
     session?: SqliteReadOnlyWorkerSession;
@@ -126,8 +125,6 @@ export function createSqliteReadOnlyWorkerPool(
     try {
       await worker?.close();
       if (slot.session === worker) {
-        // Only a confirmed exit frees physical capacity during overlapping pressure
-        // retirements. A vacant slot from an earlier burst supplies no such capacity.
         if (slot.pressureRetirement !== undefined && !slot.queued && !slot.leased) {
           slot.releasedInBatch = slot.pressureRetirement;
         }
@@ -135,8 +132,6 @@ export function createSqliteReadOnlyWorkerPool(
         settleSlot(slot);
       }
     } catch (error) {
-      // An unconfirmed native exit still occupies capacity, but must not poison
-      // compatible reads that can use another healthy slot.
       slot.quarantined = { error };
       throw error;
     } finally {
@@ -152,6 +147,12 @@ export function createSqliteReadOnlyWorkerPool(
     launch: SqliteReadOnlyWorkerLaunch,
   ): Promise<(typeof scopedReadWorkers)[number]> {
     assertBrokerOpen(launch);
+    const preferBusyReader =
+      options.mode === "auth-profile-rows" &&
+      options.source === "canonical" &&
+      !options.artifactPreserving &&
+      launch.transport.kind === "native" &&
+      shouldReuseBusySqliteAuthReader();
     const stateful =
       options.mode === "operation" &&
       (options.command.type === "pageCache.begin" || options.command.type === "pageCache.step");
@@ -165,6 +166,7 @@ export function createSqliteReadOnlyWorkerPool(
         if (!retained.launch || !isSameSqliteReadOnlyWorkerLaunch(retained.launch, launch)) {
           throw new Error("Database page-cache warm worker launch changed during its scope");
         }
+        retained.queued++;
         return retained;
       }
       if (options.command.type === "pageCache.step") {
@@ -177,10 +179,38 @@ export function createSqliteReadOnlyWorkerPool(
       const available = scopedReadWorkers.filter(
         (candidate) => !candidate.leased && !candidate.quarantined,
       );
-      let slot = available.find(
+      const compatible = available.filter(
         (candidate) =>
           candidate.launch && isSameSqliteReadOnlyWorkerLaunch(candidate.launch, launch),
       );
+      // A slot whose idle retirement is closing keeps its session with no queue and no idle
+      // timer. Reuse a live reader first so the close is not awaited and undone by a respawn.
+      const live = compatible.filter(
+        (candidate) =>
+          candidate.session &&
+          !candidate.session.isRetired() &&
+          (candidate.queued > 0 || candidate.idleSince !== undefined),
+      );
+      // Released capacity or a new launch serves a read sooner than waiting out that close, so a
+      // closing slot is taken only as the last fallback below.
+      const usable = compatible.filter(
+        (candidate) =>
+          !candidate.session || candidate.queued > 0 || candidate.idleSince !== undefined,
+      );
+      const leastQueued = (slots: typeof compatible) =>
+        slots.reduce((best, candidate) => (candidate.queued < best.queued ? candidate : best));
+      let slot = live.find((candidate) => candidate.queued === 0);
+      const pressure = !slot && usable.length > 0 && isMemoryPressureHigh();
+      // Under pressure, share a reserved reader (live or a pending replacement) before claiming
+      // another slot, so reclaimed memory is not undone by parallel restarts.
+      const reserved = usable.filter((candidate) => candidate.queued > 0);
+      if (!slot && (pressure || preferBusyReader) && reserved.length > 0) {
+        slot = leastQueued(reserved);
+      }
+      slot ??= usable.find((candidate) => candidate.queued === 0);
+      if (!slot && pressure) {
+        slot = leastQueued(usable);
+      }
       if (!slot) {
         const batch = pressureBatchFor(launch);
         if (batch !== undefined) {
@@ -199,14 +229,10 @@ export function createSqliteReadOnlyWorkerPool(
               isSameSqliteReadOnlyWorkerHost(candidate.launch, launch),
           );
           if (idle && isMemoryPressureHigh()) {
-            // Reserve the replacement environment while the old child exits. Matching
-            // arrivals share the close promise in its tail before a fresh child starts.
             void retireIdleSlot(idle, true);
             idle.launch = launch;
             slot = idle;
           } else if (batch !== undefined) {
-            // Grow only after an actual exit. An idle replacement can itself make
-            // room without waiting for another, slower retirement in this batch.
             await waitForWorkerRelease(options.signal);
             continue;
           }
@@ -217,24 +243,17 @@ export function createSqliteReadOnlyWorkerPool(
         slot = { launch, tail: Promise.resolve(), queued: 0 };
         scopedReadWorkers.push(slot);
       }
-      slot ??= available.find((candidate) => candidate.queued === 0 && !candidate.session);
-      slot ??= available.reduce<(typeof scopedReadWorkers)[number] | undefined>(
-        (best, candidate) => (!best || candidate.queued < best.queued ? candidate : best),
-        undefined,
-      );
+      slot ??= available.find((candidate) => candidate.queued === 0);
       if (slot) {
-        // A selected read is no longer idle, even before its awaiting caller resumes.
+        slot.queued++;
         clearTimeout(slot.idle);
         slot.idleSince = undefined;
-        // Reserve a vacant slot before run() resumes so simultaneous matching reads share its tail.
         slot.launch ??= launch;
         if (stateful && scope) {
           const retained = slot;
           const lease = { started: false };
           retained.leased = lease;
           statefulReadWorkers.set(scope, retained);
-          // Stateful iterators span requests; their scope joins native retirement
-          // before making the slot available to another launch or caller.
           scope.releaseReadWorker = async () => {
             try {
               if (lease.started) {
@@ -267,15 +286,13 @@ export function createSqliteReadOnlyWorkerPool(
       return;
     }
     if (!slot.session) {
-      // Keep the slot and its queue: a selector may already be resuming with it.
       slot.launch = undefined;
-      if (slot.releasedInBatch !== undefined && slot.pressureRetirement === undefined) {
+      if (slot.pressureRetirement === undefined) {
         notifyWorkerRelease();
       }
     } else if (!slot.session.isRetired()) {
       slot.session.setIdle(true);
       armScopedReadWorkerIdle(slot);
-      // A waiter can now reclaim this reader while another native close is pending.
       notifyWorkerRelease();
     }
   }
@@ -287,14 +304,11 @@ export function createSqliteReadOnlyWorkerPool(
     clearTimeout(slot.idle);
     slot.idleSince = undefined;
     refreshPressureSubscription();
-    // Leave the retiring session in the slot until its native close has joined.
     const closing = runInDetachedAsyncContext(() => closeSlot(slot));
     slot.tail = closing.catch(() => {
       log.warn("Idle SQLite read-only worker cleanup failed");
     });
     if (pressure && slot.launch) {
-      // Quarantine belongs to this slot. Other environments reselect healthy
-      // capacity after the close attempt settles, including when cleanup fails.
       slot.pressureRetirement = pressureBatchFor(slot.launch) ?? ++nextPressureBatch;
     }
     return closing;
@@ -332,14 +346,14 @@ export function createSqliteReadOnlyWorkerPool(
       selected = await selectScopedReadWorker(options, launch);
       assertBrokerOpen(launch);
     } catch (error) {
-      if (selected && !selected.session) {
+      if (selected) {
+        selected.queued--;
         settleSlot(selected);
       }
       observation.completed();
       throw error;
     }
     refreshPressureSubscription();
-    selected.queued++;
     const previous = selected.tail;
     const operation = runInDetachedAsyncContext(() =>
       racePromiseWithAbortSignal(previous, options.signal, (signal) => signal.reason),
@@ -363,7 +377,6 @@ export function createSqliteReadOnlyWorkerPool(
         options.signal?.throwIfAborted();
         selected.launch = launch;
         if (!selected.session) {
-          // Retirement can outlast broker admission. Never open a replacement on a closing owner.
           assertBrokerOpen(launch);
           selected.session = createSession({ ...launch, pooledRead: true });
           selected.releasedInBatch = undefined;
@@ -380,14 +393,14 @@ export function createSqliteReadOnlyWorkerPool(
           if (
             !stateful &&
             ((options.mode === "operation" &&
-              sqliteReadOnlyOperationRequiresProcessRetirement(options.command.type)) ||
+              sqliteReadOnlyOperationRequiresProcessRetirement(options.command.type, value)) ||
               !getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources)
           ) {
             await closeSlot(selected);
+            options.signal?.throwIfAborted();
           }
           return value;
         } catch (error) {
-          // Confirm native retirement before releasing a failed request's bytes.
           try {
             await closeSlot(selected);
           } catch (cleanupError) {
@@ -414,7 +427,6 @@ export function createSqliteReadOnlyWorkerPool(
     run,
     async closeBroker(broker: SpawnBrokerHost): Promise<void> {
       closingBrokers.add(broker);
-      // In-flight reads retire on settlement; broker shutdown may cancel them first.
       const outcomes = await Promise.allSettled(
         scopedReadWorkers
           .filter(

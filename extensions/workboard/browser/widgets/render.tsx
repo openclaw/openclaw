@@ -70,7 +70,6 @@ function OpenBoardLink(props: { model: WorkboardWidgetModel; boardId: string | u
     <a
       href={props.model.host.navigation.pageHref(target())}
       onClick={(event: MouseEvent) => {
-        // Modified and middle clicks keep the native link so new tabs and windows still work.
         if (
           event.button !== 0 ||
           event.metaKey ||
@@ -272,7 +271,6 @@ export function WorkboardCardWidget(props: WidgetProps) {
 }
 
 export function WorkboardBoardWidget(props: WidgetProps) {
-  // Absent boardId includes every board, matching the summary widget.
   const boardId = () => props.model.readStringProp("boardId");
   const filter = () => boardId() ?? WORKBOARD_ALL_BOARDS_FILTER;
   const cards = createMemo(() => {

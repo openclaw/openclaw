@@ -43,7 +43,6 @@ import { inspectStaleLockOwner } from "./stale-lock-file.js";
 
 const ownerInspections = new AsyncLocalStorage<{ deadOwner?: { path: string; raw: string } }>();
 
-/** Retain only one exact dead owner, and only during this admission operation. */
 export function withPersistedStateOwnerInspection<T>(operation: () => T): T {
   return ownerInspections.run({}, operation);
 }
@@ -60,11 +59,9 @@ function comparableStateOwnerStaleReason(
       : undefined;
 }
 
-/** Reclamation uses native identity for local owners and heartbeat expiry across namespaces. */
 export function isGatewayStateOwnerDefinitelyStale(value: unknown, lockPath?: string): boolean {
   const payload = isRecord(value) ? value : null;
   if (!payload) {
-    // Exclusive creation precedes publication; an incomplete record still owns its lock.
     return false;
   }
   const namespace = classifyGatewayLockProcessNamespace(payload, lockPath);
@@ -86,7 +83,6 @@ export const isStateDatabaseMaintenanceContention = (error: unknown): boolean =>
     ? error.errors.length > 0 && error.errors.every(isStateDatabaseMaintenanceContention)
     : isStateDatabaseAdmissionRefusal(error);
 
-/** Persisted ownership can identify a holder but cannot lend this process maintenance authority. */
 export function assertPersistedStateDatabaseAccessAllowed(params: {
   databasePath: string;
   ownerPath: string;
@@ -109,7 +105,6 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
   }
   const owner = parseGatewayLockPayload(raw);
   if (!owner) {
-    // Native exclusive creation precedes the payload write; cold admission may wait for publication.
     throw new StateDatabaseAdmissionPendingError(databasePath, unavailable);
   }
   if (!Number.isSafeInteger(owner.pid) || owner.pid <= 0) {
@@ -118,8 +113,6 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
   if (hasSqliteWorkerSchemaMaintenance(databasePath)) {
     return;
   }
-  // Ordinary SQLite access does not reclaim the owner or borrow schema custody.
-  // Unknown namespaces retain maintenance contention without probing a local PID.
   const namespace = classifyGatewayLockProcessNamespace(owner, ownerPath);
   const staleReason = comparableStateOwnerStaleReason(owner, namespace);
   if (staleReason) {
@@ -128,14 +121,10 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
     }
     return;
   }
-  // Workers share the process PID, but their schema authority still comes from
-  // the host operation's retained lease and is never inferred from this record.
   if (namespace === "same" && owner.pid === process.pid && !isMainThread) {
     return;
   }
   if (namespace === "same" && !isPidAlive(owner.pid)) {
-    // The owner can exit after the stale check. Cold admission must re-observe
-    // proof of death, not treat this transient disagreement as a terminal failure.
     throw new StateDatabaseAdmissionPendingError(databasePath, unavailable);
   }
   const role = owner.role ?? "gateway";
@@ -184,7 +173,6 @@ export function gatewayStateRestorationPath(ownerPath: string): string {
   return `${ownerPath}.gateway-restoration`;
 }
 
-/** Keep queued CLI schema preparation behind the Gateway while Doctor restores its stop. */
 export function reserveGatewayStateRestoration(
   databasePath: string,
   assertOwnerCurrent: () => void,
@@ -192,7 +180,6 @@ export function reserveGatewayStateRestoration(
   assertOwnerCurrent();
   const lockPath = gatewayStateRestorationPath(resolveStateOwnerIdentity(databasePath).ownerPath);
   const payload = defaultPayload(databasePath);
-  // Reservations do not renew their mtime; only actual owner locks carry a heartbeat.
   const stale = ({ payload: previous }: { payload: unknown }) =>
     isGatewayStateOwnerDefinitelyStale(previous);
   const lock = acquireFileLockSync(lockPath, {
@@ -243,7 +230,6 @@ function assertGatewayRestorationPriority(
   if (isGatewayStateOwnerDefinitelyStale(reservation) || reservation?.pid === payload.pid) {
     return;
   }
-  // Gateway bootstrap may need schema admission before acquiring its process root.
   if (
     payload.pid === process.pid &&
     isForegroundGatewayRunArgv(process.argv) &&
@@ -286,8 +272,6 @@ export function acquireGatewayStateOwnerFile(
         (previous.pid === process.pid ||
           ((previous.role ?? "gateway") === "gateway" && isPidAlive(previous.pid)))
       ) {
-        // A serving Gateway cannot lend schema authority. An unregistered local
-        // holder may need this host to service grants, so it cannot be waited on.
         throw new GatewayStateOwnerContentionError(databasePath);
       }
     } catch (error) {
@@ -309,19 +293,15 @@ export function acquireGatewayStateOwnerFile(
         staleRecovery: "remove-if-unchanged",
         reentrantOwner: payload.ownerId,
         payload: () => {
-          // Sync waiters can predate Doctor's reservation. Recheck every physical attempt.
           assertGatewayRestorationPriority(databasePath, restorationPath, payload);
           return payload;
         },
-        // Reclamation validates foreign payloads; held custody compares exact bytes and token.
         shouldReclaim: stale,
         shouldRemoveStaleLock: stale,
       });
     } catch (error) {
       const code = extractErrorCode(error);
       if (code === "ENOENT" && !retriedMissingParent) {
-        // Final lease cleanup can remove the parent before exclusive creation.
-        // Recreate it once without extending the original contention budget.
         retriedMissingParent = true;
         ensureOwnerDirectory(path.dirname(pathname), createdDirectories);
         continue;

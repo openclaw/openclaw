@@ -4,11 +4,8 @@ import {
   type CommandPaletteTargetDetail,
 } from "../../components/command-palette-contract.ts";
 import { t } from "../../i18n/index.ts";
-import {
-  nativeHistoryMessageSourceIdentity,
-  oldestNativeHistoryMessage,
-} from "../../lib/chat/history-message-identity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { scheduleLayout } from "../../lib/layout-frame.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import {
   scopedAgentParamsForSession,
@@ -18,38 +15,37 @@ import {
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
-import { replaceChatAttachmentsFromEditor } from "./attachment-payload-store.ts";
-import {
-  hasAutomationActivity,
-  loadAutomationProjection,
-} from "./chat-automation-projection-loader.ts";
+import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
-import { hasVisibleOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import {
-  fetchStagedOlderHistoryPage,
+  restoreChatEditorDraft,
+  rewindChatHistory,
+  switchChatHistoryBranch,
+} from "./chat-history-actions.ts";
+import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
+import {
   chatHistoryOlderSelector,
-  isStagedOlderHistoryPageCurrent,
-  loadOlderChatHistoryPage,
-  type StagedOlderHistoryPage,
+  captureOlderHistoryWindow,
+  readOlderHistoryWindow,
 } from "./chat-history-request.ts";
 import { formatChatHistoryLoadError, isRetryableChatReadError } from "./chat-history-retry.ts";
-import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import {
   chatHistoryRequests,
   getChatHistoryLoadState,
+  invalidateChatInputHistory,
   retireChatHistoryRead,
 } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { loadChatHistory, resumePendingChatHistoryLoad } from "./chat-history.ts";
+import type { StagedOlderHistory } from "./chat-older-history-page.ts";
 import {
   CHAT_HISTORY_PREFETCH_EDGE_PX,
   CHAT_HISTORY_INTENT_IDLE_MS,
   preparePaneSessionHandoff,
 } from "./chat-pane-shared.ts";
 import { ChatPaneSnapshotHydration } from "./chat-pane-snapshot-hydration.ts";
+import type { QuietRunProbe } from "./chat-quiet-run.runtime.ts";
 import { TranscriptHistoryInput } from "./chat-scroll-input.ts";
-import type { ChatState } from "./chat-state-contract.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
@@ -61,42 +57,55 @@ import { persistChatComposerState } from "./composer-draft-storage.ts";
 import { saveChatSessionScrollPosition } from "./scroll.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
-export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
-  private activeOlderLoad: Promise<boolean> | null = null;
-  private activeOlderRead: AbortController | null = null;
-  private historyViewportFillAttempted = false;
-  private readonly historyInput = new TranscriptHistoryInput();
-  // Staged prefetch: after a consumed older page, the next page is fetched in
-  // the background and parked here, so the following boundary crossing
-  // prepends without a visible round trip. One slot per pane; the claim is
-  // validated at consume time. Catalog sessions stay reactive: their opaque
-  // cursor loads apply directly to pane state and cannot be parked.
-  // Viewport resets replace the owner; ordinary loads keep an in-flight prefetch joinable.
-  private stagedOlder: {
-    controller: AbortController;
-    page: StagedOlderHistoryPage | null;
-    load: Promise<void> | null;
-  } = { controller: new AbortController(), page: null, load: null };
+const COMPACT_FILL_RELEASE_MS = 2_000;
 
-  private retireOlderMessagesReads(interrupted = false): void {
-    this.olderLoadGeneration += 1;
-    this.activeOlderLoad = null;
-    this.activeOlderRead?.abort();
-    this.activeOlderRead = null;
+type OlderRead = {
+  controller: AbortController;
+  background: boolean;
+  waiters?: PromiseWithResolvers<boolean>;
+  finished: PromiseWithResolvers<boolean>;
+  released: boolean;
+};
+
+export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
+  private quietRun?: QuietRunProbe;
+  #activeOlder?: OlderRead;
+  #historyViewportFillAttempted = false;
+  readonly #historyInput = new TranscriptHistoryInput();
+  private stagedOlder: StagedOlderHistory = {
+    controller: new AbortController(),
+    page: null,
+    load: null,
+  };
+
+  #clearStagedOlder(): void {
     this.stagedOlder.controller.abort();
     this.stagedOlder = { controller: new AbortController(), page: null, load: null };
-    if (this.history.loadingOlder) {
+  }
+
+  #retireOlderMessagesReads(interrupted = false): void {
+    if (this.state) {
+      delete chatHistoryRequests(this.state).retireOlderPages;
+    }
+    const active = this.#activeOlder;
+    if (active && interrupted) {
+      active.released = true;
+    } else {
+      this.#activeOlder = undefined;
+    }
+    active?.controller.abort();
+    this.#clearStagedOlder();
+    if (this.history.loadingOlder || active) {
       if (interrupted) {
-        this.history.olderError = {
-          message: t("chat.thread.earlierInterrupted"),
-          retryMessage: true,
-        };
+        this.#interruptOlder();
       }
-      // A cancelled viewport fill remains eligible after reveal. Do not reset
-      // scroll anchors, consumed cursors, or the reader's navigation intent.
-      this.historyViewportFillAttempted = false;
+      this.#historyViewportFillAttempted = false;
       this.history.loadingOlder = false;
     }
+  }
+
+  #interruptOlder() {
+    this.history.olderError = { message: t("chat.thread.earlierInterrupted"), retryMessage: true };
   }
 
   protected retireTranscriptReads(resume = false): void {
@@ -104,7 +113,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       retireChatHistoryRead(this.state, resume);
     }
     this.retireCatalogRead(resume);
-    this.retireOlderMessagesReads();
+    this.#retireOlderMessagesReads();
   }
 
   protected resumeTranscriptReads(): void {
@@ -117,7 +126,6 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       load.retryable &&
       chatHistoryRequests(state).subscriptionError
     ) {
-      // An approval upgrade can fail while its weaker base subscription remains.
       void syncSelectedSessionMessageSubscription(state, { force: true });
     }
     const resumed = state && resumePendingChatHistoryLoad(state);
@@ -133,20 +141,48 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       !this.history.olderError &&
       document.visibilityState !== "hidden"
     ) {
-      // Visibility interruptions keep the route; real errors still require manual Retry.
       void this.openReplyMessage(this.routeMessageId, new URL(window.location.href));
     }
+  }
+
+  async checkQuietRunHistory(): Promise<void> {
+    const state = this.state;
+    if (
+      !state?.chatRunId ||
+      !this.secondarySessionReadsReady() ||
+      parseCatalogSessionKey(state.sessionKey)
+    ) {
+      this.quietRun = undefined;
+      return;
+    }
+    const probe = (this.quietRun ??= {});
+    const key = state.sessionKey;
+    const { checkQuietRunHistory } = await import("./chat-quiet-run.runtime.ts");
+    await checkQuietRunHistory(
+      probe,
+      state,
+      this.context.sessions,
+      () =>
+        this.quietRun === probe &&
+        this.state === state &&
+        state.sessionKey === key &&
+        this.secondarySessionReadsReady(),
+    );
   }
 
   protected readonly refreshHistory = (options?: { replaceSession?: boolean }) => {
     const state = this.state;
     if (!state) {
-      return;
+      return undefined;
     }
     const catalogKey = parseCatalogSessionKey(state.sessionKey);
     if (catalogKey) {
       void this.loadCatalogSession(catalogKey, false);
-      return;
+      return undefined;
+    }
+    if (options?.replaceSession) {
+      invalidateChatInputHistory(state);
+      state.chatRunError = null;
     }
     if (options?.replaceSession || !state.chatRunId) {
       resetToolStream(state, { preserveStreamSegments: state.chatRunId !== null });
@@ -157,12 +193,18 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
     const historyLoad = getChatHistoryLoadState(state);
     const startup = historyLoad.phase === "failed" && historyLoad.startup;
+    const historyRead = loadChatHistory(state, {
+      startup,
+      supersedeInFlight: true,
+      reconcileBeforeSend: options?.replaceSession,
+    });
     void refreshPageChat(state, {
-      historyLoad: loadChatHistory(state, { startup, supersedeInFlight: true }),
+      historyLoad: historyRead,
       awaitHistory: true,
       scheduleScroll: false,
       startup,
     });
+    return historyRead;
   };
 
   protected hasOlderMessages(): boolean {
@@ -173,17 +215,17 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     if (parseCatalogSessionKey(state.sessionKey)) {
       return Boolean(this.history.catalogCursor && !this.history.catalogLoading);
     }
-    return chatHistoryOlderSelector(state) !== null && !state.chatLoading;
+    return !state.chatLoading && chatHistoryOlderSelector(state) !== null;
   }
 
   protected resetOlderMessagesViewport(): void {
-    this.retireOlderMessagesReads();
-    this.historyViewportFillAttempted = false;
+    this.#retireOlderMessagesReads();
+    this.#historyViewportFillAttempted = false;
     this.resetReplyNavigation();
     this.historyReaderIntent = false;
     this.historyAutoLoadBlocked = false;
     this.history.olderError = null;
-    this.historyInput.reset();
+    this.#historyInput.reset();
     if (this.historyIntentTimer !== null) {
       window.clearTimeout(this.historyIntentTimer);
       this.historyIntentTimer = null;
@@ -193,78 +235,79 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   }
 
   protected reconcileHistoryAfterRender(): void {
-    this.evaluateHistoryEdge();
+    scheduleLayout(this, () => {
+      this.evaluateHistoryEdge();
+    });
     if (this.conversationPresented) {
-      // A query can precede the first history page, a reconnect, or a pane reveal.
       void getTranscriptState(this.presentationId).search.resumeEarlierHistory?.();
     }
   }
 
-  /**
-   * The one older-history trigger. Every transcript offset publication and pane commit runs it,
-   * whichever writer moved the offset (native input, reader-anchor correction, virtual-core), so
-   * a reader who reached the edge loads history regardless of which write landed last.
-   */
-  protected evaluateHistoryEdge(): void {
-    const catalogSession = Boolean(this.state && parseCatalogSessionKey(this.state.sessionKey));
-    const historyLoading = catalogSession ? this.history.catalogLoading : this.state?.chatLoading;
-    if (historyLoading) {
+  protected evaluateHistoryEdge(beforeInitialReveal = false): boolean | void {
+    const { state, history, transcript } = this;
+    if (!state) {
+      return false;
+    }
+    if (history.catalogLoading && parseCatalogSessionKey(state.sessionKey)) {
       this.historyReaderIntent = false;
-      if (this.history.loadingOlder || this.stagedOlder.load || this.stagedOlder.page) {
-        this.retireOlderMessagesReads(true);
+      if (history.loadingOlder || this.stagedOlder.load || this.stagedOlder.page) {
+        this.#retireOlderMessagesReads(true);
       }
     }
-    const root = this.transcript.scrollElement;
+    const readerIntent = this.historyReaderIntent;
+    if (!beforeInitialReveal && !readerIntent && this.#historyViewportFillAttempted) {
+      return;
+    }
+    const opening = chatHistoryRequests(state);
+    const compact =
+      !readerIntent &&
+      opening.compactOpeningSessionKey === state.sessionKey &&
+      transcript.hasMessageRows;
+    const background = compact && (opening.compactOpeningMs ?? 0) >= COMPACT_FILL_RELEASE_MS;
+    if (beforeInitialReveal && (!compact || this.#historyViewportFillAttempted)) {
+      return compact && !background && history.loadingOlder;
+    }
+    const root = transcript.scrollElement;
     if (
       !root ||
       !this.presented ||
       !this.visuallyPresented ||
       document.visibilityState === "hidden" ||
-      !this.state?.connected ||
+      !state.connected ||
       !this.hasOlderMessages() ||
-      !this.transcript.isPositionSettled ||
-      this.history.loadingOlder ||
+      (!beforeInitialReveal && !transcript.isPositionSettled) ||
+      history.loadingOlder ||
       this.historyAutoLoadBlocked
     ) {
       return;
     }
     this.transcriptScrollTop ??= root.scrollTop;
-    const readerIntent = this.historyReaderIntent;
     if (readerIntent) {
-      // Fire well before the wall: a page fetch takes long enough that a short
-      // margin guarantees the reader hits the top before the prepend lands.
       if (root.scrollTop > CHAT_HISTORY_PREFETCH_EDGE_PX) {
         return;
       }
     } else {
-      // One page may fill a short boot window; further paging and the
-      // prefetch margin belong to reader intent, even if it stays short.
       if (
-        this.historyViewportFillAttempted ||
-        // The scroll owner's observed offset also covers restored/programmatic positions.
-        // A native clamp back to zero re-enters the ordinary viewport-fill path.
-        (this.transcript.observedScrollTop ?? 0) >= 1 ||
-        (!catalogSession &&
-          chatHistoryRequests(this.state).compactOpeningSessionKey === this.state.sessionKey &&
-          this.transcript.hasMessageRows) ||
+        (transcript.observedScrollTop ?? 0) >= 1 ||
         root.clientHeight <= 0 ||
         root.scrollHeight > root.clientHeight
       ) {
         return;
       }
-      this.historyViewportFillAttempted = true;
+      this.#historyViewportFillAttempted = true;
     }
     this.historyReaderIntent = false;
-    void this.loadOlderMessages(readerIntent);
+    if (readerIntent) {
+      this.showEarlier();
+    } else if (compact) {
+      void this.loadOlderMessages(false, true, background);
+    } else {
+      void this.loadOlderMessages(false);
+    }
+    return !background;
   }
 
-  /**
-   * Reader direction is the only history intent: one upward gesture arms one load, and a
-   * downward reader movement withdraws it. Continuous input (a wheel stream, smooth-scroll
-   * frames) is one gesture until it idles, so it cannot chain loads; a failed request also
-   * stays disarmed until the next gesture, preventing request loops.
-   */
-  private recordReaderDirection(upward: boolean): void {
+  #recordReaderDirection(upward: boolean): void {
     if (!upward) {
       this.historyReaderIntent = false;
     } else if (this.consumeHistoryIntent()) {
@@ -298,9 +341,6 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         );
       }
     }
-    // Movement the transcript did not write is the reader's (scrollbar drags have no input
-    // event); initial placement is not. A shrinking scroll range can move the native offset
-    // to its new end; that is not upward intent.
     if (
       viewport !== null &&
       previousScrollTop !== null &&
@@ -310,7 +350,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       !this.transcript.isProgrammaticScroll &&
       !this.transcript.isMaintenanceScroll
     ) {
-      this.recordReaderDirection(
+      this.#recordReaderDirection(
         viewport.scrollTop < previousScrollTop &&
           viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight,
       );
@@ -330,25 +370,31 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
 
   protected handleTranscriptHistoryIntent(event: Event): void {
     const root = this.transcript.scrollElement;
-    if (!root || !this.historyInput.isUpward(event, root)) {
+    if (!root || !this.#historyInput.isUpward(event, root)) {
       return;
     }
-    // Initial placement may not emit a scroll; native input establishes the jump's origin.
     this.transcriptScrollTop = root.scrollTop;
     if (root.scrollTop <= CHAT_HISTORY_PREFETCH_EDGE_PX) {
       this.transcript.cancelScroll();
     }
-    // Home or PageUp from far below still states intent: the native scroll that follows
-    // reaches the edge through whichever writer lands last.
-    this.recordReaderDirection(true);
+    this.#recordReaderDirection(true);
     this.evaluateHistoryEdge();
   }
 
-  protected readonly searchEarlier = () => this.loadOlderMessages(false);
+  protected readonly searchEarlier = () => {
+    if (this.#activeOlder) {
+      this.#activeOlder.background = false;
+    }
+    return this.loadOlderMessages(false);
+  };
 
   protected readonly showEarlier = () => {
     const messageId = this.routeMessageId;
-    if (messageId && this.history.olderError?.retryMessage) {
+    if (
+      messageId &&
+      this.history.olderError?.retryMessage &&
+      !(this.#activeOlder?.released && this.replyNavigationId === messageId)
+    ) {
       const route = new URL(window.location.href);
       if (
         route.searchParams.get("message") === messageId &&
@@ -358,213 +404,149 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         return;
       }
     }
-    void this.loadOlderMessages();
+    void this.loadOlderMessages(true);
   };
 
-  protected async loadOlderMessages(readerIntent = true): Promise<boolean> {
-    if (this.activeOlderLoad) {
-      return this.activeOlderLoad;
+  protected loadOlderMessagesForNavigation(): Promise<boolean> {
+    const read = this.#activeOlder;
+    if (read && !read.controller.signal.aborted) {
+      return read.finished.promise;
     }
-    const load = (async () => {
-      // A sparse or overlapping page is cursor progress, not a visible result.
-      // A trimmed cache needs a boundary probe before its one boot-fill page.
-      // Reader actions may cross three pages, then yield so a long hidden
-      // interval cannot monopolize the connection.
-      const pagination = this.state?.chatHistoryPagination;
-      const limit = readerIntent ? 3 : pagination?.hasMore && pagination.needsBoundary ? 2 : 1;
-      for (let page = 0; page < limit; page += 1) {
-        const loaded = await this.performOlderMessagesLoad(readerIntent);
-        if (loaded !== "empty") {
-          return loaded;
-        }
-      }
-      return true;
-    })();
-    this.activeOlderLoad = load;
-    try {
-      return await load;
-    } finally {
-      if (this.activeOlderLoad === load) {
-        this.activeOlderLoad = null;
-      }
-    }
+    const loading = this.loadOlderMessages();
+    return this.#activeOlder && this.#activeOlder !== read
+      ? this.#activeOlder.finished.promise
+      : loading;
   }
 
-  private async performOlderMessagesLoad(readerIntent: boolean): Promise<boolean | "empty"> {
-    const state = this.state;
-    const catalogKey = state ? parseCatalogSessionKey(state.sessionKey) : null;
-    if (!state || this.history.loadingOlder || !this.hasOlderMessages()) {
+  protected async loadOlderMessages(
+    readerIntent = true,
+    compactFill = false,
+    background = false,
+  ): Promise<boolean> {
+    const active = this.#activeOlder;
+    if (active && !active.released) {
+      return (active.waiters ??= Promise.withResolvers<boolean>()).promise;
+    }
+    const { state, history } = this;
+    if (!state || history.loadingOlder || !this.hasOlderMessages()) {
       return false;
     }
-    const generation = ++this.olderLoadGeneration;
+    const read: OlderRead = {
+      controller: new AbortController(),
+      background,
+      finished: Promise.withResolvers<boolean>(),
+      released: false,
+    };
+    this.#activeOlder = read;
+    active?.finished.resolve(read.finished.promise);
+    active?.controller.abort();
+    const { signal } = read.controller;
+    const { sessionKey } = state;
+    const catalogKey = parseCatalogSessionKey(sessionKey);
     const ownsConnection = captureChatConnectionOwner(state);
-    const sessionKey = state.sessionKey;
     const agentId = resolveChatAgentId(state);
     const isCurrent = () =>
-      generation === this.olderLoadGeneration &&
+      !signal.aborted &&
       this.state === state &&
       ownsConnection() &&
       state.sessionKey === sessionKey &&
       resolveChatAgentId(state) === agentId;
-    this.history.olderError = null;
-    const read = new AbortController();
-    this.activeOlderRead = read;
-    // A staged page applies without ever entering the loading state, so the
-    // boundary shows no shimmer flash for an instant prepend.
+    let release: ReturnType<typeof setTimeout> | undefined;
+    let waitError: { message: string; retryMessage: boolean } | undefined;
     let prepended = false;
-    let visible = true;
+    history.olderError = null;
     try {
       if (catalogKey) {
-        const count = this.history.catalogMessages.length;
-        this.history.loadingOlder = true;
-        prepended = await this.loadCatalogSession(catalogKey, true);
-        const page = this.history.catalogMessages.slice(
-          0,
-          this.history.catalogMessages.length - count,
-        );
-        if (readerIntent) {
-          const projector = page.some(hasAutomationActivity)
-            ? await loadAutomationProjection()
-            : undefined;
-          if (!isCurrent()) {
-            return false;
-          }
-          visible = hasVisibleOlderHistoryPage(state, this.paneId, page, projector);
+        const count = history.catalogMessages.length;
+        history.loadingOlder = true;
+        const load = () => this.loadCatalogSession(catalogKey, true);
+        prepended = await load();
+        if (prepended && readerIntent) {
+          const { revealCatalogPage } = await loadOlderHistoryPage();
+          prepended = await revealCatalogPage(state, this.paneId, history, count, isCurrent, load);
         }
       } else {
-        let result = this.takeStagedOlderPage(state);
-        if (!result && this.stagedOlder.load) {
-          // Join the in-flight prefetch instead of issuing a duplicate request.
-          this.history.loadingOlder = true;
-          await this.stagedOlder.load;
-          if (!isCurrent()) {
+        const window = captureOlderHistoryWindow(state);
+        if (!window.selector) {
+          return false;
+        }
+        chatHistoryRequests(state).retireOlderPages = () => {
+          if (this.state === state) {
+            this.#retireOlderMessagesReads(true);
+          }
+        };
+        const staged = this.stagedOlder;
+        history.loadingOlder = !staged.page?.isCurrent();
+        let first;
+        if (history.loadingOlder && !staged.load) {
+          if (compactFill) {
+            release = setTimeout(() => {
+              if (!isCurrent()) {
+                return;
+              }
+              read.released = true;
+              history.loadingOlder = false;
+              if (read.waiters && !read.background) {
+                waitError = { message: t("chat.historyRequestTimedOut"), retryMessage: true };
+                history.olderError = waitError;
+                read.waiters.resolve(false);
+              }
+            }, COMPACT_FILL_RELEASE_MS);
+          }
+          first = await readOlderHistoryWindow(window, signal, compactFill);
+          if (!first) {
             return false;
           }
-          result = this.takeStagedOlderPage(state);
         }
-        const pagination = state.chatHistoryPagination;
-        if (!pagination.hasMore) {
-          return false;
-        }
-        const expectedSessionId = state.currentSessionId?.trim() ?? "";
-        const selector = chatHistoryOlderSelector(state);
-        if (!selector) {
-          return false;
-        }
-        const boundary =
-          "messageId" in selector
-            ? nativeHistoryMessageSourceIdentity(oldestNativeHistoryMessage(state.chatMessages))
-            : undefined;
-        const requestedCursor = pagination.olderCursor;
-        if (!result) {
-          this.history.loadingOlder = true;
-          result = (await loadOlderChatHistoryPage(state, selector, read.signal)) ?? null;
-        }
-        if (!isCurrent()) {
-          return false;
-        }
-        if (!result) {
-          // A same-session refresh may supersede the request without changing
-          // the pane. Preserve the cursor and make that interrupted action retryable.
-          this.history.olderError = {
-            message: t("chat.thread.earlierInterrupted"),
-            retryMessage: true,
-          };
-          return false;
-        }
-        const { applyOlderHistoryPage } = await import("./chat-older-history-page.ts");
-        if (!isCurrent()) {
-          return false;
-        }
-        const applied = await applyOlderHistoryPage({
-          state,
-          paneId: this.paneId,
-          result,
-          expectedSessionId,
-          boundary,
-          requestedCursor,
-          totalMessages: pagination.totalMessages,
+        const { prependNativeHistoryPage } = await loadOlderHistoryPage();
+        prepended = await prependNativeHistoryPage(this, state, staged, read, window, first, {
           readerIntent,
+          compactFill,
           isCurrent,
-          clearStaged: () => {
-            this.stagedOlder.controller.abort();
-            this.stagedOlder = { controller: new AbortController(), page: null, load: null };
-          },
+          clearStaged: () => this.#clearStagedOlder(),
         });
-        if (!applied || !isCurrent()) {
-          return false;
-        }
-        ({ prepended, visible } = applied);
-        if (applied.stage) {
-          this.stageNextOlderPage(state);
-        }
       }
+      return prepended;
     } catch (error) {
+      prepended = false;
       if (isCurrent()) {
-        this.history.olderError = {
+        history.olderError = {
           message: formatChatHistoryLoadError(error),
           retryMessage:
             isRetryableChatReadError(error, "chat.history") ||
             (error instanceof GatewayRequestError && error.gatewayCode === "UNAVAILABLE"),
         };
-        // Loading-row removal can emit a layout scroll. Align the tracker so it
-        // cannot masquerade as renewed user intent and consume the manual retry.
         this.transcriptScrollTop = this.transcript.scrollElement?.scrollTop ?? null;
       }
+      return false;
     } finally {
-      if (this.activeOlderRead === read) {
-        this.activeOlderRead = null;
-      }
-      if (generation === this.olderLoadGeneration) {
-        if (!prepended || !this.hasOlderMessages()) {
-          this.historyAutoLoadBlocked = this.hasOlderMessages();
+      clearTimeout(release);
+      read.waiters?.resolve(prepended);
+      read.finished.resolve(prepended);
+      if (this.#activeOlder === read) {
+        this.#activeOlder = undefined;
+        if (waitError && history.olderError === waitError) {
+          history.olderError = null;
         }
-        this.history.loadingOlder = false;
+        const more = this.hasOlderMessages();
+        if (!prepended || !more) {
+          this.historyAutoLoadBlocked = more;
+        }
+        history.loadingOlder = false;
       }
     }
-    return prepended && !visible && this.hasOlderMessages() ? "empty" : prepended;
   }
 
-  private stageNextOlderPage(state: ChatState): void {
-    if (this.stagedOlder.page || this.stagedOlder.load) {
-      return;
-    }
-    const pagination = state.chatHistoryPagination;
-    const cursor = pagination.hasMore && pagination.olderCursor;
-    if (!cursor) {
-      return;
-    }
-    const owner = this.stagedOlder;
-    // One async closure keeps the bookkeeping inside the awaited promise, so a
-    // joiner resuming from this load always observes the staged page and the
-    // cleared in-flight slot together. The owner guard keeps a stale
-    // finally (fetch outliving a viewport reset) off a successor's slot.
-    this.stagedOlder.load = (async () => {
-      try {
-        const staged = await fetchStagedOlderHistoryPage(state, cursor, owner.controller.signal);
-        if (staged && owner === this.stagedOlder && this.state === state) {
-          this.stagedOlder.page = staged;
-        }
-      } catch {
-        // Prefetch is best-effort: the reactive path owns retries, error
-        // surfacing, and the blocked-until-intent machinery.
-      } finally {
-        if (owner === this.stagedOlder) {
-          this.stagedOlder.load = null;
-        }
-      }
-    })();
-  }
-
-  // Single-consume: an invalid staged page is discarded rather than retried so
-  // stale prefetches can never shadow the reactive path's fresh cursor.
-  private takeStagedOlderPage(state: ChatState): ChatHistoryResult | null {
-    const staged = this.stagedOlder.page;
-    if (!staged) {
-      return null;
-    }
-    this.stagedOlder.page = null;
-    return isStagedOlderHistoryPageCurrent(state, staged) ? staged.result : null;
+  protected showIncompleteEditorRestore(): void {
+    const changed = new AbortController();
+    showToast({
+      message: t("chat.outboxRecoveryAttachmentMissing"),
+      anchor: this.composerShell ?? this.element,
+      severity: "warning",
+      durationMs: null,
+      signal: AbortSignal.any([this.headerSessionDraftAbortController.signal, changed.signal]),
+      onDismiss: this.chatState.composerDraft.subscribe(() => changed.abort()),
+    });
   }
 
   protected async rewindToMessage(entryId: string): Promise<boolean> {
@@ -572,7 +554,9 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     if (!state) {
       return false;
     }
-    const result = await rewindChatHistory(state, entryId, this.chatState.attachmentReads);
+    const result = await rewindChatHistory(state, entryId, this.chatState.attachmentReads, () =>
+      this.showIncompleteEditorRestore(),
+    );
     return Boolean(result);
   }
 
@@ -584,33 +568,27 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     const state = scope.state;
     const sourceKey = state.sessionKey;
     const agentParams = scopedAgentParamsForSession(state, sourceKey);
+    const isCurrent = () =>
+      this.ownsHeaderOutcomeScope(scope) &&
+      visibleSessionMatches(state, sourceKey, agentParams.agentId);
     try {
       const result = await state.sessions.forkAtMessage(sourceKey, entryId, agentParams);
-      const editorText = result.editorText ?? "";
-      if (
-        !this.ownsHeaderOutcomeScope(scope) ||
-        !visibleSessionMatches(state, sourceKey, agentParams.agentId)
-      ) {
+      if (!isCurrent()) {
         return;
       }
       if (this.onPaneSessionChange?.(this.paneId, result.sessionKey) === false) {
         return;
       }
+      const draft = restoreChatEditorDraft(result);
       persistChatComposerState(state, result.sessionKey, {
         agentId: parseAgentSessionKey(result.sessionKey)?.agentId,
-        draft: editorText,
+        draft: draft.draft,
         mentions: [],
         replyTarget: null,
       });
-      preparePaneSessionHandoff(this.context, this.paneId, result.sessionKey, {
-        attachments: replaceChatAttachmentsFromEditor([], result.editorAttachments),
-        draft: editorText,
-      });
+      preparePaneSessionHandoff(this.context, this.paneId, result.sessionKey, draft);
     } catch (error) {
-      if (
-        !this.ownsHeaderOutcomeScope(scope) ||
-        !visibleSessionMatches(state, sourceKey, agentParams.agentId)
-      ) {
+      if (!isCurrent()) {
         return;
       }
       state.lastError = formatUiError(error);

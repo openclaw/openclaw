@@ -52,16 +52,31 @@ export function sessionCatalogRequestError(error: unknown): NonNullable<SessionC
   };
 }
 
+function createCatalogPageAppender(first: readonly SessionCatalogSession[]) {
+  const sessions = first.slice();
+  const earlierIds = new Set<string>();
+  let indexedRows = 0;
+  return (page: readonly SessionCatalogSession[]) => {
+    for (; indexedRows < sessions.length; indexedRows += 1) {
+      earlierIds.add(sessions[indexedRows]!.threadId);
+    }
+    for (const session of page) {
+      if (!earlierIds.has(session.threadId)) {
+        sessions.push(session);
+      }
+    }
+    return sessions;
+  };
+}
+
 export function mergeCatalogSessionRows(
   first: readonly SessionCatalogSession[],
   second: readonly SessionCatalogSession[],
 ): SessionCatalogSession[] {
-  const seen = new Set(first.map((session) => session.threadId));
-  return [...first, ...second.filter((session) => !seen.has(session.threadId))];
+  return createCatalogPageAppender(first)(second);
 }
 
 export function sessionCatalogPageFailed(host: Pick<SessionCatalogHost, "error">): boolean {
-  // Discovery frontiers and client-side filter fallbacks are successful partial pages.
   return (
     host.error !== undefined && !["DISCOVERY_TRUNCATED", "FILTER_PARTIAL"].includes(host.error.code)
   );
@@ -107,8 +122,6 @@ export async function refetchExpandedSessionCatalogPages(params: {
         previousCatalog?.hosts.map((host) => [host.hostId, host]) ?? [],
       );
       const catalogError = sessionCatalogPageFailed(catalog) ? catalog.error : undefined;
-      // Both native catalogs use this marker when paired-node enumeration fails.
-      // It cannot withdraw nodes, but successfully read local hosts remain authoritative.
       const nodeInventoryError = catalog.hosts.find(
         (host) =>
           host.kind === "node" &&
@@ -149,6 +162,7 @@ export async function refetchExpandedSessionCatalogPages(params: {
             return host;
           }
           let sessions = host.sessions;
+          let appendPage: ReturnType<typeof createCatalogPageAppender> | undefined;
           let nextCursor = host.nextCursor;
           let pageError = host.error;
           const preserveOnError = (error: NonNullable<SessionCatalog["error"]>) =>
@@ -159,7 +173,6 @@ export async function refetchExpandedSessionCatalogPages(params: {
             );
           const requestedCursors = new Set<string>();
           for (let loadedPages = 0; loadedPages < pageDepth && nextCursor; loadedPages += 1) {
-            // Pausing automatic replay must retain the full visible window, not its partial prefix.
             if (!params.canRequestPage()) {
               return preserveExpandedCatalogHost(
                 catalog.requiresFreshList ? { ...host, pending: true } : host,
@@ -210,7 +223,8 @@ export async function refetchExpandedSessionCatalogPages(params: {
                 catalog.requiresFreshList,
               );
             }
-            sessions = mergeCatalogSessionRows(sessions, pageHost.sessions);
+            appendPage ??= createCatalogPageAppender(host.sessions);
+            sessions = appendPage(pageHost.sessions);
             nextCursor = pageHost.nextCursor;
             pageError = pageHost.error ?? page?.error;
             if (nextCursor && requestedCursors.has(nextCursor)) {

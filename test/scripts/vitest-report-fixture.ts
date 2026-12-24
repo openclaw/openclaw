@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,6 +10,7 @@ import {
   type FixtureReceiptChannel,
 } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
+import { packageContractTestFiles } from "../vitest/vitest.package-contract-paths.mjs";
 import { testRunnerFixtureEnv } from "./prepared-script-wrapper.test-support.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
@@ -16,7 +18,6 @@ const configs = [
   "test/vitest/vitest.unit-fast-isolated.config.ts",
   "test/vitest/vitest.agents-embedded-agent.config.ts",
 ];
-// Cross Telegram's ten-file process boundary without adding another config.
 export const reportChunkTestFiles: readonly string[] = Array.from(
   { length: 11 },
   (_, index) => `extensions/telegram/src/owned-${String(index).padStart(2, "0")}.test.ts`,
@@ -25,6 +26,10 @@ export const reportChunkTestFiles: readonly string[] = Array.from(
 export type ReportFixtureMode =
   | "overlap"
   | "serial"
+  | "file-list"
+  | "mixed-list"
+  | "invalid-list"
+  | "bench-filter"
   | "parallel"
   | "automatic"
   | "grouped"
@@ -43,6 +48,9 @@ export type ReportFixtureMode =
   | "unhandled"
   | "ignored-unhandled"
   | "empty"
+  | "empty-selection"
+  | "changed-selection"
+  | "changed-package"
   | "retry"
   | "watchdog"
   | "cancel"
@@ -54,6 +62,8 @@ export type ReportFixtureMode =
   | "publish-write"
   | "identity"
   | "config-load-once"
+  | "async-plugin"
+  | "batch-async-plugin"
   | "pool-identity"
   | "config-error"
   | "suite-error"
@@ -65,7 +75,6 @@ export type ReportFixtureMode =
   | "dotted"
   | "chunks";
 
-/** Tiny native configs shared by regression tests and retained operator proofs. */
 export function createVitestReportFixture(
   root: string,
   observation: { receipts: FixtureReceiptChannel; signal: AbortSignal },
@@ -80,8 +89,6 @@ export function createVitestReportFixture(
     fs.writeFileSync(file, contents);
   };
   const writeConfig = (file: string, name: string, source: string, fsModuleCache = false) => {
-    // Vitest initializes root caches even when every leaf disables caching, and
-    // --clearCache deletes configured paths regardless of the enable flag.
     write(
       file,
       `${source}
@@ -114,7 +121,6 @@ export default config;`,
     FORCE_COLOR: "0",
     TZ: "UTC",
     OPENCLAW_TEST_PROJECTS_TIMINGS: "0",
-    // Reuse this runtime instead of staging Bun under the isolated fixture home.
     OPENCLAW_VITEST_RUNTIME: process.versions.bun ? "bun" : "node",
     ...(process.versions.bun ? { OPENCLAW_BUN_PATH: process.execPath } : {}),
     OPENCLAW_VITEST_MAX_WORKERS: "1",
@@ -132,20 +138,29 @@ export default config;`,
     mode: ReportFixtureMode,
     options: {
       nativeArgs?: string[];
+      implicitRun?: boolean;
+      wrapperArgs?: string[];
       entry?: "projects" | "batch-cli";
       report?: boolean;
       configOutput?: boolean;
       crashSignal?: "SIGABRT" | "SIGKILL";
       finalIndexFailure?: boolean;
+      validatorOutput?: boolean;
       env?: NodeJS.ProcessEnv;
     } = {},
   ) => {
     const deadline = performance.now() + 45000;
     if (
-      ["config-load-once", "serial", "grouped", "grouped-conflict"].includes(mode) ||
+      [
+        "config-load-once",
+        "async-plugin",
+        "batch-async-plugin",
+        "serial",
+        "grouped",
+        "grouped-conflict",
+      ].includes(mode) ||
       mode.startsWith("nested-shared-leaf")
     ) {
-      // Cache regressions must never use the checkout as their deletion target.
       const modules = path.join(root, "node_modules");
       fs.mkdirSync(modules);
       fs.symlinkSync(
@@ -194,7 +209,6 @@ syncBuiltinESMExports();`,
     }
     if (mode === "watchdog") {
       const preload = path.join(root, "watchdog-startup.mjs");
-      // Exercise a first attempt killed before its config can record any state.
       write(
         preload,
         `import fs from 'node:fs';import path from 'node:path';
@@ -227,9 +241,22 @@ if(output&&path.basename(path.dirname(output))==='1'&&process.argv.some(arg=>arg
             "src/utils.test.ts",
             "src/agents/embedded-agent-runner/model-resolution-consistency.test.ts",
           ]
-        : ["alpha.test.ts", "beta.test.ts"];
+        : mode === "changed-package"
+          ? packageContractTestFiles
+          : mode === "file-list" || mode === "changed-selection"
+            ? ["src/commands/models.set.e2e.test.ts", "beta.test.ts"]
+            : mode === "bench-filter"
+              ? ["bench.test.ts", "beta.test.ts"]
+              : ["alpha.test.ts", "beta.test.ts"];
     const mergeAfterJoins = path.join(evidence, "merge-after-joins");
-    // Report paths identify the first attempt before config startup can record state.
+    const asyncPlugin = mode.endsWith("async-plugin");
+    if (asyncPlugin) {
+      write(path.join(root, "async-plugin-name.mjs"), "export const suffix = 'fixture';");
+      write(
+        path.join(root, "async-plugin.mjs"),
+        `import fs from 'node:fs';import {suffix} from './async-plugin-name.mjs';export function pluginFor(name){return {name:'async-'+suffix,configResolved(){fs.appendFileSync(${JSON.stringify(path.join(evidence, "async-plugin-loads.txt"))},name+'\\n');}};}`,
+      );
+    }
     for (const [index, name] of ["alpha", "beta"].entries()) {
       const prelude = `import fs from 'node:fs';
 ${mode === "watchdog" ? "import path from 'node:path';" : ""}
@@ -251,7 +278,7 @@ ${["missing", "corrupt"].includes(mode) && index === 0 ? `if(!merging)process.on
         path.join(root, configs[index]!),
         name,
         prelude +
-          `const config = {root:${JSON.stringify(root)},${mode === "config-load-once" ? `plugins:[{name:'derive-project-name',config(){return {test:{name:${JSON.stringify(name)}}}}}],` : ""}test:{name:${mode === "config-load-once" ? "undefined" : mode === "identity" ? `merging?'changed-${name}':'${name}'` : JSON.stringify(name)},include:[${mode === "empty" ? "'absent.test.ts'" : JSON.stringify(testFiles[index])}],${mode === "empty" ? "passWithNoTests:true," : ""}${mode === "ignored-unhandled" ? "dangerouslyIgnoreUnhandledErrors:true," : ""}pool:${mode === "pool-identity" ? "merging?'threads':'forks'" : "'forks'"},maxWorkers:1,fileParallelism:false,teardownTimeout:1000,${["metadata", "coverage-missing"].includes(mode) ? "coverage:{provider:'v8',include:['covered.ts'],reporter:['json','lcov']}," : ""}${options.configOutput ? `coverage:{enabled:true,provider:'v8',reportsDirectory:${JSON.stringify(path.join(root, "config-coverage"))}},reporters:[['json',{outputFile:${JSON.stringify(path.join(evidence, "config-output.json"))}}]],` : ""}${mode === "tuple" ? `reporters:[['json',{outputFile:${JSON.stringify(path.join(evidence, "tuple.json"))}}]],` : ""}}};`,
+          `const config = {root:${JSON.stringify(root)},${asyncPlugin ? `plugins:[import('../../async-plugin.mjs').then(({pluginFor})=>pluginFor(${JSON.stringify(name)}))],` : mode === "config-load-once" ? `plugins:[{name:'derive-project-name',config(){return {test:{name:${JSON.stringify(name)}}}}}],` : ""}test:{name:${mode === "config-load-once" ? "undefined" : mode === "identity" ? `merging?'changed-${name}':'${name}'` : JSON.stringify(name)},include:[${mode === "empty" ? "'absent.test.ts'" : JSON.stringify(testFiles[index])}],${mode === "empty" ? "passWithNoTests:true," : ""}${mode === "ignored-unhandled" ? "dangerouslyIgnoreUnhandledErrors:true," : ""}pool:${mode === "pool-identity" ? "merging?'threads':'forks'" : "'forks'"},maxWorkers:1,fileParallelism:false,teardownTimeout:1000,${["metadata", "coverage-missing"].includes(mode) ? "coverage:{provider:'v8',include:['covered.ts'],reporter:['json','lcov']}," : ""}${options.configOutput ? `coverage:{enabled:true,provider:'v8',reportsDirectory:${JSON.stringify(path.join(root, "config-coverage"))}},reporters:[['json',{outputFile:${JSON.stringify(path.join(evidence, "config-output.json"))}}]],` : ""}${mode === "tuple" ? `reporters:[['json',{outputFile:${JSON.stringify(path.join(evidence, "tuple.json"))}}]],` : ""}}};`,
         mode === "config-load-once",
       );
       const failure =
@@ -285,8 +312,86 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
       path.join(root, "covered.ts"),
       "export function classify(n:number){return n===0?'zero':'one'}",
     );
+    if (mode === "file-list" || mode === "changed-selection") {
+      write(
+        path.join(root, "test/vitest/vitest.e2e.config.ts"),
+        fs.readFileSync(path.join(root, configs[0]!), "utf8"),
+      );
+    }
+    if (mode === "mixed-list" || mode === "invalid-list") {
+      write(
+        path.join(root, "test/vitest/vitest.ui-e2e.config.ts"),
+        fs.readFileSync(path.join(root, configs[0]!), "utf8"),
+      );
+    }
     let targets =
-      mode === "automatic" ? testFiles : mode === "single" ? [configs[0]!] : [...configs];
+      mode === "automatic"
+        ? testFiles
+        : mode === "file-list"
+          ? [testFiles[0]!]
+          : mode === "single" || mode === "bench-filter"
+            ? [configs[0]!]
+            : [...configs];
+    if (mode === "mixed-list") {
+      targets.push("test/vitest/vitest.ui-e2e.config.ts");
+    }
+    if (mode === "invalid-list") {
+      targets = [configs[0]!, "test/vitest/vitest.ui-e2e.config.ts"];
+    }
+    if (mode === "empty-selection" || mode === "changed-selection" || mode === "changed-package") {
+      targets = [];
+      write(path.join(root, ".gitignore"), "*\n");
+      for (const gitArgs of [
+        ["init", "--quiet"],
+        ["add", "--force", ".gitignore", ...(mode === "empty-selection" ? [] : [testFiles[0]!])],
+        [
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.invalid",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "--quiet",
+          "--allow-empty",
+          "-m",
+          "fixture",
+        ],
+      ]) {
+        const result = spawnSync("git", gitArgs, {
+          cwd: root,
+          env: { ...env, GIT_CONFIG_NOSYSTEM: "1" },
+          encoding: "utf8",
+        });
+        if (result.status !== 0) {
+          throw new Error(result.stderr || String(result.error));
+        }
+      }
+      if (mode !== "empty-selection") {
+        fs.appendFileSync(path.join(root, testFiles[0]!), "\n// changed fixture\n");
+        const config =
+          mode === "changed-package"
+            ? "test/vitest/vitest.package-contract.config.ts"
+            : "test/vitest/vitest.e2e.config.ts";
+        if (mode === "changed-selection") {
+          write(
+            path.join(root, "src/commands/unchanged.e2e.test.ts"),
+            "import {test} from 'vitest';test('unchanged',()=>{});",
+          );
+        }
+        for (const selectedConfig of mode === "changed-package"
+          ? ["test/vitest/vitest.e2e.config.ts", config]
+          : [config]) {
+          writeConfig(
+            path.join(root, selectedConfig),
+            path.basename(selectedConfig),
+            `import ownedConfig from ${JSON.stringify(pathToFileURL(path.join(repoRoot, selectedConfig)).href)};const config = {...ownedConfig,root:${JSON.stringify(root)},test:{...ownedConfig.test,root:${JSON.stringify(root)},dir:${JSON.stringify(root)},globalSetup:[],setupFiles:[],maxWorkers:1}};`,
+          );
+        }
+      }
+    }
+    const originalSource =
+      mode === "file-list" ? fs.readFileSync(path.join(root, testFiles[0]!)) : undefined;
     if (mode === "grouped" || mode === "grouped-conflict") {
       const leaf = "test/vitest/vitest.alpha.config.ts";
       writeConfig(
@@ -366,8 +471,6 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
       write(env.OPENCLAW_VITEST_INCLUDE_FILE, JSON.stringify(files));
       targets = ["test/vitest/vitest.extension-telegram.config.ts"];
     }
-    // Generated configs need no transforms. The real-home case imports the
-    // repository config and retains its source-aware loader.
     const configLoader = `--configLoader=${realHomeReplay ? "runner" : "native"}`;
     const args = [
       "--reporter=verbose",
@@ -403,7 +506,33 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
     ) {
       write(output, "old report");
     }
-    let command = [path.join(repoRoot, "scripts/run-vitest.mjs"), "run", ...targets, ...args];
+    if (options.validatorOutput) {
+      for (const relative of [
+        ".oxfmtrc.jsonc",
+        "pnpm-lock.yaml",
+        "packages/gateway-protocol/src/schema/protocol-schemas.ts",
+        "packages/normalization-core/src/index.ts",
+        "packages/plugin-package-contract/src/recommended-prompts.ts",
+        "scripts/lib/bundled-plugin-source-utils.mts",
+        "scripts/lib/generated-output-utils.mts",
+        "scripts/lib/typebox-standalone.mts",
+        "scripts/prepare-protocol-validators.mjs",
+        "scripts/runtime-postbuild-shared.mjs",
+        "scripts/tsx.mjs",
+      ]) {
+        write(path.join(root, relative), "");
+      }
+      write(
+        path.join(root, "scripts/generate-gateway-validators.mts"),
+        "import fs from 'node:fs';const out='packages/gateway-protocol/src/compiled/protocol.generated';fs.mkdirSync(out,{recursive:true});fs.writeFileSync(out+'/index.js','export {};');console.log('[gateway:validators] fixture generated');",
+      );
+    }
+    let command = [
+      path.join(repoRoot, "scripts/run-vitest.mjs"),
+      ...(options.implicitRun ? [] : ["run"]),
+      ...targets,
+      ...args,
+    ];
     if (options.entry === "projects" || mode === "overlap" || mode === "automatic") {
       if (mode === "overlap") {
         targets = [configs[0]!, `./${configs[0]}`];
@@ -413,6 +542,7 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
         path.join(repoRoot, "node_modules/tsx/dist/loader.mjs"),
         path.join(repoRoot, "scripts/test-projects.mts"),
         ...targets,
+        ...(options.wrapperArgs ?? []),
         "--",
         ...args,
       ];
@@ -457,7 +587,6 @@ mockNativeModuleExports(${JSON.stringify(owner)}, {
         hasTests: true,
         testFileCount: 2,
         planGroups: configs.map((config, i) => ({
-          // Real-home admission needs a canonical live-aware owner, not custom fixture configs.
           config: realHomeReplay
             ? path.join(repoRoot, "test/vitest/vitest.tooling-isolated.config.ts")
             : path.join(root, config),
@@ -509,7 +638,6 @@ mockNativeModuleExports(${JSON.stringify(shimUrl)}, {
   },
 });`);
       }
-      // Preserve the real CLI and its child ownership while installing fixture hooks at entry.
       write(
         entry,
         `import fs from "node:fs";
@@ -525,8 +653,6 @@ await import(${JSON.stringify(pathToFileURL(sourceEntry).href)});`,
       ];
     }
     if (mode === "automatic") {
-      // Only the fixture parent gets a qualified-host observation. Native selection,
-      // report ownership and child joins still execute their real implementations.
       const preload = path.join(root, "automatic-host.mjs");
       write(
         preload,
@@ -536,7 +662,6 @@ await import(${JSON.stringify(pathToFileURL(sourceEntry).href)});`,
     }
     const childEnv = testRunnerFixtureEnv(
       {
-        // V8 coverage needs fresh compilation; other phases can share private bytecode.
         NODE_DISABLE_COMPILE_CACHE: ["metadata", "coverage-missing"].includes(mode)
           ? "1"
           : undefined,
@@ -553,11 +678,9 @@ await import(${JSON.stringify(pathToFileURL(sourceEntry).href)});`,
       },
       env,
     );
-    // Keep orchestration and compilation on Node; Vitest uses the selected runtime.
     const nodeExecutable = resolveTestNodeExecPath();
     let executable = nodeExecutable;
     if (realHomeReplay && workers) {
-      // Node loader flags precede the bootstrap; the batch entry remains its CLI.
       command.splice(
         2,
         0,
@@ -569,13 +692,10 @@ await import(${JSON.stringify(pathToFileURL(sourceEntry).href)});`,
       );
     }
     if (process.platform === "linux" && options.crashSignal === "SIGABRT") {
-      // Preserve an inherited zero hard limit; raising it needs OS authority we do not own.
       const hasZeroHardCoreLimit = /^Max core file size\s+\S+\s+0\s/mu.test(
         fs.readFileSync("/proc/self/limits", "utf8"),
       );
       if (!hasZeroHardCoreLimit) {
-        // Linux reserves one byte to suppress piped core collectors too; zero does not.
-        // Inherit it through wrappers that re-raise the fixture's intentional signal.
         executable = "prlimit";
         command = ["--core=1:1", "--", nodeExecutable, ...command];
       }
@@ -609,8 +729,6 @@ await import(${JSON.stringify(pathToFileURL(sourceEntry).href)});`,
     );
     try {
       if (releaseAfterBeta) {
-        // A deliberate early crash still returns its native outcome. Successful
-        // beta writes its durable record first, even if completion overtakes its receipt.
         await withinTest(
           Promise.race([observation.receipts.waitFor(done, "done"), completion]),
           observation.signal,
@@ -626,7 +744,6 @@ await import(${JSON.stringify(pathToFileURL(sourceEntry).href)});`,
             : Number.NaN;
           return Number.isInteger(pid) && pid > 0;
         };
-        // The durable PID precedes the receipt; command completion may overtake delivery.
         const settled = completion.then(
           () => {
             if (!readyWasWritten()) {
@@ -664,7 +781,7 @@ await import(${JSON.stringify(pathToFileURL(sourceEntry).href)});`,
         ),
       );
       const reportSet = stderr.match(/\[test\] native report set: (.+)/u)?.[1];
-      return { ...result, stdout, stderr, output, reportSet };
+      return { ...result, stdout, stderr, output, reportSet, originalSource };
     } finally {
       if (releaseAfterBeta) {
         observation.receipts.release(ready, "beta-done");

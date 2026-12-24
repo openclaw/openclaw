@@ -16,6 +16,8 @@ import {
   CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
 } from "./native-tool-policy.js";
 import { readCodexPluginConfig as readWorkerPluginConfig } from "./src/app-server/config-parsing.js";
+import { resolveArgs } from "./src/app-server/config-utils.js";
+import { ownsCodexAppServerProcess } from "./src/app-server/launch-args.js";
 import { hasManagedCodexAppServerBinary } from "./src/app-server/managed-binary.js";
 import { readCodexRuntimeModelId } from "./src/app-server/model-runtime.js";
 import { sessionBindingIdentity } from "./src/app-server/session-binding-record.js";
@@ -77,11 +79,8 @@ const loadSessionBinding = createLazyRuntimeModule(
   () => import("./src/app-server/session-binding.js"),
 );
 
-// `codex` is legacy input only until Part 2 doctor migration rewrites stored refs.
-// New runtime identity uses the `openai` provider.
 const DEFAULT_CODEX_HARNESS_PROVIDER_IDS = ["codex", "openai"];
 
-/** Keep the shipped callback loadable on older hosts without inventing source authority. */
 function requireCodexCompactionCapabilities<T extends AgentHarnessCompactParams>(
   params: T & Partial<Pick<AgentHarnessCompactParams<2>, "hostCapabilities">>,
 ): T & Pick<AgentHarnessCompactParams<2>, "hostCapabilities"> {
@@ -99,11 +98,6 @@ function requireCodexCompactionCapabilities<T extends AgentHarnessCompactParams>
   capabilities.assertActive();
   return { ...params, hostCapabilities: capabilities };
 }
-// Same versioned slot shared-client.ts writes; a bare name would let this harness call
-// another build's disposer after an in-process plugin update.
-const SHARED_CODEX_APP_SERVER_CLIENT_DISPOSER = codexBuildSymbol(
-  "openclaw.codexAppServerClientDisposer",
-);
 const CODEX_APP_SERVER_CONTEXT_ENGINE_HOST_CAPABILITIES = [
   "bootstrap",
   "assemble-before-prompt",
@@ -126,13 +120,35 @@ type CodexAppServerAgentHarnessOptions = {
   sessionCatalogControlFactory?: CodexSessionCatalogControlFactory;
 };
 
-async function disposeSharedCodexAppServerClients(): Promise<void> {
-  const dispose = (
-    globalThis as typeof globalThis & {
-      [SHARED_CODEX_APP_SERVER_CLIENT_DISPOSER]?: () => Promise<void>;
-    }
-  )[SHARED_CODEX_APP_SERVER_CLIENT_DISPOSER];
-  await dispose?.();
+async function disposeSharedCodexAppServerClients(version?: string): Promise<void> {
+  const dispose: unknown = Reflect.get(
+    globalThis,
+    codexBuildSymbol("openclaw.codexAppServerClientDisposer", version),
+  );
+  if (typeof dispose === "function") {
+    await dispose();
+  }
+}
+
+export async function retireCodexAppServerBuild({
+  packageVersion,
+}: {
+  packageVersion: string;
+}): Promise<void> {
+  await disposeSharedCodexAppServerClients(packageVersion);
+  const state: unknown = Reflect.get(
+    globalThis,
+    codexBuildSymbol("openclaw.codexAppServerClientState", packageVersion),
+  );
+  if (
+    state &&
+    typeof state === "object" &&
+    "liveClients" in state &&
+    state.liveClients instanceof Set &&
+    state.liveClients.size > 0
+  ) {
+    throw new Error("The previous Codex app-server transport is still live.");
+  }
 }
 
 export function createCodexAppServerAgentHarness(
@@ -147,13 +163,11 @@ export function createCodexAppServerAgentHarness(
       ),
     ),
   ];
-  // The replacement generation's config takes precedence over the published config.
   const registrationAppServer = readWorkerPluginConfig(
     options.pluginConfig ?? options.resolvePluginConfig?.(),
   ).appServer;
   const availability =
     (registrationAppServer?.transport ?? "stdio") !== "stdio" ||
-    // Worker placement owns its binary; selection has no admitted placement yet.
     registrationAppServer?.workerHostedCloud === true ||
     Boolean(
       registrationAppServer?.command?.trim() || process.env.OPENCLAW_CODEX_APP_SERVER_BIN?.trim(),
@@ -165,6 +179,21 @@ export function createCodexAppServerAgentHarness(
           reason:
             "no native Codex app-server binary is available; install Codex or configure appServer.command for a native build",
         };
+  const resolveAttemptPluginConfig = (config: OpenClawConfig | undefined) =>
+    resolvePluginConfigObject(config, "codex") ??
+    options.resolvePluginConfig?.() ??
+    options.pluginConfig;
+  const recordingAccount = Symbol.for("openclaw.internal.recording-account.v1");
+  const recordingAccountFor = (config?: OpenClawConfig): "chatgpt" | undefined => {
+    const { appServer } = readWorkerPluginConfig(resolveAttemptPluginConfig(config));
+    return appServer?.homeScope !== "user" &&
+      !ownsCodexAppServerProcess({
+        transport: appServer?.transport ?? "stdio",
+        args: resolveArgs(appServer?.args, process.env.OPENCLAW_CODEX_APP_SERVER_ARGS),
+      })
+      ? "chatgpt"
+      : undefined;
+  };
   const routeSupport = {
     runtimeId: normalizedHarnessRuntimeId,
     runtimeName: "Codex",
@@ -173,6 +202,10 @@ export function createCodexAppServerAgentHarness(
     unobservedModelProvider: normalizedHarnessRuntimeId === "codex" ? "openai" : undefined,
     acceptsNativeCommand: options.providerIds === undefined,
     availability,
+    get [recordingAccount]() {
+      return recordingAccountFor();
+    },
+    resolveRecordingAccount: recordingAccountFor,
   };
   const sessionCatalogControlFactory = options.sessionCatalogControlFactory;
   const sessionRuntime = options.runtime;
@@ -182,10 +215,6 @@ export function createCodexAppServerAgentHarness(
       >
     | undefined;
   let disposed = false;
-  const resolveAttemptPluginConfig = (config: OpenClawConfig | undefined) =>
-    resolvePluginConfigObject(config, "codex") ??
-    options.resolvePluginConfig?.() ??
-    options.pluginConfig;
   const resolveIsolatedCompletionRuntime: NonNullable<
     AgentHarnessV3["resolveIsolatedCompletionRuntime"]
   > = () => "self";
@@ -228,7 +257,6 @@ export function createCodexAppServerAgentHarness(
     contextEngineHostCapabilities: CODEX_APP_SERVER_CONTEXT_ENGINE_HOST_CAPABILITIES,
     conversationToolPolicySupport: "exact",
     nativeModelPolicySupport: "exact",
-    // The app-server builds its own turn input, so OpenClaw cannot freeze what Codex sends.
     promptProjection: "external",
     conversationToolPolicySafeDenyTools: CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
     conversationToolPolicyNativeTools: CODEX_NATIVE_TOOL_REQUIREMENTS,
@@ -237,7 +265,6 @@ export function createCodexAppServerAgentHarness(
     },
     authBootstrap: "harness",
     resolveIsolatedCompletionRuntime,
-    // Final synchronous authority checks remain through the 2026-12-31 compatibility cutoff.
     resolveSessionRuntimeOwnership: (params) => {
       assertOwnershipCurrent(params);
       const identity = sessionBindingIdentity(params);
@@ -258,7 +285,6 @@ export function createCodexAppServerAgentHarness(
       let binding = await options.bindingStore.readAsync(identity);
       assertCurrent();
       if (!binding) {
-        // Read host lineage only after a miss; a current binding must not trigger host I/O.
         const previousSessionId = await params.readPreviousSessionId();
         assertCurrent();
         binding = previousSessionId
@@ -385,8 +411,6 @@ export function createCodexAppServerAgentHarness(
       return availability;
     },
     runAttempt: async (params) => {
-      // Keep app-server runtime code behind lazy imports so plugin discovery and
-      // cold provider catalog reads do not pull in the whole Codex runtime.
       const { runCodexAppServerAttempt } = await loadRunAttempt();
       const {
         planCodexCyberEscalation,
@@ -397,13 +421,9 @@ export function createCodexAppServerAgentHarness(
       } = await loadCyberFailover();
       const { emitCodexCyberNotice } = await loadCyberFailoverNotice();
       const pluginConfig = resolveAttemptPluginConfig(params.config);
-      // Retry only the Access setting; retain this runtime model and all other
-      // request settings without touching the session's stored selection.
       const attemptModel = readCodexRuntimeModelId(params.model, params.modelId);
       const runAttemptOnModel = (model: string, isRetry = false) =>
         runCodexAppServerAttempt(
-          // The refused attempt already mirrored this prompt; a retry must not
-          // write a second copy of it into the transcript.
           isRetry
             ? {
                 ...params,
@@ -423,8 +443,6 @@ export function createCodexAppServerAgentHarness(
       const { resolveCodexCyberAccessProgram, CodexAccessProgramUnavailableError } =
         await loadAccessProgram();
       const cyberFailover = resolveCodexCyberFailoverConfig(pluginConfig);
-      // Authorization is per authenticated workspace, so every lookup and record
-      // below is scoped to this attempt's agent and auth profile.
       const workspace = { agentId: params.agentId, authProfileId: params.authProfileId };
       const result = await runAttemptOnModel(attemptModel);
       const refusal = readCodexCyberAttemptVerdict(result);
@@ -439,8 +457,6 @@ export function createCodexAppServerAgentHarness(
         workspace,
       });
       if (plan.kind !== "escalate") {
-        // A known workspace-level denial is worth stating; without it these
-        // turns show only the generic block and never learn why nothing helped.
         if (plan.reason === "target_unavailable") {
           await emitCodexCyberNotice(params, {
             state: "unavailable",
@@ -453,7 +469,7 @@ export function createCodexAppServerAgentHarness(
       const releaseProbe = reserveCodexCyberProbe({ model: plan.model, workspace });
       let escalated: Awaited<ReturnType<typeof runCodexAppServerAttempt>>;
       try {
-        escalated = await runAttemptOnModel(plan.model, /*isRetry*/ true);
+        escalated = await runAttemptOnModel(plan.model, true);
       } catch (error) {
         if (!(error instanceof CodexAccessProgramUnavailableError)) {
           throw error;
@@ -467,8 +483,6 @@ export function createCodexAppServerAgentHarness(
       } finally {
         releaseProbe();
       }
-      // The request owner checks current account grants before turn/start.
-      // Remember a server denial without marking ordinary model access unhealthy.
       const outcome = readCodexCyberAttemptVerdict(escalated);
       if (outcome.unavailable) {
         recordCodexCyberTargetUnavailable({
@@ -477,9 +491,6 @@ export function createCodexAppServerAgentHarness(
           cooloffMs: cyberFailover.cooloffMs,
         });
       }
-      // Announce only the two outcomes this owner can state truthfully. A turn
-      // Daybreak also refused keeps the projector's own block, and any other
-      // failure surfaces through its normal terminal error.
       if (outcome.answered || outcome.unavailable) {
         await emitCodexCyberNotice(params, {
           state: outcome.answered ? "escalated" : "unavailable",
@@ -487,8 +498,6 @@ export function createCodexAppServerAgentHarness(
           fallbackModel: plan.model,
         });
       }
-      // Preserve the fallback's result identity for effects, tool progress, or
-      // interruption; its receipts and continuation ownership must reach the runner.
       if (
         outcome.unavailable &&
         outcome.replaySafe &&
@@ -526,8 +535,6 @@ export function createCodexAppServerAgentHarness(
         );
       }
       const { runHostPreparedIsolatedCompletion } = await loadSimpleCompletionRuntime();
-      // Keep the deprecated V1 contract on its exact host-prepared transport.
-      // V2 owns native Codex auth and zero-tool attestation above.
       return runHostPreparedIsolatedCompletion({
         ...params,
         authorization: {
@@ -627,7 +634,6 @@ export function createCodexAppServerAgentHarness(
   return harness;
 }
 
-/** Creates the private native-compaction bridge registered in host-owned capability state. */
 export function createCodexAppServerNativeCompaction(
   options: Pick<
     CodexAppServerAgentHarnessOptions,

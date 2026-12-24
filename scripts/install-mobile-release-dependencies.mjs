@@ -2,8 +2,6 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-// Pnpm retains root dependencies for root-owned release helpers. Select only
-// the additional workspace closures needed by cold native asset generation.
 execFileSync(
   "pnpm",
   [

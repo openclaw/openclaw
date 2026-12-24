@@ -71,7 +71,6 @@ export const lineMessageActions: ChannelMessageActionAdapter = {
   prepareSendPayload: ({ payload }) => payload,
 };
 
-// LINE's 13-item quick-reply budget is shared by every select in one message.
 const LINE_QUICK_REPLY_LIMIT = 13;
 
 export const LINE_PRESENTATION_CAPABILITIES = {
@@ -81,8 +80,6 @@ export const LINE_PRESENTATION_CAPABILITIES = {
   context: true,
   limits: {
     actions: { maxActions: 4, maxActionsPerRow: 1, maxRows: 4, maxLabelLength: 40 },
-    // Native action encoding bounds labels; clipping here also loses plain-text
-    // placeholders and option names that overflow the shared quick-reply row.
     selects: { maxOptions: LINE_QUICK_REPLY_LIMIT, maxValueBytes: 300 },
     text: { markdownDialect: "plain" },
   },
@@ -97,7 +94,6 @@ function toLineAction(
     if ("intent" in normalized) {
       return undefined;
     }
-    // Send the Gateway's canonical index, never an option inferred from its label.
     const optionIndex = resolveAskUserQuestionOptionIndex({
       questionOptionIndices,
       questionId: normalized.questionId,
@@ -145,13 +141,9 @@ export function renderLinePresentation(
     sourcePresentation.blocks.some(
       (block) => (block.type === "text" || block.type === "context") && block.text.trim(),
     );
-  // Adaptation may add Actions/Other guidance, which cannot replace the prompt.
-  // Declining native rendering preserves the producer's complete text fallback.
   if (hasQuestion && !hasAuthoredPrompt) {
     return null;
   }
-  // Group and room postbacks do not carry the sender identity required by
-  // question admission. Keep their choices readable through the shared fallback.
   if (inferLineTargetChatType(to ?? "") !== "direct" && hasQuestion) {
     return null;
   }
@@ -162,7 +154,6 @@ export function renderLinePresentation(
   const quickReplyItems: LineQuickReplyItem[] = [];
   const carriedBlocks: MessagePresentationBlock[] = [];
   const cardBody: string[] = [];
-  // Keep omitted controls visible using the shared adapter's `Actions:` wording.
   const omittedControlLabels: string[] = [];
   const questionLabels = new Set<string>();
   const questionOptionIndices = resolveAskUserQuestionOptionIndices(payload);
@@ -170,7 +161,6 @@ export function renderLinePresentation(
     if (block.type === "buttons") {
       for (const button of block.buttons) {
         const normalized = resolveMessagePresentationButtonAction(button);
-        // Only plain-text inbound can claim a free-text answer; a postback adds no action.
         if (
           normalized?.type === "question" &&
           "intent" in normalized &&
@@ -183,7 +173,6 @@ export function renderLinePresentation(
         if (!action) {
           return null;
         }
-        // Truncation can make distinct options look identical; retain the text fallback.
         if (normalized?.type === "question") {
           if (questionLabels.has(button.label)) {
             return null;
@@ -205,8 +194,6 @@ export function renderLinePresentation(
           overflow.push(option);
         }
       }
-      // Keep each prompt beside its own overflow; an empty select would lose its
-      // placeholder in the fallback renderer even though its chips still need it.
       if (overflow.length > 0) {
         carriedBlocks.push({ ...block, options: overflow });
       } else if (block.placeholder) {
@@ -227,8 +214,6 @@ export function renderLinePresentation(
 
   const lineData = isRecord(payload.channelData?.line) ? payload.channelData.line : {};
   const title = presentation.title || "Choose an option";
-  // The card's own heading can be generic, but altText is the whole message in
-  // the notification and the chat list, so it carries the words being asked.
   const altText = presentation.title || cardBody[0] || title;
   const flexMessage = hasCard
     ? {
@@ -257,13 +242,6 @@ export function renderLinePresentation(
   };
 }
 
-/**
- * Resolve a reply's portable presentation into LINE-native controls.
- *
- * Core runs the presentation renderer inside the outbound send pipeline only, so
- * replies the plugin delivers itself reach delivery with the controls still
- * portable. Preparing them here keeps both LINE delivery paths on one rendering.
- */
 export async function prepareLineReplyPayload(
   payload: ReplyPayload,
   to?: string,
@@ -283,7 +261,6 @@ export async function prepareLineReplyPayload(
           to,
           sourcePresentation,
         );
-        // Quick replies have no Flex body to replace the author's fallback prose.
         return rendered && usesFallbackText && rendered.channelData.line.flexMessage === undefined
           ? { ...rendered, text: payload.text }
           : rendered;

@@ -14,7 +14,6 @@ import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectLobsterdex } from "../../lib/reactive/events-browser.ts";
 import { registerEnglishCatalog, t, getLocale } from "../../lib/reactive/i18n.ts";
-// Page stars must override the shared mini-star rules loaded by lobster-pet-look.
 import "../../styles/lobsterdex.css";
 import { listen } from "../../lib/reactive/listener.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
@@ -46,9 +45,9 @@ export function LobsterdexPage() {
   const seenCount = createMemo(
     () => LOBSTER_PET_PALETTES.filter((palette) => entries.read().has(palette.id)).length,
   );
-  const countLabel = () =>
+  const countLabel = (count: number) =>
     t("quickSettings.appearance.lobsterdexSeen", {
-      seen: String(seenCount()),
+      seen: String(count),
       total: String(LOBSTER_PET_PALETTES.length),
     });
   onSettled(() => {
@@ -79,7 +78,7 @@ export function LobsterdexPage() {
   function LobsterdexView(props: { entries: ReturnType<typeof getLobsterdexEntries> }) {
     return (
       <section class="lobsterdex-page">
-        <section class="lobsterdex-page__grid" aria-label={countLabel()}>
+        <section class="lobsterdex-page__grid" aria-label={countLabel(seenCount())}>
           <For each={LOBSTER_PET_PALETTES}>
             {(palette) => {
               const look = canonicalLobsterLook(palette);
@@ -159,10 +158,12 @@ export function LobsterdexPage() {
             <span
               class={[
                 "lobsterdex-page__count",
+                "state-stack",
                 { "lobsterdex-page__count--complete": seenCount() === LOBSTER_PET_PALETTES.length },
               ]}
             >
-              {countLabel()}
+              <span aria-hidden="true">{countLabel(LOBSTER_PET_PALETTES.length)}</span>
+              <span>{countLabel(seenCount())}</span>
             </span>
           </Show>
         }

@@ -39,7 +39,6 @@ const { buildScheduledParentPauseNotice } = await import("./scheduled-occurrence
 const { sessionChanges } = await import("../sessions/session-row-changes.js");
 
 const PARENT_KEY = "agent:main:dashboard:parent";
-// Restored admission carries the owner decision, not a permission-currentness closure.
 const RESTORED_OPERATOR: AdmittedRunOperatorAuthority = {
   canonicalIdentity: null,
   profileId: "requester",
@@ -187,7 +186,6 @@ describe("admitScheduledOccurrence", () => {
       },
     });
 
-    // Reuse the persisted requester, not the creator's historical owner status.
     for (const [senderId, owner] of [
       ["100000000000000001", true],
       ["100000000000000002", false],
@@ -270,6 +268,12 @@ describe("admitScheduledOccurrence", () => {
           trigger: "cron",
         });
         try {
+          const admitted = occurrence.admitRequester({ agentId: "main" });
+          if (expected.status === "fail") {
+            await expect(admitted).rejects.toThrow('agent "main"');
+          } else {
+            await expect(admitted).resolves.toBeUndefined();
+          }
           expect((await occurrence.mint({ ...RUN, cfg: roles })).result).toMatchObject(expected);
         } finally {
           occurrence.release();
@@ -362,7 +366,6 @@ describe("admitScheduledOccurrence", () => {
       scheduledExecution: minted,
     });
     const operatorRun = await admission.preparedRunAdmission.admit("embedded");
-    // An operator job keeps resolving memory from its own run row.
     expect(readScheduledMemoryParent(operatorRun.operationalRunInstance)).toBeUndefined();
     const context = admission.readScheduledExecution();
     expect(context).toMatchObject({
@@ -384,7 +387,6 @@ describe("admitScheduledOccurrence", () => {
     expect(prepareSessionGenerationFacts).toHaveBeenCalledWith(
       expect.objectContaining({ sessionKey: PARENT_KEY, sessionId: "parent-session" }),
     );
-    // A run's release ends its context; the occurrence owns the parent generation.
     minted.release();
     expect(generationRelease).not.toHaveBeenCalled();
     occurrence.release();
@@ -408,14 +410,12 @@ describe("admitScheduledOccurrence", () => {
     });
     const admitted = await admission.preparedRunAdmission.admit("embedded");
     const targets = readScheduledToolTargets(admitted);
-    // Spawned sessions record the same non-owner bit the run's memory uses.
     expect(targets).toMatchObject({ boardSessionKey: PARENT_KEY, spawnSenderIsOwner: false });
     expect(() => targets?.assertCurrent()).not.toThrow();
     generationAssert.mockImplementationOnce(() => {
       throw new Error("parent reset");
     });
     expect(() => targets?.assertCurrent()).toThrow("parent reset");
-    // No requester check ran for this occurrence, so the parent's audience is not owner-private.
     const memoryParent = {
       sessionKey: PARENT_KEY,
       sessionId: "parent-session",
@@ -423,12 +423,10 @@ describe("admitScheduledOccurrence", () => {
       senderIsOwner: false,
     };
     expect(readScheduledMemoryParent(admitted.operationalRunInstance)).toEqual(memoryParent);
-    // The child-placement run row records the same parent for sessions it spawns.
     expect(resolveScheduledRunMemoryReceipt(minted.result)).toEqual(memoryParent);
     admission.close();
     expect(readScheduledToolTargets(admitted)).toBeUndefined();
     expect(readScheduledMemoryParent(admitted.operationalRunInstance)).toBeUndefined();
-    // Tools built during the run keep the assertion; it must refuse after the run settles.
     expect(() => targets?.assertCurrent()).toThrow("settled");
     occurrence.release();
   });
@@ -456,6 +454,19 @@ describe("admitScheduledOccurrence", () => {
       reason: "removed",
       parentSessionKey: PARENT_KEY,
     });
+    expect(() =>
+      prepareCronRunAdmission({
+        cfg: {},
+        agentId: "main",
+        runId: RUN.runId,
+        sessionKey: RUN.runSessionKey,
+        jobId: "job-1",
+        deliveryAttemptFence: null,
+        scheduledExecution: minted,
+      }),
+    ).toThrow(
+      "This automation did not run. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
+    );
     expect(prepareSessionGenerationFacts).not.toHaveBeenCalled();
   });
 
@@ -515,6 +526,27 @@ describe("admitScheduledOccurrence", () => {
     });
     occurrence.release();
   });
+
+  it.each([undefined, "recorded-requester"])(
+    "keeps invocation-bound authority without serialized source (%s)",
+    async (profileId) => {
+      const occurrence = await admit(
+        job(profileId ? { createdActor: { type: "human", source: "profile", id: profileId } } : {}),
+      );
+      try {
+        for (const scopes of [["operator.admin"], ["operator.cron"]]) {
+          const grant = decideTurnGrant(scopes);
+          const operatorAuthority = { ...RESTORED_OPERATOR, scopes, grant };
+          expect((await occurrence.mint({ ...RUN, operatorAuthority })).result).toMatchObject({
+            status: "ready",
+            facts: { authority: { owner: grant.owner } },
+          });
+        }
+      } finally {
+        occurrence.release();
+      }
+    },
+  );
 
   it("gives main-session jobs an in-session context on the main session", async () => {
     const { minted } = await mint(
@@ -584,7 +616,7 @@ describe("occurrence pause", () => {
     expect(prepareSessionGenerationFacts).not.toHaveBeenCalled();
   });
 
-  it("pauses when the parent's bound worktree is gone", async () => {
+  it("binds a run to its parent when the worktree needs restoring", async () => {
     readSessionEntryInWorker.mockResolvedValue({
       sessionId: "parent-session",
       lifecycleRevision: "rev-1",
@@ -592,16 +624,14 @@ describe("occurrence pause", () => {
       spawnedCwd: "/nonexistent/openclaw-test-worktree",
     });
     const occurrence = await admit(linked);
-    expect(occurrence.pause).toEqual({
-      reason: "worktree-missing",
-      parentSessionKey: PARENT_KEY,
-      worktreePath: "/nonexistent/openclaw-test-worktree",
+    expect(occurrence.pause).toBeUndefined();
+    expect(occurrence.childParent?.binding).toMatchObject({
+      sessionKey: PARENT_KEY,
+      entry: { spawnedCwd: "/nonexistent/openclaw-test-worktree" },
     });
     occurrence.release();
   });
 
-  // A message edit rotates the session id and a reset rotates the revision; the key-only link
-  // keeps the child bound to whatever the parent conversation is now.
   it.each([
     ["edited", { sessionId: "edited-session", lifecycleRevision: "rev-1" }],
     ["reset", { sessionId: "parent-session", lifecycleRevision: "rev-2" }],

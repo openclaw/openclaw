@@ -1,4 +1,5 @@
 import { createChannelDmPolicy } from "openclaw/plugin-sdk/channel-dm-policy";
+import type { TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   applySetupAccountConfigPatch,
   DEFAULT_ACCOUNT_ID,
@@ -7,11 +8,7 @@ import {
 } from "openclaw/plugin-sdk/setup";
 import { formatCliCommand, formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import {
-  mergeTelegramAccountConfig,
-  resolveDefaultTelegramAccountId,
-  resolveTelegramAccount,
-} from "./accounts.js";
+import { mergeTelegramAccountConfig, resolveDefaultTelegramAccountId } from "./accounts.js";
 import { promptTelegramAllowFromForAccount, telegramSetupAdapter } from "./setup-core.js";
 
 const channel = "telegram" as const;
@@ -20,8 +17,8 @@ export function ensureTelegramDefaultGroupMentionGate(
   cfg: OpenClawConfig,
   accountId: string,
 ): OpenClawConfig {
-  const resolved = resolveTelegramAccount({ cfg, accountId });
-  const wildcardGroup = resolved.config.groups?.["*"];
+  const { groups } = mergeTelegramAccountConfig(cfg, accountId);
+  const wildcardGroup = groups?.["*"];
   if (wildcardGroup?.requireMention !== undefined) {
     return cfg;
   }
@@ -31,7 +28,7 @@ export function ensureTelegramDefaultGroupMentionGate(
     accountId,
     patch: {
       groups: {
-        ...resolved.config.groups,
+        ...groups,
         "*": {
           ...wildcardGroup,
           requireMention: true,
@@ -42,8 +39,7 @@ export function ensureTelegramDefaultGroupMentionGate(
   });
 }
 
-export function shouldShowTelegramDmAccessWarning(cfg: OpenClawConfig, accountId: string): boolean {
-  const merged = mergeTelegramAccountConfig(cfg, accountId);
+export function shouldShowTelegramDmAccessWarning(merged: TelegramAccountConfig): boolean {
   const hasAllowFrom =
     Array.isArray(merged.allowFrom) &&
     merged.allowFrom.some((entry) => normalizeOptionalString(String(entry)));
@@ -60,7 +56,7 @@ export function buildTelegramDmAccessWarningLines(accountId: string): string[] {
     "Any Telegram user who discovers the bot can send pairing requests.",
     "For private use, configure an allowlist with your Telegram user id:",
     "  " + formatCliCommand(`openclaw config set ${configBase}.dmPolicy "allowlist"`),
-    "  " + formatCliCommand(`openclaw config set ${configBase}.allowFrom '["YOUR_USER_ID"]'`),
+    "  " + formatCliCommand(`openclaw config set ${configBase}.allowFrom "['YOUR_USER_ID']"`),
     `Docs: ${formatDocsLink("/channels/pairing", "channels/pairing")}`,
   ];
 }

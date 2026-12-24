@@ -5,8 +5,11 @@ import type { ModelRequestHeaders } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
+  createAnthropicHostedWebSearchWrapper,
   createAnthropicThinkingPrefillPayloadWrapper,
   createOpenAIHostedWebSearchWrapper,
+  inlineOpenAIResponsesAudio,
+  streamWithPayloadPatch,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
@@ -83,9 +86,6 @@ function sanitizeBoundedId(value: string | undefined, policy: BoundedIdPolicy): 
   ) {
     return normalized;
   }
-  // Hash UTF-16 code units losslessly: UTF-8 string hashing replaces lone
-  // surrogates with U+FFFD. The reserved encoded suffix keeps a rewritten ID
-  // from aliasing an otherwise safe input that already looks encoded.
   const hash = createHash("sha256")
     .update(Buffer.from(normalized, "utf16le"))
     .digest("hex")
@@ -123,8 +123,6 @@ export function wrapClawRouterStream(
   ctx: ProviderWrapStreamFnContext,
   streamFn: StreamFn,
 ): StreamFn {
-  // Same Claude contract as the native Anthropic provider: extended thinking needs a
-  // final user turn, and the transport strips prefill only for some Claude families.
   const claudeStream = createAnthropicThinkingPrefillPayloadWrapper(streamFn, (stripped) => {
     log.warn(
       `removed ${stripped} trailing assistant prefill message${stripped === 1 ? "" : "s"} because Anthropic extended thinking requires conversations to end with a user turn`,
@@ -166,9 +164,8 @@ export function wrapClawRouterStream(
     if (dispatchKey) {
       headers.Authorization = `Bearer ${dispatchKey}`;
     }
-    const tiers = resolveClawRouterServiceTiers(model, ctx.fallbackActive ? "permitted" : "direct");
+    const tiers = resolveClawRouterServiceTiers(model);
     const preference = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
-    // Reuse the native tier/Auto precedence only for catalog-qualified routes.
     const stream = tiers
       ? (openAiServiceTier.wrapStreamFn?.({
           ...ctx,
@@ -178,7 +175,6 @@ export function wrapClawRouterStream(
               onPayload: wrapProviderPayloadHook(
                 requestOptions?.onPayload,
                 (payload, replacement) => {
-                  // The caller owns explicit tiers, including async replacements.
                   const body = readRecord(replacement ?? payload);
                   if (body?.service_tier === "ultrafast" && !tiers.includes("ultrafast")) {
                     throw new Error(
@@ -198,15 +194,13 @@ export function wrapClawRouterStream(
               const fast = normalizeFastMode(
                 typeof preference === "function" ? preference() : preference,
               );
-              if (ctx.fallbackActive && fast === "ultrafast" && !tiers.includes("ultrafast")) {
-                if (tiers.includes("priority")) {
-                  return true;
-                }
-                if (tiers.includes("default")) {
-                  return false;
-                }
+              if (fast === "ultrafast" && tiers.includes("ultrafast")) {
+                return fast;
               }
-              return fast === true && !tiers.includes("priority") ? undefined : fast;
+              if (fast === true || fast === "ultrafast") {
+                return tiers.includes("priority");
+              }
+              return fast;
             },
           },
         }) ?? decorated)
@@ -217,24 +211,69 @@ export function wrapClawRouterStream(
       headers,
       options,
     });
-    const response = stream({ ...preparedModel, headers }, context, requestOptions);
+    if (
+      model.api === "anthropic-messages" &&
+      model.id.startsWith("anthropic/") &&
+      preparedModel.id !== model.id
+    ) {
+      return streamWithPayloadPatch(
+        stream,
+        {
+          ...preparedModel,
+          id: model.id,
+          wireModelId: preparedModel.id,
+          params: { ...preparedModel.params, canonicalModelId: preparedModel.id },
+          headers,
+        },
+        context,
+        requestOptions,
+        (payload) => {
+          payload.model = preparedModel.id;
+        },
+      );
+    }
+    const response = stream(
+      { ...preparedModel, headers },
+      context,
+      model.api === "openai-responses" && model.id.startsWith("openai/")
+        ? {
+            ...requestOptions,
+            onPayload: wrapProviderPayloadHook(
+              requestOptions?.onPayload,
+              inlineOpenAIResponsesAudio,
+              undefined,
+              true,
+            ),
+          }
+        : requestOptions,
+    );
     if (preparedModel.id === model.id) {
       return response;
     }
     return restoreClawRouterResponseModel(response, model);
   };
-  // Evaluate catalog facts before dispatch removes private route metadata.
-  return createOpenAIHostedWebSearchWrapper(
+  const canSearch = ({ model }: { model: Parameters<StreamFn>[0] }) =>
+    resolveNativeWebSearch({
+      config: ctx.config,
+      provider: model.provider,
+      modelId: model.id,
+      api: model.api,
+      baseUrl: model.baseUrl,
+      modelParams: model.params,
+    });
+  const messagesSearch = createAnthropicHostedWebSearchWrapper(
     routedStream,
-    ({ model }) =>
-      ctx.nativeWebSearchAllowedByToolPolicy !== false &&
-      resolveNativeWebSearch({
-        config: ctx.config,
-        provider: model.provider,
-        modelId: model.id,
-        api: model.api,
-        baseUrl: model.baseUrl,
-        modelParams: model.params,
-      }),
+    ctx.nativeWebSearchAllowedByToolPolicy,
+    canSearch,
   );
+  const responsesSearch = createOpenAIHostedWebSearchWrapper(
+    routedStream,
+    (input) => ctx.nativeWebSearchAllowedByToolPolicy !== false && canSearch(input),
+  );
+  return (model, context, options) =>
+    (model.api === "anthropic-messages" ? messagesSearch : responsesSearch)(
+      model,
+      context,
+      options,
+    );
 }

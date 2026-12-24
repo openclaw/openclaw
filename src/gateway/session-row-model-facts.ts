@@ -37,37 +37,104 @@ import {
 import { resolveGatewaySessionRuntimeProjection } from "./session-utils-projection.js";
 import type { SessionListModelCatalog } from "./session-utils.types.js";
 
-/** A conservative vocabulary of admitted identities; never reconstruct thinking facts to reject a query. */
+type ModelSearchRow = Pick<
+  Parameters<typeof readSessionRowModelFacts>[0],
+  "agentId" | "entry" | "preparedAcpMeta" | "preparedRuntimeOwnership"
+> & {
+  storedEntry?: SessionEntry;
+  materialized?: {
+    source: Pick<
+      ReturnType<typeof readSessionRowModelFacts>,
+      "selectedModel" | "rowModelIdentity"
+    > & {
+      thinkingProjection: Pick<
+        ReturnType<typeof readSessionRowModelFacts>["thinkingProjection"],
+        "agentRuntime"
+      >;
+    };
+  };
+};
+
+type ModelSearchRuns = SessionListRowContext["subagentRuns"]["inputs"];
+
+type ModelSearchFields = {
+  ref: (provider?: string, model?: string) => boolean;
+  runtime: (id?: string) => boolean;
+  label: (label: string) => boolean;
+};
+
+function visitModelSearchEntry(
+  value: SessionEntry | undefined,
+  fields: ModelSearchFields,
+): boolean {
+  if (!value) {
+    return true;
+  }
+  if (
+    !fields.ref(value.modelProvider, value.model) ||
+    !fields.ref(value.providerOverride, value.modelOverride) ||
+    !fields.runtime(value.agentRuntimeOverride) ||
+    !fields.runtime(value.agentHarnessId)
+  ) {
+    return false;
+  }
+  if (!value.providerOverride || !value.modelOverride) {
+    return true;
+  }
+  const override = normalizeStoredOverrideModel({
+    providerOverride: value.providerOverride,
+    modelOverride: value.modelOverride,
+    routeResolution: resolveSessionModelOverrideRouteResolution(value),
+  });
+  return fields.ref(override.providerOverride, override.modelOverride);
+}
+
+function visitModelSearchRow(row: ModelSearchRow, fields: ModelSearchFields): boolean {
+  const ownership = row.preparedRuntimeOwnership?.modelRef;
+  if (
+    !visitModelSearchEntry(row.storedEntry, fields) ||
+    (row.entry !== row.storedEntry && !visitModelSearchEntry(row.entry, fields)) ||
+    !fields.ref(ownership?.provider, ownership?.model) ||
+    !fields.runtime(row.preparedAcpMeta?.backend)
+  ) {
+    return false;
+  }
+  const source = row.materialized?.source;
+  if (!source) {
+    return true;
+  }
+  const runtime = source.thinkingProjection.agentRuntime;
+  return (
+    fields.ref(source.selectedModel?.provider, source.selectedModel?.model) &&
+    fields.ref(source.rowModelIdentity.provider, source.rowModelIdentity.model) &&
+    fields.runtime(runtime.id) &&
+    (!("fallback" in runtime) ||
+      typeof runtime.fallback !== "string" ||
+      fields.label(formatAgentRuntimeLabel({ id: runtime.id, fallback: runtime.fallback })))
+  );
+}
+
+function visitModelSearchRuns(inputs: ModelSearchRuns, fields: ModelSearchFields): boolean {
+  for (const runs of [inputs.runs.values(), inputs.inMemoryRuns]) {
+    for (const run of runs) {
+      if (!fields.ref(undefined, run.model)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function prepareSessionRowModelSearch(
   params: Pick<
     Parameters<typeof readSessionRowModelFacts>[0],
     "cfg" | "modelCatalog" | "rowContext"
-  > & {
-    rows: Iterable<
-      Pick<
-        Parameters<typeof readSessionRowModelFacts>[0],
-        "agentId" | "entry" | "preparedAcpMeta" | "preparedRuntimeOwnership"
-      > & {
-        storedEntry?: SessionEntry;
-        materialized?: {
-          source: Pick<
-            ReturnType<typeof readSessionRowModelFacts>,
-            "selectedModel" | "rowModelIdentity"
-          > & {
-            thinkingProjection: Pick<
-              ReturnType<typeof readSessionRowModelFacts>["thinkingProjection"],
-              "agentRuntime"
-            >;
-          };
-        };
-      }
-    >;
-  },
-): (search: string) => boolean {
+  > & { rows: Iterable<ModelSearchRow> },
+) {
   const fields = new Set<string>(["openclaw", "codex", "auto", "acpx", "-"]);
   const providers = new Set<string>();
   const models = new Set<string>();
-  const refs = new Map<string, Set<string>>();
+  let refs = new Map<string, Set<string>>();
   const bare = new Set<string>();
   const runtimes = new Set<string>();
   const agents = new Set(Object.keys(params.cfg.agents?.entries ?? {}));
@@ -88,32 +155,35 @@ export function prepareSessionRowModelSearch(
     if (value) {
       fields.add(lower(value));
     }
+    return true;
   };
   const runtime = (value?: string) => {
     if (!value || runtimes.has(value)) {
-      return;
+      return true;
     }
     runtimes.add(value);
     add(value);
-    add(normalizeOptionalAgentRuntimeId(value));
+    return add(normalizeOptionalAgentRuntimeId(value));
   };
   const ref = (provider?: string, model?: string) => {
-    if (provider) {
-      providers.add(lower(provider));
-    }
-    if (!model) {
-      return;
-    }
-    models.add(lower(model));
-    if (provider) {
+    if (provider && model) {
       let providerModels = refs.get(provider);
       if (!providerModels) {
         refs.set(provider, (providerModels = new Set()));
+      } else if (providerModels.has(model)) {
+        return true;
       }
       providerModels.add(model);
-    } else {
+    } else if (model) {
       bare.add(model);
     }
+    if (provider) {
+      providers.add(lower(provider));
+    }
+    if (model) {
+      models.add(lower(model));
+    }
+    return true;
   };
   function* identities() {
     for (const [provider, providerModels] of refs) {
@@ -122,43 +192,15 @@ export function prepareSessionRowModelSearch(
       }
     }
   }
-  const entry = (value: SessionEntry | undefined) => {
-    ref(value?.modelProvider, value?.model);
-    ref(value?.providerOverride, value?.modelOverride);
-    if (value?.providerOverride && value.modelOverride) {
-      const override = normalizeStoredOverrideModel({
-        providerOverride: value.providerOverride,
-        modelOverride: value.modelOverride,
-        routeResolution: resolveSessionModelOverrideRouteResolution(value),
-      });
-      ref(override.providerOverride, override.modelOverride);
-    }
-    runtime(value?.agentRuntimeOverride);
-    runtime(value?.agentHarnessId);
-  };
   const catalogModel = (model: ModelCatalogEntry) => {
     ref(model.provider, model.id);
     add(model.alias);
     runtime(model.nativeRuntime);
   };
+  const collect: ModelSearchFields = { ref, runtime, label: add };
   for (const row of params.rows) {
     agents.add(row.agentId);
-    entry(row.storedEntry);
-    if (row.entry !== row.storedEntry) {
-      entry(row.entry);
-    }
-    ref(
-      row.preparedRuntimeOwnership?.modelRef?.provider,
-      row.preparedRuntimeOwnership?.modelRef?.model,
-    );
-    runtime(row.preparedAcpMeta?.backend);
-    const source = row.materialized?.source;
-    ref(source?.selectedModel?.provider, source?.selectedModel?.model);
-    ref(source?.rowModelIdentity.provider, source?.rowModelIdentity.model);
-    if (source) {
-      runtime(source.thinkingProjection.agentRuntime.id);
-      add(formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime));
-    }
+    visitModelSearchRow(row, collect);
   }
   for (const agentId of agents) {
     const catalog =
@@ -202,14 +244,9 @@ export function prepareSessionRowModelSearch(
       catalogModel(model);
     }
   }
-  for (const runs of [
-    params.rowContext.subagentRuns.inputs.runs.values(),
-    params.rowContext.subagentRuns.inputs.inMemoryRuns,
-  ]) {
-    for (const run of runs) {
-      ref(undefined, run.model);
-    }
-  }
+  visitModelSearchRuns(params.rowContext.subagentRuns.inputs, collect);
+  const inputRefs = refs;
+  refs = new Map(Array.from(inputRefs, ([provider, ids]) => [provider, new Set(ids)]));
   for (const snapshot of metadata) {
     for (const plugin of snapshot?.plugins ?? []) {
       for (const id of [...plugin.cliBackends, ...(plugin.setup?.cliBackends ?? [])]) {
@@ -223,7 +260,6 @@ export function prepareSessionRowModelSearch(
       })),
       ...[...bare].flatMap((model) => [...defaults].map((provider) => ({ raw: model, provider }))),
     ];
-    // Prepared provider hooks can define aliases absent from catalogs; normalize distinct inputs once.
     for (const input of inputs) {
       for (const allowPluginNormalization of [false, true]) {
         const normalized = parseModelRef(input.raw, input.provider, {
@@ -233,7 +269,6 @@ export function prepareSessionRowModelSearch(
         ref(normalized?.provider, normalized?.model);
       }
     }
-    // Snapshot before adding normalized display refs.
     const displayIdentities = [...identities()];
     for (const identity of displayIdentities) {
       const display = resolveSessionDisplayModelIdentityRefCached({
@@ -257,13 +292,12 @@ export function prepareSessionRowModelSearch(
   for (const field of modelFields) {
     add(field);
   }
-  return (search) => {
+  const match = (search: string) => {
     for (const field of fields) {
       if (field.includes(search)) {
         return true;
       }
     }
-    // Direct runtime registration is live within a retained registry generation.
     const matchesRuntime = (id: string) =>
       normalizeSessionSearchLiteral(id).includes(search) ||
       normalizeSessionSearchLiteral(normalizeOptionalAgentRuntimeId(id)).includes(search);
@@ -273,7 +307,6 @@ export function prepareSessionRowModelSearch(
     ) {
       return true;
     }
-    // Bare historical models can infer a provider; rejection covers every possible pairing.
     if (search.includes("/")) {
       for (const provider of providers) {
         for (const model of models) {
@@ -285,6 +318,21 @@ export function prepareSessionRowModelSearch(
     }
     return false;
   };
+  const covered: ModelSearchFields = {
+    ref(provider, model) {
+      if (model) {
+        return provider ? inputRefs.get(provider)?.has(model) === true : bare.has(model);
+      }
+      return !provider || fields.has(normalizeSessionSearchLiteral(provider));
+    },
+    runtime: (id) => !id || runtimes.has(id),
+    label: (label) => fields.has(normalizeSessionSearchLiteral(label)),
+  };
+  return Object.assign(match, {
+    coversRow: (row: ModelSearchRow) =>
+      agents.has(row.agentId) && visitModelSearchRow(row, covered),
+    coversRuns: (inputs: ModelSearchRuns) => visitModelSearchRuns(inputs, covered),
+  });
 }
 
 const NO_ROW_MODEL_IDENTITY: { provider?: string; model?: string } = {};
@@ -296,7 +344,6 @@ type SessionRowModelInputs = {
   entry?: SessionEntry;
   preparedAcpMeta?: SessionEntry["acp"] | null;
   preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
-  /** Null records an admitted absence; only standalone readers may discover metadata. */
   preparedModelMetadata?: PluginMetadataSnapshot | null;
   source: GatewaySessionModelSource;
   rowContext: SessionListRowContext;
@@ -319,7 +366,6 @@ export type SessionRowSearchModelFacts = Pick<
   thinkingProjection: Pick<SessionRowModelFacts["thinkingProjection"], "acpMeta" | "agentRuntime">;
 };
 
-/** Search needs selected/display model identities and the runtime, without thinking or capacity. */
 export function readSessionRowModelFacts(
   params: SessionRowModelInputs,
   purpose: "search",
@@ -387,10 +433,8 @@ export function readSessionRowModelFacts(
       thinkingProjection: resolveGatewaySessionRuntimeProjection(projection),
     };
   }
-  // Entries and provider policy stay bound to the same prepared agent owner.
   const rowModelCatalog =
     params.modelCatalog instanceof Map ? preparedCatalog?.entries : params.modelCatalog;
-  // Prepared and lightweight projections never discover missing provider policy.
   const thinkingProjection = resolveGatewaySessionThinkingProjectionInternal({
     ...projection,
     modelCatalog:

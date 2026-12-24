@@ -1,5 +1,12 @@
 import { expect, it } from "vitest";
+import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { exactToolGrant, type ToolGrant } from "../../shared/tool-grant.js";
+import { createClaudeMcpCliBackend } from "../cli-backends.test-support.js";
+import { cliRuntimeExecutionMetadata } from "../cli-runtime-execution.js";
+import { resolveAgentHarnessSessionExecutionRestriction } from "../harness/execution-environment.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
+import { attachToolAllowlistIntersection } from "../tool-policy.js";
 import { prepareCliMcpGrant } from "./prepare-mcp.js";
 import { resolveCliRuntimeToolPolicy } from "./prepare-tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
@@ -121,8 +128,6 @@ it.each<Overrides>([
   { skipsTurnPreparation: true },
   { params: { cliToolAvailability: nativeSelection } },
   { params: { sessionEntry: { ...session, execHost: "node" } } },
-  { params: { config: { tools: { exec: { host: "node" } } } } },
-  { params: { execOverrides: { host: "node" } } },
 ])("preserves the unmediated ordinary CLI surface: %j", async (overrides) => {
   await expectPolicy(makeInput(overrides, ordinary), overrides.params?.cliToolAvailability);
 });
@@ -165,6 +170,7 @@ it("keeps observed MCP names literal on completion instead of expanding write or
   const { mcpGrant } = prepareCliMcpGrant(params, {
     context: { sessionKey: "agent:coder:dashboard:coding", senderIsOwner: false },
     tools: systemPromptReport.tools.entries,
+    runtimeToolsAllowPolicy,
     promptBuildRestrictsTools: false,
     nativeAuthorityAllowed: false,
     projectNativeToolAuthority: undefined,
@@ -174,7 +180,6 @@ it("keeps observed MCP names literal on completion instead of expanding write or
 function withManagedNative(overrides: Overrides, defaults = ordinary): Input {
   return makeInput(
     {
-      // Resolve by the policy agent, so per-agent selections follow the turn's owner.
       resolveManagedNativeTools: ({ agentId }) => (agentId === "coder" ? managedNative : []),
       ...overrides,
     },
@@ -182,21 +187,46 @@ function withManagedNative(overrides: Overrides, defaults = ordinary): Input {
   );
 }
 
-it.each([{}, { params: completion }])(
+it.each([
+  {},
+  { params: completion },
+  { params: { toolsAllow: intersectSessionEventToolsAllow(["*"], ["*", "read"]) } },
+])(
   "keeps the operator's managed native tools on ordinary and completion turns: %j",
   async (overrides) => {
     await expectPolicy(withManagedNative(overrides), { native: managedNative, openClaw: [] }, [
       "*",
     ]);
-    // Prepare reads this list to know the selection confers no file capability.
     const result = await resolveCliRuntimeToolPolicy(withManagedNative(overrides));
     expect(result.managedNativeTools).toEqual(managedNative);
   },
 );
 
 it.each<[string, Overrides, Input]>([
+  [
+    "a wildcard narrowed by a second policy",
+    { params: { toolsAllow: attachToolAllowlistIntersection(["*"], [["*"], ["read"]]) } },
+    ordinary,
+  ],
   ["delegated execution", {}, base],
   ["workspace-only", { params: { config: { tools: { fs: { workspaceOnly: true } } } } }, ordinary],
+  [
+    "an optional sandbox",
+    { params: { config: { agents: { defaults: { sandbox: { mode: "all" } } } } } },
+    ordinary,
+  ],
+  [
+    "guarded permissions",
+    { params: { sessionEntry: { ...session, permissionMode: "guarded" } } },
+    ordinary,
+  ],
+  ["node commands", { params: { config: { tools: { exec: { host: "node" } } } } }, ordinary],
+  ["run node commands", { params: { execOverrides: { host: "node" } } }, ordinary],
+  [
+    "another CLI's node commands",
+    { backendId: "fixture-cli", params: { execOverrides: { host: "node" } } },
+    ordinary,
+  ],
   ["a caller tool cap", { params: { ...completion, toolsAllow: ["read"] } }, ordinary],
 ])("drops managed native tools for %s", async (_name, overrides, defaults) => {
   const result = await resolveCliRuntimeToolPolicy(withManagedNative(overrides, defaults));
@@ -210,3 +240,119 @@ it("leaves node-placed Claude turns on their unmediated native surface", async (
     undefined,
   );
 });
+
+it("offers a CLI run only the names of an exact cap", async () => {
+  const offered = async (toolsAllow: ToolGrant) =>
+    (
+      await resolveCliRuntimeToolPolicy(
+        makeInput({ params: { sessionEntry: undefined, toolsAllow } }),
+      )
+    ).params.cliToolAvailability?.openClaw;
+  expect(await offered(["write"])).toEqual(["write", "apply_patch"]);
+  expect(await offered(exactToolGrant(["write"]))).toEqual(["write"]);
+});
+
+const sandboxConfig: OpenClawConfig = {
+  agents: { defaults: { sandbox: { mode: "all" } } },
+  tools: { sandbox: { tools: { alsoAllow: ["group:web"] } } },
+};
+const sandboxSearch = makeInput(
+  {
+    params: { agentId: "coder", config: sandboxConfig },
+    resolveManagedNativeTools: () => ["Agent", "Workflow", "WebSearch"],
+  },
+  ordinary,
+);
+
+it.each<[string, Overrides, string[], string?, string?]>([
+  ["optional sandbox", {}, ["WebSearch"]],
+  [
+    "full permissions",
+    { params: { sessionEntry: { ...session, permissionMode: "full" } } },
+    ["WebSearch"],
+  ],
+  [
+    "guarded permissions",
+    { params: { sessionEntry: { ...session, permissionMode: "guarded" } } },
+    [],
+  ],
+  ["node commands", { params: { execOverrides: { host: "node" } } }, []],
+  ["caller cap", { params: { toolsAllow: ["read", "web_search"] } }, []],
+  ["another CLI", { backendId: "fixture-cli" }, []],
+  ["side question", { isSideQuestion: true }, []],
+  [
+    "workspace-only",
+    {
+      params: {
+        config: {
+          ...sandboxConfig,
+          tools: { ...sandboxConfig.tools, fs: { workspaceOnly: true } },
+        },
+      },
+    },
+    ["WebSearch"],
+  ],
+  [
+    "required sandbox",
+    { params: { sessionEntry: { ...session, sandbox: "required", execHost: "sandbox" } } },
+    [],
+    "sandbox-required",
+    "this requirement cannot be removed",
+  ],
+  [
+    "sandbox execution target",
+    {
+      params: {
+        config: { ...sandboxConfig, tools: { ...sandboxConfig.tools, exec: { host: "sandbox" } } },
+      },
+    },
+    [],
+    "sandbox-required",
+    "ask an administrator to review the execution host setting",
+  ],
+])(
+  "preserves sandboxed CLI search and admission for %s",
+  async (_name, overrides, native, reason, guidance) => {
+    const request = makeInput(overrides, sandboxSearch);
+    const result = await resolveCliRuntimeToolPolicy(request);
+    expect(result.params.cliToolAvailability?.native).toEqual(native);
+    const backend = { ...createClaudeMcpCliBackend(), id: request.backendId, bundleMcp: true };
+    const restriction = resolveAgentHarnessSessionExecutionRestriction({
+      harness: cliRuntimeExecutionMetadata(backend, {
+        nativeTools: result.nativeExecutionTools,
+      }),
+      cfg: result.params.config ?? {},
+      agentId: request.policyAgentId,
+      sessionKey: request.policySessionKey!,
+      entry: result.params.sessionEntry ?? session,
+    });
+    expect(restriction?.reason).toBe(reason);
+    if (guidance) {
+      expect(restriction?.message).toContain(guidance);
+    }
+  },
+);
+
+it.each([
+  ["claude-cli", ["WebSearch"]],
+  ["claude-cli", ["WebSearch", "Read"]],
+  ["fixture-cli", ["WebSearch"]],
+] as const)(
+  "does not classify %s native tools %j as sandbox mediation",
+  async (id, nativeTools) => {
+    const result = await resolveCliRuntimeToolPolicy(
+      makeInput(
+        {
+          backendId: id,
+          params: { cliToolAvailability: { native: [...nativeTools], openClaw: [] } },
+        },
+        ordinary,
+      ),
+    );
+    const backend = { ...createClaudeMcpCliBackend(), id, bundleMcp: true };
+    expect(
+      cliRuntimeExecutionMetadata(backend, { nativeTools: result.nativeExecutionTools })
+        .toolExecutionMediated,
+    ).toBe(false);
+  },
+);

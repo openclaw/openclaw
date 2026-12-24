@@ -1,7 +1,6 @@
 import { WORKER_BUNDLE_PREWARM_VERSION } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { NODE_WORKER_BUNDLE_INSTALL_COMMAND } from "../../infra/node-commands.js";
-import { NODE_WORKER_BUNDLE_PREFETCH_VERSION } from "../../infra/node-runner-inventory.js";
 import { notifyListeners } from "../../shared/listeners.js";
 import {
   parseNodeWorkerBundleInstallResult,
@@ -25,24 +24,21 @@ export type GatewayNodeWorkerBundleInstallObservation = {
   updatedAtMs: number;
 };
 
-export type GatewayNodeWorkerBundleInstall = (
-  params: {
-    deviceId: string;
-    artifact: Extract<WorkerInstallationArtifact, { install: "bundle" }>;
-    signal?: AbortSignal;
-    assertCurrent?: () => void;
-    onProgress?: () => void;
-    onDisconnect?: () => Promise<void>;
-  } & (
-    | { reason: "prefetch"; environmentId?: never; prewarm?: never }
-    | { reason: "provision" | "refresh"; environmentId: string; prewarm: boolean }
-  ),
-) => Promise<NodeWorkerBundleInstallResult>;
+export type GatewayNodeWorkerBundleInstall = (params: {
+  reason: "provision" | "refresh";
+  environmentId: string;
+  deviceId: string;
+  artifact: Extract<WorkerInstallationArtifact, { install: "bundle" }>;
+  prewarm: boolean;
+  signal?: AbortSignal;
+  assertCurrent?: () => void;
+  onProgress?: () => void;
+  onDisconnect?: () => Promise<void>;
+}) => Promise<NodeWorkerBundleInstallResult>;
 
 type ActiveInstall = {
   observation: GatewayNodeWorkerBundleInstallObservation;
-  environmentReferences: Map<string | undefined, number>;
-  // Callers share one node download, so every joined caller hears its progress.
+  environmentReferences: Map<string, number>;
   progressListeners: Set<() => void>;
   lastProgressLogAtMs: number;
   lastPublicationAtMs: number;
@@ -67,9 +63,7 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
     entry.lastPublicationAtMs = Date.now();
     try {
       options.onObservationChange?.(entry.observation.nodeId, environmentIds);
-    } catch {
-      // Session projection observers do not own installation success.
-    }
+    } catch {}
     notifyListeners(entry.progressListeners, undefined);
   };
   const install: GatewayNodeWorkerBundleInstall = async (params) => {
@@ -94,12 +88,6 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
       params.signal?.throwIfAborted();
       if (!node) {
         throw new Error("Device worker node is not connected with the installer dialect");
-      }
-      if (
-        params.reason === "prefetch" &&
-        node.workerHost.bundlePrefetch !== NODE_WORKER_BUNDLE_PREFETCH_VERSION
-      ) {
-        throw new Error("Device worker node does not support bundle prefetch");
       }
       const { artifact } = params;
       const isAuthorized = (currentNode = node) => {
@@ -142,7 +130,6 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
           `worker runtime install started (${params.reason}): node=${node.nodeId} bundle=${artifact.bundleHash.slice(0, 12)} size=${megabytes(artifact.tarballBytes)} MB`,
         );
       }
-      // A per-caller wrapper keeps shared callbacks from unsubscribing each other.
       const progressListener = params.onProgress && (() => params.onProgress?.());
       if (progressListener) {
         entry.progressListeners.add(progressListener);
@@ -152,12 +139,11 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
       if (environmentReferences === 0) {
         entry.observation = {
           ...entry.observation,
-          environmentIds: [...entry.environmentReferences.keys()].filter((id) => id !== undefined),
+          environmentIds: [...entry.environmentReferences.keys()],
         };
         version++;
         publish(entry);
       } else if (progressListener) {
-        // Joining an environment's in-flight install is progress even without a new publication.
         notifyListeners([progressListener], undefined);
       }
       const currentEntry = entry;
@@ -182,7 +168,6 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
               gatewayNamespace: options.gatewayNamespace,
               artifact,
               ...(bundlePrewarm ? { bundlePrewarm } : {}),
-              ...(params.reason === "prefetch" ? { prefetch: 1 } : {}),
               isAuthorized: authorized,
               signal,
               onProgress: (servedBytes, { representation, totalBytes }) => {
@@ -209,8 +194,6 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
                 }
                 const observation = currentEntry.observation;
                 const transferredBytes = Math.min(totalBytes, servedBytes);
-                // A retry or queued invoke can serve a fresh archive after its predecessor fails.
-                // Progress belongs to that serve, not the maximum of all attempts.
                 if (!serveChanged && transferredBytes <= observation.transferredBytes) {
                   return;
                 }
@@ -297,9 +280,7 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
           currentEntry.environmentReferences.size === 1 &&
           currentEntry.environmentReferences.get(params.environmentId) === 1
         ) {
-          options.log.info(
-            `${prefix} ${params.reason === "prefetch" ? "prefetched" : "installed"} in ${elapsedSeconds().toFixed(1)}s`,
-          );
+          options.log.info(`${prefix} installed in ${elapsedSeconds().toFixed(1)}s`);
         }
         return receipt;
       } finally {
@@ -314,21 +295,13 @@ export function createGatewayNodeWorkerBundleInstaller(options: {
           currentEntry.environmentReferences.delete(params.environmentId);
           currentEntry.observation = {
             ...currentEntry.observation,
-            environmentIds: [...currentEntry.environmentReferences.keys()].filter(
-              (id) => id !== undefined,
-            ),
+            environmentIds: [...currentEntry.environmentReferences.keys()],
           };
           if (currentEntry.environmentReferences.size === 0) {
             active.delete(key);
           }
           version++;
-          // The released environment may have no node binding yet; name it so its projection clears.
-          publish(
-            currentEntry,
-            params.environmentId === undefined
-              ? currentEntry.observation.environmentIds
-              : [...currentEntry.observation.environmentIds, params.environmentId],
-          );
+          publish(currentEntry, [...currentEntry.observation.environmentIds, params.environmentId]);
         } else {
           currentEntry.environmentReferences.set(params.environmentId, remaining);
         }

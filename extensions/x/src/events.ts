@@ -91,8 +91,6 @@ async function pollXMentions(options: XReceiveOptions): Promise<void> {
         error.status === 400 &&
         !retriedContinuation
       ) {
-        // X documents expiring pagination tokens without a distinct expiry error.
-        // Restart a rejected continuation once; other failures retain its checkpoint.
         await options.setCursor({ sinceId });
         backfill = undefined;
         paginationToken = undefined;
@@ -134,7 +132,6 @@ async function pollXMentions(options: XReceiveOptions): Promise<void> {
   }
   if (pageError) {
     if (paginationToken) {
-      // Advance the page checkpoint only after every returned mention is durable.
       await options.setCursor({
         sinceId,
         backfill: { sinceId, paginationToken, newestId },
@@ -143,7 +140,6 @@ async function pollXMentions(options: XReceiveOptions): Promise<void> {
     throw pageError;
   }
   if (backfill || newestId !== sinceId) {
-    // Commit the high-water mark and remove its completed continuation together.
     await options.setCursor({ sinceId: newestId });
     if (newestId) {
       options.onStatus?.({ cursor: newestId });
@@ -153,7 +149,6 @@ async function pollXMentions(options: XReceiveOptions): Promise<void> {
 
 export async function waitForXBudgetReset(until: number, signal: AbortSignal): Promise<void> {
   while (Date.now() < until) {
-    // A billing-cycle pause can exceed the maximum delay accepted by setTimeout.
     await sleepWithAbort(until - Date.now(), signal);
   }
   signal.throwIfAborted();
@@ -186,8 +181,6 @@ async function receiveStream(
   let wakeConsumer: (() => void) | undefined;
   let wakeCapacity: (() => void) | undefined;
   let chargesSettled = Promise.resolve();
-  // Pause the reader once a slow onPost retains this many batches or this much
-  // event text. The pending-line guard below does not cover batches already queued.
   const queuedBatchLimit = 32;
   const queuedCharLimit = 1_048_576;
   let queuedChars = 0;
@@ -231,7 +224,6 @@ async function receiveStream(
   const armIdleTimer = () => {
     disarmIdleTimer();
     const timer = setTimeout(() => {
-      // After a local stall, let buffered socket reads run before declaring X idle.
       setImmediate(() => {
         if (idleTimer === timer) {
           controller.abort(new Error("X activity stream idle timeout"));
@@ -249,8 +241,6 @@ async function receiveStream(
       for (;;) {
         options.signal.throwIfAborted();
         if (!drainRequested && !controller.signal.aborted && backlogFull()) {
-          // Stay paused until the consumer drains below the bound, or drain/abort.
-          // The idle timer stays disarmed: this wait is local backpressure, not a dead stream.
           await new Promise<void>((resolve) => {
             const finish = () => {
               options.signal.removeEventListener("abort", finish);
@@ -292,8 +282,6 @@ async function receiveStream(
           }
         }
         if (drainRequested && !ready) {
-          // Let queued promise jobs in SDK body wrappers expose buffered bytes,
-          // without waiting for another network event or discarding their queues.
           await new Promise<void>((resolve) => {
             nextTick(resolve);
           });
@@ -331,7 +319,6 @@ async function receiveStream(
           try {
             events.push(JSON.parse(line));
           } catch {
-            // Malformed lines join unrecognized envelopes in the diagnostic streak.
             events.push(undefined);
           }
         }
@@ -341,7 +328,6 @@ async function receiveStream(
         const cost = events.reduce<number>((total, event) => total + xActivityCost(event), 0);
         const charged = cost ? options.api.spend.charge(cost) : Promise.resolve();
         if (cost) {
-          // The spend owner serializes charges; its latest receipt joins every earlier charge.
           chargesSettled = charged.catch(fail);
         }
         queuedChars += chars;
@@ -383,7 +369,6 @@ async function receiveStream(
       streamBackoffMs: 0,
       message: "activity stream connected",
     });
-    // Receipt and charging keep running while backfill or recipient checks await.
     receiver = receiveBatches(reader);
     let recipientChecksDeferred = false;
     try {
@@ -406,7 +391,6 @@ async function receiveStream(
           return;
         }
         try {
-          // Closing the stream stops scheduling, but an already-paid poll must settle.
           await pollXMentions(options);
         } catch (error) {
           options.signal.throwIfAborted();
@@ -498,7 +482,6 @@ async function receiveStream(
           continue;
         }
         await options.onPost(addressed);
-        // Only a completed mentions poll can advance past gaps in stream delivery.
         options.onStatus?.({ lastEventAt: Date.now() });
       }
     }

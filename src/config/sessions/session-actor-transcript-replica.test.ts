@@ -37,7 +37,7 @@ function fixture() {
     hasBoard: false,
     participants: [],
     members: [],
-    pendingInputs: [],
+    hasUnconsumedInputs: false,
     completionKeys: [],
     transcript: {
       watermark: { generation: "generation", maxSeq: 2 },
@@ -187,6 +187,95 @@ describe("actor transcript context replica", () => {
     expect(readContext(retained, current, limits)?.snapshot.events).toHaveLength(4);
   });
 
+  describe("with superseded system prompt entries", () => {
+    const checkpoint = (id: string, parentId: string, data: unknown) => ({
+      type: "custom",
+      customType: "openclaw.system-prompt",
+      id,
+      parentId,
+      timestamp: "2026-10-12T00:00:00.000Z",
+      data,
+    });
+    // Path: user -> old prompt (skipped by the read) -> reply -> new prompt.
+    function skipped(report = true) {
+      const { hot, prepared } = fixture();
+      const [header, user] = prepared.snapshot.events;
+      const old = checkpoint("old-prompt", "user", { restart: false });
+      hot.transcript.version.rawSeq = 4;
+      hot.transcript.watermark.maxSeq = 4;
+      prepared.snapshot = {
+        ...prepared.snapshot,
+        version: { ...hot.transcript.version },
+        activeLeafEntryId: "new-prompt",
+        parents: new Map([
+          ["user", null],
+          ["reply", "old-prompt"],
+          ["new-prompt", "reply"],
+        ]),
+        opaqueParents: new Map([["old-prompt", "user"]]),
+        events: [
+          header,
+          user,
+          message("reply", "old-prompt", "assistant"),
+          checkpoint("new-prompt", "reply", { restart: false, prefix: "new" }),
+        ],
+        totalEvents: 4,
+        ...(report && { skippedPromptCheckpoints: [{ rawSeq: 2, event: old }] }),
+      };
+      prepared.residentRows = [0, 1, 3, 4].map((rawSeq) => ({ rawSeq, serializedBytes: 100 }));
+      const next = {
+        rawSeq: 5,
+        event: message("next-user", "new-prompt", "user"),
+        serializedBytes: 100,
+      };
+      return { hot, prepared, next };
+    }
+
+    it("keeps the history through the next append and still reports the skipped entry", () => {
+      const { hot, prepared, next } = skipped();
+      const outcome = append(hot, next);
+      const advanced = advance(seed(undefined, hot, prepared, limits), outcome);
+      const snapshot = readContext(advanced, outcome.receipt.postimage, limits)?.snapshot;
+      expect(snapshot?.events).toEqual([...prepared.snapshot.events, next.event]);
+      expect(snapshot?.parents.get("reply")).toBe("old-prompt");
+      expect(snapshot).toMatchObject({
+        totalEvents: 5,
+        completeActivePath: true,
+        skippedPromptCheckpoints: [{ rawSeq: 2, event: { id: "old-prompt" } }],
+      });
+    });
+
+    it("treats a gap the read did not report as an incomplete history", () => {
+      const { hot, prepared, next } = skipped(false);
+      const retained = seed(undefined, hot, prepared, limits);
+      expect(retained?.context?.rows).toBeUndefined();
+      const outcome = append(hot, next);
+      expect(
+        readContext(advance(retained, outcome), outcome.receipt.postimage, limits),
+      ).toBeUndefined();
+    });
+
+    it("reads again when a fence selects an entry whose payload was skipped", () => {
+      const { hot, prepared } = skipped();
+      const retained = seed(undefined, hot, prepared, limits);
+      const fence = (rawSeq: number, effectiveParentId: string) => ({
+        agentId: "main",
+        sessionId: "session",
+        sessionKey,
+        storePath: "/test/agent.db",
+        generation: "generation",
+        entryId: "fence",
+        rawSeq,
+        effectiveParentId,
+        activeMessagePosition: 1,
+        logicalTurnId: "turn",
+        role: "user" as const,
+      });
+      expect(readContext(retained, hot, limits, fence(4, "reply"))).toBeUndefined();
+      expect(readContext(retained, hot, limits, fence(5, "new-prompt"))).toBeDefined();
+    });
+  });
+
   it("keeps rewritten metadata within the retained context and tail byte limits", () => {
     const { hot, prepared } = fixture();
     const event = message("next-user", "reply", "user");
@@ -287,7 +376,7 @@ describe("actor transcript context replica", () => {
     const { hot, prepared } = fixture();
     if (reason === "headerless count") {
       prepared.snapshot.events.shift();
-      prepared.residentRows?.shift();
+      prepared.residentRows = prepared.residentRows?.slice(1);
       prepared.snapshot.serializedBytes = 500;
     }
     const selectedLimits = {

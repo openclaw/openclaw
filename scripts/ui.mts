@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Routes UI package commands through the repo's Node/pnpm wrappers.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -25,7 +24,6 @@ const repoRoot = path.resolve(here, "..");
 const uiDir = path.join(repoRoot, "ui");
 const requireFromUi = createRequire(path.join(uiDir, "package.json"));
 
-// Vite drains its active transforms and dependency optimizer before returning.
 const FORWARDED_SIGNAL_KILL_GRACE_MS = 5_000;
 const PUBLISH_RENAME_DELAYS_MS = [100, 200, 400, 800, 1600];
 const PUBLISH_RENAME_WAIT = new Int32Array(new SharedArrayBuffer(4));
@@ -59,7 +57,6 @@ function readExistingBuildInfo(): unknown {
   }
 }
 
-/** Reuse a matching runtime identity for a standalone rebuild of the bundled UI. */
 export function resolveUiBuildEnvironment(
   sources: UiBuildEnvironmentSources = {},
 ): NodeJS.ProcessEnv {
@@ -107,7 +104,6 @@ const hasErrorCode = (error: unknown, code: string): boolean =>
   error instanceof Error && "code" in error && error.code === code;
 
 function usage(): void {
-  // keep this tiny; it's invoked from npm scripts too
   process.stderr.write("Usage: node scripts/ui.js <install|dev|build|test> [...args]\n");
 }
 
@@ -188,8 +184,6 @@ function runSpawnCall(spawnCall: UiSpawnCall, label: string): void {
       process.kill(process.pid, interrupted);
       return;
     }
-    // A returned child and quiescent captured tree acknowledge this stop.
-    // Raw signal death and forced cleanup cannot make that same promise.
     process.exit(forwardedSignal === "SIGTERM" ? 143 : 129);
   };
   const waitForForwardedSignalChildren = () => {
@@ -198,9 +192,6 @@ function runSpawnCall(spawnCall: UiSpawnCall, label: string): void {
     }
     finishForwardedSignal();
   };
-  // Keep UI dev children in the foreground process group for native TTY
-  // resize/job-control behavior. Forward wrapper shutdown signals to the
-  // captured child tree instead of using a detached process group.
   const signalHandlers = new Map(
     forwardedSignals.map((signal) => [
       signal,
@@ -341,13 +332,11 @@ function removeUiBuildDirectory(directory: string): void {
   try {
     fs.rmSync(directory, { recursive: true, force: true });
   } catch (error) {
-    // Preserve the build outcome; a later build can reclaim locked leftovers.
     console.warn(`Could not remove temporary Control UI output ${directory}:`, error);
   }
 }
 
 function renameWithRetry(from: string, to: string): void {
-  // Windows scanners/indexers can transiently deny freshly written or served trees.
   for (let attempt = 0; ; attempt += 1) {
     try {
       fs.renameSync(from, to);
@@ -391,27 +380,21 @@ async function buildAndPublishUi(
     }),
     signal: null,
   });
-  const validation = await run(
-    resolveSpawnCall(
-      process.execPath,
-      [path.join(here, "generate-control-ui-validators.mts"), "--check"],
-      env,
-      { cwd: repoRoot },
-    ),
+  const preparation = await run(
+    resolveSpawnCall(process.execPath, [path.join(here, "prepare-protocol-validators.mjs")], env, {
+      cwd: repoRoot,
+    }),
     false,
   );
-  if (validation.signal || validation.status !== 0) {
-    return validation;
+  if (preparation.signal || preparation.status !== 0) {
+    return preparation;
   }
-  // Prepare before cache input capture: presenter source edits must change the
-  // canonical bytes and inventory even when the UI bundle can otherwise be reused.
   await prepareControlUiSettings(repoRoot, here, signal);
   signal.throwIfAborted();
   const dist = path.join(repoRoot, "dist");
   const output = path.join(dist, "control-ui");
   fs.mkdirSync(dist, { recursive: true });
   if (!fs.existsSync(output)) {
-    // An interrupted swap can leave the previous complete build in a retired sibling.
     const retired = fs
       .readdirSync(dist)
       .filter((name) => {
@@ -498,7 +481,6 @@ async function buildAndPublishUi(
       }
     }
     const validators = [validator("check-control-ui-precompressed-assets.mts", staging)];
-    // Budgets are maintainer gates; `pnpm ui:check-performance` reports them on demand.
     if (env.OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS === "1") {
       validators.push(validator("check-control-ui-performance.mts", "--dist", staging));
     }
@@ -509,7 +491,6 @@ async function buildAndPublishUi(
       }
     }
     signal.throwIfAborted();
-    // A cache hit refreshes identity only in staging; its validated seed is immutable.
     if (cache && cacheState && inputSignature && !reuseOutput) {
       const consumedInputs: string[] = JSON.parse(
         fs.readFileSync(path.join(staging, ".build-inputs.json"), "utf8"),
@@ -657,6 +638,19 @@ export async function runUiCli(argv: string[] = process.argv.slice(2)): Promise<
     return;
   }
 
+  exitForSpawnResult(
+    runSpawnCallSync(
+      resolveSpawnCall(
+        process.execPath,
+        [path.join(here, "prepare-protocol-validators.mjs")],
+        env,
+        {
+          cwd: repoRoot,
+        },
+      ),
+      "protocol validators",
+    ),
+  );
   runSpawnCall(toolCall, tool);
 }
 

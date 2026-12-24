@@ -7,6 +7,7 @@ import {
   defaultControlUiFeatureMethods,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -19,7 +20,6 @@ function endingFitsOnOneLine(label: Element) {
   }
   const range = document.createRange();
   range.selectNodeContents(text);
-  // Chromium can report the ellipsized text and its visible fragment on the same line.
   if (new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size !== 1) {
     return false;
   }
@@ -31,6 +31,165 @@ function endingFitsOnOneLine(label: Element) {
 
 const suite = createControlUiE2eSuite({ name: "Control UI Portals layout" });
 suite.define(() => {
+  it("restores the narrow portal inventory on Back and Forward", async () => {
+    await suite.withPage(
+      {
+        ...createControlUiE2eContextOptions(),
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+      },
+      async ({ page }) => {
+        const origin = new URL(suite.server.baseUrl).origin;
+        const portals = Array.from({ length: 16 }, (_, index): PortalSummary => {
+          const port = 4200 + index;
+          const publicUrl = `${origin}/portals-history-fixture/${port}.html`;
+          return {
+            id: `p${port}`,
+            title: `Release workspace ${index + 1}`,
+            port,
+            listenPort: port,
+            url: publicUrl + "?openclaw_portal=synthetic",
+            publicUrl,
+            tokenQuery: "openclaw_portal=synthetic",
+            createdAtMs: 1000 - index,
+          };
+        });
+        await page.route("**/portals-history-fixture/**", (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: "<!doctype html><title>Portal preview</title>",
+          }),
+        );
+        await installMockGateway(page, {
+          featureMethods: [...defaultControlUiFeatureMethods, "portal.list"],
+          methodResponses: { "portal.list": { portals } },
+        });
+        await page.goto(`${suite.server.baseUrl}usage`);
+        const usage = page.locator("openclaw-usage-page");
+        await usage.waitFor();
+        const drawer = navigationDrawerToggle(page);
+        await drawer.click();
+        await page.getByRole("button", { name: "Pages", exact: true }).click();
+        await page
+          .getByRole("link", { name: "Portals", exact: true })
+          .filter({ visible: true })
+          .last()
+          .click();
+
+        const rail = page.locator(".portals-rail");
+        const expand = page.getByRole("button", { name: "Expand Release workspace 1" });
+        await rail.getByRole("button", { name: /Release workspace 1\b/ }).click();
+        const position = () =>
+          rail.evaluate((element) => {
+            const railTop = element.getBoundingClientRect().top;
+            const row = Array.from(element.children).find(
+              (child) => child.getBoundingClientRect().bottom > railTop,
+            );
+            return {
+              top: element.scrollTop,
+              row: row?.querySelector("bdi")?.textContent,
+              y: Math.round((row?.getBoundingClientRect().top ?? railTop) - railTop),
+            };
+          });
+        await rail.hover({ position: { x: 100, y: 80 } });
+        await page.mouse.wheel(0, 360);
+        await expect.poll(async () => (await position()).top).toBe(360);
+        const original = await position();
+        expect(original.row).not.toBe("Release workspace 1");
+
+        await expand.click();
+        await page.locator(".portals-layout--expanded").waitFor();
+        expect(await rail.count()).toBe(0);
+        await page.goBack();
+        await expect.poll(position).toEqual(original);
+
+        await page.goBack();
+        await usage.waitFor();
+        await page.goForward();
+        await expect.poll(position).toEqual(original);
+
+        await rail.hover({ position: { x: 100, y: 80 } });
+        await page.mouse.wheel(0, 180);
+        await expect.poll(async () => (await position()).top).toBe(540);
+        const later = await position();
+        if ((await drawer.getAttribute("aria-expanded")) !== "true") {
+          await drawer.click();
+        }
+        await page.locator('.sidebar-rail a[href="/usage"]:visible').first().click();
+        await usage.waitFor();
+        await page.goBack();
+        await expect.poll(position).toEqual(later);
+      },
+    );
+  });
+
+  it.each([
+    [1280, 900, false],
+    [390, 844, true],
+  ] as const)("fits a long closed portal notice at %d×%d", async (width, height, touch) => {
+    await suite.withPage(
+      {
+        ...createControlUiE2eContextOptions(),
+        viewport: { width, height },
+        hasTouch: touch,
+        isMobile: touch,
+      },
+      async ({ page }) => {
+        const title = "W".repeat(120);
+        const gateway = await installMockGateway(page, {
+          operatorScopes: ["operator.read", "operator.write"],
+          featureMethods: [...defaultControlUiFeatureMethods, "portal.list", "portal.open"],
+          methodResponses: {
+            "portal.list": {
+              portals: [],
+              closedPermanent: [{ name: "archived-app", title, port: 3003 }],
+            },
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}portals`);
+        const row = page
+          .getByRole("link", { name: title })
+          .or(page.getByRole("button", { name: title }));
+        if (touch) {
+          await row.tap();
+        } else {
+          await row.focus();
+          await page.keyboard.press("Enter");
+        }
+        const preview = page.getByRole("region", { name: title });
+        await preview.getByText(title + " is closed", { exact: true }).waitFor();
+        const notice = preview.getByRole("status");
+        for (const selector of [".portals-preview__notice-title", "p"]) {
+          const fits = await notice.locator(selector).evaluate((text) => {
+            const bounds = text.closest(".portals-preview")!.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(text);
+            const lines = Array.from(range.getClientRects());
+            return (
+              lines.length > 0 &&
+              lines.every((line) => line.left >= bounds.left - 1 && line.right <= bounds.right + 1)
+            );
+          });
+          expect(fits, selector + " clipped by the preview").toBe(true);
+        }
+        const reopen = notice.getByRole("button", { name: "Reopen" });
+        await gateway.deferNext("portal.open");
+        if (touch) {
+          await reopen.tap();
+        } else {
+          await page.keyboard.press("Tab");
+          if (await page.locator('[aria-label="Resize sidebar"]:focus').count()) {
+            await page.keyboard.press("Tab");
+          }
+          expect(await reopen.evaluate((button) => button.matches(":focus"))).toBe(true);
+          await page.keyboard.press("Enter");
+        }
+        await gateway.waitForRequest("portal.open", { match: { port: 3003 } });
+      },
+    );
+  });
+
   it("keeps close failures with their selected portal", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 900 } },
@@ -194,7 +353,6 @@ suite.define(() => {
         const pane = page.locator("openclaw-portals-page[embedded]");
         const title = pane.getByText("Device ready. Waiting for your app…", { exact: true });
         await title.waitFor();
-        // The opening sheet can move between separate browser protocol calls.
         const offset = await title.evaluate((message) => {
           const host = message.closest("openclaw-portals-page[embedded]");
           if (!host) {
@@ -398,6 +556,27 @@ suite.define(() => {
           expect(await headerName.evaluate((label) => getComputedStyle(label).fontSize)).toBe(
             "19.6px",
           );
+
+          const short = { ...second, id: "p3002", title: "Cobalt notes" };
+          await gateway.setMethodResponse("portal.list", { portals: [portal, second, short] });
+          await gateway.emitGatewayEvent("ui.command", {
+            command: { kind: "panel", panel: "portal", open: true, portalId: short.id },
+            sessionKey,
+          });
+          await headerName.getByText(short.title, { exact: true }).waitFor();
+          const textOffset = await headerName.evaluate((label) => {
+            const title = label.querySelector("bdi");
+            const originElement = label.nextElementSibling?.firstElementChild;
+            if (!title || !originElement) {
+              throw new Error("Missing Portal header identity");
+            }
+            const range = document.createRange();
+            range.selectNodeContents(title);
+            const titleLeft = range.getBoundingClientRect().left;
+            range.selectNodeContents(originElement);
+            return Math.abs(titleLeft - range.getBoundingClientRect().left);
+          });
+          expect(textOffset).toBeLessThanOrEqual(1);
         }
       },
     );
