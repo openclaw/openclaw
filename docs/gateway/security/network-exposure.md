@@ -107,6 +107,15 @@ Use a strong secret, for example from `openssl rand -hex 32`. Startup rejects bl
 4. Check that the old secret no longer works.
 5. Review [`openclaw devices list`](/cli/devices) and [`openclaw nodes list`](/cli/nodes#status). Paired CLI and node tokens keep working after a rotation. Browser tokens created with the old secret are revoked.
 6. Remove unknown devices with `openclaw devices remove <deviceId>`, or only a node role with `openclaw nodes remove --node <id>`. `openclaw devices clear --yes` removes all pairings, including trusted ones.
+7. If the old secret leaked, [stop running work](#stop-running-work) you don't recognize.
+
+#### Stop running work
+
+Changing the token or password does not stop work that is already running, even if someone else started it with the old secret. In the Control UI:
+
+1. In each chat you don't recognize, select **Stop**. Then open **Processes** from the **Panels** menu and stop anything still running.
+2. On the **Automations** page, disable each automation you don't recognize.
+3. Restart the computer that runs the Gateway. Commands that an automation already started keep running and are not listed in **Processes**. Restarting only the Gateway can leave [background services](/gateway/background-process#durable-processes) running.
 
 ### Tailscale Serve identity headers
 
