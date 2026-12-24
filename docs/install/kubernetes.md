@@ -102,7 +102,7 @@ Edit [`openclaw.json`](/gateway/configuration) in `scripts/k8s/manifests/configm
 **First boot fails with `agents: Invalid input`**
 
 1. Scale `deployment/openclaw` to zero. Wait for its pod to exit.
-2. In the same namespace, run a temporary `busybox:1.38` pod as UID 1000 with `openclaw-home-pvc` mounted at `/data` and an interactive shell.
+2. In the same namespace, run a temporary interactive `busybox:1.38` pod mounting `openclaw-home-pvc` at `/data`. Match the Deployment's UID, GID, and `fsGroup` (all 1000 by default).
 3. Back up the PVC. Use `vi` to remove only `agents.entries` from `/data/openclaw.json`.
 4. Delete the temporary pod before redeploying.
 
@@ -128,8 +128,7 @@ OpenClaw use the home directory for its cache and logs. Without it, SQLite snaps
 can use private space under `/tmp` when you haven't set `XDG_CACHE_HOME`, but file
 logging can still fail.
 
-If your platform assigns its own UIDs, change the UID, GID, and `fsGroup` of the init
-container and the Gateway together. If the init container fails, read its log:
+For platform-assigned IDs, keep the init container and Gateway UID, GID, and `fsGroup` in sync. Check init failures with:
 
 ```bash
 kubectl logs -n openclaw deploy/openclaw -c init-config
