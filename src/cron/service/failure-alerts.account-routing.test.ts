@@ -523,6 +523,7 @@ it.each([
     "#ops",
     41,
   ],
+  ["keeps its topic when another channel reads a number", "whatsapp", "1", "1555", "-1555", 41],
   ["keeps its topic when an ID gains a zero", tg, b, c, "-01003333333333", 41],
   ["keeps its topic when an address loses it", "last", b, "fixturechat:41", "fixturechat", 41],
   [
@@ -568,30 +569,78 @@ it.each([
 );
 
 it.each([
-  ["the configured topic", b, undefined],
-  ["the topic in its address", "fixturechat", "fixturechat:topic:88"],
-] as const)("an alert that leaves another channel uses %s", async (_name, reportTo, nextTo) => {
+  ["the configured topic", b, undefined, 88],
+  ["the topic in its address", "fixturechat", { to: "fixturechat:topic:88" }, undefined],
+] as const)("an alert that leaves another channel uses %s", async (_name, to, next, threadId) => {
   await withCronGatewayState(async (fixture) => {
     fixture.state.deps.cronConfig = {
       failureAlert: { enabled: true, channel: tg, to: b, threadId: 88, accountId: "tg-alerts" },
     };
-    const report = { mode: "announce" as const, channel: tg, to: reportTo, threadId: 77 };
-    const alertTo = (channel: string, to: string) => ({
+    const report = { mode: "announce" as const, channel: tg, to, threadId: 77 };
+    const alertTo = (route: { channel: string; to?: string; threadId?: number }) => ({
       ...report,
-      failureDestination: { mode: "announce" as const, channel, to },
+      failureDestination: { mode: "announce" as const, ...route },
     });
     const input = makeCronJob({
       id: crypto.randomUUID(),
       declarationKey: crypto.randomUUID(),
-      delivery: alertTo("slack", "channel:C123"),
+      delivery: alertTo({ channel: "slack", to: "channel:C123" }),
       failureAlert: { after: 1, accountId: "slack-alerts", threadId: 41 },
     });
     const job = await fixture.cron.add(input);
-    const delivery = nextTo ? alertTo(tg, nextTo) : report;
+    const delivery = next ? alertTo({ channel: tg, ...next }) : report;
     await fixture.cron.add({ ...input, delivery, failureAlert: undefined });
-    expect((await readJob(fixture, job.id))?.failureAlert).toEqual({ after: 1 });
+    const saved = expectDefined(await readJob(fixture, job.id), "saved job");
+    expect(saved.failureAlert).toEqual({ after: 1 });
+    expect(resolveFailureAlert(fixture.state, saved)?.threadId).toBe(threadId);
   });
 });
+
+it("drops the topic of another channel when the new route has no address yet", async () => {
+  await withCronGatewayState(async (fixture) => {
+    const report = { mode: "announce" as const, channel: "slack", to: "channel:C123" };
+    const input = makeCronJob({
+      id: crypto.randomUUID(),
+      declarationKey: crypto.randomUUID(),
+      delivery: report,
+      failureAlert: { after: 1, threadId: 41 },
+    });
+    const job = await fixture.cron.add(input);
+    const route = { mode: "announce" as const, channel: tg, threadId: 88 };
+    const delivery = { ...report, failureDestination: route };
+    await fixture.cron.add({ ...input, delivery, failureAlert: undefined });
+    const saved = expectDefined(await readJob(fixture, job.id), "saved job");
+    expect(saved.failureAlert).toEqual({ after: 1 });
+    expect(resolveFailureAlert(fixture.state, saved)?.threadId).toBe(88);
+  });
+});
+
+it.each([
+  ["channel", { channel: tg }, { threadId: 41 }],
+  ["account", { accountId: "ops" }, { channel: tg, accountId: "news", threadId: 88 }],
+] as const)(
+  "keeps the topic when a carried %s hides the new one",
+  async (_name, carried, route) => {
+    await withCronGatewayState(async (fixture) => {
+      const report = { mode: "announce" as const, channel: tg, to: b, threadId: 77 };
+      const alertTo = (next: { channel?: string; to: string; threadId?: number }) => ({
+        ...report,
+        failureDestination: { mode: "announce" as const, ...next },
+      });
+      const failureAlert = { after: 1, threadId: 41, ...carried };
+      const input = makeCronJob({
+        id: crypto.randomUUID(),
+        declarationKey: crypto.randomUUID(),
+        delivery: alertTo({ channel: tg, to: c }),
+        failureAlert,
+      });
+      const job = await fixture.cron.add(input);
+      const delivery = alertTo({ to: b, ...route });
+      await fixture.cron.add({ ...input, delivery, failureAlert: undefined });
+      expect((await readJob(fixture, job.id))?.failureAlert).toEqual(failureAlert);
+    });
+  },
+);
 
 it.each([
   ["its topic", tg, "-1001", {}],

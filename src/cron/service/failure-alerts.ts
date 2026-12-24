@@ -399,15 +399,15 @@ type AlertRoute = Pick<ResolvedFailureAlert, "channel" | "to">;
 
 const ADDRESS_TOPIC = /:(?:(?:direct-)?topic:)?\d+$/i;
 
-function readNumericChat({ to = "" }: AlertRoute) {
+function readTelegramChat({ channel, to = "" }: AlertRoute) {
   const chat = stripPrefixes(to, ["telegram", "tg", "group"]).replace(ADDRESS_TOPIC, "");
-  return /^-?[1-9]\d*$/.test(chat) ? chat : undefined;
+  return ["telegram", "last"].includes(channel) && /^-?[1-9]\d*$/.test(chat) ? chat : undefined;
 }
 
-/** One chat can have several names, so only channels and numeric IDs prove that it changed. */
+/** One chat can have several names, so only channels and Telegram IDs prove that it changed. */
 function isAnotherChat(before: AlertRoute, after: AlertRoute) {
-  const from = readNumericChat(before);
-  const to = readNumericChat(after);
+  const from = readTelegramChat(before);
+  const to = readTelegramChat(after);
   return (
     (before.channel !== after.channel && before.channel !== "last" && after.channel !== "last") ||
     (from !== undefined && to !== undefined && from !== to)
@@ -432,8 +432,6 @@ export function prepareDeclaredFailureAlert(
     newAlert &&
     oldAlert.mode === "announce" &&
     newAlert.mode === "announce" &&
-    oldAlert.to &&
-    newAlert.to &&
     isAnotherChat(oldAlert, newAlert);
   if (
     !moved &&
@@ -458,7 +456,11 @@ export function prepareDeclaredFailureAlert(
       failureAlert: settled,
     })?.threadId;
     const destination = delivery?.failureDestination;
+    // An account or channel of the carried alert can hide the topic of the new destination.
+    const hidden =
+      destination?.threadId != null && String(ownTopic) !== String(destination.threadId);
     if (
+      !hidden &&
       ((destination && "threadId" in destination) ||
         (resolveCronFailureAlertDefaults(defaults)?.to &&
           ownTopic != null &&
