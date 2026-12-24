@@ -549,9 +549,9 @@ it.each([
       const saved = expectDefined("job" in result ? result.job : undefined, "saved declaration");
       expect(await cron.add(replacement)).toMatchObject({ id: job.id, updated: false });
       expect.soft(resolveOriginDeliveryContext).not.toHaveBeenCalled();
-      const destination = "failureDestination" in delivery ? delivery.failureDestination : {};
-      const alertChat = "to" in destination ? destination.to : b;
-      const expectDirectAlert = async (to: string = alertChat, threadId = expected) => {
+      const newAlert: { mode?: string; to?: string } =
+        "failureDestination" in delivery ? delivery.failureDestination : {};
+      const expectDirectAlert = async (to = newAlert.to ?? b, threadId = expected) => {
         await cron.run(job.id, "force");
         expect(repair).not.toHaveBeenCalled();
         expect(send).toHaveBeenCalledTimes(1);
