@@ -74,6 +74,7 @@ export { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 export { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 export { assertTransactionUsable } from "../infra/sqlite-transaction.js";
 export { writeSqliteUserVersion } from "../infra/sqlite-user-version.js";
+export { assertReleaseTrialSettledForMigration } from "../infra/update-run-activity.js";
 export type {
   SqliteWorkerBackend,
   SqliteWorkerCommand,

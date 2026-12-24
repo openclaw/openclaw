@@ -1,7 +1,8 @@
 import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
-import { resolveGitReleasePrefix } from "./git-release-paths.js";
-import { tryReadJsonObjectSync } from "./json-files.js";
+import { hasErrnoCode } from "./errno.js";
+import { GIT_RELEASE_TRIAL, resolveGitReleasePrefix } from "./git-release-paths.js";
+import { JsonFileReadError, readJsonSync, tryReadJsonObjectSync } from "./json-files.js";
 import {
   inspectUpdateRunDriver,
   sameUpdateRunDriver,
@@ -26,7 +27,10 @@ export function updateRunLastActivity(record: UpdateRunRecord): number {
   );
 }
 
-function matchesUpdateRunId(record: UpdateRunRecord, runId: unknown): boolean {
+export function matchesUpdateRunId(
+  record: Pick<UpdateRunRecord, "runId">,
+  runId: unknown,
+): boolean {
   return record.runId === runId;
 }
 
@@ -62,11 +66,30 @@ export function recordedUpdateRunDrivers(record: UpdateRunRecord): UpdateRunDriv
   ].map(toUpdateRunDriver);
 }
 
+function releaseTrialPath() {
+  return path.join(resolveGitReleasePrefix(), "releases", GIT_RELEASE_TRIAL);
+}
+
+export function assertReleaseTrialSettledForMigration(): void {
+  try {
+    const trial = readJsonSync<{ phase?: string }>(releaseTrialPath());
+    if (trial.phase === "trial" || trial.phase === "restoring") {
+      throw new Error(
+        "Release trial is not settled. Start the Gateway to finish activation or rollback, then retry the database operation.",
+      );
+    }
+  } catch (error) {
+    if (!(error instanceof JsonFileReadError && hasErrnoCode(error.cause, "ENOENT"))) {
+      throw error;
+    }
+  }
+}
+
 export function isPendingUpdateRunActivation(record: UpdateRunRecord): boolean {
   if (record.phase !== "activating" || hasRecordedUpdateRunDriver(record)) {
     return false;
   }
-  const trial = tryReadJsonObjectSync(path.join(resolveGitReleasePrefix(), "releases", ".trial"));
+  const trial = tryReadJsonObjectSync(releaseTrialPath());
   return trial?.phase === "pending" && matchesUpdateRunId(record, trial.runId);
 }
 

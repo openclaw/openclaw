@@ -12,6 +12,7 @@ import {
   migrateSqliteSchemaToStrict,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
+  assertReleaseTrialSettledForMigration,
   getSqliteDatabaseAdmission,
   openNodeSqliteDatabase,
   publishSqliteDatabaseAdmission,
@@ -120,6 +121,7 @@ export function createWorkboardDatabase(
   db: WorkboardSqlConnection;
   close: () => void;
 } {
+  assertReleaseTrialSettledForMigration();
   prepareWorkboardDatabasePath(dbPath);
   const db = openNodeSqliteDatabase(dbPath);
   let selected: EngineConnection | undefined;

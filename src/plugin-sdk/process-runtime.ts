@@ -18,11 +18,12 @@ export function pendingReleaseTrial(signal: AbortSignal) {
     if (active?.phase !== "trial") {
       return undefined;
     }
-    const committed = launcherTrial({ signal }).then((trial) => {
+    const committed = launcherTrial({ signal }).then(async (trial) => {
+      const { matchesUpdateRunId } = await import("../infra/update-run-activity.js");
       if (
-        trial?.runId !== active.runId ||
-        trial.phase !== "committed" ||
-        trial.outcome?.status !== "succeeded"
+        trial?.phase !== "committed" ||
+        trial.outcome?.status !== "succeeded" ||
+        !matchesUpdateRunId(active, trial.runId)
       ) {
         throw new Error("Release trial did not commit; retry after the Gateway restarts.");
       }

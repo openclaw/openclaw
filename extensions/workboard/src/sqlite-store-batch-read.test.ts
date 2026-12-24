@@ -7,7 +7,7 @@ import {
 } from "@openclaw/workboard-contract";
 import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { execution } from "./lifecycle-sync-fixtures.test-support.js";
 import type {
   PersistedWorkboardAttachment,
@@ -612,6 +612,35 @@ describe("Workboard SQLite schema admission", () => {
     expect(
       verified.prepare("SELECT id FROM workboard_schema_migrations ORDER BY id").all(),
     ).toEqual(initialMigrationIds);
+  });
+
+  test("refuses offline database admission before a stopped release trial commits", async () => {
+    const state = tempDirs.make("workboard-offline-trial-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    vi.stubEnv("OPENCLAW_LAUNCHER_IPC", undefined);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const releases = path.join(state, "git-install", "releases");
+    const dbPath = path.join(state, "plugins", "workboard", "workboard.sqlite");
+    fs.mkdirSync(releases, { recursive: true });
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    {
+      using db = new DatabaseSync(dbPath);
+      db.exec(WORKBOARD_SCHEMA_V4);
+      db.exec("INSERT INTO workboard_schema_migrations VALUES ('schema-4', 1)");
+    }
+    const trialFile = path.join(releases, ".trial");
+    const before = fs.readFileSync(dbPath);
+    for (const phase of ["trial", "restoring"]) {
+      fs.writeFileSync(trialFile, JSON.stringify({ v: 2, phase, runId: "test-run" }));
+      expect(() => createWorkboardSqliteKernel(dbPath)).toThrow(/trial/i);
+      expect(fs.readFileSync(dbPath)).toEqual(before);
+    }
+    fs.writeFileSync(trialFile, JSON.stringify({ v: 2, phase: "committed", runId: "test-run" }));
+    await reopen(dbPath);
+    using upgraded = new DatabaseSync(dbPath, { readOnly: true });
+    expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(5);
   });
 
   test("finds version 4 session links after a batched upgrade and reopen", async () => {
