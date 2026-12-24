@@ -159,9 +159,8 @@ export function providersShareAuthScope(
   primaryProvider: string,
   params?: ProviderAuthAliasLookupParams,
 ): boolean {
-  const providerId = normalizeProviderId(provider);
   return (
-    (providerId !== "" && providerId === normalizeProviderId(primaryProvider)) ||
+    normalizeProviderId(provider) === normalizeProviderId(primaryProvider) ||
     resolveProviderIdForAuth(provider, params) === resolveProviderIdForAuth(primaryProvider, params)
   );
 }

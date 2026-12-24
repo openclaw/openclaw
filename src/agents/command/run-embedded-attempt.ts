@@ -354,6 +354,10 @@ async function runCommandAttempts(
         resolveConfiguredAuthProfileId(providerOverride, modelOverride),
     };
   };
+  // The CLI lock and dispatch must use the same account. Auth order alone can
+  // point at a CLI even when the configured primary selects the API, or vice versa.
+  const resolveAuthProfileId = (...candidate: Parameters<typeof resolveAttemptSelection>) =>
+    resolveCommandAuthProfileSelection(resolveAttemptSelection(...candidate))?.id;
   const parentChatCompletion =
     params.opts.trustedInternalHandoff?.kind === "subagent-completion" &&
     params.preserveUserFacingSessionModelState &&
@@ -390,7 +394,7 @@ async function runCommandAttempts(
             model,
             modelOverrideSource: storedModelOverrideSource,
             runtimeOverrideSource: sessionEntryForAttempt?.agentRuntimeOverrideSource,
-            authProfileId: sessionEntryForAttempt?.authProfileOverride,
+            authProfileId: resolveAuthProfileId(provider, model),
             sessionRuntimeOverride: resolveRuntimeOverride(provider),
             pinnedHarnessId,
           }));
@@ -505,8 +509,7 @@ async function runCommandAttempts(
           sessionKey,
           preparation: { kind: "direct" },
           resolveRuntimeOverride,
-          resolveAuthProfileId: (...candidate) =>
-            resolveCommandAuthProfileSelection(resolveAttemptSelection(...candidate))?.id,
+          resolveAuthProfileId,
         },
         behavior: {
           kind: "command-rpc",

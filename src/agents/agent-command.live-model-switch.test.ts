@@ -44,6 +44,7 @@ import {
   withStoredAgentCommandRecoverySession,
 } from "./agent-command.restart-recovery.test-harness.js";
 import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
+import { createClaudeCliBackends } from "./cli-backends.test-support.js";
 import { createCompletionHandoff } from "./command/attempt-execution.announce.test-support.js";
 import { createAcpVisibleTextAccumulator } from "./command/attempt-execution.helpers.js";
 import type { AgentAttemptParams } from "./command/attempt-execution.types.js";
@@ -1512,6 +1513,8 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     "cron",
     "locked",
     "cli",
+    "API over CLI order",
+    "CLI over API order",
     "explicit",
     "disabled",
   ] as const)(
@@ -1523,17 +1526,40 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
           : kind === "cron"
             ? "agent:main:cron:job"
             : "agent:main:group:room";
-      state.resolvePluginMetadataSnapshotMock.mockReturnValue(
-        createPluginMetadataSnapshotFixture({
-          plugins: [{ id: "anthropic", providers: ["anthropic"], cliBackends: ["claude-cli"] }],
-        }),
-      );
-      const selected =
-        kind === "cli"
+      const api = "anthropic:api";
+      const cli = "anthropic:claude-cli";
+      const primaryProfile =
+        kind === "API over CLI order" ? api : kind === "CLI over API order" ? cli : undefined;
+      const snapshot = createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: "anthropic",
+            providers: ["anthropic"],
+            cliBackends: ["claude-cli"],
+            providerAuthAliases: { "claude-cli": "anthropic" },
+          },
+        ],
+      });
+      state.resolvePluginMetadataSnapshotMock.mockReturnValue(snapshot);
+      if (primaryProfile) {
+        vi.spyOn(
+          await import("../plugins/cli-backends.runtime.js"),
+          "resolveRuntimeCliBackends",
+        ).mockImplementation(createClaudeCliBackends);
+        vi.spyOn(
+          await import("../plugins/current-plugin-metadata-snapshot.js"),
+          "getCurrentPluginMetadataSnapshot",
+        ).mockReturnValue(snapshot);
+      }
+      const selected = primaryProfile
+        ? { provider: "anthropic", model: "claude" }
+        : kind === "cli"
           ? { provider: "claude-cli", model: "claude" }
           : { provider: "openai", model: "gpt-5.4" };
       const namedBackup = kind === "announce";
-      const fallbacks = [namedBackup ? "anthropic/claude@anthropic:backup" : "anthropic/claude"];
+      const fallbacks = primaryProfile
+        ? ["openai/gpt-5.4"]
+        : [namedBackup ? "anthropic/claude@anthropic:backup" : "anthropic/claude"];
       const route = vi.spyOn(
         await import("./embedded-agent-runner/run-entry-runtime.js"),
         "resolveRunEntryCandidateRoute",
@@ -1545,13 +1571,27 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         },
       };
       const cfg = {
+        ...(primaryProfile
+          ? {
+              auth: {
+                profiles: {
+                  [api]: { provider: "anthropic", mode: "api_key" as const },
+                  [cli]: { provider: "claude-cli", mode: "oauth" as const },
+                },
+                order: { anthropic: [primaryProfile === api ? cli : api] },
+              },
+            }
+          : {}),
         agents: {
           defaults: {
             models: {
               ...state.defaultRuntimeConfig.agents.defaults.models,
               "claude-cli/claude": {},
             },
-            model: { primary: "anthropic/claude", fallbacks },
+            model: {
+              primary: primaryProfile ? `anthropic/claude@${primaryProfile}` : "anthropic/claude",
+              fallbacks,
+            },
           },
         },
       };
@@ -1592,7 +1632,8 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         };
         handoff.internalEvents = undefined;
       }
-      const eligible = kind === "announce" || kind === "settle";
+      const eligible = kind === "announce" || kind === "settle" || primaryProfile === api;
+      const expectFailure = kind === "disabled" || primaryProfile === cli;
       const runId = `completion-${kind}`;
       const trustedInternalHandoff =
         kind === "untrusted" ? undefined : handoff.trustedInternalHandoff;
@@ -1625,7 +1666,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         ) {
           verifiedRoutes.push(`${providerOverride}/${modelOverride}`);
         }
-        if ((eligible || kind === "disabled") && providerOverride === selected.provider) {
+        if ((eligible || expectFailure) && providerOverride === selected.provider) {
           throw new FailoverError("Sign in again.", { ...selected, reason: "auth", status: 401 });
         }
         return makeSuccessResult(providerOverride, modelOverride);
@@ -1657,11 +1698,17 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         defaultRuntime,
         undefined,
       );
+      if (primaryProfile) {
+        expect(mockCallArg(state.runAgentAttemptMock, 0)).toMatchObject({
+          configuredAuthProfileId: primaryProfile,
+          route: { kind: primaryProfile === cli ? "cli" : "embedded" },
+        });
+      }
       expect(state.runWithModelFallbackMock.mock.calls[0]?.[0]).toMatchObject({
         ...selected,
-        fallbacksOverride: eligible ? fallbacks : [],
+        fallbacksOverride: primaryProfile === api ? undefined : eligible ? fallbacks : [],
       });
-      if (kind === "disabled") {
+      if (expectFailure) {
         expect(result?.meta).toMatchObject({ stopReason: "error", providerStarted: false });
         expect(result?.payloads).toEqual([
           expect.objectContaining({ text: "OpenClaw couldn’t finish this reply.", isError: true }),
@@ -1672,7 +1719,11 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       expect(state.runAgentAttemptMock).toHaveBeenCalledTimes(eligible ? 2 : 1);
       if (eligible) {
         expect(state.deliverAgentCommandResultMock).toHaveBeenCalledOnce();
-        expect(verifiedRoutes).toEqual(["openai/gpt-5.4", "anthropic/claude"]);
+        expect(verifiedRoutes).toEqual(
+          primaryProfile
+            ? ["anthropic/claude", "openai/gpt-5.4"]
+            : ["openai/gpt-5.4", "anthropic/claude"],
+        );
         if (namedBackup) {
           expect(route).toHaveBeenCalledWith(
             expect.objectContaining({ provider: "openai", authProfileId: "openai:work" }),
