@@ -180,7 +180,9 @@ export function renderPluginDetailShell(props: {
           </aside>
         ) : undefined}
         {installed() ? (
-          <div style={{ display: "grid", gap: "var(--space-7)", "min-width": "0" }}>
+          <div
+            style={{ display: "grid", "grid-column": "1", gap: "var(--space-7)", "min-width": "0" }}
+          >
             {props.footer}
             {readme()}
           </div>

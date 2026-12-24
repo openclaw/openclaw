@@ -946,6 +946,8 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
           }
         };
         await frame("pending");
+        const summary = page.locator(".plugin-catalog-detail__summary");
+        const initialSummary = await summary.boundingBox();
         let loading = before;
         if (sidebar) {
           expect(await page.locator(".plugin-catalog-detail__sidebar").count()).toBe(0);
@@ -976,6 +978,10 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         }
         expect(loading).toEqual(before);
         expect(after).toEqual(before);
+        const finalSummary = await summary.boundingBox();
+        expect(initialSummary?.x).toBe(finalSummary?.x);
+        expect(initialSummary?.width).toBe(finalSummary?.width);
+        expect(initialSummary?.y).toBeGreaterThan(before!.y + before!.height);
         expect((await readme.boundingBox())?.y).toBeGreaterThan(before!.y + before!.height);
       } finally {
         await context.close();
