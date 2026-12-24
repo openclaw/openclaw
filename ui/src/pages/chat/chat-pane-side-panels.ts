@@ -1,19 +1,13 @@
-import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
-import type { PendingChatCreateDraft } from "../../app/chat-submissions.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import { shellViewport } from "../../app/shell-viewport.ts";
-import { t } from "../../i18n/index.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
-import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
-import { generateUUID } from "../../lib/uuid.ts";
-import type { CreationComposer } from "../new-session/creation-composer.ts";
 import { chatBranchConversationIdentity, loadChatBranches } from "./chat-history-branches.ts";
 import type { ChatMobileHost, MobileHostDestination } from "./chat-mobile-host.ts";
 import { createChatPaneRails } from "./chat-pane-rails.ts";
-import type { PendingSplitPane, SplitPaneRestore } from "./chat-pane-shared.ts";
 import { presentMobileSidebarLayout } from "./chat-pane-sidebar-layout.ts";
 import { ChatPaneStateOwner } from "./chat-pane-state-owner.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -31,36 +25,6 @@ import {
   SIDEBAR_NARROW_BREAKPOINT_PX,
   sidebarMainPanel,
 } from "./sidebar-layout.ts";
-import { buildLocalUserMessage } from "./user-message-content.ts";
-
-type SideChatFork = {
-  state: ChatPageHost;
-  parentSessionKey: string;
-  agentId: string;
-  current: () => boolean;
-};
-
-type SideChatDraftTools = typeof import("./side-chat-draft.ts");
-type SideChatInput = import("./side-chat-draft.ts").SideChatInput;
-type SideChatTurn = import("./side-chat-draft.ts").SideChatTurn;
-
-type PendingSideChat = {
-  key: string;
-  drafting: boolean;
-  restoreDraft?: () => void;
-  rejectedInput?: () => SplitPaneRestore | undefined;
-  open: (draft: string, restore?: SplitPaneRestore) => void;
-  fail: () => void;
-};
-
-function pendingPaneHasFocus(sessionKey: string): boolean {
-  const focused = document.activeElement;
-  if (!focused || focused === document.body) {
-    return true;
-  }
-  const pending = focused.closest("openclaw-pending-session-create");
-  return pending !== null && "sessionKey" in pending && pending.sessionKey === sessionKey;
-}
 
 export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   sidebarRegionElement: HTMLElement | null = null;
@@ -543,22 +507,15 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     this.commitSidebarLayout(nextLayout, { dashboardPresentation: "personal" });
   }
 
-  private sideForkPending = false;
-  private sideChatDraftKey: string | undefined;
+  private sideChatLoading = false;
 
   protected async openSessionCompanion(
     state: ChatPageHost,
     question: string,
     draft = "",
   ): Promise<boolean> {
-    if (this.sideForkPending || !this.onPaneSessionChange || this.state !== state) {
+    if (this.sideChatLoading || !this.onPaneSessionChange || this.state !== state) {
       return false;
-    }
-    const openDraft =
-      this.sideChatDraftKey && this.context.chatSubmissions.readCreateFor(this.sideChatDraftKey);
-    if (!question && !draft && openDraft && openDraft.draft) {
-      openDraft.draft.focus.current?.();
-      return true;
     }
     const parentSessionKey = state.sessionKey;
     const client = state.client;
@@ -569,262 +526,34 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       state.client === client &&
       state.sessionKey === parentSessionKey &&
       resolveChatAgentId(state) === agentId;
-    const fork: SideChatFork = { state, parentSessionKey, agentId, current };
-    const incognito = isIncognitoSessionKey(parentSessionKey);
-    const key = incognito ? undefined : `agent:${agentId}:dashboard:${generateUUID()}`;
-    if (key && !question && !draft) {
-      this.sideForkPending = true;
-      const tools = await import("./side-chat-draft.ts").finally(() => {
-        this.sideForkPending = false;
-      });
-      if (!current()) {
-        return false;
-      }
-      const pendingPane = this.openPendingSideChat(key, null, fork, tools);
-      if (pendingPane?.drafting) {
-        return true;
-      }
-      return this.createSideChat(fork, key, pendingPane, "", undefined, draft);
-    }
-    const pendingPane = key ? this.openPendingSideChat(key, question) : undefined;
-    return this.createSideChat(fork, key, pendingPane, question, undefined, draft);
-  }
-
-  private async createSideChat(
-    fork: SideChatFork,
-    key: string | undefined,
-    pendingPane: PendingSideChat | undefined,
-    question: string,
-    turn: SideChatTurn | undefined,
-    draft: string,
-  ): Promise<boolean> {
-    const { state, parentSessionKey, agentId, current } = fork;
-    const fromDraft = pendingPane?.restoreDraft !== undefined;
-    const row = current()
-      ? selectedChatSessionRow(state)
-      : state.sessionsResult?.sessions.find((candidate) => candidate.key === parentSessionKey);
-    const parentRunning = row?.hasActiveRun || (current() && Boolean(state.chatRunId));
-    const incognito = isIncognitoSessionKey(parentSessionKey);
-    this.sideForkPending = true;
+    this.sideChatLoading = true;
     try {
-      const created = await state.sessions.createResult({
-        agentId,
-        parentSessionKey,
-        fork: true,
-        surface: "side-chat",
-        ...(key && pendingPane ? { key } : {}),
-        ...(parentRunning ? { forkFrom: "last-completed" as const } : {}),
-        ...(incognito ? { incognito: true } : {}),
-        ...((turn?.message ?? question) ? { message: turn?.message ?? question } : {}),
-        ...(turn?.mentions.length ? { mentions: turn.mentions } : {}),
-        ...(turn?.attachments?.length ? { attachments: turn.attachments } : {}),
-      });
-      const rejected = created?.initialRun.status === "rejected" ? created.initialRun : undefined;
-      const restore = rejected ? pendingPane?.rejectedInput?.() : undefined;
-      if (pendingPane) {
-        if (!created) {
-          const error = state.sessionsError ?? t("newSession.createFailed");
-          if (fromDraft) {
-            pendingPane.restoreDraft?.();
-            showToast({ severity: "error", message: error });
-            return false;
-          }
-          pendingPane.fail();
-          if (current()) {
-            showToast({ severity: "error", message: error });
-          }
-          return false;
-        }
-        if (areUiSessionKeysEquivalent(created.key, pendingPane.key)) {
-          pendingPane.open(rejected ? question : draft, restore);
-          if (rejected) {
-            showToast({ severity: "error", message: rejected.error });
-          }
-          return true;
-        }
-        pendingPane.fail();
-      }
-      if (!current()) {
-        return created?.initialRun.status === "started";
-      }
-      if (!created) {
-        throw new Error(state.sessionsError ?? t("newSession.createFailed"));
-      }
-      const opened = this.onPaneSessionChange?.(this.paneId, created.key, {
-        splitRight: { draft: rejected ? question : draft, ...(restore ? { restore } : {}) },
-      });
-      if (rejected) {
-        showToast({ severity: "error", message: rejected.error });
-      }
-      return opened !== false || created.initialRun.status === "started";
+      const { openSideChat } = await retryControlUiImport(() => import("./side-chat.runtime.ts"));
+      this.sideChatLoading = false;
+      return (
+        current() &&
+        (await openSideChat(
+          {
+            owner: this,
+            context: this.context,
+            state,
+            parentSessionKey,
+            agentId,
+            current,
+            split: (key, options) => this.onPaneSessionChange?.(this.paneId, key, options),
+          },
+          question,
+          draft,
+        ))
+      );
     } catch (error) {
-      if (fromDraft) {
-        pendingPane?.restoreDraft?.();
-        showToast({ severity: "error", message: formatUiError(error) });
-        return false;
-      }
-      pendingPane?.fail();
       if (current()) {
         showToast({ severity: "error", message: formatUiError(error) });
       }
       return false;
     } finally {
-      this.sideForkPending = false;
+      this.sideChatLoading = false;
     }
-  }
-
-  private openPendingSideChat(
-    key: string,
-    question: string | null,
-    fork?: SideChatFork,
-    tools?: SideChatDraftTools,
-  ): PendingSideChat | undefined {
-    const submissions = this.context.chatSubmissions;
-    const scope = gatewayPresentationScope(this.context.gateway);
-    const creation = { sessionKey: key, admitted: false };
-    const canDisplay = () => gatewayPresentationScope(this.context.gateway) === scope;
-    const displayName = t("chat.sidePanel.companion");
-    const starting = (message: ReturnType<typeof buildLocalUserMessage>) => ({
-      creation,
-      message,
-      displayName,
-      canDisplay,
-    });
-    let composer: CreationComposer | undefined;
-    let sent: SideChatInput | undefined;
-    const pendingSideChat: PendingSideChat = {
-      key,
-      drafting: false,
-      open: () => {},
-      fail: () => {},
-    };
-    const draft: PendingChatCreateDraft = {
-      focus: {},
-      close: () => {
-        if (!pendingSideChat.drafting) {
-          return;
-        }
-        pendingSideChat.drafting = false;
-        pane?.close();
-        handle.clear();
-        composer?.dispose();
-      },
-    };
-    const drafting = () =>
-      composer && {
-        creation,
-        message: null,
-        displayName,
-        canDisplay,
-        composer,
-        draft,
-      };
-    const send = () => {
-      const pending = pendingSideChat;
-      if (!pending.drafting || !fork || !tools || !composer) {
-        return;
-      }
-      const input = tools.takeSideChatInput(composer);
-      if (!input) {
-        return;
-      }
-      if (this.sideForkPending) {
-        tools.restoreSideChatInput(composer, input);
-        return;
-      }
-      let turn: SideChatTurn;
-      try {
-        turn = tools.prepareSideChatTurn(this.context, input);
-      } catch (error) {
-        tools.restoreSideChatInput(composer, input);
-        showToast({ severity: "error", message: formatUiError(error) });
-        return;
-      }
-      pending.drafting = false;
-      sent = input;
-      handle.update(starting(turn.preview));
-      void this.createSideChat(fork, key, pending, input.text, turn, "");
-    };
-    if (question === null && fork && tools) {
-      composer = tools.createSideChatComposer(
-        this.context,
-        fork.agentId,
-        fork.state.assistantName,
-        () => queueMicrotask(send),
-      );
-    }
-    const handle = submissions.beginBackgroundCreate(
-      drafting() ??
-        starting(
-          question
-            ? buildLocalUserMessage({ text: question, createdAt: Date.now() }, "available")
-            : null,
-        ),
-    );
-    let pane: PendingSplitPane | undefined;
-    const opened = this.onPaneSessionChange?.(this.paneId, key, {
-      splitRight: { draft: "", pending: (next) => (pane = next) },
-    });
-    if (!opened || !pane) {
-      handle.clear();
-      composer?.dispose();
-      return undefined;
-    }
-    const settled = pane;
-    if (composer && !settled.visible) {
-      composer.dispose();
-      composer = undefined;
-      handle.update(starting(null));
-    }
-    if (composer) {
-      this.sideChatDraftKey = key;
-    }
-    const finish = () => {
-      if (sent) {
-        tools?.releaseSideChatInput(sent);
-        sent = undefined;
-      }
-      composer?.dispose();
-    };
-    pendingSideChat.drafting = composer !== undefined;
-    pendingSideChat.restoreDraft = composer
-      ? () => {
-          const input = sent;
-          sent = undefined;
-          if (!composer || !settled.isOpen()) {
-            handle.clear();
-            if (input) {
-              tools?.releaseSideChatInput(input);
-            }
-            composer?.dispose();
-            return;
-          }
-          pendingSideChat.drafting = true;
-          if (input) {
-            tools?.restoreSideChatInput(composer, input);
-          }
-          const entry = drafting();
-          if (entry) {
-            handle.update(entry);
-          }
-        }
-      : undefined;
-    pendingSideChat.rejectedInput = () =>
-      sent && tools
-        ? { attachments: tools.cloneSideChatInputAttachments(sent), mentions: sent.mentions }
-        : undefined;
-    pendingSideChat.open = (draftText: string, restore?: SplitPaneRestore) => {
-      creation.admitted = true;
-      settled.open(draftText, composer !== undefined && pendingPaneHasFocus(key), restore);
-      handle.clear();
-      finish();
-    };
-    pendingSideChat.fail = () => {
-      handle.clear();
-      finish();
-      settled.close();
-    };
-    return pendingSideChat;
   }
 
   protected showSubagents(subagentKey: string | null, focus = false): void {

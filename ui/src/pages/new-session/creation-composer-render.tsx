@@ -3,6 +3,7 @@ import { createFooterControlRef } from "../../app/shell-layout-traits-solid.tsx"
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
+import { focusComposerInput } from "../../lib/composer-input.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { resolveChatAttachmentLimits } from "../chat/components/chat-attachment-admission.ts";
@@ -38,6 +39,13 @@ export function CreationComposer(props: {
           const signal = reads.readSignal;
           const paneId = "creation-" + composer.id;
           composer.releasePresentation = () => resetChatComposerState(paneId);
+          composer.focusInput = () => {
+            const textarea = getChatComposerState(paneId).composerTextarea;
+            if (textarea?.isConnected) {
+              focusComposerInput(textarea, { preventScroll: true });
+            }
+          };
+          const mentionDirectory = composer.mentionDirectory?.();
           composer.flushInput = () => {
             const textarea = getChatComposerState(paneId).composerTextarea;
             if (textarea?.isConnected && textarea.value !== composer.message) {
@@ -48,7 +56,9 @@ export function CreationComposer(props: {
             paneId,
             sessionKey: paneId,
             currentAgentId: composer.agentId,
-            connected: false,
+            connected:
+              (composer.acceptsCommands || mentionDirectory !== undefined) &&
+              context.gateway.snapshot.phase === "connected",
             sessionAdmitted: false,
             canCompose: true,
             canSend: true,
@@ -63,6 +73,7 @@ export function CreationComposer(props: {
             mentions: composer.mentions,
             getMentions: () => composer.mentions,
             mentionsUnsupported: composer.incognito,
+            ...(mentionDirectory ? { mentionDirectory } : {}),
             incognito: composer.incognito,
             modelCatalog: [],
             modelSwitching: false,

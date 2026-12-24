@@ -1,0 +1,386 @@
+import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
+import type { PendingChatCreateDraft } from "../../app/chat-submissions.ts";
+import type { ApplicationContext } from "../../app/context.ts";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
+import { t } from "../../i18n/index.ts";
+import { formatUiError } from "../../lib/format-error.ts";
+import type { SessionCreateParams } from "../../lib/sessions/create.ts";
+import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import { showToast } from "../../lib/toast.ts";
+import { generateUUID } from "../../lib/uuid.ts";
+import { CreationComposer } from "../new-session/creation-composer.ts";
+import { resolveNewSessionMentionDirectory } from "../new-session/mention-directory.ts";
+import { buildChatApiAttachments } from "./attachment-api.ts";
+import {
+  cloneChatAttachmentsForIndependentOwner,
+  releaseChatAttachmentPayloads,
+} from "./attachment-payload-store.ts";
+import type {
+  PaneSessionChangeOptions,
+  PendingSplitPane,
+  SplitPaneRestore,
+} from "./chat-pane-shared.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
+import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
+import { foldPastedTextAttachments } from "./pasted-text-card.ts";
+import { buildLocalUserMessage } from "./user-message-content.ts";
+
+type SideChatInput = CreationComposer["inputs"][number];
+
+type SideChatTurn = {
+  message: string;
+  mentions: NonNullable<SessionCreateParams["mentions"]>;
+  attachments: SessionCreateParams["attachments"];
+};
+
+type PendingSideChat = {
+  key: string;
+  handoff?: (rejected: boolean) => { draft: string; restore: SplitPaneRestore } | undefined;
+  open: (draft: string, restore?: SplitPaneRestore) => void;
+  fail: (error?: string) => boolean;
+};
+
+export type SideChatHost = {
+  owner: object;
+  context: ApplicationContext;
+  state: ChatPageHost;
+  parentSessionKey: string;
+  agentId: string;
+  current: () => boolean;
+  split: (sessionKey: string, options: PaneSessionChangeOptions) => boolean | void;
+};
+
+type DraftOptions = {
+  key: string;
+  busy: () => boolean;
+  create: (pane: PendingSideChat, question: string, turn: SideChatTurn | undefined) => void;
+};
+
+const COMMAND = /^[!/]/u;
+const openDrafts = new WeakMap<object, string>();
+const forking = new WeakSet<object>();
+
+function prepareTurn(context: ApplicationContext, input: SideChatInput): SideChatTurn {
+  const body = foldPastedTextAttachments(input.text, input.attachments);
+  const attachments = body.attachments.filter((item) => !item.selectionAnnotation);
+  const rejection = attachmentBatchRejection(attachments, context.gateway.snapshot.hello?.policy);
+  if (rejection !== undefined) {
+    throw new Error(rejection);
+  }
+  return {
+    message: body.text,
+    mentions: (input.mentions ?? []).map(({ profileId, start, end, access }) => ({
+      profileId,
+      start,
+      end,
+      access,
+    })),
+    attachments: attachments.length ? buildChatApiAttachments(attachments) : undefined,
+  };
+}
+
+function restoreInput(composer: CreationComposer, input: SideChatInput): void {
+  composer.setMessage(input.text, input.mentions);
+  composer.attachmentDraft.replace(input.attachments);
+}
+
+function captureFocusIntent(): () => boolean {
+  const from = document.activeElement;
+  const value =
+    from instanceof HTMLTextAreaElement || from instanceof HTMLInputElement ? from.value : null;
+  return () => {
+    const active = document.activeElement;
+    if (!active || active === document.body) {
+      return true;
+    }
+    return (
+      active === from &&
+      (value === null ||
+        ((active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) &&
+          active.value === value))
+    );
+  };
+}
+
+function pendingPaneHasFocus(sessionKey: string): boolean {
+  const focused = document.activeElement;
+  if (!focused || focused === document.body) {
+    return true;
+  }
+  const pending = focused.closest("openclaw-pending-session-create");
+  return pending !== null && "sessionKey" in pending && pending.sessionKey === sessionKey;
+}
+
+function openDraft(host: SideChatHost, options: DraftOptions): boolean {
+  const { context } = host;
+  const { key } = options;
+  const openKey = openDrafts.get(host.owner);
+  const open = openKey ? context.chatSubmissions.readCreateFor(openKey)?.draft : undefined;
+  if (open) {
+    open.focus.current?.();
+    return true;
+  }
+  const owns = captureFocusIntent();
+  const scope = gatewayPresentationScope(context.gateway);
+  const creation = { sessionKey: key, admitted: false };
+  const canDisplay = () => gatewayPresentationScope(context.gateway) === scope;
+  const displayName = t("chat.sidePanel.companion");
+  let drafting = false;
+  let sent: { input: SideChatInput; command: boolean } | undefined;
+  let pane: PendingSplitPane | undefined;
+  const composer = new CreationComposer(context, host.agentId, false, () => queueMicrotask(send));
+  composer.assistantName = host.state.assistantName;
+  composer.acceptsCommands = true;
+  composer.mentionDirectory = () =>
+    resolveNewSessionMentionDirectory({ context, agentId: host.agentId, draftOwnerKey: key });
+  const draft: PendingChatCreateDraft = {
+    focus: { mount: owns },
+    close: () => {
+      if (!drafting) {
+        return;
+      }
+      drafting = false;
+      pane?.close();
+      handle.clear();
+      composer.dispose();
+    },
+  };
+  const draftEntry = () => ({ creation, message: null, displayName, canDisplay, composer, draft });
+  const handle = context.chatSubmissions.beginBackgroundCreate(draftEntry());
+  const release = () => {
+    if (sent) {
+      releaseChatAttachmentPayloads(sent.input.attachments);
+      sent = undefined;
+    }
+    composer.dispose();
+  };
+  const pending: PendingSideChat = {
+    key,
+    handoff: (rejected) =>
+      sent && (sent.command || rejected)
+        ? {
+            draft: sent.input.text,
+            restore: {
+              attachments: cloneChatAttachmentsForIndependentOwner(sent.input.attachments),
+              ...(sent.input.mentions?.length ? { mentions: sent.input.mentions } : {}),
+              ...(sent.command && !rejected ? { send: true } : {}),
+            },
+          }
+        : undefined,
+    open: (draftText, restore) => {
+      creation.admitted = true;
+      pane?.open(draftText, pendingPaneHasFocus(key), restore);
+      handle.clear();
+      release();
+    },
+    fail: (error) => {
+      const input = sent?.input;
+      if (error === undefined || !input || !pane?.isOpen()) {
+        handle.clear();
+        release();
+        pane?.close();
+        return false;
+      }
+      sent = undefined;
+      drafting = true;
+      restoreInput(composer, input);
+      handle.update(draftEntry());
+      showToast({ severity: "error", message: error });
+      return true;
+    },
+  };
+  function send() {
+    const input = drafting ? composer.inputs[0] : undefined;
+    if (!input) {
+      return;
+    }
+    composer.inputs = [];
+    if (options.busy()) {
+      restoreInput(composer, input);
+      return;
+    }
+    const command = COMMAND.test(input.text.trim());
+    let turn: SideChatTurn | undefined;
+    try {
+      turn = command ? undefined : prepareTurn(context, input);
+    } catch (error) {
+      restoreInput(composer, input);
+      showToast({ severity: "error", message: formatUiError(error) });
+      return;
+    }
+    drafting = false;
+    sent = { input, command };
+    handle.update({
+      creation,
+      displayName,
+      canDisplay,
+      message: buildLocalUserMessage(
+        {
+          text: input.text,
+          mentions: input.mentions,
+          attachments: input.attachments,
+          createdAt: input.createdAt,
+        },
+        "available",
+      ),
+    });
+    options.create(pending, command ? "" : input.text, turn);
+  }
+  if (!host.split(key, { splitRight: { draft: "", pending: (next) => (pane = next) } }) || !pane) {
+    handle.clear();
+    composer.dispose();
+    return false;
+  }
+  if (!pane.visible) {
+    composer.dispose();
+    handle.update({ creation, displayName, canDisplay, message: null });
+    const opened = pane;
+    options.create(
+      {
+        key,
+        open: (draftText, restore) => {
+          creation.admitted = true;
+          opened.open(draftText, undefined, restore);
+          handle.clear();
+        },
+        fail: () => {
+          handle.clear();
+          opened.close();
+          return false;
+        },
+      },
+      "",
+      undefined,
+    );
+    return true;
+  }
+  drafting = true;
+  openDrafts.set(host.owner, key);
+  return true;
+}
+
+function openPending(
+  host: SideChatHost,
+  key: string,
+  question: string,
+): PendingSideChat | undefined {
+  const { context } = host;
+  const scope = gatewayPresentationScope(context.gateway);
+  const creation = { sessionKey: key, admitted: false };
+  const handle = context.chatSubmissions.beginBackgroundCreate({
+    creation,
+    message: question
+      ? buildLocalUserMessage({ text: question, createdAt: Date.now() }, "available")
+      : null,
+    displayName: t("chat.sidePanel.companion"),
+    canDisplay: () => gatewayPresentationScope(context.gateway) === scope,
+  });
+  let pane: PendingSplitPane | undefined;
+  if (!host.split(key, { splitRight: { draft: "", pending: (next) => (pane = next) } }) || !pane) {
+    handle.clear();
+    return undefined;
+  }
+  const settled = pane;
+  return {
+    key,
+    open: (draft, restore) => {
+      creation.admitted = true;
+      settled.open(draft, undefined, restore);
+      handle.clear();
+    },
+    fail: () => {
+      handle.clear();
+      settled.close();
+      return false;
+    },
+  };
+}
+
+async function create(
+  host: SideChatHost,
+  key: string | undefined,
+  pendingPane: PendingSideChat | undefined,
+  question: string,
+  turn: SideChatTurn | undefined,
+  draft: string,
+): Promise<boolean> {
+  const { state, parentSessionKey, agentId, current } = host;
+  const row = current()
+    ? selectedChatSessionRow(state)
+    : state.sessionsResult?.sessions.find((candidate) => candidate.key === parentSessionKey);
+  const fail = (error: string) => {
+    if (!pendingPane?.fail(error) && current()) {
+      showToast({ severity: "error", message: error });
+    }
+    return false;
+  };
+  const message = turn?.message ?? question;
+  forking.add(host.owner);
+  try {
+    const created = await state.sessions.createResult({
+      agentId,
+      parentSessionKey,
+      fork: true,
+      surface: "side-chat",
+      ...(key && pendingPane ? { key } : {}),
+      ...(row?.hasActiveRun || (current() && state.chatRunId)
+        ? { forkFrom: "last-completed" as const }
+        : {}),
+      ...(isIncognitoSessionKey(parentSessionKey) ? { incognito: true } : {}),
+      ...(message ? { message } : {}),
+      ...(turn?.mentions.length ? { mentions: turn.mentions } : {}),
+      ...(turn?.attachments?.length ? { attachments: turn.attachments } : {}),
+    });
+    if (!created) {
+      return fail(state.sessionsError ?? t("newSession.createFailed"));
+    }
+    const rejected = created.initialRun.status === "rejected" ? created.initialRun : undefined;
+    const handoff = pendingPane?.handoff?.(rejected !== undefined);
+    const nextDraft = handoff?.draft ?? (rejected ? question : draft);
+    let opened: boolean | void = true;
+    if (pendingPane && areUiSessionKeysEquivalent(created.key, pendingPane.key)) {
+      pendingPane.open(nextDraft, handoff?.restore);
+    } else {
+      pendingPane?.fail();
+      if (!current()) {
+        return created.initialRun.status === "started";
+      }
+      opened = host.split(created.key, {
+        splitRight: { draft: nextDraft, ...(handoff ? { restore: handoff.restore } : {}) },
+      });
+    }
+    if (rejected) {
+      showToast({ severity: "error", message: rejected.error });
+    }
+    return opened !== false || created.initialRun.status === "started";
+  } catch (error) {
+    return fail(formatUiError(error));
+  } finally {
+    forking.delete(host.owner);
+  }
+}
+
+export function openSideChat(
+  host: SideChatHost,
+  question: string,
+  draft: string,
+): Promise<boolean> {
+  if (forking.has(host.owner)) {
+    return Promise.resolve(false);
+  }
+  const key = isIncognitoSessionKey(host.parentSessionKey)
+    ? undefined
+    : `agent:${host.agentId}:dashboard:${generateUUID()}`;
+  if (key && !question && !draft) {
+    return Promise.resolve(
+      openDraft(host, {
+        key,
+        busy: () => forking.has(host.owner),
+        create: (pane, text, turn) => void create(host, key, pane, text, turn, ""),
+      }),
+    );
+  }
+  const pendingPane = key ? openPending(host, key, question) : undefined;
+  return create(host, key, pendingPane, question, undefined, draft);
+}

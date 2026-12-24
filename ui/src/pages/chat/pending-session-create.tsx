@@ -7,7 +7,6 @@ import { ImageLightboxItemView } from "../../components/image-lightbox.tsx";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
-import { focusComposerInput } from "../../lib/composer-input.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
 import { isSessionTitlePending, resolveSessionDisplayName } from "../../lib/session-display.ts";
@@ -62,20 +61,19 @@ function PendingSessionCreateContent(
     setImageRevision((value) => value + 1);
   };
   const closeImage = () => openImage(null);
-  let root: HTMLElement | undefined;
-  const focusDraft = () => {
-    const textarea = root?.querySelector<HTMLTextAreaElement>(".chat-footer textarea");
-    if (textarea) {
-      focusComposerInput(textarea, { preventScroll: true });
-    }
-  };
+  const focusDraft = () =>
+    context.chatSubmissions.readCreateComposer(props.sessionKey)?.focusInput?.();
   onSettled(() => {
     const stopGateway = context.gateway.subscribe(closeImage);
     const stopCreate = context.chatSubmissions.subscribeCreate(closeImage);
     const draft = context.chatSubmissions.readCreateFor(props.sessionKey)?.draft;
     if (draft) {
       draft.focus.current = focusDraft;
-      requestAnimationFrame(focusDraft);
+      requestAnimationFrame(() => {
+        if (draft.focus.mount()) {
+          focusDraft();
+        }
+      });
     }
     return () => {
       stopGateway();
@@ -261,7 +259,7 @@ function PendingSessionCreateContent(
   const questions = createComposerQuestions(composerId, () => view().composer);
   return (
     <>
-      <div class="sidebar-region" ref={(element) => (root = element)}>
+      <div class="sidebar-region">
         <div class="sidebar-region__header">
           {}
           <Show when={props.mergedChrome} fallback={<ChatPaneHeader {...view().header} />}>

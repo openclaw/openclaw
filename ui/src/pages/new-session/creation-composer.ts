@@ -16,6 +16,7 @@ import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { releaseChatAttachmentPayloads } from "../chat/attachment-payload-store.ts";
+import type { HumanMentionDirectory } from "../chat/components/chat-composer-mention-menu-state.ts";
 import { NewSessionAttachmentDraft } from "./attachment-draft.ts";
 
 registerNewSessionRuntimeEnglish();
@@ -70,7 +71,10 @@ export class CreationComposer {
   error: string | null = null;
   setupStatus?: { message: string; check?: { label: string; read: () => void } };
   recovery: { error: string; label: string; pending: boolean; retry: () => void } | undefined;
+  acceptsCommands = false;
+  mentionDirectory: (() => HumanMentionDirectory | undefined) | undefined;
   flushInput: (() => void) | undefined;
+  focusInput: (() => void) | undefined;
   releasePresentation: (() => void) | undefined;
   private readonly listeners = createChangeListeners();
   private readonly invalidations = new Set<() => void>();
@@ -176,7 +180,7 @@ export class CreationComposer {
     if (!submitted.text && !this.attachmentDraft.attachments.length) {
       return false;
     }
-    if (/^[!/]/u.test(submitted.text)) {
+    if (!this.acceptsCommands && /^[!/]/u.test(submitted.text)) {
       this.error = t("newSession.followUpCommandsUnavailable");
     } else if (this.inputs.length >= MAX_STORED_QUEUE_ITEMS) {
       this.error = t("chat.queue.full");
@@ -266,6 +270,7 @@ export class CreationComposer {
     this.mentions = [];
     this.attachmentDraft.attachments = [];
     this.flushInput = undefined;
+    this.focusInput = undefined;
     this.releasePresentation?.();
     this.releasePresentation = undefined;
     return transfer;
@@ -296,6 +301,7 @@ export class CreationComposer {
       return;
     }
     this.flushInput = undefined;
+    this.focusInput = undefined;
     this.releasePresentation?.();
     this.releasePresentation = undefined;
     this.attachmentDraft.reset();

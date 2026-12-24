@@ -38,7 +38,7 @@ export function retireInitialChatSubmission(submission: RetainedInitialSubmissio
 
 export type PendingChatCreateDraft = Readonly<{
   close: () => void;
-  focus: { current?: () => void };
+  focus: { current?: () => void; mount: () => boolean };
 }>;
 
 type PendingChatCreate = Readonly<{
