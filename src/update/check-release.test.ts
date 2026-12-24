@@ -11,7 +11,6 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
-import { useHistoricalFetchOrders } from "../test-utils/historical-fetch-orders.test-helpers.js";
 import { createWebFetchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
 import { checkRelease } from "./check-release.js";
 
@@ -109,7 +108,6 @@ it.each(["read-only", "include"])(
   "keeps the current release serving until the %s config preserves the verified fetch slot",
   async (source) => {
     vi.stubEnv("OPENCLAW_CONFIG_READONLY", source === "read-only" ? "1" : undefined);
-    useHistoricalFetchOrders({ reader: 50 });
     const providers = vi
       .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
       .mockResolvedValue([
@@ -190,6 +188,29 @@ it.each([false, true])(
   },
 );
 
+it("does not make a search-only key a blocking fetch source for a newly registered reader", async () => {
+  const raw = JSON.stringify({
+    meta: { lastTouchedVersion: "2026.12.18" },
+    gateway: { mode: "local" },
+  });
+  await fs.writeFile(configPath, raw);
+  const p = vi.spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync").mockResolvedValue([
+    createWebFetchTestProvider({
+      id: "future-reader",
+      pluginId: "future-reader",
+      credentialPath: "plugins.entries.future-reader.config.webSearch.apiKey",
+      getConfiguredCredentialValue: () => "search-only",
+    }),
+  ]);
+  onTestFinished(() => p.mockRestore());
+  const result = await checkRelease();
+  expect(result.ok).toBe(true);
+  expect(result.warnings).toContainEqual(
+    expect.objectContaining({ code: "web-fetch-provider-unverified" }),
+  );
+  expect(await fs.readFile(configPath, "utf8")).toBe(raw);
+});
+
 it.each([undefined, "missing-reader"])(
   "refuses an unproved equal writer build with saved provider %s",
   async (saved) => {
@@ -249,7 +270,7 @@ it.each([undefined, "missing-reader"])(
   },
 );
 
-it("holds preflight for an unreadable authored file credential and admits it once restored", async () => {
+it("does not infer a previous selection from an unreadable or restored file credential", async () => {
   const keyfile = path.join(root, "reader-secret.json");
   const ref = { source: "file", provider: "fixture", id: "/key" };
   const raw = JSON.stringify({
@@ -257,7 +278,6 @@ it("holds preflight for an unreadable authored file credential and admits it onc
     plugins: { entries: { firecrawl: { config: { webFetch: { apiKey: ref } } } } },
     secrets: { providers: { fixture: { source: "file", path: keyfile } } },
   });
-  useHistoricalFetchOrders({ firecrawl: 50 });
   const providers = vi
     .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
     .mockResolvedValue([
@@ -273,10 +293,18 @@ it("holds preflight for an unreadable authored file credential and admits it onc
   await fs.writeFile(configPath, raw);
   expect(await checkRelease()).toMatchObject({
     ok: false,
-    reason: expect.stringMatching(/firecrawl.*credential.*restore.*doctor --fix/is),
+    reason: expect.stringMatching(/file credential.*firecrawl.*config set.*config unset/is),
   });
   expect(await fs.readFile(configPath, "utf8")).toBe(raw);
   await fs.writeFile(keyfile, JSON.stringify({ key: "synthetic" }), { mode: 0o600 });
+  expect(await checkRelease()).toMatchObject({
+    ok: false,
+    reason: expect.stringContaining("config set tools.web.fetch.provider firecrawl"),
+  });
+  await fs.writeFile(
+    configPath,
+    JSON.stringify({ ...JSON.parse(raw), tools: { web: { fetch: { provider: "firecrawl" } } } }),
+  );
   expect(await checkRelease()).toMatchObject({ ok: true });
 });
 
@@ -296,7 +324,6 @@ it("keeps a writable executable-backed fetch choice on the old release until dec
       },
     },
   };
-  useHistoricalFetchOrders({ firecrawl: 50 });
   const providers = vi
     .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
     .mockResolvedValue([
@@ -313,7 +340,7 @@ it("keeps a writable executable-backed fetch choice on the old release until dec
   await fs.writeFile(configPath, raw);
   expect(await checkRelease()).toMatchObject({
     ok: false,
-    reason: expect.stringMatching(/executable credential.*did not run it.*provider firecrawl/s),
+    reason: expect.stringMatching(/executable credential.*was not run.*provider firecrawl/s),
   });
   expect(await fs.readFile(configPath, "utf8")).toBe(raw);
   await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });

@@ -134,13 +134,8 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
       return withArtifactPreservingStateReads(async () => {
         const edit =
           raw &&
-          (await webFetchRepairRefusal(
-            config,
-            env,
-            stateAppVersion ?? null,
-            parsed.parsed,
-            configPath,
-            (message) => warnings.push({ code: "web-fetch-provider-unverified", message }),
+          (await webFetchRepairRefusal(config, env, stateAppVersion ?? null, (message) =>
+            warnings.push({ code: "web-fetch-provider-unverified", message }),
           ));
         if (edit) {
           return refuse(edit);

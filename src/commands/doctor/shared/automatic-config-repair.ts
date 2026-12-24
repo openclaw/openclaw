@@ -56,7 +56,6 @@ export type AutomaticConfigRepairPlan = {
   changes: string[];
   writeConfig: OpenClawConfig;
   googleAdaptiveConfigMigrated?: boolean;
-  lastTouchedVersionOverride?: string;
   env?: NodeJS.ProcessEnv;
 };
 
@@ -115,7 +114,7 @@ async function planConfigRepair(
     preserveImplicitPrimary?: boolean;
     stateAppVersion?: string | null;
     verifiedFreshFetchSource?: boolean;
-    onAdvisory?: (message: string, retry?: boolean) => void;
+    onAdvisory?: (message: string) => void;
   },
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
 ): Promise<AutomaticConfigRepairPlan | null> {
@@ -178,7 +177,7 @@ async function planConfigRepair(
       )
     : { config: googleAdaptive.config, changes: [], warnings: [] };
   for (const message of fetch.warnings ?? []) {
-    onAdvisory?.(message, Boolean(fetch.retry));
+    onAdvisory?.(message);
   }
   const migrationWarnings = [
     ...(migration.warnings ?? []).map((message) => ({ path: "", message })),
@@ -249,7 +248,6 @@ async function planConfigRepair(
   return {
     config,
     writeConfig,
-    ...fetch.retry,
     ...(googleAdaptive.changes.length > 0 ? { googleAdaptiveConfigMigrated: true } : {}),
     ...(env ? { env } : {}),
     changes: [
@@ -283,7 +281,7 @@ export async function planAutomaticConfigRepair(
       targets?: readonly unknown[];
       legacySources?: boolean;
     };
-    onAdvisory?: (message: string, retry?: boolean) => void;
+    onAdvisory?: (message: string) => void;
   },
 ): Promise<AutomaticConfigRepairPlan | null> {
   const startupState = options?.startupState;
@@ -385,7 +383,6 @@ export async function commitAutomaticConfigRepair(
     afterWrite: { mode: "none", reason: "automatic migration" },
     writeOptions: {
       expectedConfigPath: snapshot.path,
-      lastTouchedVersionOverride: plan.lastTouchedVersionOverride,
       auditOrigin: "doctor",
       deferredPluginMigrations: getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig),
       skipOutputLogs: true,

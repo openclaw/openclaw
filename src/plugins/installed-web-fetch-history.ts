@@ -1,115 +1,59 @@
 import { resolveCompatibilityHostVersion } from "../version.js";
-import type { InstalledPluginIndexRecord } from "./installed-plugin-index-types.js";
-import type { PluginRecord } from "./registry-types.js";
+import { readCurrentInstalledPluginIndex } from "./installed-plugin-index-store.js";
+import { getPluginValueInstance } from "./plugin-instance-scope.js";
 import type { PluginWebFetchProviderEntry } from "./web-provider-types.js";
-
-export type HistoricalFetchRegistration =
-  | number
-  | "unranked"
-  | "eligible"
-  | "introduced"
-  | "unknown";
-
-type Owner = Pick<
-  PluginRecord,
-  "id" | "packageName" | "packageVersion" | "origin" | "trustedOfficialInstall" | "rootDir"
->;
-type Prior = Pick<
-  InstalledPluginIndexRecord,
-  | "pluginId"
-  | "packageName"
-  | "packageVersion"
-  | "rootDir"
-  | "origin"
-  | "enabled"
-  | "contributions"
-  | "installRecordHash"
->;
-
-function classifyHistoricalWebFetchRegistration(
-  id: string,
-  owner: Owner | undefined,
-  prior?: Prior,
-): HistoricalFetchRegistration {
-  if (!owner) {
-    return "unknown";
-  }
-  if (
-    (owner.origin === "bundled" || owner.trustedOfficialInstall === true) &&
-    owner.packageName === "@openclaw/tavily-plugin" &&
-    owner.id === "tavily" &&
-    id === "tavily"
-  ) {
-    return prior?.enabled && prior.contributions?.contracts.webFetchProviders?.includes(id)
-      ? "unknown"
-      : "introduced";
-  }
-
-  return "unknown";
-}
 
 export async function readHistoricalWebFetchRegistrations(
   entries: readonly PluginWebFetchProviderEntry[],
   env: NodeJS.ProcessEnv,
   writer: string | null,
-): Promise<Map<string, HistoricalFetchRegistration> | null> {
-  const [{ readCurrentInstalledPluginIndex }, { getPluginValueInstance }] = await Promise.all([
-    import("./installed-plugin-index-store.js"),
-    import("./plugin-instance-scope.js"),
-  ]);
-  const previous =
+) {
+  const fetch = new Set<string>(),
+    searchOnly = new Map<string, readonly string[]>(),
+    unavailable = new Set<string>();
+  const prior =
     writer && writer !== resolveCompatibilityHostVersion(env)
       ? await readCurrentInstalledPluginIndex({
           env,
           artifactPreservingReadOnly: true,
           requireValidIfPresent: true,
-        }).catch(() => false as const)
+        }).catch(() => null)
       : null;
-  if (
-    previous === false ||
-    (!entries.length && (!previous || previous.hostContractVersion !== writer))
-  ) {
-    return null;
-  }
-  const facts = new Map(
-    await Promise.all(
-      entries.map(async (entry) => {
-        const owner = getPluginValueInstance(entry.createTool)?.owner;
-        const record =
-          owner && !owner.revoked && owner.record.id === entry.pluginId ? owner.record : undefined;
-        const rows =
-          previous?.hostContractVersion === writer
-            ? previous?.plugins.filter((row) => row.pluginId === entry.pluginId)
-            : undefined;
-        if (rows && rows.length > 1) {
-          return [entry.id, "unknown"] as const;
-        }
-        const prior = rows?.[0];
-        return [entry.id, classifyHistoricalWebFetchRegistration(entry.id, record, prior)] as const;
-      }),
-    ),
-  );
-  if (previous && previous.hostContractVersion === writer) {
-    const currentOwners = new Map(entries.map((entry) => [entry.id, entry.pluginId]));
-    const introducedOwners = new Set(
-      entries
-        .filter((entry) => facts.get(entry.id) === "introduced")
-        .map((entry) => entry.pluginId),
-    );
-    for (const prior of previous.plugins) {
-      if (!prior.enabled) {
+  if (prior && prior.hostContractVersion === writer) {
+    for (const row of prior.plugins) {
+      if (!row.enabled) {
         continue;
       }
-      const declared = prior.contributions?.contracts.webFetchProviders ?? [];
-      if (!declared.length && prior.origin !== "bundled" && !introducedOwners.has(prior.pluginId)) {
-        facts.set(prior.pluginId, "unknown");
+      const contracts = row.contributions?.contracts;
+      if (!contracts) {
+        continue;
       }
-      for (const id of declared) {
-        if (currentOwners.get(id) !== prior.pluginId) {
-          facts.set(id, "unknown");
+      for (const id of contracts.webFetchProviders ?? []) {
+        if (!entries.some((e) => e.id === id && e.pluginId === row.pluginId)) {
+          unavailable.add(id);
+        }
+      }
+      for (const e of entries) {
+        if (e.pluginId !== row.pluginId) {
+          continue;
+        }
+        const owner = getPluginValueInstance(e.createTool)?.owner;
+        if (
+          !owner ||
+          owner.revoked ||
+          owner.record.id !== row.pluginId ||
+          owner.record.packageName !== row.packageName ||
+          owner.record.origin !== row.origin
+        ) {
+          continue;
+        }
+        if (contracts.webFetchProviders?.includes(e.id)) {
+          fetch.add(e.id);
+        } else if (!contracts.webFetchProviders?.length && contracts.webSearchProviders?.length) {
+          searchOnly.set(e.id, contracts.webSearchProviders);
         }
       }
     }
   }
-  return facts;
+  return { fetch, searchOnly, unavailable };
 }

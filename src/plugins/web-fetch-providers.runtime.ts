@@ -1,4 +1,3 @@
-import { sortPluginEntriesForAutoDetect } from "./plugin-entry-order.js";
 import type { PluginWebFetchProviderEntry } from "./types.js";
 import { resolveBundledWebFetchProvidersFromPublicArtifacts } from "./web-provider-public-artifacts.js";
 import {
@@ -28,69 +27,6 @@ const providerResolution = {
     mapRegistryProviders({ registry, entries: registry.webFetchProviders, onlyPluginIds }),
   resolveBundledPublicArtifactProviders: resolveBundledWebFetchProvidersFromPublicArtifacts,
 } satisfies WebProviderRuntimeResolution<PluginWebFetchProviderEntry>;
-
-export function inspectHistoricalFetchRegistrations<T>(
-  entries: PluginWebFetchProviderEntry[],
-  history: ReadonlyMap<
-    string,
-    import("./installed-web-fetch-history.js").HistoricalFetchRegistration
-  > | null,
-  credential: (entry: PluginWebFetchProviderEntry) => T | undefined,
-) {
-  const contenders: {
-    entry: PluginWebFetchProviderEntry;
-    input: T;
-    id: string;
-    pluginId: string;
-    autoDetectOrder?: number;
-    orderVerified: boolean;
-  }[] = [];
-  const unverified: string[] = [];
-  if (!history || !Array.from(history.values()).some((fact) => fact !== "introduced")) {
-    return null;
-  }
-  const liveIds = new Set(entries.map((entry) => entry.id));
-  for (const id of history.keys()) {
-    if (!liveIds.has(id)) {
-      unverified.push(id);
-    }
-  }
-  for (const entry of entries) {
-    const fact = history.get(entry.id) ?? "unknown";
-    if (fact === "introduced") {
-      continue;
-    }
-    if (fact === "unknown") {
-      unverified.push(entry.id);
-      continue;
-    }
-    const input = credential(entry);
-    if (input === undefined) {
-      continue;
-    }
-    const orderVerified = fact !== "eligible";
-    const order = typeof fact === "number" ? fact : undefined;
-    if (order != null && !Number.isFinite(order)) {
-      unverified.push(entry.id);
-      continue;
-    }
-    contenders.push({
-      entry,
-      input,
-      id: entry.id,
-      pluginId: entry.pluginId,
-      autoDetectOrder: order,
-      orderVerified,
-    });
-  }
-  if (contenders.length > 1) {
-    unverified.push(...contenders.filter((c) => !c.orderVerified).map((c) => c.id));
-  }
-  return {
-    ordered: unverified.length ? [] : sortPluginEntriesForAutoDetect(contenders),
-    unverified,
-  };
-}
 
 export function resolvePluginWebFetchProviders(
   params: ResolvePluginWebProvidersParams,

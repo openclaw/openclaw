@@ -1,31 +1,19 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { formatCliCommand } from "../../../cli/command-format.js";
 import { quoteCliArg } from "../../../cli/quote-cli-arg.js";
-import { containsConfigIncludeDirective } from "../../../config/io.read-helpers.js";
-import { configRepairMountRefusal } from "../../../config/mutate.js";
-import { resolveIsConfigReadOnly } from "../../../config/paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import {
-  coerceSecretRef,
-  isLegacySecretRefEnvMarker,
-  type SecretRef,
-} from "../../../config/types.secrets.js";
+import { coerceSecretRef, isLegacySecretRefEnvMarker } from "../../../config/types.secrets.js";
 import { compareOpenClawVersions } from "../../../config/version.js";
 import { completeWebFetchProviderMigration } from "../../../config/web-fetch-upgrade-routing.js";
-import type { PluginWebFetchProviderEntry } from "../../../plugins/web-provider-types.js";
-import { secretRefKey } from "../../../secrets/ref-contract.js";
-import type { SecretRefResolveCache } from "../../../secrets/resolve-types.js";
-import { readObjectPath } from "../../../shared/dot-path.js";
+import type {
+  PluginWebFetchProviderEntry,
+  PluginWebSearchProviderEntry,
+} from "../../../plugins/web-provider-types.js";
 import { normalizeOptionalSecretInput } from "../../../utils/normalize-secret-input.js";
 import { VERSION } from "../../../version.js";
 import { readWebProviderEnvValue } from "../../../web/provider-runtime-shared.js";
 
-type Advisory = {
-  warning: string;
-  advisoryOnly?: boolean;
-  retry?: { lastTouchedVersionOverride?: string };
-};
-type Decision = { pin: string } | Advisory | "complete" | undefined;
+type Decision = { warning: string; advisoryOnly: boolean } | "complete" | undefined;
 const LAST_CREDENTIAL_ORDERED_FETCH_RELEASE = "2026.12.19";
 const isLegacy = (version: string | null | undefined) =>
   (compareOpenClawVersions(version, LAST_CREDENTIAL_ORDERED_FETCH_RELEASE) ?? 1) <= 0;
@@ -45,44 +33,49 @@ function fetchOptOutHelp(config: OpenClawConfig, env: NodeJS.ProcessEnv, beforeU
   return `To update without a plugin fallback, use the installed CLI to run ${pause}. This temporarily disables web fetch, not the Gateway. Retry the update. After it succeeds, use the updated CLI to run ${record}. Only after that succeeds, restore the original fetch setting with ${restore}. For an externally managed config, apply these steps in its writable deployment source, not the read-only live file.`;
 }
 
-function credential(
+function activeSource(
   entry: PluginWebFetchProviderEntry,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-): true | SecretRef | null | undefined {
-  const defaults = config.secrets?.defaults;
-  const legacyPath = `tools.web.fetch.${entry.id}.apiKey`;
-  let value =
-    entry.getConfiguredCredentialValue?.(config) ??
-    entry.getCredentialValue(config.tools?.web?.fetch);
-  let paths = [entry.credentialPath, legacyPath];
-  if (!coerceSecretRef(value, defaults) && !normalizeOptionalSecretInput(value)) {
-    if (readWebProviderEnvValue(entry.envVars, env)) {
-      return true;
+  wasFetch: boolean,
+  sharedSearch: readonly PluginWebSearchProviderEntry[],
+) {
+  const classify = (value: unknown, path: string) => {
+    const searchScoped =
+      path.startsWith("tools.web.search.") ||
+      path.startsWith(`plugins.entries.${entry.pluginId}.config.webSearch.`);
+    if (
+      !wasFetch &&
+      (searchScoped || sharedSearch.some((search) => search.credentialPath === path))
+    ) {
+      return undefined;
     }
-    const fallback = entry.getConfiguredCredentialFallback?.(config);
-    value = fallback?.value;
-    paths = fallback ? [fallback.path] : [];
+    const ref = coerceSecretRef(value, config.secrets?.defaults);
+    return (
+      ref?.source ??
+      (normalizeOptionalSecretInput(value) || isLegacySecretRefEnvMarker(value)
+        ? "configured"
+        : undefined)
+    );
+  };
+  const direct = classify(
+    entry.getConfiguredCredentialValue?.(config) ??
+      entry.getCredentialValue(config.tools?.web?.fetch),
+    entry.credentialPath,
+  );
+  if (direct) {
+    return direct;
   }
-  if (isLegacySecretRefEnvMarker(value)) {
-    return null;
+  if (
+    readWebProviderEnvValue(
+      entry.envVars.filter((name) => !sharedSearch.some((search) => search.envVars.includes(name))),
+      env,
+    )
+  ) {
+    return "env";
   }
-  const owned = paths
-    .filter((p) => p === legacyPath || p.startsWith(`plugins.entries.${entry.pluginId}.config.`))
-    .map((p) => p.split("."));
-  const ref = coerceSecretRef(value, defaults);
-  if (!ref) {
-    return normalizeOptionalSecretInput(value) ? true : undefined;
-  }
-  if (ref.source === "env" && !entry.envVars.includes(ref.id)) {
-    return null;
-  }
-  return owned.some((path) => {
-    const stored = coerceSecretRef(readObjectPath(config, path, "canonical"), defaults);
-    return stored && secretRefKey(stored) === secretRefKey(ref);
-  })
-    ? ref
-    : null;
+  const fallback = entry.getConfiguredCredentialFallback?.(config);
+  return fallback ? classify(fallback.value, fallback.path) : undefined;
 }
 
 async function planFetchRepair(
@@ -120,7 +113,7 @@ async function planFetchRepair(
   if (!collision && !historical && (fresh || !saved)) {
     return fresh && !saved ? "complete" : undefined;
   }
-  const { resolvePluginWebFetchProvidersAsync, inspectHistoricalFetchRegistrations } =
+  const { resolvePluginWebFetchProvidersAsync } =
     await import("../../../plugins/web-fetch-providers.runtime.js");
   const entries = await resolvePluginWebFetchProvidersAsync({ config, env });
   if (saved && entries.some((e) => e.id === saved)) {
@@ -142,116 +135,81 @@ async function planFetchRepair(
   };
   const { readHistoricalWebFetchRegistrations } =
     await import("../../../plugins/installed-web-fetch-history.js");
-  const history = await readHistoricalWebFetchRegistrations(entries, env, oldWriter ? state : null);
-  const uncertain = (reason: string): Advisory => ({
-    ...advise(
-      reason + ". Built-in fetch stays available; hosted fetch stays off until you record a choice",
-    ),
-    advisoryOnly:
-      managedPreflight &&
-      !saved &&
-      !entries.some(
-        (e) => history?.get(e.id) !== "introduced" && credential(e, config, env) !== undefined,
-      ),
-  });
-  if (collision) {
-    return uncertain(
-      `The earlier writer and this build report the same version (${VERSION}); OpenClaw cannot verify which fetch fallback was used`,
-    );
-  }
-  if (!historical || (state && !oldWriter)) {
-    return uncertain(
-      "The state writer has advanced or the previous fetch route was not recorded. OpenClaw cannot verify that a credential configured now was used before the upgrade",
-    );
-  }
-  const inspected = inspectHistoricalFetchRegistrations(entries, history, (entry) =>
-    credential(entry, config, env),
+  const previous = await readHistoricalWebFetchRegistrations(
+    entries,
+    env,
+    oldWriter ? state : null,
   );
-  if (!inspected) {
-    return uncertain("OpenClaw could not verify the previous fetch provider inventory");
-  }
-  const { ordered, unverified } = inspected;
-  if (unverified.length) {
-    return uncertain(
-      "OpenClaw cannot verify the previous fetch registration or order of " +
-        unverified.map((id) => JSON.stringify(id)).join(", "),
-    );
-  }
-  const cache: SecretRefResolveCache = {};
-  for (const { entry, input } of ordered) {
-    if (input === null) {
-      return advise("OpenClaw cannot verify the credential source for " + entry.id);
-    }
-    if (typeof input === "object") {
-      if (input.source === "exec") {
-        return advise(
-          `The legacy fetch provider ${entry.id} uses an executable credential. OpenClaw did not run it. To use it, set tools.web.fetch.provider to ${JSON.stringify(entry.id)} in the authoritative config`,
-          [entry.id],
-        );
-      }
-      const { resolveSecretRefValuesSettledByProvider } =
-        await import("../../../secrets/resolve.js");
-      const { resolved } = await resolveSecretRefValuesSettledByProvider([input], {
+  const reason = collision
+    ? `The earlier writer and this build report the same version (${VERSION}); OpenClaw cannot verify which fetch fallback was used`
+    : !historical || (state && !oldWriter)
+      ? "The state writer has advanced or the previous fetch route was not recorded. OpenClaw cannot verify that a credential configured now was used before the upgrade"
+      : "OpenClaw cannot verify which fetch provider was used before the upgrade";
+  let source: ReturnType<typeof activeSource>;
+  let current: string | undefined;
+  if (managedPreflight && !saved) {
+    const owners = entries
+      .filter((e) => previous.searchOnly.has(e.id) && !previous.fetch.has(e.id))
+      .map((e) => e.pluginId);
+    const search = owners.length
+      ? await (
+          await import("../../../plugins/web-search-providers.runtime.js")
+        ).resolvePluginWebSearchProvidersAsync({ config, env, onlyPluginIds: [...new Set(owners)] })
+      : [];
+    for (const entry of entries) {
+      source = activeSource(
+        entry,
         config,
         env,
-        cache,
-      });
-      if (!normalizeOptionalSecretInput(resolved.get(secretRefKey(input)))) {
-        return {
-          ...advise(
-            `The legacy fetch provider ${entry.id} has a configured credential that could not be verified. Restore its configured secret source and run openclaw doctor --fix to retry`,
-            [entry.id],
-          ),
-          ...(input.source === "file"
-            ? { retry: { lastTouchedVersionOverride: isLegacy(touched) ? touched : undefined } }
-            : {}),
-        };
+        previous.fetch.has(entry.id),
+        search.filter(
+          (s) => s.pluginId === entry.pluginId && previous.searchOnly.get(entry.id)?.includes(s.id),
+        ),
+      );
+      if (source) {
+        current = entry.id;
+        break;
       }
     }
-    if (saved) {
-      return advise(
-        `Earlier releases could fall back to ${entry.id}; to use it, set tools.web.fetch.provider to ${JSON.stringify(entry.id)} in the authoritative config`,
-        [entry.id],
-      );
-    }
-    return { pin: entry.id };
   }
-  return entries.length && !saved ? "complete" : undefined;
-}
-
-export function describeLegacyWebFetchSourceEdit(id: string) {
-  return `The fetch fallback cannot be saved automatically. In the authoritative config, set tools.web.fetch.provider to ${JSON.stringify(id)} to preserve it. Without that selection, web fetch will not use the plugin.`;
+  const missing = previous.unavailable.size
+    ? `. Previously registered but unavailable: ${[...previous.unavailable]
+        .toSorted()
+        .map((id) => JSON.stringify(id))
+        .join(", ")}`
+    : "";
+  const secret =
+    source === "exec"
+      ? `. The executable credential for ${current} was not run`
+      : source === "file"
+        ? `. The file credential for ${current} does not prove a previous selection`
+        : "";
+  return {
+    ...advise(
+      reason +
+        missing +
+        secret +
+        ". Built-in fetch stays available; hosted fetch stays off until you record a choice in the authoritative config",
+    ),
+    advisoryOnly: managedPreflight && !saved && !current,
+  };
 }
 
 export async function webFetchRepairRefusal(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   writer?: string | null,
-  parsed?: unknown,
-  path?: string,
   onNotice?: (message: string) => void,
 ) {
-  const plan = await planFetchRepair(config, env, writer, false, Boolean(path));
+  const plan = await planFetchRepair(config, env, writer, false, Boolean(onNotice));
   if (!plan || plan === "complete") {
     return undefined;
   }
-  if ("warning" in plan) {
-    if (plan.advisoryOnly) {
-      onNotice?.(`${plan.warning} After updating: ${fetchOptOutHelp(config, env)}`);
-      return undefined;
-    }
-    return `${plan.warning} ${fetchOptOutHelp(config, env, Boolean(path))}`;
+  if (plan.advisoryOnly) {
+    onNotice?.(`${plan.warning} After updating: ${fetchOptOutHelp(config, env)}`);
+    return undefined;
   }
-  if (
-    !path ||
-    containsConfigIncludeDirective(parsed) ||
-    resolveIsConfigReadOnly(env) ||
-    configRepairMountRefusal(path)
-  ) {
-    const edit = describeLegacyWebFetchSourceEdit(plan.pin);
-    return path ? `${edit} ${fetchOptOutHelp(config, env, true)}` : edit;
-  }
-  return undefined;
+  return `${plan.warning} ${fetchOptOutHelp(config, env, Boolean(onNotice))}`;
 }
 
 export async function preserveLegacyWebFetchProvider(
@@ -259,43 +217,18 @@ export async function preserveLegacyWebFetchProvider(
   env: NodeJS.ProcessEnv,
   writer?: string | null,
   fresh = false,
-): Promise<{
-  config: OpenClawConfig;
-  changes: string[];
-  warnings?: string[];
-  retry?: Advisory["retry"];
-}> {
+): Promise<{ config: OpenClawConfig; changes: string[]; warnings?: string[] }> {
   const plan = await planFetchRepair(config, env, writer, fresh);
   if (!plan) {
     return { config, changes: [] };
   }
-  if (plan !== "complete" && "warning" in plan) {
-    const { warning, retry } = plan;
-    return {
-      config,
-      changes: [],
-      warnings: [`${warning} ${fetchOptOutHelp(config, env)}`],
-      ...(retry ? { retry } : {}),
-    };
-  }
-  const completed = completeWebFetchProviderMigration(config);
   if (plan === "complete") {
     return {
-      config: completed,
+      config: completeWebFetchProviderMigration(config),
       changes: [
         "Recorded that no previous web fetch fallback needs migration. No provider was selected.",
       ],
     };
   }
-  const provider = plan.pin,
-    web = config.tools?.web;
-  return {
-    config: {
-      ...completed,
-      tools: { ...config.tools, web: { ...web, fetch: { ...web?.fetch, provider } } },
-    },
-    changes: [
-      `Set tools.web.fetch.provider to ${provider}. Earlier releases selected it automatically from the available keys. To change it, run openclaw config set tools.web.fetch.provider <id>; to clear it, run openclaw config unset tools.web.fetch.provider.`,
-    ],
-  };
+  return { config, changes: [], warnings: [`${plan.warning} ${fetchOptOutHelp(config, env)}`] };
 }

@@ -213,12 +213,7 @@ export async function upgradeStateDirectory(params: {
           await import("../commands/doctor/shared/automatic-config-repair.js");
         return planAutomaticConfigRepair(snapshot, heartbeatMigration, env, {
           startupState: inventory,
-          onAdvisory: (message, retry) => {
-            if (retry) {
-              convergenceClean = false;
-            }
-            log.warn(`config migration: ${message}`);
-          },
+          onAdvisory: (message) => log.warn(`config migration: ${message}`),
         });
       });
     } catch (error) {
@@ -307,12 +302,6 @@ export async function upgradeStateDirectory(params: {
           requiresGatewayOnlyWebFetch(snapshot.sourceConfig)
         ) {
           convergenceClean = false;
-        }
-        const pinned = configRepair?.config.tools?.web?.fetch?.provider;
-        if (pinned && !snapshot.sourceConfig.tools?.web?.fetch?.provider?.trim()) {
-          const { describeLegacyWebFetchSourceEdit } =
-            await import("../commands/doctor/shared/web-fetch-provider-repair.js");
-          log.warn(`config migration: ${describeLegacyWebFetchSourceEdit(pinned)}`);
         }
         log.warn(
           `config migration: The valid config is ${readOnly ? "read-only" : "a single-file mount"}; its write was skipped. Pending changes: ${(configRepair?.changes ?? includeRepair?.changes ?? []).join("; ")} Run openclaw doctor --fix after making it writable.`,

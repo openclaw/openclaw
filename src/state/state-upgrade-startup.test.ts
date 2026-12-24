@@ -20,7 +20,6 @@ import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-supp
 import { requiresGatewayOnlyWebFetch } from "../plugin-sdk/provider-web-fetch-contract.js";
 import * as webFetchProviders from "../plugins/web-fetch-providers.runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { useHistoricalFetchOrders } from "../test-utils/historical-fetch-orders.test-helpers.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createWebFetchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
@@ -75,7 +74,7 @@ const startupPrimaryConfig: OpenClawConfig = {
   },
 };
 
-it("pins the old winner on first Gateway start and keeps it after a credential is removed", async () => {
+it("does not pin a ranked provider on first start or after a registration disappears", async () => {
   await withOpenClawTestState({ label: "boot-ranked-fetch" }, async (state) => {
     await state.writeConfig({
       gateway: { mode: "local" },
@@ -100,7 +99,6 @@ it("pins the old winner on first Gateway start and keeps it after a credential i
       });
     const first = make("first", 50),
       second = make("second", 60);
-    useHistoricalFetchOrders({ first: 50, second: 60 });
     const entries = vi
       .spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync")
       .mockResolvedValue([second, first]);
@@ -112,15 +110,11 @@ it("pins the old winner on first Gateway start and keeps it after a credential i
       });
     await start();
     const raw = fs.readFileSync(state.configPath, "utf8");
-    expect(JSON.parse(raw)).toMatchObject({
-      tools: { web: { fetch: { provider: "first", maxChars: 4321 } } },
-      meta: { migrations: { webFetchProvider: true } },
-    });
-    expect(
-      log.info.mock.calls.filter(([line]) =>
-        String(line).includes("Set tools.web.fetch.provider to first"),
-      ),
-    ).toHaveLength(1);
+    expect(JSON.parse(raw).tools.web.fetch).toEqual({ maxChars: 4321 });
+    expect(JSON.parse(raw).meta?.migrations?.webFetchProvider).toBeUndefined();
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringContaining("config set tools.web.fetch.provider"),
+    );
     entries.mockResolvedValue([second]);
     log.info.mockClear();
     await start();
@@ -142,7 +136,6 @@ it("names the authoritative fetch edit on ordinary startup with an included lega
     const leafBytes = JSON.stringify({ maxChars: 4321 });
     fs.writeFileSync(leaf, leafBytes);
     fs.writeFileSync(state.configPath, root);
-    useHistoricalFetchOrders({ reader: 50 });
     vi.spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync").mockResolvedValue([
       createWebFetchTestProvider({
         id: "reader",
@@ -233,8 +226,7 @@ it.each([
                 : "fixture",
         }),
       );
-      useHistoricalFetchOrders({ low: 40, firecrawl: 40, high: 90 });
-      const guarded = kind !== "fresh" && kind !== "keyless";
+      const guarded = kind !== "fresh";
       vi.spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync").mockResolvedValue(
         providers,
       );

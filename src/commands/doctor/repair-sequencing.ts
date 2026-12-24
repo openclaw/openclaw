@@ -86,7 +86,6 @@ export async function runDoctorRepairSequence(params: {
   reportFindings?: (findings: readonly HealthFinding[], warnings?: readonly string[]) => void;
 }): Promise<{
   state: DoctorConfigMutationState;
-  lastTouchedVersionOverride?: string;
   changeNotes: string[];
   configChangeNotes: string[];
   warningNotes: string[];
@@ -447,7 +446,6 @@ export async function runDoctorRepairSequence(params: {
 
   return {
     state,
-    ...fetchRepair.retry,
     changeNotes,
     configChangeNotes,
     warningNotes: [...warningNotes, ...advisoryNotes],
