@@ -397,6 +397,38 @@ describe("runMessageAction core send routing", () => {
     expect(mockFirstRecordArg(sendMedia, "send media").text ?? "").toBe("");
   });
 
+  it.each([
+    { from: "the Gateway hop", gatewayOwnedDelivery: true, spokenText: "" },
+    { from: "the model", gatewayOwnedDelivery: false, spokenText: undefined },
+  ])("marks speech only from $from", async ({ gatewayOwnedDelivery, spokenText }) => {
+    const sendPayload = vi.fn().mockResolvedValue(receipt("testchat", "voice-1", "c1"));
+    registerTestChatPlugin(
+      { deliveryMode: "direct", sendText: vi.fn(), sendPayload },
+      {
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"] }),
+          prepareSendPayload: async ({ payload }) => payload,
+        },
+      },
+    );
+
+    await runMessageAction({
+      gatewayOwnedDelivery,
+      params: {
+        mediaUrl: "https://example.com/voice.ogg",
+        asVoice: true,
+        spokenText: "Only spoken",
+        presentation: {
+          blocks: [{ type: "buttons", buttons: [{ label: "Retry", value: "r" }] }],
+        },
+      },
+    });
+
+    expect(sendPayload).toHaveBeenCalledOnce();
+    expect(sendPayload.mock.calls[0]![0].payload).toMatchObject({ audioAsVoice: true });
+    expect(sendPayload.mock.calls[0]![0].payload.spokenText).toBe(spokenText);
+  });
+
   it("preserves structured speech through response prefixes when automatic TTS is off", async () => {
     const sendMedia = vi.fn().mockResolvedValue(receipt("testchat", "voice-1", "c1"));
     ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce({
