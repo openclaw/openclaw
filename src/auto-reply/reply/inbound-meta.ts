@@ -391,8 +391,6 @@ export function buildInboundMetaSystemPrompt(
   cfg: OpenClawConfig,
   options?: { includeFormattingHints?: boolean },
 ): string {
-  const chatType = normalizeChatType(ctx.ChatType);
-
   const channelValue = resolveInboundChannel(ctx);
 
   const payload = {
@@ -401,7 +399,7 @@ export function buildInboundMetaSystemPrompt(
     channel: channelValue,
     provider: normalizePromptMetadataString(ctx.Provider),
     surface: normalizePromptMetadataString(ctx.Surface),
-    chat_type: chatType ?? "direct",
+    chat_type: normalizeChatType(ctx.ChatType),
   };
   const deliveryFormat =
     options?.includeFormattingHints === false
