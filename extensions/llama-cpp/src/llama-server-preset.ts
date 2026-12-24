@@ -161,15 +161,23 @@ function assertCpuDevice(setting: string, value: string | undefined): void {
   }
 }
 
+function modelDeviceSettings(device: string, projectorPath: unknown): Record<string, string> {
+  return {
+    device: assertIniValue(device, "llama.cpp device"),
+    ...(typeof projectorPath === "string" && projectorPath ? { "mmproj-device": device } : {}),
+  };
+}
+
 export function assertCpuModelDevices(
   provider: ModelProviderConfig | undefined,
   args: readonly string[] | undefined,
   replaced?: ReadonlySet<string>,
 ): void {
+  const overrides = new Set<string>();
   for (const { setting, option, value } of cpuRouterOptions(args)) {
-    if (option === "device") {
+    if (DEVICE_OPTIONS.has(option)) {
       assertCpuDevice(setting, value);
-      return;
+      overrides.add(option);
     }
   }
   for (const { id, baseUrl, params } of provider?.models ?? []) {
@@ -178,7 +186,11 @@ export function assertCpuModelDevices(
     }
     const device = params?.device;
     if (typeof device === "string" && device) {
-      assertCpuDevice(`[${id}] params.device`, device);
+      for (const option of Object.keys(modelDeviceSettings(device, params?.mmprojPath))) {
+        if (!overrides.has(option)) {
+          assertCpuDevice(`[${id}] params.device (${option})`, device);
+        }
+      }
     }
   }
 }
@@ -573,8 +585,7 @@ export function buildLlamaServerPreset(
           : {}),
         ...(model.device
           ? {
-              device: assertIniValue(model.device, "llama.cpp device"),
-              "mmproj-device": assertIniValue(model.device, "llama.cpp projector device"),
+              ...modelDeviceSettings(model.device, model.projectorPath),
               "split-mode": "none",
             }
           : {}),

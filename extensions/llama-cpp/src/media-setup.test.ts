@@ -660,3 +660,31 @@ it("rejects implicit remote capabilities instead of inventing audio/video intent
   await expect(setup(ctx)).rejects.toThrow("explicit capabilities");
   expect(mocks.ensureModel).not.toHaveBeenCalled();
 });
+
+it.each(["--device", "-dev"])(
+  "protects a retained projector when %s overrides only the chat device",
+  async (flag) => {
+    const provider = useRouter();
+    const chat = provider.models[0]!;
+    chat.params = { ...chat.params, device: "Vulkan0", mmprojPath: "/models/projector.gguf" };
+    provider.localService!.args!.push(flag, "none");
+    await expect(unchangedSetup(ctx)).rejects.toThrow(`[${chat.id}] params.device`);
+    expectNotCalled(mocks.install, mocks.prepare, mocks.inference);
+  },
+);
+
+it("keeps a retained projector when both router devices are pinned to CPU", async () => {
+  await useManagedPreparation();
+  const provider = useRouter();
+  const chat = provider.models[0]!;
+  chat.params = { ...chat.params, device: "Vulkan0", mmprojPath: "/models/projector.gguf" };
+  await fs.writeFile(
+    path.join(root, "active.ini"),
+    `version = 1\n[${chat.id}]\nmodel = /chat.gguf\ndevice = Vulkan0\nmmproj-device = Vulkan0\n`,
+  );
+  provider.localService!.args!.push("-mmdev", "none", "--device", "none");
+  const result = await unchangedSetup(ctx);
+  const updated = result.configPatch?.models?.providers?.["llama-cpp"];
+  expect(updated?.models?.find(({ id }) => id === chat.id)?.params).toEqual(chat.params);
+  expect(updated?.localService?.args?.slice(0, 4)).toEqual(["-mmdev", "none", "--device", "none"]);
+});
