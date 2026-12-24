@@ -80,7 +80,7 @@ export async function prepareEmbeddedRunRuntime(
     const isSameRoute = (left: ServingRoute, right: ServingRoute) =>
       left.id === right.id && left.api === right.api && left.baseUrl === right.baseUrl;
     const initialServingWindow = readModelServingContextWindow(initialSnapshot.effectiveModel);
-    let servingWindow: { route: ServingRoute; tokens: number } | undefined =
+    let servingWindow: { route: ServingRoute; tokens: number; inputTokens?: number } | undefined =
       initialServingWindow === undefined
         ? undefined
         : { route: initialSnapshot.effectiveModel, tokens: initialServingWindow };
@@ -176,18 +176,23 @@ export async function prepareEmbeddedRunRuntime(
       getApiKeyInfo: () => transport.getApiKeyInfo(),
       resolveRunAttemptAuthProfileStore: () => transport.resolveRunAttemptAuthProfileStore(),
       snapshot,
-      adoptServingContextWindow: (route: ServingRoute, tokens: number) => {
+      adoptServingContextWindow: (route: ServingRoute, tokens: number, inputTokens = 0) => {
         const { contextTokenBudget, effectiveModel } = snapshot();
         const requestWindow = resolveCompletionsRequestWindow(effectiveModel);
+        // At an unchanged window, only a higher server count can shrink the reply.
+        const previousInputTokens =
+          servingWindow && isSameRoute(servingWindow.route, route)
+            ? (servingWindow.inputTokens ?? 0)
+            : 0;
         if (
           !isSameRoute(route, effectiveModel) ||
           contextTokenBudget === undefined ||
           requestWindow === undefined ||
-          tokens >= requestWindow
+          (tokens >= requestWindow && inputTokens <= previousInputTokens)
         ) {
           return false;
         }
-        servingWindow = { route, tokens };
+        servingWindow = { route, tokens: Math.min(tokens, requestWindow), inputTokens };
         return true;
       },
       refreshTransportForConnectionError: async () => {

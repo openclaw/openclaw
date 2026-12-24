@@ -1,4 +1,5 @@
 import { hasMutableModelPayloadHook } from "@openclaw/ai/internal/model-request-body";
+import { measuredRequestPressure } from "@openclaw/ai/internal/openai";
 import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
@@ -110,6 +111,14 @@ export function createEngineRequestedCompactionBoundary(params: {
   };
 }
 
+export function applyOutputQuotaRetry(runId: string | undefined, context: Context): boolean {
+  const retry = takeBoundaryOutputQuotaRetry(runId);
+  if (retry?.inputTokens !== undefined) {
+    measuredRequestPressure.set(retry.route, context, retry.inputTokens);
+  }
+  return retry !== undefined;
+}
+
 export function createRequestBoundaryCompaction(params: {
   session: AgentSession;
   contextTokenBudget: number;
@@ -171,7 +180,7 @@ export function createRequestBoundaryCompaction(params: {
     projectedPressure,
     assembledView,
   ) => {
-    const outputQuotaRetry = takeBoundaryOutputQuotaRetry(params.runId);
+    const outputQuotaRetry = applyOutputQuotaRetry(params.runId, context);
     if (engineBoundary && params.engineRequest?.owner.info.ownsCompaction) {
       return engineBoundary(
         streamFn,

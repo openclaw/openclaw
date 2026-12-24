@@ -1,3 +1,4 @@
+import type { Model } from "@openclaw/llm-core";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 export function exceedsContextWindow(
@@ -42,17 +43,26 @@ export function deferBoundaryMaintenanceOnce(runId: string | undefined): boolean
   return true;
 }
 
+type BoundaryOutputQuotaRetry = {
+  route: Pick<Model, "id" | "provider" | "api" | "baseUrl">;
+  inputTokens?: number;
+};
 const outputQuotaRetryRuns = resolveGlobalSingleton(
   Symbol.for("openclaw.boundaryOutputQuotaRetry"),
-  () => new Set<string>(),
+  () => new Map<string, BoundaryOutputQuotaRetry>(),
 );
 
-export function markBoundaryOutputQuotaRetry(runId: string): void {
-  outputQuotaRetryRuns.add(runId);
+export function markBoundaryOutputQuotaRetry(runId: string, retry: BoundaryOutputQuotaRetry): void {
+  outputQuotaRetryRuns.set(runId, retry);
 }
 
-export function takeBoundaryOutputQuotaRetry(runId: string | undefined): boolean {
-  return runId !== undefined && outputQuotaRetryRuns.delete(runId);
+export function takeBoundaryOutputQuotaRetry(runId: string | undefined) {
+  if (runId === undefined) {
+    return undefined;
+  }
+  const retry = outputQuotaRetryRuns.get(runId);
+  outputQuotaRetryRuns.delete(runId);
+  return retry;
 }
 
 const DECLINED_KEY = Symbol.for("openclaw.engineCompactionDeclined");

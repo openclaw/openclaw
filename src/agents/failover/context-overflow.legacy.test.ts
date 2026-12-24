@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  extractObservedOverflowTokenCount,
   extractObservedOverflowContextWindow,
+  extractObservedOverflowInputTokens,
+  extractObservedOverflowTokenCount,
   isCompactionFailureError,
 } from "../embedded-agent-helpers/context-overflow-observation.js";
 
@@ -81,7 +82,7 @@ describe("extractObservedOverflowTokenCount", () => {
 });
 
 describe("self-hosted overflow observations", () => {
-  it.each<[string, number | undefined, number]>([
+  it.each<[string, number | undefined, number, number?]>([
     [
       "request (9842 tokens) exceeds the available context size (9259 tokens), try increasing it",
       9842,
@@ -91,18 +92,25 @@ describe("self-hosted overflow observations", () => {
       "This model's maximum context length is 8192 tokens. However, you requested 9000 tokens (8500 in the messages, 500 in the completion).",
       9000,
       8192,
+      8500,
     ],
     [
       "Requested token count exceeds the model's maximum context length of 40960 tokens. You requested a total of 43768 tokens: 11000 tokens from the input messages and 32768 tokens for the completion.",
       undefined,
       40_960,
+      11_000,
     ],
     [
       "The input (45000 tokens) is longer than the model's context length (40960 tokens).",
       undefined,
       40_960,
     ],
-    ["`inputs` tokens + `max_new_tokens` must be <= 40960", undefined, 40_960],
+    [
+      "`inputs` tokens + `max_new_tokens` must be <= 40960. Given: 11000 `inputs` tokens and 32768 `max_new_tokens`",
+      undefined,
+      40_960,
+      11_000,
+    ],
     [
       "Trying to keep the first 15857 tokens when context the overflows. However, the model is loaded with context length of only 4096 tokens, which is not enough. Try to load the model with a larger context length, or provide a shorter input.",
       15857,
@@ -134,9 +142,10 @@ describe("self-hosted overflow observations", () => {
       9259,
     ],
     ["request (9,842 tokens) exceeds the available context size (9,259 tokens)", 9842, 9259],
-  ])("reads both counts: %s", (text, tokens, limit) => {
+  ])("reads overflow counts: %s", (text, tokens, limit, inputTokens) => {
     expect(extractObservedOverflowTokenCount(text)).toBe(tokens);
     expect(extractObservedOverflowContextWindow(text)).toBe(limit);
+    expect(extractObservedOverflowInputTokens(text)).toBe(inputTokens);
   });
 
   it.each([

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
+import { measuredRequestPressure } from "@openclaw/ai/internal/openai";
 import {
   createBoundaryAwareStreamFnForModel,
   resolveWrappedOutputReservation,
@@ -2188,26 +2189,23 @@ describe("warm text compaction at the request boundary", () => {
   });
 
   it("lets an output quota retry pass the soft threshold once", async () => {
-    const checkpoint = vi.fn(async () => "flushed");
-    const f = await fixture({
-      model: { ...model, contextWindow: 8_000 },
-      beforeBoundaryCompaction: checkpoint,
-    });
+    const f = await fixture({ model: { ...model, contextWindow: 8_000 } });
     const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue({
       result: { summary: "Earlier exchange", firstKeptEntryId: "kept", tokensBefore: 6_988 },
       tokensAfter: 2_000,
     });
 
-    markBoundaryOutputQuotaRetry("warm-run");
+    using setPressure = vi.spyOn(measuredRequestPressure, "set");
+    markBoundaryOutputQuotaRetry("warm-run", { route: model, inputTokens: 7_000 });
     await expect(f.prepareRequest(6_988)).resolves.toBeUndefined();
-    expect(checkpoint).not.toHaveBeenCalled();
     expect(compact).not.toHaveBeenCalled();
+    expect(setPressure).toHaveBeenCalledExactlyOnceWith(model, expect.anything(), 7_000);
 
     await expect(f.prepareRequest(6_988)).rejects.toMatchObject({
       name: "RequestBoundaryCompactedSignal",
     });
-    expect(checkpoint).toHaveBeenCalledOnce();
     expect(compact).toHaveBeenCalledOnce();
+    expect(setPressure).toHaveBeenCalledOnce();
   });
 
   it("warns and still compacts when the memory checkpoint fails", async () => {

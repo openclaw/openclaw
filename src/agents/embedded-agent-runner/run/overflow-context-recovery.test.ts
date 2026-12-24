@@ -7,11 +7,7 @@ import { buildContextEngineRuntimeSettings } from "../../../context-engine/runti
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registry.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
-import {
-  clearBoundaryMaintenance,
-  isEngineCompactionDeclined,
-  takeBoundaryOutputQuotaRetry,
-} from "../../context-pressure.js";
+import { clearBoundaryMaintenance, isEngineCompactionDeclined } from "../../context-pressure.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
@@ -130,61 +126,37 @@ async function withRecovery(
 }
 
 it.each([
-  {
-    provider: "fixture-provider",
-    baseUrl: "http://127.0.0.1:1/smaller-window/v1",
-    retriesWithSmallerQuota: true,
-  },
-  {
-    provider: "openai",
-    baseUrl: "https://api.openai.com/v1",
-    retriesWithSmallerQuota: false,
-  },
+  { provider: "openai", baseUrl: "https://api.openai.com/v1" },
   {
     provider: "fixed-quota-proxy",
     baseUrl: "http://127.0.0.1:1/fixed-quota/v1",
-    retriesWithSmallerQuota: false,
-    extraParams: { extra_body: { max_tokens: 32_768 } },
+    params: { extra_body: { max_tokens: 32_768 } },
   },
-])("recovers a smaller server window at $baseUrl", async (route) => {
+])("compacts first when a retry cannot shrink the quota ($provider)", async (route) => {
+  const { provider, baseUrl, params } = route;
   const manager = SessionManager.inMemory("/tmp/workspace");
-  await manager.appendMessageAsync(makeUserMessage("Earlier request", 1));
-  await manager.appendMessageAsync(
-    buildEmbeddedRunnerAssistant({
-      content: [{ type: "text", text: "Earlier answer. ".repeat(12_000) }],
-      timestamp: 2,
-    }),
-  );
-  await manager.appendMessageAsync(makeUserMessage("Continue", 3));
-  const runId = `run-smaller-window-${route.provider}`;
-  await withRecovery(manager, runId, async (input) => {
-    if (route.extraParams) {
-      input.runParams.config = {
-        agents: {
-          defaults: {
-            models: { [`${route.provider}/fixture-model`]: { params: route.extraParams } },
-          },
-        },
-      };
-    }
+  await withRecovery(manager, `run-fixed-${provider}`, async (input) => {
+    input.runParams.config = {
+      agents: { defaults: { models: { [`${provider}/fixture-model`]: { params } } } },
+    };
     const compact = vi.fn<ContextEngine["compact"]>(async () => ({
       ok: true,
       compacted: true,
       result: { summary: "Earlier exchange", tokensBefore: 45_000, tokensAfter: 2_000 },
     }));
     input.contextEngine.compact = compact;
-    const adoptServingContextWindow = vi.fn(() => false).mockReturnValueOnce(true);
+    const adoptServingContextWindow = vi.fn(() => true);
     const prepareCompactedTranscriptRetry = vi.fn(async () => {});
     const recovery: RecoveryParams = {
       ...input,
-      modelSelection: { ...input.modelSelection, provider: route.provider },
-      attempt: makeAttemptResult({ messagesSnapshot: manager.buildSessionContext().messages }),
+      modelSelection: { ...input.modelSelection, provider },
+      attempt: makeAttemptResult(),
       promptError: new Error("Context window exceeded: maximum context length is 40960 tokens."),
       requestModel: {
         id: "fixture-model",
-        provider: route.provider,
+        provider,
         api: "openai-completions",
-        baseUrl: route.baseUrl,
+        baseUrl,
         input: ["text"],
         contextWindow: 200_000,
       },
@@ -192,29 +164,16 @@ it.each([
       prepareCompactedTranscriptRetry,
     };
     await expect(recoverEmbeddedRunOverflow(recovery)).resolves.toEqual({ action: "retry" });
-    expect(takeBoundaryOutputQuotaRetry(runId)).toBe(route.retriesWithSmallerQuota);
-    const narrowed = { ...recovery, contextTokenBudget: 40_960 };
-    if (route.retriesWithSmallerQuota) {
-      expect(compact).not.toHaveBeenCalled();
-      expect(input.state.overflowRecoveryAttempted).toBe(false);
-      await expect(recoverEmbeddedRunOverflow(narrowed)).resolves.toEqual({ action: "retry" });
-    } else {
-      expect(adoptServingContextWindow).not.toHaveBeenCalled();
-    }
-    expect(compact).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ tokenBudget: 40_960 }),
-    );
-    expect(input.state.overflowRecoveryAttempted).toBe(true);
-
-    await expect(recoverEmbeddedRunOverflow(narrowed)).resolves.toMatchObject({
+    await expect(recoverEmbeddedRunOverflow(recovery)).resolves.toMatchObject({
       action: "surface",
       kind: "context_overflow",
       userText: expect.stringContaining("Context overflow: prompt too large for the model."),
     });
-    expect(compact).toHaveBeenCalledOnce();
-    expect(prepareCompactedTranscriptRetry).toHaveBeenCalledTimes(
-      route.retriesWithSmallerQuota ? 2 : 1,
+    expect(adoptServingContextWindow).not.toHaveBeenCalled();
+    expect(compact).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ tokenBudget: 40_960 }),
     );
+    expect(prepareCompactedTranscriptRetry).toHaveBeenCalledOnce();
   });
 });
 

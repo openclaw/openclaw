@@ -20,8 +20,9 @@ import {
 import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
 import { declineEngineCompaction, markBoundaryOutputQuotaRetry } from "../../context-pressure.js";
 import {
-  extractObservedOverflowTokenCount,
   extractObservedOverflowContextWindow,
+  extractObservedOverflowInputTokens,
+  extractObservedOverflowTokenCount,
   isCompactionFailureError,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import {
@@ -91,6 +92,7 @@ type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
   adoptServingContextWindow: (
     route: Pick<Model, "id" | "api" | "baseUrl">,
     tokens: number,
+    inputTokens?: number,
   ) => boolean;
   aborted: boolean;
   signalOwnedInterruption: boolean;
@@ -369,6 +371,7 @@ export async function recoverEmbeddedRunOverflow(
     return surface(isCompactionFailure ? "compaction_failure" : "context_overflow", overflowText);
   }
   const retry = () => retryFromTranscript(input);
+  const inputTokens = extractObservedOverflowInputTokens(errorText);
   const windowAdopted =
     reportedWindow !== undefined &&
     requestModel?.api === "openai-completions" &&
@@ -382,9 +385,9 @@ export async function recoverEmbeddedRunOverflow(
       },
       { ...input.runParams.streamParams },
     ) &&
-    input.adoptServingContextWindow(requestModel, reportedWindow);
+    input.adoptServingContextWindow(requestModel, reportedWindow, inputTokens);
   if (windowAdopted && input.attemptCompactionCount === 0) {
-    markBoundaryOutputQuotaRetry(input.runParams.runId);
+    markBoundaryOutputQuotaRetry(input.runParams.runId, { route: requestModel, inputTokens });
     log.warn(
       `context overflow detected; retrying ${provider}/${model} within the server's ${reportedWindow}-token limit`,
     );
