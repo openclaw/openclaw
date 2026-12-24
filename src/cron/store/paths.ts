@@ -1,7 +1,6 @@
 import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { formatRecoveryCommand } from "../../cli/command-format.js";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { expandHomePrefix } from "../../infra/home-dir.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
@@ -21,6 +20,7 @@ import {
   readCronStoreStatePathInDatabase,
 } from "./config-state.js";
 import { CronStoreSelectionRequiredError } from "./selection-error.js";
+import { formatCronPartitionSelectionMessage } from "./selection-message.js";
 import type { CronStoreSelection } from "./selection.types.js";
 
 export type { CronStoreSelection } from "./selection.types.js";
@@ -68,15 +68,11 @@ export function resolveCronStoreSelectionInDatabase(
       return { status: "ready", storeKey, storePath: displayPath };
     }
   }
-  const inventory = partitions.length
-    ? partitions.map((partition) => JSON.stringify(partition)).join("; ")
-    : "(no persisted cron partitions)";
-  const repair = formatRecoveryCommand("openclaw doctor --fix", env);
   return {
     status: "unresolved",
     storePath: displayPath,
     partitions,
-    message: `Default cron partition selection is unresolved; cron is paused. Run ${repair} in an interactive terminal and complete the "Select the default cron partition" selection step. Partition inventory: ${inventory}`,
+    message: formatCronPartitionSelectionMessage(partitions, env),
   };
 }
 

@@ -457,10 +457,13 @@ describe("heartbeat scratch task cron migration", () => {
   it("previews, preserves cadence, clears the block, and reruns idempotently", async () => {
     const fixture = await createFixture(2_000_000_000_000);
 
-    await expect(collectHeartbeatTaskMigrationFindings(fixture.cfg, fixture.env)).resolves.toEqual([
+    const env = { ...fixture.env, OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: "claw-work" };
+    await expect(collectHeartbeatTaskMigrationFindings(fixture.cfg, env)).resolves.toEqual([
       expect.objectContaining({
         checkId: "core/doctor/heartbeat-task-cron-migration",
         requirement: "heartbeat-tasks-in-scratch",
+        fixHint:
+          "Run openclaw --container claw-work doctor --fix to convert heartbeat tasks into automations.",
         target: "main",
       }),
     ]);

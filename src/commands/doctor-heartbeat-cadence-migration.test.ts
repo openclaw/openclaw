@@ -58,6 +58,8 @@ import {
   resolveHeartbeatPhaseMs,
   resolveHeartbeatSchedulerSeed,
 } from "./doctor-heartbeat-schedule.js";
+import { collectHeartbeatScratchMigrationFindings } from "./doctor-heartbeat-scratch-migration.js";
+import { collectHeartbeatTaskMigrationFindings } from "./doctor-heartbeat-task-migration.js";
 
 const NOW = Date.parse("2026-10-02T12:00:00Z");
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -284,8 +286,13 @@ describe("heartbeat cadence Doctor cutover", () => {
     expect(await fs.readdir(f.root)).toEqual([]);
   });
 
-  it("keeps unresolved cron partition selection advisory without changing state", async () => {
+  it("keeps deferred heartbeat repairs on the selected profile without changing state", async () => {
     const f = fixture();
+    const workspace = path.join(f.root, "workspace");
+    await fs.mkdir(workspace);
+    const scratch = path.join(workspace, "HEARTBEAT.md");
+    const instructions = "Check the queue.\n";
+    await fs.writeFile(scratch, instructions);
     const retainedKey = path.join(f.root, "previous-state", "cron", "jobs.json");
     await saveCronStore(retainedKey, {
       version: 1,
@@ -308,18 +315,28 @@ describe("heartbeat cadence Doctor cutover", () => {
       state: snapshot(),
     };
 
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
     const env = { ...f.env, OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined };
-    expect(await collectHeartbeatCadenceMigrationFindings(f.cfg, env)).toEqual([
-      expect.objectContaining({
-        severity: "warning",
-        requirement: "heartbeat-migration-deferred",
-        message: expect.stringContaining(
-          "Default cron partition selection is unresolved; cron is paused. Run openclaw --profile default doctor --fix",
-        ),
-        fixHint:
-          "Run openclaw --profile default doctor --fix in an interactive terminal and complete Select the default cron partition. --yes does not choose a partition.",
-      }),
-    ]);
+    for (const [checkId, collect] of [
+      ["heartbeat-cadence-migration", collectHeartbeatCadenceMigrationFindings],
+      ["heartbeat-scratch-migration", collectHeartbeatScratchMigrationFindings],
+      ["heartbeat-task-cron-migration", collectHeartbeatTaskMigrationFindings],
+    ] as const) {
+      const findings = await collect(f.cfg, env);
+      expect(findings).toEqual([
+        expect.objectContaining({
+          checkId: `core/doctor/${checkId}`,
+          severity: "warning",
+          requirement: "heartbeat-migration-deferred",
+          message: expect.stringContaining(
+            'Default cron partition selection is unresolved; cron is paused. Run openclaw --profile default doctor --fix in an interactive terminal and complete the "Select the default cron partition" selection step.',
+          ),
+          fixHint:
+            "Run openclaw --profile default doctor --fix in an interactive terminal and complete Select the default cron partition. --yes does not choose a partition.",
+        }),
+      ]);
+    }
+    expect(await fs.readFile(scratch, "utf8")).toBe(instructions);
     expect(f.cfg).toEqual(before.config);
     expect(snapshot()).toEqual(before.state);
   });

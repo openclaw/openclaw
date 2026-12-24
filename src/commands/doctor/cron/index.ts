@@ -1,10 +1,11 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../../../packages/terminal-core/src/note.js";
-import { formatCliCommand } from "../../../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../../../cli/command-format.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isJobEnabled } from "../../../cron/service/jobs-scheduling.js";
 import { resolveCronJobsStorePath } from "../../../cron/store.js";
+import { formatCronPartitionFixHint } from "../../../cron/store/selection-message.js";
 import type { HealthFinding } from "../../../flows/health-checks.js";
 import { formatErrorMessage as errorMessage } from "../../../infra/errors.js";
 import { executeExistingOpenClawStateRead } from "../../../state/openclaw-state-db-readonly.js";
@@ -88,7 +89,10 @@ function inspectCronJobHealth(jobs: Array<Record<string, unknown>>) {
 
 const LEGACY_CRON_STORE_CHECK_ID = "core/doctor/legacy-cron-store";
 
-function dockerStreamInventory(state: LegacyCronRepairState): HealthFinding[] {
+function dockerStreamInventory(
+  state: LegacyCronRepairState,
+  path = resolveOpenClawStateSqlitePath(),
+): HealthFinding[] {
   const inventory = new Map<string, string>();
   function inspect(
     job: Record<string, unknown> | undefined,
@@ -133,7 +137,7 @@ function dockerStreamInventory(state: LegacyCronRepairState): HealthFinding[] {
     );
   }
 
-  const source = { checkId: LEGACY_CRON_STORE_CHECK_ID, path: resolveOpenClawStateSqlitePath() };
+  const source = { checkId: LEGACY_CRON_STORE_CHECK_ID, path };
   return Array.from(inventory, ([id, status]) => ({
     ...source,
     severity: "info",
@@ -143,15 +147,18 @@ function dockerStreamInventory(state: LegacyCronRepairState): HealthFinding[] {
   }));
 }
 
-async function dockerStreamCleanupFindings(selectedStoreKey?: string): Promise<HealthFinding[]> {
+async function dockerStreamCleanupFindings(
+  selectedStoreKey?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<HealthFinding[]> {
   const source = {
     checkId: LEGACY_CRON_STORE_CHECK_ID,
     severity: "warning" as const,
-    path: resolveOpenClawStateSqlitePath(),
+    path: resolveOpenClawStateSqlitePath(env),
   };
   try {
     const custody = await executeExistingOpenClawStateRead(
-      {},
+      { env },
       { type: "sandboxPersistentExec.uncertainOwnerKeys", input: undefined },
     );
     const selectedPrefix = selectedStoreKey && `cron:${selectedStoreKey}:`;
@@ -181,13 +188,14 @@ async function dockerStreamCleanupFindings(selectedStoreKey?: string): Promise<H
         ...source,
         requirement: "cron-sandbox-stream-cleanup-readable",
         message: `Doctor could not read the Docker stream cleanup records. ${errorMessage(err)}`,
-        fixHint: `Check read access to the Gateway state database and rerun ${formatCliCommand("openclaw doctor --lint --only core/doctor/legacy-cron-store")}. If the read still fails, report the error.`,
+        fixHint: `Check read access to the Gateway state database and rerun ${formatRecoveryCommand("openclaw doctor --lint --only core/doctor/legacy-cron-store", env)}. If the read still fails, report the error.`,
       },
     ];
   }
 }
 
 function legacyCronStoreFinding(params: {
+  readonly env: NodeJS.ProcessEnv;
   readonly message: string;
   readonly path: string;
   readonly requirement: string;
@@ -203,60 +211,64 @@ function legacyCronStoreFinding(params: {
     ...(params.details && { details: params.details }),
     fixHint:
       params.fixHint ??
-      `Run ${formatCliCommand("openclaw doctor --fix")} to normalize legacy cron storage.`,
+      `Run ${formatRecoveryCommand("openclaw doctor --fix", params.env)} to normalize legacy cron storage.`,
   };
 }
 
 export async function collectLegacyCronStoreHealthFindings(params: {
   cfg: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
 }): Promise<readonly HealthFinding[]> {
+  const env = params.env ?? process.env;
   let state: LegacyCronRepairState | null;
   let cleanup: HealthFinding[] = [];
   try {
-    const selection = await readCronStoreSelectionForDoctor(params.cfg);
+    const selection = await readCronStoreSelectionForDoctor(params.cfg, env);
     cleanup = await dockerStreamCleanupFindings(
       selection.status === "ready" ? selection.storeKey : undefined,
+      env,
     );
     if (selection.status === "unresolved") {
       return [
         ...cleanup,
         legacyCronStoreFinding({
+          env,
           message: selection.message,
           path: selection.storePath,
           requirement: "cron-default-partition-selected",
-          fixHint:
-            "Run openclaw doctor --fix in an interactive terminal and complete Select the default cron partition. --yes does not choose a partition.",
+          fixHint: formatCronPartitionFixHint(env),
         }),
       ];
     }
-    state = await loadLegacyCronRepairState({ cfg: params.cfg, readOnly: true });
+    state = await loadLegacyCronRepairState({ cfg: params.cfg, readOnly: true, env });
     if (!state) {
       return cleanup;
     }
   } catch (err) {
     rethrowSqliteSchemaVersionError(err);
-    const storePath = resolveCronJobsStorePath(readLegacyCronStorePath(params.cfg));
+    const storePath = resolveCronJobsStorePath(readLegacyCronStorePath(params.cfg), env);
     return [
       ...cleanup,
       legacyCronStoreFinding({
+        env,
         message: `Unable to read cron job store at ${shortenHomePath(storePath)}.`,
         path: storePath,
         requirement: "cron-store-readable",
         fixHint: [
-          `Fix the file's permissions or contents and re-run ${formatCliCommand("openclaw doctor")}.`,
+          `Fix the file's permissions or contents and re-run ${formatRecoveryCommand("openclaw doctor", env)}.`,
           "Later health checks will continue.",
           `Details: ${errorMessage(err)}`,
         ].join(" "),
       }),
     ];
   }
-  const findings = [...dockerStreamInventory(state), ...cleanup];
+  const sqliteStorePath = resolveOpenClawStateSqlitePath(env);
+  const findings = [...dockerStreamInventory(state, sqliteStorePath), ...cleanup];
   const { legacyQuarantine, rawJobs } = state;
-  const sqliteStorePath = resolveOpenClawStateSqlitePath();
   const recordFinding = (
-    finding: Omit<Parameters<typeof legacyCronStoreFinding>[0], "path">,
+    finding: Omit<Parameters<typeof legacyCronStoreFinding>[0], "path" | "env">,
     path = sqliteStorePath,
-  ) => findings.push(legacyCronStoreFinding({ ...finding, path }));
+  ) => findings.push(legacyCronStoreFinding({ ...finding, path, env }));
 
   if (state.persistedQuarantine.length > 0) {
     recordFinding({
@@ -355,7 +367,7 @@ export async function maybeRepairLegacyCronStore(params: {
       [
         `Unable to read cron job store at ${shortenHomePath(storePath)}.`,
         `- ${reason}`,
-        `Fix the file's permissions or contents and re-run ${formatCliCommand("openclaw doctor")}; later health checks will continue.`,
+        `Fix the file's permissions or contents and re-run ${formatRecoveryCommand("openclaw doctor")}; later health checks will continue.`,
       ].join("\n"),
       "Cron",
     );
@@ -419,7 +431,7 @@ export async function maybeRepairLegacyCronStore(params: {
       [
         noteHeading,
         ...storagePreviewLines,
-        `Repair with ${formatCliCommand("openclaw doctor --fix")} to finish the migration.`,
+        `Repair with ${formatRecoveryCommand("openclaw doctor --fix")} to finish the migration.`,
       ].join("\n"),
       "Cron",
     );
@@ -517,7 +529,7 @@ export async function maybeRepairLegacyCronStore(params: {
     [
       noteHeading,
       ...previewLines,
-      `Repair with ${formatCliCommand("openclaw doctor --fix")} to normalize the store before the next scheduler run.`,
+      `Repair with ${formatRecoveryCommand("openclaw doctor --fix")} to normalize the store before the next scheduler run.`,
     ].join("\n"),
     "Cron",
   );

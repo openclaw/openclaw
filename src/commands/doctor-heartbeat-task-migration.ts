@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentIds, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
@@ -21,6 +21,7 @@ import {
 import { loadCronRuntimeAuthorities } from "../cron/store/runtime-authority-store.js";
 import { replaceCronRuntimeAuthorityRows } from "../cron/store/save.kernel.js";
 import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
+import { formatCronPartitionFixHint } from "../cron/store/selection-message.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { formatErrorMessage as errorMessage } from "../infra/errors.js";
 import {
@@ -68,7 +69,7 @@ export async function collectHeartbeatTaskMigrationFindings(
   const MIGRATION_FINDING_DEFAULTS = {
     checkId: "core/doctor/heartbeat-task-cron-migration",
     severity: "warning",
-    fixHint: `Run ${formatCliCommand("openclaw doctor --fix")} to convert heartbeat tasks into automations.`,
+    fixHint: `Run ${formatRecoveryCommand("openclaw doctor --fix", env)} to convert heartbeat tasks into automations.`,
   } as const;
   const storePath = resolveCronJobsStorePathFromConfig(cfg, env);
   const findings: HealthFinding[] = [];
@@ -83,6 +84,7 @@ export async function collectHeartbeatTaskMigrationFindings(
         ...finding,
         requirement: deferred ? "heartbeat-migration-deferred" : "heartbeat-task-migration-blocked",
         severity: deferred ? "warning" : "error",
+        fixHint: deferred ? formatCronPartitionFixHint(env) : finding.fixHint,
         message: `Agent "${agent.agentId}" heartbeat scratch cannot be inspected: ${errorMessage(error)}`,
       });
       continue;

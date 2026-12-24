@@ -2395,7 +2395,9 @@ describe("doctor health contributions", () => {
     await expectOptInLintFindings(ctx, "core/doctor/legacy-cron-store", [
       expect.objectContaining({ checkId: "core/doctor/legacy-cron-store" }),
     ]);
-    expect(mocks.collectLegacyCronStoreHealthFindings.mock.calls).toEqual([[{ cfg: ctx.cfg }]]);
+    expect(mocks.collectLegacyCronStoreHealthFindings.mock.calls).toEqual([
+      [{ cfg: ctx.cfg, env: ctx.env }],
+    ]);
   });
 
   it("defers channel package-state loading only until post-core plugin convergence", async () => {

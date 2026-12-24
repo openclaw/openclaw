@@ -1,24 +1,32 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../../../packages/terminal-core/src/note.js";
+import { formatRecoveryCommand } from "../../../cli/command-format.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   resolveCronStoreSelectionAsync,
   type CronStoreSelection,
 } from "../../../cron/store/paths.js";
+import {
+  CRON_PARTITION_SELECTION_PROMPT,
+  formatCronPartitionSelectionMessage,
+} from "../../../cron/store/selection-message.js";
 import { withArtifactPreservingStateReads } from "../../../state/artifact-preserving-state-reads.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-state-db-async-lifecycle.js";
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
 import type { DoctorOptions, DoctorPrompter } from "../../doctor-prompter.js";
 import { repairCronDefaultStoreSelectionForDoctor } from "./store-repair.js";
 
-export function readCronStoreSelectionForDoctor(
+export async function readCronStoreSelectionForDoctor(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<CronStoreSelection> {
   const store = asOptionalRecord(cfg.cron)?.store;
-  return withArtifactPreservingStateReads(() =>
+  const selection = await withArtifactPreservingStateReads(() =>
     resolveCronStoreSelectionAsync(typeof store === "string" ? store : undefined, env),
   );
+  return selection.status === "ready"
+    ? selection
+    : { ...selection, message: formatCronPartitionSelectionMessage(selection.partitions, env) };
 }
 
 export async function maybeRepairCronStoreSelection(params: {
@@ -46,7 +54,7 @@ export async function maybeRepairCronStoreSelection(params: {
     : [{ value: selection.storePath, label: selection.storePath, hint: "Empty cron store" }];
   const storeKey = await params.prompter.selectRuntimeRepair<string | undefined>(
     {
-      message: "Select the default cron partition",
+      message: CRON_PARTITION_SELECTION_PROMPT,
       options: [...choices, { value: undefined, label: "Leave cron paused and decide later" }],
     },
     undefined,
@@ -56,7 +64,8 @@ export async function maybeRepairCronStoreSelection(params: {
   }
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   if (!maintenance?.ownsSchemaMaintenance) {
-    note("Selection requires offline Doctor maintenance. Run openclaw doctor --fix again.", "Cron");
+    const repair = formatRecoveryCommand("openclaw doctor --fix", env);
+    note(`Selection requires offline Doctor maintenance. Run ${repair} again.`, "Cron");
     return false;
   }
   const assertCurrent = () => maintenance.assertDatabaseAccess(resolveOpenClawStateSqlitePath(env));

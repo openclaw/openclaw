@@ -1044,20 +1044,37 @@ it("reports a moved partition, refuses --yes guessing, and binds only an explici
   const before = db.prepare("SELECT * FROM cron_jobs ORDER BY store_key, job_id").all();
   await closeOpenClawStateDatabaseAsync();
 
-  const findings = await collectLegacyCronStoreHealthFindings({ cfg: {} });
-  expect(findings).toEqual([
-    expect.objectContaining({
-      requirement: "cron-default-partition-selected",
-      message: expect.stringContaining(retainedKey),
-      fixHint: expect.stringContaining("Select the default cron partition"),
-    }),
-  ]);
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+  for (const [profile, container, repair] of [
+    [undefined, undefined, "openclaw doctor --fix"],
+    ["default", undefined, "openclaw --profile default doctor --fix"],
+    ["work", "claw-work", "openclaw --container claw-work doctor --fix"],
+  ] as const) {
+    const env = { ...process.env, OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container };
+    const findings = await collectLegacyCronStoreHealthFindings({ cfg: {}, env });
+    expect(findings).toEqual([
+      expect.objectContaining({
+        requirement: "cron-default-partition-selected",
+        message: expect.stringContaining(
+          `Run ${repair} in an interactive terminal and complete the "Select the default cron partition" selection step.`,
+        ),
+        fixHint: `Run ${repair} in an interactive terminal and complete Select the default cron partition. --yes does not choose a partition.`,
+      }),
+    ]);
+    expect(findings[0]?.message).toContain(JSON.stringify(retainedKey));
+  }
+  vi.stubEnv("OPENCLAW_PROFILE", "default");
   const options = { yes: true };
   await maybeRepairLegacyCronStore({
     cfg: {},
     options,
     prompter: createDoctorPrompter({ runtime: createNonExitingRuntime(), options }),
   });
+  expectNoteContaining(
+    'Run openclaw --profile default doctor --fix in an interactive terminal and complete the "Select the default cron partition" selection step.',
+    "Cron partition selection",
+  );
   expect(
     openOpenClawStateDatabase()
       .db.prepare(

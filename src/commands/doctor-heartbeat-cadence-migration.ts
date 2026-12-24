@@ -22,6 +22,7 @@ import { loadCronRows, upsertCronJobRow } from "../cron/store/row-codec.js";
 import { loadCronRuntimeAuthorities } from "../cron/store/runtime-authority-store.js";
 import { replaceCronRuntimeAuthorityRows } from "../cron/store/save.kernel.js";
 import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
+import { formatCronPartitionFixHint } from "../cron/store/selection-message.js";
 import type { CronStoredJob as CronJob } from "../cron/types.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -483,7 +484,7 @@ export async function collectHeartbeatCadenceMigrationFindings(
         message: formatErrorMessage(error),
         requirement: deferred ? "heartbeat-migration-deferred" : "heartbeat-retirement-inspection",
         fixHint: deferred
-          ? `Run ${repair} in an interactive terminal and complete Select the default cron partition. --yes does not choose a partition.`
+          ? formatCronPartitionFixHint(env)
           : `Resolve the state error and rerun ${repair}.`,
       },
     ];

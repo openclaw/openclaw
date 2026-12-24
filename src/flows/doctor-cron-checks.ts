@@ -9,6 +9,6 @@ export const legacyCronStoreCheck: CoreHealthCheck = {
   async detect(ctx) {
     const { collectLegacyCronStoreHealthFindings } =
       await import("../commands/doctor/cron/index.js");
-    return collectLegacyCronStoreHealthFindings({ cfg: ctx.cfg });
+    return collectLegacyCronStoreHealthFindings({ cfg: ctx.cfg, env: ctx.env });
   },
 };

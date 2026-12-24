@@ -122,13 +122,15 @@ it("keeps unrelated config repairs available while the cron partition is unresol
 
 it("keeps the original heartbeat config when --fix --yes cannot resolve its partition", async () => {
   await withMovedHeartbeatState(async ({ configPath, original }) => {
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     await using ctx = await prepareDoctorContext(configPath, {
       options: { repair: true, yes: true },
     });
     expect(ctx.configResult.shouldWriteConfig).toBe(false);
     expect(await fs.readFile(configPath, "utf8")).toBe(original);
     expect(ctx.configResult.warnings).toContain(
-      "Run openclaw doctor --fix interactively to select the cron partition and migrate heartbeat settings. The original config was retained.",
+      "Run openclaw --profile default doctor --fix interactively to select the cron partition and migrate heartbeat settings. The original config was retained.",
     );
   });
 });

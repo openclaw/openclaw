@@ -1,6 +1,7 @@
 import { closeSync, existsSync, openSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveFutureConfigActionBlock } from "../config/future-version-guard.js";
 import { createConfigIO } from "../config/io.js";
 import {
@@ -322,7 +323,7 @@ async function runDoctorConfigPreflightOperation(
         );
         const warning = rehearsalCronMigrationDeferred
           ? "Update rehearsal: cron and heartbeat data migration is deferred because the source cron partition is unknown. Only the disposable config is projected for validation; original state and config are unchanged."
-          : "Run openclaw doctor --fix interactively to select the cron partition and migrate heartbeat settings. The original config was retained.";
+          : `Run ${formatRecoveryCommand("openclaw doctor --fix")} interactively to select the cron partition and migrate heartbeat settings. The original config was retained.`;
         preflightWarnings.push(warning);
         note(warning, "Doctor warning");
       }
