@@ -788,7 +788,7 @@ describe("setup activation credentials and configuration", () => {
     ],
     [
       "429 Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day",
-      "your daily limit with this provider is used up. Try again tomorrow, add credits with the provider, or connect another one.",
+      "your usage limit with this provider is used up. Try again after it resets, add credits with the provider, or connect another one.",
     ],
   ])("reports a saved sign-in whose model answered %s in one plain sentence", async (raw, why) => {
     const setup = await fixture();
