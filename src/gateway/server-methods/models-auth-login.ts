@@ -260,7 +260,7 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                 const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(
                   resolveAgentDir(config, resolveAmbientOwnerAgentId(config, params.agentId)),
                 );
-                const saved = Object.entries(store.profiles).find(
+                const saved = Object.entries(store.profiles).findLast(
                   ([profileId, { setup }]) =>
                     setup?.authChoice === choice.choiceId &&
                     setup.pluginId === choice.pluginId &&
@@ -273,8 +273,9 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                         ? { kind: toSavedAuthSetupKind(saved[0]) }
                         : { kind: "provider-auth", authChoice: choice.choiceId }),
                       agentId: params.agentId,
-                      selectModel: params.selectModel === true,
-                      requireUnconfiguredPrimary: params.selectModel,
+                      // Only the free model makes this start free, so it is always selected.
+                      selectModel: true,
+                      requireUnconfiguredPrimary: true,
                     },
                     isLocalClient: client.internal?.isLocalClient === true,
                     browserAuthorization: browser?.available ? browser.authorize : undefined,

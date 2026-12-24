@@ -417,7 +417,6 @@ describe("models.authLogin ownership", () => {
     await h.invoke("models.authLogin", {
       sessionId: "login",
       authChoice: "fixture/fixture-device",
-      selectModel: true,
     });
     expect(await h.next()).toMatchObject({
       done: true,

@@ -248,7 +248,7 @@ export function createOpenRouterOAuthAuthMethod(): ProviderAuthMethod {
 async function loginOpenRouterFree(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   const result = await loginOpenRouterOAuth(ctx);
   return {
-    // Setup saves each new sign-in under its own ID, so this never replaces the ordinary key.
+    // Setup checks this sign-in under an ID of its own when an OpenRouter key already exists.
     profiles: result.profiles,
     configPatch: applyOpenrouterFreeConfig(ctx.config),
     defaultModel: OPENROUTER_FREE_MODEL_REF,

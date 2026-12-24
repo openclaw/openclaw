@@ -246,7 +246,7 @@ openclaw infer model run --local \
 ## Authentication and headers
 
 OAuth and manual setup both store an API key in the `openrouter:default` auth profile.
-Starting with free models during setup stores its key in a separate `openrouter:setup-…` profile,
+Starting with free models during setup stores its key in a new profile of its own,
 so it never replaces a key you already saved.
 To sign in again or rotate the key:
 
