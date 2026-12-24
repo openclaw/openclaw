@@ -35,7 +35,8 @@ const compilerCacheEnv = {
   NAPI_RS_FORCE_WASI: "",
 };
 
-function prepareCompilerFixture(root: string, extraEntries: string[] = []) {
+function prepareCompilerFixture(directory: string, extraEntries: string[] = []) {
+  const root = path.join(directory, "project");
   const sourceRoot = process.cwd();
   const compiler = "scripts/lib/vitest-worker-compiler.mts";
   const inputs = collectRuntimeImportClosure(
@@ -64,9 +65,11 @@ function prepareCompilerFixture(root: string, extraEntries: string[] = []) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(path.join(sourceRoot, name), target);
   }
+  // Resolve real tools from an ancestor without scanning unrelated workspace packages
+  // that can change between the cold build and the warm cache lookup.
   fs.symlinkSync(
     fs.realpathSync("node_modules"),
-    path.join(root, "node_modules"),
+    path.join(directory, "node_modules"),
     process.platform === "win32" ? "junction" : "dir",
   );
   writeFixture(
@@ -105,6 +108,7 @@ function prepareCompilerFixture(root: string, extraEntries: string[] = []) {
     `import {createRequire} from 'node:module';
 export const catalog = createRequire(import.meta.url)('./sqlite-state-catalogs.json');`,
   );
+  return root;
 }
 
 it("rebuilds watched SQL and arriving locale inputs through the compiler cache and shadow graph", async ({
@@ -114,8 +118,7 @@ it("rebuilds watched SQL and arriving locale inputs through the compiler cache a
   const lifetime = createFixtureLifetime();
   onTestFinished(() => lifetime.cleanup());
   return lifetime.run(async () => {
-    const root = lifetime.createTempDir("vitest-worker-inputs-");
-    prepareCompilerFixture(root);
+    const root = prepareCompilerFixture(lifetime.createTempDir("vitest-worker-inputs-"));
     writeFixture(root, sql, "SELECT 'first';");
     writeFixture(root, catalog, JSON.stringify({ version: 1 }));
     writeFixture(
@@ -274,8 +277,7 @@ it("never caches old code for a source edited during its build", async ({
   const lifetime = createFixtureLifetime();
   onTestFinished(() => lifetime.cleanup());
   return lifetime.run(async () => {
-    const root = lifetime.createTempDir("vitest-worker-edited-input-");
-    prepareCompilerFixture(root);
+    const root = prepareCompilerFixture(lifetime.createTempDir("vitest-worker-edited-input-"));
     const source = writeFixture(root, "fixture.ts", 'export const value = "before";');
     // buildEnd runs after the compiler read the source and before it writes its outputs.
     writeFixture(
@@ -333,7 +335,7 @@ it("keeps compiler evidence distinct from runtime file coverage in a real shadow
   const lifetime = createFixtureLifetime();
   onTestFinished(() => lifetime.cleanup());
   return lifetime.run(async () => {
-    const root = lifetime.createTempDir("vitest-runtime-inputs-");
+    const directory = lifetime.createTempDir("vitest-runtime-inputs-");
     fs.mkdirSync(path.join(process.cwd(), ".artifacts"), { recursive: true });
     const selectorDirectory = lifetime.createTempDir(
       "vitest-parent-inputs-",
@@ -352,7 +354,7 @@ it("keeps compiler evidence distinct from runtime file coverage in a real shadow
       OPENCLAW_VITEST_INCLUDE_FILE: selector,
       OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE: selector,
     };
-    prepareCompilerFixture(root, [
+    const root = prepareCompilerFixture(directory, [
       "scripts/lib/vitest-resource-reporter.mts",
       "scripts/lib/vitest-worker-bootstrap.mts",
       "test/helpers/vitest-shutdown-command.ts",
@@ -416,7 +418,7 @@ export default {
       "observed-cli.mts",
       `import {requestVitestWorkerArtifacts} from './scripts/lib/vitest-worker-artifacts.mts';
 await requestVitestWorkerArtifacts();
-await import('./node_modules/vitest/vitest.mjs');`,
+await import('../node_modules/vitest/vitest.mjs');`,
     );
     const probe = writeFixture(
       root,
