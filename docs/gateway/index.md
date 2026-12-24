@@ -104,7 +104,7 @@ Admin HTTP RPC (`POST /api/v1/admin/rpc`) is a plugin route for tools that canno
 
 The `dev` profile defaults to `19001`; other named profiles derive their port from the name (`--profile <name>` or `OPENCLAW_PROFILE`). For `--profile dev`, `19001` overrides `gateway.port` unless `OPENCLAW_GATEWAY_PORT` is set.
 
-Installed services keep their port. After changing `gateway.port`, use `openclaw doctor --fix` or `openclaw gateway install --force --port <port>`, keeping the profile, container, and environment.
+Installed services keep their port. After changing `gateway.port`, run `openclaw gateway install --force --port <port>` with the Gateway's profile, container, and environment.
 
 If you open the Control UI from another machine or through a proxy, add that origin to `gateway.controlUi.allowedOrigins`. Local origins are added for you.
 
