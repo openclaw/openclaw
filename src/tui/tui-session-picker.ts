@@ -79,7 +79,7 @@ export function resolveResumeSession(
     normalizeLowercaseStringOrEmpty(choice.matchText).normalize("NFC").includes(normalizedQuery),
   );
   const matches =
-    substringMatches.length > 0
+    substringMatches.length > 0 || /^[\s/]+$/u.test(normalizedQuery)
       ? substringMatches
       : fuzzyFilter(choices, normalizedQuery, (choice) => choice.matchText.normalize("NFC"));
   const match = matches[0];

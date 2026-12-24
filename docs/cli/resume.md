@@ -29,7 +29,9 @@ openclaw resume --handoff <payload>
 ```
 
 Without a query, it lists up to 50 sessions from the last seven days. A query must match exactly one session.
-Otherwise it prints the candidates and exits with `1`. For older sessions, find the key with
+Use `openclaw resume /` to search for a literal slash in session names, labels, or keys.
+If several sessions match, the command prints the candidates and exits with `1`.
+For older sessions, find the key with
 [`openclaw sessions`](/cli/sessions).
 
 `global` sessions are not in the list. Use the full key, such as `openclaw resume agent:main:global`.
