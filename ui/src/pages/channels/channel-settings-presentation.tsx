@@ -18,7 +18,6 @@ import { i18n } from "../../i18n/lib/translate.ts";
 import { createChannelCapability, resolveChannelAccounts } from "../../lib/channels/index.ts";
 import { formatDurationHuman } from "../../lib/format-duration.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
-import { formatRelativeTimestamp } from "../../lib/format.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { getLocale, projectI18n } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
@@ -27,6 +26,7 @@ import { createControlUiSettingsComponents } from "../../plugins/control-ui-sett
 import { controlUiSettingsDistributions } from "../../plugins/control-ui-settings-distribution.ts";
 import { configTargetIdFromHash } from "../config/route-data.ts";
 import { linkedChannel } from "./channel-link.ts";
+import { formatChannelAge } from "./channel-time.ts";
 import { ChannelConfig } from "./view.config.tsx";
 import type { ChannelSettingsPresentation, ChannelsProps } from "./view.types.ts";
 
@@ -382,7 +382,7 @@ export function createChannelSettingsPresentation(
             }
             await channels.refresh(probe);
           },
-          formatRelativeTimestamp,
+          formatRelativeTimestamp: formatChannelAge,
           formatError: formatUiError,
           formatExternalText: formatUiExternalText,
         };
