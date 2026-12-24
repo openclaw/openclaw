@@ -6,9 +6,9 @@ import { DEFAULT_PROVIDER } from "./defaults.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveModelRefWithConfiguredAliases } from "./model-selection-shared.js";
 import { resolveDefaultModelForAgent } from "./model-selection.js";
-import type { SessionPrimary } from "./session-utility-primary.js";
 import type { AgentSimpleCompletionSelection } from "./simple-completion.types.js";
 import type { UtilityModelSelectionParams } from "./utility-model-selection.js";
+import type { resolveAutomaticUtilityRuntimeOverride } from "./utility-model.js";
 import { resolveUtilityModelSelectionForAgent } from "./utility-model.js";
 
 export type SimpleCompletionSelectionParams = {
@@ -16,7 +16,7 @@ export type SimpleCompletionSelectionParams = {
   agentId: string;
   agentDir?: string;
   modelRef?: string;
-  sessionPrimary?: SessionPrimary;
+  sessionPrimary?: Parameters<typeof resolveAutomaticUtilityRuntimeOverride>[0]["sessionPrimary"];
   modelPolicy?: UtilityModelSelectionParams["modelPolicy"];
   useUtilityModel?: boolean | "required";
   manifestPlugins?:
