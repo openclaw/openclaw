@@ -11,7 +11,7 @@ struct IncrementalSpeechBuffer {
 
     mutating func ingest(text: String, isFinal: Bool) -> [String] {
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
-        guard let usable = stripDirectiveIfReady(from: normalized) else { return [] }
+        guard let usable = stripDirectiveIfReady(from: normalized, isFinal: isFinal) else { return [] }
         self.updateText(usable)
         return self.extractSegments(isFinal: isFinal)
     }
@@ -22,15 +22,17 @@ struct IncrementalSpeechBuffer {
         return segments.first
     }
 
-    private mutating func stripDirectiveIfReady(from text: String) -> String? {
+    private mutating func stripDirectiveIfReady(from text: String, isFinal: Bool) -> String? {
         let trimmed = text.drop(while: \.isWhitespace)
         guard let first = trimmed.first else { return nil }
         guard first == "{" else {
             self.directive = nil
             return text
         }
-        guard let newline = trimmed.firstIndex(of: "\n"),
-              trimmed[..<newline].trimmingCharacters(in: .whitespaces).hasSuffix("}") else { return nil }
+        if !isFinal || self.spokenOffset == 0 {
+            guard let newline = trimmed.firstIndex(of: "\n"),
+                  trimmed[..<newline].trimmingCharacters(in: .whitespaces).hasSuffix("}") else { return nil }
+        }
         let parsed = TalkDirectiveParser.parse(text)
         self.directive = parsed.directive
         return parsed.stripped
