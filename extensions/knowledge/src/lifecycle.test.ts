@@ -303,6 +303,30 @@ it("serves only the corrected claim to a new memory reader while preserving the 
   }
 });
 
+it("keeps the meeting marker and continuity link off a new quote", async () => {
+  const f = await foundation();
+  const plan = await f.service.create_claim(f.claim(), f.owner);
+  const original = await f.service.create_claim(
+    f.claim({
+      claim_kind: "event",
+      body: "The meeting confirmed option B.",
+      dependencies: [],
+      source_page: f.pages.meeting.id,
+      source_event: true,
+      continuity: [{ id: plan.id, relation: "reaffirms", basis: "Vote", evidence: [f.evidence] }],
+    }),
+    f.owner,
+  );
+  const userExcerpt = "The meeting postponed the decision.";
+  const receipt = await f.service.correct(
+    correction(f, original, { replacement: { kind: "claim", userExcerpt } }),
+    withUserMessage(f.owner, userExcerpt),
+  );
+  const { metadata } = await read(f, receipt.id);
+  expect(metadata.source_event).toBeUndefined();
+  expect(metadata.continuity).toBeUndefined();
+});
+
 it("corrects only the selected claim with the current user's verified statement and replays its receipt", async () => {
   const f = await foundation();
   const dates = {

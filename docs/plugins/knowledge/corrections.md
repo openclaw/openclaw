@@ -53,8 +53,8 @@ is lost, supply a fresh lowercase UUID up front and reuse it with the same input
   `{kind: "claim", userExcerpt: "..."}` with one verbatim passage of up to
   500 characters. It must appear in the current user message. The new claim
   keeps the original kind, subject links, validity dates and expiry. The
-  original statement keeps its occurrence date, source page and any
-  assessment of who spoke.
+  original statement keeps its occurrence date, source page, meeting event
+  marker, speaker assessment and links to earlier statements.
   The verified quote supplies the new evidence. Use a full
   replacement to change those dates, correct a belief or supply other fields
   such as a deadline, owner or dependencies.
