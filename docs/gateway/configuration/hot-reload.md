@@ -14,7 +14,7 @@ The Gateway watches `~/.openclaw/openclaw.json` and its `$include` files and aut
 
 - An invalid edit is skipped. The running config stays in use.
 - Running work finishes with the config it started with. The next turn uses the new config.
-- Revoking someone's access or deleting an agent ends its running work right away.
+- Deleting an agent ends its running work right away. Reducing someone's access here does not; [lowering their role](/concepts/multi-user#lowering-someones-role) does.
 
 ### Reload modes
 
@@ -105,7 +105,7 @@ In a `config.patch` or `config.apply` response, `sentinel.payload.stats.requires
 
 - These `gateway.controlUi` settings apply live: `enabled`, `environment`, `communityInvite`, `newSessionModelDefaults`, `github`, `sessionObserver`, `embedSandbox`, `allowExternalEmbedUrls`, `experimental.customPlugins`, `experimental.templates`, `experimental.chatBubbles`, `experimental.audioRecordings`, `experimental.composerPredictions`, `automaticallyFetchFavicons`, `allowedOrigins`, and `dangerouslyAllowHostHeaderOriginFallback`. Serving paths still need a restart.
 - Reload open pages to pick up display settings, or to clear JavaScript from a disabled custom plugin.
-- Browser connections from an origin you remove are closed, and their accepted runs and delegated work are revoked.
+- Browser connections from an origin you remove are closed. Their accepted runs and delegated work continue.
 - Disabling the Control UI stops serving its pages; Gateway connections and runs continue.
 - Disabling terminals closes all sessions. A new shell applies to new terminals only.
 
@@ -118,8 +118,8 @@ In a `config.patch` or `config.apply` response, `sentinel.payload.stats.requires
 
 ### Gateway access and credentials
 
-- After a role, proxy, identity scope, or Tailscale change, clients may have to reconnect. Their running work continues if their access did not change.
-- Narrowing a role or identity grant disconnects the affected people and stops their running work. Restoring the grant does not bring it back. Removing an identity from the proxy allowlist or disabling its sign-in method does the same.
+- After a role, proxy, identity scope, or Tailscale change, clients may have to reconnect. Their running work continues.
+- Narrowing a role or identity grant disconnects the affected people and applies from their next message or run. Removing an identity from the proxy allowlist or disabling its sign-in method does the same.
 - Rotating `gateway.auth.token` or `gateway.auth.password` applies live only when the auth mode stays the same. For SecretRef credentials, set `gateway.auth.mode` explicitly. Clients that used the old secret must reconnect, their running work stops, and browser device tokens created with it are revoked. Independently paired devices stay connected.
 - Rate-limit changes keep recorded failures, so a lower limit can lock a client out at once. Removing `gateway.auth.rateLimit` restores the defaults.
 - Replaced TLS certificate files are picked up without a restart. Changed TLS settings and paths need one. See [Gateway TLS](/gateway/config-gateway#gateway-tls).
