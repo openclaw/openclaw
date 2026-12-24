@@ -42,18 +42,17 @@ const retainedSourceLoaders: Readonly<Record<string, RetainedSourceLoader>> = {
   ".tsx": "tsx",
 };
 
-/** Keep module identity and import.meta.url while loading the retained generation's bytes. */
 export function retainUpdateRuntimeImports(
   relocations: readonly RuntimeRelocation[],
-  files: Iterable<string>,
+  files: Iterable<{ sourcePath: string; identityPath: string }>,
 ): void {
   const prepared = prepareRuntimeRelocations(relocations);
   const forward = new Map<string, string>();
   const reverse = new Map<string, string>();
   const loads = new Map<string, string>();
   for (const file of files) {
-    const original = pathToFileURL(file).href;
-    const retained = pathToFileURL(relocateRuntimePath(file, prepared)).href;
+    const original = pathToFileURL(file.identityPath).href;
+    const retained = pathToFileURL(relocateRuntimePath(file.sourcePath, prepared)).href;
     forward.set(original, retained);
     reverse.set(retained, original);
   }
@@ -75,13 +74,10 @@ export function retainUpdateRuntimeImports(
     result.hash = hash;
     return result.href;
   };
-  // CLI resource disposal runs after the update command returns. Keep this
-  // process on its original generation through teardown; new code runs in children.
   if (process.versions.bun) {
     // SAFETY: Bun exposes these documented APIs whenever process.versions.bun is set.
     const bun = (globalThis as typeof globalThis & { Bun: RetainedBunRuntime }).Bun;
     const require = Module.createRequire(import.meta.url);
-    // Bun returns relative-import query suffixes in its resolved file path.
     const bunFileUrl = (filename: string) => {
       const direct = pathToFileURL(filename).href;
       return forward.has(direct) || reverse.has(direct)
@@ -107,7 +103,6 @@ export function retainUpdateRuntimeImports(
               return undefined;
             }
             const target = path.isAbsolute(specifier) ? pathToFileURL(specifier).href : specifier;
-            // Native CommonJS loading explicitly enters the retained physical file.
             if (reverse.has(target)) {
               return undefined;
             }
@@ -190,7 +185,6 @@ export function retainUpdateRuntimeImports(
       const target = path.isAbsolute(specifier) ? pathToFileURL(specifier).href : specifier;
       let retainedTarget = relocateUrl(target, forward);
       if (context.conditions.includes("require")) {
-        // Node's CJS resolver retains its original parent despite a changed parentURL.
         resolving = true;
         try {
           retainedTarget = Module.createRequire(parentURL).resolve(

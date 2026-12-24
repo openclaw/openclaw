@@ -1,11 +1,29 @@
 {
   "id": "huggingface",
+  "name": "Hugging Face",
+  "description": "Inference Providers and optional Hub tools for models, datasets, Spaces, and papers.",
+  "homepage": "https://huggingface.co/inference/models",
+  "privacyPolicyUrl": "https://huggingface.co/privacy",
+  "termsOfServiceUrl": "https://cdn-media.huggingface.co/landing/assets/Supplemental+Terms+-+Inference+Services.pdf",
   "categories": ["models"],
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["huggingface"],
+  "providerNames": {
+    "huggingface": "Hugging Face"
+  },
+  "mcpServers": {
+    "hugging-face": {
+      "transport": "streamable-http",
+      "url": "https://huggingface.co/mcp",
+      "auth": "oauth",
+      "enabled": false,
+      "enabledByConfig": ["hub", "enabled"],
+      "description": "Optional Hugging Face Hub tools. Enable this MCP server and connect your account separately from inference."
+    }
+  },
   "modelCatalog": {
     "providers": {
       "huggingface": {
@@ -24,7 +42,7 @@
           {
             "id": "deepseek-ai/DeepSeek-V3.1",
             "name": "DeepSeek V3.1",
-            "reasoning": false,
+            "reasoning": true,
             "input": ["text"],
             "contextWindow": 131072,
             "maxTokens": 8192,
@@ -33,7 +51,7 @@
           {
             "id": "openai/gpt-oss-120b",
             "name": "GPT-OSS 120B",
-            "reasoning": false,
+            "reasoning": true,
             "input": ["text"],
             "contextWindow": 131072,
             "maxTokens": 8192,
@@ -84,12 +102,25 @@
       "title": "Model discovery",
       "order": 10,
       "properties": ["discovery"]
+    },
+    {
+      "id": "hub",
+      "title": "Hub tools",
+      "order": 20,
+      "properties": ["hub"]
     }
   ],
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
     "properties": {
+      "hub": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": { "type": "boolean", "default": false }
+        }
+      },
       "discovery": {
         "type": "object",
         "additionalProperties": false,
@@ -100,6 +131,14 @@
     }
   },
   "uiHints": {
+    "hub": {
+      "label": "Hub tools",
+      "help": "Optional access to models, datasets, Spaces, and papers through Hugging Face's MCP service. Uses a separate OAuth connection, not your inference token."
+    },
+    "hub.enabled": {
+      "label": "Enable Hub tools",
+      "help": "Off by default. Enable this, save, then connect your Hugging Face account. Disabling Hub tools leaves inference and saved credentials unchanged."
+    },
     "discovery": {
       "label": "Model Discovery",
       "help": "Plugin-owned controls for Hugging Face model auto-discovery."

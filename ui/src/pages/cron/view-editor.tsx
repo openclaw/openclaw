@@ -1,22 +1,28 @@
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import type { CronJob } from "../../api/types.ts";
 import type { AgentSelectOption } from "../../components/agent-select-types.ts";
 import "../../components/agent-select-registration.ts";
 import { highlightCodeHtml } from "../../components/markdown-code-blocks.ts";
+import { MarkdownHtml } from "../../components/solid/markdown-html.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
+import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { listSelectableAgents, normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { CronScratchEditor } from "./scratch-editor.tsx";
 import { EnabledSwitch } from "./view-controls.tsx";
+import { ConversationFields } from "./view-conversations.tsx";
 import { Advanced } from "./view-delivery.tsx";
 import {
   collectBlockingFields,
   focusFormField,
   errorIdForField,
   inputIdForField,
+  CronInput,
   CronSelect,
   FieldRow,
 } from "./view-fields.tsx";
+import { describeScriptCopy } from "./view-job-status.tsx";
 import { CronModelControls } from "./view-model-controls.tsx";
 import {
   ScheduleControls,
@@ -44,7 +50,6 @@ function payloadFacts(props: CronProps) {
   return { payloadLocked, isAgentTurn, supportsAnnounce, selectedDeliveryMode };
 }
 
-/** Why the save button is disabled, and which fields block it. */
 function createSubmitState(props: CronProps) {
   const { selectedDeliveryMode } = payloadFacts(props);
   const blockingFields = createMemo(() =>
@@ -60,9 +65,9 @@ function createSubmitState(props: CronProps) {
   return { blockingFields, blockedByValidation, submitDisabledReason };
 }
 
-/** Save or create, with Cancel. Edit puts these in the header; create ends the form with them. */
 export function EditorActions(props: EditorProps & { onCancel: () => void }) {
   const { submitDisabledReason } = createSubmitState(props);
+  const keepSaveFocus = () => props.mode === "job" && props.busy;
   return (
     <div class={["cron-editor-actions", `cron-editor-actions--${props.mode}`]}>
       {submitDisabledReason() ? (
@@ -85,8 +90,13 @@ export function EditorActions(props: EditorProps & { onCancel: () => void }) {
             type="button"
             class="btn primary"
             data-test-id="cron-submit"
-            disabled={props.busy || !props.canSubmit}
-            onClick={() => props.onSubmit()}
+            disabled={!props.canSubmit || (props.busy && !keepSaveFocus())}
+            aria-disabled={keepSaveFocus() ? "true" : undefined}
+            onClick={() => {
+              if (!props.busy && props.canSubmit) {
+                props.onSubmit();
+              }
+            }}
           >
             {props.busy
               ? t("cron.form.saving")
@@ -100,15 +110,12 @@ export function EditorActions(props: EditorProps & { onCancel: () => void }) {
   );
 }
 
-export function Editor(props: EditorProps & { phoneLayout: boolean }) {
+export function Editor(props: EditorProps & { phoneLayout: boolean; selectedJob?: CronJob }) {
   const { payloadLocked, isAgentTurn, supportsAnnounce, selectedDeliveryMode } =
     payloadFacts(props);
   const { blockingFields, blockedByValidation } = createSubmitState(props);
-  const sessionTarget = () => props.form.sessionTarget;
-  const knownSessionTarget = () => sessionTarget() === "main" || sessionTarget() === "isolated";
   const formDisabled = () => props.busy || !props.canManage;
-  const editableJob = () =>
-    props.mode === "job" && props.phoneLayout && props.canManage ? props.editingJob : undefined;
+  const editableJob = () => (props.phoneLayout && props.canManage ? props.selectedJob : undefined);
   return (
     <>
       <div class="cron-editor-layout">
@@ -138,18 +145,52 @@ export function Editor(props: EditorProps & { phoneLayout: boolean }) {
             <AgentRow {...props} disabled={formDisabled()} />
             <CronSelect
               {...props}
-              field="sessionTarget"
-              label={t("cron.form.runsIn")}
-              help={t("cron.form.sessionHelp")}
-              quietHelp
+              field="deliveryMode"
+              label={t("cron.form.deliveryModeLabel")}
+              value={selectedDeliveryMode()}
+              errorKey="deliveryMode"
               options={[
-                { value: "main", label: t("cron.form.mainSession") },
-                { value: "isolated", label: t("cron.form.isolatedSession") },
-                ...(knownSessionTarget()
-                  ? []
-                  : [{ value: sessionTarget(), label: sessionTarget() }]),
+                ...(selectedDeliveryMode() === ""
+                  ? [{ value: "", label: t("cron.form.selectDeliveryMode"), disabled: true }]
+                  : []),
+                ...(supportsAnnounce()
+                  ? [
+                      {
+                        value: "announce",
+                        label:
+                          props.form.deliveryTarget === "owner"
+                            ? t("cron.form.ownerTarget")
+                            : t("cron.form.announceDefault"),
+                      },
+                    ]
+                  : []),
+                { value: "webhook", label: t("cron.form.webhookPost") },
+                { value: "none", label: t("cron.form.noneInternal") },
               ]}
             />
+            {selectedDeliveryMode() === "announce" && props.form.deliveryTarget !== "owner" ? (
+              <CronInput
+                {...props}
+                field="deliveryTo"
+                label={t("cron.form.to")}
+                help={t("cron.form.toHelp")}
+                list="cron-delivery-to-suggestions"
+                placeholder={t("cron.form.toPlaceholder")}
+              />
+            ) : undefined}
+            {selectedDeliveryMode() === "webhook" ? (
+              <CronInput
+                {...props}
+                field="deliveryTo"
+                label={t("cron.form.webhookUrl")}
+                required
+                help={t("cron.form.webhookHelp")}
+                errorKey="deliveryTo"
+                list="cron-delivery-to-suggestions"
+                placeholder={t("cron.form.webhookPlaceholder")}
+              />
+            ) : undefined}
+            <ConversationFields {...props} />
           </fieldset>
         </div>
         <fieldset class="cron-editor-section cron-editor-extra" disabled={formDisabled()}>
@@ -157,7 +198,6 @@ export function Editor(props: EditorProps & { phoneLayout: boolean }) {
             {...props}
             mode={props.mode}
             isAgentTurn={isAgentTurn()}
-            supportsAnnounce={supportsAnnounce()}
             selectedDeliveryMode={selectedDeliveryMode()}
           />
           {blockedByValidation() ? (
@@ -182,14 +222,14 @@ export function Editor(props: EditorProps & { phoneLayout: boolean }) {
             </div>
           ) : undefined}
         </fieldset>
+        {props.editingJob && props.canManage ? (
+          <CronScratchEditor
+            jobId={props.editingJob.id}
+            gateway={props.gateway}
+            getRetired={props.getActionRetired}
+          />
+        ) : undefined}
       </div>
-      {props.editingJob && props.canManage ? (
-        <CronScratchEditor
-          jobId={props.editingJob.id}
-          gateway={props.gateway}
-          getRetired={props.getActionRetired}
-        />
-      ) : undefined}
       {props.mode === "create" && props.canManage ? (
         <EditorActions {...props} onCancel={() => props.onClosePanel()} />
       ) : props.mode === "job" && props.phoneLayout && props.editingJob ? (
@@ -199,13 +239,7 @@ export function Editor(props: EditorProps & { phoneLayout: boolean }) {
   );
 }
 
-/**
- * Which agent runs the automation. An empty id (or a cleared one) leaves the choice to the
- * Gateway, which falls back to its default agent; a stored id missing from the roster is kept
- * until another agent is picked.
- */
 function AgentRow(props: CronProps & { disabled: boolean }) {
-  // Typing elsewhere in the form replaces it; only the agent fields rebuild the options.
   const stored = createMemo(() => (props.form.clearAgent ? "" : props.form.agentId.trim()));
   const choice = createMemo(() => {
     const list = props.agentsList;
@@ -213,10 +247,8 @@ function AgentRow(props: CronProps & { disabled: boolean }) {
     const byId = new Map(agents.map((agent) => [normalizeAgentId(agent.id), agent]));
     const value = stored() ? normalizeAgentId(stored()) : "";
     const unlisted = Boolean(list && value && !byId.has(value));
-    // System agents are not offered, but a job they own still names them.
     const system = list?.agents.find((agent) => normalizeAgentId(agent.id) === value);
     const options: AgentSelectOption[] = [
-      // Cron can inherit an owner from the session key or Gateway configuration.
       { value: "", label: t("cron.form.defaultAgent") },
       ...[...byId].map(([id, agent]) => ({ value: id, label: normalizeAgentLabel(agent), agent })),
       ...(unlisted
@@ -232,7 +264,6 @@ function AgentRow(props: CronProps & { disabled: boolean }) {
           ]
         : []),
     ];
-    // An existing override can be cleared even if there is only one selectable agent.
     const hasOverride = Boolean(props.editingJob?.agentId?.trim());
     return {
       options,
@@ -261,9 +292,6 @@ function AgentRow(props: CronProps & { disabled: boolean }) {
   );
 }
 
-/**
- * New automations are named from the prompt. Edits and copies can change the name.
- */
 function PromptBlock(
   props: CronProps & {
     mode: CronPanelMode;
@@ -272,6 +300,7 @@ function PromptBlock(
     phoneLayout: boolean;
   },
 ) {
+  const [previewOpen, setPreviewOpen] = createSignal(false);
   const lockedPayloadLabel = () =>
     props.form.payloadKind === "script" ? t("cron.form.script") : t("cron.form.command");
   const promptLabel = () =>
@@ -282,7 +311,10 @@ function PromptBlock(
         : t("cron.form.assistantTaskPrompt");
   const promptHelp = () =>
     props.payloadLocked
-      ? t("cron.form.readOnlyPayloadHelp")
+      ? props.cloning
+        ? t("cron.form.scriptCopyHelp")
+        : (describeScriptCopy(props.editingJob, props.ownerOptions) ??
+          t("cron.form.readOnlyPayloadHelp"))
       : props.form.payloadKind === "systemEvent"
         ? t("cron.form.systemEventHelp")
         : t("cron.form.agentTurnHelp");
@@ -290,17 +322,15 @@ function PromptBlock(
   return (
     <div class="cron-prompt cron-prompt--editing">
       <div class="cron-prompt__sheet">
-        <Show when={props.mode === "job" || props.cloning}>
+        <Show when={(props.mode === "job" && props.canManage) || props.cloning}>
           <textarea
             id={inputIdForField("name")}
             class="cron-prompt__name"
             rows="1"
             value={props.form.name}
             aria-label={t("cron.form.fieldName")}
-            // An empty name keeps the saved one, so show it rather than an example.
             placeholder={props.editingJob?.name ?? t("cron.form.namePlaceholder")}
             onKeyDown={(event) => {
-              // The name is one line that wraps, as the single-line field it replaces.
               if (event.key === "Enter" && !event.isComposing) {
                 event.preventDefault();
               }
@@ -359,6 +389,26 @@ function PromptBlock(
             </span>
           </>
         )}
+        {props.isAgentTurn && props.form.payloadText.trim() ? (
+          <SettingsDisclosure
+            class="cron-prompt__preview"
+            quiet
+            title={t("cron.form.promptPreview")}
+            open={previewOpen()}
+            onToggle={(event) => setPreviewOpen(event.currentTarget.open)}
+          >
+            {previewOpen() ? (
+              <div
+                class="cron-prompt-preview"
+                role="region"
+                aria-label={t("cron.form.promptPreview")}
+                tabindex="0"
+              >
+                <MarkdownHtml class="chat-text" markdown={props.form.payloadText} />
+              </div>
+            ) : undefined}
+          </SettingsDisclosure>
+        ) : undefined}
         {payloadError() ? (
           <div id={errorIdForField("payloadText")} class="cron-help cron-error" role="alert">
             {t(payloadError() ?? "")}

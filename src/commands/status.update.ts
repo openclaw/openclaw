@@ -17,7 +17,6 @@ import {
 } from "../infra/update-check.js";
 import { VERSION } from "../version.js";
 
-/** Chooses a registry tag only after the status check has identified the install. */
 export function resolveStatusRegistryUpdateChannel(
   params: UpdateInstallIdentity & {
     configChannel?: UpdateChannel | null;
@@ -139,6 +138,10 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
       : "Update: immutable · installation facts unavailable";
   }
   const parts: string[] = [];
+  const runtimeMissing =
+    update.git?.artifacts?.ready === false &&
+    !process.env.OPENCLAW_DEV_SOURCE_ROOT &&
+    (Boolean(update.git.builtSha) || !import.meta.url.endsWith(".ts"));
 
   if (update.installKind === "git" && update.git) {
     const branch = update.git.branch ? `git ${update.git.branch}` : "git";
@@ -158,7 +161,7 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
         parts.push(`cached: ahead ${update.git.ahead}, behind ${update.git.behind}`);
       }
     } else if (update.git.behind != null && update.git.ahead != null) {
-      if (update.git.behind === 0 && update.git.ahead === 0) {
+      if (update.git.behind === 0 && update.git.ahead === 0 && !runtimeMissing) {
         parts.push("up to date");
       } else if (update.git.behind > 0 && update.git.ahead === 0) {
         parts.push(`behind ${update.git.behind}`);
@@ -171,9 +174,11 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
     if (update.git.fetchOk === false) {
       parts.push("fetch failed");
     }
-    // A checkout that pulled but never rebuilt keeps executing the previous dist,
-    // so report the built commit rather than letting HEAD imply what is running.
-    if (update.git.builtSha && update.git.sha && update.git.builtSha !== update.git.sha) {
+    if (runtimeMissing) {
+      parts.push(
+        `runtime artifacts missing or unverified; run ${formatCliCommand("openclaw update")}`,
+      );
+    } else if (update.git.builtSha && update.git.sha && update.git.builtSha !== update.git.sha) {
       parts.push(`stale build (running ${update.git.builtSha.slice(0, 8)}, run pnpm build)`);
     }
   } else {
@@ -190,7 +195,6 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
       if (update.installKind !== "git") {
         parts.push("up to date");
       }
-      // Git installs still show registry latest, but git ahead/behind remains the primary state.
       parts.push(`${registryLabel} ${update.registry.latestVersion}`);
     } else if (cmp != null && cmp < 0) {
       parts.push(
@@ -205,7 +209,10 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
           : `${registryLabel} ${update.registry.latestVersion} (local newer)`,
       );
     }
-  } else if (update.registry?.error) {
+  } else if (
+    update.registry?.error &&
+    !(update.installKind === "git" && update.registry.tag === "dev")
+  ) {
     const errors = new Map([
       ["unsupported_git_channel", "extended-stable requires a package install"],
       ["selector_missing", "npm extended-stable selector missing"],
@@ -215,7 +222,9 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
     parts.push(errors.get(update.registry.reason ?? "") ?? `${registryLabel} unknown`);
   }
 
-  if (update.deps?.status === "ok" || update.deps?.status === "missing") {
+  const expectedLockfileUnknown =
+    update.installKind === "package" && update.deps?.reason === "lockfile missing";
+  if (update.deps && update.deps.status !== "ok" && !expectedLockfileUnknown) {
     parts.push(`deps ${update.deps.status}`);
   }
   return `Update: ${parts.join(" · ")}`;

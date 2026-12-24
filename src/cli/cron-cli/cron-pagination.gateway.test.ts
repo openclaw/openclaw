@@ -1,4 +1,3 @@
-// Cron CLI pagination exercises real Gateway handlers and canonical cron snapshots.
 import { expectDefined } from "@openclaw/normalization-core";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -96,7 +95,6 @@ function installGateway(
   } = {},
 ) {
   const state = createMockCronStateForJobs({ jobs });
-  // Pagination observes the loaded snapshot of a running Gateway.
   state.schedulerStarted = true;
   const config = options.config ?? {};
   state.deps.defaultAgentId = tryResolveAmbientOwnerAgentId(config);
@@ -163,6 +161,8 @@ async function runJson(args: string[], root = "cron"): Promise<void> {
 }
 
 beforeEach(() => {
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   vi.clearAllMocks();
   rpc
     .mockReset()
@@ -171,6 +171,7 @@ beforeEach(() => {
     );
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (stderrIsTTY) {
     Object.defineProperty(process.stderr, "isTTY", stderrIsTTY);
   } else {
@@ -383,6 +384,29 @@ it.each(["job-200", "JOB-200"])("prefers ID %s with raw JSON", async (id) => {
   });
 });
 
+it("shows the job by its listed display name regardless of case", async () => {
+  installGateway([createJob(0, { name: "daily-brief", displayName: "Morning brief" })]);
+
+  await runCron(["list"], "automations");
+  expectIncludes(output("log"), "job-000", "Morning brief");
+  await runCron(["show", "MORNING BRIEF", "--json"], "automations");
+  expect(readJson()).toMatchObject({
+    id: "job-000",
+    name: "daily-brief",
+    displayName: "Morning brief",
+  });
+});
+
+it("reports both IDs when a display name matches a disabled job's stable name", async () => {
+  installGateway([
+    createJob(0, { name: "daily-brief", displayName: "Morning brief" }),
+    createJob(1, { name: "Morning brief", displayName: "Retired report", enabled: false }),
+  ]);
+
+  await expectFailure(["show", "Morning brief"], "Multiple automations match this name");
+  expectIncludes(output("error"), "job-000", "job-001");
+});
+
 it.each([true, false])("protects ambiguous choices in JSON=%s or legacy text", async (json) => {
   const legacy = !json;
   const control = "\u001B]0;name\u0007\r\njob";
@@ -456,12 +480,39 @@ it.each([true, false])("protects ambiguous choices in JSON=%s or legacy text", a
   expect(runtime.log).not.toHaveBeenCalled();
 });
 
+it.each([false, true])(
+  "points a missed name lookup to the list that includes disabled automations, legacy=%s",
+  async (legacy) => {
+    installGateway(
+      [createJob(0, { name: "Backup summary", enabled: false })],
+      legacy ? { transformListPage: unversionedPage, getError: legacyGetError } : {},
+    );
+
+    await expectFailure(["show", "missing-job"], "`openclaw cron list --all`");
+    await runCron(["list", "--all"]);
+    expectIncludes(output("log"), "job-000", "Backup summary", "disabled");
+  },
+);
+
 it("does not scan after transport errors", async () => {
   installGateway([createJob(0)], { getError: new Error("Gateway transport is unavailable") });
 
   await expectFailure(["show", "job-000", "--json"], "Gateway transport is unavailable");
   expect(listRequests()).toHaveLength(0);
 });
+it("keeps the selected profile in the commands after disabling an automation", async () => {
+  Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true });
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  await runCron(["disable", "job-1"]);
+  expectIncludes(
+    stderr.mock.calls.flat().join(" "),
+    "'openclaw --profile work cron list'",
+    "openclaw --profile work cron list --all",
+    "openclaw --profile work cron enable <id>",
+  );
+});
+
 it("reports visibility and scheduler hints when toggling jobs", async () => {
   Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true });
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);

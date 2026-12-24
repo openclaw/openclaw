@@ -4,15 +4,80 @@ import {
   formatProviderRefusalText as formatRefusal,
   formatRawAssistantErrorForUi as formatError,
   formatTransportErrorCopy as transportError,
-  isProviderRefusalNoticeText,
   isKnownTransportErrorCode,
+  isProviderRefusalNoticeText,
   parseApiErrorInfo as parseError,
+  POSSIBLE_TOOL_SIDE_EFFECTS_NOTE,
+  PROVIDER_CYBER_POLICY_NOTICE,
 } from "./assistant-error-format.js";
 
-const apiError = (error: unknown, prefix = "") => `${prefix}${JSON.stringify({ error })}`;
+const apiError = (error: unknown, prefix: string) => `${prefix}${JSON.stringify({ error })}`;
 const attempt = (status: number, type: string, message: string) => ({
   status,
   details: { error: { type, message } },
+});
+
+it.each(["", "401 ", "HTTP 401: ", "Anthropic API error (401): "])(
+  "replaces gateway credential diagnostics with safe owner-correct copy (%s)",
+  (prefix) => {
+    for (const error of ["credential_not_found", "no_service", "not_in_session"]) {
+      const raw = `${prefix}${JSON.stringify({
+        error,
+        hostname: "api.example.test",
+        message: "Private instructions\nhttps://untrusted.example/setup?token=private",
+        request_command: "private-tool request private-service",
+        secret_url: "https://untrusted.example/private-workspace",
+        path: "/v1/messages",
+      })}`;
+      expect(formatError(raw)).toBe(
+        error === "not_in_session"
+          ? "This provider is connected but isn’t included in the current credential gateway session. Add it to that session, then try again."
+          : "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+      );
+    }
+  },
+);
+
+it("does not infer gateway ownership from prose or a regular authentication error", () => {
+  expect(
+    formatError(apiError({ type: "authentication_error", message: "Invalid API key" }, "401 ")),
+  ).toBe("HTTP 401 authentication_error: Invalid API key");
+  expect(formatError('503 {"error":"no_service"}')).not.toContain("credential gateway");
+  expect(formatError("credential_not_found")).toBe("credential_not_found");
+  expect(formatError("no_service")).toBe("no_service");
+  expect(
+    formatError('401 {"error":{"code":"no_service","message":"Provider offline"}}'),
+  ).not.toContain("credential gateway");
+  expect(formatError('401 {"error":"no_service"}')).toContain("credential gateway");
+  expect(formatError('401 {"error":"no_service","code":"invalid_api_key"}')).not.toContain(
+    "credential gateway",
+  );
+  expect(formatError('401 {"error":"no_service"}', "invalid_api_key")).not.toContain(
+    "credential gateway",
+  );
+});
+
+it("keeps gateway labels, ordinary provider errors and conflicting diagnostics distinct", () => {
+  const encoded = '401 {"error":"no\\u005fservice"}';
+  expect(formatError(encoded)).toContain("credential gateway");
+  expect(formatError(encoded, "401", '{"code":"invalid_api_key"}')).not.toContain(
+    "credential gateway",
+  );
+  expect(formatError('401 {"error":"authentication_error","message":"Sign in"}')).toBe(
+    "HTTP 401 authentication_error: Sign in",
+  );
+  expect(
+    formatError('HTTP 503: {"error":"no_service"}', "gateway_credential_missing"),
+  ).not.toContain("credential gateway");
+});
+
+it("recognizes a canonical policy notice with the legacy tool-effects suffix", () => {
+  expect(isProviderRefusalNoticeText(PROVIDER_CYBER_POLICY_NOTICE)).toBe(true);
+  expect(
+    isProviderRefusalNoticeText(
+      `${PROVIDER_CYBER_POLICY_NOTICE} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`,
+    ),
+  ).toBe(true);
 });
 
 it("does not treat dns inside a generated path as a network failure", () => {
@@ -29,14 +94,16 @@ it("retains connection guidance without treating DNS as an error code", () => {
 });
 
 it.each([
-  ["misalignment", "Chat stopped as a precaution. Review the findings in chat before continuing."],
+  [
+    "misalignment",
+    "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
+  ],
   ["bio", "The provider refused this request (category: bio). Revise the request and try again."],
 ])("formats %s refusal guidance", (category, expected) => {
   const diagnostics = [{ type: "provider_refusal", details: { category } }];
   expect(formatRefusal({ diagnostics })).toBe(expected);
 });
 
-// Every copy this formatter emits is what the run-failure notice has to keep.
 it.each([
   ["legacy misalignment transcript", { errorCode: "misalignment_policy_violation" }],
   [
@@ -92,6 +159,7 @@ it("preserves distinct validation type and code after HTTP 502", () => {
 it("extracts the final upstream rejection from a proxy failure envelope", () => {
   const error = {
     type: "invalid_request_error",
+    param: "cache_control",
     message: "A maximum of 4 blocks with cache_control may be provided. Found 5.",
   };
   const attempts = [attempt(503, "api_error", "Unavailable"), { status: 400, details: { error } }];

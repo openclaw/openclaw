@@ -1,0 +1,569 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`printDaemonStatus > keeps rendered bytes for diagnostic-only 1`] = `
+[
+  [
+    "stdout",
+    "Service: LaunchAgent (loaded) (diagnostic only, not the check target)",
+  ],
+  [
+    "stdout",
+    "Host desktop: disabled",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Gateway: bind=loopback (127.0.0.1), port=18789 (env/config)",
+  ],
+  [
+    "stdout",
+    "Check target: ws://127.0.0.1:18789",
+  ],
+  [
+    "stdout",
+    "Dashboard: http://127.0.0.1:18789",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Runtime: running (pid 8000) (diagnostic only, not the check target)",
+  ],
+  [
+    "stderr",
+    "Connectivity check: failed",
+  ],
+  [
+    "stderr",
+    "  synthetic refusal",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Troubles: run openclaw status",
+  ],
+  [
+    "stdout",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
+  ],
+  [
+    "stdout",
+    "Support: https://community.openclaw.ai/",
+  ],
+]
+`;
+
+exports[`printDaemonStatus > keeps rendered bytes for json 1`] = `
+[
+  [
+    "json",
+    "{
+  "extraServices": [],
+  "service": {
+    "label": "LaunchAgent",
+    "loaded": true,
+    "loadState": {
+      "status": "loaded"
+    },
+    "loadedText": "loaded",
+    "notLoadedText": "not loaded",
+    "runtime": {
+      "status": "running",
+      "pid": 8000
+    }
+  },
+  "rpc": {
+    "ok": true
+  }
+}",
+  ],
+]
+`;
+
+exports[`printDaemonStatus > keeps rendered bytes for macos-gui-session-missing 1`] = `
+[
+  [
+    "stdout",
+    "Service: LaunchAgent (loaded)",
+  ],
+  [
+    "stdout",
+    "Host desktop: disabled",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Runtime: stopped",
+  ],
+  [
+    "stderr",
+    "LaunchAgent plist exists, but macOS has no usable GUI session for this user.",
+  ],
+  [
+    "stderr",
+    "LaunchAgent requires a logged-in macOS GUI session; SSH/headless/sudo shells cannot bootstrap gui/$UID.",
+  ],
+  [
+    "stderr",
+    "Sign in to the macOS desktop as this user, then run: openclaw --profile snapshot gateway restart",
+  ],
+  [
+    "stderr",
+    "For headless VM setups, enable auto-login for the target user or use a custom LaunchDaemon (not shipped).",
+  ],
+  [
+    "stdout",
+    "Troubles: run openclaw status",
+  ],
+  [
+    "stdout",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
+  ],
+  [
+    "stdout",
+    "Support: https://community.openclaw.ai/",
+  ],
+]
+`;
+
+exports[`printDaemonStatus > keeps rendered bytes for multiple-plugin-updates 1`] = `
+[
+  [
+    "stdout",
+    "Service: LaunchAgent (loaded)",
+  ],
+  [
+    "stdout",
+    "Host desktop: disabled",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Runtime: running (pid 8000)",
+  ],
+  [
+    "stdout",
+    "Plugin version drift: 3 active official plugins not on gateway 2026.9.4",
+  ],
+  [
+    "stdout",
+    "- whatsapp: 2026.9.1 (clawhub) → expected 2026.9.4; clawhub target @openclaw/whatsapp@2026.9.4",
+  ],
+  [
+    "stdout",
+    "- matrix: 2026.9.1 (clawhub) → expected 2026.9.4; clawhub target @openclaw/matrix@2026.9.4",
+  ],
+  [
+    "stdout",
+    "- signal: 2026.9.3 (clawhub) → expected 2026.9.4",
+  ],
+  [
+    "stdout",
+    "- signal: registry version 2026.9.3 is already installed; no release reaches 2026.9.4 yet, so no update command applies.",
+  ],
+  [
+    "stdout",
+    "Fix: Stop the Gateway, run \`openclaw plugins update whatsapp matrix\`, then start the Gateway again, even if the update fails.",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Troubles: run openclaw status",
+  ],
+  [
+    "stdout",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
+  ],
+  [
+    "stdout",
+    "Support: https://community.openclaw.ai/",
+  ],
+]
+`;
+
+exports[`printDaemonStatus > keeps rendered bytes for one-plugin-update 1`] = `
+[
+  [
+    "stdout",
+    "Service: LaunchAgent (loaded)",
+  ],
+  [
+    "stdout",
+    "Host desktop: disabled",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Runtime: running (pid 8000)",
+  ],
+  [
+    "stdout",
+    "Plugin version drift: 1 active official plugin not on gateway 2026.9.4",
+  ],
+  [
+    "stdout",
+    "- whatsapp: 2026.9.1 (clawhub) → expected 2026.9.4; clawhub target @openclaw/whatsapp@2026.9.4",
+  ],
+  [
+    "stdout",
+    "Fix: Stop the Gateway, run \`openclaw plugins update whatsapp\`, then start the Gateway again, even if the update fails.",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Troubles: run openclaw status",
+  ],
+  [
+    "stdout",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
+  ],
+  [
+    "stdout",
+    "Support: https://community.openclaw.ai/",
+  ],
+]
+`;
+
+exports[`printDaemonStatus > keeps rendered bytes for plugin-summary 1`] = `
+[
+  [
+    "stdout",
+    "Service: LaunchAgent (loaded)",
+  ],
+  [
+    "stdout",
+    "Host desktop: disabled",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Runtime: running (pid 8000)",
+  ],
+  [
+    "stdout",
+    "Plugin version drift: 3 active official plugins not on gateway 2026.9.4",
+  ],
+  [
+    "stdout",
+    "Run openclaw gateway status --deep for affected plugin ids and fix commands.",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Troubles: run openclaw status",
+  ],
+  [
+    "stdout",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
+  ],
+  [
+    "stdout",
+    "Support: https://community.openclaw.ai/",
+  ],
+]
+`;
+
+exports[`printDaemonStatus > keeps rendered bytes for ready 1`] = `
+[
+  [
+    "stdout",
+    "Service: LaunchAgent (loaded)",
+  ],
+  [
+    "stdout",
+    "Host desktop: disabled",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Gateway: bind=loopback (127.0.0.1), port=18789 (env/config)",
+  ],
+  [
+    "stdout",
+    "Check target: ws://127.0.0.1:18789",
+  ],
+  [
+    "stdout",
+    "Dashboard: http://127.0.0.1:18789",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Runtime: running (pid 8000)",
+  ],
+  [
+    "stdout",
+    "Read check: ok",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Troubles: run openclaw status",
+  ],
+  [
+    "stdout",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
+  ],
+  [
+    "stdout",
+    "Support: https://community.openclaw.ai/",
+  ],
+]
+`;
+
+exports[`printDaemonStatus > keeps rendered bytes for running-but-not-ready 1`] = `
+[
+  [
+    "stdout",
+    "Service: LaunchAgent (loaded)",
+  ],
+  [
+    "stdout",
+    "Host desktop: disabled",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Gateway: bind=loopback (127.0.0.1), port=18789 (env/config)",
+  ],
+  [
+    "stdout",
+    "Check target: ws://127.0.0.1:18789",
+  ],
+  [
+    "stdout",
+    "Dashboard: http://127.0.0.1:18789",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Runtime: running (pid 8000)",
+  ],
+  [
+    "stdout",
+    "Gateway accepted the connection, but the read check timed out. Inspect event-loop load and retry before treating the service as unreachable.",
+  ],
+  [
+    "stderr",
+    "Read check: timed out under event-loop load",
+  ],
+  [
+    "stderr",
+    "Gateway event loop: degraded max=500ms p99=250ms util=0.9 cpu=0.8",
+  ],
+  [
+    "stderr",
+    "  synthetic timeout",
+  ],
+  [
+    "stderr",
+    "  retry after inspection",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stderr",
+    "Gateway port 18789 is not listening (service appears running).",
+  ],
+  [
+    "stderr",
+    "Logs: journalctl --user -u openclaw-gateway.service -n 200 --no-pager",
+  ],
+  [
+    "stderr",
+    "Restart log: /tmp/gateway-restart.log",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Troubles: run openclaw status",
+  ],
+  [
+    "stdout",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
+  ],
+  [
+    "stdout",
+    "Support: https://community.openclaw.ai/",
+  ],
+]
+`;
+
+exports[`printDaemonStatus > keeps rendered bytes for unresolved-plugin-update 1`] = `
+[
+  [
+    "stdout",
+    "Service: LaunchAgent (loaded)",
+  ],
+  [
+    "stdout",
+    "Host desktop: disabled",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Runtime: running (pid 8000)",
+  ],
+  [
+    "stdout",
+    "Plugin version drift: 4 active official plugins not on gateway 2026.9.4",
+  ],
+  [
+    "stdout",
+    "- whatsapp: 2026.9.1 (clawhub) → expected 2026.9.4; clawhub target @openclaw/whatsapp@2026.9.4",
+  ],
+  [
+    "stdout",
+    "- matrix: 2026.9.1 (clawhub) → expected 2026.9.4; clawhub target @openclaw/matrix@2026.9.4",
+  ],
+  [
+    "stdout",
+    "- signal: 2026.9.3 (clawhub) → expected 2026.9.4",
+  ],
+  [
+    "stdout",
+    "- brave: 2026.9.1 (npm) → expected 2026.9.4",
+  ],
+  [
+    "stdout",
+    "- signal: registry version 2026.9.3 is already installed; no release reaches 2026.9.4 yet, so no update command applies.",
+  ],
+  [
+    "stderr",
+    "Plugin repair target resolution failed:",
+  ],
+  [
+    "stderr",
+    "- brave: synthetic registry unavailable",
+  ],
+  [
+    "stderr",
+    "No install command was generated for unresolved plugin targets. Retry gateway status --deep after checking registry availability.",
+  ],
+  [
+    "stdout",
+    "Confirmed plugin updates. Wait to apply them until every target above resolves:",
+  ],
+  [
+    "stdout",
+    "- Stop the Gateway, run \`openclaw plugins update whatsapp matrix\`, then start the Gateway again, even if the update fails.",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Troubles: run openclaw status",
+  ],
+  [
+    "stdout",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
+  ],
+  [
+    "stdout",
+    "Support: https://community.openclaw.ai/",
+  ],
+]
+`;
+
+exports[`printDaemonStatus > keeps rendered bytes for windows-disabled-task 1`] = `
+[
+  [
+    "stdout",
+    "Service: Scheduled Task (loaded)",
+  ],
+  [
+    "stdout",
+    "Host desktop: disabled",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Runtime: stopped (state Disabled)",
+  ],
+  [
+    "stderr",
+    "Scheduled Task 'Snapshot Gateway' is registered but DISABLED; run \`openclaw gateway start\` (or \`openclaw doctor --fix\`) to re-enable it.",
+  ],
+  [
+    "stderr",
+    "Logs: schtasks /Query /TN "Snapshot Gateway" /V /FO LIST",
+  ],
+  [
+    "stderr",
+    "Restart attempts: /tmp/gateway-restart.log",
+  ],
+  [
+    "stdout",
+    "",
+  ],
+  [
+    "stdout",
+    "Troubles: run openclaw status",
+  ],
+  [
+    "stdout",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
+  ],
+  [
+    "stdout",
+    "Support: https://community.openclaw.ai/",
+  ],
+]
+`;

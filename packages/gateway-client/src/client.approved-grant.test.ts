@@ -1,5 +1,3 @@
-// A device approved for fewer scopes than its client requests learns its grant
-// from the Gateway's scope-upgrade refusal and can reconnect within it once.
 import type { ConnectParams } from "@openclaw/gateway-protocol/frame-guards";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";

@@ -12,6 +12,7 @@ import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createConfigIO } from "../../config/config.js";
 import { hashConfigRaw } from "../../config/io.read-helpers.js";
 import { readGatewayServiceState, resolveGatewayService } from "../../daemon/service.js";
+import { loadDatabasePortDescriptor } from "../../infra/database-engine/port-provider-descriptor.js";
 import { FILE_LOCK_TIMEOUT_ERROR_CODE, withFileLock } from "../../infra/file-lock.js";
 import { runPackagePostInstallVerification } from "../../infra/package-update-verification-step.js";
 import { materializeUpdateCandidateStateWorker } from "../../infra/update-candidate-state.test-support.js";
@@ -357,6 +358,7 @@ it.for([
   schemaCase("new-agent-previous-incompatible", false),
   schemaCase("new-agent-previous-unknown", false),
   schemaCase("shared", false),
+  schemaCase("workboard", false),
   schemaCase("new-shared-deferred", false),
   schemaCase("agent", false),
   schemaCase("during-stop", false),
@@ -373,7 +375,6 @@ it.for([
     }
     const stateDir = serviceStateDir;
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-    // Keep state writable while proving rollback leaves read-only config untouched.
     const configDir = change === "readonly-config" ? dirs.make("rollback-config-") : stateDir;
     const { configPath, includePath, includeTarget, authored, originalRaw } =
       writeDoctorRollbackConfig(configDir, change);
@@ -391,7 +392,22 @@ it.for([
     if (!change.startsWith("new-agent")) {
       setVersion(agent, 3);
     }
+    const workboard = path.join(stateDir, "plugins", "workboard", "workboard.sqlite");
+    if (change === "workboard") {
+      const prior = await loadDatabasePortDescriptor("workboard", {}, { version: 4 });
+      fs.mkdirSync(path.dirname(workboard), { recursive: true });
+      using db = new DatabaseSync(workboard);
+      db.exec(prior.sqlite);
+      db.exec(`INSERT INTO workboard_schema_migrations VALUES ('schema-4', 1);
+        INSERT INTO workboard_cards (id, board_id, title, status, priority, position, created_at, updated_at, session_key)
+        VALUES ('c', 'default', 'Retained', 'ready', 'normal', 0, 1, 1, ' Agent:Main:Key ');`);
+    }
     const schemaVersions = await readRollbackFixtureSchemaVersions({ stateDir, config: {} });
+    if (change === "workboard") {
+      expect(schemaVersions).toContainEqual({ path: workboard, userVersion: 0 });
+      const current = await loadDatabasePortDescriptor("workboard");
+      await current.admit!(workboard);
+    }
     if (change === "new-shared-deferred") {
       expect(schemaVersions.find((entry) => entry.path === shared)?.userVersion).toBeNull();
       setVersion(shared, 7);
@@ -467,7 +483,6 @@ it.for([
           progress: {},
           managedServiceEnv: process.env,
           onConfigSnapshot: (snapshot) => {
-            // The migrated finalizer receives this snapshot through JSON IPC.
             const finalizerInput = JSON.stringify(snapshot);
             activationConfig = JSON.parse(finalizerInput);
           },
@@ -562,8 +577,6 @@ it.for([
       const open = fs.promises.open.bind(fs.promises);
       const rename = fs.promises.rename.bind(fs.promises);
       const lockPath = `${fs.realpathSync(configPath)}.lock`;
-      // Commit at lock contention, or at an unprotected publication after its
-      // final read. The operator holds the same cross-process lock as config set.
       vi.spyOn(fs.promises, "open").mockImplementation(async (...args) => {
         if (String(args[0]) === lockPath) {
           await finishWriter?.();
@@ -648,6 +661,14 @@ it.for([
         configPath,
       );
     }
+    if (change === "workboard") {
+      using db = new DatabaseSync(workboard, { readOnly: true });
+      expect(
+        db
+          .prepare("SELECT title, session_key FROM workboard_cards WHERE session_key_lookup = ?")
+          .get("agent:main:key"),
+      ).toEqual({ title: "Retained", session_key: " Agent:Main:Key " });
+    }
     expect(outcome.rolledBack, JSON.stringify(outcome)).toBe(restored);
     expect(rollback, JSON.stringify(outcome)).toHaveBeenCalledTimes(
       restored || change === "none" || change === "doctor-restore-edit" ? 1 : 0,
@@ -668,8 +689,6 @@ it.for([
       ...(packageRestored ? { root: previousRoot, after: result.before } : {}),
       reason,
     });
-    // Each refusal here has evidence: an unknown root, a store the previous version cannot
-    // open, a forward schema or preserved edits. Its reason is also the recorded risk.
     const recovery = outcome.result.recovery;
     expect(recovery?.serviceRestartSafe === false ? recovery.dataAtRisk : undefined).toBe(
       reason === "rollback-state-unverified" || reason === "state-migrated-no-rollback"
@@ -819,7 +838,6 @@ it.for([
   setVersion(agent, 3);
   const { configSnapshot, schemaVersions } = await readRollbackFixtureState(serviceStateDir, env);
   if (failure === "schema-read-denied") {
-    // The rollback's schema read fails; nothing tells whether Doctor migrated it.
     fs.chmodSync(agent, 0o000);
   }
   const rollback = vi.fn(async () => restoredStep());
@@ -867,7 +885,6 @@ it("keeps the risk when configuration cannot be restored after the package was",
     OPENCLAW_CONFIG_PATH: configPath,
   });
   fs.writeFileSync(configPath, candidate);
-  // The package restore succeeds; the configuration it must restore then cannot be read.
   const rollback = vi.fn(async () => {
     fs.rmSync(configPath);
     fs.mkdirSync(configPath);
@@ -907,12 +924,10 @@ it
   async (restored) => {
     const env = { OPENCLAW_STATE_DIR: serviceStateDir };
     const agent = path.join(serviceStateDir, "agents/main/agent/openclaw-agent.sqlite");
-    // The run ledger creates the shared state database with its real schema.
     const runId = createUpdateRun({ trigger: "cli" }, { env }).runId;
     setVersion(agent, 3);
     const { configSnapshot, schemaVersions } = await readRollbackFixtureState(serviceStateDir, env);
     const run = { runId, env, executorFence: { assertCurrent: () => {} } };
-    // The restore succeeds; the state recheck that follows it cannot read the agent store.
     const unreadableAfterRestore = () => fs.chmodSync(agent, 0o000);
     if (restored === "databases") {
       setVersion(agent, 4);
@@ -924,7 +939,6 @@ it
         },
       );
     } else {
-      // Rollback reads only the cohort's config publications before settling it.
       const pair = { cohort: { publications: [] } } as unknown as PluginCohortRecoveryPair;
       vi.spyOn(recoveryStore, "loadPluginCohortRecovery").mockReturnValue(pair);
       vi.spyOn(cohortModule, "settleUpdatePluginCohortInCandidate").mockImplementation(async () => {

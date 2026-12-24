@@ -3,11 +3,10 @@
 import type { SystemAgentChatResult } from "@openclaw/gateway-protocol";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import * as uuid from "../../lib/uuid.ts";
 import { QUICK_ACTIONS_QUESTION } from "../../test-helpers/custodian-quick-actions.ts";
 import { suspendingGatewayError as unavailable } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
-import { createContext, mountPage } from "./custodian-page.test-harness.ts";
+import { createContext, mountPage, pageHooks } from "./custodian-page.test-harness.ts";
 
 type Page = Awaited<ReturnType<typeof mountPage>>["page"];
 const initialCalls = ["openclaw.chat.history", "openclaw.chat"];
@@ -41,14 +40,10 @@ const expectNoStatus = (page: Page) =>
 
 beforeEach(() => {
   localStorage.clear();
-  vi.spyOn(uuid, "generateUUID").mockReturnValue("00000000-0000-4000-8000-000000000001");
+  pageHooks.stubUuid();
 });
 
-afterEach(() => {
-  localStorage.clear();
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+afterEach(pageHooks.teardownWithStorage);
 
 it.each([false, true])(
   "recovers history after welcome (lifecycle=%s)",

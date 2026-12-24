@@ -14,19 +14,7 @@ Related: [Nodes overview](/nodes) - [Active computer presence](/nodes/presence) 
 
 Common options on every subcommand: `--url <url>`, `--token <token>`, `--timeout <ms>` (default varies by command), `--json`.
 
-Ctrl+C cancels the lookup used to resolve `--node`, including the legacy paired-node
-fallback. Camera and location reads can be interrupted before a node command starts.
-
-For numeric options such as `--location-timeout`, `--max-age`, and `--quality`, omit
-the flag to use its default. An explicit empty or whitespace-only value is invalid
-and fails before node lookup or Gateway requests.
-
-For `camera clip` and `screen record`, `--duration` accepts milliseconds or unit
-suffixes such as `500ms`, `10s`, and `1m`. The parsed value must round to a positive
-safe integer in milliseconds (1–9007199254740991). Zero, negative, malformed, and
-sub-millisecond values that round to zero fail before node lookup or capture.
-Omitting the flag keeps the defaults: 3000ms for camera clips and 10000ms for screen
-recordings. Nodes may impose their own capture limits.
+`--node` accepts an exact ID, IP address, display name, or an ID prefix of at least six characters. If two nodes share a name, use the exact ID.
 
 ## Status
 
@@ -38,17 +26,15 @@ openclaw nodes list
 openclaw nodes describe --node <idOrNameOrIp>
 ```
 
-`status` and `list` both accept `--connected` (only connected nodes) and `--last-connected <duration>` (for example `24h` or `7d`, matching only nodes that connected within the duration). Both use the Gateway's recorded last connection time, including recent reconnects and disconnected nodes with known connection history. `list` shows pending and paired nodes in separate tables. Paired rows carry the most recent connect age (Last Connect). `status` shows one merged table with per-node capability, version, and last-input detail. A connected macOS node reports activity from interaction with OpenClaw without extra permissions. Optional **System-wide presence detection** also reports physical activity in other apps and requires Accessibility. The freshest row is marked `active`. See [Active computer presence](/nodes/presence). `describe` prints one node's capabilities, permissions, activity, and effective/pending invoke commands.
+| Command    | Shows                                                                                                     |
+| ---------- | --------------------------------------------------------------------------------------------------------- |
+| `status`   | One table with capabilities, version, last input, and host stats. The most recently used Mac is `active`. |
+| `list`     | Pending and paired nodes in separate tables, with the last connection time.                               |
+| `describe` | One node's capabilities, permissions, activity, and approved and pending commands.                        |
 
-When host stats are available, `status` includes a detail fragment such as
-`load 3.2/24 · mem 151/192 GB · disk 1.2 TB free`. `describe` shows the same
-summary in its `Stats` row. Load is the 1-minute average followed by CPU count,
-memory is used/total, and byte values use binary scaling with GB/TB labels.
-Unavailable load or disk readings are omitted. Offline nodes show the saved
-snapshot with an age such as `(last known 27d ago)`, measured from the snapshot's
-original timestamp. See [Node host stats](/gateway/protocol/presence#node-host-stats).
+`status` and `list` accept `--connected` and `--last-connected <duration>` (for example `24h` or `7d`).
 
-`--node` accepts an exact ID, IP address, display name, or ID prefix of at least six characters. Exact ID and IP matches take precedence over names and prefixes. Within the strongest match, connected nodes take precedence. If clients share a name, use an exact ID to disambiguate. Client type does not choose the target.
+Host stats look like `load 3.2/24 · mem 151/192 GB · disk 1.2 TB free`: 1-minute load over CPU count, memory used over total, and free disk. Offline nodes show their last known stats with an age. See [Node host stats](/gateway/protocol/presence#node-host-stats) and [Active computer presence](/nodes/presence).
 
 ## Pairing
 
@@ -60,30 +46,19 @@ openclaw nodes remove --node <id|name|ip>
 openclaw nodes rename --node <id|name|ip> --name <displayName>
 ```
 
-`pending` and `list` show **Approval scopes**: the operator permissions required to approve each request, separate from the commands and capabilities granted to the node.
+These commands approve what a node may do. Its connection is approved separately with `openclaw devices approve`, under a different request ID. Approve the device first; the node then reconnects and its request appears in `nodes pending`. See [Node pairing and status](/nodes/pairing-and-status#pairing-+-status) for the full sequence and [Node pairing](/gateway/pairing#ssh-verified-device-auto-approval-default) for automatic approval.
 
-These commands manage the node's approved command/capability surface on its paired-device record. Device pairing (`openclaw devices approve`) gates the node's WebSocket `connect` handshake.
+`pending` and `list` show the requested commands, mark new ones with `(new)`, and show the **Approval scopes** you need:
 
-Rename/remove confirmations and command errors escape terminal control characters.
-JSON responses preserve the original values.
+| Request                                                                                                                                                                 | Scopes                                |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| No commands                                                                                                                                                             | `operator.pairing`                    |
+| Ordinary node commands                                                                                                                                                  | `operator.pairing` + `operator.write` |
+| `system.run`, `system.run.prepare`, `system.which`, `browser.proxy`, `browser.proxy.upload.v1`, `fs.listDir`, `system.execApprovals.get`, or `system.execApprovals.set` | `operator.pairing` + `operator.admin` |
 
-For manual enrollment, first approve the device request, then restart or rerun
-a node paused on `PAIRING_REQUIRED`. Its reconnect creates the separate request
-shown by `nodes pending`. Approve that node request, whose ID differs from the
-device request ID. See [Node pairing and status](/nodes/pairing-and-status#pairing-+-status)
-for the complete sequence.
+`pending` needs only `operator.pairing`.
 
-- `remove` revokes the device's `node` role and clears its approved and pending command/capability surfaces. It disconnects the device's node-role sessions. A mixed-role device keeps its record and other roles. A node-only device record is deleted.
-- Removal stays effective even if worker cleanup reports an error: revoked node connections still close.
-- `pending` only needs `operator.pairing` scope.
-- `gateway.nodes.pairing.autoApproveCidrs` can approve explicitly trusted, first-time `role: node` device pairing. It is off by default and does not approve role upgrades or the separate command surface. That request still appears in `nodes pending`.
-- `gateway.nodes.pairing.sshVerify` is on by default. It auto-approves first-time `role: node` device pairing when the gateway can verify the device key over SSH to the node host. The first capability surface is approved in the same step. See [Node pairing](/gateway/pairing#ssh-verified-device-auto-approval-default).
-- `approve` scope requirements follow the pending request's declared commands:
-  - commandless request: `operator.pairing`
-  - ordinary node commands: `operator.pairing` + `operator.write`
-  - admin-sensitive commands (`system.run`, `system.run.prepare`, `system.which`, `browser.proxy`, `browser.proxy.upload.v1`, `fs.listDir`, and `system.execApprovals.get/set`): `operator.pairing` + `operator.admin`
-- These requirements classify node commands relayed through `node.invoke`. The top-level Gateway `fs.listDir` RPC needs `operator.write` for workspace-contained host browsing and `operator.admin` when `nodeId` is present.
-- `remove` scope: `operator.pairing` can remove non-operator node rows. A device-token caller revoking its own node role on a mixed-role device additionally needs `operator.admin`.
+`remove` disconnects the node and revokes its approvals. A device that also has other roles keeps them. It needs `operator.pairing`; a mixed-role device that revokes its own node role also needs `operator.admin`.
 
 ## Invoke
 
@@ -91,17 +66,15 @@ for the complete sequence.
 openclaw nodes invoke --node <id> --command system.which --params '{"bins":["uname"]}'
 ```
 
-Flags:
+| Flag                      | Effect                                                                                            |
+| ------------------------- | ------------------------------------------------------------------------------------------------- |
+| `--command <command>`     | Required. For example `device.info`.                                                              |
+| `--params <json>`         | JSON object (default `{}`).                                                                       |
+| `--invoke-timeout <ms>`   | Time limit for the whole invocation (default `15000`).                                            |
+| `--timeout <ms>`          | Gateway request timeout (default `30000`). Raised to at least the invoke timeout plus 10 seconds. |
+| `--idempotency-key <key>` | Reuse the same key when you retry, to prevent a duplicate run. Generated when omitted.            |
 
-- `--command <command>` (required): e.g. `device.info`.
-- `--params <json>`: JSON object string (default `{}`).
-- `--invoke-timeout <ms>`: node invoke timeout as a positive integer (default `15000`).
-- `--timeout <ms>`: Gateway transport timeout (default `30000`). For a positive invoke timeout, the effective transport timeout is `max(timeout, invokeTimeout + 10000)`, allowing transport grace beyond the node's invoke deadline.
-- `--idempotency-key <key>`: optional nonempty request key that prevents duplicate runs. An explicit empty value fails before node lookup or Gateway requests. Supplied keys retain their exact bytes, including whitespace; omitting the flag generates a key.
-
-The invocation timeout covers Gateway checks, node wake-up, readiness retries, and the node response. Clock adjustments do not reset or extend this elapsed-time budget.
-
-`system.run` and `system.run.prepare` are blocked here. Use the `exec` tool with `host=node` for shell execution instead. `system.which` is allowed through `invoke`. `fs.listDir` returns sub-directories only (the new-session folder picker contract); use the `exec` tool with `host=node` to list files or full directory contents.
+`system.run` and `system.run.prepare` are blocked here. To run shell commands or list files, use the `exec` tool with `host=node`. `fs.listDir` returns sub-directories only.
 
 ## Notify, push, location, screen
 
@@ -112,13 +85,14 @@ openclaw nodes location get --node <id> --accuracy precise
 openclaw nodes screen record --node <id> --duration 10s --fps 10 --out ./clip.mp4
 ```
 
-- `notify` sends a local notification on a node that declares `system.notify`, including macOS, iOS, Android, and direct watchOS nodes. Direct watchOS delivery requires OpenClaw to be active. Requires `--title` or `--body`. Options: `--sound <name>`, `--priority <passive|active|timeSensitive>`, `--delivery <system|overlay|auto>` (default `system`), `--invoke-timeout <ms>` (default `15000`).
-- `push` sends an APNs test push to an iOS node. Options: `--title <text>` (default `OpenClaw`), `--body <text>`, `--environment <sandbox|production>` to override the detected APNs environment. Accepted delivery exits `0`. A typed APNs rejection preserves the complete text or JSON diagnostic and exits non-zero.
-- `location get` fetches the node's current location. Options: `--max-age <ms>` (reuse a cached fix), `--accuracy <coarse|balanced|precise>`, `--location-timeout <ms>` (default `10000`), `--invoke-timeout <ms>` (default `20000`).
-- `screen record` captures a short clip and prints the saved path (or writes JSON with `--json`). Options: `--screen <index>` (default `0`), `--duration <ms|10s>` (default `10000`), `--fps <fps>` (default `10`), `--no-audio`, `--out <path>`, `--invoke-timeout <ms>` (default `120000`).
-- Explicit screen output paths are staged beside the destination. They replace it only after a complete write. A failed write leaves an existing file unchanged.
+- `notify` sends a local notification on macOS, iOS, Android, and watchOS nodes. A directly connected watch must have OpenClaw open. Requires `--title` or `--body`. Options: `--sound <name>`, `--priority <passive|active|timeSensitive>`, `--delivery <system|overlay|auto>` (default `system`), `--invoke-timeout <ms>` (default `15000`).
+- `push` sends an APNs test push to an iOS node and exits nonzero if Apple rejects it. Options: `--title <text>` (default `OpenClaw`), `--body <text>`, `--environment <sandbox|production>`.
+- `location get` fetches the node's current location. Options: `--max-age <ms>` (accept a cached fix), `--accuracy <coarse|balanced|precise>`, `--location-timeout <ms>` (default `10000`), `--invoke-timeout <ms>` (default `20000`).
+- `screen record` captures a short clip and prints the saved path. Options: `--screen <index>` (default `0`), `--duration <ms|10s>` (default `10000`), `--fps <fps>` (default `10`), `--no-audio`, `--out <path>`, `--invoke-timeout <ms>` (default `120000`).
 
-Camera and macOS widget-panel commands have their own docs: [Camera nodes](/nodes/camera), [Widget panel](/platforms/mac/canvas). The bundled experimental Canvas plugin registers `openclaw nodes canvas` with the surviving `present`, `hide`, and `navigate` subcommands.
+For `screen record` and `camera clip`, `--duration` accepts milliseconds or a unit such as `500ms`, `10s`, or `1m`. Camera clips default to 3000 ms.
+
+Camera and macOS widget-panel commands have their own docs: [Camera nodes](/nodes/camera), [Widget panel](/platforms/mac/canvas). `openclaw nodes canvas` has `present`, `hide`, and `navigate`.
 
 ## Related
 

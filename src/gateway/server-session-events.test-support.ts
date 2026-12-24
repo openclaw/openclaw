@@ -76,6 +76,7 @@ const projection = {
   ensureMaterialized: async () => {},
   ancestorRows: () => [],
   prepareMembership: async () => {},
+  needsEntryPreparation: () => false,
   needsMembershipPreparation: () => false,
   withPreparedExactRows: (async (queries, consume) => {
     queries(runtimeConfigState.value);
@@ -257,7 +258,6 @@ export function createHandler(
 ) {
   const broadcastToConnIds = vi.fn();
   const source = createActiveRun(projectSessionActive, executionStarted);
-  // Preparation has controller custody, but acceptance owns its queued projection.
   rpcSourceTesting.reset(executionStarted ? [["run-before-finalize", source]] : []);
   const handler = createTranscriptUpdateBroadcastHandler({
     broadcastToConnIds,

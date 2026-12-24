@@ -22,7 +22,7 @@ import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 vi.mock("tar/raw", async (importOriginal) => {
   const actual = await importOriginal<typeof import("tar/raw")>();
-  return { ...actual, t: vi.fn(actual.t), x: vi.fn(actual.x) };
+  return { ...actual, list: vi.fn(actual.list), x: vi.fn(actual.x) };
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -616,7 +616,7 @@ describe("archive PostgreSQL capsule verification", () => {
         archivePath: buildBackupArchivePath(fixture.archiveRoot, "/synthetic"),
       });
       await writeJson(archiveManifestPath, manifest);
-      const readsBefore = vi.mocked(tar.t).mock.calls.length;
+      const readsBefore = vi.mocked(tar.list).mock.calls.length;
       const extractsBefore = vi.mocked(tar.x).mock.calls.length;
       using removed = vi.spyOn(fs, "rm");
       await expect(
@@ -625,7 +625,6 @@ describe("archive PostgreSQL capsule verification", () => {
             fixture.root,
             fixture.archiveRoot,
             "valid",
-            // The checkpointed control image is sealed without the open writer's sidecars.
             [
               anchorPath,
               `${directoryPath}/anchor.sqlite`,
@@ -634,7 +633,7 @@ describe("archive PostgreSQL capsule verification", () => {
           ),
         ),
       ).resolves.toMatchObject({ ok: true });
-      expect(tar.t).toHaveBeenCalledTimes(readsBefore + 1);
+      expect(tar.list).toHaveBeenCalledTimes(readsBefore + 1);
       expect(tar.x).toHaveBeenCalledTimes(extractsBefore);
       if (globalImage) {
         expect(
@@ -652,8 +651,6 @@ describe("archive PostgreSQL capsule verification", () => {
       } else if (damage === "manifest mismatch") {
         manifest.assets[0]!.archivePath += "/missing";
         await writeJson(archiveManifestPath, manifest);
-      } else if (damage === "truncated archive") {
-        // Truncate the compressed stream after a complete, otherwise valid capture.
       } else if (walWriter) {
         walWriter.exec(
           damage === "database WAL"
@@ -675,7 +672,7 @@ describe("archive PostgreSQL capsule verification", () => {
         await fs.appendFile(path.join(directory, "database.sqlite"), "corrupt");
       } else if (damage === "manifest") {
         await fs.writeFile(manifestPath, '{"source":{"engine":"postgres"}}');
-      } else {
+      } else if (damage !== "truncated archive") {
         const file = damage === "inner anchor" ? path.join(directory, "anchor.sqlite") : anchor;
         {
           using db = new DatabaseSync(file);
@@ -710,7 +707,7 @@ describe("archive PostgreSQL capsule verification", () => {
               : /verification failed/,
       );
       expect(handles.filter((handle) => handle.fd !== -1)).toEqual([]);
-      expect(tar.t).toHaveBeenCalledTimes(readsBefore + 2);
+      expect(tar.list).toHaveBeenCalledTimes(readsBefore + 2);
       expect(tar.x).toHaveBeenCalledTimes(extractsBefore);
     },
   );

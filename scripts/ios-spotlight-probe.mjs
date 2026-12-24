@@ -168,7 +168,6 @@ async function main() {
     if (!report.payload.files || free.bavail * free.bsize < report.payload.bytes + 1024 ** 3) {
       throw new Error("Missing payload or insufficient copy space.");
     }
-    // Temporary directories may already be excluded; use a sibling of the real build output.
     root = await mkdtemp(path.join(path.dirname(source), "openclaw-spotlight-probe-"));
     await save();
     for (let pair = 1; pair <= pairs; pair += 1) {
@@ -253,7 +252,6 @@ async function main() {
           : null;
     report.status = report.reason ? "inconclusive" : "completed";
   } catch {
-    // Never export native errors: they can include payload paths and filenames.
     report.status = "failed";
     report.reason = abort.signal.aborted ? "interrupted" : stage;
     process.exitCode = 1;

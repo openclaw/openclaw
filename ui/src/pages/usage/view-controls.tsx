@@ -1,8 +1,10 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { JSX } from "@solidjs/web";
 import { For, Show, createMemo } from "solid-js";
 import { extractQueryTerms } from "../../../../src/shared/usage-query.js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { MiddleTruncated } from "../../components/solid/middle-truncated.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import { SettingsSegmented } from "../../components/solid/settings-ui.tsx";
 import {
@@ -27,9 +29,13 @@ import { UsageFilterSheet } from "./view-filter-sheet.tsx";
 import { UsageQueryFilter } from "./view-query-filter.tsx";
 
 export type UsageControlsProps = UsageProps & {
-  /** Phone widths move the agent picker from the page header into the toolbar. */
   agentScope?: () => JSX.Element;
 };
+
+function queryLabel(value: string) {
+  const head = truncateUtf16Safe(value, value.length - 12);
+  return <MiddleTruncated head={head} tail={value.slice(head.length)} />;
+}
 
 function DateInput(props: { value: string; label: string; onChange: (value: string) => void }) {
   return (
@@ -44,7 +50,6 @@ function DateInput(props: { value: string; label: string; onChange: (value: stri
   );
 }
 
-/** The page's controls, arranged as the full toolbar or as presets, metric and a filter sheet. */
 export function createUsageControls(
   props: UsageControlsProps,
   ctx: {
@@ -67,7 +72,6 @@ export function createUsageControls(
   );
   const application = useOptionalApplication();
   const gateway = application ? projectGateway(application.gateway) : undefined;
-  // "You" leads the identity picker; the viewer is the Gateway's signed-in profile.
   const viewerId = () => gateway?.read().snapshot.selfUser?.id ?? null;
   const queryTerms = createMemo(() => extractQueryTerms(props.filters.queryDraft));
   const querySuggestions = createMemo(() =>
@@ -83,7 +87,9 @@ export function createUsageControls(
     props.data.overview?.unfilteredSessionCount ??
     props.data.aggregates?.sessionCount ??
     props.data.sessions.length;
-  const partialNotice = () => props.data.partialNotice ?? "";
+  const partialNotice = () =>
+    props.data.partialNotice ??
+    (props.data.cacheRefresh === "complete" ? "" : t("usage.refreshingNotice"));
   const datePresets = [
     { labelKey: "usage.presets.today", days: 1 },
     { labelKey: "usage.presets.last7d", days: 7 },
@@ -100,35 +106,27 @@ export function createUsageControls(
       start.setDate(start.getDate() - (days - 1));
     }
     return {
-      start: formatIsoDate(start, props.filters.timeZone),
-      end: formatIsoDate(end, props.filters.timeZone),
+      startDate: formatIsoDate(start, props.filters.timeZone),
+      endDate: formatIsoDate(end, props.filters.timeZone),
     };
   };
 
-  const applyPreset = (days: number) => {
-    const range = presetRange(days);
-    props.callbacks.filters.onDatesChange({ startDate: range.start });
-    props.callbacks.filters.onDatesChange({ endDate: range.end });
-  };
   const selectedPreset = createMemo(() => {
     if (props.filters.startDate === "1970-01-01") {
       return "all";
     }
     const match = datePresets.find((preset) => {
       const range = presetRange(preset.days);
-      return props.filters.startDate === range.start && props.filters.endDate === range.end;
+      return props.filters.startDate === range.startDate && props.filters.endDate === range.endDate;
     });
     return match ? String(match.days) : "";
   });
   const applyPresetKey = (key: string) =>
-    key === "all" ? applyAllRange() : applyPreset(Number(key));
-  const applyAllRange = () => {
-    props.callbacks.filters.onDatesChange({ startDate: "1970-01-01" });
-    props.callbacks.filters.onDatesChange({
-      endDate: formatIsoDate(new Date(), props.filters.timeZone),
-    });
-  };
-  // Everything behind the phone filter button; presets and metric stay on the page.
+    props.callbacks.filters.onDatesChange(
+      key === "all"
+        ? { startDate: "1970-01-01", endDate: formatIsoDate(new Date(), props.filters.timeZone) }
+        : presetRange(Number(key)),
+    );
   const filtersActive = () =>
     selectedPreset() === "" || props.filters.creatorKey !== null || hasDraftQuery() || hasQuery();
   const presetsControl = () => (
@@ -172,7 +170,6 @@ export function createUsageControls(
     />
   );
   const partialStatus = () => (
-    /* One fixed slot: the incomplete-data chip, laid out even when hidden so nothing reflows. */
     <span class="usage-summary-strip__status">
       <openclaw-tooltip
         open-on-click
@@ -198,6 +195,7 @@ export function createUsageControls(
         type="text"
         value={props.filters.queryDraft}
         aria-label={t("usage.query.placeholder")}
+        aria-busy={props.data.querySubmitting ? "true" : undefined}
         placeholder={t("usage.query.placeholder")}
         onBlur={clearCompositionEnd}
         onCompositionEnd={recordCompositionEnd}
@@ -217,8 +215,13 @@ export function createUsageControls(
         <button
           class="btn btn--sm"
           onClick={() => props.callbacks.filters.onApplyQuery()}
-          disabled={ctx.loading() || (!hasDraftQuery() && !hasQuery())}
+          aria-busy={props.data.querySubmitting ? "true" : undefined}
+          disabled={props.data.querySubmitting || (!hasDraftQuery() && !hasQuery())}
         >
+          <span
+            class={["btn__spinner", { "usage-query-spinner--hidden": !props.data.querySubmitting }]}
+            aria-hidden="true"
+          />
           {t("usage.query.apply")}
         </button>
         {hasDraftQuery() || hasQuery() ? (
@@ -248,7 +251,6 @@ export function createUsageControls(
     </For>
   );
   const queryCount = () => (
-    /* Last in the row, so the count arriving with data moves nothing. */
     <span class="usage-query-hint usage-query-count">
       {!ctx.hasOverviewData()
         ? undefined
@@ -264,7 +266,6 @@ export function createUsageControls(
           : t("usage.query.inRange", { total: totalSessions().toLocaleString() })}
     </span>
   );
-  // The range total only repeats the Sessions tile, so phones show it when the two differ.
   const hasAppliedFilters = () =>
     queryTerms().length > 0 ||
     props.filters.selectedDays.length > 0 ||
@@ -280,7 +281,7 @@ export function createUsageControls(
             const removeLabel = () => `${t("usage.filters.remove")}: ${label}`;
             return (
               <span class="usage-query-chip">
-                {label}
+                {queryLabel(label)}
                 <button
                   aria-label={removeLabel()}
                   onClick={() =>
@@ -304,13 +305,14 @@ export function createUsageControls(
           {(suggestion) => (
             <button
               class="usage-query-suggestion"
+              aria-label={suggestion.label}
               onClick={() =>
                 props.callbacks.filters.onQueryDraftChange(
                   applySuggestionToQuery(props.filters.queryDraft, suggestion.value),
                 )
               }
             >
-              {suggestion.label}
+              {queryLabel(suggestion.label)}
             </button>
           )}
         </For>
@@ -336,7 +338,6 @@ export function createUsageControls(
           total: totalSessions().toLocaleString(),
         })
       : undefined;
-  // Applied filters sit in their own row under the toolbar, never inside it.
   const appliedFilters = () =>
     ctx.phone() ? undefined : <UsageAppliedFilters model={filterFields} count={matchCount} />;
   const queryWarningCallout = () =>
@@ -392,7 +393,8 @@ export function createUsageControls(
             <RefreshButton
               label={t("common.refresh")}
               onClick={() => void props.callbacks.filters.onRefresh()}
-              busy={ctx.loading()}
+              busy={props.data.manualRefreshPending}
+              disabled={ctx.loading()}
             />
           </div>
         </div>

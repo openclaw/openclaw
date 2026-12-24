@@ -27,6 +27,30 @@ describe("Anthropic server-side fallback", () => {
     ).toEqual(OPUS_FAST_COST);
   });
 
+  it.each([
+    ["claude-sonnet-5-5", 0.1],
+    ["claude-sonnet-5", 0.2],
+  ] as const)("prices Sonnet 5.6 fallback cache reads on %s", (servingModelId, cacheRead) => {
+    const requestedCost = { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 };
+    expect(
+      resolveAnthropicFallbackServingModelCost({
+        requestedModelId: "claude-sonnet-5-6",
+        servingModelId,
+        requestedCost,
+      }),
+    ).toEqual({ ...requestedCost, cacheRead });
+  });
+
+  it("prices a response served by Opus 5.6 at its own rates", () => {
+    expect(
+      resolveAnthropicFallbackServingModelCost({
+        requestedModelId: "claude-fable-5",
+        servingModelId: "claude-opus-5-6",
+        requestedCost: FABLE_COST,
+      }),
+    ).toEqual({ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 });
+  });
+
   it("keeps requested pricing for an unknown future fallback target", () => {
     expect(
       resolveAnthropicFallbackServingModelCost({

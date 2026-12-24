@@ -1,3 +1,14 @@
+import { createHash } from "node:crypto";
+
+export const managedWorktreeTemplateCacheKey = (options: {
+  commonDir: string;
+  worktreeRoot: string;
+  sourceOnly?: boolean;
+}) =>
+  createHash("sha256")
+    .update(`${options.commonDir}\n${options.worktreeRoot}\n${options.sourceOnly === true}`)
+    .digest("hex");
+
 export type WorktreeTemplateRecord = {
   cacheKey: string;
   id: string;
@@ -16,26 +27,27 @@ export type WorktreeTemplateRecord = {
 export const retainedWorktreeTemplateKey = (cacheKey: string, contentKey: string) =>
   `retained:${cacheKey}:${contentKey}`;
 
-/** Retained commits share the publication owner's mutation lease. */
 export function worktreeTemplateMutationKey(cacheKey: string): string {
   return cacheKey.startsWith("retained:")
     ? cacheKey.slice("retained:".length, cacheKey.lastIndexOf(":"))
     : cacheKey;
 }
 
-export type WorktreeWarmPoolRequest = {
-  template: WorktreeTemplateRecord;
+export type ManagedTemplateRequest = {
+  template: Pick<
+    WorktreeTemplateRecord,
+    "cacheKey" | "repoRoot" | "commonDir" | "worktreeRoot" | "sourceCommit"
+  >;
+  initialBuild?: true;
   sourceOnly: boolean;
-  cloneBytes?: number;
-  /** A base advance is not a refill of the consumed generation. */
   targetCommit?: string;
   backgroundUsedAt?: number;
 };
 
 export type RecentWorktreeTemplate = {
-  request: WorktreeWarmPoolRequest;
+  request: ManagedTemplateRequest;
   usedAt: number;
-  nextFetchAt: number;
+  discovery: { nextFetchAt: number };
   targetCommit: string;
-  preparedCommit: string;
+  preparedCommit?: string;
 };

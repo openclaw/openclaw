@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   GatewayErrorDetailCodes,
   errorShape,
   validateTemplatesAddApplyParams,
   validateTemplatesAddPlanParams,
+  validateTemplatesAddStatusParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type {
   TemplateLifecyclePlanResult,
@@ -21,12 +26,17 @@ import {
   createRuntimeConfigWriteApplication,
 } from "../../config/runtime-write-application.js";
 import type { AgentEntryConfig } from "../../config/types.agents.js";
+import { cronDeclarationOwnedBy } from "../../cron/declaration-owner.js";
+import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { PluginInstallBatchReload } from "../../plugins/install-runtime-batch.js";
 import { reloadManagedPlugin } from "../../plugins/management-mutations.js";
+import { listManagedPlugins } from "../../plugins/management-service.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { TemplateAddMutationError } from "../../templates/add-mutation-error.js";
+import { assertTemplatesEnabled, TemplatesDisabledError } from "../../templates/availability.js";
 import { ClawHubSourceError } from "../../templates/clawhub-source.js";
+import type { TemplateSetupOpening } from "../../templates/conversation.js";
 import { createTemplateCronGateway } from "../../templates/cron-gateway.js";
 import {
   templateCronGatewayJobMatchesRef,
@@ -45,13 +55,12 @@ import type {
 } from "../../templates/gateway-add-source.js";
 import { TemplateGatewayConsentError } from "../../templates/gateway-plugin-consent.js";
 import { TemplateSkillConsentError } from "../../templates/gateway-skill-consent.js";
-import {
-  assertTemplatesLabsEnabled,
-  TemplatesLabsDisabledError,
-} from "../../templates/labs-gate.js";
 import { resolveTemplatePreferredModel } from "../../templates/preferred-model.js";
 import { TemplateProjectError } from "../../templates/project.js";
-import { buildTemplateOpeningMessage } from "../../templates/setup-prompt.js";
+import {
+  buildTemplateOpeningMessage,
+  type TemplateSetupPluginState,
+} from "../../templates/setup-prompt.js";
 import { measureTemplateAddStage, withTemplateAddTimings } from "../../templates/timings.js";
 import type { TemplateAddPlan } from "../../templates/types.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
@@ -61,14 +70,34 @@ import {
   startAgentOnboardingConversation,
   startTemplateDependencyConversation,
 } from "./agents-onboarding.js";
-import { captureCronCreatorSession } from "./cron-input-validation.js";
+import {
+  captureCronCreatorSession,
+  prepareCronModelSelectionGuard,
+} from "./cron-input-validation.js";
 import { publishTemplateInstallEvent } from "./templates-add-conversation.js";
+import { captureTemplateAddReceipt, readTemplateAddReceipt } from "./templates-add-receipt.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
-import { assertValidParams } from "./validation.js";
+import { assertValidParams, defineValidatedGatewayMethod } from "./validation.js";
 
 const log = createSubsystemLogger("gateway/templates-add");
 
-// One terminal record per request; never serialize request data or caught errors.
+function declaredPluginStates(
+  opening: TemplateSetupOpening,
+  inventory: Awaited<ReturnType<typeof listManagedPlugins>>["plugins"] | undefined,
+): TemplateSetupPluginState[] | undefined {
+  const declared = opening.declared?.plugins;
+  if (!declared?.length) {
+    return declared ? [] : undefined;
+  }
+  return inventory
+    ? declared.map((packageName) => ({
+        packageName,
+        state:
+          inventory.find((plugin) => plugin.packageName === packageName)?.state ?? "not-installed",
+      }))
+    : undefined;
+}
+
 function templateAddDiagnostic(operation: "plan" | "apply") {
   const correlationId = randomUUID();
   const started = performance.now();
@@ -93,18 +122,15 @@ function templateAddDiagnostic(operation: "plan" | "apply") {
   };
 }
 
-/** A Template that declares the reserved workspace-root CLAW.md; Add removed the new agent. */
 function isTemplateManifestConflict(error: unknown): error is TemplateAddMutationError {
   return error instanceof TemplateAddMutationError && error.code === "workspace_conflict";
 }
 
-/** One error-disclosure boundary for UI RPCs and the setup helper. */
 export function reportTemplateAddFailure(
   error: unknown,
   operation: "plan" | "apply",
   localSource?: "local" | "upload",
 ): string {
-  // Local project failures retain bounded diagnostics, never package content from caught errors.
   if (!localSource) {
     log.error(
       "templates.add." +
@@ -120,11 +146,10 @@ export function reportTemplateAddFailure(
     return `${error.message} Nothing was kept. Ask the publisher to move the conflicting workspace file and publish a corrected release before adding it again.`;
   }
   if (
-    error instanceof TemplatesLabsDisabledError ||
+    error instanceof TemplatesDisabledError ||
     error instanceof ClawHubSourceError ||
     (operation === "apply" &&
-      (error instanceof TemplateGatewayAuthorityError ||
-        error instanceof TemplateGatewayConsentError ||
+      (error instanceof TemplateGatewayConsentError ||
         error instanceof TemplateSkillConsentError ||
         error instanceof TemplateGatewayPlanBlockedError ||
         error instanceof TemplateGatewayPlanChangedError))
@@ -136,13 +161,10 @@ export function reportTemplateAddFailure(
     : "Could not add this Template. Review Gateway logs before retrying.";
 }
 
-/** Uses published picker facts, never new provider discovery during Add. */
 function preferredModelResolver(context: GatewayRequestHandlerOptions["context"]) {
   return (requested: string, targetAgentId: string) =>
     resolveTemplatePreferredModel(requested, async () => {
       const config = context.getRuntimeConfig();
-      // Chat Add has already admitted this agent and prepared its model owner.
-      // A reviewed preview has no new agent yet, so it uses the host's ambient view.
       const agentId = config.agents?.entries?.[targetAgentId]
         ? targetAgentId
         : resolveAmbientOwnerAgentId(config);
@@ -152,7 +174,6 @@ function preferredModelResolver(context: GatewayRequestHandlerOptions["context"]
     });
 }
 
-/** Shared request owner: callers retain their original administrator and lifetime. */
 export async function planTemplateAddForRequest(
   options: GatewayRequestHandlerOptions & {
     params: TemplatesAddPlanParams;
@@ -176,17 +197,21 @@ export async function planTemplateAddForRequest(
     }
   };
   assertLocalSourceAuthority();
-  assertTemplatesLabsEnabled(context.getRuntimeConfig());
+  assertTemplatesEnabled(context.getRuntimeConfig());
   const config = await readCurrentConfigForPolicyCheckAsync({
     configPath: resolveConfigPath(),
     env: process.env,
   });
-  assertTemplatesLabsEnabled(config);
+  assertTemplatesEnabled(config);
   options.onStage?.("source_resolution_and_plan");
   const plan = await planTemplateAddForGateway({
     source: params.source,
+    deviceTimeZone: resolveReportedTimeZone(client?.connect.client?.timeZone),
     onStage: options.onStage,
     ...(params.agentId ? { agentId: params.agentId } : {}),
+    ...(client && !client.connect.scopes?.includes(ADMIN_SCOPE)
+      ? { prepareDependencies: false as const }
+      : {}),
     config,
     resolvePreferredModel: preferredModelResolver(context),
     sourceMcpServers: async () => {
@@ -197,41 +222,29 @@ export async function planTemplateAddForRequest(
       return listedMcp.authoredConfig?.mcp?.servers ?? {};
     },
   });
-  assertTemplatesLabsEnabled(context.getRuntimeConfig());
-  assertLocalSourceAuthority();
+  assertTemplatesEnabled(context.getRuntimeConfig());
   return plan;
 }
 
 export async function applyTemplateAddForRequest(
   options: GatewayRequestHandlerOptions & {
     params: TemplatesAddApplyParams;
+    onAdmitted?: (agentId: string) => void;
     onStage?: TemplateAddStageHook;
   },
 ): Promise<GatewayTemplateAddApplyResult> {
   const { context, client, signal, sessionMutationCommitGuard, hasCurrentClientAuthority } =
     options;
-  // The handler option type also carries an open record; name the union so `mode` narrows.
   const params: TemplatesAddApplyParams = options.params;
+  const deviceTimeZone = resolveReportedTimeZone(client?.connect.client?.timeZone);
   const configPath = resolveConfigPath();
   const configEnv = process.env;
   const assertCurrent = () => {
     signal?.throwIfAborted();
     sessionMutationCommitGuard?.();
-    if (
-      hasCurrentClientAuthority?.() === false ||
-      (client &&
-        (client.invalidated ||
-          (client.connect.role ?? "operator") !== "operator" ||
-          !client.connect.scopes?.includes(ADMIN_SCOPE))) ||
-      (!client && !context.localEmbedded)
-    ) {
-      throw new TemplateGatewayAuthorityError(
-        "Template installation authority is no longer active.",
-      );
-    }
   };
-  assertTemplatesLabsEnabled(context.getRuntimeConfig());
-  assertTemplatesLabsEnabled(
+  assertTemplatesEnabled(context.getRuntimeConfig());
+  assertTemplatesEnabled(
     await readCurrentConfigForPolicyCheckAsync({ configPath, env: configEnv }),
   );
   assertCurrent();
@@ -283,7 +296,15 @@ export async function applyTemplateAddForRequest(
       );
     }
   };
+  const pluginInventory =
+    "mode" in params
+      ? listManagedPlugins({ config: context.getRuntimeConfig(), cachedCatalogOnly: true }).then(
+          (listed) => listed.plugins,
+          () => undefined,
+        )
+      : Promise.resolve(undefined);
   options.onStage?.("apply");
+  let greetingPending = false;
   const result = await withTemplateAddTimings(
     options.req.id,
     async () =>
@@ -295,10 +316,21 @@ export async function applyTemplateAddForRequest(
           ? {
               mode: params.mode,
               source: params.source,
+              onSetupResumed: options.onAdmitted,
               ...(params.resume ? { resume: true as const } : {}),
-              // Creation has finished: the first turn starts now, with its outcome, and
-              // nothing was installed here that needs an installer card in the chat.
-              onAgentCreated: async (agent, report, dependenciesPending, onModelRequested) => {
+              readSetupAutomationKeys: async ({ agentId, sessionKey }) => {
+                assertCurrent();
+                const jobs = await context.cron.list({ includeDisabled: true });
+                assertCurrent();
+                return new Set(
+                  jobs.flatMap((job) =>
+                    job.declarationKey && cronDeclarationOwnedBy(job, { agentId, sessionKey })
+                      ? [job.declarationKey]
+                      : [],
+                  ),
+                );
+              },
+              onAgentCreated: async (agent, opening, onModelRequested) => {
                 assertCurrent();
                 await measureTemplateAddStage(
                   "opening.total",
@@ -308,7 +340,14 @@ export async function applyTemplateAddForRequest(
                       agent.agentId,
                       agent.sessionKey,
                       "template",
-                      buildTemplateOpeningMessage(report, agent, dependenciesPending),
+                      buildTemplateOpeningMessage(
+                        opening,
+                        agent,
+                        declaredPluginStates(
+                          opening,
+                          await Promise.race([pluginInventory, Promise.resolve(undefined)]),
+                        ),
+                      ),
                       () => {
                         assertCurrent();
                         publishProgress("agent-ready", agent);
@@ -337,12 +376,13 @@ export async function applyTemplateAddForRequest(
               onAgentReady: async (agent) => {
                 assertCurrent();
                 publishProgress("agent-ready", agent);
-                await startAgentOnboardingConversation(
+                const opening = await startAgentOnboardingConversation(
                   options,
                   agent.agentId,
                   agent.sessionKey,
                   "template",
                 );
+                greetingPending = opening === "greeting-pending";
               },
               onSetupEvent: async (event) => {
                 assertCurrent();
@@ -357,9 +397,10 @@ export async function applyTemplateAddForRequest(
             env: configEnv,
           });
           assertCurrent();
-          assertTemplatesLabsEnabled(config);
+          assertTemplatesEnabled(config);
           return {
             config,
+            deviceTimeZone,
             resolvePreferredModel: preferredModelResolver(context),
             sourceMcpServers: async () => {
               const listedMcp = await listConfiguredMcpServers();
@@ -396,6 +437,7 @@ export async function applyTemplateAddForRequest(
         },
         onAgentAdmitted: async (agent) => {
           assertCurrent();
+          options.onAdmitted?.(agent.agentId);
           publishProgress("agent-admitted", agent);
         },
         waitForAgentRuntime: async (retainedAgent) => {
@@ -404,8 +446,15 @@ export async function applyTemplateAddForRequest(
             return "applied";
           }
           const outcome = application.claimed ? await application.result : "unclaimed";
-          // Report publication before the caller rechecks authority: an already exposed
-          // ordinary agent must be retained even when installation authority expires.
+          if (
+            typeof outcome === "object" &&
+            "kind" in params.source &&
+            params.source.kind === "upload"
+          ) {
+            throw new Error(
+              "OpenClaw is busy. Try importing again shortly or when any running chats finish.",
+            );
+          }
           if (outcome !== "applied" && outcome !== "applied-restart-required") {
             throw new Error(
               `Template agent configuration was saved but its application to the active Gateway was not confirmed (${typeof outcome === "string" ? outcome : JSON.stringify(outcome)}); inspect config.get before retrying.`,
@@ -444,8 +493,12 @@ export async function applyTemplateAddForRequest(
           context.cron,
           context.getRuntimeConfig,
           assertCurrent,
-          (job, cfg) =>
-            captureCronCreatorSession(
+          async (job, cfg) => {
+            const assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
+              { client, context, signal },
+              job.payload,
+            );
+            const creator = await captureCronCreatorSession(
               job,
               undefined,
               {
@@ -456,7 +509,9 @@ export async function applyTemplateAddForRequest(
                 ...(client ? { captureIndependentOperatorSource: true as const } : {}),
               },
               cfg,
-            ),
+            );
+            return { ...creator, assertPersonalModelSelectionCurrent };
+          },
         ),
         rollbackNewAgent: async (
           agentId: string,
@@ -497,7 +552,11 @@ export async function applyTemplateAddForRequest(
         },
       }),
   );
-  return result;
+  return greetingPending &&
+    result.status === "complete" &&
+    hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.TEMPLATE_GREETING_PENDING)
+    ? { ...result, greetingPending: true }
+    : result;
 }
 
 export const templatesAddHandlers: GatewayRequestHandlers = {
@@ -520,10 +579,9 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
       diagnostic(stage, "success", "kind" in params.source ? params.source.kind : "clawhub");
       respond(true, result);
     } catch (error) {
-      // A preview never mutates state; say so, or owner-routed CLIs report a possible partial Add.
       const noEffect = { details: { mutationAccepted: false } };
       if (
-        error instanceof TemplatesLabsDisabledError ||
+        error instanceof TemplatesDisabledError ||
         error instanceof TemplateGatewayAuthorityError
       ) {
         diagnostic(stage, "forbidden", "kind" in params.source ? params.source.kind : "clawhub");
@@ -549,6 +607,11 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
       );
     }
   },
+  "templates.add.status": defineValidatedGatewayMethod(
+    "templates.add.status",
+    validateTemplatesAddStatusParams,
+    (options) => options.respond(true, readTemplateAddReceipt(options)),
+  ),
   "templates.add.apply": async (options) => {
     const { params, respond } = options;
     const diagnostic = templateAddDiagnostic("apply");
@@ -559,10 +622,12 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
       diagnostic("params", "invalid_params");
       return;
     }
+    using receipt = "mode" in params ? captureTemplateAddReceipt(options) : undefined;
     try {
       const result = await applyTemplateAddForRequest({
         ...options,
         params,
+        onAdmitted: receipt?.bind,
         onStage: (next) => {
           stage = next;
         },
@@ -572,6 +637,7 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
         result.status === "complete" ? "success" : "partial",
         "kind" in params.source ? params.source.kind : "clawhub",
       );
+      receipt?.settle({ status: "settled", result });
       respond(true, result);
     } catch (error) {
       const message = reportTemplateAddFailure(
@@ -580,8 +646,7 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
         "kind" in params.source ? params.source.kind : undefined,
       );
       const code =
-        error instanceof TemplateGatewayAuthorityError ||
-        error instanceof TemplatesLabsDisabledError
+        error instanceof TemplatesDisabledError
           ? ErrorCodes.FORBIDDEN
           : (error instanceof TemplateProjectError && error.code === "project_invalid") ||
               error instanceof TemplateGatewayPlanChangedError ||
@@ -598,31 +663,29 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
         code === ErrorCodes.FORBIDDEN ? "forbidden" : "failed",
         "kind" in params.source ? params.source.kind : "clawhub",
       );
-      respond(
-        false,
-        undefined,
-        errorShape(
-          code,
-          message,
-          error instanceof ClawHubSourceError &&
-            error.code === "clawhub_risk_acknowledgement_required"
+      const wireError = errorShape(
+        code,
+        message,
+        error instanceof ClawHubSourceError &&
+          error.code === "clawhub_risk_acknowledgement_required"
+          ? {
+              details: {
+                code: GatewayErrorDetailCodes.CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED,
+                warning: error.warning?.trim() || error.message,
+              },
+            }
+          : error instanceof TemplateGatewayConsentError ||
+              error instanceof TemplateSkillConsentError
             ? {
                 details: {
-                  code: GatewayErrorDetailCodes.CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED,
-                  warning: error.warning?.trim() || error.message,
+                  code: GatewayErrorDetailCodes.TEMPLATE_REVIEW_REQUIRED,
+                  kind: error instanceof TemplateGatewayConsentError ? "plugin" : "skill",
                 },
               }
-            : error instanceof TemplateGatewayConsentError ||
-                error instanceof TemplateSkillConsentError
-              ? {
-                  details: {
-                    code: GatewayErrorDetailCodes.TEMPLATE_REVIEW_REQUIRED,
-                    kind: error instanceof TemplateGatewayConsentError ? "plugin" : "skill",
-                  },
-                }
-              : undefined,
-        ),
+            : undefined,
       );
+      receipt?.settle({ status: "rejected", error: wireError });
+      respond(false, undefined, wireError);
     }
   },
 };

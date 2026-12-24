@@ -1,9 +1,5 @@
-// Process-local skip markers share credential failures across turns of a session.
-// Restarting clears them so every fallback candidate gets another attempt.
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
-import { modelKey } from "./model-ref-shared.js";
 
-// Operators opt in with OPENCLAW_FALLBACK_SKIP_TTL_MS.
 const DEFAULT_FALLBACK_SKIP_TTL_MS = 0;
 const FALLBACK_SKIP_TTL_ENV = "OPENCLAW_FALLBACK_SKIP_TTL_MS";
 const FALLBACK_SKIP_TTL_MIN_MS = 1_000;
@@ -32,7 +28,6 @@ type SkipCacheState = {
   lastGlobalPruneAtMs: number;
 };
 
-// Bound full-cache scans on hot write/check paths.
 const GLOBAL_PRUNE_INTERVAL_MS = 5_000;
 
 function getState(): SkipCacheState {
@@ -46,7 +41,7 @@ function getState(): SkipCacheState {
 }
 
 function candidateKey(provider: string, model: string, authScope?: string): string {
-  return JSON.stringify([modelKey(provider, model), authScope?.trim() || null]);
+  return JSON.stringify([provider, model, authScope?.trim() || null]);
 }
 
 function pruneExpired(bucket: Map<string, SkipEntry>, now: number): void {
@@ -57,7 +52,6 @@ function pruneExpired(bucket: Map<string, SkipEntry>, now: number): void {
   }
 }
 
-// One-off sessions may never be queried again; retire their expired buckets too.
 function pruneAllExpired(now: number): void {
   const state = getState();
   if (now - state.lastGlobalPruneAtMs < GLOBAL_PRUNE_INTERVAL_MS) {
@@ -129,8 +123,16 @@ function getFallbackCandidateSkipEntry(params: SkipLookup): SkipEntry | undefine
   return bucket.get(candidateKey(params.provider, params.model, params.authScope));
 }
 
-export function isFallbackCandidateSkipped(params: SkipLookup): boolean {
-  return getFallbackCandidateSkipEntry(params) !== undefined;
+export function isFallbackCandidateSkipped(
+  params: SkipLookup,
+  onExpiry?: (at: number) => void,
+): boolean {
+  const entry = getFallbackCandidateSkipEntry(params);
+  if (!entry) {
+    return false;
+  }
+  onExpiry?.(entry.expiresAtMs);
+  return true;
 }
 
 export function getFallbackCandidateSkipReason(params: SkipLookup): string | undefined {

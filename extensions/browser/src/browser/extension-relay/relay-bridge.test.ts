@@ -12,6 +12,12 @@ import {
 } from "./relay-bridge.test-support.js";
 import type { RelayToExtensionMessage } from "./relay-protocol.js";
 
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+// mock-isolation: Observe relay warnings without changing process-wide log settings.
+vi.mock("openclaw/plugin-sdk/runtime-env", () => ({
+  createSubsystemLogger: () => ({ child: () => ({ warn, info: vi.fn(), debug: vi.fn() }) }),
+}));
+
 function response(socket: FakeSocket, id: number) {
   return socket.frames().find((frame) => frame.id === id);
 }
@@ -318,13 +324,20 @@ it.each(["active", "replaced extension"])("binds atomic creation to %s", async (
   const command = socket.frames().at(-1);
   expect(command).toMatchObject({ type: "createTab", url: "about:blank" });
   sendResult(extension, command?.seq, { tabId: 99, targetId: "created-target" });
-  // Resolve the old promise, then replace its owner before its continuation.
   if (lifecycle === "replaced extension") {
     sendHello(wireExtension(bridge).handlers, []);
   }
   await flush();
   expect(frames(socket, "attach")).toEqual([]);
   if (lifecycle === "active") {
+    const focus = frames(socket, "cdp")[0];
+    expect(focus).toMatchObject({
+      tabId: 99,
+      method: "Emulation.setFocusEmulationEnabled",
+      params: { enabled: true },
+    });
+    sendResult(extension, focus?.seq, {});
+    await flush();
     expect(client.frames().map((frame) => frame.method ?? frame.id)).toEqual([
       "Target.attachedToTarget",
       1,
@@ -633,12 +646,16 @@ it.each([
     [...defaultTabs(), tab(2, "https://example.com/refused", "Refused")],
   );
   const { client, cdp } = connectClient(bridge);
-  await dispatch(cdp, 1, "Target.getTargets");
+  warn.mockClear();
   const unavailable = { error: { message: "Target identities are unavailable" } };
-  expect(response(client, 1)).toMatchObject(permanent ? targetInfos("target-1") : unavailable);
+  for (const id of [1, 2]) {
+    await dispatch(cdp, id, "Target.getTargets");
+    expect(response(client, id)).toMatchObject(permanent ? targetInfos("target-1") : unavailable);
+  }
+  expect(warn).toHaveBeenCalledTimes(permanent ? 1 : 0);
   refused = false;
-  await dispatch(cdp, 2, "Target.getTargets");
-  expect(response(client, 2)).toMatchObject(targetInfos("target-1", "target-2"));
+  await dispatch(cdp, 3, "Target.getTargets");
+  expect(response(client, 3)).toMatchObject(targetInfos("target-1", "target-2"));
 });
 it.each(["attach", "createTab"])(
   "waits for %s and native detach before closing",
@@ -662,6 +679,10 @@ it.each(["attach", "createTab"])(
     await flush();
     expect(finished).toBe(false);
     sendResult(extension, command?.seq, { tabId: 1, targetId: "target-1" });
+    if (operation === "attach") {
+      await vi.waitFor(() => expect(frames(extensionSocket, "cdp").length > 0).toBe(true));
+      sendResult(extension, frames(extensionSocket, "cdp")[0]?.seq, {});
+    }
     await vi.waitFor(() => expect(frames(extensionSocket, "detach").length > 0).toBe(true));
     expect(finished).toBe(false);
     const detach = frames(extensionSocket, "detach")[0];

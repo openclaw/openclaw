@@ -63,7 +63,7 @@ final class DeepLinkHandler {
 
     func handle(url: URL) async {
         if let link = CatalogInstallDeepLink(url: url) {
-            // No action query: opening a package never installs or enables executable code.
+            // The dashboard resolves the example and owns all install/enable confirmation.
             await DashboardManager.shared.show(atPath: link.dashboardPath, search: link.dashboardSearch)
             return
         }

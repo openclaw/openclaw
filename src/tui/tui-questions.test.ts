@@ -56,7 +56,7 @@ const secretStore = {
   allowedHosts: ["api.example.test"],
 } satisfies NonNullable<Question["secretStore"]>;
 
-function textQuestion(overrides: Partial<Question> = {}): QuestionRecord {
+function textQuestion(overrides: Partial<Question>): QuestionRecord {
   return questionRecord({
     questions: [question({ questionId: "value", options: [], ...overrides })],
   });
@@ -336,15 +336,38 @@ describe("TUI questions", () => {
     harness.expectAnswers({ target: ["Draft answer"] });
   });
 
-  it("sanitizes terminal controls and bidirectional overrides in authored text", () => {
+  it("awaits a typed answer only for an open question in this session", async () => {
+    const { harness, submission } = startSubmission();
+    expect(harness.controller.awaitsAnswer()).toBe(false);
+    submission.resolve(answered);
+    await settle();
+    expect(harness.controller.awaitsAnswer()).toBe(false);
+
+    harness.request(questionRecord({ id: "second" }));
+    harness.input(ESC);
+    expect(harness.controller.awaitsAnswer()).toBe(true);
+    harness.selectSession("other", "agent:other:main");
+    expect(harness.controller.awaitsAnswer()).toBe(false);
+  });
+
+  it("never awaits a typed answer for a masked secret", () => {
     const harness = createHarness(
-      textQuestion({
+      questionRecord({ questions: [question({ options: [], isSecret: true, secretStore })] }),
+    );
+    expect(harness.controller.awaitsAnswer()).toBe(false);
+  });
+
+  it("sanitizes terminal controls and bidirectional overrides in authored text", () => {
+    const harness = createHarness({
+      ...textQuestion({
         questionId: "target",
         question: "Question\u001b]52;c;YWJj\u0007\u202e",
         options: [{ label: "Choice\u001b[2J\u2066", description: "Description\u0000" }],
       }),
-    );
+      message: "Move quarterly-draft.txt to trash?\u202e",
+    });
     const rendered = harness.rawRender();
+    expect(rendered).toContain("Move quarterly-draft.txt to trash?");
     expect(rendered).toContain("Question");
     expect(rendered).toContain("Choice");
     for (const control of ["\u001b]52", "\u001b[2J", "\u0000", "\u0007", "\u202e", "\u2066"]) {

@@ -16,8 +16,17 @@ export type ConfigAutoSaveStatus =
   | "deferred"
   | "rejected"
   | "error"
+  | "unconfirmed"
   | "conflict"
   | "paused";
+
+export type ConfigSaveFailureStatus = "error" | "rejected" | "recovery" | "deferred";
+
+export function isConfigSaveFailureStatus(
+  state: string | undefined,
+): state is ConfigSaveFailureStatus {
+  return state === "error" || state === "rejected" || state === "recovery" || state === "deferred";
+}
 
 type RuntimeConfigGatewaySnapshot = {
   client: GatewayBrowserClient | null;
@@ -41,6 +50,7 @@ export function createInitialConfigState(
     connected: snapshot?.phase === "connected",
     applySessionKey: snapshot?.sessionKey ?? "main",
     configLoading: false,
+    configReadFailed: false,
     configRaw: "{\n}\n",
     configRawOriginal: "",
     configRawOriginalParsed: initialConfigValue<Record<string, unknown> | null>(null),
@@ -50,7 +60,6 @@ export function createInitialConfigState(
     configSaving: false,
     configApplying: false,
     configAutoSaveStatus: initialConfigValue<ConfigAutoSaveStatus>("idle"),
-    /** A form autosave waits on its debounce or behind another write. */
     configAutoSaveScheduled: false,
     configRecoveryError: initialConfigValue<string | null>(null),
     configNeedsApply: false,
@@ -81,14 +90,11 @@ export type RuntimeConfigState = Omit<
     chatError?: string | null;
   };
 
-// The Gateway applies most writes itself within moments of accepting them.
 const CONFIG_APPLY_PROMPT_GRACE_MS = 2_000;
 
-/** A write is saved but not yet applied; only a later read can say it needs an Apply. */
 export function markConfigAwaitingApply(state: RuntimeConfigState) {
   state.configNeedsApply = true;
   state.configApplyPromptAfter = Date.now() + CONFIG_APPLY_PROMPT_GRACE_MS;
-  // A Gateway that doesn't report applied revisions never sends that read.
   state.configApplyPromptHeld = state.configSnapshot?.appliedConfigHash !== undefined;
 }
 
@@ -129,10 +135,8 @@ export function beginConfigRead(
     connectionEpoch: currentConfigConnectionEpoch(state),
     completion,
     invalidated,
-    // Share the race: per-view races retain disposed views on the losing promise.
     settled: Promise.race([completion.promise, invalidated.promise]),
   };
-  // Register before request dispatch can synchronously start a successor read.
   configReadsByState.set(state, read);
   return read;
 }
@@ -220,13 +224,12 @@ export function currentConfigObject(
     : null;
 }
 
-/** Read-only display facts cannot become an editor's base or write revision. */
+export function currentSavedConfig(state: RuntimeConfigState): Record<string, unknown> | null {
+  return !staleConfigSnapshots.has(state) ? asConfigRecord(state.configSnapshot?.config) : null;
+}
+
 export function currentDisplayConfig(state: RuntimeConfigState): Record<string, unknown> | null {
-  return (
-    (!staleConfigSnapshots.has(state) ? asConfigRecord(state.configSnapshot?.config) : null) ??
-    state.bootstrapConfig ??
-    null
-  );
+  return currentSavedConfig(state) ?? state.bootstrapConfig ?? null;
 }
 
 export function currentDisplayRuntimeConfig(
@@ -239,7 +242,6 @@ export function currentDisplayRuntimeConfig(
   );
 }
 
-/** Speech's full-read fallback also accepts config-only snapshots. */
 export function currentDisplaySpeechConfig(
   state: RuntimeConfigState,
 ): Record<string, unknown> | null {
@@ -254,13 +256,41 @@ export type AgentConfigEntryTarget = {
 const AGENT_CONFIG_ENTRY_ID_PATTERN = /^[a-z0-9_][a-z0-9_-]{0,63}$/i;
 const BLOCKED_AGENT_CONFIG_ENTRY_IDS = new Set(["__proto__", "prototype", "constructor"]);
 
+function normalizedEntryKey(key: string) {
+  return AGENT_CONFIG_ENTRY_ID_PATTERN.test(key) ? normalizeAgentId(key) : null;
+}
+
 function normalizeAgentConfigEntryId(agentId: string): string | null {
-  const trimmedAgentId = agentId.trim();
-  if (!AGENT_CONFIG_ENTRY_ID_PATTERN.test(trimmedAgentId)) {
-    return null;
-  }
-  const normalizedAgentId = normalizeAgentId(trimmedAgentId);
-  return BLOCKED_AGENT_CONFIG_ENTRY_IDS.has(normalizedAgentId) ? null : normalizedAgentId;
+  const id = normalizedEntryKey(agentId.trim());
+  return id && !BLOCKED_AGENT_CONFIG_ENTRY_IDS.has(id) ? id : null;
+}
+
+function agentConfigEntries(config: Record<string, unknown> | null) {
+  return asConfigRecord(asConfigRecord(config?.agents)?.entries);
+}
+
+export function createAgentConfigEntryLookup(config: Record<string, unknown> | null) {
+  const entries = agentConfigEntries(config);
+  const keys = Object.keys(entries ?? {});
+  const byId = new Map<string, string>();
+  let next = 0;
+  return (agentId: string) => {
+    const id = normalizeAgentConfigEntryId(agentId);
+    if (!id) {
+      return null;
+    }
+    // Scan only as far as this roster needs. Keep the first authored key even if
+    // its value is malformed, just like the single-agent lookup.
+    while (!byId.has(id) && next < keys.length) {
+      const key = keys[next++]!;
+      const candidate = normalizedEntryKey(key);
+      if (candidate && !byId.has(candidate)) {
+        byId.set(candidate, key);
+      }
+    }
+    const key = byId.get(id);
+    return key ? asConfigRecord(entries?.[key]) : null;
+  };
 }
 
 export function resolveAgentConfigEntryTarget(
@@ -271,12 +301,9 @@ export function resolveAgentConfigEntryTarget(
   if (!normalizedAgentId) {
     return null;
   }
-  const agents = asConfigRecord(config?.agents);
-  const entries = asConfigRecord(agents?.entries);
+  const entries = agentConfigEntries(config);
   const authoredAgentId = Object.keys(entries ?? {}).find(
-    (candidate) =>
-      AGENT_CONFIG_ENTRY_ID_PATTERN.test(candidate) &&
-      normalizeAgentId(candidate) === normalizedAgentId,
+    (candidate) => normalizedEntryKey(candidate) === normalizedAgentId,
   );
   const entry = authoredAgentId ? entries?.[authoredAgentId] : undefined;
   if (!authoredAgentId || !isRecord(entry)) {

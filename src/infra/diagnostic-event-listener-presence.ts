@@ -1,4 +1,3 @@
-/** Process-wide listener counts used to avoid telemetry work without consumers. */
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners } from "../shared/listeners.js";
 
@@ -30,9 +29,7 @@ const listenerPresence = resolveGlobalSingleton<{
 export type InternalDiagnosticEventInterest<EventType extends string = string> = Readonly<{
   include?: readonly EventType[];
   exclude?: readonly EventType[];
-  /** Restricts trusted events only; untrusted events still use include/exclude. */
   includeTrusted?: readonly EventType[];
-  /** False avoids requesting prompt sizes; other listeners may still request them. */
   includePromptStats?: boolean;
 }>;
 

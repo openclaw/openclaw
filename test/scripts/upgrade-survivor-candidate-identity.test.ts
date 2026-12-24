@@ -100,7 +100,6 @@ it.skipIf(process.platform === "win32").each<IdentityCase>([
     }
     return source.slice(start, end);
   };
-  // Execute the registered flow and real identity CLI with fixture install/unrelated phases.
   const script = `set -eu
 SCENARIO="$UNIT_SCENARIO"
 CANDIDATE_KIND=tarball
@@ -124,6 +123,7 @@ run_missing_load_path_fixture() {
   [ "$1" != post-update ] || printf 'following-phase\\n'
 }
 update_candidate_for_install_mode() {
+  last_update_restart_route=""
   printf 'updater\\n'
   [ "$UNIT_CHANGE" = stale ] || cp -R "$UNIT_ROOT/candidate/package/." "$UNIT_ROOT/installed/"
   case "$UNIT_CHANGE" in

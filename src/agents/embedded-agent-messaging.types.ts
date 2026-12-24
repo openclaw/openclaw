@@ -11,8 +11,8 @@ export type MessagingToolSend = {
   text?: string;
   mediaUrls?: string[];
   hasRichContent?: true;
-  /** Current-source progress (`false`) or completed reply (`true`). */
   sourceReplyFinal?: boolean;
+  partialDelivery?: true;
 };
 
 export type MessagingToolSourceReplyPayload = Pick<
@@ -29,12 +29,8 @@ export type MessagingToolSourceReplyPayload = Pick<
 > & {
   idempotencyKey?: string;
   transcriptOwner?: true;
-  /** Current-source progress (`false`) or completed reply (`true`). */
   sourceReplyFinal?: boolean;
-  /** Authored by a `canDeliverSourceReply` tool: the host sends it, so the turn is complete. */
   toolAuthored?: true;
-  /** Exact originating direct call; prevents suppression of another input's answer. */
   toolAuthoredForToolCallId?: string;
-  /** Canonical assistant response/turn identity, or the native harness turn identity. */
   toolAuthoredForTurnId?: string;
 };

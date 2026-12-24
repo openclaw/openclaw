@@ -3,10 +3,8 @@ import { isIP } from "node:net";
 import { MODEL_PRICING_SOURCES } from "@openclaw/model-catalog-core/model-catalog-pricing";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { ModelCatalogCost } from "@openclaw/model-catalog-core/model-catalog-types";
-import {
-  createStaticProviderModelIdNormalizer,
-  normalizeProviderId,
-} from "../agents/model-ref-shared.js";
+import { normalizeProviderId } from "../agents/model-ref-shared.js";
+import { createStaticProviderModelIdNormalizer } from "../agents/model-selection-normalize.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createInstalledPluginEnabledPredicate } from "../plugins/installed-plugin-index.js";
@@ -30,9 +28,7 @@ type PricingValue = ModelCatalogCost;
 type ExternalPricingPolicy = {
   external: boolean;
   authoritative: boolean;
-  /** Sources whose vendor/model rates this provider charges unchanged, as for gateways. */
   passthroughSources: readonly string[];
-  /** Provider whose rows price this one's models when it has no price of its own. */
   priceAs?: string;
 };
 export type PricingContext = {
@@ -43,7 +39,6 @@ export type PricingContext = {
   upstream: Readonly<Record<string, RemoteModelCatalogUpstreamPrice>>;
   normalizedHosted: ReadonlyMap<string, RemoteModelCatalogPrice>;
   policies: ReadonlyMap<string, ExternalPricingPolicy>;
-  /** Exact model id -> the one vendor row that owns it, or null when vendors share the id. */
   vendorKeys: ReadonlyMap<string, string | null>;
   fingerprint: string;
 };
@@ -111,7 +106,6 @@ function buildPricingContext(
   const registry = snapshot
     ? activeManifestRegistry(snapshot, config)
     : ({ plugins: [], diagnostics: [] } satisfies PluginManifestRegistry);
-  // Pricing reuses prepared static policies without activating provider runtime.
   const normalizeModel = createStaticProviderModelIdNormalizer({
     manifestPlugins: snapshot ?? [],
   });
@@ -144,7 +138,6 @@ function buildPricingContext(
       });
     }
   }
-  // A vendor's catalog declares itself the model's developer (family === provider).
   const vendors = new Set(
     registry.plugins.flatMap((plugin) =>
       Object.entries(plugin.modelCatalog?.providers ?? {}).flatMap(([provider, owned]) =>
@@ -162,11 +155,7 @@ function buildPricingContext(
       vendorKeys.set(id, vendorKeys.has(id) ? null : key);
     }
   }
-  // Hosted aliases are policy-resolved against installed manifests. If that metadata is
-  // unavailable, fail closed instead of treating every provider as policy-free.
   const remoteCatalog = snapshot ? getActiveRemoteModelCatalog(config) : undefined;
-  // A provider without static rows (a refreshable gateway such as Vercel) admits no hosted row, so
-  // its row prices count as its own standalone prices rather than as refused rows.
   const plannedProviders = new Set([...rowKeys].map((key) => key.slice(0, key.indexOf("/"))));
   const hosted = Object.fromEntries(
     Object.entries(remoteCatalog?.pricing ?? {}).map(([key, price]) =>
@@ -176,7 +165,6 @@ function buildPricingContext(
     ),
   );
   const upstream = remoteCatalog?.upstreamPricing ?? {};
-  // Policy-free providers read both tables like v1's merged map; stable sort keeps hosted first.
   const policyFree: Array<[string, RemoteModelCatalogPrice]> = [
     ...Object.entries(hosted),
     ...Object.entries(upstream).flatMap(([key, { rates, passthroughOnly }]) =>
@@ -193,8 +181,6 @@ function buildPricingContext(
   const normalizedHosted = new Map<string, RemoteModelCatalogPrice>();
   for (const [key, pricing] of policyFree.toSorted(([a], [b]) => a.localeCompare(b))) {
     const normalized = normalizedHostedKey(key, normalizeKey);
-    // A catalog row owns its key: an alias (`grok-4.5-latest`) must not price an unknown
-    // or withdrawn row, matching the publisher, which drops alias keys of catalog rows.
     if (normalized && normalized !== key && rowKeys.has(normalized)) {
       continue;
     }
@@ -226,7 +212,6 @@ function buildPricingContext(
   };
 }
 
-/** Prepare the existing config-owned context before synchronous per-record pricing. */
 export async function prepareModelPricingContext(
   config: OpenClawConfig = EMPTY_CONFIG,
 ): Promise<PricingContext> {
@@ -254,7 +239,6 @@ export async function prepareModelPricingContext(
       await prepareRemoteModelCatalogStartupSnapshot({ env });
     }
     const catalog = getActiveRemoteModelCatalog(config);
-    // Another preparation may have completed this exact pair while metadata awaited I/O.
     let context = readPricingContext(config, catalog);
     if (!context) {
       context = buildPricingContext(config, snapshot);
@@ -264,7 +248,6 @@ export async function prepareModelPricingContext(
   });
 }
 
-/** Any positive rate establishes a price; all-zero rates alone cannot. */
 export function hasKnownPricing(pricing: PricingValue): boolean {
   return (
     Boolean(
@@ -325,12 +308,6 @@ function isPrivateOrLoopbackUrl(value: string | undefined): boolean {
   }
 }
 
-/**
- * Resolves catalog-first pricing for a key prepared by this metadata context. A provider without
- * a price of its own falls back, one hop only, to its `priceAs` provider's row for the same model,
- * or else to the row of the one vendor that publishes that exact model id (a proxy serving
- * `claude-opus-5-5` prices at Anthropic's rate). Variant ids such as `-fast` match only their own row.
- */
 export function resolveModelPricing(
   context: PricingContext,
   key: string,
@@ -343,7 +320,6 @@ export function resolveModelPricing(
   if (own) {
     return own;
   }
-  // The mapping inherits the source provider's exclusions: external:false stays unpriced.
   const policy = context.policies.get(provider);
   if (policy?.external === false) {
     return undefined;
@@ -359,7 +335,6 @@ export function resolveModelPricing(
     : resolveProviderModelPricing(context, target, targetKey);
 }
 
-/** Private or loopback endpoints never inherit published prices. */
 function hasPrivatePricingEndpoint(
   context: PricingContext,
   provider: string,
@@ -380,7 +355,6 @@ function resolveProviderModelPricing(
   provider: string,
   key: string,
 ): PricingValue | undefined {
-  // Routing shortcuts inherit an estimate, never the price of a distinct variant.
   const baseModel = /^openrouter\/([^:]+):(?:nitro|floor)$/u.exec(key)?.[1];
   const pricingKeys = baseModel ? [key, `openrouter/${baseModel}`] : [key];
   const policy = context.policies.get(provider);
@@ -392,9 +366,6 @@ function resolveProviderModelPricing(
     if (policy?.external === false) {
       return undefined;
     }
-    // Pass-through gateways bill `gateway/vendor/model`: their own published price wins,
-    // then the vendor's own catalog row, then the first upstream vendor rate from a source
-    // the gateway's policy allows.
     const vendorKey = policy?.passthroughSources.length
       ? pricingKey.slice(provider.length + 1)
       : undefined;
@@ -412,8 +383,6 @@ function resolveProviderModelPricing(
       (policy
         ? passthrough && { cost: passthrough, explicit: false }
         : context.normalizedHosted.get(pricingKey));
-    // V2 known rates belong to an admitted catalog row. V1 mirrors still need
-    // exact owner policy to distinguish a free rate from a zero placeholder.
     if (
       hosted &&
       (!hosted.explicit || catalog) &&
@@ -436,6 +405,5 @@ export function modelCatalogPricingFingerprint(context: PricingContext): string 
         .map((model) => ({ id: model.id, baseUrl: model.baseUrl }))
         .toSorted((a, b) => a.id.localeCompare(b.id)),
     }));
-  // Lookup-policy changes must invalidate persisted estimates even when rates are unchanged.
   return JSON.stringify({ policyVersion: 3, pricing: context.fingerprint, configuredEndpoints });
 }

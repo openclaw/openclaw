@@ -177,7 +177,6 @@ describe("AppSidebar catalog row lifecycle", () => {
         true,
       );
       const row = query<HTMLElement>(`[data-session-key="${key}"]`);
-      expect(row).not.toBeNull();
       const eventOptions = { bubbles: true, cancelable: true };
       for (const event of [
         new MouseEvent("contextmenu", { ...eventOptions, clientX: 20, clientY: 30 }),
@@ -187,6 +186,7 @@ describe("AppSidebar catalog row lifecycle", () => {
         row!.dispatchEvent(event);
         await sidebar.updateComplete;
         const menu = query("openclaw-session-menu");
+        expect(menu).not.toBeNull();
         expect(menu?.querySelector('[data-value="rename"]')).not.toBeNull();
         expect(menu?.querySelector('[data-value="toggle-archived"]')).not.toBeNull();
         expect(query("openclaw-catalog-session-menu")).toBeNull();

@@ -16,121 +16,82 @@ const session = {
   worktree: { id: "garden-workspace", branch: "openclaw/garden", repoRoot: "/synthetic/garden" },
 };
 suite.define(() => {
-  it("offers explicit restore before unarchiving a removed workspace", () =>
-    suite.withPage({}, async ({ page }) => {
-      const archived = {
-        ...session,
-        archived: true,
-        archivedAt: 1,
-        worktreeState: "removed-snapshot",
-      };
+  it("shows an unavailable notice without a Restore button when the workspace cannot be restored", () =>
+    suite.withPage({ viewport: { width: 390, height: 900 } }, async ({ page }) => {
+      const unavailable = { ...session, updatedAt: 2, worktreeState: "unavailable" };
       const gateway = await installMockGateway(page, {
         sessionKey: session.key,
-        sessions: [archived],
-        deferredMethods: ["worktrees.restore"],
-        methodResponses: {
-          "chat.startup": { sessionId: session.sessionId, sessionInfo: archived, messages: [] },
-        },
+        historyMessages: [
+          chatMessage("user", "Save the garden layout for later."),
+          chatMessage("assistant", "The layout is saved in this workspace."),
+        ],
+        methodResponses: { "sessions.list": chatSessionListResponse([session]) },
       });
       await page.goto(`${suite.server.baseUrl}chat`);
-      const warning = page.locator(".agent-chat__workspace-removed");
-      await warning.waitFor();
-      expect(await gateway.getRequests("worktrees.restore")).toHaveLength(0);
-      expect(await page.locator(".chat-send-btn--send").count()).toBe(0);
-      await warning.getByRole("button", { name: "Restore", exact: true }).click();
-      await gateway.waitForRequest("worktrees.restore");
-      const ready = { ...archived, updatedAt: 2, worktreeState: "ready" };
-      await gateway.setSessionsListResponse(chatSessionListResponse([ready]));
-      await gateway.resolveDeferred("worktrees.restore", { id: session.worktree.id });
+      await page
+        .locator(".agent-chat__composer-combobox textarea")
+        .fill("Continue the garden layout.");
+      await gateway.setSessionsListResponse(chatSessionListResponse([unavailable]));
       await gateway.emitGatewayEvent("sessions.changed", {
         reason: "workspace",
         sessionKey: session.key,
         sessionId: session.sessionId,
-        session: ready,
+        session: unavailable,
         updatedAt: 2,
       });
-      await warning.waitFor({ state: "detached" });
-      await page.getByRole("button", { name: "Unarchive", exact: true }).waitFor();
-      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      const warning = page.locator(".agent-chat__workspace-removed");
+      await warning.waitFor();
+      const frame = await takeControlUiScreenshotFrame(
+        page,
+        page.locator(".chat-footer"),
+        [warning],
+        { elements: [warning], animations: "disabled" },
+      );
+      await writeFile(path.join(suite.artifactDir, "unavailable.png"), frame.png);
+      expect(await warning.getByRole("button").count()).toBe(0);
+      expect(await warning.textContent()).toContain(
+        "OpenClaw can’t restore this conversation’s workspace automatically. Ask an administrator to recover the original workspace, or start a new conversation.",
+      );
+      expect(await page.locator(".chat-send-btn--send").count()).toBe(0);
+      expect(await gateway.getRequests("worktrees.restore")).toHaveLength(0);
     }));
 
   it.each(["snapshot", "fresh"] as const)(
-    "requires explicit %s restoration before sending",
+    "sends to a removed %s workspace and shows that it is being restored",
     (restore) =>
-      suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
-        const removed = { ...session, worktreeState: `removed-${restore}` };
-        const gateway = await installMockGateway(page, {
-          sessionKey: session.key,
-          historyMessages: [
-            chatMessage("user", "Save the garden layout for later."),
-            chatMessage("assistant", "The layout is saved in this workspace."),
-          ],
-          deferredMethods:
-            restore === "snapshot"
-              ? ["worktrees.restore", "worktrees.restore"]
-              : ["worktrees.restore"],
-          methodResponses: { "sessions.list": chatSessionListResponse([removed]) },
-        });
-        await page.goto(`${suite.server.baseUrl}chat`);
-        const composer = page.locator(".agent-chat__composer-combobox textarea");
-        await composer.fill("Continue the garden layout.");
-        const warning = page.locator(".agent-chat__workspace-removed");
-        await expect
-          .poll(() => warning.textContent())
-          .toContain("This conversation’s workspace was removed.");
-        const send = page.locator(".chat-send-btn--send");
-        await expect.poll(() => send.isDisabled()).toBe(true);
-        expect(await send.getAttribute("aria-label")).toContain("workspace was removed");
-        await composer.press("Enter");
-        const draft = await composer.inputValue();
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        expect(await gateway.getRequests("worktrees.restore")).toHaveLength(0);
-        const button = warning.getByRole("button", {
-          name: restore === "fresh" ? "Restore fresh checkout" : "Restore",
-          exact: true,
-        });
-        const frame = await takeControlUiScreenshotFrame(
-          page,
-          page.locator(".chat-footer"),
-          [composer, warning, button],
-          { elements: [warning], animations: "disabled" },
-        );
-        await writeFile(path.join(suite.artifactDir, `${restore}-removed.png`), frame.png);
-        await button.click();
-        const request = await gateway.waitForRequest("worktrees.restore");
-        expect(request.params).toEqual({ id: session.worktree.id });
-        await expect.poll(() => warning.textContent()).toContain("Restoring workspace…");
-        expect(await send.isDisabled()).toBe(true);
-        if (restore === "snapshot") {
-          await gateway.rejectDeferred("worktrees.restore", {
-            code: "UNAVAILABLE",
-            message:
-              "Workspace restore failed (conflict). Close the conflicting checkout, then retry Restore.",
-            details: { restoreReason: "conflict" },
+      suite.withPage(
+        { viewport: { width: restore === "snapshot" ? 1280 : 390, height: 900 } },
+        async ({ page }) => {
+          const removed = { ...session, updatedAt: 2, worktreeState: `removed-${restore}` };
+          const gateway = await installMockGateway(page, {
+            sessionKey: session.key,
+            sessions: [removed],
+            historyMessages: [
+              chatMessage("user", "Save the garden layout for later."),
+              chatMessage("assistant", "The layout is saved in this workspace."),
+            ],
           });
-          await expect.poll(() => warning.getByRole("alert").textContent()).toContain("conflict");
-          expect(await send.isDisabled()).toBe(true);
-          await button.click();
-          await expect
-            .poll(async () => (await gateway.getRequests("worktrees.restore")).length)
-            .toBe(2);
-        }
-        const ready = { ...session, updatedAt: 2, worktreeState: "ready" };
-        await gateway.setSessionsListResponse(chatSessionListResponse([ready]));
-        await gateway.resolveDeferred("worktrees.restore", { id: session.worktree.id });
-        await gateway.emitGatewayEvent("sessions.changed", {
-          reason: "workspace",
-          sessionKey: session.key,
-          sessionId: session.sessionId,
-          session: ready,
-          updatedAt: 2,
-        });
-        await warning.waitFor({ state: "detached" });
-        await expect.poll(() => send.isEnabled()).toBe(true);
-        expect(await composer.inputValue()).toBe(draft);
-        await send.click();
-        await gateway.waitForRequest("chat.send");
-        expect(await gateway.getRequests("worktrees.list")).toHaveLength(0);
-      }),
+          await page.goto(`${suite.server.baseUrl}chat`);
+          const composer = page.locator(".agent-chat__composer-combobox textarea");
+          await composer.fill("Continue the garden layout.");
+          expect(await page.locator(".agent-chat__workspace-removed").count()).toBe(0);
+          await expect.poll(() => page.locator(".chat-send-btn--send").isEnabled()).toBe(true);
+          await composer.press("Enter");
+          const request = await gateway.waitForRequest("chat.send");
+          const runId = (request.params as { idempotencyKey: string }).idempotencyKey;
+          await gateway.emitGatewayEvent("chat", {
+            runId,
+            sessionKey: session.key,
+            state: "status",
+            phase: "preparing_workspace",
+          });
+          await page.getByText("Restoring workspace…", { exact: true }).first().waitFor();
+          await writeFile(
+            path.join(suite.artifactDir, `${restore}-restoring.png`),
+            await page.screenshot({ animations: "disabled" }),
+          );
+          expect(await gateway.getRequests("worktrees.restore")).toHaveLength(0);
+        },
+      ),
   );
 });

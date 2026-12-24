@@ -131,7 +131,6 @@ export function enqueueControlRun(
   });
 }
 
-/** Hold a real native reply and observe consumers joining its physical writer FIFO. */
 export function holdControlSessionPublication<Consumer>(options: {
   signal: AbortSignal;
   consumerScope: AsyncLocalStorage<Consumer>;
@@ -239,7 +238,6 @@ export function holdControlSessionPublication<Consumer>(options: {
   };
 }
 
-/** Publish through the real session writer, under the held native reply's scope. */
 export function controlMetadataProducer(
   { producerScope, nativeHeld }: ReturnType<typeof holdControlSessionPublication>,
   {

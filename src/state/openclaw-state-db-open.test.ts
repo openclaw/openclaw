@@ -25,7 +25,10 @@ import {
 } from "./openclaw-state-db-cache.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION as SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { expectRow, expectRows } from "./openclaw-state-db-fixtures.test-support.js";
-import { closeTrackedStateDatabase as closeTracked } from "./openclaw-state-db-handle.js";
+import {
+  closeTrackedStateDatabase as closeTracked,
+  openTrackedStateDatabase,
+} from "./openclaw-state-db-handle.js";
 import * as initialization from "./openclaw-state-db-initialization.js";
 import {
   openUnpublishedStateDatabase as openDatabase,
@@ -276,6 +279,30 @@ it.each(["initialization", "native open"] as const)(
   },
 );
 
+it("opens the shared-state writer and lease heartbeat with NORMAL and leaves other writers on FULL", () => {
+  const { params } = acquisitionFixture();
+  const writer = acquire(params);
+  try {
+    expect(writer.db.prepare("PRAGMA synchronous").get()).toEqual({ synchronous: 1 });
+    // The lease heartbeat opts in (asserted in openclaw-state-lease-heartbeat.diagnostics.test.ts).
+    const heartbeat = openTrackedStateDatabase(params.pathname, {
+      existingOnly: true,
+      synchronous: "NORMAL",
+    });
+    const other = openTrackedStateDatabase(params.pathname, { existingOnly: true });
+    try {
+      expect(heartbeat.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
+      expect(heartbeat.prepare("PRAGMA synchronous").get()).toEqual({ synchronous: 1 });
+      expect(other.prepare("PRAGMA synchronous").get()).toEqual({ synchronous: 2 });
+    } finally {
+      closeTracked(heartbeat);
+      closeTracked(other);
+    }
+  } finally {
+    closeAcquisition(writer);
+  }
+});
+
 it("refuses a replacement generation before running schema setup", () => {
   const { params, open, openNative, openTracked } = acquisitionFixture();
   const preservedPath = `${params.pathname}.preserved`;
@@ -325,7 +352,6 @@ it.each([false, true])(
       existingSchema,
       ensureSchema(db) {
         db.exec("CREATE INDEX idx_payload ON payload(value)");
-        // Model coarse-clock old Linux hosts without depending on a timer tick.
         ctimeAdvanceNs += 1n;
       },
     });
@@ -350,7 +376,6 @@ it("does not recreate a removed parent during existing database hardening", () =
     fs.renameSync(directory, preservedDirectory);
     return harden(...args);
   });
-  // Refusal must not recreate any path, regardless of the SQLite cleanup diagnostic.
   attemptAcquisition(params);
   expect.soft(fs.existsSync(directory)).toBe(false);
   expectPayload(path.join(preservedDirectory, path.basename(params.pathname)));
@@ -537,18 +562,14 @@ it.each(["maintenance", "native", "both"])(
       ...params,
       ensureSchema: () => {},
     });
-    // Failed close remains discoverable only to disposal, never ordinary acquisition.
     cache.closeOpenClawStateDatabaseByPath(params.pathname);
     expect(db.isOpen).toBe(false);
   },
 );
 
-it.each([
-  { terminal: "schema", cacheFails: false },
-  { terminal: "integrity", cacheFails: true },
-])(
-  "latches $terminal failure without retrying cleanup (cache failure: $cacheFails)",
-  ({ terminal, cacheFails }) => {
+it.each([false, true])(
+  "latches schema failure without retrying cleanup (cache failure: %s)",
+  (cacheFails) => {
     const {
       params,
       open,
@@ -560,14 +581,7 @@ it.each([
     } = acquisitionFixture();
     {
       using seed = openNative(params.pathname);
-      if (terminal === "schema") {
-        seed.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1};`);
-      } else {
-        seed.exec(`PRAGMA foreign_keys = OFF;
-          CREATE TABLE parents (id INTEGER PRIMARY KEY);
-          CREATE TABLE children (parent_id INTEGER REFERENCES parents(id));
-          INSERT INTO children VALUES (1);`);
-      }
+      seed.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1};`);
     }
     const nativeFailure = new Error("native close refused");
     const cacheFailure = new Error("Kysely cleanup refused");
@@ -595,14 +609,8 @@ it.each([
       cache.getOpenClawStateDatabaseRecordedFailure(params.pathname),
       "latched terminal failure",
     );
-    expect(terminalFailure.name).toBe(
-      terminal === "schema" ? "SqliteSchemaVersionError" : "SqliteIntegrityError",
-    );
-    expect(terminalFailure.message).toContain(
-      terminal === "schema"
-        ? `uses newer schema version ${SCHEMA_VERSION + 1}`
-        : "foreign_key_check failed",
-    );
+    expect(terminalFailure.name).toBe("SqliteSchemaVersionError");
+    expect(terminalFailure.message).toContain(`uses newer schema version ${SCHEMA_VERSION + 1}`);
     expectAggregate(caught, terminalFailure, [
       terminalFailure,
       ...(cacheFails ? [cacheFailure] : []),

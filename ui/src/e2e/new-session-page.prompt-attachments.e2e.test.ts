@@ -134,7 +134,6 @@ suite.define(() => {
       await restoredPage.waitForURL(
         (url) => url.pathname === controlUiSessionPath("agent:main:restart-draft"),
       );
-      // Chat admission precedes durable cleanup; keep its document alive until retirement commits.
       await waitForCommittedComposerDraft(restoredPage, JSON.stringify(["", "", ""]), null, 0);
       await restoredPage.close();
 
@@ -196,14 +195,12 @@ suite.define(() => {
       expect(tenLines.scrollHeight).toBe(tenLines.height);
       expect(tenLines.overflowY).toBe("hidden");
 
-      // More text than even the whole viewport can hold must exceed the pane budget.
       const overflowLines = Math.ceil(tenLines.viewportHeight / tenLines.lineHeight) + 1;
       const longPrompt = Array.from(
         { length: overflowLines },
         (_, index) => `line ${index + 1}`,
       ).join("\n");
       await message.fill(longPrompt);
-      // Classic scrollbars retain their gutter at the cap to prevent draft-height oscillation.
       await expect
         .poll(() => message.evaluate((element) => getComputedStyle(element).overflowY))
         .toBe("scroll");
@@ -219,14 +216,12 @@ suite.define(() => {
       expect(capped.clientHeight).toBeCloseTo(tenLines.lineHeight * 12 + tenLines.padding, 0);
       expect(capped.clientHeight).toBeLessThan(tenLines.viewportHeight);
       expect(capped.clientHeight).toBeLessThan(capped.scrollHeight);
-      // Browser subpixel rounding may shift stable blocks by a pixel; larger movement is visible.
       for (const [before, after] of [
         [identityBox, expandedIdentityBox],
         [composerBox, expandedComposerBox],
       ]) {
         expect(Math.abs((after?.y ?? 0) - (before?.y ?? 0))).toBeLessThanOrEqual(2);
       }
-      // Placement follows the growing writing surface at the same tucked offset.
       const trayOffset = triggersBox!.y - (composerBox!.y + composerBox!.height);
       const expandedTrayOffset =
         expandedTriggersBox!.y - (expandedComposerBox!.y + expandedComposerBox!.height);
@@ -397,6 +392,9 @@ suite.define(() => {
         expect(url.searchParams.get("source")).toBe(source);
         const metadata = url.searchParams.get("meta") === "1";
         metadataRequested ||= metadata;
+        if (!metadata) {
+          expect(url.searchParams.get("mediaTicket")).toBe("initial-prompt-ticket");
+        }
         await mediaGate;
         await route.fulfill(
           metadata
@@ -543,7 +541,7 @@ suite.define(() => {
         await pollLocatorText(userRow).toContain(message);
         await pollLocatorText(userRow).not.toContain("Attached image");
         releaseMedia();
-        await pollAttribute(userImage, "src").toContain("initial-prompt-ticket");
+        await pollAttribute(userImage, "src").not.toBe(initialImageSrc);
         await expectDecodedThumbnail(userImage, 180);
         expect(await userImage.getAttribute("data-initial-image-node")).toBe("true");
         expect((await captureThumbnail()).equals(initialPixels)).toBe(true);
@@ -634,7 +632,6 @@ suite.define(() => {
             );
             readAsDataUrl.call(this, blob);
           } else {
-            // Hold only the second pasted file; draft restoration keeps native reads.
             FileReader.prototype.readAsDataURL = readAsDataUrl;
           }
         };
@@ -722,6 +719,7 @@ suite.define(() => {
         const message = "Keep this rejected message";
         const runError = "send blocked by session policy";
         const gateway = await installMockGateway(page, {
+          sessions: [{ key: sessionKey, sessionId }],
           methodResponses: {
             ...(quota ? {} : LOCAL_GIT_WORKSPACE_RESPONSES),
             "sessions.list": quota
@@ -741,7 +739,7 @@ suite.define(() => {
             "chat.history": {
               messages: [],
               sessionId,
-              sessionInfo: { hasActiveRun: false, key: sessionKey, status: "done" },
+              sessionInfo: { sessionId, hasActiveRun: false, key: sessionKey, status: "done" },
             },
             "chat.send": { runId: "retry-run", status: "started" },
           },
@@ -770,7 +768,14 @@ suite.define(() => {
         }
         await page.getByRole("button", { name: "Retry queued message" }).click();
         const retry = await gateway.waitForRequest("chat.send");
-        expect(retry.params).toMatchObject({ sessionKey, message, attachments: [pngAttachment] });
+        const retriedSession = await gateway.getSessionRow(sessionKey);
+        expect(retriedSession.sessionId).toBe(sessionId);
+        expect(retry.params).toMatchObject({
+          sessionKey,
+          sessionId: retriedSession.sessionId,
+          message,
+          attachments: [pngAttachment],
+        });
         const retriedTurn = page.locator(".chat-group.user", { hasText: message });
         await pollCount(retriedTurn.locator(".chat-send-status")).toBe(0);
         await retriedTurn.locator("time.chat-group-timestamp").waitFor();

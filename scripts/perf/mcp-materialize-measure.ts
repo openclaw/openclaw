@@ -1,8 +1,3 @@
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/mcp-materialize-measure.ts
-//   --root <checkout> --workspace <synthetic-workspace> --mode hung [--cold] [--profile <dir>]
-// Run baseline/candidate alternately, >=5 pairs; profile separately from timing.
-// First create a 5,000-session team-shape-fixture.ts, then --pad-fixture <state-dir>
-// adds synthetic SQLite ballast and a 62,000-file workspace (never production state).
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -14,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { BundleMcpToolRuntime } from "../../src/agents/agent-bundle-mcp-types.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -27,7 +23,6 @@ const { values } = parseArgs({
 });
 if (values["pad-fixture"]) {
   const fixture = path.resolve(values["pad-fixture"]);
-  // Only a canonical synthetic fixture may receive the additive ballast table.
   await readFile(path.join(fixture, "team-shape-summary.json"));
   const databasePath = path.join(fixture, "agents/main/agent/openclaw-agent.sqlite");
   const initialBytes = (await stat(databasePath)).size;
@@ -148,7 +143,6 @@ const bytes = (prepared: BundleMcpToolRuntime) =>
   );
 let inspector: Session | undefined;
 try {
-  // Imports/transport initialization are warm on both arms, even in the cold-identity probe.
   const seed = await materializeBundleMcpToolsForRun(
     await manager.acquire({ ...params, sessionId: "seed" }),
   );
@@ -162,12 +156,7 @@ try {
   if (values.profile) {
     await mkdir(values.profile, { recursive: true });
     inspector = new Session();
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
     await inspector.post("Profiler.enable");
     await inspector.post("Profiler.start");
   }
@@ -180,7 +169,6 @@ try {
     ...(values.cold ? { agentDir: path.join(values.workspace, "first-ever-principal") } : {}),
   });
   const pending = materializeBundleMcpToolsForRun(acquired);
-  // Observe completion on both arms, including time relocated to background refresh.
   const complete = (async () => {
     const deadline = performance.now() + 15_000;
     while (

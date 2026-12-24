@@ -1,0 +1,83 @@
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import {
+  areDiagnosticsEnabledForProcess,
+  emitTrustedDiagnosticEvent,
+} from "./diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "./diagnostic-trace-context.js";
+
+export type GatewayBootRestart = {
+  kind: "first_start" | "crash" | "update" | "config" | "manual";
+  previousExit?: string;
+  reason?: string;
+};
+
+const SHUTDOWN_REASON_RE = /^(?:stop|restart) \(([^:)]+)(?::\s*([^)]*))?\)/u;
+const REASON_CODE_RE =
+  /^(?:SIG[A-Z0-9]{1,12}|config reload|config\.(?:apply|patch)|(?:update|gateway)\.[a-z0-9_.-]{1,64})$/u;
+
+export function describeGatewayBootRestart(
+  predecessor:
+    | { outcome: string | null; reason: string | null; startup_reason?: string | null }
+    | undefined,
+): GatewayBootRestart {
+  if (!predecessor) {
+    return { kind: "first_start" };
+  }
+  const match = predecessor.reason ? SHUTDOWN_REASON_RE.exec(predecessor.reason) : null;
+  const candidate = (match ? match[2] || match[1] : predecessor.reason)?.split(":", 1)[0]?.trim();
+  const reason = [predecessor.startup_reason, candidate].find(
+    (value): value is string => typeof value === "string" && REASON_CODE_RE.test(value),
+  );
+  return {
+    kind:
+      predecessor.outcome === null ||
+      predecessor.outcome === "startup_failed" ||
+      predecessor.outcome === "forced_stop"
+        ? "crash"
+        : reason?.startsWith("update.")
+          ? "update"
+          : reason === "config reload" || reason?.startsWith("config.")
+            ? "config"
+            : "manual",
+    previousExit: predecessor.outcome ?? "unclean",
+    ...(reason ? { reason } : {}),
+  };
+}
+
+const gatewayLifecycleLog = createSubsystemLogger("gateway/lifecycle");
+let pendingStartup: { restart: GatewayBootRestart; startedAtMs: number } | undefined;
+
+export function recordGatewayBootRestart(restart: GatewayBootRestart, startedAtMs: number): void {
+  pendingStartup = { restart, startedAtMs };
+  const { kind, previousExit, reason } = restart;
+  gatewayLifecycleLog.info(
+    `gateway boot: kind=${kind}${previousExit ? ` previousExit=${previousExit}` : ""}${reason ? ` reason=${reason}` : ""}`,
+  );
+}
+
+export function emitGatewayStartupDiagnostic(endedAt = Date.now()): void {
+  const startup = pendingStartup;
+  pendingStartup = undefined;
+  if (!startup || !areDiagnosticsEnabledForProcess()) {
+    return;
+  }
+  const { kind, previousExit, reason } = startup.restart;
+  runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+    emitTrustedDiagnosticEvent({
+      type: "diagnostic.phase.completed",
+      name: "gateway.startup",
+      startedAt: startup.startedAtMs,
+      endedAt,
+      durationMs: Math.max(0, endedAt - startup.startedAtMs),
+      details: {
+        root: true,
+        restartKind: kind,
+        ...(previousExit ? { previousExit } : {}),
+        ...(reason ? { restartReason: reason } : {}),
+      },
+    }),
+  );
+}

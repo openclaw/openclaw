@@ -1,8 +1,11 @@
 import KeyboardShortcuts
 
 extension KeyboardShortcuts.Name {
-    /// KeyboardShortcuts owns UserDefaults persistence for the recorded chord.
-    static let toggleQuickChat = Self(
-        AppProfile.current.name.map { "toggleQuickChat-\($0)" } ?? "toggleQuickChat",
-        initial: .init(.space, modifiers: [.option]))
+    private static let quickChatName = AppProfile.current.name.map { "toggleQuickChat-\($0)" } ?? "toggleQuickChat"
+    static let toggleQuickChat = Self(quickChatName, initial: .init(.space, modifiers: [.option]))
+
+    @MainActor
+    static var hasStoredQuickChatShortcut: Bool {
+        KeyboardShortcuts.storedNames.contains { $0.rawValue == self.quickChatName }
+    }
 }

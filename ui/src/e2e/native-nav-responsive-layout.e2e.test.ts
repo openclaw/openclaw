@@ -65,7 +65,6 @@ suite.define(() => {
     const page = await openPage({ webChrome: true, route: "settings/general" });
     await page.locator(".settings-sidebar").waitFor({ state: "visible" });
 
-    // Force overflow as in WKWebView, where it can drag the entire Settings UI.
     const metrics = await page.evaluate(() => {
       const spacer = document.createElement("div");
       spacer.style.height = "3000px";
@@ -82,31 +81,47 @@ suite.define(() => {
     expect(metrics).toEqual({ bodyScrollTop: 0, htmlScrollTop: 0, rootScrollY: 0 });
   });
 
-  it.each([false, true])("keeps compact chat search reachable (phone: %s)", async (phone) => {
-    const page = await openPage(
-      phone ? { hasTouch: true, height: 852, phone, width: 393 } : { width: 900 },
-    );
-    if (phone) {
-      await shellHas(page, "shell--mobile-nav");
-    }
-    await shellHas(page, "shell--merged-chat-chrome");
-    await expect.poll(() => page.locator(".topbar").isVisible()).toBe(false);
+  it.each([false, true])(
+    "opens global Search from the compact chat drawer and keyboard (phone: %s)",
+    async (phone) => {
+      const page = await openPage(
+        phone ? { hasTouch: true, height: 852, phone, width: 393 } : { width: 900 },
+      );
+      if (phone) {
+        await shellHas(page, "shell--mobile-nav");
+      }
+      await shellHas(page, "shell--merged-chat-chrome");
+      await expect.poll(() => page.locator(".topbar").isVisible()).toBe(false);
 
-    const header = page.locator(".agent-chat__header--mobile").filter({ visible: true });
-    const drawerButton = header.getByRole("button", { name: "Expand sidebar" });
-    await drawerButton.waitFor({ state: "visible" });
-    await expect.poll(() => header.locator(".chat-pane__palette-open").count()).toBe(0);
-    await (phone ? drawerButton.tap() : drawerButton.click());
-    await shellHas(page, "shell--nav-drawer-open");
-    const drawerSearch = page.locator(".shell-nav .sidebar-brand__search");
-    await expect.poll(() => drawerSearch.isVisible()).toBe(true);
-    await (phone ? drawerSearch.tap() : drawerSearch.click());
-    const paletteInput = page.locator(".cmd-palette__input");
-    await paletteInput.waitFor({ state: "visible" });
-    if (phone) {
-      await expect.poll(() => paletteInput.evaluate((input) => input.matches(":focus"))).toBe(true);
-    }
-  });
+      const header = page.locator(".agent-chat__header--mobile").filter({ visible: true });
+      const drawerButton = header.getByRole("button", { name: "Expand sidebar" });
+      await drawerButton.waitFor({ state: "visible" });
+      await (phone ? drawerButton.tap() : drawerButton.click());
+      await shellHas(page, "shell--nav-drawer-open");
+
+      const drawerSearch = page.locator(".shell-nav .sidebar-brand__search");
+      await expect.poll(() => drawerSearch.count()).toBe(1);
+      await expect.poll(() => drawerSearch.isVisible()).toBe(true);
+      await (phone ? drawerSearch.tap() : drawerSearch.click());
+      const paletteInput = page.locator("openclaw-command-palette .cmd-palette__input");
+      await paletteInput.waitFor({ state: "visible" });
+
+      await (phone ? page.touchscreen.tap(1, 1) : page.mouse.click(1, 1));
+      await paletteInput.waitFor({ state: "hidden" });
+      await page.locator(".cmd-palette-overlay > dialog").waitFor({ state: "hidden" });
+      await page.keyboard.press("Escape");
+      await shellHas(page, "shell--nav-drawer-open", false);
+      await page.keyboard.press(
+        (await page.evaluate(() => navigator.platform)).startsWith("Mac") ? "Meta+k" : "Control+k",
+      );
+      await paletteInput.waitFor({ state: "visible" });
+      if (phone) {
+        await expect
+          .poll(() => paletteInput.evaluate((input) => input.matches(":focus")))
+          .toBe(true);
+      }
+    },
+  );
 
   it.each([
     { width: 852, height: 393, atomicMoves: true },
@@ -116,7 +131,6 @@ suite.define(() => {
     async ({ width, height, atomicMoves }) => {
       const page = await openPage({ hasTouch: true, height, width });
       if (!atomicMoves) {
-        // Safari does not implement atomic DOM moves; drawer completion must not depend on them.
         await page.evaluate(() => {
           Object.defineProperty(Element.prototype, "moveBefore", {
             configurable: true,
@@ -151,7 +165,6 @@ suite.define(() => {
           { type, x, y },
         );
       };
-      // A short drag and a vertical scroll must leave the chat unobscured.
       for (const point of [
         { x: 44, y: 180 },
         { x: 28, y: 240 },
@@ -168,8 +181,6 @@ suite.define(() => {
       await dispatchTouch("touchmove", 210, 184);
 
       const drawer = page.locator(".shell-nav.nav-drawer");
-      // A deliberate swipe opens while the finger is still down, rather than
-      // exposing a clipped, non-interactive slice until touchend.
       await expect.poll(() => shell.getAttribute("class")).toContain("shell--nav-drawer-open");
       await expect.poll(async () => (await drawer.boundingBox())?.x).toBe(0);
 
@@ -180,7 +191,6 @@ suite.define(() => {
       await expect.poll(() => drawer.evaluate((element) => element.style.transform)).toBe("");
       await expect.poll(() => drawer.locator("openclaw-toast-host").count()).toBe(1);
       const backdrop = page.locator(".shell-nav-backdrop");
-      // Fixed/sticky backgrounds would leak a Safari native-chrome tint.
       expect(
         await backdrop.evaluate((element) => {
           const positions: string[] = [];
@@ -195,7 +205,6 @@ suite.define(() => {
         }),
       ).toEqual([]);
 
-      // The scrim must cover safe-area padding as well as shell content.
       await page.evaluate(() => {
         const style = document.documentElement.style;
         for (const [edge, value] of Object.entries({ top: 48, bottom: 30, left: 20, right: 20 })) {
@@ -238,7 +247,7 @@ suite.define(() => {
       expect(errors).toEqual([]);
     },
   );
-  it("opens from the reachable content edge after a landscape safe-area inset", async () => {
+  it("uses the screen midpoint even with a landscape safe-area inset", async () => {
     const page = await openPage({ hasTouch: true, width: 852, height: 393 });
     await shellHas(page, "shell--mobile-nav");
     await page.evaluate(() => {
@@ -247,7 +256,6 @@ suite.define(() => {
     await expect.poll(async () => (await page.locator(".content").boundingBox())?.x).toBe(48);
     const cdp = await context!.newCDPSession(page);
     const swipeFrom = async (x: number) => {
-      // CDP hit-tests the actual point, unlike dispatching a touch to .content.
       expect(
         await page
           .locator(".content")
@@ -269,14 +277,13 @@ suite.define(() => {
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     };
 
-    // The inset moves the opening strip; it must not broaden content interception.
-    await swipeFrom(112);
+    await swipeFrom(427);
     await shellHas(page, "shell--nav-drawer-open", false);
-    await swipeFrom(72);
+    await swipeFrom(426);
     await shellHas(page, "shell--nav-drawer-open");
   });
 
-  it("leaves swipes away from the left edge to chat content", async () => {
+  it("leaves swipes inside the wider start area to interactive chat content", async () => {
     const text = [
       "See https://docs.openclaw.ai/a/long/synthetic/path/for/the/swipe/regression/test now.",
       "",
@@ -300,7 +307,6 @@ suite.define(() => {
     await table.waitFor();
     const url = page.url();
     const cdp = await context!.newCDPSession(page);
-    // Real input lets Chromium arbitrate native scrolling and taps against the gesture.
     const swipeFrom = async (selector: string) => {
       const box = await page.locator(selector).first().boundingBox();
       const start = { x: Math.max(box!.x + 12, 64), y: box!.y + Math.min(box!.height / 2, 12) };
@@ -320,17 +326,14 @@ suite.define(() => {
       await swipeFrom(selector);
       await shellHas(page, "shell--nav-drawer-open", false);
     }
-    // Swiping across the link must not follow it.
     expect(page.url()).toBe(url);
     expect(context!.pages()).toHaveLength(1);
 
-    // A table scrolled away from its left edge keeps the rightward swipe.
     await table.evaluate((viewport) => (viewport.scrollLeft = 60));
     await swipeFrom(".markdown-table__viewport");
     await expect.poll(() => table.evaluate((viewport) => viewport.scrollLeft)).toBeLessThan(60);
     await shellHas(page, "shell--nav-drawer-open", false);
 
-    // Canvas controls commonly use pointer events and disable native touch scrolling.
     await page
       .locator(".chat-thread pre")
       .first()

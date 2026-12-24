@@ -27,8 +27,6 @@ function ownsTranscriptSession(
   if (typeof ownerAgentId === "string") {
     return ownerAgentId === ctx.agentId;
   }
-  // Shipped ownerless rows stay with main; provider access still decides whether
-  // the current caller may act on an account-bound canonical source.
   return ctx.agentId ? ctx.agentId === "main" : ctx.caller?.kind === "operator";
 }
 
@@ -81,8 +79,6 @@ export async function resolveTranscriptToolSession(params: {
   let entry:
     | { session: TranscriptSessionDescriptor; selector: string; inputRevision?: string }
     | undefined;
-  // Current raw handles can span historical dates, but never another raw ID
-  // or a conflicting qualified meaning. Authorization cannot break a tie.
   const preferActive =
     !qualified.length &&
     exactActive &&
@@ -115,10 +111,7 @@ export async function resolveTranscriptToolSession(params: {
     sameSessionIdentity(entry.session, activeCandidate.session)
       ? activeCandidate
       : undefined;
-  // Reads authorize the durable descriptor that owns the notes. Mutations keep
-  // the admitted capture's authority even after a same-tuple durable rewrite.
   const session = selectedActive?.session ?? entry?.session;
-  // The revision belongs to the matched descriptor, even if its row changes while matching waits.
   const historicalRevision = !selectedActive ? entry?.inputRevision : undefined;
   if (
     !entry ||

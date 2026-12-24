@@ -1,2 +1,12 @@
-{"cache_key":"ae961cacc2e676336bc1210ea29eb8da42ce749b6f1d7e407caa6765f00d3332","segment_id":"channels.nostr.setupProfile","source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","text":"Set up Nostr to add or edit a profile.","text_hash":"2ad4257d0f7e42fb3bc080b515d8fb5b32d259764508a62104d49b9397c8b434","tgt_lang":"fr","translated":"Configurez Nostr pour ajouter ou modifier un profil.","updated_at":"2026-11-15T22:10:48.220Z"}
-{"cache_key":"c473ed3ee588c20f40eccc64883d215ab9ea58fa4d4c35ec2ba6a2ffe313ccbe","segment_id":"channels.nostr.readOnlyProfile","source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","text":"You need administrator access to edit this profile.","text_hash":"11979d8ec9bfda11739f7a82380309ebef3dc5b5865a8d17403e759f2494ba19","tgt_lang":"fr","translated":"Vous devez disposer de droits d’administration pour modifier ce profil.","updated_at":"2026-11-15T22:10:48.220Z"}
+{"source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"fr"}
+["channels.nostr.hideAdvanced","Hide advanced","Masquer les options avancées","2026-11-29T03:02:02.213Z"]
+["channels.nostr.importFromRelays","Import from relays","Importer depuis les relais","2026-11-29T03:02:02.213Z"]
+["channels.nostr.nip05","NIP-05","NIP-05","2026-11-29T03:02:02.213Z"]
+["channels.nostr.notices.importTimedOut","Couldn’t confirm whether OpenClaw imported the profile.","Impossible de confirmer si OpenClaw a importé le profil.","2026-11-29T03:02:02.213Z"]
+["channels.nostr.notices.rateLimited","Too many profile updates. Wait a minute before you try again.","Trop de mises à jour du profil. Attendez une minute avant de réessayer.","2026-11-29T03:02:02.213Z"]
+["channels.nostr.notices.saveTimedOut","Couldn’t confirm whether OpenClaw saved the profile.","Impossible de confirmer si OpenClaw a enregistré le profil.","2026-11-29T03:02:02.213Z"]
+["channels.nostr.notices.validationFailed","Couldn’t save the profile. Check the profile fields.","Impossible d’enregistrer le profil. Vérifiez les champs du profil.","2026-11-29T03:02:02.213Z"]
+["channels.nostr.publicKey","Public key","Clé publique","2026-11-29T03:02:02.213Z"]
+["channels.nostr.saveAndPublish","Save and publish","Enregistrer et publier","2026-11-29T03:02:02.213Z"]
+["channels.nostr.setupProfile","Set up Nostr to add or edit a profile.","Configurez Nostr pour ajouter ou modifier un profil.","2026-11-15T22:10:48.220Z"]
+["channels.nostr.showAdvanced","Show advanced","Afficher les options avancées","2026-11-29T03:02:02.213Z"]

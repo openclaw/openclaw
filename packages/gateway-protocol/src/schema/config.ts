@@ -5,12 +5,6 @@ import { NonEmptyString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 import { UpdateRunRecordSchema } from "./update-runs.js";
 
-/**
- * Gateway config and update protocol schemas.
- *
- * These payloads carry raw config text plus optional delivery context so the
- * gateway can report edits/restarts back to the originating channel.
- */
 const ConfigSchemaLookupPathString = Type.String({
   minLength: 1,
   maxLength: 1024,
@@ -24,16 +18,13 @@ const ConfigDeliveryContextSchema = closedObject({
   threadId: Type.Optional(Type.Union([Type.String(), Type.Number()])),
 });
 
-/** Empty request payload for reading the current raw config. */
 export const ConfigGetParamsSchema = closedObject({});
 
-/** Full raw config replacement request with optional base hash guard. */
 export const ConfigSetParamsSchema = closedObject({
   raw: NonEmptyString,
   baseHash: Type.Optional(NonEmptyString),
 });
 
-/** Shared config apply/patch payload with optional restart notification context. */
 const ConfigApplyLikeParamProperties = {
   raw: NonEmptyString,
   baseHash: Type.Optional(NonEmptyString),
@@ -43,24 +34,19 @@ const ConfigApplyLikeParamProperties = {
   restartDelayMs: Type.Optional(Type.Integer({ minimum: 0 })),
 } as const;
 
-/** Raw config apply request that may schedule a restart. */
 export const ConfigApplyParamsSchema = closedObject(ConfigApplyLikeParamProperties);
-/** Raw config patch request that may schedule a restart. */
 export const ConfigPatchParamsSchema = closedObject({
   ...ConfigApplyLikeParamProperties,
   replacePaths: Type.Optional(Type.Array(NonEmptyString, { maxItems: 256 })),
   response: Type.Optional(Type.Literal("summary")),
 });
 
-/** Empty request payload for fetching the generated config schema. */
 export const ConfigSchemaParamsSchema = closedObject({});
 
-/** Schema lookup request for one config path. */
 export const ConfigSchemaLookupParamsSchema = closedObject({
   path: ConfigSchemaLookupPathString,
 });
 
-/** Request payload for cached status or an explicit checkout refresh. */
 export const UpdateStatusParamsSchema = closedObject({
   refreshCheckout: Type.Optional(Type.Boolean()),
 });
@@ -70,7 +56,6 @@ const UpdateCommitSchema = closedObject({
   subject: Type.String({ maxLength: 120 }),
 });
 
-/** Backward-compatible update availability metadata. */
 export const UpdateAvailableSchema = closedObject({
   currentVersion: NonEmptyString,
   latestVersion: NonEmptyString,
@@ -125,7 +110,6 @@ const GitUpdateStatusSchema = Type.Union([
 const ImmutableGenerationSha = Type.String({ pattern: "^[a-f0-9]{40}$" });
 const ImmutableOperationId = Type.String({ format: "uuid" });
 
-/** Recorded installation facts; preparation does not authorize activation. */
 const UpdateImmutableInstallSchema = closedObject({
   root: NonEmptyString,
   currentSha: ImmutableGenerationSha,
@@ -198,16 +182,37 @@ const UpdateImmutableInstallSchema = closedObject({
   ),
 });
 
-/** Authoritative automatic-update schedule and in-memory campaign state. */
+const UpdateHostInstallSchema = closedObject({
+  kind: Type.Literal("host"),
+  owner: Type.Optional(
+    closedObject({
+      schemaVersion: Type.Literal(1),
+      owner: stringLiteralUnion([
+        "macos-app",
+        "desktop-app",
+        "container-image",
+        "immutable-deployer",
+      ]),
+      displayName: Type.String({ pattern: "\\S" }),
+      updateHint: Type.String({ pattern: "\\S" }),
+    }),
+  ),
+  git: Type.Optional(Type.Never()),
+  immutable: Type.Optional(Type.Never()),
+});
+
 export const UpdateScheduleStateSchema = closedObject({
   channel: NonEmptyString,
   autoEnabled: Type.Boolean(),
   install: Type.Optional(
-    closedObject({
-      kind: stringLiteralUnion(["package", "git", "immutable", "unknown"]),
-      git: Type.Optional(GitUpdateStatusSchema),
-      immutable: Type.Optional(UpdateImmutableInstallSchema),
-    }),
+    Type.Union([
+      closedObject({
+        kind: stringLiteralUnion(["package", "git", "immutable", "unknown"]),
+        git: Type.Optional(GitUpdateStatusSchema),
+        immutable: Type.Optional(UpdateImmutableInstallSchema),
+      }),
+      UpdateHostInstallSchema,
+    ]),
   ),
   target: Type.Optional(
     Type.Union([
@@ -236,7 +241,6 @@ export const UpdateScheduleStateSchema = closedObject({
   ),
 });
 
-/** Validated response payload for update.status. */
 export const UpdateStatusResultSchema = closedObject({
   sentinel: Type.Unknown(),
   updateAvailable: Type.Union([UpdateAvailableSchema, Type.Null()]),
@@ -246,17 +250,21 @@ export const UpdateStatusResultSchema = closedObject({
   schedule: Type.Optional(UpdateScheduleStateSchema),
 });
 
-/** Empty request payload for deferring the active update campaign. */
 export const UpdateHoldParamsSchema = closedObject({});
 
-/** Result of attempting to defer the active update campaign. */
 export const UpdateHoldResultSchema = closedObject({
   ok: Type.Boolean(),
   schedule: Type.Optional(UpdateScheduleStateSchema),
 });
 
-/** Request payload for running an update/restart flow with optional channel delivery context. */
 export const UpdateRunParamsSchema = closedObject({
+  acceptCapabilities: Type.Optional(Type.Boolean()),
+  checkout: Type.Optional(
+    Type.Union([
+      closedObject({ gitCommonDir: Type.String({ minLength: 1 }) }),
+      closedObject({ packageRoot: Type.String({ minLength: 1 }) }),
+    ]),
+  ),
   requester: Type.Optional(
     closedObject({
       channel: Type.Optional(Type.String()),
@@ -282,7 +290,6 @@ export const UpdateRunParamsSchema = closedObject({
   ),
 });
 
-/** Explicit two-step request for previewing or submitting one failed update report. */
 export const UpdateReportParamsSchema = Type.Union([
   closedObject({
     action: Type.Literal("preview"),
@@ -297,7 +304,6 @@ export const UpdateReportParamsSchema = Type.Union([
 
 const UpdateReportUrlSchema = Type.String({ minLength: 1, maxLength: 16_384 });
 
-/** Result of a consent-gated update failure report action. */
 export const UpdateReportResultSchema = Type.Union([
   closedObject({
     status: Type.Literal("ready"),
@@ -332,7 +338,6 @@ export const UpdateReportResultSchema = Type.Union([
   }),
 ]);
 
-/** UI metadata attached to config schema paths. */
 const ConfigUiHintSchema = closedObject({
   label: Type.Optional(Type.String()),
   help: Type.Optional(Type.String()),
@@ -354,13 +359,11 @@ const ConfigUiHintSchema = closedObject({
   sensitive: Type.Optional(Type.Boolean()),
   placeholder: Type.Optional(Type.String()),
   multiline: Type.Optional(Type.Boolean()),
-  // The placeholder describes an inherited default, not an example input.
   inheritedDefault: Type.Optional(Type.Boolean()),
   presentation: Type.Optional(Type.Literal("phone-number")),
   itemTemplate: Type.Optional(Type.Unknown()),
 });
 
-/** Full generated config schema response. */
 export const ConfigSchemaResponseSchema = closedObject({
   schema: Type.Unknown(),
   uiHints: Type.Record(Type.String(), ConfigUiHintSchema),
@@ -368,7 +371,6 @@ export const ConfigSchemaResponseSchema = closedObject({
   generatedAt: NonEmptyString,
 });
 
-/** Child entry returned when looking up a config schema path. */
 const ConfigSchemaLookupChildSchema = closedObject({
   key: NonEmptyString,
   path: NonEmptyString,
@@ -380,7 +382,6 @@ const ConfigSchemaLookupChildSchema = closedObject({
   hintPath: Type.Optional(Type.String()),
 });
 
-/** Schema lookup response for one config path and its immediate children. */
 export const ConfigSchemaLookupResultSchema = closedObject({
   path: NonEmptyString,
   schema: Type.Unknown(),
@@ -390,8 +391,6 @@ export const ConfigSchemaLookupResultSchema = closedObject({
   children: Type.Array(ConfigSchemaLookupChildSchema),
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type ConfigGetParams = Static<typeof ConfigGetParamsSchema>;
 export type ConfigSetParams = Static<typeof ConfigSetParamsSchema>;
 export type ConfigApplyParams = Static<typeof ConfigApplyParamsSchema>;

@@ -40,7 +40,6 @@ import {
 import { upsertAcpSessionMetaForMaintenance } from "./session-meta-write.native.js";
 import type { AcpSessionMutationParams } from "./session-meta-write.types.js";
 
-/** Entry changes follow the selected session owner; ACP metadata keeps its shared worker. */
 export async function upsertAcpSessionMeta(
   params: AcpSessionMutationParams,
 ): Promise<SessionEntry | null> {
@@ -49,7 +48,6 @@ export async function upsertAcpSessionMeta(
     : mutateAcpSessionMeta(params);
 }
 
-/** Private control updates cannot recreate metadata that disappeared after preparation. */
 export async function upsertAcpSessionMetaForControl(
   params: AcpSessionMutationParams,
   constraint: AcpSessionControlConstraint,
@@ -101,7 +99,6 @@ async function mutateAcpSessionMeta(
         env: captured.env,
       };
       if (!supportsOpenClawAgentDatabaseExecution(options)) {
-        // Memory readers return before this file-backed scope; only native maintenance remains.
         if (control) {
           throw new Error("ACP controlled metadata mutation requires its durable worker source");
         }

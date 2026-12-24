@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeUsage } from "../../agents/usage.js";
+import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
+import { createSqliteQueryCache } from "../../infra/kysely-sync.js";
+import { LruCache } from "../../infra/lru-cache.js";
+import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import type { AssistantMessage } from "../../llm/types.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readSessionEntryRow, writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
@@ -26,24 +30,51 @@ import {
 import {
   readTranscriptReportNavigation,
   readTranscriptReportEvent,
+  readUnconditionalReportParent,
 } from "./session-transcript-report-read.js";
 import { applyAssistantDeliveryDirectives } from "./transcript-assistant-delivery.js";
 import { SessionTranscriptWriterClaimReboundError } from "./transcript-write-context.js";
 import type { InternalSessionEntry } from "./types.js";
 
+const reportRunIds = createSqliteQueryCache((db) => {
+  const ids = new LruCache<string>(4096);
+  registerNodeSqliteDisposeCallback(sqlPublicationAnchor(db), () => ids.clear());
+  return ids;
+});
+
 export function prepareTranscriptReportSelection(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
   selection: TranscriptReportSelection,
+  generation?: string | null,
 ): PreparedTranscriptReport {
+  if (selection.kind === "custom" && selection.customTypes.length === 0) {
+    const appendParentId = readUnconditionalReportParent(database, resolved.sessionId);
+    if (appendParentId !== undefined) {
+      return { appendParentId, suppressed: false, latest: undefined };
+    }
+  }
+  const runId = selection.kind === "custom" ? selection.customRunId : undefined;
+  const ids = generation && runId ? reportRunIds(database.db) : undefined;
   return selectTranscriptReport(
     readTranscriptReportNavigation(database, resolved.sessionId).facts(),
-    (seq) => readTranscriptReportEvent(database, resolved.sessionId, seq),
+    (seq) => {
+      const key = ids && JSON.stringify([resolved.sessionId, generation, seq]);
+      const known = key ? ids?.get(key) : undefined;
+      if (known !== undefined && known !== runId) {
+        return undefined;
+      }
+      const event = readTranscriptReportEvent(database, resolved.sessionId, seq);
+      const stored = asOptionalRecord(event?.details)?.runId;
+      if (key && key.length <= 1024 && typeof stored === "string" && stored.length <= 256) {
+        ids?.set(key, stored);
+      }
+      return event;
+    },
     selection,
   );
 }
 
-/** The producer has settled; only its committed answer may replace the buffered fallback. */
 export function appendAbortedSessionTranscriptPartialInTransaction(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
@@ -72,7 +103,6 @@ export function appendAbortedSessionTranscriptPartialInTransaction(
   ) {
     return { skipped: true };
   }
-  // Deferred Gateway settlement has no model writer context; recheck durable custody here.
   if (entry.activeWriterRunId !== undefined && entry.activeWriterRunId !== partial.runId) {
     throw new SessionTranscriptWriterClaimReboundError();
   }
@@ -94,7 +124,6 @@ export function appendAbortedSessionTranscriptPartialInTransaction(
     throw new Error("Aborted assistant partial was not appended");
   }
   if (append.appended) {
-    // Appending can update transcript-owned entry fields; retain the authoritative row.
     const current = readSessionEntryRow(database, resolved.sessionKey)?.entry;
     if (!current || current.sessionId !== resolved.sessionId) {
       throw new SessionTranscriptWriterClaimReboundError();
@@ -104,7 +133,6 @@ export function appendAbortedSessionTranscriptPartialInTransaction(
       resolved.sessionKey,
       {
         ...current,
-        // The fallback and its unavailable usage are one committed observation.
         ...projectSessionUsageSnapshot(
           normalizeUsage(asOptionalRecord(preparedMessage.persistedMessage.usage)),
           undefined,
@@ -123,7 +151,6 @@ export function appendAbortedSessionTranscriptPartialInTransaction(
   };
 }
 
-/** Serialize the final envelope here so user-owned toJSON methods run once before transfer. */
 export function prepareCustomTranscriptReport(
   selected: CustomMessageReportAppend,
   appendParentId: string | null,
@@ -148,9 +175,9 @@ export function appendSelectedTranscriptReportInTransaction(
   report: SelectedTranscriptReport,
   projection?: { scheduleProjectionReconcile: false; onProjectionReconcileNeeded: () => void },
   preparedMessage?: PreparedTranscriptMessageAppend<AssistantMessage & { responseId: string }>,
-): void {
+) {
   if (report.kind === "assistant") {
-    appendTranscriptMessageInTransaction(
+    return appendTranscriptMessageInTransaction(
       database,
       resolved,
       {
@@ -160,8 +187,7 @@ export function appendSelectedTranscriptReportInTransaction(
       },
       preparedMessage,
       projection,
-    );
-    return;
+    )?.result;
   }
   ensureTranscriptHeader(database, resolved, undefined, projection);
   const event: unknown = JSON.parse(report.eventJson);
@@ -172,4 +198,5 @@ export function appendSelectedTranscriptReportInTransaction(
   if (!appended) {
     throw new Error("Session transcript report was not appended");
   }
+  return undefined;
 }

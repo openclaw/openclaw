@@ -18,11 +18,13 @@ import {
   validateActionsArtifactBinding,
   verifyExactActionsArtifactDigest,
 } from "./lib/actions-artifact-archive.mjs";
-import { isRecord } from "./lib/record-shared.mjs";
+import { INITIAL_NPM_PREPARATION_JOB } from "./lib/full-release-publication-inputs.mjs";
+import { isRecord, trimString } from "./lib/record-shared.mjs";
 import { parseReleaseVersion } from "./lib/release-version.mjs";
 import { resolveFullReleaseNpmPreflight } from "./npm-preflight-tooling-identity.mjs";
 import {
   QUALIFIED_NPM_PREFLIGHT_SCHEMA,
+  SEALED_NPM_PREFLIGHT_SCHEMA,
   sameJobExecution,
   validatePreparedNpmBundleDescriptor,
   verifyNpmBundleProducer,
@@ -38,6 +40,11 @@ const WAIT_MINUTES = 350;
 const SHA = /^[a-f0-9]{40}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const DECIMAL = /^[1-9][0-9]*$/u;
+const GH_READ_RETRY_DELAYS_MS = [500, 1000];
+const GH_TRANSIENT_SERVER_OR_NETWORK_PATTERN =
+  /HTTP 5[0-9]{2}\b|Server Error|invalid character .* looking for beginning of value|error connecting to|context deadline exceeded|connection reset by peer|connection refused|TLS handshake timeout|i\/o timeout|network is unreachable|\bEOF\b|ETIMEDOUT|ECONNRESET|EAI_AGAIN/iu;
+const GH_NON_RETRYABLE_READ_PATTERN =
+  /HTTP 4[0-9]{2}\b|Bad credentials|authentication required|not authenticated|gh auth login|rate limit|abuse detection|account was suspended/iu;
 
 function requireValue(condition, message) {
   if (!condition) {
@@ -46,19 +53,37 @@ function requireValue(condition, message) {
 }
 
 function api(repository, path, runGh = runReleaseToolingGh) {
-  const args = ["api", `repos/${repository}/${path}`];
-  let response;
-  try {
-    response = runGh(args);
-  } catch (error) {
-    if (!isRecord(error) || String(error.stderr).trim() !== "unexpected end of JSON input") {
-      throw error;
+  const args = ["api", `repos/${repository}/${path}`, "--method", "GET"];
+  for (let attempt = 0; ; attempt += 1) {
+    let response;
+    try {
+      response = runGh(args);
+    } catch (error) {
+      if (!isRecord(error) || attempt >= GH_READ_RETRY_DELAYS_MS.length) {
+        throw error;
+      }
+      const stderr = trimString(
+        Buffer.isBuffer(error.stderr) ? error.stderr.toString("utf8") : error.stderr,
+      );
+      if (attempt === 0 && stderr === "unexpected end of JSON input") {
+        continue;
+      }
+      if (
+        GH_NON_RETRYABLE_READ_PATTERN.test(stderr) ||
+        !(GH_TRANSIENT_SERVER_OR_NETWORK_PATTERN.test(stderr) || error.code === "ETIMEDOUT")
+      ) {
+        throw error;
+      }
+      Atomics.wait(
+        new Int32Array(new SharedArrayBuffer(4)),
+        0,
+        0,
+        GH_READ_RETRY_DELAYS_MS[attempt],
+      );
+      continue;
     }
-    // Replay this GET once when gh could not decode its response; a successful
-    // command's invalid JSON and all producer identity failures remain fatal.
-    response = runGh(args);
+    return JSON.parse(response);
   }
-  return JSON.parse(response);
 }
 
 function artifactRequest(env) {
@@ -84,7 +109,7 @@ function artifactRequest(env) {
     "Invalid artifact release tag.",
   );
   requireValue(
-    ["all", "prepare"].includes(env.PREFLIGHT_PHASE),
+    ["all", "prepare", "build-only"].includes(env.PREFLIGHT_PHASE),
     "Invalid artifact npm preparation phase.",
   );
   requireValue(
@@ -120,9 +145,6 @@ function validateArtifactParent(request, parent, env) {
       parent.head_repository?.full_name === request.repository &&
       parent.head_sha === request.toolingSha &&
       parent.head_branch === request.workflowRef &&
-      // GitHub reports a parent as "queued" whenever any of its jobs is still
-      // waiting for a runner, even while this producer runs from it; both mean
-      // the parent is live and unfinished. A completed parent stays rejected.
       (parent.status === "in_progress" || parent.status === "queued") &&
       parent.conclusion === null &&
       env.GITHUB_SHA === request.toolingSha &&
@@ -206,10 +228,13 @@ function validateArtifactReceipt(receipt, request, runId, runAttempt) {
       raw.producer.runId === String(runId) && BigInt(raw.producer.runAttempt) <= BigInt(runAttempt),
       "Raw npm bundle came from another artifact producer.",
     );
-    if (request.preflightPhase === "all") {
+    if (["all", "build-only"].includes(request.preflightPhase)) {
       const qualified = JSON.parse(outputs.qualified_preflight_bundle_json);
       requireValue(
-        qualified.schema === QUALIFIED_NPM_PREFLIGHT_SCHEMA &&
+        qualified.schema ===
+          (request.preflightPhase === "build-only"
+            ? SEALED_NPM_PREFLIGHT_SCHEMA
+            : QUALIFIED_NPM_PREFLIGHT_SCHEMA) &&
           qualified.source.sha === request.sourceSha &&
           qualified.producer.runId === String(runId) &&
           DECIMAL.test(qualified.producer.runAttempt) &&
@@ -351,6 +376,7 @@ function verifyRetainedArtifact({
   workflowRef,
   workflowPath,
   job,
+  dockerUpload,
   runGh = retainedArtifactGh,
 }) {
   const metadata = JSON.parse(
@@ -384,11 +410,152 @@ function verifyRetainedArtifact({
     artifactMetadata: metadata,
     workflowRun: { ...run, path: String(run.path).split("@", 1)[0] },
   });
+  if (dockerUpload) {
+    const uploadJob = api(repository, `actions/jobs/${dockerUpload.jobId}`, runGh);
+    const steps = uploadJob.steps?.filter((step) => step.name === "Upload immutable OCI payload");
+    const upload = steps?.[0];
+    const created = Date.parse(metadata.created_at);
+    requireValue(
+      dockerUpload.workflowRef === producer.workflowRef &&
+        dockerUpload.preparationWorkflowRef === producer.preparationWorkflowRef &&
+        String(uploadJob.id) === dockerUpload.jobId &&
+        String(uploadJob.run_id) === dockerUpload.runId &&
+        String(uploadJob.run_attempt) === dockerUpload.runAttempt &&
+        uploadJob.name === dockerUpload.jobName &&
+        uploadJob.head_sha === expected.workflowSha &&
+        uploadJob.status === "completed" &&
+        uploadJob.conclusion === "success" &&
+        steps?.length === 1 &&
+        upload.status === "completed" &&
+        upload.conclusion === "success" &&
+        created >= Date.parse(upload.started_at) &&
+        created <= Date.parse(upload.completed_at) &&
+        Number.isSafeInteger(artifact.sizeBytes) &&
+        artifact.sizeBytes > 0 &&
+        Date.parse(metadata.expires_at) > Date.now(),
+      `Retained Docker artifact does not match its sealed upload: ${artifact.name}.`,
+    );
+  }
   return expected;
+}
+
+export async function selectPublicationArtifactSource(selectionInput, env, providedClient) {
+  const { validatePublicationArtifactSelection } =
+    await import("./lib/full-release-publication-inputs.mjs");
+  const { createReleaseEvidenceClient, restoreOriginalPublicationAdmission } =
+    await import("./release-ci-summary.mjs");
+  const { discoverPublicationArtifacts } =
+    await import("./lib/full-release-publication-artifacts.mjs");
+  const { verifySealedFullReleaseCandidate, candidateArtifactJsonFromBinding } =
+    await import("./lib/full-release-candidate-reuse.mjs");
+  const selection = validatePublicationArtifactSelection(selectionInput);
+  const client = providedClient ?? createReleaseEvidenceClient(env.GITHUB_REPOSITORY);
+  const current = JSON.parse(env.SOURCE_ADMISSION_JSON);
+  const parent = await client.getRun(selection.runId);
+  requireValue(
+    parent.run_attempt === selection.runAttempt && parent.status === "completed",
+    "Selected publication artifact parent attempt changed or is not terminal.",
+  );
+  const indexed = await client.loadExecutionPlanEvidence(selection.runId);
+  requireValue(
+    indexed?.plan?.sourceAdmission,
+    "Selected publication source has no authenticated plan.",
+  );
+  const { plan, source } = await restoreOriginalPublicationAdmission({
+    request: indexed?.plan?.sourceAdmission,
+    client,
+  });
+  requireValue(
+    source.runId === selection.runId &&
+      source.candidateSha === env.TARGET_SHA &&
+      source.repository === env.GITHUB_REPOSITORY &&
+      current?.qualificationAdmission &&
+      source.qualificationAdmission &&
+      source.targetContextRef === current.targetContextRef &&
+      isDeepStrictEqual(source.publicationSelection, current.publicationSelection),
+    "Selected publication artifact source differs from the admitted candidate or publication selection.",
+  );
+  await client.verifyQualificationAdmission({
+    descriptor: source.qualificationAdmission,
+    repository: env.GITHUB_REPOSITORY,
+    candidateSha: env.TARGET_SHA,
+    qualificationSha: source.workflow.sha,
+    workflowRef: parent.head_branch,
+    inputs: plan.qualificationInputs,
+  });
+  const request = validateFullReleaseCandidateRequest(JSON.parse(env.CANDIDATE_REQUEST_JSON));
+  const candidate = validateFullReleaseCandidateBinding(plan.candidate);
+  requireValue(
+    isDeepStrictEqual({ ...candidate.request, toolingSha: request.toolingSha }, request),
+    "Selected publication candidate request differs from the admitted workload inputs.",
+  );
+  await verifySealedFullReleaseCandidate({
+    binding: candidate,
+    consumerRunId: env.GITHUB_RUN_ID,
+    consumerRunAttempt: env.GITHUB_RUN_ATTEMPT,
+    readArtifact: (id) => client.getArtifact(id),
+    readRunAttempt: (id, attempt) => client.getRunAttempt(id, Number(attempt)),
+    readWorkflowJobs: async (id, attempt) => {
+      const jobs = await client.getRunAttemptJobs(id, Number(attempt), { requireComplete: true });
+      return { jobs, total_count: jobs.length };
+    },
+    downloadArchive: (options) => client.downloadArtifactArchive(options),
+    token: env.GH_TOKEN,
+  });
+  const jobs = await client.getRunAttemptJobs(selection.runId, 1, { requireComplete: true });
+  const descriptors = await discoverPublicationArtifacts(
+    parent,
+    source,
+    jobs,
+    client,
+    candidate,
+    plan.qualificationInputs,
+  );
+  const raw = descriptors.publicationArtifacts.npmPreflight?.preparedBundle;
+  requireValue(
+    raw?.package?.sha256 === candidate.package.packageSha256,
+    "Selected candidate package differs from the prepared publication bytes.",
+  );
+  const root = {
+    workflowName: "Full Release Validation",
+    runId: selection.runId,
+    runAttempt: String(selection.runAttempt),
+    sourceParentRunAttempt: plan.parentRunAttempt,
+    targetSha: source.candidateSha,
+    workflowSha: source.workflow.sha,
+    workflowRef: parent.head_branch,
+    workflowFullRef: source.workflow.ref,
+    publicationArtifacts: descriptors.publicationArtifacts,
+  };
+  const releaseTag = `v${candidate.package.version}`;
+  requireValue(
+    env.RELEASE_TAG === undefined || env.RELEASE_TAG === releaseTag,
+    "Selected publication release tag differs from the sealed candidate.",
+  );
+  const retained = await client.verifyRetainedPublicationArtifacts(root, {
+    ...env,
+    RELEASE_TAG: releaseTag,
+  });
+  return {
+    source,
+    candidate,
+    publicationArtifacts: root.publicationArtifacts,
+    outputs: {
+      ...retained.outputs,
+      publication_artifact_source: JSON.stringify(source),
+      candidate_binding_json: JSON.stringify(candidate),
+      candidate_artifact_json: candidateArtifactJsonFromBinding(candidate),
+    },
+  };
 }
 
 async function reusePublicationArtifacts(env) {
   const source = JSON.parse(env.SOURCE_ADMISSION_JSON || "null");
+  const selected = source?.coverage?.publication_artifact_source_json;
+  if (selected) {
+    output((await selectPublicationArtifactSource(JSON.parse(selected), env)).outputs);
+    return;
+  }
   if (
     env.EVIDENCE_REUSE !== "true" ||
     env.EVIDENCE_POLICY !== "exact-target-full-validation-v1" ||
@@ -454,7 +621,6 @@ async function reusePublicationArtifacts(env) {
   const qualified = artifacts?.npmPreflight;
   const raw = qualified?.preparedBundle;
   const docker = artifacts?.docker;
-  // Historical embedded producers retain their fresh preparation route.
   if (
     !raw ||
     !docker ||
@@ -468,12 +634,6 @@ async function reusePublicationArtifacts(env) {
   output((await verifyRetainedPublicationArtifacts(root, env)).outputs);
 }
 
-// The caller authenticates the root. This verifies its original producers, never
-// dispatches replacements, and deliberately lets unavailable artifacts fail closed.
-// Payload SHA-256 values hash the complete Actions ZIP; npm entries additionally
-// report the verified package digest, and Docker reports its manifest digest.
-// authenticatedPayloads must come from a caller-authenticated successful recovery.
-// Reuse checks each reconstructed record; the caller checks the complete inventory.
 export async function verifyRetainedPublicationArtifacts(root, env, options = {}) {
   requireValue(
     root?.workflowName === "Full Release Validation" &&
@@ -493,8 +653,6 @@ export async function verifyRetainedPublicationArtifacts(root, env, options = {}
     if (!immutableReads) {
       return retainedArtifactGh(args);
     }
-    // Capture unprojected job pages so every consumer of the same route sees
-    // the same raw response. Current runs and artifact metadata never replay.
     const query = args.indexOf("--jq");
     const request = query < 0 ? args : [...args.slice(0, query), ...args.slice(query + 2)];
     const route = request[1].replace("repos/" + env.GITHUB_REPOSITORY + "/", "");
@@ -540,18 +698,15 @@ export async function verifyRetainedPublicationArtifacts(root, env, options = {}
     }
     payloads.push(payload);
   };
-  const retainPayload = async (kind, expected, packageIdentity, digestOnly = false) => {
+  const retainPayload = async (kind, expected, packageIdentity, mode = "archive") => {
     if (!options.verifyPayloads) {
       return undefined;
     }
     const params = { expected, token: env.GH_TOKEN ?? process.env.GH_TOKEN };
     let archiveBytes;
-    // Live metadata and producer checks precede this call. An exact authenticated
-    // record lets us retain the full ZIP digest without downloading its body again.
-    // Returning no bytes also avoids repeating already-authenticated npm semantics.
     let archiveSha256 = expected.artifactDigest.slice("sha256:".length);
-    if (authenticatedPayloads === undefined) {
-      if (digestOnly) {
+    if (authenticatedPayloads === undefined && mode !== "metadata") {
+      if (mode === "digest") {
         const verified = await verifyExactActionsArtifactDigest({
           ...params,
           archiveTimeoutMs: options.dockerArchiveTimeoutMs,
@@ -675,8 +830,6 @@ export async function verifyRetainedPublicationArtifacts(root, env, options = {}
     const files = inspectActionsArtifactZipWithPolicy(qualifiedBytes, {
       minEntries: 1,
       maxEntries: 1024,
-      // The exact archive digest already authenticates the full inventory. Only
-      // the package and manifest need semantic inspection here, not extraction.
       allowPath: () => true,
       maxEntryBytes: (name) => (name.endsWith(".tgz") ? 192 : 32) * 1024 * 1024,
     });
@@ -810,6 +963,10 @@ export async function verifyRetainedPublicationArtifacts(root, env, options = {}
     });
   }
   for (const entry of dockerManifest.architectures) {
+    const dockerUpload =
+      options.verifyPayloads && options.recoverDockerFromUploadProof && !authenticatedPayloads
+        ? entry.producer
+        : undefined;
     await retainPayload(
       `docker-${entry.architecture}`,
       verifyRetainedArtifact({
@@ -819,9 +976,10 @@ export async function verifyRetainedPublicationArtifacts(root, env, options = {}
         producer: { ...dockerManifest.producer, workflowSha: dockerManifest.toolingSha },
         workflowRef: root.workflowRef,
         workflowPath: WORKFLOW,
+        dockerUpload,
       }),
       undefined,
-      true,
+      dockerUpload ? "metadata" : "digest",
     );
   }
   if (artifacts.pluginNpm) {
@@ -918,18 +1076,11 @@ async function resolveProducer(request, env) {
   });
 }
 
-function artifactAttemptJobs(request, runId, attempt, run) {
-  validateArtifactProducerRun(
-    request,
-    run ?? api(request.repository, `actions/runs/${runId}/attempts/${attempt}`),
-    runId,
-    attempt,
-    { allowFailure: true },
-  );
+function attemptJobs(repository, toolingSha, runId, attempt, run) {
   const jobs = [];
   for (let page = 1; page <= 10; page += 1) {
     const response = api(
-      request.repository,
+      repository,
       `actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
     );
     requireValue(
@@ -944,7 +1095,7 @@ function artifactAttemptJobs(request, runId, attempt, run) {
         (job) =>
           String(job.run_id) === String(runId) &&
           String(job.run_attempt) === String(attempt) &&
-          job.head_sha === request.toolingSha,
+          job.head_sha === toolingSha,
       ),
       "Artifact producer job identity changed.",
     );
@@ -952,13 +1103,10 @@ function artifactAttemptJobs(request, runId, attempt, run) {
     if (jobs.length === response.total_count) {
       break;
     }
-    // A live reusable workflow can expose its expanded count before all jobs
-    // appear. Leave this observation pending; never admit a partial inventory.
     if (
       run &&
       run.status !== "completed" &&
-      response.jobs.length < 100 &&
-      jobs.length < response.total_count
+      (response.jobs.length < 100 || jobs.length > response.total_count)
     ) {
       return [];
     }
@@ -970,8 +1118,53 @@ function artifactAttemptJobs(request, runId, attempt, run) {
   return jobs;
 }
 
-// GitHub reruns carry successful jobs forward. The prepared descriptor artifact
-// is the durable producer identity; display names are presentation only.
+function artifactAttemptJobs(request, runId, attempt, run) {
+  validateArtifactProducerRun(
+    request,
+    run ?? api(request.repository, `actions/runs/${runId}/attempts/${attempt}`),
+    runId,
+    attempt,
+    { allowFailure: true },
+  );
+  return attemptJobs(request.repository, request.toolingSha, runId, attempt, run);
+}
+
+function schedulingJobSucceeded(run, jobs, name) {
+  const matches = jobs.filter((job) => job.name === name);
+  requireValue(matches.length <= 1, `Ambiguous scheduling job "${name}" in ${run.html_url}`);
+  const job = matches[0];
+  if (job?.status === "completed") {
+    requireValue(
+      job.conclusion === "success",
+      `${name} ended with ${job.conclusion}: ${job.html_url}`,
+    );
+    return true;
+  }
+  requireValue(run.status !== "completed", `Missing successful "${name}" in ${run.html_url}`);
+  return false;
+}
+
+function verifyInitialNpmPreparation(env) {
+  const { GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: runId, GITHUB_SHA: toolingSha } = env;
+  const run = api(repository, `actions/runs/${runId}/attempts/1`);
+  requireValue(
+    String(run.id) === runId &&
+      run.run_attempt === 1 &&
+      run.head_sha === toolingSha &&
+      run.repository?.full_name === repository &&
+      run.head_repository?.full_name === repository &&
+      run.event === "workflow_dispatch" &&
+      run.status === "completed" &&
+      String(run.path).split("@", 1)[0] === ".github/workflows/full-release-validation.yml",
+    "Original Full Release Validation attempt changed.",
+  );
+  schedulingJobSucceeded(
+    run,
+    attemptJobs(repository, toolingSha, runId, "1", run),
+    INITIAL_NPM_PREPARATION_JOB,
+  );
+}
+
 async function effectiveNpmPreparationAttempt(request, runId, runAttempt) {
   readArtifactRun(request, runId, runAttempt);
   requireValue(BigInt(runAttempt) <= 100n, "Artifact producer attempt history exceeds its limit.");
@@ -1041,9 +1234,17 @@ function assertNpmPreparationExecutionPreserved(request, runId, runAttempt, prod
 async function waitForArtifact(request, env) {
   const runId = env.ARTIFACT_RUN_ID;
   const runAttempt = env.ARTIFACT_RUN_ATTEMPT;
-  requireValue(["raw", "receipt"].includes(env.ARTIFACT_OUTPUT), "Invalid artifact output.");
-  const raw = env.ARTIFACT_OUTPUT === "raw";
+  requireValue(
+    ["raw", "source-and-package", "receipt"].includes(env.ARTIFACT_OUTPUT),
+    "Invalid artifact output.",
+  );
+  const preflight = env.ARTIFACT_OUTPUT === "source-and-package";
+  const raw = preflight || env.ARTIFACT_OUTPUT === "raw";
   requireValue(!raw || request.stage === "npm", "Only npm exposes early raw artifacts.");
+  requireValue(
+    !preflight || request.preflightPhase === "all",
+    "Preflight first requires full npm source checks.",
+  );
   const rawAttempt = raw
     ? String(runAttempt) === "1"
       ? "1"
@@ -1053,9 +1254,34 @@ async function waitForArtifact(request, env) {
     ? `openclaw-npm-package-descriptor-${runId}-${rawAttempt}`
     : `full-release-artifact-receipt-${runId}-${runAttempt}`;
   const deadline = Date.now() + WAIT_MINUTES * 60_000;
+  let terminalGraceMs;
   let receipt;
   while (Date.now() < deadline) {
     const run = readArtifactRun(request, runId, runAttempt);
+    const preflightJobs = preflight
+      ? artifactAttemptJobs(request, runId, runAttempt, run)
+      : undefined;
+    if (preflightJobs) {
+      schedulingJobSucceeded(
+        run,
+        preflightJobs,
+        "Prepare npm artifacts / Prepare publishable npm package",
+      );
+    }
+    const sourceReady =
+      !preflightJobs ||
+      schedulingJobSucceeded(
+        run,
+        preflightJobs,
+        "Prepare npm artifacts / Check npm release source",
+      );
+    if (preflight && run.status === "completed") {
+      terminalGraceMs ??= Date.now() + 60_000;
+      requireValue(
+        Date.now() < terminalGraceMs,
+        `Completed npm producer has no verified package descriptor: ${run.html_url}`,
+      );
+    }
     if (raw || run.status === "completed") {
       let values;
       receipt ??= (
@@ -1064,10 +1290,10 @@ async function waitForArtifact(request, env) {
           runId,
           name,
           raw ? "prepared-npm-bundle.json" : "artifact-receipt.json",
-          { retryMetadataNotFound: raw, deadlineMs: deadline },
+          { retryMetadataNotFound: raw, deadlineMs: terminalGraceMs ?? deadline },
         )
       )?.value;
-      if (receipt && raw) {
+      if (receipt && raw && sourceReady) {
         validatePreparedNpmBundleDescriptor({
           descriptor: receipt,
           repository: request.repository,
@@ -1094,7 +1320,7 @@ async function waitForArtifact(request, env) {
             values = { prepared_bundle_json: JSON.stringify(receipt) };
           }
         }
-      } else if (receipt) {
+      } else if (receipt && !raw) {
         values = validateArtifactReceipt(receipt, request, runId, runAttempt);
         if (request.stage === "npm") {
           const prepared = JSON.parse(values.prepared_bundle_json);
@@ -1106,7 +1332,7 @@ async function waitForArtifact(request, env) {
             requireCompletedParent: true,
           });
         }
-        if (request.stage === "npm" && request.preflightPhase === "all") {
+        if (request.stage === "npm" && ["all", "build-only"].includes(request.preflightPhase)) {
           const qualified = JSON.parse(values.qualified_preflight_bundle_json);
           verifyNpmBundleProducer({
             producer: qualified.producer,
@@ -1126,15 +1352,15 @@ async function waitForArtifact(request, env) {
         }
       }
       if (values) {
-        // Downloads can outlive a producer rerun; historical job success does
-        // not authorize handing off evidence from a replaced attempt.
         readArtifactRun(request, runId, runAttempt);
         output(values);
         return;
       }
     }
     if (run.status !== "completed") {
-      const failedJob = artifactAttemptJobs(request, runId, runAttempt, run).find(
+      const failedJob = (
+        preflightJobs ?? artifactAttemptJobs(request, runId, runAttempt, run)
+      ).find(
         (job) =>
           (!raw || job.name === "Prepare npm artifacts / Prepare publishable npm package") &&
           job.status === "completed" &&
@@ -1162,11 +1388,18 @@ async function waitForArtifact(request, env) {
 async function main() {
   const env = process.env;
   const command = process.argv[2];
+  if (command === "verify-initial-npm") {
+    verifyInitialNpmPreparation(env);
+    return;
+  }
   if (command === "reuse") {
     try {
       await reusePublicationArtifacts(env);
     } catch (error) {
-      if (!(error instanceof PublicationArtifactUnavailable)) {
+      if (
+        !(error instanceof PublicationArtifactUnavailable) ||
+        JSON.parse(env.SOURCE_ADMISSION_JSON || "null")?.coverage?.publication_artifact_source_json
+      ) {
         throw error;
       }
       console.error(`${error.message} Preparing fresh publication artifacts.`);
@@ -1188,8 +1421,6 @@ async function main() {
       );
       output({ request_sha256: candidateRequestSha256(candidate) });
     }
-    // The producer owns its discovery record too: a parent rerun must not need
-    // a cache or an artifact attached to the attempt it is replacing.
     const directory = join(env.RUNNER_TEMP, "full-release-artifact-dispatch");
     mkdirSync(directory, { recursive: true });
     writeFileSync(
@@ -1229,5 +1460,10 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await main();
+  void main().catch(
+    /** @param {unknown} error */ (error) => {
+      console.error(error);
+      process.exitCode = 1;
+    },
+  );
 }

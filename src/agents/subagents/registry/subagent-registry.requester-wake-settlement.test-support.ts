@@ -79,6 +79,24 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
     getLifecycleHandler,
   });
 
+  function attachFinal(requesterTurnRunId: string) {
+    const append = vi.fn(() => true);
+    const owner = {
+      requesterAgentId: "main",
+      requesterSessionKey,
+      requesterSessionId: "sess-main",
+      requesterTurnRunId,
+    };
+    const attachment = registerRequesterFinalAttachment({
+      ...owner,
+      lifecycleGeneration: getAgentEventLifecycleGeneration(),
+      timeoutMs: 60_000,
+      append,
+    });
+    onTestFinished(() => attachment.revoke());
+    return { owner, append };
+  }
+
   it.each(["never bound", "binding retired", "restored"])(
     "delivers the bound member of a frozen batch with a %s member",
     async (binding) => {
@@ -107,13 +125,13 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
           },
           delivery: { status: "pending" },
           cleanupCompletedAt: Date.now(),
+          retireAfterSettle: binding === "restored" && runId === "run-unbound" ? true : undefined,
           requesterSettleWake: {
             status: "pending",
             attemptCount: 0,
             requesterYieldBatch: true,
             batchRunIds,
             rearmGeneration: 1,
-            retireAfterSettle: binding === "restored" && runId === "run-unbound",
           },
         });
         const entry = subagentRuns.get(runId)!;
@@ -130,20 +148,7 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
           }
         }
       }
-      const append = vi.fn(() => true);
-      const owner = {
-        requesterAgentId: "main",
-        requesterSessionKey,
-        requesterSessionId: "sess-main",
-        requesterTurnRunId: "yielded-requester",
-      };
-      const attachment = registerRequesterFinalAttachment({
-        ...owner,
-        lifecycleGeneration: getAgentEventLifecycleGeneration(),
-        timeoutMs: 60_000,
-        append,
-      });
-      onTestFinished(() => attachment.revoke());
+      const { owner, append } = attachFinal("yielded-requester");
       expect(promoteRequesterFinalAttachment({ ...owner, batchRunIds, rearmGeneration: 1 })).toBe(
         true,
       );
@@ -162,18 +167,24 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
       const unbound = registry.getSubagentRunByRunId("run-unbound");
       if (binding === "restored") {
         expect(unbound).toBeUndefined();
-        const notices = readTranscriptEventRows(
+        const statuses = readTranscriptEventRows(
           openOpenClawAgentDatabase({ agentId: "main" }),
           "sess-main",
         )
           .map((row) => JSON.parse(row.eventJson))
-          .filter((event) => event.customType === "run-failed-before-reply");
-        expect(notices).toEqual([expect.objectContaining({ display: true })]);
+          .filter((event) => event.customType === "subagent-completion");
+        expect(statuses).toEqual([
+          expect.objectContaining({
+            display: false,
+            content: expect.stringContaining("saved result run-unbound"),
+            details: expect.objectContaining({ childRunIds: ["run-unbound"] }),
+          }),
+        ]);
+        expect(statuses[0]).not.toHaveProperty("excludeFromContext");
         return;
       }
       expect(unbound?.requesterSettleWake).toBeUndefined();
-      expect(unbound?.delivery?.status).toMatch(/^(delivered|failed)$/);
-      expect(unbound?.delivery?.disposition).not.toBe("intentional_non_delivery");
+      expect(unbound?.delivery?.status).toBe("delivered");
     },
   );
 
@@ -209,8 +220,6 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
       const otherContext = createGatewayContext();
       await registry.initSubagentRegistry();
       const activate = async () => {
-        // Standalone registration can be wholly unbound, but cannot mix ambient
-        // routing with a captured owner. Each live run retains its admitting owner.
         if (binding !== "mixed-unbound") {
           await registry.activateSubagentRegistry(() => context);
         }
@@ -337,7 +346,6 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
       children.forEach((child, index) => {
         const row = registry.getSubagentRunByRunId(child.runId)!;
         if (child === first) {
-          // Ordinary delivered singletons release their source just like yielded batches.
           expect(getGatewayContextResolver(row)).toBeUndefined();
         } else {
           expect(getGatewayContextResolver(row)).toBe(resolvers[index]);
@@ -351,7 +359,6 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
       await registry.testing.sweepOnceForTests();
       await vi.advanceTimersByTimeAsync(30_000);
       await flushOwnedWork();
-      // Separately delivered singletons do not mint a redundant aggregate continuation.
       expect(getRequesterWakeCalls()).toHaveLength(yieldedParent ? 1 : 0);
       for (const child of children) {
         const entry = registry.getSubagentRunByRunId(child.runId);
@@ -447,7 +454,6 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
         completion,
         "adopted follow-up settled without an ordinary announcement",
       );
-      // Join all live wakes started before the delivery receipt commits.
       await registry.testing.sweepOnceForTests();
       await flushAsync();
       await Promise.all(wakes.mock.results.map(({ value }) => value));
@@ -577,8 +583,6 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
     expect(waits).toEqual([302_200]);
     expect(completions).toEqual([]);
 
-    // Descendant settlement makes this recorded cohort runnable. Foreign work
-    // sharing the logical key still cannot hold this physical requester's wake.
     await mutateSubagentRuns(["run-main-stale"], (rows) => {
       const stale = expectDefined(rows.get("run-main-stale"), "owned descendant");
       const settled: SubagentRunRecord = {
@@ -605,16 +609,29 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
     expect([activeDescendants(), activeDescendants("main")]).toEqual([1, 0]);
   });
 
-  it("wakes a yielded parent once after one running child is stopped", async () => {
+  it("reports a stopped child and its finished sibling to a yielded parent once each", async () => {
     await registry.initSubagentRegistry();
     await registry.activateSubagentRegistry(createGatewayContext);
-    const requesterTurnRunId = "requester-stopped-pair";
+    const requesterTurnRunId = "requester-stopped";
+    const { append } = attachFinal(requesterTurnRunId);
     const stopped = visibleChild("stopped");
     const finished = visibleChild("finished");
-    for (const child of [stopped, finished]) {
+    const notified = visibleChild("notified");
+    const children = [stopped, finished, notified];
+    for (const child of children) {
       await spawnVisibleChild({ ...child, requesterTurnRunId });
     }
-    await settleYield(requesterTurnRunId, [stopped, finished]);
+    await settleYield(requesterTurnRunId, children);
+    await registry.markSubagentRunTerminated({
+      runId: notified.runId,
+      reason: "killed",
+      suppressTaskDelivery: true,
+    });
+    await registry.retireSubagentObligations(
+      expectDefined(readRun(notified.runId), "canceled child"),
+      () => {},
+      { requesterNotified: true },
+    );
     const lifecycleHandler = expectDefined(getLifecycleHandler(), "lifecycle listener before Stop");
     lifecycleHandler({
       stream: "lifecycle",
@@ -625,24 +642,24 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
       data: { phase: "end", endedAt: Date.now(), aborted: true, stopReason: "aborted" },
     });
     await flushOwnedWork();
-    expect(getRequesterWakeCalls()).toHaveLength(0);
-    expect(readRun(stopped.runId)).toMatchObject({
-      endedReason: "subagent-killed",
-      suppressCompletionDelivery: true,
-    });
+    expect(getRequesterWakeCalls()).toHaveLength(1);
+    const stopWake = String(getRequesterWakeCalls()[0]?.params?.message);
+    expect(stopWake).toMatch(
+      /run-stopped\n<\/prompt-data>\nstatus: cancelled[^\n]*\n[^\n]*\n<prompt-data>\n\(no output\)/,
+    );
+    expect(stopWake).toContain("still working: run-finished");
 
     emitCompleted(finished.runId, finished.childSessionKey, "finished sibling findings");
     await flushOwnedWork();
-    expect(getRequesterWakeCalls()).toHaveLength(1);
-    const wake = String(getRequesterWakeCalls()[0]?.params?.message);
+    expect(getRequesterWakeCalls()).toHaveLength(2);
+    const wake = String(getRequesterWakeCalls()[1]?.params?.message);
     expect(wake).toContain("finished sibling findings");
-    expect(wake).toMatch(
-      /run-stopped\n<\/prompt-data>\nstatus: cancelled[^\n]*\n[^\n]*\n<prompt-data>\n\(no output\)/,
-    );
+    expect(wake).not.toContain("run-stopped");
+    expect(append.mock.calls).toEqual([["completion delivered", true], ["completion delivered"]]);
     await vi.advanceTimersByTimeAsync(60_000);
     await registry.testing.sweepOnceForTests();
     await flushOwnedWork();
-    expect(getAgentCalls()).toHaveLength(1);
+    expect(getAgentCalls()).toHaveLength(2);
     expect(readRun(finished.runId)?.requesterSettleWake).toBeUndefined();
     expect(readRun(stopped.runId)).toBeUndefined();
   });

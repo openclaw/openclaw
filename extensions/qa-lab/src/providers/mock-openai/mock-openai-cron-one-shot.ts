@@ -17,10 +17,6 @@ function inputText(content: unknown): string {
     : "";
 }
 
-/**
- * Scripts the one-shot cron run cases: a background command awaited with sessions_yield, a
- * background command left running past the run, and a spawned child whose result is the run's.
- */
 export function planCronOneShotTurn(params: {
   prompt: string;
   input: ResponsesInputItem[];

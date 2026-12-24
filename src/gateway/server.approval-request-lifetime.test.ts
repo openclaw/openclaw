@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { getOperatorApprovalDetailed } from "./operator-approval-store.js";
 import * as approvalShared from "./server-methods/approval-shared.js";
@@ -137,7 +138,7 @@ describe("public Gateway close approval lifetime", () => {
       await using fixture = lifetimeResources(signal);
       const waitEntered = createDeferredCore();
       let approvalId: string | undefined;
-      const originalWait = approvalShared.handleApprovalWaitDecision;
+      const createHandlers = approvalShared.createApprovalReadHandlers;
       fixture.observeRequest((params) => {
         if (params.approvalKind !== kind) {
           return undefined;
@@ -146,14 +147,22 @@ describe("public Gateway close approval lifetime", () => {
         return "request";
       });
       fixture.spies.use(
-        vi.spyOn(approvalShared, "handleApprovalWaitDecision").mockImplementation((params) => {
-          const run = originalWait(params);
-          if (params.inputId === approvalId) {
-            fixture.track("wait", run);
-            waitEntered.resolve();
-          }
-          return run;
-        }),
+        vi
+          .spyOn(approvalShared, "createApprovalReadHandlers")
+          .mockImplementation((route, manager) => {
+            const handlers = createHandlers(route, manager);
+            return {
+              ...handlers,
+              waitDecision(options) {
+                const run = Promise.resolve(handlers.waitDecision(options));
+                if (options.params.id === approvalId) {
+                  fixture.track("wait", run);
+                  waitEntered.resolve();
+                }
+                return run;
+              },
+            };
+          }),
       );
       await fixture.start();
       const requester = await fixture.open();
@@ -195,7 +204,6 @@ describe("public Gateway close approval lifetime", () => {
         }),
       ]);
       expect(fixture.outcomes.get("wait")).toBeUndefined();
-      // The broken join is released with a real denial, never an abandoned handler.
       fixture.watchdog();
       await fixture.close("approval lifetime proof");
       expect(fixture.emergency).toBe(false);
@@ -203,7 +211,6 @@ describe("public Gateway close approval lifetime", () => {
         request: "rejected",
         wait: "rejected",
       });
-      // Closing request observers must leave the persisted pending approval unchanged.
       expect(await getOperatorApprovalDetailed({ id })).toEqual(beforeClose);
     },
   );
@@ -214,8 +221,7 @@ describe("public Gateway close approval lifetime", () => {
       await using fixture = lifetimeResources(signal);
       const pendingId = randomUUID();
       const committedId = randomUUID();
-      const handoffEntered = createDeferredCore();
-      const releaseHandoff = createDeferredCore();
+      const handoffGate = createEnteredGate();
       const decisions: unknown[] = [];
       const observations: {
         commit?: () => Promise<boolean>;
@@ -243,8 +249,7 @@ describe("public Gateway close approval lifetime", () => {
                 return;
               }
               decisions.push(decision);
-              handoffEntered.resolve();
-              await releaseHandoff.promise;
+              await handoffGate.hold();
               observations.bindingRetained = params.manager.getLiveSnapshot(id) !== null;
               if (decision === "allow-once") {
                 observations.consumed = await params.manager.consumeAllowOnce(
@@ -257,7 +262,7 @@ describe("public Gateway close approval lifetime", () => {
           };
         },
       );
-      fixture.unblocks.push(() => releaseHandoff.resolve());
+      fixture.unblocks.push(() => handoffGate.release());
       await fixture.start();
       const ws = await fixture.open();
       for (const id of [pendingId, committedId]) {
@@ -265,17 +270,16 @@ describe("public Gateway close approval lifetime", () => {
         expect(accepted).toMatchObject({ ok: true, payload: { status: "accepted" } });
       }
       fixture.watchdog();
-      // Commit durably, then close while the retained decision handoff is still running.
       expect(await expectDefined(observations.commit, "recorded approval transition")()).toBe(true);
       const closing = fixture.close("committed approval handoff proof").then(() => {
         observations.closed = true;
       });
-      await handoffEntered.promise;
+      await handoffGate.entered;
       await nextTurn();
       expect(decisions).toEqual([terminal === "allow-once" ? "allow-once" : null]);
       expect(fixture.outcomes.get(pendingId)).toBe("rejected");
       expect(observations).toMatchObject({ handoffFinished: false, closed: false });
-      releaseHandoff.resolve();
+      handoffGate.release();
       await closing;
       expect(fixture.emergency).toBe(false);
       expect(fixture.outcomes.get(committedId)).toBe("fulfilled");

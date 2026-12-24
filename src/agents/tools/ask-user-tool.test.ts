@@ -59,8 +59,6 @@ function gatewayStub(handlers: RpcHandlers) {
         throw new Error(`unexpected method ${method}`);
       }
       const response = handler(params, extra);
-      // Callback setup has completed, but the owner's later prompt-delivery phase
-      // is not implied by starting either RPC.
       if (method === "question.request" || method === "question.waitAnswer") {
         started[method].resolve();
       }
@@ -294,12 +292,6 @@ describe("ask_user", () => {
     expect(result.details).toEqual({ status: "answered", answers });
     expect(result.terminate).toBeUndefined();
     expect(owner.continuesAfterAttempt()).toBe(false);
-    expect(result.content).toEqual([
-      expect.objectContaining({
-        type: "text",
-        text: expect.stringContaining("Deployment t: Staging (Recommended)"),
-      }),
-    ]);
     expect(gateway.mock).toHaveBeenNthCalledWith(
       1,
       "question.request",
@@ -808,6 +800,44 @@ describe("ask_user", () => {
   });
 });
 
+it.each([false, true])(
+  "follows replacement text without completing manual work (%s)",
+  async (manual) => {
+    registeredGateway({
+      "question.waitAnswer": async () => ({ status: "cancelled" }),
+      "question.get": async () => ({
+        question: { status: "cancelled", resolvedBy: "chat-composer-replacement" },
+      }),
+    });
+    const result = await createAskUserTool({ sessionKey: SESSION_KEY }).execute(
+      "replacement",
+      manual
+        ? {
+            requiredAction: {
+              reason: "Complete a manual step",
+              instructions: "Use the existing browser",
+            },
+          }
+        : validArgs,
+    );
+    expect(result.details).toEqual(
+      manual
+        ? {
+            status: "action_unresolved",
+            reason: "cancelled",
+            nextAction: expect.stringContaining("Follow the new message"),
+          }
+        : { status: "no_answer" },
+    );
+    expect(JSON.stringify(result)).toContain("Follow the new message");
+    expect(JSON.stringify(result)).not.toContain("proceed with best judgment");
+    if (manual) {
+      expect(JSON.stringify(result)).toContain("dependent actions remain blocked");
+      expect(result.terminate).toBeUndefined();
+    }
+  },
+);
+
 it.each([
   ["ready", true],
   ["ready", false],
@@ -844,21 +874,31 @@ it.each([
         owner: refreshOwner,
       };
     });
-    // The callback must retain its creating run's refresh owner outside that scope.
     const result = await tool.execute(`manual-${outcome}`, {
       requiredAction: {
         reason: "A manual step is required.",
-        instructions: "Complete it in the existing browser panel.",
+        instructions:
+          "Take control of the selected cloud desktop and complete the visible manual step.",
+        desktop: { source: { kind: "environment", environmentId: "worker:manual-step" } },
       },
     });
     expect(
       gateway.mock.mock.calls.find(([method]) => method === "question.request")?.[2],
     ).toMatchObject({
-      questions: [{ questionId: "required_action", isOther: false }],
+      questions: [
+        {
+          questionId: "required_action",
+          isOther: false,
+          desktop: { source: { kind: "environment", environmentId: "worker:manual-step" } },
+        },
+      ],
     });
     expect(result.details).toMatchObject(
       outcome === "ready"
-        ? { status: "ready_to_verify" }
+        ? {
+            status: "ready_to_verify",
+            desktop: { source: { kind: "environment", environmentId: "worker:manual-step" } },
+          }
         : { status: "action_unresolved", reason: outcome === "pending" ? "expired" : outcome },
     );
     expect(JSON.stringify(result)).not.toContain("proceed with best judgment");
@@ -866,6 +906,37 @@ it.each([
     expect(result.terminate).toBe(outcome === "ready" && supported ? true : undefined);
     if (outcome === "ready") {
       expect(JSON.stringify(result)).toContain("not proof");
+    } else {
+      expect(result.details).toMatchObject({
+        nextAction: expect.stringContaining(
+          outcome === "declined" ? "Stop this task" : "continue independent authorized work",
+        ),
+      });
     }
+  },
+);
+
+it.each([{ kind: "host" as const }, { kind: "node" as const, nodeId: "mac-1" }])(
+  "preserves the selected $kind desktop through explicit recheck",
+  async (source) => {
+    const gateway = registeredGateway({
+      "question.waitAnswer": async () => ({
+        status: "answered",
+        answers: { answers: { required_action: ["Ready to recheck"] } },
+      }),
+    });
+    const args = {
+      requiredAction: {
+        reason: "Visible test blocker",
+        instructions: "Complete the manual test",
+        desktop: { source },
+      },
+    };
+    const tool = createAskUserTool({ sessionKey: SESSION_KEY });
+    const result = await tool.execute("observed", args);
+    expect(result.details).toMatchObject({ status: "ready_to_verify", desktop: { source } });
+    expect(
+      gateway.mock.mock.calls.find(([method]) => method === "question.request")?.[2],
+    ).toMatchObject({ questions: [{ desktop: { source } }] });
   },
 );

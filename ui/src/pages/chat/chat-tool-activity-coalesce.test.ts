@@ -84,6 +84,27 @@ const call = (status?: AgentActivityItem["status"], live = false) =>
   );
 const outcomes = (rows: ChatItem[]) => messages(rows).flatMap(readPreparedActivity);
 
+it("keeps the same activity mounted when a live call acquires a saved message", () => {
+  const live = call("running", true);
+  const saved = call();
+  const key = coalesceToolActivityMessages([live])[0]!.key;
+  expect(coalesceToolActivityMessages([saved, live])[0]!.key).toBe(key);
+  expect(coalesceToolActivityMessages([saved])[0]!.key).toBe(key);
+  const other = execution([activeCall], { runId: "other" });
+  expect(coalesceToolActivityMessages([other])[0]!.key).not.toBe(key);
+});
+
+it("separates a call and its result when a user message starts another turn", () => {
+  const { call: start, output } = invocation("check");
+  const rows = coalesceToolActivityMessages([
+    item({ ...start, runId: "run" }, "start"),
+    item({ role: "user", content: "One more check." }, "follow-up"),
+    item({ ...output, runId: "run" }, "end"),
+  ]);
+  expect(rows).toHaveLength(3);
+  expect(rows[0]!.key).not.toBe(rows[2]!.key);
+});
+
 it.each([false, true])("replaces history placeholders (live first: %s)", (liveFirst) => {
   const history = call();
   const live = call("running", true);
@@ -131,4 +152,46 @@ it("keeps a persisted call after its narration when an earlier live echo is pres
     [],
     ["active"],
   ]);
+});
+
+it("reads a batch's prepared items once and keeps each call's ordered activity", () => {
+  const ids = Array.from({ length: 16 }, (_, i) => `call-${i}`);
+  let reads = 0;
+  const prepared = ids.map((id) => ({ ...activity(), itemId: id, toolCallId: id }));
+  const tracked = new Proxy(prepared, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) {
+        reads++;
+      }
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  const batch = assistant(
+    ids.map((id) => toolCall(id)),
+    { activity: tracked },
+  );
+  const results = ids.map((id) => item({ role: "toolResult", content: [result(id)] }, id));
+  const rows = messages([item(batch), ...results]);
+  expect(rows).toHaveLength(1);
+  expect(rows.flatMap(readPreparedActivity)).toEqual(prepared);
+  expect(reads).toBe(ids.length);
+  expect(extractToolCardsCached(batch).map((card) => card.activity)).toEqual(prepared);
+});
+
+it("keeps hidden siblings and clears only the call with an unmatched prepared result", () => {
+  const first = { ...activity(), hideFromChannelProgress: true };
+  const second = { ...activity(), itemId: "second" };
+  const suppressed = { ...activity(), itemId: "suppressed", suppressChannelProgress: true };
+  const fallback = { ...activity(), toolCallId: undefined, itemId: "b" };
+  const batch = assistant([activeCall, toolCall("b")], {
+    activity: [first, suppressed, second, fallback, null],
+  });
+  const output = { role: "toolResult", content: [result("b")] };
+  expect(outcomes([item(batch), item(output, "result")])).toEqual([first, second, fallback]);
+  for (const projection of [[], [first]]) {
+    expect(outcomes([item(batch), item({ ...output, activity: projection }, "result")])).toEqual([
+      first,
+      second,
+    ]);
+  }
 });

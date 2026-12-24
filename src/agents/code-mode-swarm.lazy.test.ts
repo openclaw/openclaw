@@ -13,7 +13,7 @@ it("fences swarm effects after owner or policy loss during a shared runtime impo
   const release = createDeferred();
   const bridgeCalls: Promise<void>[] = [];
   const cleanups: Array<() => Promise<void>> = [];
-  const lookup = vi.fn<Registry["getSwarmRunByLaunchReplayKey"]>();
+  const lookup = vi.fn<Registry["resolveSwarmLaunchReplay"]>();
   const initialize = vi.fn();
   const prepareCollectors = vi.fn<Registry["prepareSubagentRunsByRunIds"]>();
   const wait = vi.fn<typeof import("./tools/agents-wait-tool.js").waitForCollectorCompletion>();
@@ -29,8 +29,9 @@ it("fences swarm effects after owner or policy loss during a shared runtime impo
     },
   );
   vi.doMock("./code-mode-swarm.runtime.js", load);
+  // mock-isolation: Delayed runtime imports must not initialize the process-global registry.
   vi.doMock("./subagents/registry/subagent-registry.js", () => ({
-    getSwarmRunByLaunchReplayKey: lookup,
+    resolveSwarmLaunchReplay: lookup,
     initSubagentRegistry: initialize,
     prepareSubagentRunsByRunIds: prepareCollectors,
   }));
@@ -143,7 +144,6 @@ it("fences swarm effects after owner or policy loss during a shared runtime impo
       }
     }
 
-    // Cheap refusals must not start the shared load at all.
     for (const gate of ["disabled", "allowlist"] as const) {
       const run = createRun();
       deny(run, gate);
@@ -179,7 +179,6 @@ it("fences swarm effects after owner or policy loss during a shared runtime impo
       }
     }
     release.resolve();
-    // The cancellation race settles first; join the original work before checking effects.
     for (const { kind, pending } of closedRuns) {
       if (kind === "owner" || kind === "catalog") {
         await expectUnavailable(pending);
@@ -202,7 +201,6 @@ it("fences swarm effects after owner or policy loss during a shared runtime impo
     for (const effect of [lookup, initialize, spawn, wait, prepareCollectors, subscribe]) {
       expect(effect).not.toHaveBeenCalled();
     }
-    // Canonical event fields are covered by code-mode-swarm.test.ts; only the surviving run may emit.
     expect(emit.mock.calls.map(([event]) => event.text)).toEqual(["Still live"]);
   } finally {
     const closing = cleanups.map((cleanup) => cleanup());

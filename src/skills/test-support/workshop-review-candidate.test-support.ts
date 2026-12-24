@@ -9,8 +9,7 @@ import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-ent
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Message } from "../../llm/types.js";
 
-/** A finished foreground turn a Workshop review can fork: its config and final transcript anchor. */
-export type WorkshopReviewCandidateFixture = {
+type WorkshopReviewCandidateFixture = {
   config: OpenClawConfig;
   ctx: { runId: string; workspaceDir: string; modelProviderId: string; modelId: string };
   source: TranscriptEntryAnchor;
@@ -26,7 +25,6 @@ export async function createExperienceReviewCandidate(
     baseUrl?: string;
     apiKey?: string;
     turnAborted?: boolean;
-    /** Records a managed-worktree session whose durable workspace differs from the run's. */
     canonicalWorkspaceDir?: string;
   },
 ): Promise<WorkshopReviewCandidateFixture> {
@@ -53,7 +51,6 @@ export async function createExperienceReviewCandidate(
       ],
     },
     {
-      // This fixture exercises deferred-tool receipts, independently of model Code Mode defaults.
       tools: { codeMode: false },
       agents: {
         entries: { main: {} },
@@ -67,7 +64,6 @@ export async function createExperienceReviewCandidate(
           },
         },
       },
-      // Avoid compiling unrelated plugins inside the review watchdog.
       plugins: { allow: ["openai"] },
     },
   );

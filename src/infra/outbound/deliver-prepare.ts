@@ -3,8 +3,8 @@ import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
+  stripImplicitReplyToId,
 } from "../../auto-reply/reply-payload.js";
-// Finalizes outbound modifying policy before durable queue custody is created.
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
@@ -83,7 +83,6 @@ function preserveTransformedPayloadMetadata(
 ): ReplyPayload {
   const transformedMetadata = getReplyPayloadMetadata(payload);
   copyReplyPayloadMetadata(source, payload);
-  // The transform may have explicitly updated or cleared an owner-held fact.
   return transformedMetadata ? setReplyPayloadMetadata(payload, transformedMetadata) : payload;
 }
 
@@ -97,7 +96,6 @@ function projectMarkdownImages(payload: ReplyPayload): ReplyPayload {
   if (!images.mediaUrls?.length) {
     return payload;
   }
-  // Preserve attachment associations without reapplying reply-lane policy to hook output.
   const [mediaPlan] = createStructuredOutboundPayloadPlan([
     {
       mediaUrl: payload.mediaUrl ?? images.mediaUrls[0],
@@ -125,10 +123,6 @@ type OutboundPayloadPreparationOptions = {
   hookRunner?: HookRunner;
 };
 
-/**
- * Runs each modifier exactly once and returns the sole payload representation
- * eligible for durable persistence or provider delivery.
- */
 export async function prepareOutboundPayloadBatch(
   params: DeliverOutboundPayloadsParams,
   options?: OutboundPayloadPreparationOptions,
@@ -141,9 +135,8 @@ export async function prepareStructuredOutboundPayloadBatch(
   structuredPlan: readonly OutboundPayloadPlan[] | undefined,
   options?: OutboundPayloadPreparationOptions,
 ): Promise<PreparedOutboundBatch> {
-  const handler = await createChannelHandler(
-    resolveChannelHandlerParams(params, normalizeOutboundReplyFacts(params), []),
-  );
+  const reply = normalizeOutboundReplyFacts(params);
+  const handler = await createChannelHandler(resolveChannelHandlerParams(params, reply, []));
   const createPlan = options?.admittedReasoning
     ? createOutboundPayloadPlanWithAdmittedReasoning
     : createOutboundPayloadPlan;
@@ -222,8 +215,6 @@ export async function prepareStructuredOutboundPayloadBatch(
       try {
         result = await modifier.apply(postHookPayload);
       } catch (error) {
-        // Modifier handlers are fail-open. Only a host invariant failure can
-        // escape here, and atomic preparation must attribute it before aborting.
         throw new OutboundPayloadPreparationError(error);
       }
       postHookPayload = copyMetadata(postHookPayload, result.payload);
@@ -243,8 +234,9 @@ export async function prepareStructuredOutboundPayloadBatch(
         postHookPayload = projectMarkdownImages(postHookPayload);
       }
     }
-    // Adapter normalization may project visible text into transport fields. Re-run it
-    // after policy so durable custody cannot retain a stale pre-rewrite projection.
+    if (reply && postHookPayload.replyToId === reply.replyToId) {
+      postHookPayload = stripImplicitReplyToId(postHookPayload);
+    }
     const preparedPayload = normalizeTransformedPayloadForDelivery(
       postHookPayload,
       handler,

@@ -7,8 +7,6 @@ import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/c
 import { installRouteReplyFixture } from "./route-reply.fixture.test-support.js";
 import { routeReply } from "./route-reply.js";
 
-// The 08:38 Peanutto incident: Telegram received the request, then the socket reset
-// before its response arrived (`read ECONNRESET`).
 function connectionResetAfterWrite() {
   return Object.assign(new Error("Network request for 'sendRichMessage' failed!"), {
     cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET", syscall: "read" }),

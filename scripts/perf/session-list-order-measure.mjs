@@ -1,15 +1,3 @@
-/**
- * Synthetic session-order owner benchmark (no Gateway or live state).
- * Run against each revision with the same Node and dependency closure:
- * node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/session-list-order-measure.mjs <session-list-order.ts> [iterations=2500] [--team] [--typed-keys] [rows.json]
- * Export actual synthetic Team rows with session-prepared-list-measure.ts --sort-rows.
- * Fixture creation and warmup precede measurement. Timing/GC and allocation are
- * separate passes; allocation sampling includes objects collected by either GC.
- * Compare paired, counterbalanced runs, including descending and unpinned rows.
- * Accept only identical ordering and lower allocation without a descending CPU
- * increase; these are owner measurements, not whole-Gateway latency claims.
- */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -22,7 +10,6 @@ import { pathToFileURL } from "node:url";
 const source = resolve(process.argv[2]);
 const iterations = Number(process.argv[3] ?? 2500);
 const team = process.argv[4] === "--team";
-// Inspector sampling excludes TypedArray backing stores; account for candidate keys separately.
 const typedKeys = process.argv[5] === "--typed-keys";
 const fixturePath = process.argv[6];
 const fixture = fixturePath ? JSON.parse(readFileSync(fixturePath, "utf8")) : undefined;

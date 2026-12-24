@@ -9,7 +9,6 @@ type LiveTerminalIdentity = {
 };
 
 const liveTerminalIdentities = new WeakMap<object, LiveTerminalIdentity>();
-// Outcomes land beside published history arrays; caches keyed by them key this too.
 let liveTerminalRevision = 0;
 const authoritativeTerminals = new WeakMap<object, AuthoritativeTerminal>();
 
@@ -20,7 +19,6 @@ type AuthoritativeTerminal = {
   sessionKey: string;
 };
 
-/** Associates a live terminal projection with its run without altering transcript bytes. */
 export function rememberLiveTerminalRun(
   message: unknown,
   runId: string | null | undefined,
@@ -52,7 +50,6 @@ export function readLiveTerminalRunId(message: unknown): string | null {
   return readLiveTerminalIdentity(message)?.runId ?? null;
 }
 
-/** A presentation clone carries the same outcome without publishing a new one. */
 export function copyLiveTerminalIdentity(source: unknown, target: object): void {
   const identity = readLiveTerminalIdentity(source);
   if (identity) {
@@ -141,7 +138,6 @@ export function normalizeFinalAssistantMessage(message: unknown): Record<string,
   }
   const assistant =
     typeof candidate.role === "string" ? candidate : { ...candidate, role: "assistant" };
-  // Canonicalize text-only finals before reducing so replay identity includes the reply.
   return !Object.hasOwn(assistant, "content") && typeof assistant.text === "string"
     ? { ...assistant, content: [{ type: "text", text: assistant.text }] }
     : assistant;

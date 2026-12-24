@@ -7,19 +7,27 @@ import {
 import { disposeLoaderFixtures, writeFixtureJson } from "./loader-fixture-builders.test-support.js";
 import { activatePluginRegistry } from "./loader-shared.js";
 import type { PluginLoadOptions } from "./loader-types.js";
-import { acquirePluginRegistryForInspection, loadOpenClawPlugins } from "./loader.js";
+import {
+  acquirePluginRegistryForInspection,
+  clearPluginRegistryLoadCache,
+  loadOpenClawPlugins,
+  loadOpenClawPluginsAsync,
+} from "./loader.js";
 import {
   resetPluginLoaderTestStateForTest,
   useNoBundledPlugins,
   writePlugin,
 } from "./loader.test-fixtures.js";
+import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
+import { getPluginRegistryResourceOwner } from "./registry-lifecycle.js";
 import type { PluginRegistry } from "./registry-types.js";
 import {
   clearActivePluginRegistry,
   createPluginRegistryOwner,
   disposePluginRegistryInstances,
 } from "./runtime.js";
+import { getPluginRuntimeLoadContext } from "./runtime/load-context.js";
 import { bindPluginToolCallbacks } from "./tool-factory-runtime.js";
 
 const lenderId = "borrow-lender";
@@ -56,7 +64,6 @@ afterEach(async () => {
   resetPluginLoaderTestStateForTest();
 });
 
-/** A Gateway-mode lender plus the options a prepared, non-activating load uses to borrow from it. */
 function setupLender(freshBody?: string) {
   useNoBundledPlugins();
   const lender = writeProbePlugin(lenderId);
@@ -209,4 +216,96 @@ it.each([true, false])("never adopts a predecessor's loan (lender supplied: %s)"
     await releaseFirst?.();
     await releaseNext?.();
   }
+});
+
+it("reuses cached borrowed registries across worktrees and interleaved configs without reloading, and invalidates on reload", async () => {
+  const { gateway, gatewayRecord, borrowOptions } = setupLender();
+  const { cache: _cache, ...cachedBorrowBase } = borrowOptions;
+  const counts = (globalThis as Record<symbol, Record<string, number>>)[evaluations]!;
+  expect(counts[lenderId]).toBe(1);
+  expect(counts[freshId] ?? 0).toBe(0);
+
+  const cfgA: PluginLoadOptions["config"] = {
+    ...cachedBorrowBase.config,
+    plugins: {
+      ...cachedBorrowBase.config?.plugins,
+      entries: { [freshId]: { enabled: true, config: { slot: "a" } } },
+    },
+  };
+  const cfgB: PluginLoadOptions["config"] = {
+    ...cachedBorrowBase.config,
+    plugins: {
+      ...cachedBorrowBase.config?.plugins,
+      entries: { [freshId]: { enabled: true, config: { slot: "b" } } },
+    },
+  };
+  const loadFor = (
+    config: PluginLoadOptions["config"],
+    workspaceDir: string,
+    borrowRegistry = gateway,
+  ) => {
+    const manifestRegistry = loadPluginManifestRegistryCore({ config });
+    return loadOpenClawPluginsAsync({
+      ...cachedBorrowBase,
+      borrowRegistry,
+      config,
+      workspaceDir,
+      manifestRegistry,
+    });
+  };
+
+  const [warmA, joinedA] = await Promise.all([
+    loadFor(cfgA, "/tmp/worktree-a-0"),
+    loadFor(cfgA, "/tmp/worktree-a-joined"),
+  ]);
+  const warmB = await loadFor(cfgB, "/tmp/worktree-b-0");
+  registries.push(warmA, warmB);
+  expect(warmA).not.toBe(warmB);
+  expect(getPluginRegistryResourceOwner(joinedA)).toBe(getPluginRegistryResourceOwner(warmA));
+  expect(getPluginRuntimeLoadContext(warmA)?.workspaceDir).toBe("/tmp/worktree-a-0");
+  expect(getPluginRuntimeLoadContext(joinedA)?.workspaceDir).toBe("/tmp/worktree-a-joined");
+  expect(warmA.plugins.find((record) => record.id === lenderId)).toBe(gatewayRecord);
+  expect(warmB.plugins.find((record) => record.id === lenderId)).toBe(gatewayRecord);
+  expect(counts[lenderId]).toBe(1);
+  expect(counts[freshId]).toBe(2);
+
+  for (let i = 1; i <= 5; i += 1) {
+    const nextA = await loadFor(cfgA, `/tmp/worktree-a-${i}`);
+    const nextB = await loadFor(cfgB, `/tmp/worktree-b-${i}`);
+    expect(getPluginRegistryResourceOwner(nextA)).toBe(getPluginRegistryResourceOwner(warmA));
+    expect(getPluginRegistryResourceOwner(nextB)).toBe(getPluginRegistryResourceOwner(warmB));
+    expect(getPluginRuntimeLoadContext(nextA)?.workspaceDir).toBe(`/tmp/worktree-a-${i}`);
+    expect(getPluginRuntimeLoadContext(nextB)?.workspaceDir).toBe(`/tmp/worktree-b-${i}`);
+  }
+  expect(getPluginRuntimeLoadContext(warmA)?.workspaceDir).toBe("/tmp/worktree-a-0");
+  expect(getPluginRuntimeLoadContext(warmB)?.workspaceDir).toBe("/tmp/worktree-b-0");
+  expect(counts[lenderId]).toBe(1);
+  expect(counts[freshId]).toBe(2);
+
+  clearPluginRegistryLoadCache();
+  const reloadedA = await loadFor(cfgA, "/tmp/worktree-a-reload");
+  registries.push(reloadedA);
+  expect(reloadedA).not.toBe(warmA);
+  expect(reloadedA.plugins.find((record) => record.id === lenderId)).toBe(gatewayRecord);
+  expect(counts[lenderId]).toBe(1);
+  expect(counts[freshId]).toBe(3);
+
+  await disposePluginRegistryInstances(gateway);
+  const replacementGateway = loadOpenClawPlugins({
+    ...cachedBorrowBase,
+    borrowRegistry: undefined,
+    onlyPluginIds: [lenderId],
+    activate: false,
+    runtimeSideEffects: true,
+    cache: false,
+  });
+  registries.push(replacementGateway);
+  activatePluginRegistry(replacementGateway, null, "gateway-bindable");
+  const replacementRecord = replacementGateway.plugins.find((record) => record.id === lenderId);
+  const afterReplacement = await loadFor(cfgA, "/tmp/worktree-a-next-gen", replacementGateway);
+  registries.push(afterReplacement);
+  expect(afterReplacement).not.toBe(reloadedA);
+  expect(afterReplacement.plugins.find((record) => record.id === lenderId)).toBe(replacementRecord);
+  expect(counts[lenderId]).toBe(2);
+  expect(counts[freshId]).toBe(4);
 });

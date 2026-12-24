@@ -1,15 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 
-/**
- * The history a prompt series belongs to: the newest compaction or reset, null before any.
- * The count changes only at a compaction or reset on the active path, so the newest prompt
- * checkpoint that records the transcript's count was written in the current history and names
- * it, even when the boundary is also in the window. A bounded window can start after the
- * boundary; a checkpoint with another count belongs to an earlier history. Without that
- * evidence the history is unknown. Checkpoints from before the count was recorded are unknown
- * once the session has a boundary.
- */
 function readHistoryId(entries: SessionEntry[], boundaryCount: number | undefined) {
   const checkpoint = entries.findLast(
     (e) =>
@@ -34,19 +25,11 @@ function readHistoryId(entries: SessionEntry[], boundaryCount: number | undefine
   return undefined;
 }
 
-/**
- * Omit the boundary count only for a view that holds the newest boundary. An unknown history is
- * named by its count: the count changes only at a compaction or reset on the active path, so a
- * checkpoint that recorded `unknown:N` at count N belongs to the same history. The series
- * restarts once each time the newest checkpoint and the boundary both leave the window.
- */
 export function resolvePromptHistoryId(params: {
   state: { historyBoundary?: { count: number; id: string | null } };
   entries: SessionEntry[];
   historyBoundaryCount?: number;
 }): string | null {
-  // Bounded reloads can omit a compaction's payload without changing history.
-  // The manager's boundary count, not its visible window, invalidates this run's fact.
   const previous = params.state.historyBoundary;
   if (previous && previous.count === params.historyBoundaryCount) {
     return previous.id;

@@ -245,7 +245,7 @@ it.each([
 ] as const)("blocks %s until history resolves", async (command, backend) => {
   const commands = selectionHarness({ historyLoaded: false, opts: { local: true } });
   if (backend === "abortChat") {
-    await commands.actions.abortActive({ preferActive: true });
+    await commands.actions.abortActive({ wholeSession: true });
     expect(commands.sessionClient.abortChat).not.toHaveBeenCalled();
   } else {
     await commands.handleCommand(command);

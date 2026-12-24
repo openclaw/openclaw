@@ -1,4 +1,3 @@
-// Resolves, archives, and cleans up transcript files owned by Gateway sessions.
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -97,9 +96,7 @@ export function resolveSessionTranscriptCandidates(
           ? candidate
           : resolveSessionFilePathCore(sessionId, candidate, candidate),
       );
-    } catch {
-      // Ignore invalid paths/IDs and keep scanning other safe candidates.
-    }
+    } catch {}
   }
   return uniqueStrings(candidates);
 }
@@ -123,9 +120,7 @@ export async function resolveSessionTranscriptCandidatesAsync(
           ? candidate
           : await resolveSessionFilePathCoreAsync(sessionId, candidate, candidate),
       );
-    } catch {
-      // Ignore invalid paths/IDs and keep scanning other safe candidates.
-    }
+    } catch {}
   }
   return uniqueStrings(candidates);
 }
@@ -134,7 +129,6 @@ async function resetArchiveHeaderMatchesSessionId(
   sessionId: string,
   archivePath: string,
 ): Promise<boolean> {
-  // Discovery needs only the header, not a plaintext copy of every candidate.
   try {
     const buffer = await readSessionArchivePrefix(archivePath, 64 * 1024);
     const lines = buffer.toString("utf-8").split(/\r?\n/);
@@ -257,7 +251,6 @@ function archiveFileOnDisk(filePath: string, reason: SessionArchiveReason): stri
   const archived = `${filePath}.${reason}.${ts}`;
   fs.renameSync(filePath, archived);
   resetArchiveDiscoveryCache.clear();
-  // Memory observes session mutations through this bus, not filesystem watchers.
   emitSessionTranscriptUpdate({ sessionFile: archived });
   return archived;
 }
@@ -292,15 +285,7 @@ export function archiveSessionTranscriptsDetailed(opts: {
   storePath: string | undefined;
   sessionFile?: string;
   reason: "reset" | "deleted";
-  /**
-   * When true, only archive files resolved under the session store directory.
-   * This prevents maintenance operations from mutating paths outside the agent sessions dir.
-   */
   restrictToStoreDir?: boolean;
-  /**
-   * Invoked when an individual transcript candidate fails to archive. The
-   * caller decides whether to log, warn-deliver, or escalate.
-   */
   onArchiveError?: (err: unknown, sourcePath: string) => void;
 }): ArchivedSessionTranscript[] {
   const candidatePaths: string[] = [];
@@ -384,8 +369,6 @@ async function ignoreMissingArchivePath<T>(operation: () => Promise<T>, fallback
   }
 }
 
-// Archive-retention sweeps share one directory listing across all rules. A
-// listing per reason would multiply READDIR load on networked filesystems.
 export async function cleanupArchivedSessionTranscripts(opts: {
   directories: string[];
   rules: readonly SessionArchiveCleanupRule[];
@@ -419,8 +402,6 @@ export async function cleanupArchivedSessionTranscripts(opts: {
             );
           }
         }
-        // An archive name carries exactly one `.{reason}.{timestamp}` suffix,
-        // so the first matching rule owns the entry.
         break;
       }
     }
