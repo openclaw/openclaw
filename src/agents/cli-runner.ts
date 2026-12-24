@@ -57,7 +57,7 @@ import {
   attachCliMessagingDeliveryEvidence,
   getCliMessagingDeliveryEvidence,
 } from "./cli-runner/delivery-evidence.js";
-import { resolveCliChildEnv } from "./cli-runner/execution-env.js";
+import { resolvePreparedChildEnv } from "./cli-runner/execution-env.js";
 import {
   createCliFailoverError,
   readCliStreamRefusalOutput,
@@ -671,7 +671,7 @@ async function runPreparedCliAgentOwned(
           context.backendResolved.pluginId === "anthropic" &&
           context.backendResolved.id === "claude-cli"
         ) {
-          const { env } = resolveCliChildEnv(context.preparedBackend);
+          const env = resolvePreparedChildEnv(params, context.preparedBackend);
           childUsage = await readClaudeChildUsage(output.childRuns, {
             workspaceDir: context.cwd ?? context.workspaceDir,
             homeDir: env.HOME,

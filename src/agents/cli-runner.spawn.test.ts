@@ -4,7 +4,7 @@ import path from "node:path";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   markMcpLoopbackToolCallFinished,
@@ -25,6 +25,7 @@ import {
 import type { CliBackendLiveSessionHandle } from "../plugins/cli-backend.types.js";
 import type { getProcessSupervisor } from "../process/supervisor/index.js";
 import type { RunExit } from "../process/supervisor/types.js";
+import { getActiveSkillEnvOverlay } from "../skills/runtime/env-overrides.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import * as execApprovalRequests from "./bash-tools.exec-approval-request.js";
@@ -41,6 +42,7 @@ import {
 } from "./cli-runner.test-helpers.js";
 import {
   createCliLiveSessionCapability,
+  finishCliLiveSessionTurn,
   prepareCliLiveSessionStart,
 } from "./cli-runner/cli-live-session-registry.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./cli-runner/execute.js";
@@ -1092,6 +1094,86 @@ describe("runCliAgent spawn path", () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("keeps a queued turn's skill values out of another CLI child", async ({ onTestFinished }) => {
+    const key = "CLI_FIXTURE_DISPLAY_MODE";
+    vi.stubEnv(key, undefined);
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const waiting = createDeferred();
+    const handles: CliBackendLiveSessionHandle[] = [];
+    onTestFinished(() => {
+      for (const handle of handles) {
+        handle.close("abort");
+      }
+    });
+    for (let index = 0; index < 16; index++) {
+      const context = buildPreparedCliRunContext({ sessionId: `busy-${index}` });
+      const signal = new AbortController().signal;
+      await prepareCliLiveSessionStart(context, signal);
+      const capability = createCliLiveSessionCapability({
+        context,
+        argv: ["claude"],
+        env: {},
+        beginCapture: () => {},
+        abortSignal: signal,
+      });
+      const handle: CliBackendLiveSessionHandle = {
+        generation: `busy-${index}`,
+        fingerprint: capability.fingerprint,
+        isIdle: () => {
+          waiting.resolve();
+          return false;
+        },
+        close: () => capability.remove(handle),
+        waitForExit: async () => {},
+      };
+      capability.register(handle);
+      finishCliLiveSessionTurn(signal);
+      handles.push(handle);
+    }
+    const turn = (mode: string) =>
+      buildPreparedCliRunContext({
+        sessionId: mode,
+        runId: `env-${mode}`,
+        timeoutMs: 10_000,
+        config: { skills: { entries: { display: { env: { [key]: mode } } } } },
+        skillsSnapshot: { prompt: "", skills: [{ name: "display" }] },
+      });
+    const first = turn("queued");
+    first.preparedBackend.backend.liveSession = "claude-stdio";
+    const controller = new AbortController();
+    first.params.abortSignal = controller.signal;
+    const submitted = vi.fn();
+    first.executionTarget = {
+      kind: "plugin",
+      execute: async function* () {
+        submitted();
+        yield { type: "result", result: "unexpected" };
+      },
+    };
+    const pending = executePreparedCliRun(first).catch((error: unknown) => error);
+    try {
+      await awaitGateBeforeSettlement(
+        waiting.promise,
+        pending,
+        "first turn never waited for a slot",
+      );
+      expect(submitted).not.toHaveBeenCalled();
+      const values: Array<string | undefined> = [];
+      supervisorSpawnMock.mockImplementationOnce(async (input) => {
+        values.push(input.env?.[key]);
+        return createManagedRun({ ...createSuccessfulProcessExit(), stdout: CLAUDE_OK_JSONL });
+      });
+      await executePreparedCliRun(turn("active"));
+      expect(values).toEqual(["active"]);
+      expect(getActiveSkillEnvOverlay()[key]).toBeUndefined();
+      expect(process.env[key]).toBeUndefined();
+    } finally {
+      controller.abort();
+      await pending;
+    }
+    expect(submitted).not.toHaveBeenCalled();
   });
 
   it.for([

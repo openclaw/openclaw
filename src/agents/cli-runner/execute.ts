@@ -12,7 +12,10 @@ import { compareValidSemver } from "../../infra/semver.js";
 import type { ImageContent } from "../../llm/types.js";
 import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
-import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
+import {
+  applySkillEnvOverridesFromSnapshot,
+  withIsolatedSkillEnv,
+} from "../../skills/runtime/env-overrides.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import {
   readRunOperatorAuthority,
@@ -841,7 +844,7 @@ export async function executePreparedCliRun(
           if (openingFork || sentImages) {
             openingCliForks.set(run, { opening: openingFork, sentImages });
           }
-          return await executeAttempt(systemPromptArg);
+          return await withIsolatedSkillEnv(() => executeAttempt(systemPromptArg));
         };
         const consumer = context.pluginExecutionConsumer;
         return consumer ? consumer.run(runQueuedAttempt) : runQueuedAttempt();

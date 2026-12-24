@@ -46,6 +46,7 @@ type CliLiveSessionRecord = {
   cleanup?: () => Promise<void>;
   cleanupPromise?: Promise<void>;
   slowRetirement?: boolean;
+  retiringLaunch?: boolean;
   checkingExit?: boolean;
   capture?: {
     token: string;
@@ -65,6 +66,7 @@ let exitRecheckUntil = 0;
 const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
 
 let unconfirmedStartups = 0;
+let retiringLaunches = 0;
 const starting = new Set<AbortSignal>();
 const launching = new Set<AbortSignal>();
 let admissionRecheck: NodeJS.Timeout | undefined;
@@ -153,7 +155,7 @@ function tryReserveSlot(
         CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
       );
     }
-    if (extra && free - launching.size * BYTES_PER_LIVE_SESSION < required) {
+    if (extra && free - (launching.size + retiringLaunches) * BYTES_PER_LIVE_SESSION < required) {
       return "memory";
     }
   }
@@ -472,7 +474,15 @@ export async function restartCliLiveSession(
   signal?.throwIfAborted();
 }
 
+function confirmProcessExit(record: CliLiveSessionRecord): void {
+  if (record.retiringLaunch) {
+    record.retiringLaunch = false;
+    retiringLaunches--;
+  }
+}
+
 async function releaseDetachedExit(record: CliLiveSessionRecord): Promise<void> {
+  confirmProcessExit(record);
   retiringSessionHandles.delete(record.handle);
   const cleanup = Promise.resolve().then(() => record.cleanup?.());
   pendingExitCleanups.add(cleanup);
@@ -541,6 +551,7 @@ function settleRetirement(key: string, record: CliLiveSessionRecord): Promise<vo
   record.cleanupPromise = Promise.resolve().then(async () => {
     try {
       await record.handle.waitForExit();
+      confirmProcessExit(record);
     } catch (error) {
       retiringSessions.delete(key);
       detachUnconfirmedExit(record, error);
@@ -914,7 +925,10 @@ export function createCliLiveSessionCapability(params: {
       }
       record.capture?.revoke();
       liveSessions.delete(ownerKey);
-      launching.delete(params.abortSignal);
+      if (launching.delete(params.abortSignal)) {
+        record.retiringLaunch = true;
+        retiringLaunches++;
+      }
       retiringSessionHandles.add(handle);
       retiringSessions.set(ownerKey, record);
       void settleRetirement(ownerKey, record);

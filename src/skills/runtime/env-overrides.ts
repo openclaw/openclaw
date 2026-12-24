@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { sanitizeEnvVars, validateEnvVarValue } from "../../agents/sandbox/sanitize-env-vars.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeResolvedSecretInputString } from "../../config/types.secrets.js";
@@ -8,6 +9,7 @@ import {
 } from "../../infra/host-env-security.js";
 import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { runWithAsyncStore } from "../../shared/async-store.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { isSkillSecretOwnerUnavailable, resolveSkillConfig } from "../loading/config.js";
 import { resolveSkillRuntimeConfig } from "../loading/runtime-config.js";
@@ -22,7 +24,16 @@ type ActiveSkillEnvEntry = {
   count: number;
 };
 
-const activeSkillEnvEntries = new Map<string, ActiveSkillEnvEntry>();
+const sharedSkillEnvEntries = new Map<string, ActiveSkillEnvEntry>();
+const skillEnvScope = new AsyncLocalStorage<typeof sharedSkillEnvEntries>();
+
+export function withIsolatedSkillEnv<T>(run: () => T): T {
+  return runWithAsyncStore(skillEnvScope, new Map(), run);
+}
+
+function activeSkillEnvEntries() {
+  return skillEnvScope.getStore() ?? sharedSkillEnvEntries;
+}
 
 function resolveActiveSkillEnvEntryKey(key: string): string {
   return process.platform === "win32" ? key.toUpperCase() : key;
@@ -34,13 +45,13 @@ function hasHostSkillEnvValue(key: string): boolean {
 
 function hasExternallyManagedSkillEnvValue(key: string): boolean {
   return (
-    hasHostSkillEnvValue(key) && !activeSkillEnvEntries.has(resolveActiveSkillEnvEntryKey(key))
+    hasHostSkillEnvValue(key) && !activeSkillEnvEntries().has(resolveActiveSkillEnvEntryKey(key))
   );
 }
 
 export function getActiveSkillEnvOverlay(): Record<string, string> {
   const overlay: Record<string, string> = Object.create(null);
-  for (const active of activeSkillEnvEntries.values()) {
+  for (const active of activeSkillEnvEntries().values()) {
     overlay[active.key] = active.value;
   }
   return overlay;
@@ -48,7 +59,8 @@ export function getActiveSkillEnvOverlay(): Record<string, string> {
 
 function acquireActiveSkillEnvKey(key: string, value: string): boolean {
   const entryKey = resolveActiveSkillEnvEntryKey(key);
-  let active = activeSkillEnvEntries.get(entryKey);
+  const entries = activeSkillEnvEntries();
+  let active = entries.get(entryKey);
   if (active) {
     active.count += 1;
   } else {
@@ -56,14 +68,14 @@ function acquireActiveSkillEnvKey(key: string, value: string): boolean {
       return false;
     }
     active = { key, value, count: 1 };
-    activeSkillEnvEntries.set(entryKey, active);
+    entries.set(entryKey, active);
   }
   return true;
 }
 
-function releaseActiveSkillEnvKey(key: string) {
+function releaseActiveSkillEnvKey(entries: typeof sharedSkillEnvEntries, key: string) {
   const entryKey = resolveActiveSkillEnvEntryKey(key);
-  const active = activeSkillEnvEntries.get(entryKey);
+  const active = entries.get(entryKey);
   if (!active) {
     return;
   }
@@ -71,7 +83,7 @@ function releaseActiveSkillEnvKey(key: string) {
   if (active.count > 0) {
     return;
   }
-  activeSkillEnvEntries.delete(entryKey);
+  entries.delete(entryKey);
 }
 
 function isAlwaysBlockedSkillEnvKey(key: string): boolean {
@@ -223,9 +235,10 @@ function applySkillConfigEnvOverrides(params: {
 }
 
 function createEnvReverter(updates: string[]) {
+  const entries = activeSkillEnvEntries();
   return () => {
     for (const update of updates) {
-      releaseActiveSkillEnvKey(update);
+      releaseActiveSkillEnvKey(entries, update);
     }
   };
 }

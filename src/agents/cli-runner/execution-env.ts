@@ -1,6 +1,10 @@
 import { sanitizeHostExecEnv } from "../../infra/host-env-security.js";
 import { mergeProcessEnv } from "../../infra/process-env.js";
-import { getActiveSkillEnvOverlay } from "../../skills/runtime/env-overrides.js";
+import {
+  applySkillEnvOverridesFromSnapshot,
+  getActiveSkillEnvOverlay,
+  withIsolatedSkillEnv,
+} from "../../skills/runtime/env-overrides.js";
 import {
   CLAUDE_SELECTED_AUTH_ENV_KEYS,
   CLI_BACKEND_PRESERVE_ENV,
@@ -83,4 +87,24 @@ export function resolveCliChildEnv(
   Object.assign(env, overrides);
   delete env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST;
   return { env, selectedClaudeClearEnv };
+}
+
+export function resolvePreparedChildEnv(
+  params: PreparedCliRunContext["params"],
+  preparedBackend: ChildEnvBackend,
+): Record<string, string> {
+  return withIsolatedSkillEnv(() => {
+    const restoreSkillEnv =
+      params.skillsSnapshot && !params.controlOperation
+        ? applySkillEnvOverridesFromSnapshot({
+            snapshot: params.skillsSnapshot,
+            config: params.config,
+          })
+        : undefined;
+    try {
+      return resolveCliChildEnv(preparedBackend).env;
+    } finally {
+      restoreSkillEnv?.();
+    }
+  });
 }

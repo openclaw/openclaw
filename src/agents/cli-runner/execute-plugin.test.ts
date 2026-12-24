@@ -440,6 +440,61 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  it.each(["delayed", "rechecked"] as const)(
+    "retains startup memory after Stop until %s exit confirmation",
+    async (outcome) => {
+      vi.useFakeTimers();
+      setCapacity(64, 16);
+      const { context: owner } = await createExecution();
+      await fillLiveSessions(owner);
+      hostMemory.availableBytes.mockReturnValue(3 * 1024 ** 3);
+      const { context } = await createExecution();
+      const controller = new AbortController();
+      const signal = controller.signal;
+      await prepareCliLiveSessionStart(context, signal);
+      const capability = createCliLiveSessionCapability({
+        context,
+        argv: ["claude"],
+        env: {},
+        beginCapture: () => {},
+        abortSignal: signal,
+      });
+      const exited = createDeferred();
+      const waitForExit = vi.fn(() => exited.promise);
+      if (outcome === "rechecked") {
+        waitForExit.mockRejectedValueOnce(new Error("exit not confirmed"));
+      }
+      const handle: CliBackendLiveSessionHandle = {
+        generation: "starting",
+        fingerprint: capability.fingerprint,
+        isIdle: () => false,
+        close: () => capability.remove(handle),
+        waitForExit,
+      };
+      capability.register(handle);
+      capability.activate(handle);
+      const { context: other } = await createExecution();
+      other.params.trigger = "user";
+      other.params.sessionId = "second-extra";
+      const launched = vi.fn();
+      const pending = runTurn(other, launched, { liveSession: true });
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(launched).not.toHaveBeenCalled();
+        controller.abort();
+        handle.close("abort");
+        finishCliLiveSessionTurn(signal);
+        await vi.advanceTimersByTimeAsync(1_100);
+        expect(launched).not.toHaveBeenCalled();
+      } finally {
+        exited.resolve();
+        await vi.advanceTimersByTimeAsync(1);
+        await pending;
+      }
+      expect(launched).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each(["ready", "cancel"] as const)(
     "bounds additional concurrent starts until the first is %s",
     async (outcome) => {
