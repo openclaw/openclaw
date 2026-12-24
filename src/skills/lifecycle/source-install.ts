@@ -50,18 +50,22 @@ type InstalledSkillSource = {
   git?: SkillSourceOrigin["git"];
 };
 
-function keepsOriginalSkillName(params: {
+function resolveChosenSkillName(params: {
   workspaceDir: string;
   slug: string;
+  explicit: boolean;
   originalName: string | undefined;
   config?: OpenClawConfig;
-}): boolean {
+}): string | undefined {
   const targetDir = resolveWorkspaceSkillInstallDir(params.workspaceDir, params.slug);
   const installed = readSkillSourceInstall(targetDir);
-  if (!params.originalName || installed?.slug !== params.slug || installed.name) {
-    return false;
+  if (!params.explicit) {
+    return installed?.name;
   }
-  return !loadSkillRootRecords({
+  if (!params.originalName || installed?.slug !== params.slug || installed.name) {
+    return params.slug;
+  }
+  const clashes = loadSkillRootRecords({
     dir: path.dirname(targetDir),
     source: "openclaw-workspace",
     config: params.config,
@@ -70,6 +74,7 @@ function keepsOriginalSkillName(params: {
     ({ skill }) =>
       skill.name === params.originalName && tryRealpath(skill.baseDir) !== tryRealpath(targetDir),
   );
+  return clashes ? params.slug : undefined;
 }
 
 async function installLocalSkillDir(
@@ -122,16 +127,13 @@ async function installLocalSkillDir(
   if (access && !access.recordSkillSourceInstall) {
     throw new Error("Remote workspace skill source tracking is unavailable");
   }
-  const name =
-    requestedSlug &&
-    !keepsOriginalSkillName({
-      workspaceDir: params.workspaceDir,
-      slug,
-      originalName: normalizeOptionalString(loaded.frontmatter.name),
-      config,
-    })
-      ? requestedSlug
-      : undefined;
+  const name = resolveChosenSkillName({
+    workspaceDir: params.workspaceDir,
+    slug,
+    explicit: requestedSlug !== undefined,
+    originalName: normalizeOptionalString(loaded.frontmatter.name),
+    config,
+  });
   const recordInstall = access?.recordSkillSourceInstall ?? recordSkillSourceInstall;
   const install = await installExtractedSkillRoot({
     workspaceDir: params.workspaceDir,

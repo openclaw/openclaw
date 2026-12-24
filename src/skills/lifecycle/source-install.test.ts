@@ -282,6 +282,15 @@ describe("installSkillFromSource", () => {
     ).resolves.toMatchObject({ name: "sdk-notes" });
   });
 
+  it("keeps the --as name when a later reinstall omits --as", async () => {
+    await writeSkill(sourceDir, { name: "Release Notes", description: "SDK" });
+    const { slug } = await install({ slug: path.basename(sourceDir) });
+
+    await install({ force: true });
+
+    expect(runnableSkill(slug)).toMatchObject({ skillName: slug, description: "SDK" });
+  });
+
   it.each([
     { sibling: false, name: "release-notes" },
     { sibling: true, name: "sdk-notes" },
