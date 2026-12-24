@@ -34,6 +34,7 @@ import {
   hasSessionControllerQueuedWork,
   readSessionControllerAdmissionError,
 } from "../../sessions/session-controller.lifecycle.js";
+import { hasEarlierTurnInput } from "../../sessions/session-controller.mailbox-source.js";
 import {
   hasRpcSourceForController,
   isRpcSourceRegistered,
@@ -461,6 +462,7 @@ export async function admitChatSend(
         const idleForInput =
           (localInput || params.sessionCreate === true || p.requireIdle === true) &&
           replyTargets.expectedActiveReplyOperation === undefined &&
+          !(admittedRunAbort.entry && hasEarlierTurnInput(admittedRunAbort.entry.input)) &&
           resolveProjectedAgentRunProgressState({
             agentId,
             sessionId: admittedSessionId,
