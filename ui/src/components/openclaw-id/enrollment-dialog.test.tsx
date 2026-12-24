@@ -104,6 +104,63 @@ it("never displays request errors or reuses consent after a failed approval", as
   expect(button("Approve device")?.disabled).toBe(true);
 });
 
+it("waits for the new device when the owner approves first, then finishes on its own", async () => {
+  const pending = device();
+  const { request } = open(pending);
+  await shows(pending.code);
+  checkbox()?.click();
+  flush();
+  const approval = Promise.withResolvers<{ ok: boolean }>();
+  request.mockReturnValueOnce(approval.promise);
+  click("Approve device");
+  await shows("Waiting for the new device to confirm the same code");
+  expect(document.body.textContent).not.toContain("Couldn’t confirm approval");
+  expect(button("Refresh")?.disabled).toBe(true);
+  expect(button("Approve device")).toBeUndefined();
+  approval.resolve({ ok: true });
+  await shows("Device approved");
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("asks the owner to approve again when their approval expires before the request", async () => {
+  const pending = device();
+  const { request } = open(pending);
+  await shows(pending.code);
+  checkbox()?.click();
+  flush();
+  request.mockRejectedValueOnce(
+    Object.assign(new Error("private-detail"), { details: { code: "approval_expired" } }),
+  );
+  click("Approve device");
+  await shows("Your approval expired");
+  await shows(pending.code);
+  expect(document.body.textContent).not.toContain("Couldn’t confirm approval");
+  expect(button("Approve device")?.disabled).toBe(true);
+  checkbox()?.click();
+  flush();
+  request.mockResolvedValueOnce({ ok: true });
+  click("Approve device");
+  await shows("Device approved");
+  expect(document.body.textContent).not.toContain("Your approval expired");
+});
+
+it("does not ask to approve again when a different request replaced the expired one", async () => {
+  const pending = device();
+  const { request } = open(pending);
+  await shows(pending.code);
+  checkbox()?.click();
+  flush();
+  const next = { ...device(), operationId: "next", code: "WXYZ-6789" };
+  request.mockRejectedValueOnce(
+    Object.assign(new Error("private-detail"), { details: { code: "approval_expired" } }),
+  );
+  request.mockResolvedValueOnce({ pending: next });
+  click("Approve device");
+  await shows(next.code);
+  expect(document.body.textContent).not.toContain("Your approval expired");
+  expect(button("Approve device")?.disabled).toBe(true);
+});
+
 it("does not offer approval for an expired request", async () => {
   const pending = { ...device(), expiresAtMs: Date.now() - 1 };
   const { request } = open(pending);
@@ -128,4 +185,39 @@ it("retires the dialog and ignores late proof on a replacement connection", asyn
   flush();
   expect(document.body.textContent).not.toContain(pending.code);
   expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
+});
+
+it("names the member account and never describes a member request as owner access", async () => {
+  const pending = { ...device(), role: "member", accountId: "member-a" };
+  const { request } = open(pending);
+  await shows("Member access · member-a");
+  expect(document.body.textContent).not.toContain("Owner access");
+  expect(button("Approve device")?.disabled).toBe(true);
+  checkbox()?.click();
+  flush();
+  request.mockResolvedValueOnce({ ok: true });
+  click("Approve device");
+  await shows("Device approved");
+  expect(request).toHaveBeenLastCalledWith("openclawId.enrollment.approve", {
+    operationId: pending.operationId,
+    code: pending.code,
+  });
+});
+
+it("denies the exact pending device without confirming a code match", async () => {
+  const pending = device();
+  const { request, result } = open(pending);
+  await shows(pending.code);
+  expect(checkbox()?.checked).toBe(false);
+  request.mockResolvedValueOnce({ ok: true });
+  click("Deny device");
+  expect(request).toHaveBeenLastCalledWith("openclawId.enrollment.approve", {
+    operationId: pending.operationId,
+    code: pending.code,
+    deny: true,
+  });
+  await shows("Device request denied.");
+  expect(button("Approve device")).toBeUndefined();
+  click("Close");
+  await result;
 });

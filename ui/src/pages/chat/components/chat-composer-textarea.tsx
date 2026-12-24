@@ -158,6 +158,7 @@ export function renderComposerTextarea(
         rows="1"
       />
       <ComposerPluginPromptSlot
+        input={() => element}
         text={context().visibleDraft}
         mentions={composer.mentions}
         disabled={Boolean(context().dictation?.active || context().predictionText)}

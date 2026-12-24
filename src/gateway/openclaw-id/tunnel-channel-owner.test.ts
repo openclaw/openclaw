@@ -1,6 +1,10 @@
 import { expect, it, vi } from "vitest";
 import { createTunnelChannelOwner } from "./tunnel-channel-owner.js";
-import { isOpenClawIdTunnelPrincipalCurrent } from "./tunnel-principal.js";
+import {
+  isOpenClawIdTunnelPrincipalCurrent,
+  recordOpenClawIdTunnelActivity,
+  setOpenClawIdTunnelActivityRecorder,
+} from "./tunnel-principal.js";
 const clientKey = `iroh:${"ab".repeat(32)}` as const;
 const hello = () => ({
   type: "channel-hello" as const,
@@ -47,7 +51,17 @@ it("publishes the verified grant only for its live channel and discards it on lo
   expect(isOpenClawIdTunnelPrincipalCurrent(structuredClone(admitted!))).toBe(false);
   expect(channels.resolve(2, clientKey)).toBeUndefined();
   expect(channels.resolve(1, start.serverKey)).toBeUndefined();
-  active = false;
+  const record = vi.fn();
+  setOpenClawIdTunnelActivityRecorder(record);
+  try {
+    recordOpenClawIdTunnelActivity(admitted!);
+    recordOpenClawIdTunnelActivity(structuredClone(admitted!));
+    active = false;
+    recordOpenClawIdTunnelActivity(admitted!);
+    expect(record).toHaveBeenCalledExactlyOnceWith(clientKey);
+  } finally {
+    setOpenClawIdTunnelActivityRecorder(undefined);
+  }
   expect(isOpenClawIdTunnelPrincipalCurrent(admitted!)).toBe(false);
   expect(channels.resolve(1, clientKey)).toBeUndefined();
   active = true;

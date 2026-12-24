@@ -2,10 +2,12 @@ import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { logError } from "../../logger.js";
+import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
 import { formatDetailedPluginHealth } from "../../status/status-plugin-health.js";
 import { buildStatusReplyParts } from "../../status/status-text.js";
 import type { BuildStatusTextParams } from "../../status/status-text.types.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
+import type { MsgContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
 import { requireCommandFlagEnabled } from "./command-gates.js";
 import type { CommandContext } from "./commands-types.js";
@@ -13,6 +15,7 @@ export { buildStatusText } from "../../status/status-text.js";
 
 type BuildStatusReplyParams = Omit<BuildStatusTextParams, "statusChannel" | "model"> & {
   command: CommandContext;
+  ctx?: Pick<MsgContext, "InputProvenance" | "InternalTurnSource">;
   model: string | undefined;
 };
 
@@ -41,6 +44,12 @@ export async function buildStatusReply(
       model,
       statusChannel: command.channel,
       statusAccountId: command.accountId,
+      modelSelectionContext:
+        params.ctx &&
+        params.ctx.InternalTurnSource === undefined &&
+        !isHostGeneratedInputProvenance(params.ctx.InputProvenance)
+          ? "chat"
+          : undefined,
     });
     return markStatusReply({ text, presentation, presentationTextMode: "fallback" });
   } catch (error) {

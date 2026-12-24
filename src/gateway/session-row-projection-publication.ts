@@ -3,6 +3,7 @@ import { rowToRecord } from "../agents/worktrees/registry-read.kernel.js";
 import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import { readPreparedSessionEntryChange } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import { projectSessionEntryPredicateChange } from "../config/sessions/session-accessor.sqlite-sharing-acquisition.js";
+import { projectSessionRowEntry } from "../config/sessions/session-entry-snapshot-values.js";
 import {
   pluginStatePublication,
   pluginStateReadDependenciesAffected,
@@ -139,7 +140,7 @@ export function createSessionRowPublication(owner: {
     }
     const previousFacts = row.retainedDatabaseFacts ?? row.pendingDatabaseFacts;
     const committed = prepared?.projection;
-    const entry = prepared?.entry;
+    const entry = prepared?.entry && projectSessionRowEntry(prepared.entry);
     const sameSession =
       entry &&
       previousFacts?.entry.sessionId === entry.sessionId &&
@@ -278,14 +279,14 @@ export function createSessionRowPublication(owner: {
     if (row.entry && change.scope !== "session-entry") {
       owner.placement.invalidate(row.entry.sessionId);
     }
-    if (prepared?.entry) {
+    if (prepared && entry) {
       acquirePublishedEntry(
         {
           ...row,
           publishedSource: prepared.source,
           unresolvedDatabaseFacts: undefined,
         },
-        prepared.entry,
+        entry,
         databaseFacts,
       );
       return;

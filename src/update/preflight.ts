@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { satisfies } from "semver";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import {
   captureTargetDatabaseSchemaContext,
   checkTargetDatabaseSchemasForContexts,
@@ -17,6 +18,7 @@ import { resolveServiceAccountName } from "../daemon/systemd-service-account-com
 import { readSystemdServiceCommandLocation } from "../daemon/systemd-service-files.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import type { NodeNpm } from "../infra/node-npm.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
@@ -56,15 +58,12 @@ export async function checkNodeEngine(
     : `The new release requires Node ${engine ?? "(unavailable)"}; the service uses ${version || node}. Upgrade the service's Node and retry.`;
 }
 
-export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutMs: number) {
-  const command = [npm, "--version"];
+export async function checkNodeNpm(npm: NodeNpm, env: NodeJS.ProcessEnv, timeoutMs: number) {
+  const argv = [npm.command, "--version"];
   let detail: string;
   try {
-    const result = await runCommandWithTimeout(command, {
-      baseEnv: { ...env, PATH: `${path.dirname(npm)}${path.delimiter}${env.PATH ?? ""}` },
-      timeoutMs,
-      killProcessTree: true,
-    });
+    const baseEnv = withNodeRuntimePath(env, npm.node);
+    const result = await runCommandWithTimeout(argv, { baseEnv, timeoutMs, killProcessTree: true });
     if (result.code === 0) {
       return null;
     }
@@ -73,8 +72,8 @@ export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutM
     detail = formatErrorMessage(error);
   }
   return {
-    message: `The updater could not run npm at ${npm}. Install npm alongside the Node.js used by the Gateway, then retry.`,
-    detail: `${command.join(" ")}: ${detail}`,
+    message: `The updater could not run npm at ${npm.command}. Install npm alongside the Node.js used by the Gateway or on the PATH this update runs with, then retry.`,
+    detail: `${argv.join(" ")}: ${detail}`,
   };
 }
 
@@ -103,6 +102,7 @@ export async function preflight(params: {
   prefix: string;
   node?: string;
   env?: NodeJS.ProcessEnv;
+  onStep?: (status: "in_progress" | "completed" | "failed", detail?: string) => Promise<void>;
   statfs?: (file: string) => Promise<{ bavail: number | bigint; bsize: number | bigint }>;
 }): Promise<PreflightResult> {
   const env = params.env ?? process.env;
@@ -179,19 +179,28 @@ export async function preflight(params: {
         return refuse(reason, mismatch);
       }
     }
-    if (params.target.schemaVersions) {
+    const versions = params.target.schemaVersions;
+    if (versions) {
       reason = "database-schema-preflight";
-      const schemas = await checkTargetDatabaseSchemasForContexts(params.target.schemaVersions, [
-        await withArtifactPreservingStateReads(() =>
-          captureTargetDatabaseSchemaContext(env, {
-            validateConfigForAdmission: (config) =>
-              projectLegacyConfigForUpdateAdmission(config, env, false),
-          }),
-        ),
-      ]);
+      await params.onStep?.("in_progress");
+      let checked = 0;
+      const progress = async (total: number) => {
+        if (++checked % Math.ceil(total / 10) === 0) {
+          await params.onStep?.("in_progress", `${checked} checked`);
+        }
+      };
+      const context = await withArtifactPreservingStateReads(() =>
+        captureTargetDatabaseSchemaContext(env, {
+          validateConfigForAdmission: (config) =>
+            projectLegacyConfigForUpdateAdmission(config, env, false),
+        }),
+      );
+      const schemas = await checkTargetDatabaseSchemasForContexts(versions, [context], progress);
       if (hasSchemaRefusal(schemas)) {
+        await params.onStep?.("failed");
         return refuse(reason, formatSchemaRefusalLines(schemas).join("\n"));
       }
+      await params.onStep?.("completed", checked ? `${checked} checked` : undefined);
     }
     reason = "disk-space-unavailable";
     const stat = await (params.statfs ?? fs.statfs)(ancestor);

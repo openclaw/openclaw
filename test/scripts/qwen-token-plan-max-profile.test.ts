@@ -9,6 +9,10 @@ import {
   registerProviderPlugin,
   requireRegisteredProvider,
 } from "../../src/test-utils/plugin-registration.js";
+import {
+  expectedProfileThinking,
+  expectedThinking,
+} from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const provider = "qwen-token-plan";
@@ -103,23 +107,16 @@ it("keeps the registered Token Plan Max offer and accepts a profile request", as
     "https://example.test/v1",
     undefined,
   ]) {
-    expect(select({ ...alias, baseUrl })).toStrictEqual({
-      requestedLevel: "medium",
-      level: "medium",
-      supported: true,
-      requestedProfileDefault: true,
-    });
+    expect(select({ ...alias, baseUrl })).toStrictEqual(
+      expectedProfileThinking("medium", "medium", true),
+    );
   }
   expect(select(row)).toStrictEqual(fallback);
   expect(select({ ...alias, api: "anthropic-messages" })).toStrictEqual(fallback);
-  expect(select({ ...alias, configuredReasoning: false })).toStrictEqual({
-    requestedLevel: "off",
-    level: "off",
-    supported: true,
-  });
-  expect(select({ ...alias, compat: { defaultThinkingLevel: "low" } })).toStrictEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-  });
+  expect(select({ ...alias, configuredReasoning: false })).toStrictEqual(
+    expectedThinking("off", "off", true),
+  );
+  expect(select({ ...alias, compat: { defaultThinkingLevel: "low" } })).toStrictEqual(
+    expectedThinking("low", "low", true),
+  );
 });

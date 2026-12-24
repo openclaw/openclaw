@@ -2,8 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import { resolveUserPath } from "openclaw/plugin-sdk/path-existence-runtime";
 import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
-import { resolveStateDir, resolveUserPath } from "openclaw/plugin-sdk/state-paths";
+import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import {
   asBoolean,
   asOptionalRecord as readRecord,

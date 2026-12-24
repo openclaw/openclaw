@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isProxy } from "node:util/types";
 import type { ModelDecisionCapabilities } from "@openclaw/model-catalog-core/model-catalog-types";
+import { supportsDecisionStateType } from "../../decisions/capabilities.js";
 import { decisionBatchV1ToV2 } from "../../decisions/compatibility.js";
 import type { DecisionOutcomeV2 } from "../../decisions/host-outcomes.js";
 import { validateDecisionBatchV2 } from "../../decisions/input-validation.js";
@@ -35,7 +36,7 @@ export function parseDecisionEvaluateInput(value: unknown): DecisionBatchV2 | nu
     return validateDecisionBatchV2(batch) ? batch : null;
   } catch {
     throw new Error(
-      "Invalid decision_evaluate input: provide state and a nonempty questions map. Use contractVersion 2 with tagged state for image, box, sort, or tags; no evidence was sent.",
+      "Invalid decision_evaluate input: provide state and a nonempty questions map. Use contractVersion 2 with tagged state for media, box, sort, or tags; no evidence was sent.",
     );
   }
 }
@@ -60,6 +61,12 @@ function canonicalize(value: unknown): unknown {
 }
 
 export function capabilityGuidance(capabilities: ModelDecisionCapabilities): string {
+  const inputs = [
+    ...capabilities.input,
+    ...(["audio", "video", "document"] as const).filter((type) =>
+      supportsDecisionStateType(capabilities, type),
+    ),
+  ];
   const questionTypes = (["boolean", "choice", "score", "sort", "tags", "box"] as const).filter(
     (kind) => capabilities.questions?.[kind],
   );
@@ -104,7 +111,7 @@ export function capabilityGuidance(capabilities: ModelDecisionCapabilities): str
       : questionTypes.length
         ? `The selected provider supports ${questionTypes.join(", ")} questions.`
         : "The selected model declares no supported question types.";
-  return `${supported} Supported input modalities: ${capabilities.input.join(", ")}.${limits.length ? ` Limits: ${limits.join(", ")}.` : ""}${boolean}${confidence}`;
+  return `${supported} Supported input modalities: ${inputs.join(", ")}.${limits.length ? ` Limits: ${limits.join(", ")}.` : ""}${boolean}${confidence}`;
 }
 
 const unavailableGuidance: Record<
@@ -124,7 +131,7 @@ const unavailableGuidance: Record<
   transport:
     "The selected provider could not be reached. Check its service or endpoint before trying again.",
   "unsupported-input":
-    "Shorten the state or rubric, reduce question counts, and check the selected model's declared limits. Host bounds are 256 questions for legacy input or 400 with contractVersion 2, 1 MiB of JSON, 20000 JSON nodes, and depth 32. No evidence was truncated or sent on a host-bound rejection.",
+    "Shorten the state or rubric, reduce question counts, and check the selected model's declared limits. Host bounds are 256 questions for legacy input or 400 with contractVersion 2, 1 MiB of JSON, 4 MiB of decoded inline media, 20000 JSON nodes, and depth 32. No evidence was truncated or sent on a host-bound rejection.",
   "invalid-response":
     "The selected provider returned an invalid result. No answers were accepted; ask the operator to check its adapter or service.",
   retiring:

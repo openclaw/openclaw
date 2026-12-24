@@ -2,6 +2,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { sessionChanges } from "../../../sessions/session-row-changes.js";
 import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agent-run-terminal-outcome.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lifecycle.js";
 import * as publication from "./subagent-registry-publication.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -13,6 +14,7 @@ const subscribe = (...args: Parameters<typeof publication.subscribeSubagentRunCh
 it.each(["memory", "persistence", "projection failure"] as const)(
   "publishes projections before session and persistence observers: %s",
   (source) => {
+    using warnings = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
     const order: string[] = [];
     const revision = publication.getSubagentRegistryPublicationRevision();
     const event = { runIds: ["run"], sessionKeys: ["child", undefined, "child"] };
@@ -20,11 +22,12 @@ it.each(["memory", "persistence", "projection failure"] as const)(
     subscribe("projection", (published) => {
       expect(published).toEqual(event);
       expect(publication.getSubagentRegistryPublicationRevision()).toBe(revision + 1);
+      order.push("projection");
       if (source === "projection failure") {
         throw failure;
       }
-      order.push("projection");
     });
+    subscribe("projection", () => order.push("next projection"));
     const session = vi.fn(() => order.push("session"));
     onTestFinished(sessionChanges.subscribe(session));
     const persisted = vi.fn<Parameters<typeof publication.subscribeSubagentRunChanges>[1]>(
@@ -43,21 +46,31 @@ it.each(["memory", "persistence", "projection failure"] as const)(
         event.runIds,
         source === "memory" ? "memory" : "persistence",
       );
-    if (source === "projection failure") {
-      expect(publish).toThrow(failure);
-      expect([session.mock.calls, persisted.mock.calls]).toEqual([[], []]);
-      return;
-    }
     expect(publish).not.toThrow();
     expect(session).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ sessionKey: "child" }),
     );
     expect(order).toEqual(
       source === "memory"
-        ? ["projection", "session"]
-        : ["projection", "session", "persistence", "last"],
+        ? ["projection", "next projection", "session"]
+        : ["projection", "next projection", "session", "persistence", "last"],
     );
     expect(persisted).toHaveBeenCalledTimes(source === "memory" ? 0 : 1);
+    expect(warnings).toHaveBeenCalledTimes(
+      source === "memory" ? 0 : source === "persistence" ? 1 : 2,
+    );
+    if (source === "projection failure") {
+      expect(warnings).toHaveBeenCalledWith(
+        "Subagent registry notification failed",
+        expect.objectContaining({ message: failure.message }),
+      );
+    }
+    if (source !== "memory") {
+      expect(warnings).toHaveBeenCalledWith(
+        "Subagent registry notification failed",
+        expect.objectContaining({ message: "observer failed" }),
+      );
+    }
   },
 );
 

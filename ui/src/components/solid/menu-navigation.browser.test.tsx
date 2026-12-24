@@ -1,6 +1,6 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { createSignal, flush, Show } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import {
   item,
@@ -11,6 +11,7 @@ import {
   surface,
   trigger,
 } from "../../test-helpers/solid-menu.tsx";
+import { findMenuSearch } from "../menu-shortcuts.ts";
 import { MultiSelect } from "../multi-select.tsx";
 import {
   keyFocus as press,
@@ -98,6 +99,48 @@ describe("Solid menu navigation", () => {
     expect(openSurfaces()).toEqual([]);
   });
 
+  it("refuses admission for an off-panel control until it moves back", () => {
+    const view = mountControls((controls) => ({
+      items: [],
+      children: <input ref={controls.ref()} data-search />,
+    }));
+    const panel = surface();
+    const input = view.getByRole("textbox", { hidden: true });
+    panel.after(input);
+    expect(view.handle.open()).toBe(false);
+    panel.append(input);
+    expect(view.handle.open()).toBe(true);
+  });
+
+  it("orders only focus and search candidates after controls move", async () => {
+    const view = mountControls((controls) => ({
+      children: (
+        <>
+          <input ref={controls.ref()} aria-label="First" data-initial-focus data-search />
+          <input ref={controls.ref()} aria-label="Second" data-initial-focus data-search />
+        </>
+      ),
+      items: ["Alpha", "Beta", "Gamma"].map((label) => ({ id: label, label })),
+    }));
+    await openMenu();
+    const first = view.getByRole("textbox", { name: "First" });
+    const second = view.getByRole("textbox", { name: "Second" });
+    expect(document.activeElement).toBe(first);
+    using contains = vi.spyOn(surface(), "contains");
+    expect(findMenuSearch(surface())).toBe(first);
+    expect(contains).not.toHaveBeenCalledWith(item("Gamma"));
+    first.before(second);
+    using compare = vi.spyOn(item("Gamma"), "compareDocumentPosition");
+    view.handle.focusFirst();
+    expect(document.activeElement).toBe(second);
+    expect(findMenuSearch(surface())).toBe(second);
+    second.setAttribute("readonly", "");
+    expect(findMenuSearch(surface())).toBeUndefined();
+    second.removeAttribute("data-search");
+    expect(findMenuSearch(surface())).toBe(first);
+    expect(compare).not.toHaveBeenCalled();
+  });
+
   it("navigates from search through grouped compound rows and custom controls", async () => {
     const selected: string[] = [];
     let pins = 0;
@@ -164,6 +207,13 @@ describe("Solid menu navigation", () => {
     expect(document.activeElement).toBe(alpha);
     const search = surface().querySelector<HTMLInputElement>("input")!;
     search.focus();
+    await vi.dynamicImportSettled();
+    const beta = item("Beta refreshed");
+    using closest = vi.spyOn(footer, "closest");
+    await userEvent.hover(beta);
+    await expect.poll(() => beta.hasAttribute("data-highlighted")).toBe(true);
+    expect(document.activeElement).toBe(search);
+    expect(closest).not.toHaveBeenCalled();
     await press("{ArrowDown}", alpha);
     await tabTo(surface().querySelector("[data-form-control]")!);
     await tabTo(alpha, true);
@@ -615,6 +665,42 @@ function coldKey(target: Element, value: string) {
   target.dispatchEvent(event);
   return event;
 }
+
+it("skips containment checks for owned rows", () => {
+  const { handle, panel } = mountColdMenu();
+  expect(handle.open()).toBe(true);
+  using contains = vi.spyOn(panel, "contains");
+  expect(findMenuSearch(panel)).toBeUndefined();
+  expect(contains).not.toHaveBeenCalledWith(item("Gamma"));
+});
+
+it("skips search row scans for modifiers and ArrowDown from a cold menu row", () => {
+  const { handle } = mountColdMenu();
+  expect(handle.open()).toBe(true);
+  const alpha = item("Alpha");
+  alpha.focus();
+  using closest = vi.spyOn(item("Gamma"), "closest");
+  expect(coldKey(alpha, "Shift").defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(alpha);
+  expect(coldKey(alpha, "ArrowDown").defaultPrevented).toBe(true);
+  expect(closest).not.toHaveBeenCalled();
+});
+
+it("keeps ArrowDown in menu search when there is no result to focus", () => {
+  const view = mountControls((controls) => ({
+    items: [{ kind: "content", id: "search", content: <input ref={controls.ref()} data-search /> }],
+  }));
+  expect(view.handle.open()).toBe(true);
+  const search = view.getByRole("textbox");
+  search.focus();
+  const bubble = vi.fn();
+  // Solid delegates keydown at the document, after native container listeners.
+  window.addEventListener("keydown", bubble);
+  onTestFinished(() => window.removeEventListener("keydown", bubble));
+  expect(coldKey(search, "ArrowDown").defaultPrevented).toBe(true);
+  expect(bubble).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(search);
+});
 
 it("defers cold button pointer focus until click without suppressing context menus", () => {
   const { handle, button } = mountColdMenu();

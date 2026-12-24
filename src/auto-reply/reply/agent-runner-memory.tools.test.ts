@@ -10,6 +10,8 @@ import {
 import type { AnyAgentTool } from "../../agents/agent-tools.types.js";
 import { resolveOpenClawPluginToolInputs } from "../../agents/openclaw-tools.plugin-context.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
+import { sessionManagerReadInitialContext } from "../../agents/sessions/session-manager-current-turn.js";
+import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/session-manager-view-types.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import {
@@ -306,6 +308,15 @@ describe("provider-owned memory flush", () => {
       const { context } = resolveOpenClawPluginToolInputs({ options: { memoryFlush } });
       expect(context.resolveUserMessageExcerpt?.(retained)).toBe(retained);
       expect(context.resolveUserMessageExcerpt?.(pending)).toBeUndefined();
+      const manager = params.sessionManager;
+      const source = manager?.[sessionManagerReadTranscriptBranch]().find(
+        (item) => item.type === "message" && item.message.role === "user",
+      );
+      if (!manager || source?.type !== "message") {
+        throw new Error("Missing retained flush message");
+      }
+      const initial = await manager[sessionManagerReadInitialContext]();
+      expect(initial.messages.find((item) => item.role === "user")).toBe(source.message);
       expect(params.sessionId).not.toBe(entry.sessionId);
       expect(isInternalSessionEffectsKey(params.sessionKey ?? "")).toBe(true);
       expect(params.memoryFlushWritePath).toBeUndefined();

@@ -76,7 +76,7 @@ function resolveExactNpmPinPackageName(entry: PluginVersionDriftEntry): string |
   return parsed.name;
 }
 
-export function resolvePluginVersionDriftUpdateCommand(
+export function resolvePluginVersionDriftUpdateTarget(
   entry: PluginVersionDriftEntry,
 ): string | undefined {
   if (
@@ -98,11 +98,11 @@ export function resolvePluginVersionDriftUpdateCommand(
     }
     const exactNpmTarget = `${exactNpmPackageName}@${entry.targetResolution.version}`;
     if (parseRegistryNpmSpec(exactNpmTarget)?.selectorKind === "exact-version") {
-      return `openclaw plugins update ${exactNpmTarget}`;
+      return exactNpmTarget;
     }
     return undefined;
   }
-  return `openclaw plugins update ${entry.pluginId}`;
+  return entry.pluginId;
 }
 
 export function resolvePluginVersionDriftRegistryLag(

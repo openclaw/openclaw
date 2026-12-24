@@ -6,6 +6,8 @@ import type {
   DiscoveryCheckpoint,
   DiscoveryRouteCheckpoint,
   IrohEndpointKey,
+  JoinRequest,
+  NodeDescription,
   ResetEvidence,
   ResetRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
@@ -34,6 +36,21 @@ export type GrantDelivery = {
     request?: SetupRequest;
   } | null;
 };
+
+export function pendingInitialSetup(trust: ClientTrust | undefined) {
+  const pending = trust?.delivery?.pending;
+  return trust?.publicBinding &&
+    !trust.pendingReset &&
+    !trust.delivery?.accepted &&
+    pending?.request?.kind === "setup" &&
+    pending.receipt
+    ? {
+        request: pending.request,
+        hostname: trust.publicBinding.hostname,
+        bindingDigest: trust.binding.bindingDigest,
+      }
+    : null;
+}
 
 export type ResetPublication = {
   request: ResetRequest;
@@ -64,7 +81,42 @@ export type PendingReset = {
   publication?: Omit<ResetPublication, "evidence">;
 };
 
+export type V2Node = {
+  nodeId: string;
+  grantId: string;
+  keyId: string;
+  scopeDigest: string;
+  keys: BrowserDeviceKeys;
+  peerKey: ClientRecoveryRequest["peerKey"];
+  description: NodeDescription;
+  enrolledAtMs: number;
+  operationId: string;
+  parentPeerKey?: string;
+};
+export type V2Invite = {
+  inviteId: string;
+  secret: string;
+  label: string;
+  expiresAtMs: number;
+  pending?: {
+    requestedAtMs: number;
+    requestId: string;
+    code: string;
+    request: JoinRequest;
+    email: string | null;
+  };
+} & (
+  | {
+      kind: "member";
+      role: string;
+      audience: { kind: "account_id" | "email"; value: string };
+      profileId?: string;
+      placeholder?: true;
+    }
+  | { kind: "node"; parentPeerKey?: string }
+);
 export type Subject = {
+  member?: { role: string; scopeDigest: string };
   registration: Registration;
   devices: {
     keys: BrowserDeviceKeys;
@@ -72,6 +124,8 @@ export type Subject = {
     scopeDigest: string;
     operationId: string;
     enrolledAtMs: number;
+    label?: string;
+    approvedBy?: string;
   }[];
   pending: ClientRecoveryRequest | null;
 };
@@ -83,6 +137,11 @@ export type ClientTrust = {
   revision: number;
   digest: string;
   subjects: Subject[];
+  nodes?: V2Node[];
+  invites?: V2Invite[];
+  previousGrantDigest?: string;
+  stagedGrantDigest?: string;
+  activity?: Record<string, number>;
   pendingReset?: PendingReset;
   notices: { type: "notify_owners"; event: "kit_used"; ref: string }[];
 };

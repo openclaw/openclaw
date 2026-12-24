@@ -20,6 +20,7 @@ struct MacOpenClawIDOperatorCredential: Sendable {
     /// Releases enrollment-owned resources (such as a trust store) after the route retires.
     let close: @Sendable () async -> Void
     var verifiedChannel: (@Sendable () async throws -> OpenClawIDV2Channel)?
+    var signMembership: DashboardMembershipSigner?
 }
 
 /// One live operator route: the tunnel the primary Gateway connection uses directly, and the
@@ -70,6 +71,7 @@ final class MacOpenClawIDOperatorRoute {
     private var route: (
         enrollmentID: UUID,
         authority: Authority,
+        signMembership: DashboardMembershipSigner?,
         task: Task<(MacOpenClawIDOperatorLive, Resources), Error>)?
     /// Read synchronously by dashboard URL derivation, which runs off the main actor.
     private nonisolated static let published = Mutex<(host: String, live: MacOpenClawIDOperatorLive)?>(nil)
@@ -107,17 +109,37 @@ final class MacOpenClawIDOperatorRoute {
                 try await Self.prepare(
                     enrollment: enrollment, generation: generation, authority: authority, onInvalidated: invalidate)
             }
-            self.route = (enrollment.id, authority, task)
+            self.route = (enrollment.id, authority, nil, task)
         }
         guard let route = self.route else { throw CancellationError() }
         do {
-            let (live, _) = try await route.task.value
+            let (live, resources) = try await route.task.value
             try route.authority.check()
+            self.route?.signMembership = resources.credential.signMembership
             Self.published.withLock { $0 = (enrollment.hostname.lowercased(), live) }
             return live
         } catch {
             if self.route?.authority === route.authority { self.stop() }
             throw error
+        }
+    }
+
+    func requireOwnerToolsRoute(enrollmentID: UUID, generation: UInt64, tunnel: OpenClawIDNodeTunnel) throws {
+        guard let route = self.route, route.enrollmentID == enrollmentID, self.generation == generation,
+              let live = Self.published.withLock({ $0?.live }), live.generation == generation,
+              live.usesBrowserChannel, live.tunnel === tunnel else { throw CancellationError() }
+        try route.authority.check()
+    }
+
+    func membershipSigner(for dashboardURL: URL) -> DashboardMembershipSigner? {
+        guard let authority = self.route?.authority, let live = Self.published.withLock({ $0?.live }),
+              live.usesBrowserChannel, live.dashboardURL == dashboardURL else { return nil }
+        return { [weak self, weak tunnel = live.tunnel] statement in
+            try authority.check()
+            guard let self, let route = self.route, route.authority === authority,
+                  self.enrollment()?.id == route.enrollmentID, tunnel?.isConnected == true,
+                  let sign = route.signMembership else { throw CancellationError() }
+            return try sign(statement)
         }
     }
 
@@ -158,6 +180,21 @@ final class MacOpenClawIDOperatorRoute {
         }
     }
 
+    /// Checks the claw again before a live route redials. When its identity no longer holds, the route
+    /// retires so its endpoint reports why. Before the route is live, `prepare` reports the error itself.
+    nonisolated static func recheck<T: Sendable>(
+        live: borrowing Mutex<Bool>,
+        onInvalidated: @Sendable () -> Void,
+        _ verify: @Sendable () async throws -> T) async throws -> T
+    {
+        do {
+            return try await verify()
+        } catch {
+            if error is OpenClawIDRetirementError, live.withLock({ $0 }) { onInvalidated() }
+            throw error
+        }
+    }
+
     private nonisolated static func prepare(
         enrollment: MacOpenClawIDOperatorEnrollment,
         generation: UInt64,
@@ -174,13 +211,20 @@ final class MacOpenClawIDOperatorRoute {
             try authority.check()
             let endpoint = try await OpenClawIDNodeNativeEndpoint.bind(
                 identity: credential.identity, relayURL: relayURL)
+            let isLive = Mutex(false)
             let tunnel = if let verifiedChannel = credential.verifiedChannel {
-                OpenClawIDNodeTunnel(endpoint: endpoint, verifiedChannel: verifiedChannel, relayURL: relayURL)
+                OpenClawIDNodeTunnel(
+                    endpoint: endpoint,
+                    verifiedChannel: {
+                        try await Self.recheck(live: isLive, onInvalidated: onInvalidated, verifiedChannel)
+                    },
+                    relayURL: relayURL)
             } else {
                 OpenClawIDNodeTunnel(
                     endpoint: endpoint,
                     verifiedServerKey: {
-                        let refreshed = try await credential.verifiedTarget()
+                        let refreshed = try await Self.recheck(
+                            live: isLive, onInvalidated: onInvalidated, credential.verifiedTarget)
                         guard refreshed.relayURL == relayURL else {
                             onInvalidated()
                             throw OpenClawIDNodeTransportError.closed
@@ -213,6 +257,7 @@ final class MacOpenClawIDOperatorRoute {
                     dashboardURL: proxy.baseURL,
                     dashboardCookie: proxy.cookie,
                     tunnel: tunnel)
+                isLive.withLock { $0 = true }
                 return (live, Resources(tunnel: tunnel, proxy: proxy, credential: credential))
             } catch {
                 await tunnel.shutdown()

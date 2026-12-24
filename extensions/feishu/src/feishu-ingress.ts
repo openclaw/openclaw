@@ -436,10 +436,13 @@ export function createFeishuDurableIngress(options: FeishuIngressOptions) {
         value: await options.dispatcher.invoke(data, params),
       };
     }
+    const terminate = socketTerminator;
     try {
       await monitor.admit(rawEnvelope, { facts });
     } catch (error) {
-      socketTerminator?.();
+      if (terminate === socketTerminator) {
+        terminate?.();
+      }
       throw error;
     }
     return { kind: "durable", value: undefined };

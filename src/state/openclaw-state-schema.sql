@@ -820,6 +820,12 @@ CREATE TABLE IF NOT EXISTS web_push_approval_deliveries (
 CREATE INDEX IF NOT EXISTS idx_web_push_approval_deliveries_subscription
   ON web_push_approval_deliveries(subscription_id, approval_id);
 
+CREATE TABLE IF NOT EXISTS web_push_subscription_openclaw_id_grants (
+  subscription_id TEXT NOT NULL PRIMARY KEY
+    REFERENCES web_push_subscriptions(subscription_id) ON DELETE CASCADE,
+  principal_json TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS apns_registrations (
   node_id TEXT NOT NULL PRIMARY KEY,
   transport TEXT NOT NULL,

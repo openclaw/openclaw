@@ -12,8 +12,12 @@ const enGitHubConnections = {
       "Each agent uses its own account if it has one, otherwise the shared agent account, for its commands, its dashboard GitHub data, and Publish PR unless you choose My GitHub. Changes apply to new replies; active replies keep their current account.",
     mine: en.githubConnections.mine,
     system: en.githubConnections.system,
-    personalUse: "Only when you publish a PR with it. Agents never use it.",
-    personalDescription: "Your account when you choose it to publish a PR.",
+    personalUse: "When you choose Publish as me; conversational publishing is optional.",
+    allowConversationalPublishing: "Allow conversational publishing",
+    conversationalPublishingDescription:
+      "Let agents publish PRs as you when you ask in chat, without pressing Publish as me. Off by default.",
+    personalDescription:
+      "Your publishing account. Does not change agent shell credentials or sign-in.",
     systemUse: "Agents without their own account, including their dashboards and Publish PR",
     systemDescription:
       "Used by every agent without its own account for its commands, authenticated dashboard data, and Publish PR unless you choose My GitHub.",
@@ -46,7 +50,7 @@ const enGitHubConnections = {
     continue: "Continue with GitHub",
     usage: "Where these accounts are used",
     usageDescription:
-      "My GitHub is used only when you choose it to publish a PR. You need write access to the session, and work must be finished and accepted. Agent commands, model actions, previews, and cloud devices keep the agent’s account. Connecting My GitHub changes no defaults.",
+      "My GitHub is used when you choose Publish as me. Agents can prepare the title and description; the button publishes them. Enable Allow conversational publishing to publish directly when you ask in chat. You need write access to the session, and work must be finished and accepted. Other agent actions, shell commands, previews, and cloud devices keep the agent’s account. Connecting My GitHub changes no defaults.",
     details: "Account details",
     agentTitle: "GitHub account",
     agentDescription:

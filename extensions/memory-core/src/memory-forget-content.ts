@@ -9,7 +9,9 @@ import {
 } from "./session-import-item.js";
 
 const SESSION_ID_REFERENCE = /\bSession ID:\s*([^;\s]+)/giu;
-const SESSION_PATH_REFERENCE = /(?:\[([^/\s\]]+)\/)?\bsessions\/([^\s\]#)]+)/gu;
+const SESSION_PATH_REFERENCE =
+  /(?:\/|(?<![\w/])(?:\.\.?\/)*(?:([\w.-]+)\/)?)sessions\/([^\s\]#)]+)/gu;
+const WEB_URL = /https?:\/\/(?:\[[\da-f:.]+\])?(?:[^\s<>`[\]]|\[\])+/giu;
 
 export function citesUnselectedSession(
   line: string,
@@ -25,7 +27,14 @@ export function citesUnselectedSession(
   if (!line.includes("sessions/")) {
     return false;
   }
-  for (const [, owner, source] of line.matchAll(SESSION_PATH_REFERENCE)) {
+  for (const [path, owner, source] of line.replace(WEB_URL, " ").matchAll(SESSION_PATH_REFERENCE)) {
+    if (
+      source!.includes("/")
+        ? path.startsWith("/")
+        : !parseUsageCountedSessionIdFromFileName(source!.replace(/\W+$/u, ""))
+    ) {
+      continue;
+    }
     if (
       (owner !== undefined && owner !== agentId) ||
       (source !== matchedSource &&
@@ -44,11 +53,11 @@ export function referencesSession(
 ): boolean {
   const agent = escapeRegExp(agentId);
   const references = new RegExp(
-    `(?:^|[\\s[/:])(?:sessions/${agent}/|${agent}:(?!sessions/))([^\\s\\]#;:/]+)`,
+    `(?:^|[\\s[(:]|\\./)(?:(?:${agent}/)?sessions/${agent}/|${agent}:(?!sessions/))([^\\s\\]#);:/]+)`,
     "gu",
   );
   return (
-    [...value.matchAll(references)].some(([, reference]) =>
+    [...value.replace(WEB_URL, " ").matchAll(references)].some(([, reference]) =>
       sessionIds.has(parseUsageCountedSessionIdFromFileName(reference!) ?? reference!),
     ) ||
     [...value.matchAll(SESSION_ID_REFERENCE)].some(([, sessionId]) => sessionIds.has(sessionId!))

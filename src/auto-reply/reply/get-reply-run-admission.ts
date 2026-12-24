@@ -43,10 +43,9 @@ import {
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
 import {
-  formatThinkingLevels,
   isThinkingLevelSupported,
   normalizeThinkLevel,
-  resolveThinkingSelectionForModel,
+  prepareThinkingPolicy,
 } from "../thinking.js";
 import { removeDirectiveSpan } from "./directive-parsing.js";
 import type { PreparedReplyRunContext } from "./get-reply-run-context.js";
@@ -58,6 +57,7 @@ import {
   routeThreadIdsMatch,
 } from "./get-reply-run-helpers.js";
 import { waitForPreparedReplyQueue } from "./get-reply-run-queue.js";
+import { formatThreadHistoryNote, formatThreadStarterNote } from "./inbound-meta.js";
 import { resolveFallbackThinkingPolicy } from "./model-runtime-normalization.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
@@ -202,9 +202,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     useTranscriptFilteredHistory ? reusedThreadHistory.body : ctx.ThreadHistoryBody,
   );
   const threadContextNote = threadHistoryBody
-    ? `[Thread history - for context]\n${threadHistoryBody}`
+    ? formatThreadHistoryNote(threadHistoryBody)
     : !useTranscriptFilteredHistory && !isNewSession && threadStarterBody
-      ? `[Thread starter - for context]\n${threadStarterBody}`
+      ? formatThreadStarterNote(threadStarterBody)
       : undefined;
   const producerOwnedSelection =
     opts?.internalEventExecution !== undefined &&
@@ -308,26 +308,25 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       );
     }
   }
-  const resolveCurrentThinkingSelection = () =>
-    resolveThinkingSelectionForModel({
+  const resolvePolicy = () =>
+    prepareThinkingPolicy({
       provider,
       model,
-      level: resolvedThinkLevel,
       catalog: thinkingCatalog,
       agentRuntime: thinkingRuntime,
     });
-  let thinkingSelection = resolveCurrentThinkingSelection();
+  let policy = resolvePolicy();
   const shouldHydrateThinkingCatalog =
-    !thinkingSelection.supported ||
+    !policy.supports(resolvedThinkLevel) ||
     (resolvedThinkLevel !== "off" &&
       !hasResolvedThinkingCatalogEntry({ catalog: thinkingCatalog, provider, model }));
   if (shouldHydrateThinkingCatalog) {
     thinkingCatalog = await traceRunPhase("reply.resolve_thinking_catalog", () =>
       modelState.resolveThinkingCatalog({ provider, model }),
     );
-    thinkingSelection = resolveCurrentThinkingSelection();
+    policy = resolvePolicy();
   }
-  if (!thinkingSelection.supported) {
+  if (!policy.supports(resolvedThinkLevel)) {
     const explicitThink =
       (directives.hasThinkDirective && directives.thinkLevel !== undefined) ||
       explicitThinkingLevelOverride !== undefined;
@@ -345,14 +344,10 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
             catalog: thinkingCatalog,
             resolveThinkingCatalog: modelState.resolveThinkingCatalog,
           });
-      if (!fallback || !isThinkingLevelSupported({ ...fallback, level: resolvedThinkLevel })) {
-        const active = fallback ?? {
-          provider,
-          model,
-          catalog: thinkingCatalog,
-          agentRuntime: thinkingRuntime,
-        };
-        const text = `Thinking level "${resolvedThinkLevel}" is not supported for ${active.provider}/${active.model}. Use one of: ${formatThinkingLevels(active.provider, active.model, ", ", active.catalog, active.agentRuntime)}.`;
+      const activePolicy = fallback ? prepareThinkingPolicy(fallback) : policy;
+      if (!activePolicy.supports(resolvedThinkLevel)) {
+        const active = fallback ?? { provider, model };
+        const text = `Thinking level "${resolvedThinkLevel}" is not supported for ${active.provider}/${active.model}. Use one of: ${activePolicy.labels().join(", ")}.`;
         opts?.internalEventExecution?.onFailed?.(text);
         return finishReplyPreparation(typing, () => ({ text }));
       }
@@ -360,7 +355,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   }
 
   if (opts?.normalizeThinkingLevelOverride && explicitThinkingLevelOverride !== undefined) {
-    resolvedThinkLevel = thinkingSelection.level;
+    resolvedThinkLevel = policy.select(resolvedThinkLevel).level;
   }
 
   const providedReplyOperation = opts?.replyOperation;
@@ -529,7 +524,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   };
   const { activeSessionId, activeOperation, isActive, nativeAttachment } = resolveQueueBusyState();
   const hasQueuedFollowups =
-    sourceInput?.claim?.operation === providedReplyOperation && providedReplyOperation
+    sourceInput?.claim && sourceInput.claim.operation === providedReplyOperation
       ? false
       : sourceInput
         ? sourceInput.mailbox.entries.some(

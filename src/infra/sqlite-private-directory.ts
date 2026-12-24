@@ -12,6 +12,7 @@ import {
 import {
   resolveOpenClawTmpDirCandidates,
   resolvePreferredOpenClawTmpDir,
+  UnsafeTempDirectoryError,
 } from "./tmp-openclaw-dir.js";
 import { createPrivateWindowsDirectory } from "./windows-private-directory.js";
 
@@ -44,15 +45,16 @@ export function resolvePrivateSqliteSnapshotStagingRoot(
 function resolveSnapshotTempSelection(env: NodeJS.ProcessEnv) {
   const updateTmp = env.OPENCLAW_UPDATE_IN_PROGRESS === "1" ? env.TMPDIR?.trim() : undefined;
   if (updateTmp && path.isAbsolute(updateTmp)) {
-    return { root: updateTmp, namespaced: false };
+    return { root: updateTmp, namespaced: false, configuredCache: false };
   }
   const appData = process.platform === "win32" ? env.LOCALAPPDATA?.trim() : undefined;
   const defaultRoot = process.platform === "win32" ? "AppData/Local" : ".cache";
   const platformRoot = process.platform === "darwin" ? "Library/Caches" : defaultRoot;
-  const cacheRoot =
-    [env.XDG_CACHE_HOME?.trim(), appData].find((root) => root && path.isAbsolute(root)) ??
-    path.join(resolveRequiredOsHomeDir(env), platformRoot);
-  return { root: cacheRoot, namespaced: true };
+  const configuredCache = [env.XDG_CACHE_HOME?.trim(), appData].find(
+    (root) => root && path.isAbsolute(root),
+  );
+  const cacheRoot = configuredCache ?? path.join(resolveRequiredOsHomeDir(env), platformRoot);
+  return { root: cacheRoot, namespaced: true, configuredCache: configuredCache !== undefined };
 }
 
 // Retain the enclosing roots: other installations may use sibling namespaces.
@@ -61,10 +63,20 @@ export function resolvePrivateSqliteSnapshotTempRootCandidates(
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const selected = resolveSnapshotTempSelection(env);
-  return resolveOpenClawTmpDirCandidates({
+  const options = {
     preferredDir: path.join(selected.root, "openclaw"),
     tmpdir: () => selected.root,
-  });
+  };
+  if (!selected.namespaced) {
+    return resolveOpenClawTmpDirCandidates(options);
+  }
+  const stateDir = resolveStateDir(env);
+  const candidates = resolveOpenClawTmpDirCandidates({ ...options, stateDir });
+  if (!selected.configuredCache) {
+    // An unsafe default cache can send existing users to the general temp root.
+    candidates.push(...resolveOpenClawTmpDirCandidates({ stateDir }));
+  }
+  return [...new Set(candidates)];
 }
 
 function resolveSnapshotStagingRoot(env: NodeJS.ProcessEnv): string {
@@ -79,7 +91,15 @@ function resolveSnapshotStagingRoot(env: NodeJS.ProcessEnv): string {
   const stateDir = resolveStateDir(env);
   const installation = createHash("sha256").update(stateDir).digest("hex").slice(0, 24);
   fsSync.mkdirSync(selected.root, { recursive: true, mode: SQLITE_DIRECTORY_MODE });
-  const admittedRoot = resolvePreferredOpenClawTmpDir(options);
+  let admittedRoot: string;
+  try {
+    admittedRoot = resolvePreferredOpenClawTmpDir({ ...options, stateDir });
+  } catch (error) {
+    if (selected.configuredCache || !(error instanceof UnsafeTempDirectoryError)) {
+      throw error;
+    }
+    admittedRoot = resolvePreferredOpenClawTmpDir({ stateDir });
+  }
   const [enclosing = "", ...inside] = path.relative(admittedRoot, stateDir).split(path.sep);
   const namespace =
     inside.length > 0 && /^sqlite-[a-f0-9]{24}$/u.test(enclosing)

@@ -1,5 +1,5 @@
 import { beforeAll, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import { loadProviderScopedThinkingCatalog } from "../agents/model-catalog.runtime.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
@@ -22,6 +22,7 @@ const { effects, placementMocks } = selectionMocks;
 const persistedSession = useSelectionStore("openclaw-model-picker-profile-");
 const { lifecycleEvents, expectNoSelectionEffects } = useSelectionEffects();
 
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import {
   applySessionModelSelectionInternal as applySessionModelSelection,
   type ApplySessionModelSelectionParams,
@@ -352,7 +353,7 @@ it.each(
 )(
   "preserves an in-memory session $name during $phase preparation",
   async ({ concurrent, outcome, phase }) => {
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const metadata = createDeferred<ModelCatalogEntry[]>();
     if (phase === "metadata") {
       vi.mocked(loadProviderScopedThinkingCatalog).mockImplementationOnce(() => {
@@ -368,11 +369,7 @@ it.each(
     }
     const params = createParams({ thinkingCatalog: [] });
     const pending = applySessionModelSelection(params);
-    await awaitGateBeforeSettlement(
-      entered.promise,
-      pending,
-      `Model selection did not enter ${phase} preparation`,
-    );
+    await entered.waitBefore(pending, `Model selection did not enter ${phase} preparation`);
     params.sessionStore[params.sessionKey] = concurrent;
     metadata.resolve([]);
 

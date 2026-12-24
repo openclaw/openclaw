@@ -258,7 +258,7 @@ export async function retainNativeSessionGenerationAuthority(
     entryChecks: entryCurrent
       ? [
           {
-            source: entryCurrent.source,
+            source: { ...entryCurrent.source, projection: "lineage" },
             assertCurrent: (facts) => {
               if (!active) {
                 refuse();

@@ -51,12 +51,14 @@ import {
   isAgentHarnessSessionStoreEntryProtected,
 } from "../sessions/agent-harness-session-key.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
+import { readOperatorToolRunAuthority } from "./operator-invocation-authority.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import {
   authorizeGatewaySessionCreation,
   resolveOperatorRolePolicy,
   resolveOperatorRolePolicyForProfile,
 } from "./operator-role-policy.js";
+import { APPROVALS_SCOPE } from "./operator-scopes.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -329,6 +331,7 @@ async function invokeGatewayToolWithSignal(
           cfg: params.cfg,
           key: sessionKey,
           agentId: selectedAgentId,
+          signal: params.signal,
           assertActive: assertInvocationCurrent,
         })
       ).entry;
@@ -492,6 +495,15 @@ async function invokeGatewayToolWithSignal(
   );
   const sessionModel = resolveSessionModelRef(params.cfg, sessionEntry, selectedAgentId);
   const authProfileId = sessionEntry?.authProfileOverride;
+  const nativeSearch =
+    toolName === "web_search" &&
+    sessionEntry &&
+    sessionModel &&
+    (sessionModel.provider === "anthropic" || sessionModel.provider === "claude-cli")
+      ? await (
+          await import("../agents/cli-runner/native-web-search.js")
+        ).resolveCliWebSearch(params.cfg, selectedAgentId, sessionEntry, sessionModel)
+      : undefined;
   const { resolved, mcpUnavailable } = await resolveToolsWithInvocationMcp({
     toolName,
     knownCoreTool,
@@ -506,6 +518,11 @@ async function invokeGatewayToolWithSignal(
         modelProvider: sessionModel?.provider,
         modelId: sessionModel?.model,
         webSearchModelSelection: sessionModel && { ...sessionModel, authProfileId },
+        webSearchDisabled: sessionEntry?.toolOverrides?.webSearch === false ? true : undefined,
+        spawnedBy: nativeSearch ? sessionEntry?.spawnedBy : undefined,
+        nativeWebSearch: nativeSearch
+          ? () => ({ ...nativeSearch, operatorAuthority: readOperatorToolRunAuthority() })
+          : undefined,
         messageProvider: params.messageChannel,
         accountId: params.accountId,
         agentTo: params.agentTo,
@@ -606,6 +623,25 @@ async function invokeGatewayToolWithSignal(
                 config: params.cfg,
                 sessionKey,
                 approvalReviewerDeviceId: params.approvalReviewerDeviceId,
+                requestOperatorHookApproval:
+                  params.toolCallIdPrefix === "rpc" &&
+                  !internalRpc &&
+                  sourceClient?.connect.role === "operator"
+                    ? async (request, timeoutMs) => {
+                        const { dispatchTrustedPluginGatewayMethod } =
+                          await import("./server-plugins.js");
+                        assertInvocationCurrent();
+                        return dispatchTrustedPluginGatewayMethod(
+                          "plugin.approval.request",
+                          request,
+                          {
+                            scopes: [APPROVALS_SCOPE],
+                            timeoutMs,
+                            signal: params.signal,
+                          },
+                        );
+                      }
+                    : undefined,
                 workspaceDir,
               },
               signal: params.signal,

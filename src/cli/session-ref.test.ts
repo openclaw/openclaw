@@ -59,7 +59,12 @@ describe("session target parsing", () => {
     [
       "Gateway.Example/Ops/movies-A1166B81/",
       "",
-      { kind: "short", shortId: "a1166b81", slugHint: "movies" },
+      {
+        kind: "short",
+        shortId: "a1166b81",
+        slugHint: "movies",
+        literalSessionKey: "agent:ops:movies-A1166B81",
+      },
     ],
   ])("parses %s", (input, basePath, ref) => {
     expect(parseSessionTargetInput(input)).toEqual({
@@ -147,6 +152,20 @@ describe("bare-root session URL options", () => {
 });
 
 describe("session target resolution", () => {
+  it("opens an existing literal link only after a short ID misses", async () => {
+    const key = "agent:ops:release-deadbeef";
+    callGatewayMock.mockResolvedValueOnce({ ok: false }).mockResolvedValueOnce({ ok: true, key });
+    await expect(
+      resolveSessionTarget({ raw: "https://gateway.example/chat/ops/release-deadbeef" }),
+    ).resolves.toMatchObject({ sessionKey: key, agentId: "ops" });
+    expect(callGatewayMock).toHaveBeenCalledTimes(2);
+    expectGatewayCall({
+      url: "wss://gateway.example",
+      method: "sessions.resolve",
+      params: { reference: { key }, agentId: "ops", includeGlobal: true, allowMissing: true },
+    });
+  });
+
   it("resolves a stale-agent URL short reference without scoping UUID lookup", async () => {
     callGatewayMock.mockResolvedValue({ ok: true, key: "agent:research:thread:full-key" });
 
@@ -160,7 +179,7 @@ describe("session target resolution", () => {
       url: "wss://gateway.example/base",
       token: "explicit-token",
       method: "sessions.resolve",
-      params: { shortId: "a1166b81", slugHint: "movies" },
+      params: { shortId: "a1166b81", slugHint: "movies", allowMissing: true },
       useStoredDeviceAuth: true,
       requiredStoredDeviceAuthScopes: ["operator.read"],
     });
@@ -231,6 +250,18 @@ describe("session target resolution", () => {
     expect(callGatewayMock).toHaveBeenCalledTimes(1);
     callGatewayMock.mockResolvedValue({ ok: false });
     await expect(resolveSessionTarget({ raw: "12345678" })).rejects.toThrow(ExpectedCliError);
+  });
+
+  it("provides full-key guidance when the Gateway cannot look up literal link references", async () => {
+    callGatewayMock
+      .mockResolvedValueOnce({ ok: false })
+      .mockRejectedValueOnce(
+        requestError("invalid sessions.resolve params: at root: unexpected property 'reference'"),
+      );
+    await expect(resolveRemote()).rejects.toThrow(
+      "full session key from that gateway's Control UI (https://gateway.example)",
+    );
+    expect(callGatewayMock).toHaveBeenCalledTimes(2);
   });
 
   it("sends remote not-found recovery to the target Control UI, not the local session store", async () => {

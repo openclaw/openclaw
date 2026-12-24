@@ -4,6 +4,7 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -200,7 +201,7 @@ describe("anthropic provider replay hooks", () => {
       { auth: { profiles: { "anthropic:api": { provider: "anthropic", mode: "api_key" } } } },
     );
 
-    for (const id of ["opus-4-6", "sonnet-5-5", "sonnet-5", "sonnet-4-6"]) {
+    for (const id of ["opus-4-6", "sonnet-5-6", "sonnet-5-5", "sonnet-5", "sonnet-4-6"]) {
       expect(next?.agents?.defaults?.models?.[`anthropic/claude-${id}`]?.params).toMatchObject({
         cacheRetention: "short",
       });
@@ -466,7 +467,7 @@ describe("anthropic provider replay hooks", () => {
       "Anthropic setup-token input cannot be stored with --secret-input-mode ref. Use --secret-input-mode plaintext.",
     ], // pragma: allowlist secret
     [{ tokenExpiresIn: "nope" }, "Invalid --token-expires-in"],
-    [{ token: "" }, "Anthropic setup-token auth requires --token with a valid setup-token."],
+    [{ token: "" }, "Anthropic setup-token auth requires a valid setup-token via --token."],
   ] satisfies Array<
     [
       Parameters<NonNullable<(typeof provider.auth)[number]["validateNonInteractive"]>>[0]["opts"],
@@ -489,7 +490,9 @@ describe("anthropic provider replay hooks", () => {
     });
 
     if (error) {
-      await expect(validation).rejects.toThrow(error);
+      const cause = await Promise.resolve(validation).catch((err: unknown) => err);
+      expect(cause).toBeInstanceOf(Error);
+      expect(redactSensitiveText(String(cause), { mode: "tools" })).toContain(error);
     } else {
       await expect(validation).resolves.toBe(true);
     }

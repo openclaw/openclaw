@@ -8,6 +8,7 @@ import {
   collectTestObservations,
   compactTestObservations,
 } from "../../scripts/lib/ci-test-observations.mjs";
+import { createObservationContext } from "./ci-observation-context.test-support.js";
 
 it.each([
   { compact: false, large: false },
@@ -45,14 +46,7 @@ it.each([
       }
       const base = commit();
       const baseTree = git("rev-parse", "HEAD^{tree}");
-      const context = {
-        repository: "example/project",
-        revision: base,
-        tree: baseTree,
-        configDigest: "c".repeat(64),
-        lockDigest: "d".repeat(64),
-        environmentDigest: "e".repeat(64),
-      };
+      const context = createObservationContext(base, baseTree);
       const files = (
         large ? Array.from({ length: 500 }, (_, index) => `large-${index}`) : ["a", "b"]
       ).map((name) => ({

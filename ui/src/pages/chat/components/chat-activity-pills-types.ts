@@ -21,7 +21,7 @@ export type ChatActivityPillsProps = {
   subagents?: { activities: readonly ChatSubagentActivity[]; onOpen: OpenActivity };
   goal?: {
     value: SessionGoal;
-    executionConfirmed: boolean;
+    goalRunState?: GatewaySessionRow["goalRunState"];
     pending?: ChatGoalPending;
     onOpen: OpenActivity;
   };

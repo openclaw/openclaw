@@ -34,6 +34,7 @@ import {
   removeQueuedMessage,
   updateQueuedMessage,
 } from "./chat-queue.ts";
+import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { waitForQueuedChatHistory } from "./chat-send-queue-state.ts";
 import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
@@ -56,7 +57,7 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     const view = getChatPendingInputs(host);
     const inputId = id.slice("pending-input:".length);
     const input = view?.queuedInputs.find(
-      (item) => item.id === inputId && item.queued && item.state === "queued",
+      (item) => item.id === inputId && item.queued && !item.steerNow && item.state === "queued",
     );
     if (
       !host.connected ||
@@ -70,6 +71,17 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     setChatError(host, null);
     const current = captureChatConnectionOwner(host, false);
     const client = host.client;
+    const steering: typeof input = {
+      ...input,
+      queued: undefined,
+      steerOutcome: undefined,
+      steerNow: { status: "blocked", tools: [] },
+    };
+    const show = (previous: typeof input, next: typeof input) => {
+      view.queuedInputs = view.queuedInputs.map((item) => (item === previous ? next : item));
+      chatRunPresentation(host).publish();
+    };
+    show(input, steering);
     const result = await client
       .request("chat.steerNow", {
         sessionKey: view.sessionKey,
@@ -79,6 +91,9 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
         retryQueued: true,
       })
       .catch(() => undefined);
+    if (!result) {
+      show(steering, input);
+    }
     if (!current() || getChatPendingInputs(host) !== view) {
       return;
     }
@@ -266,6 +281,7 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
       }
       await scheduleStoredChatOutboxDrain(host, located.scope, chatOutboxDrainDependencies, id, {
         routingSessionKey: host.sessionKey,
+        userInitiated,
         canDispatch: current,
         retryAbortedAttempt: item.retryAbortedAttempt,
       });

@@ -241,9 +241,7 @@ export async function appendAgentsApiTranscriptMessage<TMessage extends AgentMes
       update: {
         message: append.result.message,
         messageId: append.result.messageId,
-        ...(append.result.anchor
-          ? { messageSeq: append.result.anchor.activeMessagePosition + 1 }
-          : {}),
+        ...(append.result.anchor ? { anchor: append.result.anchor } : {}),
         runId: params.runId,
         assistantItemIds,
       },

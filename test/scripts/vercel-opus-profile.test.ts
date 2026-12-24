@@ -10,10 +10,7 @@ import {
 } from "../../packages/ai/src/provider-transport-parity.test-support.js";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "../../packages/ai/src/utils/system-prompt-cache-boundary.js";
 import { applyExtraParamsToAgent } from "../../src/agents/embedded-agent-runner/extra-params.js";
-import {
-  mapThinkingLevel,
-  mapThinkingLevelForProvider,
-} from "../../src/agents/embedded-agent-runner/utils.js";
+import { prepareEmbeddedThinking } from "../../src/agents/embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
 import { normalizeStaticProviderModelId } from "../../src/agents/model-selection-normalize.js";
@@ -24,6 +21,7 @@ import { loadPluginManifest } from "../../src/plugins/manifest.js";
 import { runProviderStaticCatalog } from "../../src/plugins/provider-discovery.js";
 import { attachModelProviderRuntimePluginHandle } from "../../src/plugins/provider-hook-runtime.js";
 import { registerSingleProviderPlugin } from "../../src/test-utils/plugin-registration.js";
+import { expectedProfileThinking } from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const provider = "vercel-ai-gateway";
@@ -193,14 +191,12 @@ it("carries the registered Opus default into the Vercel Messages request", async
     } else if (target === proxy || target === alias) {
       expect(selected).toStrictEqual(fallback);
     } else if (preparedModelProfile === alternate) {
-      expect(selected).toStrictEqual({
-        requestedLevel: "low",
-        level: "low",
-        supported: true,
-        requestedProfileDefault: true,
-      });
+      expect(selected).toStrictEqual(expectedProfileThinking("low", "low", true));
     }
-    const thinking = mapThinkingLevelForProvider(selected.level, target);
+    const { providerThinkingLevel: thinking, agentCoreThinkingLevel } = prepareEmbeddedThinking(
+      selected.level,
+      target,
+    );
     const result = await runWithAiTransportHost(host, async () => {
       const agent = {
         streamFn: expectDefined(createBoundaryAwareStreamFnForModel(target), "Messages stream"),
@@ -225,7 +221,7 @@ it("carries the registered Opus default into the Vercel Messages request", async
         {
           apiKey: "synthetic-key",
           cacheRetention: "short",
-          reasoning: resolveAgentReasoningOption(target, mapThinkingLevel(thinking)),
+          reasoning: resolveAgentReasoningOption(target, agentCoreThinkingLevel),
         },
       );
       return stream.result();
