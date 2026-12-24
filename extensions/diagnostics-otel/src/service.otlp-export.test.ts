@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { context, diag, propagation, trace } from "@opentelemetry/api";
+import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
 import { TracerProvider, SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { createChannelPairingChallengeIssuer } from "openclaw/plugin-sdk/channel-pairing";
@@ -69,9 +70,11 @@ test.each([false, true])(
     onTestFinished(() => receiver.close());
     const exported = vi.spyOn(OTLPTraceExporter.prototype, "export");
     onTestFinished(() => exported.mockRestore());
+    const metrics = vi.spyOn(OTLPMetricExporter.prototype, "export");
+    onTestFinished(() => metrics.mockRestore());
     const relay = createControlUiTelemetryRelay();
     const service = createDiagnosticsOtelService(relay, "1.2.3");
-    const ctx = createOtelContext(receiver.endpoint, { traces: true });
+    const ctx = createOtelContext(receiver.endpoint, { traces: true, metrics: true });
     ctx.internalDiagnostics!.getRuntimeIdentity = () => ({ processInstanceId: "process-1" });
     ctx.config.diagnostics!.otel!.controlUi = true;
     ctx.config.diagnostics!.otel!.serviceName = "gateway";
@@ -90,6 +93,24 @@ test.each([false, true])(
       await service.stop?.(ctx);
     }
     const spans = exported.mock.calls.flatMap(([batch]) => batch);
+    const browser = spans.find((span) => span.name === "ui.click")?.resource.attributes;
+    for (const key of [
+      "process.command_args",
+      "process.command",
+      "process.executable.path",
+      "process.owner",
+    ]) {
+      expect.soft(Object.hasOwn(browser ?? {}, key), key).toBe(false);
+    }
+    const metricResource = metrics.mock.calls[0]?.[0].resource.attributes;
+    expect(metricResource?.["service.name"]).toBe("gateway");
+    if (!override) {
+      expect.soft(metricResource?.["service.instance.id"]).toBeUndefined();
+      expect.soft(metricResource?.["service.version"]).toBeUndefined();
+      const gateway = spans.find((span) => span.name === "openclaw.run")?.resource.attributes;
+      expect(browser?.["host.name"]).toEqual(expect.any(String));
+      expect(browser?.["host.id"]).toBe(gateway?.["host.id"]);
+    }
     for (const [name, serviceName] of [
       ["openclaw.run", "gateway"],
       ["ui.click", "gateway-control-ui"],

@@ -133,7 +133,7 @@ Set `diagnostics.otel.controlUi: true` to follow a Control UI click through the 
 
 - **Who is traced.** Only Control UI clients with `operator.write`. Reload the page to resume tracing after a client switches Gateway, reconnects without that scope, or the option was off.
 - **Not available** with `OPENCLAW_OTEL_PRELOADED=1` or `OTEL_SDK_DISABLED=true`.
-- **Collector access.** The browser sends its data to the Gateway, which exports it as `<serviceName>-control-ui`. Browsers never see the collector endpoint.
+- **Collector access.** The browser sends its data to the Gateway, which exports it as `<serviceName>-control-ui`. Browser spans inherit the Gateway’s service instance ID, version, namespace, deployment environment name, host name, host ID and process ID when available. They do not inherit command arguments or other resource attributes. Browsers never see the collector endpoint.
 - **Sampling.** `sampleRate` applies to whole browser sessions. A changed rate applies to new sessions. A sampler that keeps nothing also turns Control UI tracing off.
 - **Logs.** With `logs` on and `logsExporter` `otlp` or `both`, JS errors, web vitals and session events become log records with `openclaw.source=control-ui`. Error messages need `captureContent`. See [privacy](/gateway/opentelemetry/privacy-and-trace-context#control-ui-browser-telemetry).
 

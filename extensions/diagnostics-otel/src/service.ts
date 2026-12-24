@@ -7,8 +7,10 @@ import type { LoggerProvider } from "@opentelemetry/sdk-logs";
 import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { BatchSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 import {
+  ATTR_DEPLOYMENT_ENVIRONMENT_NAME,
   ATTR_SERVICE_INSTANCE_ID,
   ATTR_SERVICE_NAME,
+  ATTR_SERVICE_NAMESPACE,
   ATTR_SERVICE_VERSION,
 } from "@opentelemetry/semantic-conventions";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/number-runtime";
@@ -111,6 +113,28 @@ function resolveResourceDetectors(): resources.ResourceDetector[] {
     }
     return detector ? [detector] : [];
   });
+}
+
+const CONTROL_UI_RESOURCE_KEYS = new Set([
+  ATTR_SERVICE_INSTANCE_ID,
+  ATTR_SERVICE_VERSION,
+  ATTR_SERVICE_NAMESPACE,
+  ATTR_DEPLOYMENT_ENVIRONMENT_NAME,
+  "host.name",
+  "host.id",
+  "process.pid",
+]);
+
+function controlUiResource(traceResource: resources.Resource, serviceName: string) {
+  const attributes: resources.DetectedResourceAttributes = {
+    [ATTR_SERVICE_NAME]: `${serviceName}-control-ui`,
+  };
+  for (const [key, value] of traceResource.getRawAttributes()) {
+    if (CONTROL_UI_RESOURCE_KEYS.has(key)) {
+      attributes[key] ??= value;
+    }
+  }
+  return resources.detectResources({ detectors: [{ detect: () => ({ attributes }) }] });
 }
 
 function createStartupRollbackError(startupError: unknown, cleanupError: unknown) {
@@ -395,20 +419,11 @@ export function createDiagnosticsOtelService(
         metricsToOtlp,
       );
       let spanProcessor: BatchSpanProcessor | undefined;
-      let detectedResource = resource;
+      let traceResource = resource;
       if (tracesToOtlp || metricsToOtlp) {
         try {
-          const identity = internalDiagnostics?.getRuntimeIdentity?.();
-          const detectors = resolveResourceDetectors().filter(
-            (detector) => !identity || detector !== resources.serviceInstanceIdDetector,
-          );
-          detectedResource = resources
-            .resourceFromAttributes({
-              [ATTR_SERVICE_INSTANCE_ID]: identity?.processInstanceId,
-              [ATTR_SERVICE_VERSION]: serviceVersion,
-            })
-            .merge(resources.detectResources({ detectors }))
-            .merge(resource);
+          const detectors = resolveResourceDetectors();
+          const detectedResource = resources.detectResources({ detectors }).merge(resource);
           const sdkMetricsEnabled = otelCore.getBooleanFromEnv(
             "OTEL_NODE_EXPERIMENTAL_SDK_METRICS",
           );
@@ -458,6 +473,21 @@ export function createDiagnosticsOtelService(
               )
             : undefined;
           if (traceExporter) {
+            const identity = internalDiagnostics?.getRuntimeIdentity?.();
+            const traceBase =
+              identity && detectors.includes(resources.serviceInstanceIdDetector)
+                ? resources
+                    .detectResources({
+                      detectors: detectors.filter((d) => d !== resources.serviceInstanceIdDetector),
+                    })
+                    .merge(resource)
+                : detectedResource;
+            traceResource = resources
+              .resourceFromAttributes({
+                [ATTR_SERVICE_INSTANCE_ID]: identity?.processInstanceId,
+                [ATTR_SERVICE_VERSION]: serviceVersion,
+              })
+              .merge(traceBase);
             const maxQueueSize = readPositiveOtelNumber("OTEL_BSP_MAX_QUEUE_SIZE", 2048);
             spanProcessor = new BatchSpanProcessor({
               exporter: traceExporter,
@@ -476,7 +506,7 @@ export function createDiagnosticsOtelService(
                 : {}),
             });
             active.traceProvider = new TracerProvider({
-              resource: detectedResource,
+              resource: traceResource,
               spanProcessors: [spanProcessor],
               ...traceOptions,
               ...(sdkMetricsEnabled && active.meterProvider
@@ -546,9 +576,7 @@ export function createDiagnosticsOtelService(
         const processor = spanProcessor;
         const controlUiLogger = diagnosticsLogs.logProvider?.getLogger("openclaw-control-ui");
         controlUiRelay?.bind({
-          resource: detectedResource.merge(
-            resources.resourceFromAttributes({ [ATTR_SERVICE_NAME]: `${serviceName}-control-ui` }),
-          ),
+          resource: controlUiResource(traceResource, serviceName),
           captureContent,
           exportSpan: (span) => processor.onEnd(span),
           ...(controlUiLogger ? { emitLog: (record) => controlUiLogger.emit(record) } : {}),
