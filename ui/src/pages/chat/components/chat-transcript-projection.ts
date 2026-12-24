@@ -230,6 +230,7 @@ export function projectChatTranscript(
     searchActive: searchFiltering,
     showToolCalls: props.showToolCalls,
     bubbleMode: props.chatBubbleMode === true,
+    consultRunId: firstConsultStatus ? statusRunId : state.talkStatusPlacement?.runId,
     standaloneStatusRunId: separateStatus ? statusRunId : undefined,
     session: props.transcriptMetadata ?? activeSession,
   };
