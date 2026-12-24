@@ -232,32 +232,31 @@ export function createChannelCapability(gateway: {
       state.connected && state.client === client && state.pairingRefreshSeq === refreshSeq;
     state.pairingRefreshSeq = refreshSeq;
     state.pairingLoading = true;
+    if (
+      isGatewayMethodAdvertised(gateway.snapshot, "reef.reviews.list") &&
+      channelSnapshotAllowsScope(gateway.snapshot, "operator.admin")
+    ) {
+      void client.request<ReefReview[]>("reef.reviews.list", {}).then(
+        (reviews) => {
+          if (isCurrent()) {
+            state.reefReviews = reviews;
+            publish();
+          }
+        },
+        () => {
+          if (isCurrent() && !options.background) {
+            showToast({ severity: "error", message: t("channels.reef.failed") });
+          }
+        },
+      );
+    }
     try {
-      const [snapshot, reviews] = await Promise.allSettled([
-        client.request<ChannelsPairingListResult>("channels.pairing.list", {}),
-        isGatewayMethodAdvertised(gateway.snapshot, "reef.reviews.list") &&
-        channelSnapshotAllowsScope(gateway.snapshot, "operator.admin")
-          ? client.request<ReefReview[]>("reef.reviews.list", {})
-          : undefined,
-      ]);
+      const snapshot = await client.request<ChannelsPairingListResult>("channels.pairing.list", {});
       if (!isCurrent()) {
         return;
       }
-      if (reviews.status === "fulfilled") {
-        state.reefReviews = reviews.value;
-      }
-      if (snapshot.status === "rejected") {
-        throw snapshot.reason;
-      }
-      state.pairingSnapshot = snapshot.value;
+      state.pairingSnapshot = snapshot;
       state.pairingLastSuccess = Date.now();
-      if (
-        reviews.status === "rejected" &&
-        !options.background &&
-        snapshot.value.accounts.some((account) => account.channel === "reef")
-      ) {
-        showToast({ severity: "error", message: t("channels.reef.failed") });
-      }
     } catch {
       if (isCurrent() && !options.background) {
         showToast({
@@ -612,7 +611,13 @@ export function createChannelCapability(gateway: {
         await run(() =>
           mutateChannelPairing(params.requestId, "dismiss", async (client, isCurrent) => {
             if (approval) {
-              await client.request("reef.friend.decline", { approval });
+              const { declined } = await client.request<{ declined: boolean }>(
+                "reef.friend.decline",
+                { approval },
+              );
+              if (!declined) {
+                throw new Error(t("channels.pairing.checkRequestBeforeRetry"));
+              }
               if (!isCurrent()) {
                 return;
               }

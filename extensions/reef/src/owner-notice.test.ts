@@ -109,10 +109,10 @@ it("keeps non-waking owner notices passive", async () => {
     cfg: { session: { dmScope: "per-channel-peer" } },
     handle: "bob",
   });
-  await scoped({ text: "scoped notice", peer: "alice", contextKey: "reef:owner:alice" });
+  await scoped({ text: "scoped notice", contextKey: "reef:bob" });
   expect(runtime.system.enqueueSystemEvent).toHaveBeenLastCalledWith("scoped notice", {
-    sessionKey: "agent:main:reef:direct:alice",
-    contextKey: "reef:owner:alice",
+    sessionKey: "agent:main:reef:direct:bob",
+    contextKey: "reef:bob",
   });
   expect(runtime.system.captureSessionEventTarget).not.toHaveBeenCalled();
   expect(runtime.system.enqueueSessionEvent).not.toHaveBeenCalled();

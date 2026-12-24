@@ -160,7 +160,7 @@ export class ReefMessageFlow {
       delivered: ReefDeliveredStore;
       authoritySignal?: AbortSignal;
       onIngress: (message: ReefIngressMessage, assertCurrent: () => void) => Promise<void>;
-      onOwnerNotice: (text: string, peer: string) => Promise<void>;
+      onOwnerNotice: (text: string) => Promise<void>;
     },
   ) {}
 
@@ -568,7 +568,6 @@ export class ReefMessageFlow {
           settlement.assertCurrent();
           await this.options.onOwnerNotice(
             `Reef message ${id} to @${peer} was delivered after the earlier delay notice; the peer's claw is reachable again.`,
-            peer,
           );
         }
         if ((await settlement.consume()) === "rejected") {
@@ -738,7 +737,6 @@ export class ReefMessageFlow {
       assertCurrent();
       await this.options.onOwnerNotice(
         `Reef message from @${relayPeer}'s agent: ${result.body.text}`,
-        relayPeer,
       );
     } else {
       await this.options.onIngress(

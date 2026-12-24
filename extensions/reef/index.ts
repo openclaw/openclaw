@@ -55,12 +55,7 @@ function registerReefFullRuntime(api: OpenClawPluginApi): void {
       const { getActiveReef } = await import("./src/runtime.js");
       const { friends } = getActiveReef();
       const approval = typeof params.approval === "string" ? params.approval : "";
-      const request = friends.trust.parsePairingApproval(approval);
-      if (!request) {
-        throw new Error("Invalid Reef friend request");
-      }
-      await friends.remove(request.peer, () => signal?.throwIfAborted(), approval);
-      return { declined: true };
+      return { declined: await friends.decline(approval, () => signal?.throwIfAborted()) };
     },
     admin,
   );

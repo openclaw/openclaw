@@ -144,7 +144,7 @@ describe("ReefFriendManager pairing", () => {
     await expect(manager.reconcile()).resolves.toEqual([]);
     expect(await store.get("alice")).toBeUndefined();
     const approved = await addApproval(store, pairing, pending);
-    await manager.remove(pending.peer, vi.fn(), approved);
+    await expect(manager.decline(approved, vi.fn())).resolves.toBe(false);
     expect(relay.respondFriend).not.toHaveBeenCalled();
     await expect(manager.reconcile()).resolves.toEqual(["alice"]);
     expect(relay.respondFriend).toHaveBeenCalledWith(pending, true, undefined);
@@ -183,10 +183,15 @@ describe("ReefFriendManager pairing", () => {
       const { friend, manager, store, relay } = pairingFixture(relayFriend("alice", status));
       const original = store.createPairingApproval(friend, 0);
       friend.key_epoch++;
-      await manager.remove(friend.peer, vi.fn(), original);
+      await expect(manager.decline(original, vi.fn())).resolves.toBe(false);
       expect(relay.removeFriend).not.toHaveBeenCalled();
       expect(relay.respondFriend).not.toHaveBeenCalled();
-      await manager.remove(friend.peer, vi.fn(), store.createPairingApproval(friend, 0));
+      const approval = store.createPairingApproval(friend, 0);
+      const decline = () => manager.decline(approval, vi.fn());
+      const block = status === "pending" ? relay.respondFriend : relay.removeFriend;
+      block.mockRejectedValueOnce(new Error("offline"));
+      await expect(decline()).rejects.toThrow("offline");
+      await expect(decline()).resolves.toBe(true);
       const issue = vi.fn(async () => {});
       await manager.reconcile(undefined, issue);
       expect(issue).not.toHaveBeenCalled();

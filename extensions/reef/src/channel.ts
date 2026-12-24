@@ -328,11 +328,10 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
         delivered: stores.delivered,
         authoritySignal: authority.signal,
         onIngress,
-        onOwnerNotice: async (text, peer) =>
+        onOwnerNotice: async (text) =>
           ownerNotice({
             text,
-            peer,
-            contextKey: `reef:${identityBinding.handle}:${peer}`,
+            contextKey: `reef:${identityBinding.handle}`,
           }),
       });
       const receiptNotifier = new ReefReceiptNotifier(

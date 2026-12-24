@@ -342,6 +342,36 @@ describe("ChannelsPage channel links", () => {
     expect(profileButton(card, "Deny").disabled).toBe(false);
   });
 
+  it("keeps the next invite when the previous approval finishes", async () => {
+    const pending = createDeferred<{ peer: string }>();
+    const gateway = createGateway(["operator.admin"], {
+      "channels.pairing.list": () =>
+        pairingSnapshot({ accounts: [{ ...pairingAccount, channel: "reef" }], requests: [] }),
+      "reef.friends.list": () => [],
+      "reef.invite.accept": () => pending.promise,
+    });
+    gateway.emit({ hello: gatewayHelloForMethods(["reef.friends.list"]) });
+    const { context, router } = createContext(gateway);
+    const open = (peer: string) =>
+      router.navigateLocation(
+        {
+          pathname: "/channels",
+          search: "?" + new URLSearchParams({ reefInvite: `https://reef.test/invite#from=${peer}` }),
+          hash: "",
+        },
+        context,
+      );
+    await open("mira");
+    const page = mountPage(context);
+    await waitForSolid(() => expect(page.textContent).toContain("Connect with @mira?"));
+    profileButton(page, "Approve invite").click();
+    await open("leo");
+    await waitForSolid(() => expect(page.textContent).toContain("Connect with @leo?"));
+    pending.resolve({ peer: "mira" });
+    await waitForSolid(() => expect(profileButton(page, "Approve invite").disabled).toBe(false));
+    expect(page.textContent).toContain("Connect with @leo?");
+  });
+
   it("keeps a newer selection when a Reef chat finishes opening", async () => {
     const key = "agent:main:reef:direct:mira";
     const pending = createDeferred<string>();

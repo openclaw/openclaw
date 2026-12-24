@@ -107,30 +107,42 @@ export class ReefFriendManager {
     });
   }
 
-  remove(peer: string, assertOwnerCurrent?: () => void, approval?: string): Promise<void> {
+  decline(approval: string, assertOwnerCurrent: () => void): Promise<boolean> {
     return this.#serialize(async (signal) => {
+      const request = this.trust.parsePairingApproval(approval);
+      if (!request) {
+        return false;
+      }
+      const { friendships } = await this.transport.listFriends(signal);
+      const friend = friendships.find((item) => item.peer === request.peer);
+      if (!friend || friend.status === "blocked") {
+        return true;
+      }
+      if (
+        !(await this.trust.matchesPairingApproval(approval, friend)) ||
+        (await this.pairing.list()).includes(approval)
+      ) {
+        return false;
+      }
+      assertOwnerCurrent();
+      if (friend.status === "pending") {
+        if (friend.initiated_by !== request.peer) {
+          return false;
+        }
+        await this.transport.respondFriend(friend, false, signal);
+      } else {
+        await this.transport.removeFriend(request.peer, signal);
+        await this.trust.remove(request.peer);
+      }
+      return true;
+    });
+  }
+
+  remove(peer: string, assertOwnerCurrent?: () => void): Promise<void> {
+    return this.#serialize(async () => {
       const normalized = normalizeReefTarget(peer);
       if (!normalized) {
         throw new Error(`Invalid Reef peer handle: ${peer}`);
-      }
-      if (approval) {
-        const { friendships } = await this.transport.listFriends(signal);
-        const friend = friendships.find((item) => item.peer === normalized);
-        if (
-          !friend ||
-          friend.status === "blocked" ||
-          !(await this.trust.matchesPairingApproval(approval, friend)) ||
-          (await this.pairing.list()).includes(approval)
-        ) {
-          return;
-        }
-        if (friend.status === "pending") {
-          if (friend.initiated_by === normalized) {
-            assertOwnerCurrent?.();
-            await this.transport.respondFriend(friend, false, signal);
-          }
-          return;
-        }
       }
       assertOwnerCurrent?.();
       const refence = await this.trust.beginRemoval(normalized, assertOwnerCurrent);

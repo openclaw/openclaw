@@ -210,12 +210,7 @@ export function ChannelsPage() {
     } else if (transportChanged) {
       pluginPresentation.invalidateRequests();
     }
-    if (
-      identityChanged ||
-      transportChanged ||
-      pairingAuthChanged ||
-      (connected && !pairingAccess)
-    ) {
+    if (identityChanged || pairingAuthChanged || (connected && !pairingAccess)) {
       retireMutation("pairing");
       updateOperations({ prompt: null });
       setPairingFilter(null, null);

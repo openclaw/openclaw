@@ -53,12 +53,15 @@ export function ReefFriends(props: {
   });
 
   async function perform(action: () => Promise<void>) {
+    const target = app.router.getState().location;
     setBusy(true);
     setError("");
     try {
       await action();
     } catch {
-      setError(t("channels.reef.failed"));
+      if (target === app.router.getState().location) {
+        setError(t("channels.reef.failed"));
+      }
     } finally {
       setBusy(false);
     }
@@ -84,11 +87,15 @@ export function ReefFriends(props: {
 
   async function submit() {
     const value = input().trim();
+    const target = app.router.getState().location;
     const result = from()
       ? await props.client.request<{ peer: string } | InviteError>("reef.invite.accept", {
           link: value,
         })
       : await props.client.request<Invite | InviteError>("reef.invite.create", { peer: value });
+    if (target !== app.router.getState().location || input().trim() !== value) {
+      return;
+    }
     if ("error" in result) {
       setError(t(`channels.reef.${result.error}`));
     } else if ("link" in result) {

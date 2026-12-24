@@ -508,10 +508,11 @@ describe("channels controller DM pairing", () => {
       error: "Retry approval",
     });
     expect(channels.state.reefReviews).toEqual([review]);
-    const refresh = channels.refreshPairing();
+    await channels.refreshPairing();
+    expect(channels.state.pairingLoading).toBe(false);
     await channels.decideReefReview(review.id, false);
     late.resolve([review]);
-    await refresh;
+    await late.promise;
     expect(channels.state.reefReviews).toEqual([]);
     await channels.refreshPairing();
     setScopes(["operator.pairing"]);
