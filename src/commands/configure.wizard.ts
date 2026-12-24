@@ -15,6 +15,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createChannelSetupHooks, setupChannels } from "../flows/channel-setup.js";
 import { validateGatewayPortInput } from "../gateway/gateway-config-prompts.shared.js";
 import { resolveGatewayProbeAuthSafeWithSecretInputs } from "../gateway/probe-auth.js";
+import { resolveGatewayConnectionTlsFingerprint } from "../gateway/tls-fingerprint.js";
 import { canAccess } from "../infra/path-existence.js";
 import { parseTcpPort } from "../infra/tcp-port.js";
 import { formatWindowsGatewayFirewallGuidance } from "../infra/windows-gateway-firewall-diagnostics.js";
@@ -58,6 +59,15 @@ import type { OnboardMode } from "./onboard-types.js";
 type ConfigureSectionChoice = WizardSection | "__continue";
 
 const GATEWAY_HINT_PROBE_TIMEOUT_MS = 300;
+
+async function resolveLocalProbeTarget(config: OpenClawConfig, url: string) {
+  const tlsFingerprint = await resolveGatewayConnectionTlsFingerprint({
+    config,
+    url,
+    urlSource: "local loopback",
+  });
+  return tlsFingerprint ? { url, tlsFingerprint } : { url };
+}
 
 async function promptWebToolsConfig(
   nextConfig: OpenClawConfig,
@@ -270,7 +280,10 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       selectedSections.includes("daemon") ||
       selectedSections.includes("health");
     const promptGatewayRunMode = async (): Promise<OnboardMode> => {
-      const localUrl = `ws://127.0.0.1:${resolveGatewayPort(baseConfig)}`;
+      const { wsUrl: localUrl } = resolveLocalControlUiProbeLinks({
+        port: resolveGatewayPort(baseConfig),
+        tlsEnabled: baseConfig.gateway?.tls?.enabled === true,
+      });
       const remoteUrl = normalizeOptionalString(baseConfig.gateway?.remote?.url) ?? "";
       const localProbePromise = (async () => {
         const localProbeAuth = await resolveGatewayProbeAuthSafeWithSecretInputs({
@@ -283,7 +296,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
           return { ok: false, authUnavailable: true as const };
         }
         return probeGatewayReachable({
-          url: localUrl,
+          ...(await resolveLocalProbeTarget(baseConfig, localUrl)),
           token: localProbeAuth.auth.token,
           password: localProbeAuth.auth.password,
           timeoutMs: GATEWAY_HINT_PROBE_TIMEOUT_MS,
@@ -665,7 +678,10 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       tlsEnabled: nextConfig.gateway?.tls?.enabled === true,
     };
     const displayLinks = await resolveAdvertisedControlUiLinks(linkParams);
-    const probeLinks = resolveLocalControlUiProbeLinks(linkParams);
+    const probeTarget = await resolveLocalProbeTarget(
+      nextConfig,
+      resolveLocalControlUiProbeLinks(linkParams).wsUrl,
+    );
     const probeAuth = await resolveGatewayProbeAuthSafeWithSecretInputs({
       cfg: nextConfig,
       env: process.env,
@@ -678,7 +694,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       ? { ok: false, detail: "auth unavailable; check skipped" }
       : await probe({
           ...(daemonSetupOutcome === "succeeded" ? resolveGatewayStartupTiming() : {}),
-          url: probeLinks.wsUrl,
+          ...probeTarget,
           token: probeAuth.auth.token,
           password: probeAuth.auth.password,
         });
@@ -695,7 +711,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         probeAuth.auth.password !== oldProbeAuth.auth.password
       ) {
         gatewayProbe = await probeGatewayReachable({
-          url: probeLinks.wsUrl,
+          ...probeTarget,
           token: probeAuth.auth.token,
           password: oldProbeAuth.auth.password,
         });

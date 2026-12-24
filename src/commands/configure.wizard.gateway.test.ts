@@ -1,5 +1,9 @@
+import { X509Certificate } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
+import { resolveLocalControlUiProbeLinks } from "../gateway/control-ui-links.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import type { WizardSection } from "./configure.shared.js";
@@ -21,6 +25,7 @@ function queue(...select: string[]) {
 }
 
 function configure(sections?: WizardSection[]) {
+  mocks.resolveLocalControlUiProbeLinks.mockImplementation(resolveLocalControlUiProbeLinks);
   return runConfigureWizard({ sections });
 }
 
@@ -73,6 +78,35 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
+it("pins the local certificate for detection, summary and previous-password retry", async () => {
+  const certPath = fileURLToPath(
+    new URL("../infra/tls/fixtures/renewed-issuer.pem", import.meta.url),
+  );
+  const gateway: Gateway = {
+    mode: "local",
+    tls: { enabled: true, certPath },
+    auth: { mode: "password", password: "previous-password" },
+  };
+  setupBaseWizardState({ gateway });
+  mocks.promptGatewayConfig.mockResolvedValueOnce({
+    config: { gateway: { ...gateway, auth: { mode: "password", password: "new-password" } } },
+    port: 18789,
+  });
+  queue("local");
+  await configure(["gateway"]);
+
+  expect(mocks.clackSelect.mock.calls[0]?.[0].options[0].hint).toBe(
+    "No gateway detected (wss://127.0.0.1:18789)",
+  );
+  const tlsFingerprint = new X509Certificate(await readFile(certPath)).fingerprint256
+    .replaceAll(":", "")
+    .toLowerCase();
+  expect(mocks.probeGatewayReachable).toHaveBeenCalledTimes(3);
+  for (const [request] of mocks.probeGatewayReachable.mock.calls) {
+    expect(request).toMatchObject({ url: "wss://127.0.0.1:18789", tlsFingerprint });
+  }
+});
+
 it("commits selected sections in canonical order before installing the configured daemon", async () => {
   setupBaseWizardState({ gateway: { port: 18991 } });
   mocks.resolveGatewayPort.mockReturnValue(18991);
@@ -86,6 +120,7 @@ it("commits selected sections in canonical order before installing the configure
   expectRequest(maybeInstallDaemon, { port: 18991 });
   expect(mocks.clackText).not.toHaveBeenCalled();
   expectRequest(mocks.probeGatewayReachable, { url: "ws://127.0.0.1:18991", timeoutMs: 300 });
+  expect(mocks.probeGatewayReachable.mock.calls[0]?.[0]).not.toHaveProperty("tlsFingerprint");
 
   expect(mocks.writeConfigFile).toHaveBeenCalledOnce();
 });

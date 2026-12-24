@@ -29,7 +29,9 @@ With several agents, the workspace, model, memory, plugin, skill, and channel se
 
 ## Gateway section
 
-You first choose where the Gateway runs. Remote mode saves only the connection. It asks for one **Gateway secret**, which works whether the remote Gateway calls it a token or a password.
+You first choose where the Gateway runs. When `gateway.tls.enabled` is true, the wizard checks the local Gateway over `wss://` using the local certificate fingerprint when available. With TLS disabled, it uses `ws://`.
+
+Remote mode saves only the connection. It asks for one **Gateway secret**, which works whether the remote Gateway calls it a token or a password.
 
 - **Auth mode:** choose token, password, or trusted proxy. Tailscale Funnel requires a password. Settings of the other modes are removed.
 - **Loopback:** when you change a network Gateway to loopback, remote nodes disconnect. They stay paired. Give them another address first; see [Remote access](/gateway/remote).
