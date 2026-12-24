@@ -79,7 +79,9 @@ export function projectRealtimeTalkConversation(
   return {
     hasEntries: createMemo(() => entries().length > 0),
     // Includes captions already replaced by their saved messages.
-    hasConversation: createMemo(() => (props.readRealtimeTalkConversation?.() ?? []).length > 0),
+    hasConversation: createMemo(
+      () => presentation().read() && (props.readRealtimeTalkConversation?.() ?? []).length > 0,
+    ),
     replacedCaptionIds: createMemo(
       () =>
         new Set(

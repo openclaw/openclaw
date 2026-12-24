@@ -19,7 +19,10 @@ import {
   createTestTranscript as createTranscript,
   stubAnimationFrames,
 } from "../chat-view.test-helpers.ts";
-import { createRealtimeTalkConversationState } from "../talk/conversation-state.ts";
+import {
+  createRealtimeTalkConversationState,
+  type RealtimeTalkConversationEntry,
+} from "../talk/conversation-state.ts";
 import { updateRealtimeTalkConversation } from "../talk/conversation.ts";
 import { settleChatMount } from "../test-helpers/chat-mount-frames.ts";
 import { render, renderChatThread } from "../test-helpers/chat-transcript-native.tsx";
@@ -353,6 +356,43 @@ describe("transcript projection", () => {
     flush();
     expect(projectRows).toHaveBeenCalledOnce();
     expect(voice()).toBeNull();
+  });
+
+  it("keeps first-caption status placement parked while the transcript is hidden", async () => {
+    const paneId = "talk-hidden-status";
+    const transcript = createTestTranscript(paneId);
+    const projectRows = vi.spyOn(transcriptIndex, "projectTranscriptIndex");
+    const [visible, setVisible] = createSignal(false);
+    const [captions, setCaptions] = createSignal<RealtimeTalkConversationEntry[]>([]);
+    const view = await mountLiveThread(paneId, transcript, () => ({
+      ...createChatProps({
+        paneId,
+        transcript,
+        runId: "active-consult",
+        runActive: true,
+        runWorking: true,
+        streamStartedAt: 2_000,
+        messages: [untimedMessage("assistant", "Previous answer.", { id: "m-1" })],
+      }),
+      readRealtimeTalkConversation: captions,
+      get transcriptVisible() {
+        return visible();
+      },
+    }));
+    projectRows.mockClear();
+    setCaptions([
+      { id: "rt-1", role: "user", text: "New question.", isStreaming: true, afterMessageId: "m-1" },
+    ]);
+    flush();
+    expect(projectRows).not.toHaveBeenCalled();
+    expect(view.container.querySelector(".agent-chat__voice-turn")).toBeNull();
+
+    setVisible(true);
+    flush();
+    expect(view.container.querySelector(".agent-chat__voice-turn")?.textContent).toContain(
+      "New question.",
+    );
+    expect(view.container.querySelectorAll(".chat-group.assistant")).toHaveLength(2);
   });
 
   it.each(["answer", "reasoning"] as const)(
