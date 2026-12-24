@@ -62,17 +62,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function runToolBoundary(
-  secondTurnTools: Context["tools"],
-  savedTurns: Array<AssistantMessage> = [],
-) {
+async function runToolBoundary(secondTurnTools: Context["tools"], savedTurn?: AssistantMessage) {
   vi.stubEnv("AWS_BEDROCK_SKIP_AUTH", "1");
   vi.stubEnv("AWS_BEDROCK_FORCE_HTTP1", "1");
   const requests: Array<Record<string, unknown>> = [];
   let turn = 0;
   let first!: AssistantMessage;
   let second!: AssistantMessage;
-  const replayHistory = savedTurns.length > 0;
+  let history: AssistantMessage[] = savedTurn ? [savedTurn] : [];
   await withServer(
     (request, response) => {
       const chunks: Buffer[] = [];
@@ -81,7 +78,7 @@ async function runToolBoundary(
         requests.push(
           JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>,
         );
-        const frames = turn++ === 0 && !replayHistory ? firstTurnFrames : secondTurnFrames;
+        const frames = turn++ === 0 && savedTurn === undefined ? firstTurnFrames : secondTurnFrames;
         response.writeHead(200, { "content-type": "application/vnd.amazon.eventstream" });
         for (const [type, payload] of frames) {
           response.write(bedrockEvent(type, payload));
@@ -93,7 +90,7 @@ async function runToolBoundary(
       const model = bedrockModel({ id: "us.openai.gpt-6.2-sol", name: "GPT-6.2 Sol", baseUrl });
       const abort = new AbortController();
       try {
-        if (!replayHistory) {
+        if (savedTurn === undefined) {
           first = (
             await collectStream(
               streamSimpleBedrock(
@@ -103,7 +100,7 @@ async function runToolBoundary(
               ),
             )
           ).result;
-          savedTurns = [first];
+          history = [first];
         }
         second = (
           await collectStream(
@@ -112,7 +109,7 @@ async function runToolBoundary(
               {
                 messages: [
                   { role: "user", content: "Reason, then call shell", timestamp: 0 },
-                  ...savedTurns,
+                  ...history,
                   toolResult("call_1", [{ type: "text", text: "K-45" }], "shell", false, 1),
                   { role: "user", content: "Report N and the command output", timestamp: 2 },
                 ],
@@ -190,7 +187,7 @@ describe("Bedrock GPT redacted reasoning replay over the real SDK wire", () => {
       thinkingSignature: opaqueReasoningBase64,
     });
 
-    const { requests, second } = await runToolBoundary([shellTool], [savedTurn]);
+    const { requests, second } = await runToolBoundary([shellTool], savedTurn);
 
     expect(second.stopReason).toBe("stop");
     expect(second.content).toEqual([{ type: "text", text: "3645, K-45" }]);
@@ -205,7 +202,7 @@ describe("Bedrock GPT redacted reasoning replay over the real SDK wire", () => {
       const thinking = savedTurn.content[0] as { thinkingSignature?: string };
       thinking.thinkingSignature = thinkingSignature;
 
-      const { requests, second } = await runToolBoundary([shellTool], [savedTurn]);
+      const { requests, second } = await runToolBoundary([shellTool], savedTurn);
 
       expect(second.stopReason).toBe("stop");
       expect(second.content).toEqual([{ type: "text", text: "3645, K-45" }]);
