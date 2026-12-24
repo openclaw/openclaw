@@ -741,6 +741,12 @@ function isDefaultWorkspaceName(name: string): boolean {
   );
 }
 
+function ignoreLauncherLoop(error: unknown): undefined {
+  if (!hasNodeErrorCode(error, "ELOOP")) {
+    throw error;
+  }
+}
+
 async function resolveStateCleanupWorkspaces(
   stateDir: string,
   cleanup: StateCleanupPaths,
@@ -810,20 +816,19 @@ async function resolveStateCleanupWorkspaces(
     })) {
       paths.add(installation);
     }
-    const launcher = path.join(stateDir, "bin", "openclaw");
-    const tools = path.join(stateDir, "tools");
-    const node = path.join(tools, "node");
-    const prefix = await realpathOrResolve(node);
-    if (
-      path.dirname(prefix) === tools &&
-      isOpenClawOwnedPackagePrefix(prefix, stateDir) &&
-      (await lstatIfExists(launcher))?.isFile() &&
-      (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) ===
-        "openclaw"
-    ) {
-      paths.add(launcher);
-      paths.add(node);
-    }
+  }
+  const launcher = path.join(stateDir, "bin", "openclaw");
+  const tools = path.join(stateDir, "tools");
+  const node = path.join(tools, "node");
+  const prefix = await realpathOrResolve(node);
+  if (
+    path.dirname(prefix) === tools &&
+    isOpenClawOwnedPackagePrefix(prefix, stateDir) &&
+    (await lstatIfExists(launcher).catch(ignoreLauncherLoop))?.isFile() &&
+    (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) === "openclaw"
+  ) {
+    paths.add(launcher);
+    paths.add(node);
   }
   const present = opts?.dryRun ? [...paths] : await existingPaths([...paths]);
   present.push(...(await existingPaths(kept?.preserveEntries ?? [])));

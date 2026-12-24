@@ -118,6 +118,30 @@ These are the metrics most dashboards and alerts use. For every metric, see the 
 | `openclaw_diagnostic_async_queue_dropped_total` | counter   | `drop_class`                                                                             | Diagnostic observations dropped because the async queue was full.       |
 | `openclaw_control_ui_interaction_seconds`       | histogram | `interaction`, `outcome`                                                                 | Control UI click-to-visible-paint latency from real browsers.           |
 
+### Audit health
+
+The internal `audit.health` snapshot supplies the following metadata-only metrics:
+
+- `openclaw_audit_writer_rows_total{outcome}`: cumulative writer row units.
+- `openclaw_audit_writer_retries_total`,
+  `openclaw_audit_writer_unknown_outcomes_total`,
+  `openclaw_audit_writer_maintenance_errors_total`: cumulative backoff schedules,
+  unknown worker outcomes, and maintenance errors.
+- `openclaw_audit_writers`, `openclaw_audit_writer_retrying`: writer counts.
+- `openclaw_audit_writer_pending_requests`,
+  `openclaw_audit_writer_pending_rows`,
+  `openclaw_audit_writer_in_flight_rows`: current backlog.
+- `openclaw_audit_buffered_run_starts`,
+  `openclaw_audit_pending_run_terminals`: recorder buffers outside that queue.
+- `openclaw_audit_writer_oldest_pending_seconds`,
+  `openclaw_audit_oldest_buffered_start_seconds`: monotonic backlog ages.
+
+The fixed `outcome` values and reset/uncertainty rules are defined in
+[audit health](/gateway/audit#detecting-audit-degradation).
+Repeated snapshots do not increment these counters again. Queue acceptance,
+acknowledgement, and abandonment are not counts of newly persisted or confirmed
+lost database rows. All metrics except the row-unit counter have no labels.
+
 ### Sessions and active work
 
 `openclaw_sessions_active` counts all running and queued sessions.

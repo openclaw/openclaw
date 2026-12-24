@@ -22,10 +22,7 @@ import {
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { isFailedUpdateStep } from "../infra/update-run-step.js";
 import { runStep } from "../infra/update-runner-command.js";
-import {
-  resolveGitNoLazyFetchArgs,
-  type StepFactory,
-} from "../infra/update-runner-git-commands.js";
+import { resolveGitNoLazyFetchArgs } from "../infra/update-runner-git-commands.js";
 import {
   DEV_UPDATE_CANDIDATE_LIMIT,
   hasSameReplayConflictObjects,
@@ -125,19 +122,6 @@ export async function gitTargetIsCurrent(
     Boolean(builtTree) &&
     builtTree === targetTree
   );
-}
-
-export async function addGitCandidateWorktree(
-  checkout: string,
-  releaseRoot: string,
-  sha: string,
-  step: StepFactory,
-) {
-  const argv = gitCommandArgv(checkout, ["worktree", "add", "--detach", releaseRoot, sha]);
-  const result = await runStep(step("worktree", argv, checkout));
-  if (isFailedUpdateStep(result)) {
-    throw new Error(result.stderrTail || "Could not create the candidate Git worktree.");
-  }
 }
 
 export async function gitTargetSupportsReleaseUpdates(
@@ -356,7 +340,11 @@ export async function resolveTarget(params: {
       throw new Error("Replaying local main requires a candidate worktree.");
     }
     const worktreeDir = path.join(params.staging, "openclaw");
-    await addGitCandidateWorktree(checkout, worktreeDir, upstream, step);
+    const argv = gitCommandArgv(checkout, ["worktree", "add", "--detach", worktreeDir, upstream]);
+    const result = await runStep(step("worktree", argv, checkout));
+    if (isFailedUpdateStep(result)) {
+      throw new Error(result.stderrTail || "Could not create the candidate Git worktree.");
+    }
     const candidates = (
       await git(["rev-list", `--max-count=${DEV_UPDATE_CANDIDATE_LIMIT}`, upstream])
     ).split("\n");
