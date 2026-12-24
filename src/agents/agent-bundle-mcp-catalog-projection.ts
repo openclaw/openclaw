@@ -17,16 +17,34 @@ import {
   normalizeMcpCodexToolAnnotations,
   resolveProjectedMcpCodexToolApprovalMode,
 } from "./mcp-codex-tool-approval.js";
+import { isMcpServiceAvailabilityError, redactMcpDiagnosticError } from "./mcp-error.js";
 import {
   readMcpToolUiMetadata,
   sanitizeMcpMetadataText,
   summarizeServerCapabilities,
 } from "./mcp-metadata.js";
+import { McpStartupBackoffError, type McpCatalogFailureCode } from "./mcp-startup-backoff.js";
 import { createListedMcpToolFilter, normalizeMcpToolFilter } from "./mcp-tool-filter.js";
 import { normalizeMcpToolCatalog } from "./mcp-tool-metadata.js";
 
 const MCP_INCLUDE_SUGGESTION_TOOL_LIMIT = 1024;
 const MCP_TOOL_NAME_MAX_CHARS = 128;
+
+export function describeBundleMcpCatalogError(
+  error: unknown,
+  transportType: "stdio" | "sse" | "streamable-http",
+): { message: string; errorCode?: McpCatalogFailureCode } {
+  const errorCode =
+    error instanceof McpStartupBackoffError
+      ? error.errorCode
+      : isMcpServiceAvailabilityError(error, transportType)
+        ? "mcp-service-unavailable"
+        : undefined;
+  return {
+    message: redactMcpDiagnosticError(error),
+    ...(errorCode ? { errorCode } : {}),
+  };
+}
 
 export function projectBundleMcpServerCatalog({
   serverName,

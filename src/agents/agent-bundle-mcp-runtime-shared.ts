@@ -2,6 +2,7 @@ import type { Client, Transport, McpSubscription } from "@modelcontextprotocol/c
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { McpToolCatalog, McpToolCatalogDiagnostic } from "./agent-bundle-mcp-catalog.types.js";
 import type {
   RequesterMcpConnect,
@@ -12,7 +13,7 @@ import type {
 import type { bindMcpClientElicitation } from "./mcp-client-elicitation.runtime.js";
 import type { McpServerConnectionResolved } from "./mcp-connection-resolver.js";
 import { McpOAuthDiagnosticError } from "./mcp-oauth-identity.js";
-import { McpStartupBackoffError } from "./mcp-startup-backoff.js";
+import { McpStartupBackoffError, type McpCatalogFailureCode } from "./mcp-startup-backoff.js";
 import type { McpToolCatalogMetadata } from "./mcp-tool-metadata.js";
 import type { createNativeMcpClientBridge } from "./native-mcp-runtime-client.js";
 
@@ -26,19 +27,35 @@ export type McpServerBackoffState = {
   retryAfterMs?: number;
 };
 
+const catalogFailureCodes = resolveGlobalSingleton(
+  Symbol.for("openclaw.mcpCatalogFailureCodes"),
+  () => new WeakMap<McpToolCatalogDiagnostic, McpCatalogFailureCode>(),
+);
+
+export function readMcpCatalogFailureCode(
+  diagnostic: McpToolCatalogDiagnostic,
+): McpCatalogFailureCode | undefined {
+  return catalogFailureCodes.get(diagnostic);
+}
+
 function projectBundleMcpCatalogFailure(
   catalog: McpToolCatalog | undefined,
   diagnostic: McpToolCatalogDiagnostic,
   error?: unknown,
+  errorCode?: McpCatalogFailureCode,
 ): McpToolCatalog {
   const promptMessage =
     error instanceof McpStartupBackoffError || error instanceof McpOAuthDiagnosticError
       ? error.promptMessage
       : undefined;
+  const projected = { ...diagnostic, ...(promptMessage ? { promptMessage } : {}) };
+  if (errorCode) {
+    catalogFailureCodes.set(projected, errorCode);
+  }
   return {
     ...(catalog ?? { version: 1, servers: {}, tools: [] }),
     generatedAt: Date.now(),
-    diagnostics: [{ ...diagnostic, ...(promptMessage ? { promptMessage } : {}) }],
+    diagnostics: [projected],
   };
 }
 
@@ -49,11 +66,13 @@ export function projectServerCatalogFailure(
   launchSummary: string,
   message: string,
   error?: unknown,
+  errorCode?: McpCatalogFailureCode,
 ): McpToolCatalog {
   return projectBundleMcpCatalogFailure(
     previous,
     { serverName, safeServerName, launchSummary, message },
     error,
+    errorCode,
   );
 }
 
