@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
@@ -8,12 +8,17 @@ import { updateAuthProfileStoreWithLock } from "../agents/auth-profiles/store-ru
 import * as embeddedAgent from "../agents/embedded-agent.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
+import { getPreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.js";
 import { suspendSession } from "../agents/session-suspension.js";
 import { withFullRuntimeReplyConfig } from "../auto-reply/reply/get-reply-fast-path.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
 import { getCurrentSessionControllerOwner } from "../sessions/session-controller.context.js";
 import { getExistingSessionControllerMailbox } from "../sessions/session-controller.mailbox.js";
 import { markOriginalSourceReplyDelivered } from "../sessions/session-controller.original-reply.js";
@@ -40,6 +45,7 @@ const sessionKey = "agent:main:main";
 let sessionId: string;
 const primary = "anthropic/claude-sonnet-4-6";
 const backup = "openai/gpt-4o";
+const arcee = "arcee/trinity-large-preview";
 const client: GatewayClient = {
   connId: "refresh-ui",
   connect: gatewayConnect(["operator.read", "operator.write", "operator.admin"]),
@@ -78,7 +84,9 @@ beforeEach(async () => {
   hold = undefined;
   await progressCardStore.put(sessionKey, { markdown: "Waiting" }, "main");
   runEmbeddedAgent.mockImplementation(async (run) => {
-    const { provider, model, inputProvenance, authProfileId } = run;
+    const { inputProvenance, authProfileId, resolvedModelSelection } = run;
+    const provider = resolvedModelSelection?.provider ?? run.provider;
+    const model = resolvedModelSelection?.modelId ?? run.model;
     if (!provider || !model) {
       throw new Error("Missing runner route");
     }
@@ -87,8 +95,9 @@ beforeEach(async () => {
     if (!isRefresh) {
       await hold;
     }
-    const answered = provider + "/" + model === backup && authProfileId !== "openai:primary";
-    if (isRefresh ? rejectRefresh : failureReason && !answered) {
+    const answered =
+      [backup, arcee].includes(provider + "/" + model) && authProfileId !== "openai:primary";
+    if ((isRefresh && rejectRefresh) || (failureReason && !answered)) {
       throw new FailoverError("Unavailable", {
         reason: failureReason ?? "model_not_found",
         provider,
@@ -100,7 +109,11 @@ beforeEach(async () => {
       markOriginalSourceReplyDelivered(getCurrentSessionControllerOwner()!);
     }
     const result = goalAgentResult(sessionId, isRefresh ? "NO_REPLY" : "Done");
-    result.meta.agentMeta = { ...result.meta.agentMeta, provider, model };
+    result.meta.agentMeta = {
+      ...result.meta.agentMeta,
+      provider,
+      model: provider === "arcee" ? "arcee-ai/trinity-large-preview" : model,
+    };
     return result;
   });
 });
@@ -142,12 +155,16 @@ async function refresh() {
 async function pick(model: string) {
   expect((await rpc("sessions.patch", { key: sessionKey, model }))?.[0]).toBe(true);
 }
-async function fallback(reason: typeof failureReason = "model_not_found") {
+async function fallback(
+  reason: typeof failureReason = "model_not_found",
+  listed = backup,
+  reported = listed,
+) {
   failureReason = reason;
   await send();
   await drain();
-  expect(routes).toEqual([primary, backup]);
-  expect(loadSessionEntry(scope())?.fallbackNotice?.activeModel).toBe(backup);
+  expect(routes).toEqual([primary, listed]);
+  expect(loadSessionEntry(scope())?.fallbackNotice?.activeModel).toBe(reported);
   routes.length = 0;
 }
 
@@ -212,26 +229,35 @@ describe("progress card model selection", () => {
     }
     expect((await card())?.markdown).toBe("Checked");
   });
-  it.each(["model_not_found", "rate_limit"] as const)(
-    "keeps Refresh on the backup without changing chat: %s",
-    async (reason) => {
-      testState.agentConfig = { model: { primary, fallbacks: [backup, "openai/gpt-4.1-mini"] } };
+  it.each([
+    ["model_not_found", backup, backup],
+    ["rate_limit", backup, backup],
+    ["model_not_found", arcee, "arcee/arcee-ai/trinity-large-preview"],
+  ] as const)(
+    "keeps Refresh on the backup without changing chat: %s (%s)",
+    async (reason, listed, reported) => {
+      if (listed === arcee) {
+        vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "0");
+        vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.resolve("extensions"));
+      }
+      testState.agentConfig = { model: { primary, fallbacks: [listed, "openai/gpt-4.1-mini"] } };
       await prepareGatewayReplyRuntimeForTest({ force: true });
-      await fallback(reason);
+      await fallback(reason, listed, reported);
       await refresh();
+      expect(routes).toEqual([listed]);
       const checked = await card();
       expect(checked?.markdown).toBe("Checked");
       rejectRefresh = true;
       await refresh();
-      expect(routes).toEqual([backup, backup]);
+      expect(routes).toEqual([listed, listed]);
       expect(await card()).toEqual(checked);
       rejectRefresh = false;
       await refresh();
-      expect(routes).toEqual([backup, backup, backup]);
+      expect(routes).toEqual([listed, listed, listed]);
       routes.length = 0;
       await send();
       await drain();
-      expect(routes).toEqual(reason === "rate_limit" ? [backup] : [primary, backup]);
+      expect(routes).toEqual(reason === "rate_limit" ? [listed] : [primary, listed]);
     },
   );
   it.each(["", "@openai:personal"])(
@@ -285,6 +311,62 @@ describe("progress card model selection", () => {
       await refresh();
       expect(routes).toEqual([backup]);
       expect(runEmbeddedAgent.mock.calls.at(-1)?.[0].authProfileId).toBe("openai:personal");
+    },
+  );
+  it.each(["model only", "backup answered", "failing with fallbacks", "locked"])(
+    "Refresh model hook: %s",
+    async (mode) => {
+      const account = "openai:work";
+      await seedAccounts(["openai:personal", account]);
+      const origin = "openai/gpt-4.1";
+      const redirected = "openai/gpt-4.1-mini";
+      const answered = mode === "backup answered";
+      testState.agentConfig = { model: { primary: origin + "@" + account, fallbacks: [backup] } };
+      await prepareGatewayReplyRuntimeForTest({ force: true });
+      if (mode === "locked") {
+        await patchSessionEntryCore(scope(), () => ({ modelSelectionLocked: true }));
+      }
+      rejectRefresh = mode === "failing with fallbacks";
+      const handler = vi.fn(() => ({
+        modelOverride: "gpt-4.1-mini",
+        ...(rejectRefresh || answered ? { fallbacksOverride: [backup] } : {}),
+      }));
+      const config = getRuntimeConfig();
+      const registry = getPreparedModelRuntimeSnapshot({
+        config,
+        agentId: "main",
+        agentDir: resolveAgentDir(config, "main"),
+      })?.pluginRegistry;
+      assert(registry);
+      const index = registry.typedHooks.length;
+      registry.typedHooks.push({
+        pluginId: "routing",
+        hookName: "before_model_resolve",
+        source: "test",
+        handler,
+      });
+      initializeGlobalHookRunner(registry);
+      onTestFinished(() => {
+        registry.typedHooks.splice(index, 1);
+        resetGlobalHookRunner();
+      });
+      const expected = answered ? backup : redirected;
+      if (answered || mode === "model only") {
+        failureReason = answered ? "model_not_found" : undefined;
+        await send();
+        await drain();
+        expect(routes.splice(0)).toEqual(answered ? [redirected, backup] : [redirected]);
+        expect(loadSessionEntry(scope())?.fallbackNotice).toMatchObject({
+          selectedModel: origin,
+          activeModel: expected,
+        });
+        handler.mockClear();
+      }
+      await refresh();
+      expect(routes).toEqual([mode === "locked" ? origin : expected]);
+      expect((await card())?.markdown).toBe(rejectRefresh ? "Waiting" : "Checked");
+      expect(handler).toHaveBeenCalledTimes(answered || mode === "locked" ? 0 : 1);
+      expect(runEmbeddedAgent.mock.calls.at(-1)?.[0].authProfileId).toBe(account);
     },
   );
   it("never tries a backup when Refresh fails on the primary", async () => {
@@ -456,18 +538,13 @@ describe("progress card model selection", () => {
       expect(refreshed).toEqual([routes[0], routes[0]]);
     },
   );
-  it("refuses a removed fallback", async () => {
+  it("starts on the primary after a fallback is removed", async () => {
     await fallback();
+    failureReason = undefined;
     testState.agentConfig = { model: { primary, fallbacks: [] } };
     await prepareGatewayReplyRuntimeForTest({ force: true });
-    const key = randomUUID();
-    expect((await click(key))?.[0]).toBe(true);
-    await drain();
-    expect((await click(key))?.[2]?.details).toMatchObject({
-      code: "PROGRESS_CARD_REFRESH_TERMINAL",
-    });
-    await drain();
-    expect(routes).toEqual([]);
-    expect((await card())?.markdown).toBe("Waiting");
+    await refresh();
+    expect(routes).toEqual([primary]);
+    expect((await card())?.markdown).toBe("Checked");
   });
 });

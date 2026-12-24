@@ -775,9 +775,10 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       });
     };
 
-    const originalFallbackResult = await runFallbackSearch(runSelection, {
-      captureCyberRefusal: !progressRefresh,
-    });
+    const originalFallbackResult = await runFallbackSearch(
+      progressRefresh ? { ...runSelection, fallbacksOverride: [] } : runSelection,
+      { captureCyberRefusal: !progressRefresh },
+    );
     let fallbackResult = originalFallbackResult;
     let policyEscalated = false;
     if (

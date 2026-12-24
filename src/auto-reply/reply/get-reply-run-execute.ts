@@ -565,6 +565,7 @@ export async function executePreparedReplyRun(
     imageOrder: currentTurnImages.imageOrder,
     mediaImageLayout: promptMediaImageLayout,
     media: promptMediaForRun,
+    refreshFallbackSelected: params.modelState.refreshFallbackSelected,
     originatingChannel: replyRoute.channel,
     originatingTo: replyRoute.to,
     originatingDeliveryTo: ctx.ReplyDeliveryTo,

@@ -15,6 +15,7 @@ import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model
 import type { ModelFallbackRouteResolution } from "../../agents/model-fallback.types.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
+import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import {
   NO_MODEL_CONFIGURED_MESSAGE,
   resolveSessionModelFallbackAvailability,
@@ -95,6 +96,7 @@ type ModelSelectionState = {
   operatorAuthority?: AdmittedRunOperatorAuthority;
   operatorModelOverride?: boolean;
   refreshProfileId?: string;
+  refreshFallbackSelected?: boolean;
   allowedModelKeys: Set<string>;
   allowedModelCatalog: ModelCatalog;
   resetModelOverride: boolean;
@@ -475,6 +477,7 @@ export async function createModelSelectionState(params: {
     ({ provider, model } = allowedInitialSelection);
   }
   let refreshProfileId: string | undefined;
+  let refreshFallbackSelected = false;
   if (refresh && model) {
     const { agentId } = params;
     const origin = { provider, model };
@@ -505,18 +508,19 @@ export async function createModelSelectionState(params: {
         config: cfg,
       });
       if (active) {
-        route = candidates.find(
-          (c) =>
-            c.routeOrigin === "configured-fallback" &&
-            c.provider === active.provider &&
-            c.model === active.model,
-        );
-        if (!route) {
-          throw new ModelSelectionLockedError("No eligible fallback for progress refresh.");
-        }
+        const backups = candidates.filter((c) => c.routeOrigin === "configured-fallback");
+        const reported = buildModelCatalogRef(active.provider, active.model);
+        route =
+          backups.find((c) => c.provider === active.provider && c.model === active.model) ??
+          backups.find((c) =>
+            areRuntimeModelRefsEquivalent(buildModelCatalogRef(c.provider, c.model), reported, {
+              config: cfg,
+            }),
+          );
       }
     }
     if (route) {
+      refreshFallbackSelected = true;
       const pin = resolveSessionAuthProfilePreference({ cfg, agentId, provider, modelId: model });
       refreshProfileId =
         pin &&
@@ -759,7 +763,7 @@ export async function createModelSelectionState(params: {
   return {
     provider,
     model,
-    ...(refreshProfileId ? { refreshProfileId } : {}),
+    ...(refreshFallbackSelected ? { refreshFallbackSelected, refreshProfileId } : {}),
     requestedRouteResolution: "resolved",
     modelPolicy: visibilityPolicy,
     ...(operatorAuthority ? { operatorAuthority } : {}),

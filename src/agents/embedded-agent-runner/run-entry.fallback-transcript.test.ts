@@ -115,7 +115,6 @@ describe("run entry durable fallback notices", () => {
         modelResolve: options.progressRefresh
           ? {
               prompt: "Refresh progress",
-              modelSelectionLocked: true,
               context: {
                 inputProvenance: { kind: "internal_system", sourceTool: "progress_card_refresh" },
               },

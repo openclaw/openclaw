@@ -173,7 +173,8 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
         images: params.currentTurnImages.images,
         cwd: turn.followupRun.run.cwd,
-        modelSelectionLocked: progressRefresh || explicitCli || queuedRun.modelSelectionLocked,
+        modelSelectionLocked:
+          explicitCli || queuedRun.modelSelectionLocked || turn.followupRun.refreshFallbackSelected,
         context: {
           ...buildModelResolveContext({
             run: turn.followupRun.run,
