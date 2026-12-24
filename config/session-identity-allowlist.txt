@@ -558,7 +558,8 @@ src/auto-reply/continuation/delegate-dispatch-accepted-children.ts	2
 src/auto-reply/continuation/delegate-dispatch-recovery.ts	5
 src/auto-reply/continuation/delegate-fold-payment.ts	3
 src/auto-reply/continuation/delegate-spawn-authority.ts	4
-src/auto-reply/continuation/delegate-store.ts	4
+src/auto-reply/continuation/delegate-store.ts	6
+src/auto-reply/continuation/requester-occurrence.ts	2
 src/auto-reply/continuation/session-reset-retention-resolve.ts	2
 src/auto-reply/continuation/work-dispatch-execution.ts	4
 src/auto-reply/continuation/work-replacement-store.ts	2
@@ -604,6 +605,7 @@ src/auto-reply/reply/get-reply-run-execute.ts	1
 src/auto-reply/reply/get-reply-run-helpers.ts	3
 src/auto-reply/reply/goal-continuation.ts	2
 src/auto-reply/reply/model-selection.ts	2
+src/auto-reply/reply/post-compaction-delegate-dispatch.ts	2
 src/auto-reply/reply/post-compaction-source-lifecycle.ts	3
 src/auto-reply/reply/queue/drain.ts	3
 src/auto-reply/reply/queue/state.ts	4

@@ -222,10 +222,11 @@ async function runAdmittedGatewayAgentContinuationCustodyBoot(
     completeContinuationBootFenceGate();
     return;
   }
-  const stateDb = hasSqliteStateStore(env)
-    ? // SAFETY: SQLite continuation custody operates only on SQLite database connections.
-      (openOpenClawStateDatabase({ env }).db as DatabaseSync)
-    : undefined;
+  let stateDb: DatabaseSync | undefined;
+  if (hasSqliteStateStore(env)) {
+    // SAFETY: SQLite continuation custody operates only on SQLite database connections.
+    stateDb = openOpenClawStateDatabase({ env }).db as DatabaseSync;
+  }
   const stores = discoverAgentStoresForContinuationBoot(env, stateDb);
   await runOpenClawAgentWriteAdmissions(
     stores.map(({ agentId, dbPath }) => ({ agentId, path: dbPath, env })),
