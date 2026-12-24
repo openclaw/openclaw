@@ -443,4 +443,48 @@ suite.define(() => {
       expect(saved.columnWeights[2]).toBeCloseTo(0.5);
     });
   });
+  it("saves the routed pane as active while a reopened draft is in front", async () => {
+    await suite.withPage({ viewport: { width: 2200, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page, {
+        sessions: [
+          { key: "agent:main:main", kind: "direct", label: "Main", updatedAt: 2 },
+          { key: "agent:main:other", kind: "direct", label: "Other", updatedAt: 1 },
+        ],
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await chatInputs(page).first().click();
+      await openSideDraft(page, () => page.keyboard.press("ControlOrMeta+Shift+S"));
+      await page.evaluate(() => {
+        window.dispatchEvent(
+          new CustomEvent("openclaw:ui-command", {
+            detail: {
+              command: { kind: "split", direction: "right", sessionKey: "agent:main:other" },
+              sessionKey: "agent:main:main",
+            },
+            cancelable: true,
+          }),
+        );
+      });
+      await expect.poll(() => chatInputs(page).count()).toBe(3);
+      await chatInputs(page).first().click();
+      await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/chat(\/main){0,2}$/u);
+      await page.setViewportSize({ width: 900, height: 900 });
+      await page.keyboard.press("ControlOrMeta+Shift+S");
+      await expect.poll(() => sideDraftPane(page).locator("textarea").isVisible()).toBe(true);
+      const saved = await page.evaluate(
+        (key) => JSON.parse(localStorage.getItem(key) ?? "{}").chatSplitLayout,
+        controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+      );
+      const panes = saved.columns.flatMap(
+        (column: { panes: { id: string; sessionKey: string }[] }) => column.panes,
+      );
+      expect(panes.map((pane: { sessionKey: string }) => pane.sessionKey)).toEqual([
+        "agent:main:main",
+        "agent:main:other",
+      ]);
+      expect(panes.find((pane: { id: string }) => pane.id === saved.activePaneId)?.sessionKey).toBe(
+        "agent:main:main",
+      );
+    });
+  });
 });

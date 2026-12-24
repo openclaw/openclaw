@@ -468,8 +468,24 @@ export function createChatPageState(
 
   function withoutCreatingPanes(layout: ChatSplitLayout | undefined) {
     let saved = layout;
+    const draftActive = layout?.activePaneId;
     for (const id of creatingPaneIds(layout)) {
       saved = saved && closePane(withoutPaneWidth(saved, id), id, retainedSessions.unboundPaneIds);
+    }
+    if (
+      saved &&
+      layout &&
+      draftActive !== undefined &&
+      saved !== layout &&
+      !findPane(saved, draftActive)
+    ) {
+      const routeKey = paneData()?.sessionKey ?? "";
+      const routed =
+        panesOf(saved).find((pane) => areUiSessionKeysEquivalent(pane.sessionKey, routeKey)) ??
+        findPane(saved, draftSources.get(draftActive)?.paneId ?? "")?.pane;
+      if (routed) {
+        saved = setActivePane(saved, routed.id);
+      }
     }
     return saved;
   }
