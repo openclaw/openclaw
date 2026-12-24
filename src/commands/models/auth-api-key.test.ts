@@ -500,6 +500,22 @@ it.each([
   ]);
 });
 
+it("replaces the shared key from the app when the selected agent uses its own", async () => {
+  severalAgents(boundConfig());
+  await seedKey("sample:manual", "shared-key");
+  await seedKey("sample:work", "writer-key", "writer");
+  await seedKey("sample:notes", "reader-key", "reader");
+  await setAuthProfileOrder({
+    agentDir: agentDir("writer"),
+    provider: "sample",
+    order: ["sample:work", "sample:manual"],
+  });
+  expect(await save("shared-key-2")).toMatchObject({ profileId: "sample:manual" });
+  expect(savedProfile("sample:manual", null)).toMatchObject({ key: "shared-key-2" });
+  expect(profiles("writer")).toEqual({ "sample:work": keyCredential("writer-key") });
+  expect(profiles("reader")).toEqual({ "sample:notes": keyCredential("reader-key") });
+});
+
 it("leaves another agent on its unlisted sign-in when saving one agent's key", async () => {
   severalAgents(boundConfig());
   await seedKey("sample:manual", "shared-key");

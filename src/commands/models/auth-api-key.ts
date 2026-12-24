@@ -176,9 +176,16 @@ export async function saveModelProviderApiKey(params: {
     const credential = store.profiles[id];
     return credential?.type === "api_key" && !credential.keyRef;
   });
+  const replaceableOwnerDir =
+    replaceableId &&
+    (await resolvePersistedAuthProfileOwnerAgentDirAsync({
+      agentDir: params.agentDir,
+      profileId: replaceableId,
+    }));
   const keepsAgentAccounts =
     entryBinding === undefined &&
     replaceableId === profileOrder[0] &&
+    !replaceableOwnerDir &&
     (replaceableId !== undefined || !hasExplicitOrder) &&
     (await Promise.all(otherAgentStores.map(loadCandidateAuthProfileStoreAsync))).some((other) =>
       Object.values(other?.profiles ?? {}).some(
@@ -204,16 +211,14 @@ export async function saveModelProviderApiKey(params: {
       "Personal model accounts are managed in Settings → Profile → Connected accounts.",
     );
   }
-  const ownerDir = connectionId
+  const ownerDir = entryId
     ? undefined
     : store.profiles[profileId]
       ? await resolvePersistedAuthProfileOwnerAgentDirAsync({
           agentDir: params.agentDir,
           profileId,
         })
-      : entryId
-        ? undefined
-        : params.agentDir;
+      : params.agentDir;
   const overridesSharedKey = agentOnly && ownerDir === undefined;
   const agentDir = agentOnly ? params.agentDir : ownerDir;
   const localCandidates = !connectionId
