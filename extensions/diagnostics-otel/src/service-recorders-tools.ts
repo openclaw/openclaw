@@ -318,14 +318,18 @@ export function createToolAndSystemRecorders(
       if (
         metadata.trusted &&
         postgres &&
-        evt.name === "session.history.read" &&
+        (evt.name === "session.history.read" || evt.name === "state.read") &&
         evt.durationMs !== undefined
       ) {
         const { durationMs } = evt;
         dispatchSpans.recordPostgres(traceContext, postgres, (batch) =>
           recordDatabaseRequest(
             runtime,
-            { "openclaw.sqlite.kind": "read", "openclaw.sqlite.request_class": "history-page" },
+            {
+              "openclaw.sqlite.kind": "read",
+              "openclaw.sqlite.request_class":
+                evt.name === "state.read" ? "state-read" : "history-page",
+            },
             durationMs,
             endTimeMs,
             batch,
