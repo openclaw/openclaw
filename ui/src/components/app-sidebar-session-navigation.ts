@@ -523,7 +523,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       basePath: this.basePath,
       row,
       mainKey: this.sessionMainKey(),
-      preferenceDerivedFace: !mainChat,
+      preferenceDerivedFace: !mainChat && (mainAgentId === undefined || this.connected),
       navigationKey: sessionKey,
     });
     return { agentId, face, target };

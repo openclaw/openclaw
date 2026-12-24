@@ -54,31 +54,44 @@ suite.define(() => {
       ),
   );
 
-  it("opens the main session from the cached list while the Gateway reconnects", () =>
-    suite.withPage(
-      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
-      async ({ page }) => {
-        await seedStorage(page, {
-          [controlUiBundledSettingsStorageKey(suite.server.baseUrl)]: JSON.stringify({
-            sidebarAgentsMode: "chip",
-          }),
-        });
-        const gateway = await installMockGateway(page, {
-          sessionKey: notes,
-          sessions: [
-            { key: main, kind: "direct", updatedAt: 1 },
-            { key: notes, kind: "direct", label: "Meeting notes", updatedAt: 2 },
-          ],
-        });
-        await page.goto(controlUiSessionUrl(suite.server.baseUrl, notes));
-        await waitForControlUiGatewayReady(page);
-        const home = page.locator("openclaw-app-sidebar .sidebar-home-link a");
-        const newTab = new URL((await home.getAttribute("href"))!, page.url());
-        await gateway.setOnline(false);
-        await waitForControlUiGatewayReconnecting(page);
-        await home.click();
-        await expect.poll(() => new URL(page.url()).pathname).toBe(newTab.pathname);
-        await page.locator('.sidebar-home-link a[aria-current="page"]').waitFor();
-      },
-    ));
+  it.each(["active", "archived"] as const)(
+    "opens the main session from the cached %s list while the Gateway reconnects",
+    (filter) =>
+      suite.withPage(
+        { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+        async ({ page }) => {
+          await seedStorage(page, {
+            [controlUiBundledSettingsStorageKey(suite.server.baseUrl)]: JSON.stringify({
+              sidebarAgentsMode: "chip",
+            }),
+            "openclaw:sidebar:sessions:status-filter": filter,
+          });
+          const gateway = await installMockGateway(page, {
+            sessionKey: notes,
+            sessionArchiveFiltering: true,
+            sessions: [
+              { key: main, kind: "direct", updatedAt: 1 },
+              {
+                key: notes,
+                kind: "direct",
+                label: "Meeting notes",
+                archived: filter === "archived",
+                updatedAt: 2,
+              },
+            ],
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, notes));
+          await waitForControlUiGatewayReady(page);
+          const home = page.locator("openclaw-app-sidebar .sidebar-home-link a");
+          await home.waitFor();
+          await gateway.setOnline(false);
+          await waitForControlUiGatewayReconnecting(page);
+          const newTab = new URL((await home.getAttribute("href"))!, page.url());
+          await home.click();
+          await expect.poll(() => new URL(page.url()).pathname).toBe(newTab.pathname);
+          await page.locator('.sidebar-home-link a[aria-current="page"]').waitFor();
+          expect(newTab.search).toBe("");
+        },
+      ),
+  );
 });
