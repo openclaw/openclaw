@@ -295,7 +295,9 @@ describe("Gateway update run watcher", () => {
       const startupScanDone = nextPollSchedule();
       const { prepared, waiting, wait } = startDuringStartup();
       await startupScanDone;
-      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
       ledger.run = finishedRun({ runId });
       const sent = createDeferredCore();
       ledger.notice.mockImplementationOnce(async () => sent.resolve());
