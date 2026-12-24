@@ -117,7 +117,7 @@ function formatLogTime(value: string | null | undefined, formatter: Intl.DateTim
 }
 
 function logSearchKey(value: string) {
-  return foldSearchCase(value.trim()).normalize("NFC");
+  return foldSearchCase(value.trim().normalize("NFKC")).normalize("NFC");
 }
 
 export function LogsView(props: LogsProps) {
