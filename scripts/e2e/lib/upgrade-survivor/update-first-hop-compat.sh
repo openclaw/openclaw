@@ -271,8 +271,12 @@ record_service_state() {
 
 assert_installed_build() {
   local expected_package="$1" output="$2"
-  tar -xOf "$expected_package" package/dist/build-info.json \
-    >"$output.expected" 2>"$output.tar.stderr"
+  if [ -n "${3:-}" ]; then
+    cp "$3" "$output.expected" 2>"$output.tar.stderr"
+  else
+    tar -xOf "$expected_package" package/dist/build-info.json \
+      >"$output.expected" 2>"$output.tar.stderr"
+  fi
   cp "$(package_root)/dist/build-info.json" "$output"
   if ! cmp -s "$output.expected" "$output"; then
     echo "installed package build did not match selected candidate" >&2
@@ -424,7 +428,8 @@ run_positive_hops() {
       run_update "$lane-$hop" "$target" || refusal_status="$?"
       [ "$refusal_status" -eq 1 ] || return 1
       assert_admission "$lane-$hop" installed
-      assert_installed_build "$FUTURE_PACKAGE" "$ARTIFACT_DIR/$lane-$hop-build-info.json"
+      assert_installed_build "$FUTURE_PACKAGE" "$ARTIFACT_DIR/$lane-$hop-build-info.json" \
+        "$ARTIFACT_DIR/$lane-second-build-info.json.expected"
       wait_service_active
       [ "$(cat "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE")" = "$previous_pid" ] || return 1
       record_residue "$ARTIFACT_DIR/$lane-$hop-transaction-residue.txt"
