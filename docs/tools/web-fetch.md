@@ -53,7 +53,7 @@ Hooks and Code Mode do. `text`, `title`, and `warning` share the `maxChars` limi
 ## How it works
 
 1. OpenClaw sends a direct HTTP GET. It checks the destination and every redirect against your network policy.
-2. For HTML, it extracts the main content locally with Readability. A readable page needs no provider call.
+2. A `204 No Content` or `205 Reset Content` response returns directly without a provider call. For HTML, OpenClaw extracts the main content locally with Readability.
 3. If the request fails, the page yields no useful text (for example, only a JavaScript placeholder), or the response is a PDF or Office document, OpenClaw can retry the public URL through your [selected fetch provider](#provider-selection).
 4. If the page is still unreadable, the agent tries the [browser tool](/tools/browser) first if it is available. If the browser is unavailable or cannot read the page, the agent tells you. If no fetch provider is available for a public URL, you can set one up in **Plugins, Web category**. If the selected provider reports a rate limit, retry later or check its quota. If its credential is unavailable, repair it and run `openclaw secrets reload`.
 5. It caches the result for 15 minutes. Set `tools.web.fetch.cacheTtlMinutes: 0` to turn the cache off. A provider can have its own cache, such as Firecrawl's `maxAgeMs`.

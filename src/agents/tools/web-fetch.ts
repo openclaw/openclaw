@@ -925,6 +925,22 @@ export function createWebFetchTool(options?: {
             }
 
             const contentType = normalizeContentType(res.headers.get("content-type"));
+            const directResult = (fields: Record<string, unknown>) =>
+              buildWebFetchPayload({
+                payload: { ...fields, finalUrl, status: res.status },
+                requestedUrl: url,
+                extractMode,
+                maxChars: fetchMaxChars,
+                tookMs: Date.now() - start,
+                output: fetchOutput,
+              });
+            if (res.status === 204 || res.status === 205) {
+              throwIfFetchAborted(signal);
+              return await directResult({
+                contentType: contentType ?? "application/octet-stream",
+                text: "",
+              });
+            }
             let resolvedMime = contentType;
             if (!contentType || contentType === "application/octet-stream") {
               const disposition = res.headers.get("content-disposition");
@@ -1074,24 +1090,15 @@ export function createWebFetchTool(options?: {
                 "The response contained no readable text." + unavailableFallbackHint;
             }
 
-            const result = await buildWebFetchPayload({
-              payload: {
-                finalUrl,
-                status: res.status,
-                contentType: normalizedContentType,
-                title,
-                extractor,
-                text,
-                warning:
-                  [responseTruncatedWarning, extractionWarning].filter(Boolean).join(" ") ||
-                  undefined,
-                truncated: bodyResult.truncated,
-              },
-              requestedUrl: url,
-              extractMode,
-              maxChars: fetchMaxChars,
-              tookMs: Date.now() - start,
-              output: fetchOutput,
+            const result = await directResult({
+              contentType: normalizedContentType,
+              title,
+              extractor,
+              text,
+              warning:
+                [responseTruncatedWarning, extractionWarning].filter(Boolean).join(" ") ||
+                undefined,
+              truncated: bodyResult.truncated,
             });
             return extractionWarning ? { ...result, recovery } : result;
           } finally {

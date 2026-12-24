@@ -330,6 +330,34 @@ describe("web_fetch extraction fallbacks", () => {
     },
   );
 
+  it.each([
+    { status: 204, contentType: "application/pdf" },
+    { status: 205, contentType: "text/html" },
+    { status: 200, contentType: "text/plain" },
+  ])(
+    "distinguishes HTTP $status from an empty representation before provider fallback",
+    async ({ status, contentType }) => {
+      const direct = installMockFetch(
+        async () => new Response(null, { status, headers: { "content-type": contentType } }),
+      );
+      const provider = vi.fn(async () => ({ text: "Recovered content" }));
+      mockProvider(provider);
+      const { details } = await fetchPage("empty-http-" + status);
+      expect(direct).toHaveBeenCalledOnce();
+      if (status === 200) {
+        expect(provider).toHaveBeenCalledOnce();
+        expect(details.text).toContain("Recovered content");
+        return;
+      }
+      expect(resolveWebFetchDefinitionMock).not.toHaveBeenCalled();
+      expect(provider).not.toHaveBeenCalled();
+      expect(extractReadableContentMock).not.toHaveBeenCalled();
+      expect(details).toMatchObject({ status, contentType, extractor: "raw", rawLength: 0 });
+      expect(details.nextStep).toBeUndefined();
+      expect(details.warning).toBeUndefined();
+    },
+  );
+
   it("returns readable HTML content", async () => {
     installResponse(EMPTY_HTML, "text/html");
     extractReadableContentMock.mockResolvedValue({
