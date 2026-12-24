@@ -1142,6 +1142,33 @@ class ChatControllerStreamReplayTest {
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
+  fun persistentHistoryRefusalLeavesChatUnloadedUntilRefreshSucceeds() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val controller = newController(gateway)
+      gateway.respond("chat.history") {
+        throw GatewayRequestRejected(
+          ErrorShape("UNAVAILABLE", "history refused", GatewayErrorDetails(null, false, null, retryable = true, retryAfterMs = 250), retryable = true),
+        )
+      }
+      controller.load("main")
+      advanceUntilIdle()
+
+      assertEquals(6, gateway.callCount("chat.history"))
+      assertFalse(controller.historyLoading.value)
+      assertFalse(controller.historyLoaded.value)
+      assertEquals("UNAVAILABLE: history refused", controller.errorText.value)
+
+      gateway.respondWith("chat.history", historyResponse(sessionId = "session-main", messages = emptyList()))
+      controller.refresh()
+      advanceUntilIdle()
+
+      assertTrue(controller.historyLoaded.value)
+      assertNull(controller.errorText.value)
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
   fun sameSessionLoadPreservesActionErrorWhileHistoryIsPending() =
     runTest {
       val gateway = ScriptedGateway(json)

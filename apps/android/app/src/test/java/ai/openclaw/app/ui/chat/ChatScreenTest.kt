@@ -201,21 +201,19 @@ class ChatScreenTest {
   }
 
   @Test
-  fun healthyEmptyChatShowsStarterStateInsteadOfLoadingPlaceholder() {
-    assertFalse(
-      showChatLoadingPlaceholder(
-        historyLoading = true,
-        healthOk = true,
-        gatewayOffline = false,
-      ),
-    )
-    assertTrue(
-      showChatLoadingPlaceholder(
-        historyLoading = true,
-        healthOk = false,
-        gatewayOffline = false,
-      ),
-    )
+  fun healthyEmptyChatShowsStarterStateOnlyOnceItsHistoryLoaded() {
+    fun state(
+      loading: Boolean,
+      loaded: Boolean,
+      healthOk: Boolean = true,
+    ) = emptyChatState(historyLoading = loading, historyLoaded = loaded, healthOk = healthOk, gatewayOffline = false)
+
+    assertEquals(EmptyChatState.Ready, state(loading = false, loaded = true))
+    assertEquals(EmptyChatState.Ready, state(loading = true, loaded = true))
+    assertEquals(EmptyChatState.Loading, state(loading = true, loaded = false))
+    assertEquals(EmptyChatState.Loading, state(loading = true, loaded = false, healthOk = false))
+    assertEquals(EmptyChatState.HistoryUnavailable, state(loading = false, loaded = false))
+    assertEquals(EmptyChatState.NotReady, state(loading = false, loaded = false, healthOk = false))
   }
 
   @Test

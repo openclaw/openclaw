@@ -1,6 +1,7 @@
 package ai.openclaw.app.chat
 
 import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
@@ -551,6 +552,61 @@ class ChatControllerReconnectRestoreTest {
       controller.handleGatewayEvent("health", null)
       runCurrent()
       assertEquals(cardRequestsBeforeHealth + 1, gateway.callCount("progressCard.get"))
+    }
+
+  private fun retryableHistoryRefusal() =
+    GatewayRequestRejected(
+      ErrorShape(
+        "UNAVAILABLE",
+        "session history window changed; reload the conversation",
+        GatewayErrorDetails(null, false, null, retryable = true, retryAfterMs = 250),
+        retryable = true,
+      ),
+    )
+
+  @Test
+  fun openingChatRepeatsRetryableHistoryRefusalAfterItsWait() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respond("chat.history") {
+        if (gateway.callCount("chat.history") <= 2) throw retryableHistoryRefusal()
+        history(listOf(userTurn))
+      }
+      val controller = loadController(gateway)
+      assertTrue(controller.historyLoading.value)
+      assertNull(controller.errorText.value)
+
+      advanceTimeBy(249)
+      runCurrent()
+      assertEquals(1, gateway.callCount("chat.history"))
+
+      advanceTimeBy(251)
+      runCurrent()
+      assertEquals(3, gateway.callCount("chat.history"))
+      assertFalse(controller.historyLoading.value)
+      assertNull(controller.errorText.value)
+      assertEquals(1, controller.messages.value.size)
+    }
+
+  @Test
+  fun leavingRefusedChatStopsRepeatingItsHistoryRequest() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respond("chat.history") { params ->
+        if (gateway.sessionKeyOf(params) == "refused") throw retryableHistoryRefusal()
+        history(listOf(userTurn))
+      }
+      val controller = loadController(gateway)
+      controller.switchSession("refused")
+      runCurrent()
+      controller.switchSession("main")
+      advanceTimeBy(5_000)
+      runCurrent()
+
+      val requested = gateway.calls.filter { it.method == "chat.history" }.map { gateway.sessionKeyOf(it.paramsJson) }
+      assertEquals(listOf("main", "refused", "main"), requested)
+      assertNull(controller.errorText.value)
+      assertEquals(1, controller.messages.value.size)
     }
 
   @Test

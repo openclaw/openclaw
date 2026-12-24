@@ -7,6 +7,30 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private const val OPEN_HISTORY_MAX_RETRIES = 5
+private const val DEFAULT_REFUSAL_RETRY_DELAY_MS = 250
+
+private fun isRetryableRefusal(err: Throwable): Boolean =
+  err is GatewayRequestRejected &&
+    err.gatewayError.code == "UNAVAILABLE" &&
+    err.gatewayError.details?.retryable == true
+
+internal suspend fun <T> retryRefusedHistoryOpen(
+  isCurrent: () -> Boolean,
+  read: suspend () -> T,
+): T {
+  repeat(OPEN_HISTORY_MAX_RETRIES) {
+    try {
+      return read()
+    } catch (err: GatewayRequestRejected) {
+      if (!isRetryableRefusal(err)) throw err
+      delay((err.gatewayError.retryAfterMs ?: DEFAULT_REFUSAL_RETRY_DELAY_MS).coerceIn(100, 2_000).toLong())
+      if (!isCurrent()) throw err
+    }
+  }
+  return read()
+}
+
 /** Preserves independent history reads and coalesces recovery after worker refusals. */
 internal class ChatTranscriptHistoryRefresh(
   private val scope: CoroutineScope,
@@ -42,11 +66,6 @@ internal class ChatTranscriptHistoryRefresh(
       }
     }
   }
-
-  private fun isRetryableRefusal(err: Throwable): Boolean =
-    err is GatewayRequestRejected &&
-      err.gatewayError.code == "UNAVAILABLE" &&
-      err.gatewayError.details?.retryable == true
 
   private fun queueRecovery(
     owner: Owner,
