@@ -371,6 +371,15 @@ describe("renderAgentChannels", () => {
     };
   }
 
+  it("counts only connected accounts while another worker reconnects", () => {
+    expect(
+      renderChannelStatus([
+        { accountId: "online", connected: true },
+        { accountId: "recovering", connected: false, running: true, probe: { ok: true } },
+      ]).label,
+    ).toBe("1/2 connected");
+  });
+
   it("does not let a successful probe override an explicitly stopped runtime", () => {
     expect(
       renderChannelStatus([
