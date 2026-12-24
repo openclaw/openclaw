@@ -178,12 +178,6 @@ install roots. Run `openclaw update`, or use the CLI from the service's install 
 
 ### Update never finishes or rolls back after 20 minutes
 
-If an update reports `launcher-node-unavailable`, the foreground launcher can no
-longer run the Node.js executable it started with. This can happen after a Node.js
-upgrade. Restart the Gateway from a terminal where `node --version` works, then
-retry the update. Changing `PATH` in another terminal does not change the running
-launcher's executable.
-
 `OPENCLAW_NO_RESPAWN=1` or `NODE_COMPILE_CACHE` in the Gateway environment can stop an
 update from finishing. Current builds refuse such an update with `restart-unavailable`.
 After two rollbacks of the same version, automatic updates stop trying it; a newer

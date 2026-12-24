@@ -46,7 +46,7 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { VERSION } from "../version.js";
 import { usesProfileLauncher } from "./attach-launcher.js";
-import { acquireUpdateLock, readTrial, removeTrial, resolvePrefix, type Trial } from "./store.js";
+import { lockTrial, readTrial, removeTrial, resolvePrefix, type Trial } from "./store.js";
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
 
@@ -189,27 +189,20 @@ export async function retireNodeOnlyPendingTrial(
 ): Promise<void> {
   const prefix = resolvePrefix(env);
   try {
-    const lock = await acquireUpdateLock({ runId: randomUUID(), deadlineMs: 10_000 }, prefix);
-    if (!lock.acquired) {
-      throw new Error(`update ${lock.lock.runId} is running`);
+    await using lock = await lockTrial(randomUUID(), prefix);
+    if (
+      !isDeepStrictEqual(await readTrial(prefix), trial) ||
+      readPackageReleaseSlotSync(servingGitReleaseSlot(prefix))
+    ) {
+      defaultRuntime.error(
+        "OpenClaw was updated. Another Gateway update now owns this installation and was left in place.",
+      );
+      return;
     }
-    try {
-      if (
-        !isDeepStrictEqual(await readTrial(prefix), trial) ||
-        readPackageReleaseSlotSync(servingGitReleaseSlot(prefix))
-      ) {
-        defaultRuntime.error(
-          "OpenClaw was updated. Another Gateway update now owns this installation and was left in place.",
-        );
-        return;
-      }
-      if (getUpdateRun(trial.runId, { env })?.status === "running") {
-        finishUpdateRun(trial.runId, { status: "failed", reason: "interrupted" }, { env });
-      }
-      await removeTrial(prefix);
-    } finally {
-      await lock.release();
+    if (getUpdateRun(trial.runId, { env })?.status === "running") {
+      finishUpdateRun(trial.runId, { status: "failed", reason: "interrupted" }, { env });
     }
+    await removeTrial(lock.prefix);
   } catch (error) {
     defaultRuntime.error(
       `OpenClaw was updated, but its earlier unstarted Gateway update ${trial.runId} is still recorded: ${formatErrorMessage(error)}. If OpenClaw still runs from the same package path, run ${formatCliCommand("openclaw update", env)} again with a release that includes this fix to retire it. Otherwise, check ${formatCliCommand("openclaw update status", env)} before starting a Gateway.`,

@@ -19,7 +19,7 @@ import {
   callGateway,
   isGatewayCredentialsRequiredError,
   isGatewayTransportError,
-  prepareLocalGatewayRestartConnection,
+  prepareLocalGatewayRestartConnection as prepareRestart,
 } from "../gateway/call.js";
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { isAbortError } from "../infra/abort-signal.js";
@@ -52,13 +52,7 @@ import {
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
-import {
-  acquireUpdateLock,
-  readTrial,
-  readUpdateLock,
-  removeTrial,
-  resolvePrefix,
-} from "./store.js";
+import { lockTrial, readTrial, readUpdateLock, removeTrial, resolvePrefix } from "./store.js";
 import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
@@ -109,9 +103,7 @@ async function callGatewayBeforeDeadline<T>(
   }
 }
 
-type RestartConnection = NonNullable<
-  Awaited<ReturnType<typeof prepareLocalGatewayRestartConnection>>
->;
+type RestartConnection = NonNullable<Awaited<ReturnType<typeof prepareRestart>>>;
 
 export type ReleaseUpdateOptions = {
   json: boolean;
@@ -416,27 +408,29 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       ? await followRun(request.runId, request.connection, logProgress, deadline)
       : await updateWithoutGateway(opts, deadline, installStatus, logProgress, async () => {
           if (opts.restart) {
-            restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
+            restartConnection = (await prepareRestart()) ?? null;
           }
           await saveChannel();
         });
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       channelWritten ||= Boolean(pin && channelChanged);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
-      let connection: RestartConnection | null = null;
-      try {
-        connection = await requestLocalGatewayRestart(deadline, restartConnection);
-      } catch (error) {
-        if (error instanceof LauncherNodeUnavailableError) {
-          record = await settleRefusedActivation(record.runId);
-        } else if (error !== deadline.expired) {
-          throw error;
+      const restart = await requestLocalGatewayRestart(deadline, restartConnection);
+      if (restart === LAUNCHER_NODE_UNAVAILABLE) {
+        const { runId } = record;
+        const nextAction = LAUNCHER_NODE_RECOVERY;
+        await using lock = await lockTrial(runId);
+        const trial = await readTrial(lock.prefix);
+        if (trial?.phase !== "pending" || trial.runId !== runId) {
+          throw new Error(`${nextAction} Check \`openclaw update status\` before retrying.`);
         }
-      }
-      if (connection) {
+        const reason = restart;
+        record = await finishUpdateRunAsync(runId, { status: "failed", reason, nextAction });
+        await removeTrial(lock.prefix);
+      } else if (restart) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
-        record = await followRun(record.runId, connection, logProgress, deadline, record);
+        record = await followRun(record.runId, restart, logProgress, deadline, record);
         if (record && releaseAdmission) {
           record = { ...record, origin: { ...record.origin, releaseAdmission } };
         }
@@ -549,42 +543,18 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       : 1;
 }
 
-class LauncherNodeUnavailableError extends Error {}
-
-async function settleRefusedActivation(runId: string): Promise<UpdateRunRecord> {
-  const lock = await acquireUpdateLock({ runId, deadlineMs: 10_000 });
-  if (!lock.acquired) {
-    throw new Error(`${LAUNCHER_NODE_RECOVERY} Update ${lock.lock.runId} owns the installation.`);
-  }
-  try {
-    const trial = await readTrial();
-    if (trial?.phase !== "pending" || trial.runId !== runId) {
-      throw new Error(
-        `${LAUNCHER_NODE_RECOVERY} Check \`openclaw update status\` before retrying.`,
-      );
-    }
-    await removeTrial();
-    return await finishUpdateRunAsync(runId, {
-      status: "failed",
-      reason: LAUNCHER_NODE_UNAVAILABLE,
-      nextAction: LAUNCHER_NODE_RECOVERY,
-    });
-  } finally {
-    await lock.release();
-  }
-}
-
 async function requestLocalGatewayRestart(
   deadline: ReleaseUpdateDeadline,
-  prepared?: RestartConnection | null,
-): Promise<RestartConnection | null> {
-  requireUpdateBudget(deadline);
-  const connection =
-    prepared === undefined ? await prepareLocalGatewayRestartConnection() : prepared;
-  if (!connection) {
-    return null;
-  }
+  prepared: RestartConnection | null | undefined | "plugins",
+) {
+  let connection: RestartConnection | null | undefined;
   try {
+    requireUpdateBudget(deadline);
+    connection =
+      prepared === undefined || prepared === "plugins" ? await prepareRestart() : prepared;
+    if (!connection) {
+      return null;
+    }
     const response = await callGatewayBeforeDeadline<{ ok: boolean; code?: string }>(deadline, {
       ...connection,
       method: "gateway.restart.request",
@@ -594,17 +564,27 @@ async function requestLocalGatewayRestart(
     });
     if (!response.ok) {
       if (response.code === LAUNCHER_NODE_UNAVAILABLE) {
-        throw new LauncherNodeUnavailableError(LAUNCHER_NODE_RECOVERY);
+        return LAUNCHER_NODE_UNAVAILABLE;
       }
       throw new Error("The Gateway refused to restart into the prepared release.");
     }
     return connection;
   } catch (error) {
-    if (isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error)) {
+    if (error === deadline.expired && prepared === "plugins") {
+      throw new Error(
+        "Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run `openclaw update status` before retrying the restart.",
+        { cause: error },
+      );
+    }
+    if (error === deadline.expired || (connection && gatewayUnavailable(error))) {
       return null;
     }
     throw error;
   }
+}
+
+function gatewayUnavailable(error: unknown) {
+  return isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error);
 }
 
 async function requestGatewayUpdate(
@@ -623,7 +603,7 @@ async function requestGatewayUpdate(
       }
     : deadline;
   requireUpdateBudget(requestDeadline);
-  const connection = await prepareLocalGatewayRestartConnection();
+  const connection = await prepareRestart();
   if (!connection) {
     if (consentRetry) {
       throw new Error(
@@ -636,11 +616,8 @@ async function requestGatewayUpdate(
   const params: UpdateRunParams = target ? { target } : {};
   let supportsConsent = false;
   try {
-    const response = await callGatewayBeforeDeadline<{
-      runId: string | null;
-      ok: boolean;
-      message?: string;
-    }>(requestDeadline, {
+    type UpdateReply = { runId: string | null; message?: string };
+    const response = await callGatewayBeforeDeadline<UpdateReply>(requestDeadline, {
       ...connection,
       method: "update.run",
       params,
@@ -679,10 +656,7 @@ async function requestGatewayUpdate(
     if (isGatewayTransportError(error) && error.requestDispatched === true) {
       throw new Error(UPDATE_TIMEOUT_MESSAGE, { cause: error });
     }
-    if (
-      !consentRetry &&
-      (isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error))
-    ) {
+    if (!consentRetry && gatewayUnavailable(error)) {
       return null;
     }
     throw error;
@@ -813,14 +787,9 @@ async function updateWithoutGateway(
     return outcome.record;
   }
   if ((opts.tag || pin) && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
-    await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
-      if (error === deadline.expired) {
-        throw new Error(
-          "Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run `openclaw update status` before retrying the restart.",
-        );
-      }
-      throw error;
-    });
+    if ((await requestLocalGatewayRestart(deadline, "plugins")) === LAUNCHER_NODE_UNAVAILABLE) {
+      throw new Error(LAUNCHER_NODE_RECOVERY);
+    }
   }
   return await getUpdateRunAsync(runId);
 }
