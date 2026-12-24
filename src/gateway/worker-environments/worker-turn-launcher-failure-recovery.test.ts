@@ -368,6 +368,7 @@ describe("worker turn launcher failure recovery", () => {
         throw new Error("conflicted journal unexpectedly recovered");
       },
     });
+    environments.get = vi.fn(fx.pairedDeviceEnvironment);
     const workspaceQueue = heldOperation();
     const workspaceOperations: NonNullable<fx.WorkerTurnLauncherOptions["workspaceOperations"]> = {
       async run(environmentId, operation) {
@@ -386,17 +387,14 @@ describe("worker turn launcher failure recovery", () => {
     await awaitGateBeforeSettlement(workspaceQueue.started, attempt, "Recovery did not start");
     expectUncalled(runLocal);
     workspaceQueue.finish.resolve();
-    await expect(attempt).rejects.toThrow("workspace recovery could not complete");
-    expectPlacement({
-      state: "failed",
-      turnClaim: null,
-      terminalReason: expect.stringContaining("workspace recovery could not complete"),
-    });
+    await expect(attempt).rejects.toThrow("workspace result could not be reconciled");
+    expect(runLocal).toHaveBeenCalledOnce();
+    expectPlacement({ state: "active", turnClaim: null });
     expect(await fx.placements.listWorkspaceReconciliationOwners()).toEqual([owner]);
     expect(reconcileActivePlacement).toHaveBeenCalledExactlyOnceWith(fx.ENVIRONMENT_ID);
     expect(await fx.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
     expect(environments.startTunnel).toHaveBeenCalledOnce();
-    expectUncalled(runLocal, environments.destroy);
+    expectUncalled(environments.destroy);
   });
 
   it.each(["before", "after"] as const)(
@@ -504,7 +502,7 @@ describe("worker turn launcher failure recovery", () => {
     },
   );
 
-  it("records a remote-exec reconciliation failure after successful execution and releases its local claim", async () => {
+  it("keeps the device workspace after a failed save and saves it with the next turn", async () => {
     await fx.seedActivePlacement();
     const reconciliationError = new Error("workspace manifest memo exceeds its entry limit");
     const tunnel: WorkerTunnelHandle = {
@@ -524,13 +522,12 @@ describe("worker turn launcher failure recovery", () => {
       stop: vi.fn(async () => {}),
     };
     const environments = strictEnvironment({
+      get: vi.fn(fx.pairedDeviceEnvironment),
       startTunnel: vi.fn(async () => tunnel),
     });
+    const active = activePlacement();
     const reconcileActivePlacement = vi.fn(async () => {
-      const placement = fx.placements.get(fx.SESSION_ID);
-      if (placement?.state !== "failed" || placement.turnClaim !== null) {
-        throw new Error("expected terminal placement before teardown recovery");
-      }
+      expectPlacement({ state: "active", turnClaim: null });
       expect(await fx.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
     });
     const provider = createLauncher({
@@ -551,12 +548,19 @@ describe("worker turn launcher failure recovery", () => {
     });
 
     expect(reconcileActivePlacement).toHaveBeenCalledWith(fx.ENVIRONMENT_ID);
+    tunnel.reconcileWorkspace = vi.fn(fx.reconcileUnchangedLocalWorkspace);
+    const nextRun = vi.fn(localResult);
+    await executeTurn(provider, "run-after-failed-save", nextRun);
+    expect(nextRun).toHaveBeenCalledOnce();
+    expect(tunnel.reconcileWorkspace).toHaveBeenCalledTimes(2);
     expectPlacement({
-      state: "failed",
+      state: "active",
+      generation: active.generation,
+      environmentId: active.environmentId,
       turnClaim: null,
-      terminalReason: expect.stringContaining(reconciliationError.message),
     });
     expect(await fx.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+    expectUncalled(environments.destroy);
   });
 
   it("preserves a disconnected node-backed placement after failed paired-device execution for a fresh attempt", async () => {

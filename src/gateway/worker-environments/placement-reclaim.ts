@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { WorkerDispatchPlacement } from "./placement-dispatch-failure.js";
 import { settleRepositoryDiskGatewayMove } from "./placement-dispatch-pending-move.js";
+import { keepUnsavedDeviceWorkspace } from "./placement-keep-unsaved.js";
 import type { WorkerPlacementMoveIntent } from "./placement-move-intent.types.js";
 import type {
   WorkerPlacementReclaimBarriers,
@@ -21,6 +23,7 @@ import {
   sessionWorkspaceRoot,
 } from "./session-workspace.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
+import { boundedWorkerError } from "./worker-error.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 import {
   verifyReconciledWorkspaceFinal,
@@ -40,6 +43,8 @@ import {
   workerWorkspaceResultRef,
 } from "./workspace-result-staging.js";
 
+const log = createSubsystemLogger("gateway/worker-placement");
+
 export type WorkerPlacementReclaimOptions = Pick<
   WorkerPlacementReclaimBarriers,
   "runReclaimBarrier"
@@ -49,6 +54,7 @@ export type WorkerPlacementReclaimOptions = Pick<
     | "placements"
     | "environments"
     | "workspaceOperations"
+    | "isShuttingDown"
     | "prepareGatewayMove"
     | "withPreparedRecovery"
   >;
@@ -454,6 +460,34 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                     "Cloud worker cleanup is pending. Check provider connectivity and retry Stop cloud worker.",
                     { cause: cleanupError },
                   );
+                }
+              }
+              const retriesAutomatically =
+                failure instanceof WorkerWorkspaceFinalFenceError &&
+                failure.reclaimDisposition === "retry";
+              if (
+                !moveIntent &&
+                !retriesAutomatically &&
+                !options.isShuttingDown?.() &&
+                !wasAccepted()
+              ) {
+                const kept = await keepUnsavedDeviceWorkspace(options, {
+                  placement: current,
+                  recovery,
+                  error,
+                  assertCurrent: () => {
+                    recovery.assertCurrent();
+                    reauthorize?.();
+                  },
+                }).catch((keepError: unknown) => {
+                  log.warn(
+                    `Unsaved device files stay with their chat: ${boundedWorkerError(keepError)}`,
+                  );
+                  return undefined;
+                });
+                if (kept) {
+                  reportPlacementTransition(onTransition, kept);
+                  return kept;
                 }
               }
               await cancelUnstagedFailedReclaim(

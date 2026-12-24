@@ -81,6 +81,39 @@ describe("worker placement restart recovery", () => {
     },
   );
 
+  it("releases the chat and keeps the device files when recovery cannot save them", async () => {
+    const workspacePath = path.join(support.testState.root, "unsaved-workspace");
+    await fs.mkdir(workspacePath);
+    await gitInit(workspacePath);
+    const placements = createPlacementStore();
+    const harness = await createHarness(support.testState.stateDb, placements, {
+      workspacePath,
+      reconcileFails: true,
+    });
+    const active = await harness.placements.seedActive(2, "remote-exec");
+    assert(active.state === "active");
+    harness.markEnvironmentOwnerEpoch(active.activeOwnerEpoch);
+    harness.markEnvironmentNodeDeviceId("paired-device");
+    const claim = await placements.claimTurn(makeClaimInput(active, "unsaved-claim"));
+    await placements.markWorkspaceResultPending(claim);
+    await placements.handoffWorkspaceResultRecovery(claim);
+
+    await harness.service.reconcileActive(active.environmentId);
+
+    expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledWith(
+      expect.objectContaining({
+        unsaved: { directory: active.remoteWorkspaceDir, stopped: false },
+      }),
+    );
+    expectPlacement(placements, "active", {
+      generation: active.generation,
+      environmentId: active.environmentId,
+      turnClaim: null,
+    });
+    expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+    expect(harness.environments.destroy).not.toHaveBeenCalled();
+  });
+
   it.each([
     { executionMode: "remote-exec", replaceInterrupted: false },
     { executionMode: "remote-exec", replaceInterrupted: true },

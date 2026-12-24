@@ -11,6 +11,7 @@ import {
   cleanupWorkerTurnLauncherTest,
   ENVIRONMENT_ID,
   OWNER_EPOCH,
+  pairedDeviceEnvironment,
   placements,
   root,
   seedActivePlacement,
@@ -143,6 +144,7 @@ async function fixture(
       },
       async () => {
         const params = {
+          environments: { get: pairedDeviceEnvironment },
           placement,
           placements,
           turnClaim,
@@ -258,6 +260,14 @@ it("reports an input refresh failure without claiming the turn ran", async () =>
   expect(placements.validateTurnClaim(claim)).toBe(true);
   const [pending] = await placements.listPendingWorkspaceResultsAsync();
   expect(pending).toMatchObject({ claimId: claim.claimId, workspaceAcceptedAtMs: null });
+});
+
+it("starts a device turn while the previous files still cannot be saved", async () => {
+  const f = await fixture(new Error("permission denied, open 'private.txt'"), "remote-exec");
+  const claim = await f.claim("repair-turn");
+  await expect(f.execute(claim, true)).resolves.toBeUndefined();
+  expect(placements.validateTurnClaim(claim)).toBe(true);
+  expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
 });
 
 it("classifies an offline node during input refresh while retaining recovery custody", async () => {

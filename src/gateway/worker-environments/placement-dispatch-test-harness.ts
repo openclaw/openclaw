@@ -438,6 +438,7 @@ export async function createHarness(
       },
     ),
     requestDestroy: (requestedEnvironmentId) => environments.destroy(requestedEnvironmentId),
+    keepUnsavedWorkspace: vi.fn(async (_environmentId, _owner, release) => await release()),
     reclaim: async (requestedEnvironmentId) => {
       const ownerEpoch = environments.get(requestedEnvironmentId)?.ownerEpoch;
       await environments.stopTunnel(requestedEnvironmentId, ownerEpoch);
@@ -630,7 +631,13 @@ export async function createHarness(
       });
     },
     markEnvironmentNodeDeviceId: (nodeDeviceId: string) => {
-      setEnvironment({ ...attached, providerId: "device", nodeDeviceId, sshEndpoint: null });
+      setEnvironment({
+        ...attached,
+        providerId: "device",
+        nodeDeviceId,
+        sharedHost: true,
+        sshEndpoint: null,
+      });
     },
     markEnvironmentAttachments: (attachedSessionIds: string[]) =>
       setEnvironment({ ...attached, attachedSessionIds }),

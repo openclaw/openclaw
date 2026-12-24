@@ -716,6 +716,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
         await providerLifecycle.destroy(environmentId, { abandonment, forceAbandon, authorize }),
       );
     },
+    keepUnsavedWorkspace: providerLifecycle.keepUnsavedWorkspace,
     reclaim: async (environmentId: string) =>
       environmentAccess.project(await providerLifecycle.reclaim(environmentId)),
     recoverDisconnectedNode: (environmentId: string, ownerEpoch: number) =>

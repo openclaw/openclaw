@@ -258,10 +258,18 @@ it("persists bounded recovery failures and deduplicates identical consecutive at
   expect(String(firstEvents[0]?.content).length).toBeLessThanOrEqual(1_024);
 
   await reportFailure("snapshot verification failed");
+  await reportFailure("permission denied, open 'private.txt'", {
+    directory: "/device/workspace",
+    stopped: false,
+  });
 
   expect(await readRecoveryEvents()).toMatchObject([
     {},
     { content: "Cloud workspace recovery attempt failed: snapshot verification failed" },
+    {
+      content:
+        "OpenClaw couldn’t save this chat’s latest files. They stay on the device in /device/workspace until a save works. Reason: permission denied, open 'private.txt'",
+    },
   ]);
 });
 

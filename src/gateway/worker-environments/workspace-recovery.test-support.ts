@@ -7,6 +7,7 @@ import type { WorkerPlacementReclaimBarriers } from "./placement-reclaim-contrac
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
 import type { PlacementRecoveryDeps } from "./placement-recovery-contract.js";
 import type {
+  UnsavedWorkerWorkspace,
   WorkerWorkspaceConflictReport,
   WorkspaceResultConflictLookup,
 } from "./workspace-conflicts.js";
@@ -19,6 +20,7 @@ import type {
 
 export type WorkerWorkspaceRecoveryFailureReport = WorkerSessionPlacementIdentity & {
   error: string;
+  unsaved?: UnsavedWorkerWorkspace;
 };
 
 export const runReclaimPreparation: WorkerPlacementReclaimBarriers["runReclaimPreparation"] =
@@ -60,7 +62,10 @@ export function createWorkerWorkspaceRecoveryFixture(options: {
           ),
         reportConflict: (report) =>
           guarded(() => options.reportConflict?.({ ...identity, ...report })),
-        reportFailure: (error) => guarded(() => options.reportFailure?.({ ...identity, error })),
+        reportFailure: (error, unsaved) =>
+          guarded(() =>
+            options.reportFailure?.({ ...identity, error, ...(unsaved ? { unsaved } : {}) }),
+          ),
         reportNote: (note) => guarded(() => options.reportNote?.({ ...identity, note })),
       });
     },

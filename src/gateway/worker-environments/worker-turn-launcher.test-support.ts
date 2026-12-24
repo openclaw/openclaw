@@ -351,6 +351,16 @@ export function attachedEnvironment(): WorkerTurnEnvironmentRecord {
   };
 }
 
+export function pairedDeviceEnvironment(): WorkerTurnEnvironmentRecord {
+  return {
+    ...attachedEnvironment(),
+    providerId: "device",
+    nodeDeviceId: "paired-device",
+    sharedHost: true,
+    sshEndpoint: null,
+  };
+}
+
 export function browserEnvironment(): WorkerTurnEnvironmentRecord {
   return {
     ...attachedEnvironment(),

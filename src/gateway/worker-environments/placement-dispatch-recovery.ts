@@ -21,6 +21,7 @@ import {
 } from "./placement-dispatch-orphan-cleanup.js";
 import { recoverPendingWorkspaceResults } from "./placement-dispatch-pending-results.js";
 import { forceAbandonWorkerEnvironment } from "./placement-force-abandon.js";
+import { releaseKeptWorkspacePlacement } from "./placement-keep-unsaved.js";
 import {
   placementTurnOwner,
   projectPlacementTurnClaim,
@@ -35,6 +36,7 @@ import {
   isExactAttachedEnvironment,
 } from "./placement-target.js";
 import { WorkerRuntimeRefreshPendingError } from "./provider-runtime-refresh.js";
+import { isKeptPlacementWorkspace } from "./unsaved-workspace-retention.js";
 
 const admitRecovery: WorkerPlacementRecoveryAdmission = async (_sessionIds, run) => {
   await run();
@@ -239,6 +241,15 @@ export function createPlacementRecoveryActions(
     }
     let facts = await placements.readProjection([sessionId], { current: true });
     if (deps.isShuttingDown?.()) {
+      return;
+    }
+    const stopping = facts.placements.get(sessionId);
+    if (
+      (stopping?.state === "draining" || stopping?.state === "reconciling") &&
+      stopping.environmentId &&
+      isKeptPlacementWorkspace(environments.get(stopping.environmentId), stopping)
+    ) {
+      await releaseKeptWorkspacePlacement(deps, sessionId);
       return;
     }
     const stagedOwners =

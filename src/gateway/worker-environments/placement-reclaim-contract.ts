@@ -9,6 +9,7 @@ import type {
 } from "./service-contract.js";
 import type { WorkerSessionWorkspace } from "./session-workspace.js";
 import type {
+  UnsavedWorkerWorkspace,
   WorkerWorkspaceConflictReport,
   WorkspaceResultConflictLookup,
 } from "./workspace-conflicts.js";
@@ -19,7 +20,7 @@ export type PreparedWorkerWorkspaceRecovery = {
   resolveConflict: () => Promise<WorkspaceResultConflictLookup>;
   reportConflict: (report: WorkerWorkspaceConflictReport) => Promise<void>;
   reportNote: (note: string) => Promise<void>;
-  reportFailure: (error: string) => Promise<void>;
+  reportFailure: (error: string, unsaved?: UnsavedWorkerWorkspace) => Promise<void>;
 };
 
 export type WithPreparedWorkerWorkspaceRecovery = <T>(

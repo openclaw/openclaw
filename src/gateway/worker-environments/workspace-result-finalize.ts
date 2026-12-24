@@ -30,6 +30,7 @@ import type {
   WorkerSessionPlacementStore,
   WorkerSessionTurnClaim,
 } from "./placement-store.js";
+import { findPendingWorkerWorkspaceResult } from "./placement-workspace-result.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import {
   createWorkerWorkspaceReconcileRequest,
@@ -41,6 +42,7 @@ import {
   WorkerTunnelOwnerDisconnectedError,
   type WorkerTunnelHandle,
 } from "./tunnel-contract.js";
+import { holdsUnsavedDeviceWorkspace } from "./unsaved-workspace-retention.js";
 import type { placeChildOnParentProfile } from "./worker-session-tool-executor.js";
 import { latestDurableWorkspaceConflict, waitForTurnOperation } from "./worker-turn-admission.js";
 import { prepareWorkerTurnAttachments } from "./worker-turn-attachments.js";
@@ -104,6 +106,7 @@ export function workerWorkspaceFailure(
 }
 
 export async function recoverWorkspaceBeforeTurn(params: {
+  environments: Pick<WorkerEnvironmentService, "get">;
   tunnel: WorkerTunnelHandle;
   placement: ActiveWorkerPlacement;
   placements: WorkerSessionPlacementStore;
@@ -126,6 +129,7 @@ export async function recoverWorkspaceBeforeTurn(params: {
     assertCurrent();
     await params.placements.markWorkspaceResultPending(params.turnClaim, assertCurrent);
     await reconcileWorkspaceAfterTurn({
+      environments: params.environments,
       placement: params.placement,
       placements: params.placements,
       turnClaim: params.turnClaim,
@@ -140,6 +144,26 @@ export async function recoverWorkspaceBeforeTurn(params: {
     const disconnected = collectNestedErrorCandidates(error).some(
       (cause) => cause instanceof WorkerTunnelOwnerDisconnectedError,
     );
+    const aborted = params.signal?.aborted && error === params.signal.reason;
+    if (
+      !disconnected &&
+      !aborted &&
+      params.turnClaim.owner.kind === "local" &&
+      params.placements.validateTurnClaim(params.turnClaim)
+    ) {
+      const pending = await findPendingWorkerWorkspaceResult(params.placements, params.turnClaim);
+      if (
+        pending &&
+        holdsUnsavedDeviceWorkspace(
+          params.environments.get(params.placement.environmentId),
+          params.placement,
+          pending,
+        )
+      ) {
+        await params.placements.abandonWorkspaceResult(pending, assertCurrent);
+        return;
+      }
+    }
     if (params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
       const cancelled =
         disconnected &&
@@ -153,7 +177,7 @@ export async function recoverWorkspaceBeforeTurn(params: {
         await params.placements.handoffWorkspaceResultRecovery(params.turnClaim);
       }
     }
-    if (params.signal?.aborted && error === params.signal.reason) {
+    if (aborted) {
       throw error;
     }
     throw disconnected
@@ -166,6 +190,7 @@ export async function recoverWorkspaceBeforeTurn(params: {
 }
 
 export async function reconcileWorkspaceAfterTurn(params: {
+  environments: Pick<WorkerEnvironmentService, "get">;
   placement: ActiveWorkerPlacement;
   placements: WorkerSessionPlacementStore;
   turnClaim: WorkerSessionTurnClaim;
@@ -376,8 +401,17 @@ export async function reconcileWorkspaceAfterTurn(params: {
     if (params.beforeTurnSignal?.aborted && error === params.beforeTurnSignal.reason) {
       throw error;
     }
+    const unsaved =
+      params.placements.preparedWorkspaceResult(params.turnClaim)?.workspaceAcceptedAtMs === null &&
+      holdsUnsavedDeviceWorkspace(
+        params.environments.get(currentPlacement.environmentId),
+        currentPlacement,
+      );
     await createWorkerWorkspaceConflictTranscriptHandlers(transcriptTarget, assertResultCurrent)
-      .reportFailure(workspaceError(error))
+      .reportFailure(
+        workspaceError(error),
+        unsaved ? { directory: currentPlacement.remoteWorkspaceDir, stopped: false } : undefined,
+      )
       .catch(() => undefined);
     if (params.beforeTurn) {
       throw error;
@@ -628,6 +662,7 @@ export async function executeRemoteExecTurn(params: {
       : { ok: false, error: retainRemoteExecCleanupFailure(execution.error, diagnostic) };
   }
   const workspaceConflict = await reconcileWorkspaceAfterTurn({
+    environments: params.environments,
     placement: params.placement,
     placements: params.placements,
     turnClaim: params.turnClaim,

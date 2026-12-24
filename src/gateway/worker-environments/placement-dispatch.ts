@@ -40,7 +40,7 @@ import {
   createWorkerPlacementReclaim,
   type WorkerPlacementReclaimOptions,
 } from "./placement-reclaim.js";
-import { reportPlacementTransition } from "./placement-record.js";
+import { projectPlacementTurnClaim, reportPlacementTransition } from "./placement-record.js";
 import type { PlacementRecoveryDeps } from "./placement-recovery-contract.js";
 import {
   isFailedWorkerPlacementEnvironmentGone,
@@ -61,6 +61,7 @@ import {
   snapshotWorkerAllocationProfile,
 } from "./service-validation.js";
 import type { WorkerEnvironmentService } from "./service.js";
+import { holdsUnsavedDeviceWorkspace } from "./unsaved-workspace-retention.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 
 type WorkerLocalDispatchBarrier = (params: {
@@ -611,14 +612,15 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     if (
       (initial?.state === "active" || initial?.state === "draining") &&
       initial.sessionKey === request.sessionKey &&
-      initial.agentId === request.agentId &&
-      initial.turnClaim
+      initial.agentId === request.agentId
     ) {
       const facts = await placements.readProjection([request.sessionId], { current: true });
       const pending = facts.pendingResults.get(request.sessionId);
       if (
-        pending?.claimId === initial.turnClaim.claimId &&
-        pending.recoveryRequestedAtMs !== null
+        pending &&
+        (initial.turnClaim
+          ? pending.claimId === initial.turnClaim.claimId && pending.recoveryRequestedAtMs !== null
+          : holdsUnsavedDeviceWorkspace(environments.get(initial.environmentId), initial, pending))
       ) {
         await recovery.reconcileActive(initial.environmentId, async (sessionIds, run) => {
           if (!sessionIds.includes(request.sessionId)) {
@@ -628,6 +630,25 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
           return true;
         });
         initial = await placements.getAsync(request.sessionId);
+        const blocked = (
+          await placements.readProjection([request.sessionId], { current: true })
+        ).pendingResults.get(request.sessionId);
+        if (
+          (initial?.state === "active" || initial?.state === "draining") &&
+          blocked?.claimId === pending.claimId &&
+          holdsUnsavedDeviceWorkspace(environments.get(initial.environmentId), initial, blocked)
+        ) {
+          const claim = projectPlacementTurnClaim(initial);
+          if (!claim) {
+            await placements.abandonWorkspaceResult(blocked, authorize);
+          } else if (claim.claimId === pending.claimId) {
+            initial = await placements.cancelWorkspaceResultAndReleaseTurn(
+              claim,
+              { reason: "save-failed" },
+              authorize,
+            );
+          }
+        }
         if (initial?.turnClaim?.claimId === pending.claimId) {
           throw new Error(
             "Workspace recovery is still blocked. Resolve the recovery error in the conversation, then retry Stop.",

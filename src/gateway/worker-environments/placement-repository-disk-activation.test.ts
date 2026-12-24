@@ -134,6 +134,7 @@ describe("configured repository disk activation", () => {
       },
       (transcriptTarget) =>
         reconcileWorkspaceAfterTurn({
+          environments: f.harness.environments,
           placement: active,
           placements: f.placements,
           turnClaim,

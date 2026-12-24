@@ -6,6 +6,7 @@ import {
   type WorkerDispatchPlacement,
 } from "./placement-dispatch-failure.js";
 import { createPendingGatewayMovePreparation } from "./placement-dispatch-pending-move.js";
+import { keepUnsavedDeviceWorkspace } from "./placement-keep-unsaved.js";
 import type { WorkerSessionPlacementProjection } from "./placement-read-projection.types.js";
 import { placementTurnOwner } from "./placement-record.js";
 import type { PlacementRecoveryDeps } from "./placement-recovery-contract.js";
@@ -684,7 +685,26 @@ export async function recoverPendingWorkspaceResults(
                 );
               }
             } finally {
-              await reportPendingWorkspaceResultFailure({ placements, pending, recovery, error });
+              const kept =
+                pendingPlacement.state === "draining" &&
+                !projection.moves.has(pending.sessionId) &&
+                !(error instanceof WorkerTunnelOwnerDisconnectedError) &&
+                !deps.isShuttingDown?.() &&
+                (await keepUnsavedDeviceWorkspace(deps, {
+                  placement: pendingPlacement,
+                  recovery,
+                  error,
+                  assertCurrent: recovery.assertCurrent,
+                }));
+              if (!kept) {
+                await reportPendingWorkspaceResultFailure({
+                  placements,
+                  environments,
+                  pending,
+                  recovery,
+                  error,
+                });
+              }
             }
           }
         },

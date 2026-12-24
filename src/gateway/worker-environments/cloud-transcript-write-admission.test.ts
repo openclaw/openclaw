@@ -125,6 +125,7 @@ describe("cloud transcript write admission", () => {
         },
         (transcriptTarget) =>
           reconcileWorkspaceAfterTurn({
+            environments: { get: launcher.attachedEnvironment },
             placement,
             placements,
             turnClaim,
