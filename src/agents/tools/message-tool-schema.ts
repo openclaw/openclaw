@@ -19,7 +19,7 @@ type MessageToolSchemaOptions = {
 };
 
 const MESSAGE_TOOL_SEND_TEXT_DESCRIPTION =
-  'Text for action="send". A send needs message or another send payload such as media, attachments, or presentation.';
+  "Send text. A send needs message or another payload such as media, attachments, or presentation.";
 
 function optionalStringSchema(description?: string) {
   return Type.Optional(Type.String(description === undefined ? undefined : { description }));
@@ -33,7 +33,11 @@ function buildRoutingSchema(options: { includeTeamId?: boolean }) {
   const props: Record<string, TSchema> = {
     channel: optionalStringSchema(),
     target: Type.Optional(channelTargetSchema()),
-    targets: Type.Optional(channelTargetsSchema()),
+    targets: Type.Optional(
+      channelTargetsSchema({
+        description: "Same format as target, or names when the directory is available.",
+      }),
+    ),
     accountId: optionalStringSchema(),
     dryRun: optionalBooleanSchema(),
   };
@@ -181,37 +185,14 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
     props.clawhub = Type.Optional(
       Type.Object(
         {
-          query: Type.Optional(
-            Type.String({
-              minLength: 1,
-              maxLength: 160,
-              description:
-                "App name for kind:app; otherwise a capability. Omit kind: plugins, then skills.",
-            }),
-          ),
+          query: optionalStringSchema(),
           kind: Type.Optional(stringEnum(["app", "plugin", "skill"])),
-          plugin: Type.Optional(
-            Type.String({
-              minLength: 1,
-              maxLength: 214,
-              description:
-                "Exact plugin package name, e.g. @scope/name, when already known: shows only that plugin; no search. Excludes query/kind.",
-            }),
-          ),
-          skill: Type.Optional(
-            Type.String({
-              minLength: 1,
-              maxLength: 256,
-              description:
-                "Exact skill reference, e.g. @owner/slug, when already known: shows only that skill; no search. Excludes query/kind.",
-            }),
-          ),
+          plugin: optionalStringSchema(),
+          skill: optionalStringSchema(),
         },
         {
           additionalProperties: false,
-          description: `Offer ClawHub plugins/skills as ${
-            options.clawHub === "cards" ? "cards in current chat" : "Control UI links"
-          }; user installs. Give one of query, plugin or skill.`,
+          description: `ClawHub install ${options.clawHub}; user installs. Give one: query, plugin (@scope/name) or skill (@owner/slug). kind:app matches app names; no kind: plugins, then skills.`,
         },
       ),
     );
@@ -335,16 +316,14 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
 }> = [
   {
     build: () => ({
-      messageId: optionalStringSchema(
-        "Target read/react/edit/delete/pin/unpin id; reactions default current inbound.",
-      ),
-      message_id: optionalStringSchema("snake_case alias of messageId; same defaults."),
+      messageId: optionalStringSchema("Target message id; reactions default current inbound."),
+      message_id: optionalStringSchema(),
       emoji: optionalStringSchema("Unicode emoji; channels may also support custom emoji."),
       remove: optionalBooleanSchema(),
       trackToolCalls: optionalBooleanSchema(
         "Use the reacted message for this turn's status reaction lifecycle.",
       ),
-      track_tool_calls: optionalBooleanSchema("snake_case alias of trackToolCalls."),
+      track_tool_calls: optionalBooleanSchema(),
       groupId: optionalStringSchema(),
     }),
     actions: [
@@ -542,8 +521,7 @@ function buildMessageToolSchema(actions: readonly string[], options: MessageTool
   }
   return Type.Object({
     action: stringEnum(actions, {
-      description:
-        'Select one action. For action="send", provide message or another send payload; fields for other actions do not count as send content.',
+      description: "Select one action. Fields for other actions do not count as send content.",
     }),
     ...properties,
     ...schemaOptions.extraProperties,

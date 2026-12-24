@@ -18,7 +18,7 @@
           "type": "string"
         },
         "action": {
-          "description": "Select one action. For action=\"send\", provide message or another send payload; fields for other actions do not count as send content.",
+          "description": "Select one action. Fields for other actions do not count as send content.",
           "enum": [
             "react",
             "send"
@@ -76,7 +76,7 @@
         },
         "clawhub": {
           "additionalProperties": false,
-          "description": "Offer ClawHub plugins/skills as Control UI links; user installs. Give one of query, plugin or skill.",
+          "description": "ClawHub install links; user installs. Give one: query, plugin (@scope/name) or skill (@owner/slug). kind:app matches app names; no kind: plugins, then skills.",
           "properties": {
             "kind": {
               "enum": [
@@ -87,21 +87,12 @@
               "type": "string"
             },
             "plugin": {
-              "description": "Exact plugin package name, e.g. @scope/name, when already known: shows only that plugin; no search. Excludes query/kind.",
-              "maxLength": 214,
-              "minLength": 1,
               "type": "string"
             },
             "query": {
-              "description": "App name for kind:app; otherwise a capability. Omit kind: plugins, then skills.",
-              "maxLength": 160,
-              "minLength": 1,
               "type": "string"
             },
             "skill": {
-              "description": "Exact skill reference, e.g. @owner/slug, when already known: shows only that skill; no search. Excludes query/kind.",
-              "maxLength": 256,
-              "minLength": 1,
               "type": "string"
             }
           },
@@ -210,15 +201,14 @@
           "type": "string"
         },
         "message": {
-          "description": "Text for action=\"send\". A send needs message or another send payload such as media, attachments, or presentation.",
+          "description": "Send text. A send needs message or another payload such as media, attachments, or presentation.",
           "type": "string"
         },
         "message_id": {
-          "description": "snake_case alias of messageId; same defaults.",
           "type": "string"
         },
         "messageId": {
-          "description": "Target read/react/edit/delete/pin/unpin id; reactions default current inbound.",
+          "description": "Target message id; reactions default current inbound.",
           "type": "string"
         },
         "mimeType": {
@@ -605,7 +595,7 @@
         },
         "targets": {
           "items": {
-            "description": "Recipient/channel targets (same format as --target); accepts ids or names when the directory is available.",
+            "description": "Same format as target, or names when the directory is available.",
             "type": "string"
           },
           "type": "array"
@@ -618,7 +608,6 @@
           "type": "integer"
         },
         "track_tool_calls": {
-          "description": "snake_case alias of trackToolCalls.",
           "type": "boolean"
         },
         "trackToolCalls": {
