@@ -5506,7 +5506,11 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   label: params.label,
                 });
                 if (!reply.includes(toolOnlyNonceA) || !reply.includes(toolOnlyNonceB)) {
-                  throw new Error(`unexpected reply: ${reply}`);
+                  const alphaLength = reply.match(/tool-read-alpha-[a-f0-9]+/u)?.[0].length;
+                  const betaLength = reply.match(/tool-read-beta-[a-f0-9]+/u)?.[0].length;
+                  throw new Error(
+                    `unexpected reply: nonce lengths (expected/actual) alpha=${toolOnlyNonceA.length}/${alphaLength ?? "missing"} beta=${toolOnlyNonceB.length}/${betaLength ?? "missing"}`,
+                  );
                 }
               }
 

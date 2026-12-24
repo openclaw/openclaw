@@ -185,17 +185,29 @@ it.skipIf(!isLiveTestEnabled() || !model || process.platform === "win32")(
         expect(instance.child?.pid).not.toBe(oldPid);
         console.log("Replacement Gateway started without another import request");
         observer = await connect();
-        await vi.waitFor(
-          async () => {
-            expect(completedFiles()).toEqual(expected);
-            expect(await findSession()).toMatchObject({
-              key: session.key,
-              status: "done",
-              hasActiveRun: false,
-            });
-          },
-          { timeout: 180_000, interval: 750 },
-        );
+        let completed: string[] = [];
+        await vi
+          .waitFor(
+            async () => {
+              completed = completedFiles();
+              expect(completed).toEqual(expected);
+              expect(await findSession()).toMatchObject({
+                key: session.key,
+                status: "done",
+                hasActiveRun: false,
+              });
+            },
+            { timeout: 180_000, interval: 750 },
+          )
+          .catch(async (error: unknown) => {
+            const row = await findSession().catch(() => undefined);
+            console.error(
+              `Memory import completed ${completed.length}/${expected.length} files: ` +
+                `expected=${JSON.stringify(expected)} completed=${JSON.stringify(completed)} ` +
+                `hasActiveRun=${row?.hasActiveRun ?? "unknown"} status=${row?.status ?? "unknown"}`,
+            );
+            throw error;
+          });
         const lastSave = await observer.request<{ ok: boolean; result: { hits: unknown[] } }>(
           "plugins.sessionAction",
           {

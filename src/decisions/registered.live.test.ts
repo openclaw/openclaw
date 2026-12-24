@@ -220,14 +220,20 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
               const { answers, usage, model } = outcome.result;
               expect(outcome.provenance.providerId).toBe(plugin);
               expect(model).toBe(modelId);
-              expect(answers.color).toMatchObject({ type: "choice", choice: "red" });
-              const red = answers.red;
-              const intensity = answers.intensity;
+              const { red, intensity, color } = answers;
+              const imageDetails = JSON.stringify({
+                format,
+                probabilityTrue: red?.type === "boolean" ? red.probabilityTrue : undefined,
+                score: intensity?.type === "score" ? intensity.score : undefined,
+                redChoiceProbability:
+                  color?.type === "choice" ? color.probabilities?.red : undefined,
+              });
+              expect(answers.color, imageDetails).toMatchObject({ type: "choice", choice: "red" });
               if (red?.type !== "boolean" || intensity?.type !== "score") {
                 throw new Error("Image Decision is missing its Boolean or Score answer");
               }
-              expect(red.probabilityTrue).toBeGreaterThan(0.5);
-              expect(intensity.score).toBeGreaterThan(1);
+              expect(red.probabilityTrue, imageDetails).toBeGreaterThan(0.5);
+              expect(intensity.score, imageDetails).toBeGreaterThan(1);
               expect(usage?.inputTokens).toBeGreaterThan(0);
               expect(usage?.outputTokens).toBe(0);
               logUsage(image.mimeType, model, usage);
