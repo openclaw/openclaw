@@ -439,7 +439,9 @@ export function getChatSessionProjection(
     const leafOnlyChange =
       current.scope.sessionKey === scope.sessionKey &&
       current.scope.sessionId === scope.sessionId &&
-      current.scope.agentId === scope.agentId &&
+      (current.scope.agentId === undefined ||
+        scope.agentId === undefined ||
+        current.scope.agentId === scope.agentId) &&
       current.scope.lifecycleRevision === scope.lifecycleRevision;
     const cardIndex = leafOnlyChange
       ? current.entries.findLastIndex(
