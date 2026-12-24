@@ -3,7 +3,10 @@ import type { Client, ClientConfig } from "pg";
 export const APPLICATION_NAME_BYTES = 63;
 
 function hasPostgresApplicationName(connectionString: string) {
-  const query = /^[^?#]+(\?[^#]*)/u.exec(connectionString)?.[1];
+  if (connectionString.startsWith("/")) {
+    return false;
+  }
+  const query = /^[^?#]*(\?[^#]*)/u.exec(connectionString)?.[1];
   if (!query) {
     return false;
   }

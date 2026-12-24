@@ -581,7 +581,7 @@ Statement and request events include `engine`, `threadId`, `outcome` (`"ok"` or 
 
 In `pg_stat_activity` and logs with `%a`, store sessions use `<schemaPrefix>:<family>:<pid>`, for example `openclaw:state:1` or `installation_a:agent:1`. Older ported stores can show `openclaw:other:1`. Inherited and pooler-assigned names are preserved.
 
-To override the prefix, add a short, non-secret ASCII label to each Gateway's DSN. For example, `application_name=west` gives `west:state:1`. Only the label is shortened to fit 63 bytes.
+Set a short, non-secret ASCII label in each DSN to override the prefix. With `application_name=west`, expect `west:state:1`. Update monitoring filters from `application_name = 'west'` to `application_name LIKE 'west:%'`. Only the label is shortened to fit 63 bytes.
 
 ## Roll back to SQLite
 
