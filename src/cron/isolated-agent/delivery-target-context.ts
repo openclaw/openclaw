@@ -96,11 +96,11 @@ export async function readCronDeliveryTargetContexts(
       if (!item.ok || item.value.boundThread) {
         return {};
       }
-      const { agentId, storePath, threadSessionKey } = item.value;
+      const { agentId, threadSessionKey } = item.value;
       return {
         sessionKey: threadSessionKey,
         agentId,
-        additionalRead: { agentId, storePath, sessionKeys: contextSessionKeys(item.value) },
+        alsoReadKeys: contextSessionKeys(item.value),
       };
     }),
     { cfg },
@@ -111,8 +111,8 @@ export async function readCronDeliveryTargetContexts(
   for (const [index, item] of planned.entries()) {
     const info = recovered[index];
     if (item.ok && !info?.deliveryContext) {
-      if (info?.additionalEntries) {
-        entries.set(item.value, ok(info.additionalEntries));
+      if (info?.storeEntries) {
+        entries.set(item.value, ok(info.storeEntries));
       } else {
         targets.add(item.value);
       }

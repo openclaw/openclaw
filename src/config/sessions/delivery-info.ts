@@ -70,11 +70,11 @@ type DeliveryInfo = {
 type DeliveryInfoRequest = {
   sessionKey?: string;
   agentId?: string;
-  additionalRead?: { agentId: string; storePath: string; sessionKeys: readonly string[] };
+  alsoReadKeys?: readonly string[];
 };
 
 type DeliveryInfoBatchResult = DeliveryInfo & {
-  additionalEntries?: ReadonlyMap<string, SessionEntrySummary>;
+  storeEntries?: ReadonlyMap<string, SessionEntrySummary>;
 };
 
 type DeliveryLookup = {
@@ -199,13 +199,17 @@ export async function extractDeliveryInfoBatch(
       batch.keys.add(candidateKey);
     }
   }
-  for (const { additionalRead } of requests) {
-    const batch =
-      additionalRead &&
-      firstStoreBatches.get(JSON.stringify([additionalRead.agentId, additionalRead.storePath]));
+  const findPrimaryBatch = (agentId?: string) =>
+    agentId
+      ? firstStoreBatches.get(
+          JSON.stringify([agentId, resolveSessionStorePathCore(cfg.session?.store, { agentId })]),
+        )
+      : undefined;
+  for (const { agentId, alsoReadKeys } of requests) {
+    const batch = alsoReadKeys && findPrimaryBatch(agentId);
     if (batch) {
-      batch.keySets.add(JSON.stringify(additionalRead.sessionKeys));
-      for (const key of additionalRead.sessionKeys) {
+      batch.keySets.add(JSON.stringify(alsoReadKeys));
+      for (const key of alsoReadKeys) {
         batch.keys.add(key);
       }
     }
@@ -313,13 +317,12 @@ export async function extractDeliveryInfoBatch(
   };
   await runTasksWithConcurrency({
     limit: 8,
+    throwOnError: true,
     tasks: lookups.map((lookup) => () => recover(lookup)),
   });
-  for (const [index, { additionalRead }] of requests.entries()) {
-    if (additionalRead) {
-      const { agentId, storePath } = additionalRead;
-      const read = await firstStoreBatches.get(JSON.stringify([agentId, storePath]))?.read;
-      results[index]!.additionalEntries = read?.entries;
+  for (const [index, { agentId, alsoReadKeys }] of requests.entries()) {
+    if (alsoReadKeys) {
+      results[index]!.storeEntries = (await findPrimaryBatch(agentId)?.read)?.entries;
     }
   }
   return results;
