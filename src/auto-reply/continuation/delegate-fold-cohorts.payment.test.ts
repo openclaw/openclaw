@@ -2700,15 +2700,11 @@ describe("fold payment across the state and agent databases", () => {
       setInterval(() => {}, 60_000);
     `;
 
-    const proc = spawn(
-      "node",
-      ["--import", "./scripts/tsx.mjs", "--input-type=module", "-e", script],
-      {
-        cwd: process.cwd(),
-        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
+    const proc = spawn("node", ["--import", "tsx", "--input-type=module", "-e", script], {
+      cwd: process.cwd(),
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     const exitSignal = await new Promise<NodeJS.Signals | null>((resolve, reject) => {
       let stdout = "";
       let stderr = "";
@@ -3059,15 +3055,11 @@ describe("fold payment across the state and agent databases", () => {
       setInterval(() => {}, 60_000);
     `;
 
-    const proc = spawn(
-      "node",
-      ["--import", "./scripts/tsx.mjs", "--input-type=module", "-e", script],
-      {
-        cwd: process.cwd(),
-        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
+    const proc = spawn("node", ["--import", "tsx", "--input-type=module", "-e", script], {
+      cwd: process.cwd(),
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     const exitSignal = await new Promise<NodeJS.Signals | null>((resolve, reject) => {
       let stdout = "";
       let stderr = "";
