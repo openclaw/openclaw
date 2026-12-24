@@ -147,7 +147,7 @@ it("keeps a spoken response collapsed inside its saved consult answer", async ()
   const content =
     "**Local news**\n\n- [River trail](https://example.org/trail) reopens Saturday.\n- [Library](https://example.org/library) adds Sunday hours.";
   const spokenResponse =
-    "The trail opens again this Saturday, and you can now visit the library on Sundays.";
+    "The trail opens again this Saturday, and you can now visit the library cafe\u0301 on Sundays.";
   const question = {
     role: "user",
     content: "What’s in the local news?",
@@ -199,7 +199,7 @@ it("keeps a spoken response collapsed inside its saved consult answer", async ()
   toggle.click();
   const search = getTranscriptState(props.paneId).search;
   search.toggle();
-  search.setQuery(compileTranscriptSearch("visit the library"));
+  search.setQuery(compileTranscriptSearch("visit the library café"));
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelector(summary)?.closest("details")?.open).toBe(true);
   expect(fixture.querySelectorAll(".chat-group.assistant")).toHaveLength(1);

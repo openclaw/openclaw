@@ -97,7 +97,7 @@ export function compileTranscriptSearch(
     skillCommands,
   ) => {
     const spoken = readAssistantSpokenResponse(message);
-    if (spoken && phraseMatches(spoken)) {
+    if (spoken && phraseMatches(spoken.normalize("NFC"))) {
       return true;
     }
     const completions = messageSubagentCompletions(message);
