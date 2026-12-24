@@ -2561,6 +2561,23 @@ describe("deliverOutboundPayloads", () => {
     }
   });
 
+  it("does not warn about a skipped internal hook for a send that only names a history owner", async () => {
+    hookMocks.runner.hasHooks.mockImplementation((name?: string) => name === "message_sent");
+    const sendMatrix = vi.fn().mockResolvedValue({ messageId: "m1", roomId: "!room:example" });
+
+    await deliverMatrix({
+      payloads: [{ text: "echo" }],
+      deps: { matrix: sendMatrix },
+      session: { agentId: "beta", historyOwnerOnly: true },
+    });
+
+    expect(hookMocks.runner.runMessageSent).toHaveBeenCalledOnce();
+    expect(logMocks.warn).not.toHaveBeenCalledWith(
+      expect.stringContaining("without session key"),
+      expect.anything(),
+    );
+  });
+
   it("commits confirmed location-only payloads without requiring a producer session", async () => {
     const location = {
       latitude: 48.858844,

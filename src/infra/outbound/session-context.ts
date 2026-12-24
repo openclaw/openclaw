@@ -11,6 +11,7 @@ export type OutboundSessionContext = {
   conversationType?: SilentReplyConversationType;
   conversationKind?: "direct" | "group" | "channel";
   agentId?: string;
+  historyOwnerOnly?: true;
   requesterAccountId?: string;
   requesterSenderId?: string;
   requesterSenderName?: string;

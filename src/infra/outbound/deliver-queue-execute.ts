@@ -104,7 +104,12 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
   const messageSentEvents: MessageSentEvent[] = [];
   const { emitMessageSent, hasMessageSentHooks, sessionKeyForInternalHooks } =
     createOutboundMessageSentEmitter(params, OUTBOUND_DELIVERY_LOG_SCOPE);
-  if (hasMessageSentHooks && params.session?.agentId && !sessionKeyForInternalHooks) {
+  if (
+    hasMessageSentHooks &&
+    params.session?.agentId &&
+    !params.session.historyOwnerOnly &&
+    !sessionKeyForInternalHooks
+  ) {
     log.warn(
       `${OUTBOUND_DELIVERY_LOG_SCOPE}: session.agentId present without session key; internal message:sent hook will be skipped`,
       { channel: params.channel, to: params.to, agentId: params.session.agentId },

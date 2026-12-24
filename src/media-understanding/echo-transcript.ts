@@ -74,8 +74,6 @@ export async function sendTranscriptEcho(params: {
     }
   }
 
-  // Name the routed agent but not its session: the recorder treats a send from
-  // the destination's own session as already recorded, and an echo is not.
   const agentId = isAcpSessionKey(ctx.SessionKey)
     ? undefined
     : parseAgentSessionKey(ctx.SessionKey)?.agentId;
@@ -89,7 +87,7 @@ export async function sendTranscriptEcho(params: {
       accountId: ctx.AccountId ?? undefined,
       threadId: ctx.MessageThreadId ?? undefined,
       payloads: [{ text }],
-      ...(agentId ? { session: { agentId } } : {}),
+      ...(agentId ? { session: { agentId, historyOwnerOnly: true as const } } : {}),
       bestEffort: !deliveryIntentId,
       durability: deliveryIntentId ? "required" : "best_effort",
       ...(deliveryIntentId
