@@ -430,7 +430,7 @@ describe("config mutate helpers", () => {
         { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined },
         async () => {
           await expect(replaceConfigFile({ snapshot, nextConfig: {} })).rejects.toMatchObject({
-            message: `OpenClaw cannot write to the config directory ${configuredDir}. Check its ownership and write permissions, then run openclaw doctor --fix. Underlying error: ${failure.message}`,
+            message: `OpenClaw cannot write to the config directory ${configuredDir}. Check its ownership and permissions. Restore write access and retry. For additional checks, you can run openclaw doctor --fix. Underlying error: ${failure.message}`,
             cause: failure,
           });
         },
@@ -455,7 +455,7 @@ describe("config mutate helpers", () => {
           async () => {
             await expect(withConfigMutationLock({ lockPath }, mutate)).rejects.toMatchObject({
               message: expect.stringContaining(
-                `cannot write to the config directory ${dir}. Check its ownership and write permissions, then run openclaw --profile work doctor --fix`,
+                `cannot write to the config directory ${dir}. Check its ownership and permissions. Restore write access and retry. For additional checks, you can run openclaw --profile work doctor --fix`,
               ),
               cause: failure,
             });

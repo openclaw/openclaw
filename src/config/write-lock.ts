@@ -207,7 +207,7 @@ export async function withConfigWriteLock<T>(
       throw error;
     }
     throw new Error(
-      `OpenClaw cannot write to the config directory ${configDir}. Check its ownership and write permissions, then run ${formatRecoveryCommand("openclaw doctor --fix", env)}. Underlying error: ${formatErrorMessage(error)}`,
+      `OpenClaw cannot write to the config directory ${configDir}. Check its ownership and permissions. Restore write access and retry. For additional checks, you can run ${formatRecoveryCommand("openclaw doctor --fix", env)}. Underlying error: ${formatErrorMessage(error)}`,
       { cause: error },
     );
   });
