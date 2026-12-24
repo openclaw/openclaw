@@ -32,7 +32,7 @@ export function createAgentsApiSession(options: {
   onReconcileHistory?: (entries: Array<{ turn: Turn; items: AgentsApiItem[] }>) => Promise<void>;
   onSettled?: () => void;
   onUsageError?: (error: unknown) => void;
-  onTranscriptOrderingGap?: () => void;
+  onTranscriptOrderingGap?: (historyUnread: boolean) => void;
   executeFunction?: (call: AgentsApiFunctionCall) => Promise<AgentsApiToolExecutionResult>;
   onFunctionResult?: (
     call: AgentsApiFunctionCall,
@@ -246,7 +246,7 @@ export function createAgentsApiSession(options: {
           if (!prefixAborted && !isAgentsApiOptionalHistoryReadFailure(error)) {
             throw error;
           }
-          options.onTranscriptOrderingGap?.();
+          options.onTranscriptOrderingGap?.(true);
           assertCurrent();
         }
         for (const call of calls) {
@@ -279,11 +279,11 @@ export function createAgentsApiSession(options: {
             );
             assertCurrent();
             if (!transcriptReady || callIndex < 0) {
-              options.onTranscriptOrderingGap?.();
+              options.onTranscriptOrderingGap?.(callIndex < 0);
               assertCurrent();
             }
           } else {
-            options.onTranscriptOrderingGap?.();
+            options.onTranscriptOrderingGap?.(true);
             assertCurrent();
           }
           if (submissionFence !== submission || admittedCount !== admittedMessageCount) {

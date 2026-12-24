@@ -732,6 +732,60 @@ it.each<Pick<AgentsApiItem, "type"> & Partial<AgentsApiItem>>([
   );
 });
 
+it.each([
+  { history: "unreadable", reported: 1 },
+  { history: "missing the call", reported: 1 },
+  { history: "complete", reported: 0 },
+])("reports network content before a call when saved history is $history", async (entry) => {
+  const onToolOutcome = vi.fn();
+  const projection = new AgentsApiMessageProjection(
+    { ...createAttemptParams(), onToolOutcome },
+    "session-fixture",
+    () => {},
+    () => {},
+  );
+  const call = {
+    type: "function_call" as const,
+    turn_id: "turn-fixture",
+    call_id: "call-fixture",
+    name: "fixture_tool",
+    arguments: {},
+  };
+  const reportedAtCall = deferred<number>();
+  const { session, result } = startSession(
+    createSession({
+      onTranscriptOrderingGap: (historyUnread) =>
+        projection.reportTranscriptOrderingGap(historyUnread),
+      executeFunction: async () => {
+        reportedAtCall.resolve(onToolOutcome.mock.calls.length);
+        return { success: true, output: "Fixture result" };
+      },
+    }),
+  );
+  try {
+    await submitted.promise;
+    savedTurns = [createTurn({ status: "in_progress", completed_at: null })];
+    savedItems = entry.history === "complete" ? [{ ...call, id: "call-item" }] : [];
+    savedSession = { ...savedSession, status: "requires_action", required_actions: [call] };
+    if (entry.history === "unreadable") {
+      read = (url) =>
+        new URL(url).pathname.endsWith("/items")
+          ? Response.json({ error: { message: "Fixture outage" } }, { status: 503 })
+          : savedStateResponse(url);
+    }
+    void stream.send({ type: "agent.session.requires_action" });
+    await expect(reportedAtCall.promise).resolves.toBe(entry.reported);
+    if (entry.reported) {
+      expect(onToolOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({ resultContentSource: "network" }),
+      );
+    }
+  } finally {
+    read = savedStateResponse;
+    await abortSession(session, result);
+  }
+});
+
 it("keeps a reported zero when a repeated saved turn has no counters", () => {
   const { projection } = createProjection();
   const zero = createTurn({ id: "a", usage: makeUsage(0, 0, 0, 0) });
