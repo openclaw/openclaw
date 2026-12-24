@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import type { SessionParticipant } from "../config/sessions/session-entry-provenance.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
-import { prepareAutomationsPrompt, preparePrivateChatPeople } from "./automations-prompt.js";
+import { prepareAutomationsPrompt, preparePrivateChatAudience } from "./automations-prompt.js";
 import { promptDelta } from "./embedded-agent-runner/session-prompt-delta.js";
 
 const job = (id: string, createdAtMs: number, extra: Record<string, unknown> = {}) => ({
@@ -13,7 +13,7 @@ const job = (id: string, createdAtMs: number, extra: Record<string, unknown> = {
   ...extra,
 });
 
-const config = { commands: { ownerAllowFrom: ["telegram:1"] } };
+const config = { commands: { ownerAllowFrom: ["telegram:1", "discord:1"] } };
 const telegram = (id: string, senderKind: "human" | "bot" = "human") => ({
   identity: {
     type: "observation" as const,
@@ -22,6 +22,9 @@ const telegram = (id: string, senderKind: "human" | "bot" = "human") => ({
     senderKind,
     id,
   },
+});
+const discord = (id: string, idKind = "user") => ({
+  identity: { type: "remote" as const, pluginId: "discord", domain: "discord", idKind, id },
 });
 const profile = (id: string) => ({ identity: { type: "profile" as const, id } });
 
@@ -34,7 +37,7 @@ async function listed(
     senderIsOwner?: boolean;
   },
 ) {
-  const people = await preparePrivateChatPeople({
+  const audience = await preparePrivateChatAudience({
     chatType: "direct",
     config,
     readParticipants: async () => chat.participants,
@@ -42,7 +45,7 @@ async function listed(
   });
   return await withPluginRuntimeGatewayContextResolver(
     () => ({ cron: { list: async () => jobs } }) as unknown as GatewayRequestContext,
-    () => prepareAutomationsPrompt({ people, ...chat }),
+    () => prepareAutomationsPrompt(audience?.profileIds),
   );
 }
 
@@ -69,6 +72,9 @@ it.each([
         profile("gateway-owner"),
         telegram("1"),
         telegram("2", "bot"),
+        discord("1"),
+        discord("2", "bot"),
+        { identity: { type: "legacy" as const, actorType: "human", source: "channel", id: "1" } },
         { identity: { type: "agent" as const, id: "main" } },
       ],
     },
@@ -83,13 +89,18 @@ it.each([
   { name: "a group", chat: { chatType: "group", senderIsOwner: true }, expected: undefined },
   { name: "a stranger", chat: { participants: [telegram("2")] }, expected: undefined },
   {
+    name: "an owner's automation running in a stranger's chat",
+    chat: { senderIsOwner: true, participants: [discord("2")] },
+    expected: undefined,
+  },
+  {
     name: "the owner after a stranger wrote",
     chat: { senderIsOwner: true, participants: [telegram("1"), telegram("2")] },
     expected: undefined,
   },
   {
     name: "a teammate joining the owner's chat",
-    chat: { profileId: "teammate", participants: [profile("gateway-owner")] },
+    chat: { profileId: "teammate", participants: [profile("gateway-owner"), profile("teammate")] },
     expected: undefined,
   },
 ])(

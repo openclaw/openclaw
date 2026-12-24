@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
@@ -370,17 +371,19 @@ export function applyJobResult(
       job.schedule.kind === "at"
         ? permanentFailure?.recovery !== undefined
         : isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule";
-    if (stopsAfterRun && (!isOneShotSchedule || preserveOneShotSchedule) && isJobEnabled(job)) {
+    if (
+      stopsAfterRun &&
+      (job.schedule.kind !== "at" || preserveOneShotSchedule) &&
+      isJobEnabled(job)
+    ) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
-      if (!job.state.lastDelivered) {
-        opts.deferredNotifications.push({
-          kind: "auto-disabled",
-          skipRepairAfterPost: true,
-          job: cronNotificationJob(job),
-          text: `Automation "${job.name || job.id}" is finished and now off. ${result.result?.summary ?? ""}\nTo start it again, ask here or turn it back on in Automations.`,
-        });
-      }
+      opts.deferredNotifications.push({
+        kind: "auto-disabled",
+        skipRepairAfterPost: true,
+        job: cronNotificationJob(job),
+        text: `Automation "${job.name || job.id}" is finished and now off. ${result.result?.summary ?? ""}\nTo start it again, ask here or turn it back on in Automations.`,
+      });
     } else if (
       permanentFailure &&
       (isPluginCommandCronJob(job) || (job.operatorSource && !canRecover))
@@ -839,7 +842,15 @@ export function applyOutcomeToAuthoritativeJob(
     (scheduleOwnership === "current" ||
       (result.onceIntervalChangeId !== undefined &&
         result.onceIntervalChangeId === job.state.runningScheduleChangeId));
-  const shouldDelete = applyJobResult(state, job, result, {
+  const editedDuringRun = !isDeepStrictEqual(
+    [result.job.payload, result.job.description],
+    [job.payload, job.description],
+  );
+  const runResult =
+    editedDuringRun && result.nextCheck?.delayMs === Infinity
+      ? { ...result, nextCheck: undefined }
+      : result;
+  const shouldDelete = applyJobResult(state, job, runResult, {
     eventPlan: opts.eventPlan,
     primaryDelivery: opts.primaryDelivery,
     scheduleMode:

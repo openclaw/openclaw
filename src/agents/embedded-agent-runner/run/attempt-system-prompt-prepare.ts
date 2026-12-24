@@ -73,7 +73,7 @@ function buildPermissionNotice(mode: EmbeddedRunAttemptParams["permissionMode"])
 }
 
 export async function prepareEmbeddedAttemptSystemPrompt(params: {
-  chatPeople?: ReadonlySet<string>;
+  automationProfileIds?: ReadonlySet<string>;
   activeContextEngine: EmbeddedRunAttemptParams["contextEngine"];
   modelProfile?: PreparedModelProfile;
   attempt: Omit<
@@ -417,11 +417,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     attempt.preparedTtsPreferences ??
       (effectivePromptMode === "full" ? prepareTtsPreferences() : undefined),
     effectivePromptMode === "full"
-      ? prepareAutomationsPrompt({
-          people: params.chatPeople,
-          senderIsOwner: attempt.senderIsOwner,
-          profileId: readAdmittedRunOperatorAuthority(attempt.admittedRunContext)?.profileId,
-        })
+      ? prepareAutomationsPrompt(params.automationProfileIds)
       : undefined,
   ] as const);
   params.setup.recordPrepWait?.("system-prompt.context", contextStartedAt);

@@ -1,13 +1,11 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { isConfiguredCommandOwner } from "../auto-reply/command-owner-facts.js";
 import type { SessionParticipant } from "../config/sessions/session-entry-provenance.js";
-import type { SessionParticipantIdentity } from "../config/sessions/session-participant-identity.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { decideChannelOwnerPrincipal } from "../gateway/operator-admission.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
-import { readCanonicalUserChannelIdentityProfileId } from "../state/user-channel-identity-operations.js";
+import { listCanonicalUserChannelIdentities } from "../state/user-channel-identity-operations.js";
 import { readUserProfileIdentity } from "../state/user-profile-list.js";
 import { sanitizeForPromptLiteral } from "./sanitize-for-prompt.js";
 import { getInProcessGatewayToolContext } from "./tools/in-process-gateway.js";
@@ -23,77 +21,97 @@ const log = createSubsystemLogger("agents/automations-prompt");
 const promptLine = (text: string) => sanitizeForPromptLiteral(text.replace(/\s+/gu, " ")).trim();
 const canonicalProfileId = (id: string) => readUserProfileIdentity(id)?.profileId ?? id;
 
-async function resolveChatPerson(config: OpenClawConfig, identity: SessionParticipantIdentity) {
-  if (identity.type === "profile") {
-    return canonicalProfileId(identity.id);
-  }
-  if (
-    identity.type === "agent" ||
-    (identity.type === "observation" && identity.senderKind === "bot")
-  ) {
-    return undefined;
-  }
-  if (identity.type === "observation") {
-    if (!identity.pluginId) {
-      return GATEWAY_OWNER_PROFILE_ID;
-    }
-    const sender = {
-      channelId: identity.pluginId,
-      accountId: identity.accountId ?? DEFAULT_ACCOUNT_ID,
-      senderId: identity.id,
-    };
-    const linkedProfileId = await readCanonicalUserChannelIdentityProfileId(sender);
-    if (linkedProfileId) {
-      return linkedProfileId;
-    }
-    if (decideChannelOwnerPrincipal(config, sender)) {
-      return GATEWAY_OWNER_PROFILE_ID;
-    }
-  }
-  return JSON.stringify(identity);
-}
+type ChatAudience = { shared: boolean; profileIds: ReadonlySet<string> };
 
-export async function preparePrivateChatPeople(params: {
+export async function preparePrivateChatAudience(params: {
   chatType?: string;
   config: OpenClawConfig;
   profileId?: string;
+  senderIsOwner?: boolean;
   readParticipants: () => Promise<readonly SessionParticipant[] | undefined>;
-}): Promise<ReadonlySet<string> | undefined> {
+}): Promise<ChatAudience | undefined> {
   if (params.chatType !== "direct") {
     return undefined;
   }
-  const { config, profileId } = params;
-  const named = profileId !== undefined && profileId !== GATEWAY_OWNER_PROFILE_ID;
-  const people = new Set(named ? [canonicalProfileId(profileId)] : []);
-  for (const { identity } of (await params.readParticipants()) ?? []) {
-    const person = await resolveChatPerson(config, identity);
-    if (person) {
-      people.add(person);
+  const identities = ((await params.readParticipants()) ?? []).map(({ identity }) => identity);
+  const named = new Set(
+    identities.flatMap((identity) =>
+      identity.type === "profile" ? [canonicalProfileId(identity.id)] : [],
+    ),
+  );
+  let hasOwner = named.delete(GATEWAY_OWNER_PROFILE_ID);
+  const senders = identities.filter(
+    (identity) =>
+      identity.type !== "profile" &&
+      identity.type !== "agent" &&
+      !(identity.type === "observation" && identity.senderKind === "bot") &&
+      !(identity.type === "remote" && identity.idKind.startsWith("bot")) &&
+      !(
+        identity.type === "legacy" &&
+        (identity.actorType !== "human" ||
+          identities.some((other) => other !== identity && other.id === identity.id))
+      ),
+  );
+  const links = senders.length
+    ? (
+        await Promise.all(
+          [...named].map(async (id) => await listCanonicalUserChannelIdentities(id)),
+        )
+      ).flat()
+    : [];
+  const ownerProfileIds = new Set<string>([GATEWAY_OWNER_PROFILE_ID]);
+  const strangers = new Set<string>();
+  for (const sender of senders) {
+    const channel = "pluginId" in sender ? sender.pluginId : undefined;
+    const senderId = sender.id.toLowerCase();
+    const link = links.find(
+      ({ identity }) =>
+        identity.channelId === channel && identity.senderId.toLowerCase() === senderId,
+    );
+    if (
+      channel === null ||
+      (channel &&
+        isConfiguredCommandOwner(params.config, {
+          channel,
+          accountId: ("accountId" in sender && sender.accountId) || undefined,
+          senderId: sender.id,
+        }))
+    ) {
+      hasOwner = true;
+      if (link) {
+        ownerProfileIds.add(link.profileId);
+        named.delete(link.profileId);
+      }
+    } else if (!link) {
+      strangers.add(JSON.stringify([channel, senderId]));
     }
   }
-  return people;
+  const people = named.size + strangers.size + (hasOwner ? 1 : 0);
+  if (people > 1) {
+    return { shared: true, profileIds: new Set() };
+  }
+  if (people === 0) {
+    const profileId =
+      params.profileId ?? (params.senderIsOwner ? GATEWAY_OWNER_PROFILE_ID : undefined);
+    return { shared: false, profileIds: new Set(profileId ? [canonicalProfileId(profileId)] : []) };
+  }
+  return { shared: false, profileIds: hasOwner ? ownerProfileIds : named };
 }
 
-export async function prepareAutomationsPrompt(params: {
-  people: ReadonlySet<string> | undefined;
-  senderIsOwner?: boolean;
-  profileId?: string;
-}): Promise<string | undefined> {
-  const { people, profileId } = params;
+export async function prepareAutomationsPrompt(
+  profileIds: ReadonlySet<string> | undefined,
+): Promise<string | undefined> {
   const cron = getInProcessGatewayToolContext()?.cron;
-  const isGatewayOwner =
-    params.senderIsOwner === true && (!profileId || profileId === GATEWAY_OWNER_PROFILE_ID);
-  if (!cron || !people || people.size > 1 || (!isGatewayOwner && !profileId)) {
+  if (!cron || !profileIds?.size) {
     return undefined;
   }
   try {
     const jobs = (await cron.list())
-      .filter((job) => {
-        const owner = canonicalProfileId(job.ownerProfileId ?? GATEWAY_OWNER_PROFILE_ID);
-        return (
-          !job.idleOnly && (owner === GATEWAY_OWNER_PROFILE_ID ? isGatewayOwner : people.has(owner))
-        );
-      })
+      .filter(
+        (job) =>
+          !job.idleOnly &&
+          profileIds.has(canonicalProfileId(job.ownerProfileId ?? GATEWAY_OWNER_PROFILE_ID)),
+      )
       .toSorted((a, b) => a.createdAtMs - b.createdAtMs || (a.id < b.id ? -1 : 1));
     if (jobs.length === 0) {
       return undefined;

@@ -479,7 +479,9 @@ async function readSessionForkPinFromBranch(
         ? { baseUrl: route.baseUrl }
         : {}),
     },
-    modelToolsEnabled: route.surface !== MODEL_WITHOUT_TOOLS_SURFACE,
+    modelToolsEnabled:
+      typeof route.surface !== "string" ||
+      route.surface.split(":", 1)[0] !== MODEL_WITHOUT_TOOLS_SURFACE,
     tools: data.tools,
     unresolvedToolNames: data.unresolvedToolNames,
     reservedNodeNames: data.reservedNodeNames,

@@ -10,7 +10,7 @@ import {
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
 import { createAnthropicPayloadLogger } from "../../anthropic-payload-log.js";
-import { preparePrivateChatPeople } from "../../automations-prompt.js";
+import { preparePrivateChatAudience } from "../../automations-prompt.js";
 import { createCacheTrace } from "../../cache-trace.js";
 import { bindCodeModeSessionStore } from "../../code-mode-session-store.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
@@ -102,7 +102,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   prepareSystemPrompt: (
     promptInputs: Pick<
       Parameters<typeof prepareEmbeddedAttemptSystemPrompt>[0],
-      | "chatPeople"
+      | "automationProfileIds"
       | "getUsageRanking"
       | "supportsTurnInstructionReferences"
       | "toolUsageRankingReady"
@@ -190,14 +190,15 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       !Object.hasOwn(tool.parameters.properties, "user"),
   );
   const { sessionReader } = sessionLock.ownedTranscriptWriteContext;
-  const chatPeople =
+  const chatAudience =
     usesSystemPromptSeries && sessionReader
-      ? await preparePrivateChatPeople({
+      ? await preparePrivateChatAudience({
           chatType: resolveSessionPromptRoute(attempt.sessionPromptDelivery, {
             chatType: attempt.chatType,
           }).chatType,
           config: attempt.config ?? {},
           profileId: readRunOperatorAuthority(attempt)?.profileId,
+          senderIsOwner: attempt.senderIsOwner,
           readParticipants: async () => {
             await waitForSessionParticipantRecording(
               sessionLock.ownedTranscriptWriteContext.sessionTarget,
@@ -207,7 +208,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           },
         })
       : undefined;
-  const sharedChat = (chatPeople?.size ?? 0) > 1;
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
     model: attempt.modelId,
@@ -216,7 +216,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     baseUrl: attempt.model.baseUrl,
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
-    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}${sharedChat ? ":shared" : ""}`,
+    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}${chatAudience?.shared ? ":shared" : ""}`,
   });
   const rankingEnabled =
     usesSystemPromptSeries &&
@@ -313,7 +313,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     await settleCurrentReadPreparations([
       history,
       input.prepareSystemPrompt({
-        chatPeople,
+        automationProfileIds: chatAudience?.profileIds,
         getUsageRanking: () => usageRanking,
         supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
         toolUsageRankingReady: usesSystemPromptSeries ? history : undefined,

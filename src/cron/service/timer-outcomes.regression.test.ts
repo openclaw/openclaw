@@ -43,7 +43,7 @@ import { update } from "./ops-mutations.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
 import { executeJobCore } from "./timer-execution.js";
-import { applyJobResult } from "./timer-outcomes.js";
+import { applyJobResult, applyOutcomeToAuthoritativeJob } from "./timer-outcomes.js";
 import { isRunnableJob } from "./timer-runnable.js";
 import { onTimer, runMissedJobs } from "./timer.test-support.js";
 
@@ -404,16 +404,37 @@ it("turns a finished automation off after its run and tells its owner", () => {
   expect(job.enabled).toBe(true);
   expect(deferredNotifications).toEqual([]);
   apply({ status: "ok", result, nextCheck, delivered: true });
-  expect(job.enabled).toBe(false);
-  expect(deferredNotifications).toEqual([]);
-  job.enabled = true;
-  apply({ status: "ok", result, nextCheck });
   expect(job).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
   expect(job.state.nextRunAtMs).toBeUndefined();
   expect(job.state.autoDisabled).toBeUndefined();
   expect(deferredNotifications).toMatchObject([
     { kind: "auto-disabled", text: expect.stringContaining("Release 4.2 shipped.") },
   ]);
+});
+
+it("keeps an automation on when the user changed it while its old task was finishing", () => {
+  const { state, job, deferredNotifications } = outcomeFixture(startedAt);
+  const finished: Parameters<typeof applyOutcomeToAuthoritativeJob>[2] = {
+    jobId: job.id,
+    job: structuredClone(job),
+    status: "ok",
+    completionStatus: "succeeded",
+    deliveryState: {
+      status: "not-requested",
+      failureNotification: { status: "not-requested" },
+    },
+    errorReason: undefined,
+    result: { outcome: "done", summary: "Postgres is dropped." },
+    nextCheck: { delayMs: Infinity },
+    startedAt,
+    endedAt: startedAt + 10,
+  };
+  job.payload = { kind: "agentTurn", message: "Remind me about the MySQL move" };
+  applyOutcomeToAuthoritativeJob(state, job, finished, { deferredNotifications });
+  expect(job.enabled).toBe(true);
+  finished.job.payload = job.payload;
+  applyOutcomeToAuthoritativeJob(state, job, finished, { deferredNotifications });
+  expect(job.enabled).toBe(false);
 });
 
 it("cancels the planned time when a reminder started early turns itself off", () => {
