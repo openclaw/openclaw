@@ -5,6 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { hasErrnoCode } from "./errno.js";
 import { GatewayScheduler, type GatewayScheduledJob } from "./gateway-scheduler.js";
 import { readProcessMemoryLimitBytes } from "./host-memory.js";
 import { registerNodeSqliteDisposeGuard } from "./kysely-sync-cache-state.js";
@@ -319,9 +320,14 @@ export function guardSqliteWalWriteback(
   let enabled = Boolean(databasePath);
   let inspecting = false;
   let invalidated = false;
-  const disable = (error: unknown) => {
-    enabled = false;
-    log.warn("SQLite WAL split-brain detection disabled", {
+  const reportScanFailure = (error: unknown) => {
+    // Restricted procfs stays unavailable. Descriptor pressure on one checkpoint
+    // must not silence every subsequent check on this connection.
+    enabled = !hasErrnoCode(error, "EACCES") && !hasErrnoCode(error, "EPERM");
+    const message = enabled
+      ? "SQLite WAL sidecar inspection failed"
+      : "SQLite WAL split-brain detection disabled";
+    log.warn(message, {
       databaseLabel: options.databaseLabel,
       databasePath,
       error: error instanceof Error ? error.message : String(error),
@@ -345,7 +351,7 @@ export function guardSqliteWalWriteback(
     try {
       event = detectSqliteWalSplitBrainSync(databasePath);
     } catch (error) {
-      disable(error);
+      reportScanFailure(error);
     }
     contain(event);
   };
@@ -374,7 +380,7 @@ export function guardSqliteWalWriteback(
         try {
           event = await detectSqliteWalSplitBrain(databasePath);
         } catch (error) {
-          disable(error);
+          reportScanFailure(error);
         }
         contain(event);
       } finally {

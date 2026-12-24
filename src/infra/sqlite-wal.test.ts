@@ -894,6 +894,26 @@ describe("sqlite WAL maintenance", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "keeps scheduled and explicit checks active after transient descriptor exhaustion",
+    async () => {
+      const clock = sqliteSchedulerClock();
+      const { writer, maintenance } = resources.wal({ checkpointIntervalMs: 100 });
+      writer.exec("CREATE TABLE events (value TEXT NOT NULL);");
+      const scheduled = vi.spyOn(directoryFs, "readdir");
+      const explicit = vi.spyOn(fs, "readdirSync").mockImplementationOnce(() => {
+        throw Object.assign(new Error("descriptor limit"), { code: "EMFILE" });
+      });
+
+      expect(maintenance.checkpoint()).toBe(true);
+      await clock.advanceBy(100);
+      expect(scheduled).toHaveBeenCalledWith("/proc/self/fd");
+      explicit.mockClear();
+      expect(maintenance.checkpoint()).toBe(true);
+      expect(explicit).toHaveBeenCalledWith("/proc/self/fd");
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "disables split-brain detection after a restricted procfs scan error",
     async () => {
       vi.useFakeTimers();
