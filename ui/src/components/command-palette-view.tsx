@@ -11,7 +11,7 @@ import {
   type Accessor,
 } from "solid-js";
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
-import { isMobileBrowserPlatform, keepMobileReturnNative } from "../lib/browser-platform.ts";
+import { isMobileBrowserPlatform } from "../lib/browser-platform.ts";
 import { MAX_HUMAN_MENTIONS } from "../lib/chat/human-mentions.ts";
 import { preserveComposerActionTarget } from "../lib/composer-input.ts";
 import {
@@ -53,6 +53,7 @@ import {
 } from "./command-palette-input.tsx";
 import { createPaletteResults, matchesFilter } from "./command-palette-matches.ts";
 import { createModeGlide } from "./command-palette-mode-glide.ts";
+import { keepPaletteReturnNative } from "./command-palette-mode.ts";
 import { pageDestination, selectItem } from "./command-palette-navigation.ts";
 import { CommandPaletteResult } from "./command-palette-result.tsx";
 import type { CommandPaletteState } from "./command-palette-state.ts";
@@ -92,7 +93,7 @@ function handleKeydown(
   ) {
     return;
   }
-  if (keepMobileReturnNative(event)) {
+  if (keepPaletteReturnNative(event, props.mode)) {
     return;
   }
   if (event.key === "Enter" && event.repeat) {
@@ -638,12 +639,10 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                     shortcut={<Kbd keys={["↑", "↓"]} />}
                     label={t("palette.footer.navigate")}
                   />
-                  <Show when={!isMobileBrowserPlatform()}>
-                    <CommandPaletteHint
-                      shortcut={<Kbd keys="↵" />}
-                      label={t("palette.footer.select")}
-                    />
-                  </Show>
+                  <CommandPaletteHint
+                    shortcut={<Kbd keys="↵" />}
+                    label={t("palette.footer.select")}
+                  />
                 </Show>
               }
             >

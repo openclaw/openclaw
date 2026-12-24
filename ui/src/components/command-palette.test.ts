@@ -667,6 +667,27 @@ describe("CommandPalette search", () => {
     expect(palette.textContent).toContain("Recovered chat");
   });
 
+  it("opens the selected result with mobile Return and keeps modified Return native", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPad");
+    const { palette } = await mountSearch();
+    await searchPalette(palette, "settings");
+    const input = paletteInput(palette);
+    for (const modifiers of [{ shiftKey: true }, { metaKey: true }]) {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        ...modifiers,
+      });
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(palette.isOpen).toBe(true);
+    }
+    pressKey(input, "Enter");
+    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("profile");
+    expect(palette.isOpen).toBe(false);
+  });
+
   it("flushes a new query on Enter without selecting the retained command", async () => {
     const { palette } = await mountSearch();
     await searchPalette(palette, "plugins");
