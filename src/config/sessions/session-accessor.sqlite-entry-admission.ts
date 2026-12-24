@@ -134,8 +134,9 @@ export async function loadSessionEntryForAdmission(
       async (target, owner) => {
         const options = { ...target.database, env };
         const observed = await readDatabasePathIdentity(options.path);
+        const sessionKey = resolveSqliteSessionKey(scope.sessionKey, target.logicalAgentId);
         return await runOpenClawAgentWorkerWrite(
-          options,
+          { ...options, admissionScope: { chatKeys: [sessionKey] } },
           async () => {
             const execution = await captureOpenClawAgentDatabaseExecutionAsync(options, {
               ...toAgentExecutionConstraints(observed),
@@ -162,7 +163,6 @@ export async function loadSessionEntryForAdmission(
               await owner.refreshBeforeDispatch(() => execution.assertCurrent());
               assertSourceCurrent();
               await execution.prepare(source, preparation.signal);
-              const sessionKey = resolveSqliteSessionKey(scope.sessionKey, target.logicalAgentId);
               assertSourceCurrent();
               const nativeOwner = execution.captureGenerationClaim();
               const request = { sessionKeys: [sessionKey] };

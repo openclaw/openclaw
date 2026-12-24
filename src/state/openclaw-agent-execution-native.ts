@@ -130,15 +130,19 @@ function createWriter(
   logicalLifetime: Int32Array<SharedArrayBuffer>,
   assertLogicalCurrent: () => void,
   assertCleanupOwned: () => void,
-  expectedIdentity: AgentDatabaseExecutionFileIdentity | undefined,
+  originalExpectedIdentity: AgentDatabaseExecutionFileIdentity | undefined,
   acceptFileIdentity: (identity: AgentDatabaseExecutionFileIdentity) => void,
   onTerminal: (reason: Error) => void,
-  creatingIdentity?: DatabasePathIdentity,
+  originalCreatingIdentity?: DatabasePathIdentity,
   creationClaim?: AgentDatabaseFileExecutionOpen["creationClaim"],
   purpose?: "startup" | "shutdown-checkpoint",
   initialIdentity?: DatabasePathIdentity,
+  acceptedIdentity?: () => AgentDatabaseExecutionFileIdentity | undefined,
 ): AgentDatabaseNativeGeneration {
   const postgresWriter = getDatabaseEngineInput("agent") ? currentWriterIndex() : undefined;
+  const accepted = postgresWriter === undefined ? undefined : acceptedIdentity?.();
+  const expectedIdentity = originalExpectedIdentity ?? accepted;
+  const creatingIdentity = accepted ? undefined : originalCreatingIdentity;
   const inPreparation = AsyncLocalStorage.snapshot();
   const startupPreparation = purpose === "startup";
   const validationSource = { agentId, path: pathname, canonicalPath: pathname };

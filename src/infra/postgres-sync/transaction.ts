@@ -46,7 +46,9 @@ export function runPostgresTransactionSync<T>(
       if (nested) {
         db.exec("SAVEPOINT openclaw_tx_nested");
       } else if (!db.isTransaction) {
-        const session = !readOnly && !options?.maintenance && options?.postgresSessionKey;
+        const requested = options?.postgresSessionKey;
+        const session =
+          !readOnly && !options?.maintenance && requested?.length ? requested : undefined;
         const lock = session ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock";
         db.exec(
           readOnly
@@ -54,13 +56,14 @@ export function runPostgresTransactionSync<T>(
             : `BEGIN ISOLATION LEVEL READ COMMITTED; SELECT ${lock}(${db.advisoryLockKey})`,
         );
         if (session) {
-          const key = createHash("sha256")
-            .update(`${db.advisoryLockKey}:${session.trim().toLowerCase()}`)
-            .digest();
-          db.prepare("SELECT pg_advisory_xact_lock(?, ?)").get(
-            key.readInt32BE(0),
-            key.readInt32BE(4),
-          );
+          const keys = typeof session === "string" ? [session] : session;
+          for (const name of keys.map((k) => k.trim().toLowerCase()).toSorted()) {
+            const key = createHash("sha256").update(`${db.advisoryLockKey}:${name}`).digest();
+            db.prepare("SELECT pg_advisory_xact_lock(?, ?)").get(
+              key.readInt32BE(0),
+              key.readInt32BE(4),
+            );
+          }
         }
       }
       const previousTimeout =

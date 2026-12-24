@@ -18,6 +18,7 @@ import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { captureSqliteDatabaseAdmissions } from "../../infra/sqlite-database-admission.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { prepareOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-execution.js";
 import { agentDatabaseWriteAdmissionState } from "../../state/openclaw-agent-write-admission-state.js";
 import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "../server-runtime-subscriptions.test-support.js";
@@ -126,6 +127,32 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await expect.poll(() => ids(b), deadline).toHaveLength(1);
     expect(await ids(b)).toEqual([await write]);
     expect(await ids(a)).toHaveLength(1);
+  });
+
+  it("admits database preparation before B without waiting for blocked A", async () => {
+    const a = chat(),
+      b = chat();
+    const blocked = await hold(a);
+    void send(a, "blocked");
+    await expect.poll(blocked, deadline).toBe(1);
+    const prepared = prepareOpenClawAgentDatabaseIdentity(
+      { agentId: a.scope.agentId, path: a.scope.storePath },
+      () => {},
+    );
+    let settled = false;
+    tasks.push(prepared);
+    void prepared.then(
+      () => {
+        settled = true;
+      },
+      () => {},
+    );
+    const write = send(b, "independent");
+    await expect.poll(() => ids(b), deadline).toHaveLength(1);
+    expect(await ids(b)).toEqual([await write]);
+    await expect.poll(() => settled, deadline).toBe(true);
+    expect(await prepared).toBeDefined();
+    expect(await blocked()).toBe(1);
   });
 
   it("replies to Stop and saves C as killed while A and B are blocked", async () => {

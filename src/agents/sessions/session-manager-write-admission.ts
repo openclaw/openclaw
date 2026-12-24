@@ -191,7 +191,10 @@ async function withSessionManagerDatabaseWrite<T>(
       }),
     );
   }
-  const options = toDatabaseOptions(resolveSqliteReadScope(identity));
+  const options = {
+    ...toDatabaseOptions(resolveSqliteReadScope(identity)),
+    admissionScope: identity.sessionKey ? { chatKeys: [identity.sessionKey] } : undefined,
+  };
   options.env = captureSessionTranscriptStorageEnvironment(options.env ?? process.env);
   options.path = resolveOpenClawAgentSqlitePath(options);
   const captured = captureOpenClawAgentDatabaseExecutionAsync(options).then(
@@ -401,7 +404,12 @@ export async function appendSessionTranscriptNote(
     assertCurrent();
     return await trackAsyncWork(() =>
       runOpenClawAgentWriteAdmission(
-        { agentId: captured.agentId, path: unresolved.path, env: captured.env },
+        {
+          agentId: captured.agentId,
+          path: unresolved.path,
+          env: captured.env,
+          admissionScope: captured.sessionKey ? { chatKeys: [captured.sessionKey] } : undefined,
+        },
         async () => {
           assertCurrent();
           const { appendSessionTranscriptMessage } = await runInDetachedAsyncContext(

@@ -24,6 +24,7 @@ export type SqliteSessionEntryReplacement = SessionEntryReplacement & {
 };
 
 export type SessionEntryReplacementCommit = {
+  postgresKeys?: readonly string[];
   memberSourceRoleImport?: LegacyOpenClawIdMemberRoleImport;
   creationOperation?: SessionCreationOperation;
   fieldPatch?: {

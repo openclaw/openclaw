@@ -105,14 +105,27 @@ async function withAvailableWriter<T>(run: () => T | Promise<T>, signal?: AbortS
   }
 }
 
-function sessionKeys(keys: readonly string[] | undefined) {
-  return keys?.length && getDatabaseEngineInput("agent")
-    ? keys.map((key) => "session:" + key.trim().toLowerCase())
-    : undefined;
+type AdmissionScope = "store" | { chatKeys: readonly string[] } | { resource: "preparation" };
+type ScopedDatabase = OpenClawAgentDatabaseOptions & { admissionScope?: AdmissionScope };
+
+// Unknown operations and maintenance are barriers. Resource keys never alias chat keys.
+function admissionKeys(scope: AdmissionScope = "store") {
+  if (scope === "store" || !getDatabaseEngineInput("agent")) {
+    return undefined;
+  }
+  if ("resource" in scope) {
+    return ["resource:" + scope.resource];
+  }
+  const keys = scope.chatKeys.map((key) => key.trim().toLowerCase());
+  return keys.length && keys.every(Boolean) ? keys.map((key) => "session:" + key) : undefined;
 }
 
-function currentHolder(storePath: string) {
-  return admission.queues.get(storePath)?.holders?.at(-1)?.timing;
+function currentHolder(storePath: string, keys?: readonly string[]) {
+  // A different chat's worker must not force a nested write to queue behind its own parent.
+  const holders = admission.queues.get(storePath)?.holders;
+  return holders?.findLast(
+    (holder) => !keys || !holder.keys || holder.keys.some((key) => keys.includes(key)),
+  )?.timing;
 }
 
 export function hasActiveOpenClawAgentWriteReservation(
@@ -240,7 +253,7 @@ function observeWriteAdmission<T>(
 }
 
 export function runOpenClawAgentWriteAdmission<T>(
-  options: OpenClawAgentDatabaseOptions & { chatKeys?: readonly string[] },
+  options: ScopedDatabase,
   run: (identity: DatabasePathIdentity, assertCurrent: () => void) => Promise<T> | T,
   reentrant = false,
   timing?: AgentDatabaseWriteTiming,
@@ -258,7 +271,7 @@ export function runOpenClawAgentWriteAdmission<T>(
     concurrentBoardReads,
     false,
     undefined,
-    sessionKeys(options.chatKeys),
+    admissionKeys(options.admissionScope),
   );
 }
 
@@ -273,7 +286,11 @@ export function runOpenClawAgentPreparedWriteAdmission<
     assertCurrent: () => void,
   ) => Promise<T> | T,
   reentrant = false,
-  request?: { signal?: AbortSignal; caller?: DirectReservationCaller },
+  request?: {
+    signal?: AbortSignal;
+    caller?: DirectReservationCaller;
+    admissionScope?: AdmissionScope;
+  },
 ): Promise<T> {
   return acquireAgentDatabaseWriter(
     undefined,
@@ -289,6 +306,7 @@ export function runOpenClawAgentPreparedWriteAdmission<
         undefined,
         true,
         source.identity,
+        admissionKeys(request?.admissionScope),
       ),
     request?.signal,
   );
@@ -302,6 +320,7 @@ export function runOpenClawAgentPathWriteAdmission<T>(
   signal?: AbortSignal,
   caller?: DirectReservationCaller,
   concurrentBoardReads?: "transcript-only",
+  admissionScope?: AdmissionScope,
 ): Promise<T> {
   return runAgentDatabasePathWriteAdmission(
     pathname,
@@ -311,6 +330,9 @@ export function runOpenClawAgentPathWriteAdmission<T>(
     signal,
     caller,
     concurrentBoardReads,
+    false,
+    undefined,
+    admissionKeys(admissionScope),
   );
 }
 
@@ -326,6 +348,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
   preparedIdentity?: DatabasePathIdentity,
   keys?: string[],
 ): Promise<T> {
+  const queueKeys = keys ?? (concurrentBoardReads ? ["transcript"] : undefined);
   const sharedWorker = worker && canShareSqliteDatabaseAdmissions();
   const admitted = getSqliteDatabaseAdmissionIdentityForPath(pathname);
   let retained =
@@ -364,12 +387,12 @@ async function runAgentDatabasePathWriteAdmission<T>(
           queues: admission.queues,
           storePath,
           label: "agent database write admission",
-          keys: keys ?? (concurrentBoardReads ? ["transcript"] : undefined),
-          reentrant: reentrant && !currentHolder(storePath)?.worker,
+          keys: queueKeys,
+          reentrant: reentrant && !currentHolder(storePath, keys)?.worker,
           fn: async () => {
             const queue = admission.queues.get(storePath)!;
             const holders = (queue.holders ??= []);
-            const holder = { timing: observed };
+            const holder = { timing: observed, keys: queueKeys };
             holders.push(holder);
             try {
               if (worker && !retained) {
@@ -452,11 +475,11 @@ async function runAgentDatabasePathWriteAdmission<T>(
         const reentrantIdentity =
           reentrant &&
           retained &&
-          !currentHolder(retained.identity.canonicalPath)?.worker &&
+          !currentHolder(retained.identity.canonicalPath, keys)?.worker &&
           isActiveStoreWriter(
             admission.queues,
             retained.identity.canonicalPath,
-            keys ? new Set(keys) : concurrentBoardReads ? new Set(["transcript"]) : undefined,
+            queueKeys ? new Set(queueKeys) : undefined,
           )
             ? retained.identity
             : undefined;
@@ -478,7 +501,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
 }
 
 export async function runOpenClawAgentWorkerWrite<T>(
-  options: OpenClawAgentDatabaseOptions & { chatKeys?: readonly string[] },
+  options: ScopedDatabase,
   run: () => Promise<T>,
   timing?: AgentDatabaseWriteTiming,
   signal?: AbortSignal,
@@ -486,6 +509,7 @@ export async function runOpenClawAgentWorkerWrite<T>(
   caller?: WorkerReservationCaller,
   concurrentBoardReads?: "transcript-only",
 ): Promise<T> {
+  const keys = admissionKeys(options.admissionScope);
   const budget = priority === "background" ? { deferredMs: 0 } : priority;
   if (budget && budget.deferredMs < MAX_BACKGROUND_DEFERRAL_MS) {
     const storePath = await resolveDatabasePathKeyAsync(resolveOpenClawAgentSqlitePath(options));
@@ -494,7 +518,8 @@ export async function runOpenClawAgentWorkerWrite<T>(
       const remaining = MAX_BACKGROUND_DEFERRAL_MS - budget.deferredMs;
       if (
         remaining <= 0 ||
-        (!currentHolder(storePath)?.worker && isActiveStoreWriter(admission.queues, storePath))
+        (!currentHolder(storePath, keys)?.worker &&
+          isActiveStoreWriter(admission.queues, storePath, keys ? new Set(keys) : undefined))
       ) {
         break;
       }
@@ -528,7 +553,7 @@ export async function runOpenClawAgentWorkerWrite<T>(
         concurrentBoardReads,
         true,
         undefined,
-        sessionKeys(options.chatKeys),
+        keys,
       ),
     caller,
     worker,
@@ -575,12 +600,12 @@ export async function runOpenClawAgentWriteAdmissions<T>(
   chatKeys?: readonly string[],
 ): Promise<T> {
   signal?.throwIfAborted();
-  const keys = options.length === 1 ? sessionKeys(chatKeys) : undefined;
+  const keys = options.length === 1 && chatKeys ? admissionKeys({ chatKeys }) : undefined;
   const requested = new Map(
     options.map((option) => [resolveOpenClawAgentSqlitePath(option), option]),
   );
   const inherited = [...admission.queues.keys()].filter((pathname) =>
-    isActiveStoreWriter(admission.queues, pathname),
+    isActiveStoreWriter(admission.queues, pathname, keys ? new Set(keys) : undefined),
   );
   const identities = new Map<string, DatabasePathIdentity>();
   const missing: string[] = [];
@@ -626,10 +651,11 @@ export async function runOpenClawAgentWriteAdmissions<T>(
     const paths = [...selected.keys()].toSorted();
     const conflicting = paths.find(
       (pathname) =>
-        inherited.includes(pathname) && (paths.length !== 1 || currentHolder(pathname)?.worker),
+        inherited.includes(pathname) &&
+        (paths.length !== 1 || currentHolder(pathname, keys)?.worker),
     );
     if (conflicting !== undefined) {
-      const holder = currentHolder(conflicting);
+      const holder = currentHolder(conflicting, keys);
       const database = shortenHomePath(conflicting);
       const facts = {
         database: database.length > 160 ? `...${database.slice(-157)}` : database,

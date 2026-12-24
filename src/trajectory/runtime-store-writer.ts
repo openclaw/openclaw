@@ -211,6 +211,10 @@ function buildSqliteTrajectoryRuntimeSink(
   const databaseOptions =
     preparedDatabase ?? toDatabaseOptions(resolveSqliteReadScope({ ...marker, env }));
   const postgres = getDatabaseEngineSelection()?.effectiveEngines.agent === "postgres";
+  const postgresSessionKey = postgres ? (target?.sessionKey ?? requestedSessionKey) : undefined;
+  const appendOptions = postgresSessionKey
+    ? { ...databaseOptions, admissionScope: { chatKeys: [postgresSessionKey] } }
+    : databaseOptions;
   if (!postgres && !preparedDatabase) {
     databaseOptions.path = resolveDatabasePathKey(resolveOpenClawAgentSqlitePath(databaseOptions));
   }
@@ -255,7 +259,7 @@ function buildSqliteTrajectoryRuntimeSink(
   };
   const serialize = (task: () => Promise<void>) =>
     postgres
-      ? runOpenClawAgentWriteAdmission(databaseOptions, task, true)
+      ? runOpenClawAgentWriteAdmission(appendOptions, task, true)
       : trajectoryLogQueue.enqueue(
           trajectoryLogPath(resolveOpenClawAgentSqlitePath(databaseOptions), marker.sessionId),
           task,
@@ -328,8 +332,8 @@ function buildSqliteTrajectoryRuntimeSink(
           return;
         }
         await appendPostgresTrajectoryRuntimeEvents(
-          databaseOptions,
-          input,
+          appendOptions,
+          { ...input, postgresSessionKey },
           params.assertCommitAllowed,
           (outcome) => {
             if (outcome === "committed") {

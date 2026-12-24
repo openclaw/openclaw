@@ -244,10 +244,11 @@ export async function withSessionEntryWorker<T>(
   };
   let preparation: ReturnType<SessionEntryWorkerPreparation> | undefined;
   let outcome: Result<T, unknown>;
+  const reservation = chatKeys ? { ...options, admissionScope: { chatKeys } } : options;
   try {
     if (operationMode === "write" && prepare) {
       const opened = await runOpenClawAgentWorkerWrite(
-        options,
+        reservation,
         async () => {
           await acquire();
           const prepared = prepare(execution, source);
@@ -267,7 +268,7 @@ export async function withSessionEntryWorker<T>(
       operationMode === "prepared-read"
         ? await runPreparedRead()
         : await runOpenClawAgentWorkerWrite(
-            chatKeys ? { ...options, chatKeys } : options,
+            reservation,
             async () => {
               if (!prepare) {
                 await acquire();

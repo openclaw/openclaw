@@ -111,6 +111,7 @@ function bindDurableSessionActor(
           prepared ? concurrentBoardReads : undefined,
           source?.workspaceEvidence,
           source?.readCustody,
+          [params.target.sessionKey],
         );
       },
       release: () => execution.release(),

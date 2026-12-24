@@ -207,7 +207,11 @@ export async function patchSessionEntryInWorker(params: {
             params.assertCurrent();
             params.guard?.assertCurrent?.();
             source?.assertCurrent();
-            const snapshot = await runOpenClawAgentWorkerWrite(params.database, async () => {
+            const reservation = {
+              ...params.database,
+              admissionScope: params.chatKeys ? { chatKeys: params.chatKeys } : undefined,
+            };
+            const snapshot = await runOpenClawAgentWorkerWrite(reservation, async () => {
               const generation = execution.capturePreparedGenerationClaim();
               const selection = params.selection;
               const sessionKey =

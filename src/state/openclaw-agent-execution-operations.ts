@@ -149,6 +149,9 @@ async function loadAgentReplacementOperations() {
           context.admit("commit", publication);
           return candidate;
         },
+        undefined,
+        false,
+        input.postgresKeys,
       );
     },
   } satisfies Handlers;
@@ -317,6 +320,7 @@ async function loadAgentTrajectoryOperations() {
             },
             undefined,
             receipt !== undefined,
+            input.postgresSessionKey,
           ),
       ).receipt.windowFacts;
     },

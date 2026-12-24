@@ -298,6 +298,16 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
     admission ??
     (isMainThread ? await prepareSqliteScope(target) : resolveSqliteScope(target));
   scope.path ??= resolveOpenClawAgentSqlitePath(toDatabaseOptions(scope));
+  // A label claim must serialize with both its chat and competitors for that label.
+  const selected = uniqueStrings(params.sessionKeys ?? []);
+  const chatKeys =
+    !creation &&
+    params.skipMaintenance &&
+    !params.includeSessionWindowOwner &&
+    params.includeLabelOwners &&
+    selected.length === 1
+      ? [selected[0]!, "label:" + params.includeLabelOwners]
+      : undefined;
   const preparedWrite = await runPreparedSqliteSessionWrite(
     scope,
     async (preparedScope) => {
@@ -314,6 +324,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
       const resolved = { ...preparedScope, env };
       const databaseOptions = {
         ...toDatabaseOptions(resolved),
+        ...(chatKeys ? { admissionScope: { chatKeys } } : {}),
         path: resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved)),
       };
       const useWorker =
@@ -490,6 +501,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
               },
             );
             const input: SessionEntryReplacementCommit = {
+              ...(chatKeys ? { postgresKeys: chatKeys } : {}),
               memberSourceRoleImport: params.memberSourceRoleImport,
               creationOperation: params.creationOperation,
               fieldPatch: params.fieldPatch,
@@ -545,7 +557,10 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
                           };
                         },
                         databaseOptions,
-                        { operationLabel: "session.entry-replacements" },
+                        {
+                          operationLabel: "session.entry-replacements",
+                          postgresSessionKey: chatKeys,
+                        },
                       );
                       committed.publish();
                       return {
@@ -593,6 +608,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
     params.withCommit,
     admission ? () => prepareSqliteScope(target) : undefined,
     params.fieldPatch ? "worker" : "foreground",
+    chatKeys,
   );
   const committed = preparedWrite.result;
   await finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(

@@ -643,6 +643,7 @@ export function createSessionActorWorker(
           apply,
           diagnosticContext,
           command.type === "session.actor.adoptRun" && !command.input.turn,
+          target.sessionKey,
         );
         observed.settled(outcome.kind);
         return outcome;

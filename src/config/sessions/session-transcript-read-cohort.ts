@@ -31,10 +31,8 @@ export async function readSessionTranscriptCohort<T, R>(
   caller: "history.hydration" | "history.model-context",
   readBeforeWriteSettlement = false,
 ): Promise<R> {
-  const writeScopes = [
-    ...(scope.sessionKey ? collectSessionEntryLookupKeys(scope.sessionKey) : []),
-    sqliteSessionIdWriteScope(scope.sessionId),
-  ];
+  const chatKeys = scope.sessionKey ? collectSessionEntryLookupKeys(scope.sessionKey) : [];
+  const writeScopes = [...chatKeys, sqliteSessionIdWriteScope(scope.sessionId)];
   const assertActive = () => {
     signal?.throwIfAborted();
     assertCurrent();
@@ -67,7 +65,7 @@ export async function readSessionTranscriptCohort<T, R>(
         return value;
       },
       true,
-      { signal, caller },
+      { signal, caller, admissionScope: { chatKeys } },
     );
   const captureMutationWitness = (identity: DatabasePathIdentity, requireToken = false) => {
     const token = readWriteToken(database.path, writeScopes, identity);

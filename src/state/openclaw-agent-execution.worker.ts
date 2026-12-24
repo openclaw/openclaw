@@ -402,7 +402,7 @@ function openAgentDatabaseBackend(
     write: (current: OpenClawAgentDatabase) => T,
     diagnosticContext?: SqliteTransactionOptions["diagnosticContext"],
     singleStatement = false,
-    postgresSessionKey?: string,
+    postgresSessionKey?: string | readonly string[],
   ): T => {
     const opened = openWriter(false, !singleStatement);
     if (!singleStatement) {

@@ -316,6 +316,7 @@ export function createAgentDatabaseExecution(
         ? "startup"
         : undefined,
       identity,
+      () => fileIdentity,
     );
     return created;
   }

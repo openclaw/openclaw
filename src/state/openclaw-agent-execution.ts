@@ -100,7 +100,7 @@ export async function prepareOpenClawAgentDatabaseIdentity(
   let execution: OpenClawAgentDatabaseExecution | undefined;
   try {
     return await runOpenClawAgentWorkerWrite(
-      options,
+      { admissionScope: { resource: "preparation" }, ...options },
       async () => {
         assertPrepared();
         execution = await captureOpenClawAgentDatabaseExecutionAsync(options, {}, "inherit");

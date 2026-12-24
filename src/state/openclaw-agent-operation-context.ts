@@ -21,7 +21,7 @@ export type AgentWorkerOperationContext = {
     write: (current: OpenClawAgentDatabase) => T,
     diagnosticContext?: SqliteTransactionOptions["diagnosticContext"],
     singleStatement?: boolean,
-    postgresSessionKey?: string,
+    postgresSessionKey?: string | readonly string[],
   ) => T;
   writeSharedTransaction?: <T>(
     source: DatabasePathIdentity,

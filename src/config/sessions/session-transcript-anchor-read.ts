@@ -172,6 +172,7 @@ export async function readSessionTranscriptAnchorsFromSource(
     return facts;
   }
   const options = toDatabaseOptions(resolved);
+  const sessionKey = resolved.sessionKey ?? source.scope.sessionKey;
   const read = async () => {
     const native = onRead ? getOpenClawAgentDatabaseIfOpen(options) : undefined;
     if (native?.db.isTransaction) {
@@ -180,7 +181,7 @@ export async function readSessionTranscriptAnchorsFromSource(
     const revision = native && readSqliteNativeMutationRevision(native.db);
     const facts = await reader.readAnchors(
       {
-        resolved: { ...resolved, sessionKey: resolved.sessionKey ?? source.scope.sessionKey },
+        resolved: { ...resolved, sessionKey },
         selection,
         expectedIdentity,
         preparedEntry: onRead ? readOwnedSessionTranscriptEntry(source.scope) : undefined,
@@ -209,7 +210,7 @@ export async function readSessionTranscriptAnchorsFromSource(
     }
     return onRead
       ? await runOpenClawAgentWriteAdmission(
-          options,
+          { ...options, admissionScope: { chatKeys: [sessionKey] } },
           async (_identity, assertSource) => {
             assertCurrent();
             const facts = await read();
