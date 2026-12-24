@@ -48,20 +48,19 @@ function isStandaloneStopEffect(
 }
 
 export function isPreparingAgentInput(input: SessionControllerInput): boolean {
-  if (
-    input.phase !== "preparing" ||
-    input.custody.enqueued ||
-    !input.protocolRunId ||
-    hasEarlierWaitingInput(input)
-  ) {
+  if (input.phase !== "preparing" || input.custody.enqueued || hasEarlierWaitingInput(input)) {
     return false;
   }
   const writer = input.mailbox.claim;
   if (writer && writer !== input.claim && !writer.released && !writer.operation?.result) {
     return false;
   }
-  for (const source of rpcSourcesByRunId.get(input.protocolRunId) ?? []) {
-    if (source.input === input && source.adapter.kind === "agent") {
+  for (const effect of input.mailbox.owner.lifecycle?.effects ?? []) {
+    if (
+      effect.sourceInput === input &&
+      effect.producer === "agent-rpc" &&
+      effect.phase === "acquired"
+    ) {
       return true;
     }
   }

@@ -13,6 +13,10 @@ import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { enqueueCommandInLane, getQueueSize } from "../../process/command-queue.js";
 import {
+  beginSessionEffect,
+  runSessionMutation,
+} from "../../sessions/session-controller.lifecycle.js";
+import {
   beginSessionControllerSourceInjection,
   retireSessionControllerInput,
   releaseSessionControllerClaim,
@@ -217,6 +221,14 @@ it.each([
     if (queuedAgent) {
       fixture.queued.adapter.kind = "agent";
     }
+    const admission =
+      activeState === "preparing"
+        ? await beginSessionEffect({
+            target: expectDefined(fixture.active.input.target, "preparing target"),
+            sourceInput: fixture.active.input,
+            producer: "agent-rpc",
+          })
+        : undefined;
     const ownFollowup = followup("owned");
     const gate = activeState === "preparing" ? createEnteredGate() : undefined;
     const preparation = gate?.wait();
@@ -239,10 +251,57 @@ it.each([
       expect(readQueue()?.items).toEqual([ownFollowup.run]);
     } finally {
       gate?.release();
+      admission?.release();
       await preparation;
+      await admission?.released;
     }
   },
 );
+
+it("Stop without clearQueued preserves an agent request waiting for compaction", async () => {
+  const fixture = await setup({}, "preparing");
+  const target = expectDefined(fixture.active.input.target, "compacting target");
+  const gate = createEnteredGate();
+  const mutation = runSessionMutation({
+    target,
+    kind: "compaction",
+    policy: "preempt",
+    preempt: { activeRun: "abort-if-abortable", waitingInputs: "keep", cause: "compact" },
+    run: gate.wait,
+  });
+  await gate.entered;
+  const run = vi.fn(async () => {});
+  const preparation = beginSessionEffect({
+    target,
+    sourceInput: fixture.active.input,
+    producer: "agent-rpc",
+    signal: fixture.active.input.abortSignal,
+  }).then(async (admission) => {
+    try {
+      await admission.run(run);
+    } finally {
+      admission.release();
+    }
+  });
+  const settled = Promise.allSettled([preparation]);
+  try {
+    await fixture.stop();
+    expect(fixture.respond.mock.calls[0]?.slice(0, 2)).toEqual([
+      true,
+      { ok: true, abortedRunId: null, status: "no-active-run" },
+    ]);
+    expect([fixture.active, fixture.queued].map(aborted)).toEqual([false, false]);
+    expect(getRpcSource("active")).toBe(fixture.active);
+    expect(run).not.toHaveBeenCalled();
+    gate.release();
+    await mutation;
+    expect(await settled).toEqual([{ status: "fulfilled", value: undefined }]);
+    expect(run).toHaveBeenCalledOnce();
+  } finally {
+    gate.release();
+    await Promise.allSettled([mutation, preparation]);
+  }
+});
 
 it.each([false, true])("Stop during a pending steer honors clearQueued=%s", async (clearQueued) => {
   const fixture = await setup(clearQueued ? { clearQueued } : {});
