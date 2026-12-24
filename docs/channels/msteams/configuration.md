@@ -72,7 +72,7 @@ These work for the default account only:
 ## History context
 
 - `channels.msteams.historyLimit` sets how many recent channel or group messages the agent sees. It falls back to `messages.groupChat.historyLimit`, then 50. `0` turns it off.
-- In a channel thread, the agent also sees the first post and up to the newest 50 replies when Graph permissions allow. OpenClaw omits all replies if it can't fetch the full set, or if there are more than 50 replies and any reply lacks a valid timestamp.
+- With Graph access: first post and newest 50 thread replies. Replies need a full set and, above 50, valid timestamps.
 - `channels.msteams.contextVisibility` filters thread and quoted messages by sender. See [Context visibility](/channels/groups#context-visibility-and-allowlists).
 - `channels.msteams.dmHistoryLimit` limits DM history in user turns. Override it for one user with `channels.msteams.dms["<user_id>"].historyLimit`.
 
