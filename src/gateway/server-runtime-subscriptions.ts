@@ -405,6 +405,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             lifecycleGeneration === eventLifecycleGeneration)
         ) {
           setRpcSourceTerminalProjection(entry, terminal);
+          if (!terminal) {
+            entry.adapter.sessionLifecycleState = "started";
+          }
           entry.adapter.projectSessionTerminalObservedAt = observedAt;
           if (
             definitiveTerminal &&
@@ -502,6 +505,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             presentation.event = evt;
           }
           const persistence = sessionLifecyclePersistence.observe({
+            queuedCancellation:
+              terminalEntries?.get(evt.runId)?.adapter.sessionLifecycleState ===
+                "cancelled-while-queued" && evt.data.startedAt === undefined,
             sessionKey,
             ...(agentId ? { agentId } : {}),
             event: evt,

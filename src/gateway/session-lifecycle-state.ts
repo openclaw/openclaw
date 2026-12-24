@@ -71,19 +71,16 @@ export async function persistGatewaySessionLifecycleEvent(
   await runOutsideAsyncWorkScope(() => prepareGatewaySessionLifecycleEvent(params)());
 }
 
-export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecycleEventParams) {
-  const phase = resolveLifecyclePhase(params.event);
-  if (!phase) {
-    return async () => {};
-  }
+export function captureSessionLifecycleContext(
+  params: GatewaySessionLifecycleEventParams,
+  config = getRuntimeConfig(),
+) {
   const runId = params.event.runId;
   const clientRunId = params.clientRunId ?? params.event.clientRunId;
   const sourceId = clientRunId ?? runId;
   const adapter = sourceId ? getRpcSource(sourceId)?.adapter : undefined;
   const background = adapter?.background;
   const replyToId = adapter?.backgroundInput?.messageId;
-  const guarded =
-    background && runId ? { ...params, background: { ...background, runId }, replyToId } : params;
   const resumeOnShutdown =
     getGatewayRestartDrainSignal().aborted &&
     !background &&
@@ -99,7 +96,22 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
       (clientRunId ? findSessionControllerOperationByRunId(clientRunId) : undefined))
     : undefined;
   const restartOperatorSource = captureSessionRestartOperatorSource(operation);
-  const config = getRuntimeConfig();
+  return { config, resumeOnShutdown, restartOperatorSource, background, replyToId } as const;
+}
+
+export function prepareGatewaySessionLifecycleEvent(
+  params: GatewaySessionLifecycleEventParams,
+  context = captureSessionLifecycleContext(params),
+) {
+  const phase = resolveLifecyclePhase(params.event);
+  if (!phase) {
+    return async () => {};
+  }
+  const { config, resumeOnShutdown, restartOperatorSource } = context;
+  const runId = params.event.runId;
+  const { background, replyToId } = context;
+  const guarded =
+    background && runId ? { ...params, background: { ...background, runId }, replyToId } : params;
   const load = () =>
     loadGatewaySessionEntryReadOnlyInWorker({
       cfg: config,

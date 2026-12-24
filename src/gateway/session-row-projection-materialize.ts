@@ -184,7 +184,7 @@ export function createSessionRowModelFactsReader(params: {
   };
   return {
     modelFacts: read,
-    modelSearchMayMatch(search: string, mode?: "prepared-only") {
+    modelSearchMayMatch(search: string) {
       const state = params.state();
       const scope = getPluginRuntimeGatewayRequestScope();
       const registry = getPluginRuntimeGenerationRegistry() ?? getPluginRegistryForContext();
@@ -198,20 +198,12 @@ export function createSessionRowModelFactsReader(params: {
         (scope?.pluginRegistry === registry ? scope?.declaredProviderOwners : undefined) ??
           (registry && getPluginRuntimeLoadContextState(registry)?.declaredProviderOwners),
       ];
-      const reusable = searchVocabulary?.dependencies.every(
-        (value, index) => value === dependencies[index],
-      );
       if (
-        reusable &&
-        searchVocabulary!.subagentRevision !== subagentRevision &&
-        !searchVocabulary!.matches.coversRuns(subagentInputs)
+        !searchVocabulary ||
+        dependencies.some((value, index) => value !== searchVocabulary!.dependencies[index]) ||
+        (searchVocabulary.subagentRevision !== subagentRevision &&
+          !searchVocabulary.matches.coversRuns(subagentInputs))
       ) {
-        searchVocabulary = undefined;
-      }
-      if (!searchVocabulary || !reusable) {
-        if (mode === "prepared-only") {
-          return true;
-        }
         searchVocabulary = {
           dependencies,
           subagentRevision,
