@@ -512,6 +512,40 @@ it.each([
   },
 );
 
+it.each([
+  [
+    "keeps its topic when only the case of a username changes",
+    b,
+    "@FixtureNews",
+    "@fixturenews",
+    41,
+  ],
+  ["drops the old topic for the configured alert chat", b, c, undefined, undefined],
+  ["uses the topic in a username address", "fixturechat", c, "fixturechat:topic:88", undefined],
+] as const)("a re-declared alert %s", async (_name, reportTo, firstTo, nextTo, threadId) => {
+  await withCronGatewayState(async (fixture) => {
+    fixture.state.deps.cronConfig = {
+      failureAlert: { enabled: true, channel: tg, to: "-1001111111111" },
+    };
+    const report = { mode: "announce" as const, channel: tg, to: reportTo, threadId: 77 };
+    const alertTo = (to: string) => ({
+      ...report,
+      failureDestination: { mode: "announce" as const, channel: tg, to },
+    });
+    const input = makeCronJob({
+      id: crypto.randomUUID(),
+      declarationKey: crypto.randomUUID(),
+      delivery: alertTo(firstTo),
+      failureAlert: { after: 1, threadId: 41 },
+    });
+    const job = await fixture.cron.add(input);
+    const delivery = nextTo ? alertTo(nextTo) : report;
+    const next = { ...input, delivery, failureAlert: undefined };
+    expect(await fixture.cron.add(next)).toMatchObject({ id: job.id, updated: true });
+    expect((await readJob(fixture, job.id))?.failureAlert).toEqual({ after: 1, threadId });
+  });
+});
+
 it("keeps nested accounts with their channel beneath an overriding alert policy", async () => {
   await withCronGatewayState(async (fixture) => {
     fixture.state.deps.cronConfig = {
