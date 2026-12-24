@@ -120,7 +120,7 @@ In a `config.patch` or `config.apply` response, `sentinel.payload.stats.requires
 
 - After a role, proxy, identity scope, or Tailscale change, clients may have to reconnect. Their running work continues.
 - Narrowing a role or identity grant disconnects the affected people and applies from their next message or run. Removing an identity from the proxy allowlist or disabling its sign-in method does the same.
-- Rotating `gateway.auth.token` or `gateway.auth.password` applies live only when the auth mode stays the same. For SecretRef credentials, set `gateway.auth.mode` explicitly. Clients that used the old secret must reconnect, their running work stops, and browser device tokens created with it are revoked. Independently paired devices stay connected.
+- Rotating `gateway.auth.token` or `gateway.auth.password` applies live only when the auth mode stays the same. For SecretRef credentials, set `gateway.auth.mode` explicitly. Clients that used the old secret must reconnect, but their running work continues. If the secret leaked, [stop running work](/gateway/security/network-exposure#stop-running-work) you don't recognize. Browser device tokens created with the old secret are revoked. Independently paired devices stay connected.
 - Rate-limit changes keep recorded failures, so a lower limit can lock a client out at once. Removing `gateway.auth.rateLimit` restores the defaults.
 - Replaced TLS certificate files are picked up without a restart. Changed TLS settings and paths need one. See [Gateway TLS](/gateway/config-gateway#gateway-tls).
 
