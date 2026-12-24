@@ -513,6 +513,35 @@ registerConfigWriteWarningTests({
   writeConfigFixture: seed,
 });
 
+for (const state of ["fresh", "retained database", "legacy session store"] as const) {
+  itWithHome(
+    "checks prior state on an unrelated first fetch config write: " + state,
+    async (home) => {
+      const stateDir = path.join(home, "first-config-profile");
+      const env = { HOME: home, OPENCLAW_STATE_DIR: stateDir };
+      const io = fastIO(home, { env });
+      if (state === "retained database") {
+        const { openOpenClawStateDatabase } = await import("../state/openclaw-state-db.js");
+        const db = openOpenClawStateDatabase({ env }).db;
+        db.prepare("UPDATE schema_meta SET app_version=? WHERE meta_key='primary'").run(
+          "2026.12.19",
+        );
+        await closeOpenClawStateDatabaseAsync();
+      }
+      if (state === "legacy session store") {
+        const dir = path.join(stateDir, "agents", "main", "sessions");
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(path.join(dir, "sessions.json"), "{}");
+      }
+      expect((await io.readConfigFileSnapshot()).exists).toBe(false);
+      await io.writeConfigFile({ logging: { level: "debug" } });
+      const saved = await readConfig(io.configPath);
+      expect(saved.tools?.web?.fetch?.provider).toBeUndefined();
+      expect(saved.meta?.migrations?.webFetchProvider).toBe(state === "fresh" ? true : undefined);
+    },
+  );
+}
+
 itWithHome("isolates writes under OPENCLAW_STATE_DIR", async (home) => {
   const { configPath: liveConfigPath } = await seed(home, gatewayAt(18789));
   const overrideDir = path.join(home, "isolated-state");

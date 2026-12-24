@@ -87,7 +87,6 @@ function stampWebFetchProviderMigration(
   ]);
   const after = (authored?.authoredConfig ?? cfg).tools?.web?.fetch?.provider;
   if (
-    previous !== null &&
     getConfigValueAtPath(prev, ["meta", "migrations", "webFetchProvider"]) !== true &&
     normalizeLowercaseStringOrEmpty(before) === normalizeLowercaseStringOrEmpty(after)
   ) {

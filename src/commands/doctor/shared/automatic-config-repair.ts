@@ -28,6 +28,7 @@ import {
   validateConfigObjectRaw,
   validateConfigObjectWithPlugins,
 } from "../../../config/validation.js";
+import { isVerifiedFreshFetchSource } from "../../../config/web-fetch-upgrade-routing.js";
 import {
   readPluginDoctorContracts,
   withDeferredPluginDoctorMigrations,
@@ -48,7 +49,6 @@ import { findRetiredConfigUpgradeRequirement } from "./retired-config-formats.js
 import {
   webFetchRepairRefusal,
   preserveLegacyWebFetchProvider,
-  isVerifiedFreshFetchSource,
 } from "./web-fetch-provider-repair.js";
 
 export type AutomaticConfigRepairPlan = {

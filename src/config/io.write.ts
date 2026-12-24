@@ -113,6 +113,7 @@ import {
 import { applyMergePatch, createMergePatch } from "./merge-patch.js";
 import { prepareRootPluginCohortIntent } from "./plugin-cohort-publication.js";
 import { setConfigResolutionFacts } from "./resolution-facts.js";
+import { resolveStateDir } from "./state-dir.js";
 import type { OpenClawConfig } from "./types.js";
 import { validateConfigObjectRawWithPlugins } from "./validation.js";
 import { rejectConfigNonFiniteNumbers } from "./value-tree.js";
@@ -285,10 +286,22 @@ export async function writeConfigFileFromContext(
   const validatedCandidate = validationCandidate as OpenClawConfig;
   const previousSource =
     snapshot.authoredConfig ?? snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig;
+  const initial = snapshot.exists
+    ? validatedCandidate
+    : initializeNativeSessionCatalogPreferences(validatedCandidate);
+  const configToStamp =
+    !snapshot.exists && databaseAccessAllowed
+      ? await (
+          await import("../state/existing-state-writer.js")
+        ).prepareFirstConfigFetchChoice(
+          snapshot,
+          initial,
+          deps.env,
+          resolveStateDir(deps.env, deps.homedir),
+        )
+      : initial;
   const materialized = stampConfigWriteMetadata(
-    snapshot.exists
-      ? validatedCandidate
-      : initializeNativeSessionCatalogPreferences(validatedCandidate),
+    configToStamp,
     options.lastTouchedVersionOverride,
     snapshot.exists ? previousSource : null,
     deps.env,

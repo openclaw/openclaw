@@ -7,7 +7,10 @@ import { AUTO_MANAGED_CONFIG_META_PATHS } from "../../../config/io.meta.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.openclaw.js";
 import { coerceSecretRef, isLegacySecretRefEnvMarker } from "../../../config/types.secrets.js";
 import { compareOpenClawVersions } from "../../../config/version.js";
-import { completeWebFetchProviderMigration } from "../../../config/web-fetch-upgrade-routing.js";
+import {
+  completeWebFetchProviderMigration,
+  isVerifiedFreshFetchSource,
+} from "../../../config/web-fetch-upgrade-routing.js";
 import type {
   PluginWebFetchProviderEntry,
   PluginWebSearchProviderEntry,
@@ -86,7 +89,8 @@ async function planFetchRepair(
   const fetch = config.tools?.web?.fetch;
   const saved = normalizeLowercaseStringOrEmpty(fetch?.provider);
   const completed = config.meta?.migrations?.webFetchProvider === true;
-  if ((completed && !saved) || config.plugins?.enabled === false || fetch?.enabled === false) {
+  const disabled = fetch?.enabled === false;
+  if (config.plugins?.enabled === false || (completed && !saved) || (disabled && !fresh)) {
     return undefined;
   }
   const touched = config.meta?.lastTouchedVersion ?? config.wizard?.lastRunVersion;
@@ -107,6 +111,9 @@ async function planFetchRepair(
   const historical = oldWriter || isLegacy(touched);
   if (!collision && !historical && !saved) {
     return fresh ? "complete" : undefined;
+  }
+  if (disabled) {
+    return undefined;
   }
   const { resolvePluginWebFetchProvidersAsync } =
     await import("../../../plugins/web-fetch-providers.runtime.js");
@@ -234,13 +241,6 @@ export async function preserveLegacyWebFetchProvider(
     };
   }
   return { config, changes: [], warnings: [`${plan.warning} ${fetchOptOutHelp(config, env)}`] };
-}
-
-export function isVerifiedFreshFetchSource(
-  snapshot: ConfigFileSnapshot,
-  state?: { targets?: readonly unknown[]; legacySources?: boolean },
-) {
-  return snapshot.valid && state?.targets?.length === 0 && !state.legacySources;
 }
 
 export async function planFreshIncludedWebFetchCompletion(

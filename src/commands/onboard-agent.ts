@@ -114,6 +114,11 @@ export async function ensureOnboardingAgent(params: {
       createdAgent: false,
     };
   }
+  const candidate = before.exists
+    ? params.config
+    : await (
+        await import("../state/existing-state-writer.js")
+      ).prepareFirstConfigFetchChoice(before, params.config, process.env);
   const firstAgentName = params.firstAgent?.name.trim() ?? "main";
   const agentId = normalizeAgentId(firstAgentName);
   const { resolveDefaultProactiveCadenceMs } = await import("../cron/default-proactive-job.js");
@@ -155,7 +160,7 @@ export async function ensureOnboardingAgent(params: {
   }
   const config = mergeOnboardingCandidate({
     base: candidateBase,
-    candidate: params.config,
+    candidate,
     currentRuntime: after.config,
   });
   const sessionMigration = await migrateLegacyMainSessionKeys({

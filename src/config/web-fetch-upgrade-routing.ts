@@ -1,4 +1,11 @@
-import type { OpenClawConfig } from "./types.openclaw.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "./types.openclaw.js";
+
+export function isVerifiedFreshFetchSource(
+  snapshot: ConfigFileSnapshot,
+  state?: { targets?: readonly unknown[]; legacySources?: boolean },
+) {
+  return snapshot.valid && state?.targets?.length === 0 && !state.legacySources;
+}
 
 export function completeWebFetchProviderMigration(config: OpenClawConfig): OpenClawConfig {
   return {

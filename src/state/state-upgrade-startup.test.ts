@@ -162,6 +162,8 @@ it("names the authoritative fetch edit on ordinary startup with an included lega
 
 it.each([
   "fresh",
+  "fresh-disabled",
+  "legacy-disabled",
   "fresh-include",
   "fresh-include-readonly",
   ...(process.platform !== "win32" && process.getuid?.() !== 0
@@ -207,7 +209,15 @@ it.each([
             }
           : {}),
         gateway: { mode: "local" },
-        tools: { web: { fetch: included ? { $include: "fetch.json" } : {} } },
+        tools: {
+          web: {
+            fetch: included
+              ? { $include: "fetch.json" }
+              : kind.endsWith("-disabled")
+                ? { enabled: false }
+                : {},
+          },
+        },
       });
       fs.mkdirSync(path.dirname(state.configPath), { recursive: true });
       fs.writeFileSync(state.configPath, raw);
@@ -301,6 +311,13 @@ it.each([
       if (kind === "retry-file") {
         fs.writeFileSync(file, JSON.stringify({ key: "restored" }), { mode: 0o600 });
       }
+      let expectedRestartBytes = firstBytes;
+      if (kind.endsWith("-disabled")) {
+        const edited = JSON.parse(firstBytes);
+        edited.tools.web.fetch.enabled = true;
+        expectedRestartBytes = JSON.stringify(edited);
+        fs.writeFileSync(state.configPath, expectedRestartBytes);
+      }
       await start();
       const restarted = await read();
       if (kind === "fresh-meta-include") {
@@ -315,7 +332,7 @@ it.each([
         expect(restarted.meta?.migrations?.webFetchProvider).toBeUndefined();
       }
       expect(requiresGatewayOnlyWebFetch(restarted)).toBe(guarded);
-      expect(fs.readFileSync(state.configPath, "utf8")).toBe(firstBytes);
+      expect(fs.readFileSync(state.configPath, "utf8")).toBe(expectedRestartBytes);
       if (guarded) {
         if (kind === "fresh-include-mode-readonly") {
           fs.chmodSync(state.configPath, 0o600);

@@ -76,6 +76,28 @@ afterEach(() => {
 
 describe("setupCommand", () => {
   it.each([false, true])(
+    "keeps first-agent provisioning from obscuring initial fetch freshness (retained state: %s)",
+    async (retained) => {
+      await withSetupHome(async (_home, { runtime, readConfig, configPath }) => {
+        if (retained) {
+          const { openOpenClawStateDatabase, closeOpenClawStateDatabaseAsync } =
+            await import("../state/openclaw-state-db.js");
+          const db = openOpenClawStateDatabase().db;
+          db.prepare("UPDATE schema_meta SET app_version=? WHERE meta_key='primary'").run(
+            "2026.12.19",
+          );
+          await closeOpenClawStateDatabaseAsync();
+        }
+        await expect(fs.stat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+        await setupCommand({}, runtime);
+        expect(runtime.exit).not.toHaveBeenCalled();
+        const saved = JSON.parse(await readConfig());
+        expect(saved.tools?.web?.fetch?.provider).toBeUndefined();
+        expect(saved.meta?.migrations?.webFetchProvider).toBe(retained ? undefined : true);
+      });
+    },
+  );
+  it.each([false, true])(
     "creates a missing link target only for the first agent (nested: %s)",
     async (nested) => {
       await withSetupHome(async (home, { runtime, readConfig }) => {
