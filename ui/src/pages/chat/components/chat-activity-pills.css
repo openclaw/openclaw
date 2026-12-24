@@ -293,9 +293,7 @@
 }
 .chat-activity-pills:is([data-document-hidden], [data-presented="false"])
   :is(.text-shimmer, .activity-pill__avatar, .activity-pill__spinner, .activity-pill__atlas),
-.chat-activity-pills
-  [data-out-of-view]
-  :is(.text-shimmer, .activity-pill__avatar, .activity-pill__spinner, .activity-pill__atlas) {
+.chat-activity-pills [data-out-of-view] .activity-pill__spinner--spinner {
   animation-play-state: paused;
   will-change: auto;
 }

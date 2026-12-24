@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
@@ -20,6 +20,7 @@ import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
 
 setupSidebarTest();
+beforeAll(installRunAnimationSync);
 
 it("windows operator-shaped categories without mounting overscan in offscreen sections", async () => {
   const groups = Array.from({ length: 97 }, (_, index) => `Category ${index}`);
@@ -125,7 +126,6 @@ function runState(
 it.each([32, 44])(
   "restores offscreen session content and rests offscreen rings with %i px rows",
   async (rowFloor) => {
-    installRunAnimationSync();
     const harness = createSessionsHarness("main", []);
     const rows = runState({ icon: "🦞" });
     rows.result!.owners = [

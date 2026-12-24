@@ -114,7 +114,10 @@
 .chat-details-processes__stop .chat-details-processes__spinner {
   --spinner-art: var(--spinner-mask);
   color: var(--muted);
-  animation: btn-spinner-spin 1.5s linear infinite;
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: btn-spinner-spin 1.5s linear infinite;
+  }
 }
 
 .chat-details-processes__name {
