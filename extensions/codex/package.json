@@ -9,7 +9,7 @@
   "type": "module",
   "dependencies": {
     "@openai/codex": "0.179.0",
-    "@openclaw/fs-safe": "0.29.1",
+    "@openclaw/fs-safe": "0.31.0",
     "acorn": "8.19.0",
     "semver": "7.8.6",
     "smol-toml": "1.9.1",

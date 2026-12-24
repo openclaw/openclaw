@@ -720,8 +720,8 @@ importers:
         specifier: 2.3.0
         version: 2.3.0
       '@openclaw/fs-safe':
-        specifier: 0.29.1
-        version: 0.29.1
+        specifier: 0.31.0
+        version: 0.31.0
       acpx:
         specifier: 0.27.2
         version: 0.27.2(@modelcontextprotocol/server@2.4.0)
@@ -1072,8 +1072,8 @@ importers:
         specifier: 0.179.0
         version: 0.179.0
       '@openclaw/fs-safe':
-        specifier: 0.29.1
-        version: 0.29.1
+        specifier: 0.31.0
+        version: 0.31.0
       acorn:
         specifier: 8.19.0
         version: 8.19.0(patch_hash=2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a)
@@ -1153,8 +1153,8 @@ importers:
   extensions/cua-computer:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.29.1
-        version: 0.29.1
+        specifier: 0.31.0
+        version: 0.31.0
       '@trycua/cua-driver':
         specifier: 0.37.0
         version: 0.37.0
@@ -1419,8 +1419,8 @@ importers:
   extensions/file-transfer:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.29.1
-        version: 0.29.1
+        specifier: 0.31.0
+        version: 0.31.0
       minimatch:
         specifier: 10.2.6
         version: 10.2.6
@@ -1629,8 +1629,8 @@ importers:
   extensions/knowledge:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.29.1
-        version: 0.29.1
+        specifier: 0.31.0
+        version: 0.31.0
       dompurify:
         specifier: 3.5.0
         version: 3.5.0
@@ -1704,8 +1704,8 @@ importers:
   extensions/llama-cpp:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.29.1
-        version: 0.29.1
+        specifier: 0.31.0
+        version: 0.31.0
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -1766,8 +1766,8 @@ importers:
         specifier: 18.9.2
         version: 18.9.2
       '@openclaw/fs-safe':
-        specifier: 0.29.1
-        version: 0.29.1
+        specifier: 0.31.0
+        version: 0.31.0
       fake-indexeddb:
         specifier: 6.2.8
         version: 6.2.8
@@ -1944,8 +1944,8 @@ importers:
   extensions/migrate-claude:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.29.1
-        version: 0.29.1
+        specifier: 0.31.0
+        version: 0.31.0
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -2214,8 +2214,8 @@ importers:
   extensions/openshell:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.29.1
-        version: 0.29.1
+        specifier: 0.31.0
+        version: 0.31.0
       p-limit:
         specifier: 7.3.3
         version: 7.3.3
@@ -2295,8 +2295,8 @@ importers:
         specifier: 0.2.4
         version: 0.2.4
       '@openclaw/fs-safe':
-        specifier: 0.29.1
-        version: 0.29.1
+        specifier: 0.31.0
+        version: 0.31.0
       json5:
         specifier: 2.2.3
         version: 2.2.3
@@ -2442,8 +2442,8 @@ importers:
   extensions/signal:
     dependencies:
       '@openclaw/fs-safe':
-        specifier: 0.29.1
-        version: 0.29.1
+        specifier: 0.31.0
+        version: 0.31.0
       zod:
         specifier: 4.6.7
         version: 4.6.7
