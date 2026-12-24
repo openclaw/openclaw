@@ -18,7 +18,6 @@ import {
   resolveGatewayRpcOptionsWithLocalPort,
 } from "../gateway-rpc.js";
 import { formatHelpExamples } from "../help-format.js";
-import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
 import { setCommandJsonMode } from "../program/json-mode.js";
@@ -353,28 +352,28 @@ export function registerGatewayCli(program: Command) {
           if (agentId && opts.allAgents) {
             throw new Error("Use --agent or --all-agents, not both");
           }
+          const printSummary = (summary: CostUsageSummary) =>
+            printGatewayResult(rpcOpts.json, summary, async (rich) =>
+              (await loadCostUsageRenderer()).renderGatewayCostUsageSummary(summary, days, rich),
+            );
           const reply = await callGatewayReadOnlyCliUnlessAborted("usage.cost", rpcOpts, {
             days,
             ...(agentId ? { agentId } : {}),
             ...(opts.allAgents ? { agentScope: "all" } : {}),
           }).catch(async (error: unknown) => {
-            const { readDeadlineCostUsageSummary } = await import("./usage-cost-deadline.js");
-            const result = readDeadlineCostUsageSummary(error);
-            if (!result) {
-              throw error;
+            if (!rpcOpts.json) {
+              const { readDeadlineCostUsageSummary } = await import("./usage-cost-deadline.js");
+              const summary = readDeadlineCostUsageSummary(error);
+              if (summary) {
+                await printSummary(summary);
+              }
             }
-            return { result };
+            throw error;
           });
           if (!reply) {
             return;
           }
-          const summary = reply.result as CostUsageSummary;
-          await printGatewayResult(rpcOpts.json, summary, async (rich) =>
-            (await loadCostUsageRenderer()).renderGatewayCostUsageSummary(summary, days, rich),
-          );
-          if (summary.partial) {
-            exitCliAfterOutput(defaultRuntime, 2);
-          }
+          await printSummary(reply.result as CostUsageSummary);
         }, "Gateway usage cost failed"),
       ),
   );

@@ -258,25 +258,42 @@ describe("gateway-cli coverage", () => {
     });
 
   it.each([deadlineSummary, { ...deadlineSummary, daily: [] }])(
-    "prints a deadline usage-cost reply and exits with the timeout code",
+    "prints retained totals with the Gateway error when usage-cost reaches the deadline",
     async (summary) => {
       callGateway.mockRejectedValue(deadlineError(summary));
 
-      await expect(runGatewayCommand(["usage-cost", "--days", "7"])).rejects.toMatchObject({
-        code: 2,
-      });
+      await expectGatewayExit(["usage-cost", "--days", "7"]);
+
       const output = runtimeLogs.join("\n");
       expect(output).toContain("Total: $0.15 · 3.0k tokens");
       expect(output).toContain("Partial: Usage request ran out of time.");
-      expect(runtimeErrors).toHaveLength(0);
-
-      gatewayProgram = createGatewayProgram();
-      await expect(
-        runGatewayCommand(["usage-cost", "--days", "7", "--json"]),
-      ).rejects.toMatchObject({ code: 2 });
-      expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(summary);
+      expect(runtimeErrors).toEqual([
+        "Gateway usage cost failed: Usage request exceeded its 15-second budget.",
+      ]);
     },
   );
+
+  it("keeps the Gateway error JSON when usage-cost reaches the deadline", async () => {
+    const { formatGatewayClientRequestErrorJson: format } =
+      await vi.importActual<typeof import("../gateway/call.js")>("../gateway/call.js");
+    formatGatewayClientRequestErrorJson.mockImplementation(format);
+    callGateway.mockRejectedValue(deadlineError(deadlineSummary));
+
+    await expectGatewayExit(["usage-cost", "--days", "7", "--json"]);
+
+    expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith({
+      ok: false,
+      error: {
+        type: "gateway_request_error",
+        code: "UNAVAILABLE",
+        message: "Usage request exceeded its 15-second budget.",
+        details: { partialSummary: deadlineSummary },
+        retryable: false,
+      },
+    });
+    expect(runtimeLogs).toHaveLength(1);
+    expect(runtimeErrors).toHaveLength(0);
+  });
 
   const invalidTotals: Array<[string, unknown]> = [
     ["empty totals", {}],
@@ -323,13 +340,6 @@ describe("gateway-cli coverage", () => {
     await expectGatewayExit(["usage-cost", "--days", "7"]);
     expect(runtimeLogs).toHaveLength(0);
     expect(runtimeErrors.join("\n")).toContain("Usage request exceeded its 15-second budget.");
-
-    const failure = { ok: false, error: { type: "gateway_request_error" } };
-    formatGatewayClientRequestErrorJson.mockReturnValueOnce(failure);
-    gatewayProgram = createGatewayProgram();
-    await expectGatewayExit(["usage-cost", "--days", "7", "--json"]);
-    expect(formatGatewayClientRequestErrorJson).toHaveBeenCalledWith(error);
-    expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(failure);
   });
 
   it("preserves the first unavailable partial usage-cost result", async () => {

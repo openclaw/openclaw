@@ -82,17 +82,16 @@ long the CLI waits, 10 seconds by default, and that time includes connecting. Pa
 a value well above 15 seconds, such as `--timeout 60000`, to receive the reply sent
 at that deadline:
 
-| Reply at the deadline                 | Exit code | JSON fields                                                                                     |
-| ------------------------------------- | --------- | ----------------------------------------------------------------------------------------------- |
-| Retained totals, complete             | `0`       | `cacheStatus.status` is `fresh`. No `partial`.                                                  |
-| Retained totals, possibly incomplete  | `2`       | `cacheStatus.status` is `partial`, `stale`, or `refreshing`. `partial.reason` is `time-budget`. |
-| No retained totals for the same query | `1`       | An `UNAVAILABLE` error instead of totals.                                                       |
+| Totals at the deadline                | Exit code | Text output               | JSON output                                                            |
+| ------------------------------------- | --------- | ------------------------- | ---------------------------------------------------------------------- |
+| Retained totals, complete             | `0`       | The totals.               | The totals. `cacheStatus.status` is `fresh`.                           |
+| Retained totals, possibly incomplete  | `1`       | The totals and the error. | An `UNAVAILABLE` error, with totals in `error.details.partialSummary`. |
+| No retained totals for the same query | `1`       | The error.                | An `UNAVAILABLE` error without `partialSummary`.                       |
 
-With exit code `2`, the totals are still printed. Run the command again later for
-complete ones. Other clients of the `usage.cost` method, including
-`openclaw gateway call usage.cost`, get an `UNAVAILABLE` error in this case, with
-the totals in `error.details.partialSummary`. `gateway call` prints them only with
-`--json`.
+In text output, totals go to stdout and the error goes to stderr. If the totals are
+incomplete, run the command again later. `openclaw gateway call usage.cost` and other
+clients of the method get the same error, but `gateway call` prints the totals only
+with `--json`.
 
 Exit code `0` does not mean the totals are complete: a reply sent before the
 deadline can also be incomplete. A script that needs complete totals should
