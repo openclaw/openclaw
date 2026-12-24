@@ -348,6 +348,46 @@ describe("question response custody through reply adoption", () => {
     },
   );
 
+  it("reports unconfirmed steering once per chat in each run", async () => {
+    const key = "agent:main:unconfirmed-notices";
+    const notice = {
+      isError: true,
+      text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+    };
+    for (const turn of ["first", "second"]) {
+      const source = createQueueTestRun({ prompt: text, originatingChannel: "telegram" });
+      await withQuestionCreator(key, source, async (operation, fingerprint) => {
+        attachSteerBackend(operation, fingerprint, {
+          runId: "accepted-backing-work",
+          queueMessage: async (_message, options) => {
+            options?.onQueueAccepted?.(true);
+            return {
+              transcriptCommit: "unconfirmed",
+              errorMessage: "transcript confirmation lost",
+            };
+          },
+        });
+        const steer = async (originatingTo: string, message: string) => {
+          const state: ReplyOperationRunState = {};
+          const run = { ...source, originatingTo, messageId: `${turn}-${message}` };
+          const result = await startSteer(key, run, operation, async () => {}, state);
+          expect(state.admission).toEqual({
+            status: "skipped",
+            reason: "question-response-indeterminate",
+          });
+          return result;
+        };
+        try {
+          expect(await steer("telegram:alice", "alice-1")).toMatchObject(notice);
+          expect(await steer("telegram:alice", "alice-2")).toBe("handled");
+          expect(await steer("telegram:family", "family-1")).toMatchObject(notice);
+        } finally {
+          clearSessionQueues([key], "reset");
+        }
+      });
+    }
+  });
+
   it.for(["accepted", "rejected", "indeterminate", "withdrawn"] as const)(
     "settles older steering without replaying younger accepted input: %s",
     async (outcome, { signal }) => {
