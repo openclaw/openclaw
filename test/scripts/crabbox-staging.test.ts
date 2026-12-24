@@ -2157,7 +2157,7 @@ import fs from 'node:fs';
 import {spawn} from 'node:child_process';
 ${fixtureReceiptClientSource(getReceipts().endpoint)}
 const args=process.argv.slice(2);
-const run=()=>{const child=spawn(${JSON.stringify(git)},args,{stdio:'inherit'});child.on('exit',(code)=>process.exit(code??1));};
+const run=()=>{const child=spawn(${JSON.stringify(git)},args,{stdio:'inherit',env:{...process.env,PATH:${JSON.stringify(process.env.PATH)}}});child.on('exit',(code)=>process.exit(code??1));};
 if(args.includes('fsck')&&!fs.existsSync(${JSON.stringify(release)})){
   let interrupted=false;
   process.on('SIGTERM',()=>{interrupted=true;fs.writeFileSync(${JSON.stringify(draining)},'draining');sendReceipt(${JSON.stringify(draining)},'ready');});
