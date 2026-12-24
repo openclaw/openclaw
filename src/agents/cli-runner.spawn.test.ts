@@ -1149,7 +1149,7 @@ describe("runCliAgent spawn path", () => {
       context.preparedBackend.backend.liveSession = "claude-stdio";
       const controller = new AbortController();
       context.params.abortSignal = controller.signal;
-      const encode = vi.fn(() => ({ stdin: "unexpected" }));
+      const encode = vi.fn(() => ({ stdin: "unexpected", args: [] }));
       context.backendResolved.encodeInput = encode;
       const exposed = vi.fn(async () => {});
       context.params.beforePrompt = exposed;
