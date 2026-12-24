@@ -28,7 +28,6 @@ function setup(phase: ApplicationGatewayPhase, stale = true, hidden = false) {
     client: {
       needsWakeReconnect: stale,
       needsReachabilityReconnect: false,
-      retryingLiveGateway: false,
       checkInboundSilence: () => {},
       gatewayUrl: "ws://localhost",
     },
@@ -324,33 +323,55 @@ it.each(["network lost", ""])(
   },
 );
 
-it.each([true, false])(
-  "checks a stalled retry once after a live upgrade diagnostic (still live: %s)",
-  async (live) => {
-    const { fetchProbe, connect, snapshot } = setupRecovery();
-    wsInstances[0]!.emitClose(1006);
-    await vi.advanceTimersByTimeAsync(880);
+it("keeps increasing backoff through slow busy upgrades and lets the next one succeed", async () => {
+  vi.stubGlobal("crypto", { randomUUID: () => "delayed-busy-connect" });
+  const { fetchProbe, connect, snapshot } = setupRecovery();
+  for (const delay of [880, 1_496, 2_544]) {
+    const attempts = wsInstances.length;
+    wsInstances.at(-1)!.emitClose(1006);
+    await vi.advanceTimersByTimeAsync(delay - 1);
     expect(snapshot.lastErrorCode).toBe("GATEWAY_BUSY");
-    expect(snapshot.client.hello).toBeNull();
-    if (!live) {
-      fetchProbe.mockRejectedValue(new TypeError("offline"));
-    }
-    await vi.advanceTimersByTimeAsync(7_999);
-    expect(fetchProbe).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(fetchProbe).toHaveBeenCalledTimes(2);
-    expect(connect).toHaveBeenCalledTimes(live ? 1 : 0);
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(fetchProbe).toHaveBeenCalledTimes(2);
-    expect(wsInstances).toHaveLength(live ? 3 : 2);
-    expect(snapshot.client.hello).toBeNull();
-    const stalled = wsInstances.at(-1)!;
-    await vi.advanceTimersByTimeAsync(12_000);
-    expect(stalled.lastClose).not.toBeNull();
-    expect(wsInstances).toHaveLength(live ? 4 : 3);
-    expect(connect).toHaveBeenCalledTimes(live ? 1 : 0);
-  },
-);
+    expect(wsInstances).toHaveLength(attempts);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wsInstances).toHaveLength(attempts + 1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(connect).not.toHaveBeenCalled();
+    expect(fetchProbe).toHaveBeenCalledTimes(attempts);
+  }
+  const retry = wsInstances.at(-1)!;
+  expect(retry.lastClose).toBeNull();
+  retry.emitOpen();
+  retry.emitConnectChallenge({ nonce: "delayed", ts: Date.now() });
+  await vi.advanceTimersByTimeAsync(0);
+  const request = JSON.parse(retry.sent[0]!);
+  expect(request.method).toBe("connect");
+  retry.emitMessage({
+    type: "res",
+    id: request.id,
+    ok: true,
+    payload: { type: "hello-ok", protocol: 4, policy: { tickIntervalMs: 30_000 } },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot.client.hello?.type).toBe("hello-ok");
+  expect(wsInstances).toHaveLength(4);
+});
+
+it("keeps the socket deadline for a stalled retry after a live upgrade diagnostic", async () => {
+  const { fetchProbe, connect, snapshot } = setupRecovery();
+  wsInstances[0]!.emitClose(1006);
+  await vi.advanceTimersByTimeAsync(880);
+  expect(snapshot.lastErrorCode).toBe("GATEWAY_BUSY");
+  const stalled = wsInstances[1]!;
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(stalled.lastClose).toBeNull();
+  expect(fetchProbe).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(stalled.lastClose).not.toBeNull();
+  expect(snapshot.client.hello).toBeNull();
+  await vi.advanceTimersByTimeAsync(1_496);
+  expect(wsInstances).toHaveLength(3);
+  expect(connect).not.toHaveBeenCalled();
+});
 
 it("keeps the busy retry deadline when the window regains focus", async () => {
   const { connect } = setupRecovery();

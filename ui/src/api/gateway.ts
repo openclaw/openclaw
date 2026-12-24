@@ -116,7 +116,7 @@ export class GatewayBrowserClient {
   #recovery = { value: "", resolved: false, generation: 0 };
   #scopeUpgradeBinding: ScopeUpgradeBinding | null = null;
   #reachabilityProbe: ReturnType<typeof startGatewayProbe> | null = null;
-  #liveRetry?: boolean;
+  #retrying = false;
   #pendingPairing: { requestId: string; deviceId: string } | null = null;
   #pairingFailure: GatewayRequestError | null = null;
   #catalogRetryAbort?: AbortController;
@@ -150,7 +150,6 @@ export class GatewayBrowserClient {
       createRequestId: generateUUID,
       createRequestError: (error) => new GatewayRequestError(error),
       buildConnectPlan: async (context) => {
-        this.#liveRetry = undefined;
         const pending = this.#pendingOwner;
         if (pending) {
           await pending.promise;
@@ -244,11 +243,10 @@ export class GatewayBrowserClient {
               .then((result) => {
                 if (this.#reachabilityProbe === probe) {
                   this.#reachabilityProbe = null;
-                  this.#liveRetry = result === "live";
                   if (result === "access-denied") {
                     reportBrowserAccessDenied();
                   }
-                  this.#opts.onClose?.(this.#liveRetry ? { ...info, busy: true } : info);
+                  this.#opts.onClose?.(result === "live" ? { ...info, busy: true } : info);
                 }
               })
               .catch((callbackError: unknown) =>
@@ -260,7 +258,7 @@ export class GatewayBrowserClient {
         }
       },
       onReconnectScheduled: (delayMs) => {
-        this.#liveRetry = false;
+        this.#retrying = true;
         this.#opts.onReconnectScheduled?.(delayMs);
       },
       onSocketFactoryError: (error) => {
@@ -389,10 +387,6 @@ export class GatewayBrowserClient {
     return this.#connectionHello;
   }
 
-  get retryingLiveGateway() {
-    return this.#liveRetry === true;
-  }
-
   get needsWakeReconnect() {
     if (
       this.#pendingPairing ||
@@ -419,7 +413,7 @@ export class GatewayBrowserClient {
       return false;
     }
     return this.#client.opening
-      ? this.#liveRetry !== false && elapsedMs(this.#openingStartedAt) >= STALE_OPENING_MS
+      ? !this.#retrying && elapsedMs(this.#openingStartedAt) >= STALE_OPENING_MS
       : !this.#client.connected;
   }
 
@@ -659,7 +653,7 @@ export class GatewayBrowserClient {
   }
 
   #retireConnection(generation: number): void {
-    this.#liveRetry = undefined;
+    this.#retrying = false;
     this.#retireConnectDispatch();
     this.#catalogRetryAbort?.abort();
     this.#catalogRetryAbort = undefined;

@@ -5,6 +5,7 @@ import {
   type GatewayProtocolSocketHandlers,
 } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { beginForegroundActivity } from "../app/foreground-activity.ts";
 import { hasEmbedderTransport } from "../app/remote-ingress.ts";
 import { gatewayWebSocketTransportUrl, uiDevGatewayResourceUrl } from "../dev-gateway.ts";
 import { t } from "../i18n/index.ts";
@@ -47,13 +48,20 @@ export async function probeGatewayReachability(
   url: string,
   signal: AbortSignal,
 ): Promise<"live" | "access-denied" | "unavailable"> {
+  let finish: (() => void) | undefined;
   try {
     const page = new URL(window.location.href);
     const health = new URL("/healthz", new URL(url, page)).href.replace(/^ws/u, "http");
     const probe = new URL(uiDevGatewayResourceUrl(health), page);
-    if (probe.origin !== page.origin) {
+    if (probe.origin !== page.origin || signal.aborted) {
       return "unavailable";
     }
+    const release = beginForegroundActivity();
+    const stop = listen(signal, "abort", release, { once: true });
+    finish = () => {
+      stop();
+      release();
+    };
     const response = await fetch(probe, {
       cache: "no-store",
       credentials: "same-origin",
@@ -70,7 +78,13 @@ export async function probeGatewayReachability(
         return "live";
       }
     }
-  } catch {}
+  } catch {
+    return "unavailable";
+  } finally {
+    if (!signal.aborted) {
+      finish?.();
+    }
+  }
   return "unavailable";
 }
 

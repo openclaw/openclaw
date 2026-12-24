@@ -12,11 +12,7 @@ export function startGatewayPageActivation(
     > & {
       readonly client: Pick<
         GatewayBrowserClient,
-        | "needsWakeReconnect"
-        | "needsReachabilityReconnect"
-        | "checkInboundSilence"
-        | "gatewayUrl"
-        | "retryingLiveGateway"
+        "needsWakeReconnect" | "needsReachabilityReconnect" | "checkInboundSilence" | "gatewayUrl"
       > | null;
     };
     connect: () => void;
@@ -55,9 +51,7 @@ export function startGatewayPageActivation(
       !poll ||
       (!openingProtected &&
         owner !== null &&
-        (lastErrorCode !== "GATEWAY_BUSY" ||
-          failedProbes > 0 ||
-          (reconnectAt === undefined && owner.retryingLiveGateway)))
+        (lastErrorCode !== "GATEWAY_BUSY" || failedProbes > 0))
     );
   };
   const clearProbe = () => {
@@ -107,8 +101,6 @@ export function startGatewayPageActivation(
       ) {
         if (reachable && (failedProbes > 0 || reconnectAt === undefined)) {
           gateway.connect();
-          openingProtected = true;
-        } else if (client.retryingLiveGateway && reconnectAt === undefined) {
           openingProtected = true;
         } else if (!reachable) {
           failedProbes = Math.min(9, failedProbes + 1);

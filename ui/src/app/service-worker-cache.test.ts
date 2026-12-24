@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { fetch as fetchWithIntegrity } from "undici/index.js";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { startGatewayProbe } from "../api/gateway-browser-socket.ts";
 import {
   createFetchServiceWorker,
   offlineBootFixture,
@@ -383,6 +384,69 @@ describe("Control UI offline app shell", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(["complete", "abort", "timeout"])(
+    "keeps offline downloads paused through a browser-owned probe and its quiet period: %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        const worker = createFetchServiceWorker("https://control.example/");
+        worker.cache.set(worker.scope + "__offline_shell__", new Response("shell"));
+        const signals = stallDownloads(worker);
+        const preparation = worker.probe({ saveData: false });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(signals).toHaveLength(4);
+        const activity: boolean[] = [];
+        const active = {
+          postMessage(message: { active: boolean }) {
+            activity.push(message.active);
+            worker.foregroundActivity(message.active);
+          },
+        };
+        vi.stubGlobal("navigator", {
+          serviceWorker: { getRegistration: async () => ({ active }) },
+        });
+        vi.stubGlobal("window", { location: { href: worker.scope } });
+        const pending = createDeferred<Response>();
+        vi.stubGlobal("fetch", async (url: URL, options: RequestInit) => {
+          await worker.dispatch({
+            ...options,
+            url: url.href,
+            destination: "",
+            headers: new Headers(options.headers),
+          });
+          return pending.promise;
+        });
+        const probe = startGatewayProbe("wss://control.example/", 1_500);
+        await vi.advanceTimersByTimeAsync(1_250);
+        expect(signals.every((signal) => signal.aborted)).toBe(true);
+        expect(worker.fetch).toHaveBeenCalledTimes(4);
+        expect(activity).toEqual([true]);
+        if (outcome === "complete") {
+          pending.resolve(Response.json({ ok: true, status: "live" }));
+        } else if (outcome === "abort") {
+          probe.abort();
+        } else {
+          await vi.advanceTimersByTimeAsync(250);
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        expect(activity).toEqual([true, false]);
+        pending.resolve(Response.json({ ok: true, status: "live" }));
+        expect(await probe.result).toBe(outcome === "complete" ? "live" : "unavailable");
+        worker.fetch.mockImplementation(async () => new Response("build asset"));
+        await vi.advanceTimersByTimeAsync(999);
+        expect(worker.fetch).toHaveBeenCalledTimes(4);
+        await vi.runAllTimersAsync();
+        await preparation;
+        expect(worker.cache.has(worker.scope + offlineBootFixture.deferredAssets[0]!.path)).toBe(
+          true,
+        );
+      } finally {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("aborts background downloads for foreground requests and resumes after they settle", async () => {
     vi.useFakeTimers();
