@@ -2,22 +2,22 @@ import type { ModelCatalogEntry } from "../../api/types.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import type { ModelCatalogPresentation } from "../../lib/model-catalog-store.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-
-function modelRef(model: ModelCatalogEntry): string {
-  return `${model.provider}/${model.id}`;
-}
+import { modelCatalogRef } from "./data.ts";
 
 export function verifiedStarterModel(
   catalog: ModelCatalogPresentation,
   ref: string,
   authProviderId: string | undefined,
   verifiedName: string | undefined,
+  free: boolean,
 ): ModelCatalogEntry | undefined {
   const slash = ref.indexOf("/");
   const provider = ref.slice(0, slash);
   const id = ref.slice(slash + 1);
-  const known = catalog.models.find((model) => model.provider === provider && model.id === id);
+  const known = catalog.models.find((model) => modelCatalogRef(model) === ref);
+  // A free start keeps the model it verified: the provider's recommended model can cost money.
   const recommended =
+    !free &&
     !catalog.retired &&
     catalog.models.find(
       (model) =>
@@ -70,7 +70,8 @@ export function createProviderModelSelection(options: {
       const selected = options.getModel();
       if (authProviderId && !activating) {
         models = catalogModels.filter(available);
-        const retained = selected && models.find((model) => modelRef(model) === modelRef(selected));
+        const retained =
+          selected && models.find((model) => modelCatalogRef(model) === modelCatalogRef(selected));
         // The dialog already offers a chat with this model. Add the picker beside that
         // button instead of swapping the button's action under the pointer.
         choosing ||= Boolean(retained);
@@ -79,12 +80,11 @@ export function createProviderModelSelection(options: {
       }
       select(
         selected
-          ? (catalogModels.find(
-              (model) => model.provider === selected.provider && model.id === selected.id,
-            ) ?? selected)
+          ? (catalogModels.find((model) => modelCatalogRef(model) === modelCatalogRef(selected)) ??
+              selected)
           : (catalogModels.find((model) => available(model) && model.recommended === true) ??
               catalogModels.find(
-                (model) => available(model) && modelRef(model) === verifiedModelRef,
+                (model) => available(model) && modelCatalogRef(model) === verifiedModelRef,
               )),
       );
     },
@@ -115,16 +115,16 @@ export function createProviderModelSelection(options: {
       const selected = options.getModel();
       return {
         label: label(),
-        value: selected ? modelRef(selected) : "",
+        value: selected ? modelCatalogRef(selected) : "",
         options: models.map((model) => ({
-          value: modelRef(model),
+          value: modelCatalogRef(model),
           label: model.name,
           provider: model.provider,
         })),
         disabled: !options.canChoose(),
         onChange: (value: string) => {
           if (options.canChoose()) {
-            select(models.find((model) => modelRef(model) === value));
+            select(models.find((model) => modelCatalogRef(model) === value));
           }
         },
       };

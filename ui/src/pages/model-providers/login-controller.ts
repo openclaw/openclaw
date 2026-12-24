@@ -485,6 +485,7 @@ export function createModelProviderLogin(options: {
       modelRef,
       signIn.authProviderId,
       completion.modelActivation?.modelName,
+      signIn.free,
     );
     notify();
   }

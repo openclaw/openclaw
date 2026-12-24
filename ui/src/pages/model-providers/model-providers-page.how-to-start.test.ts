@@ -157,6 +157,52 @@ it("asks again after a saved free sign-in fails its first reply, and retries dir
   }
 });
 
+it("offers a chat with the free model it verified, not the provider's recommended one", async () => {
+  const { context, request, answer } = startHarness();
+  const originalRequest = request.getMockImplementation()!;
+  // Some providers list model IDs that already start with the provider's own name.
+  const model = (id: string, name: string, recommended = false) => ({
+    provider: "example",
+    id: `example/${id}`,
+    name,
+    available: true,
+    recommended,
+  });
+  request.mockImplementation(async (method, ...args) =>
+    method === "models.list"
+      ? { models: [model("auto", "Example Auto", true), model("free", "Example Free")] }
+      : originalRequest(method, ...args),
+  );
+  const create = vi.fn(async () => null);
+  Object.assign(context, { sessions: { create, state: {} } });
+  const page = appendPage(context);
+  const startChat = () => page.querySelector<HTMLButtonElement>("[data-login-start-chat]");
+  try {
+    await answerQuestion(page, "No, start free");
+    await waitForSolid(() => expect(page.querySelector(".wizard-step__form")).not.toBeNull());
+    await submitCredential(page);
+    answer.resolve({
+      done: true,
+      status: "done",
+      modelActivation: { modelRef: "example/free", modelName: "Example Free" },
+    });
+    // The picker appears once the model list has loaded.
+    await waitForSolid(() =>
+      expect(page.querySelector(".model-setup-wizard__success .model-picker")).not.toBeNull(),
+    );
+    expect(startChat()?.textContent).toBe("Start a new chat with Example Free");
+    startChat()!.click();
+    await waitForSolid(() =>
+      expect(create).toHaveBeenCalledWith(
+        { agentId: "writer", model: "example/free" },
+        { signal: expect.any(AbortSignal) },
+      ),
+    );
+  } finally {
+    unmountPage(page);
+  }
+});
+
 function mountFirstRunPage(context: ApplicationContext) {
   const previousUrl = window.location.href;
   window.history.replaceState(null, "", "/settings/model-providers?firstRun=1");

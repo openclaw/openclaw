@@ -51,6 +51,7 @@ export function createLoginSignIn(
   let mode: "auth" | "activate" | "access" = "auth";
   let authProviderId: string | undefined;
   let authProviderLabel: string | undefined;
+  let free = false;
   let lastSignIn: { selectModel: boolean; restart: () => void } | undefined;
   let owner: { recoveryScope: string | null; agentId: string | null } | undefined;
   let record: FirstRunActivationReceipt | null = null;
@@ -106,6 +107,7 @@ export function createLoginSignIn(
     const kind = selected.kind;
     authProviderId = canonicalModelAuthProviderId(selected.authProvider);
     authProviderLabel = kind === "secret" ? undefined : selected.groupLabel;
+    free = selected.free === true;
     const selectModel = allowSetup && (kind !== "secret" || selected.requiresSetup === true);
     mode = selected.requiresSetup ? (selectModel ? "activate" : "access") : "auth";
     const { id, label, brandId } = selected;
@@ -276,6 +278,10 @@ export function createLoginSignIn(
     get authProviderLabel() {
       return authProviderLabel;
     },
+    /** The sign-in promised a free model. */
+    get free() {
+      return free;
+    },
     get signedInEmail(): string | undefined {
       return startStatus
         ? signedInProfile(startStatus, page.getScope().authStatus)?.email
@@ -289,6 +295,7 @@ export function createLoginSignIn(
       mode = "auth";
       authProviderId = undefined;
       authProviderLabel = undefined;
+      free = false;
       startStatus = undefined;
     },
   };
