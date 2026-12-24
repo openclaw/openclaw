@@ -523,4 +523,40 @@ suite.define(() => {
       expect(keys).toEqual(["agent:main:main", forkKey]);
     });
   });
+  it("keeps an unsent draft while a separate new session starts", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const parentPath = new URL(page.url()).pathname;
+      const side = await openSideDraft(page);
+      await side.fill("Keep this question");
+      await evaluateControlUiContext(page, (context) =>
+        context.navigate("new-session", { search: "?agent=main" }),
+      );
+      const message = page.locator(".new-session-page__message").filter({ visible: true });
+      await message.fill("A separate chat");
+      await gateway.deferNext("sessions.create");
+      await page.getByRole("button", { name: "Start session", exact: true }).click();
+      await gateway.waitForRequest("sessions.create");
+      await page
+        .locator("openclaw-pending-session-create .chat-pane__header")
+        .filter({ visible: true })
+        .first()
+        .waitFor();
+      await page.waitForTimeout(300);
+      await gateway.rejectDeferred("sessions.create", {
+        code: "UNAVAILABLE",
+        message: "Synthetic admission refused",
+      });
+      await expect.poll(() => message.inputValue()).toBe("A separate chat");
+      await evaluateControlUiContext(
+        page,
+        (context, pathname) => context.navigate("chat", { pathname }),
+        parentPath,
+      );
+      await expect.poll(() => new URL(page.url()).pathname).toBe(parentPath);
+      await expect.poll(() => sideDraftPane(page).locator("textarea").isVisible()).toBe(true);
+      expect(await sideDraftPane(page).locator("textarea").inputValue()).toBe("Keep this question");
+    });
+  });
 });

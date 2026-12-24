@@ -58,7 +58,10 @@ type DraftOptions = {
   create: (pane: PendingSideChat, question: string, turn: SideChatTurn | undefined) => void;
 };
 
-const openDrafts = new WeakMap<object, { key: string; reopen: () => void }>();
+const openDrafts = new WeakMap<
+  object,
+  { key: string; reopen: () => void; isOpen: () => boolean; close: () => void }
+>();
 const forking = new WeakSet<object>();
 
 function prepareTurn(context: ApplicationContext, input: SideChatInput): SideChatTurn {
@@ -115,8 +118,11 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   const { key } = options;
   const open = openDrafts.get(host.owner);
   if (open && context.chatSubmissions.readCreateFor(open.key)?.draft) {
-    open.reopen();
-    return true;
+    if (open.isOpen()) {
+      open.reopen();
+      return true;
+    }
+    open.close();
   }
   const owns = focusUnchanged(host.focused);
   const scope = gatewayPresentationScope(context.gateway);
@@ -141,6 +147,11 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
       pane?.close();
       handle.clear();
       composer.dispose();
+    },
+    unmounted: () => {
+      if (!pane?.isOpen()) {
+        draft.close();
+      }
     },
   };
   const draftEntry = () => ({ creation, message: null, displayName, canDisplay, composer, draft });
@@ -253,6 +264,8 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
   drafting = true;
   openDrafts.set(host.owner, {
     key,
+    isOpen: () => pane?.isOpen() === true,
+    close: draft.close,
     reopen: () => {
       if (!pane?.visible()) {
         pane?.activate();

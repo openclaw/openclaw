@@ -82,7 +82,7 @@ function PendingSessionCreateContent(
       resetChatComposerState(composerId);
       if (draft) {
         draft.focus.current = undefined;
-        queueMicrotask(draft.close);
+        queueMicrotask(draft.unmounted);
       }
     };
   });
