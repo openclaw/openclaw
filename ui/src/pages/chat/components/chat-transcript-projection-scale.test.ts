@@ -297,8 +297,8 @@ describe("transcript projection", () => {
 
     publish("First");
     expect(projectRows).toHaveBeenCalledOnce();
+    await waitForSolid(() => expect(voice()?.textContent).toContain("First"));
     const row = voice()!;
-    expect(row).not.toBeNull();
     projectRows.mockClear();
     buildItems.mockClear();
     for (const fragment of [" second", " third", "."]) {
