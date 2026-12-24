@@ -264,6 +264,8 @@ records, including status, duration, exit information, and recent output. Readin
 output does not drain pending agent output or acknowledge completion
 notifications. **Stop** requests termination of that exact process instance.
 
+An automation's chat also shows commands from its runs, including after you turn the automation off, except from runs you can't open.
+
 The list is bounded, prioritizes running processes, and refreshes while visible.
 Disconnected workers and uncertain cleanup show an error. It does not provide an
 interactive terminal or list unrelated operating-system processes.
