@@ -1334,6 +1334,7 @@
     {"path":"apps/ios/Sources/Chat/SessionDashboardScreen.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5ca09d9e7ef66b11","source":"OpenClaw on your computer didn’t allow this."},
     {"path":"apps/ios/Sources/Chat/SessionDashboardScreen.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.7cc057313d95d8de","source":"Session dashboards show what your agent is working on."},
     {"path":"apps/ios/Sources/Chat/SessionDashboardScreen.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.0c82be78a751608c","source":"Try Again"},
+    {"path":"apps/ios/Sources/Chat/SessionDashboardScreen.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.45ef426377fc9519","source":"Unable to Download File"},
     {"path":"apps/ios/Sources/Chat/SessionDashboardScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.c44c318ad4b96a10","source":"Dashboard"},
     {"path":"apps/ios/Sources/Chat/SessionDashboardScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.0fe3c9913c021a70","source":"Open Desktop"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMentionPicker.swift","kind":"ui-call","surface":"apple","id":"native.apple.be6dbd51c19f23f8","source":"People to mention"},

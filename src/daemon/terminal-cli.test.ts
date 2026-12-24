@@ -312,9 +312,12 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
 
   it("makes the CLI discoverable through a symlinked HOME", async () => {
     const f = await fixture();
+    const packageRoot = path.join(f.home, ".openclaw/npm/lib/node_modules/openclaw");
+    await fs.mkdir(path.dirname(packageRoot), { recursive: true });
+    await fs.rename(path.dirname(f.entrypoint), packageRoot);
     await fs.rename(f.home, f.home + " real");
     await fs.symlink(f.home + " real", f.home);
-    await f.install();
+    await f.install("default", path.join(packageRoot, "openclaw.mjs"));
     expect(f.warnings).toEqual([]);
     for (const startup of [".bashrc", ".profile"]) {
       const output = f.execute("/bin/bash", [
@@ -325,6 +328,10 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
       ]);
       expect(JSON.parse(output)).toEqual({ profile: "default", args: ["qr"] });
     }
+    await fs.rename(f.home + " real", f.home + " moved");
+    await fs.unlink(f.home);
+    await fs.symlink(f.home + " moved", f.home);
+    expect(f.run()).toEqual({ profile: "default", args: ["qr"] });
   });
 
   it("does not follow a launcher replaced by an operator symlink after inspection", async () => {

@@ -189,15 +189,15 @@ export async function installGatewayTerminalCli(params: {
     const { isManagedReleaseLauncher } = await import("../update/launcher.js");
     const usesReleaseLauncher =
       releaseLauncher !== undefined && (await isManagedReleaseLauncher(releaseLauncher, env));
-    const packageEntrypoint = usesReleaseLauncher ? layout?.entrypointReal : entrypoint;
     const packaged =
       index !== undefined &&
       index > 0 &&
       (isNodeRuntime(runtime) || isBunRuntime(runtime)) &&
+      (usesReleaseLauncher || path.basename(releaseLauncher ?? "") !== GIT_RELEASE_LAUNCHER) &&
       packageRoot &&
-      packageEntrypoint &&
+      layout?.entrypointReal &&
       ["openclaw.mjs", "dist/index.js", "dist/index.mjs", "dist/entry.js"].some(
-        (name) => path.join(packageRoot, name) === packageEntrypoint,
+        (name) => path.join(packageRoot, name) === layout.entrypointReal,
       );
     if (
       index === undefined ||

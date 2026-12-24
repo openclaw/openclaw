@@ -37,9 +37,14 @@ it.skipIf(process.platform !== "win32").each([
   try {
     const gateway = mode.startsWith("gateway-");
     const profile = mode === "gateway-profile" ? "work" : "default";
-    const desktopLauncher = path.join(root, ".openclaw/bin/openclaw.cmd");
+    const home = gateway ? path.join(root, "home alias") : root;
+    if (gateway) {
+      await fs.mkdir(path.join(root, "home real"));
+      await fs.symlink(path.join(root, "home real"), home, "junction");
+    }
+    const desktopLauncher = path.join(home, ".openclaw/bin/openclaw.cmd");
     const launcher = gateway
-      ? path.join(root, ".openclaw/terminal-cli/openclaw.cmd")
+      ? path.join(home, ".openclaw/terminal-cli/openclaw.cmd")
       : desktopLauncher;
     const bin = path.dirname(launcher);
     await fs.mkdir(bin, { recursive: true });
@@ -52,7 +57,7 @@ it.skipIf(process.platform !== "win32").each([
       "@echo off\r\n@rem # OpenClaw-Tauri runtime v1 " +
       JSON.stringify(marker) +
       "\r\n@echo desktop\r\n";
-    const packageRoot = path.join(root, "package with % and !");
+    const packageRoot = path.join(home, "package with % and !");
     const entrypoint = path.join(packageRoot, "openclaw.mjs");
     const upgradedEntrypoint = path.join(packageRoot, "dist/index.js");
     if (gateway) {
@@ -121,8 +126,8 @@ it.skipIf(process.platform !== "win32").each([
     });
     const env: NodeJS.ProcessEnv = {
       ...process.env,
-      HOME: root,
-      USERPROFILE: root,
+      HOME: home,
+      USERPROFILE: home,
       OPENCLAW_HOME: undefined,
     };
     for (const name of Object.keys(env)) {
@@ -196,7 +201,7 @@ it.skipIf(process.platform !== "win32").each([
             : before,
       kind,
     });
-    await expect(fs.stat(path.join(root, ".openclaw/openclaw.json"))).rejects.toMatchObject({
+    await expect(fs.stat(path.join(home, ".openclaw/openclaw.json"))).rejects.toMatchObject({
       code: "ENOENT",
     });
     if (mode === "refused" || mode === "concurrent" || mode === "suffix") {
