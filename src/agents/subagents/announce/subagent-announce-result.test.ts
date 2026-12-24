@@ -229,6 +229,42 @@ describe("exact-run announcement results", () => {
     });
   });
 
+  describe("a joined result whose child may still owe a continuation", () => {
+    const joined = "early answer\n\nlast answer";
+    const bracket = "early answer [[CONTINUE_DELEGATE: verify the findings +10s]]";
+    const joinedChild = (terminalReply?: { disposition: "visible"; text: string }) => {
+      const child = completedChild("last answer");
+      child.continuationCustodyArmed = undefined;
+      child.completion = { required: true, resultText: joined, terminalReply };
+      return child;
+    };
+
+    it.each([
+      { name: "a visible last reply", terminalReply: true },
+      { name: "no new last reply", terminalReply: false },
+    ])("keeps the joined text and carries the raw bracket: $name", async ({ terminalReply }) => {
+      const child = joinedChild(
+        terminalReply ? { disposition: "visible", text: "last answer" } : undefined,
+      );
+      installTranscript([assistant(child.runId, bracket), assistant(child.runId, "last answer")]);
+      const result = await readResult(child);
+      expect(result).toMatchObject({
+        text: joined,
+        turnTainted: true,
+        continuationParts: [bracket],
+      });
+      expect(result.authoritativeSourceUnavailable).toBeUndefined();
+    });
+
+    it("reports missing raw evidence instead of calling the reply bracket-free", async () => {
+      const child = joinedChild({ disposition: "visible", text: "last answer" });
+      installTranscript([]);
+      const result = await readResult(child);
+      expect(result).toMatchObject({ text: joined, authoritativeSourceUnavailable: true });
+      expect(result.continuationParts).toBeUndefined();
+    });
+  });
+
   it("recovers the complete multipart native answer beyond the terminal snapshot", async () => {
     const first = "long answer ".repeat(500).trim();
     const text = `${first}\nrequired-final-part`;
