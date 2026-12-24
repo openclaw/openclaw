@@ -1,13 +1,18 @@
+import { isDeepStrictEqual } from "node:util";
 import { resumeParkedGoal } from "../../../auto-reply/reply/goal-continuation.js";
 import {
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
 } from "../../../config/sessions/session-restart-resume-scope.js";
+import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import {
   hasSessionControllerRestartTurn,
   isCompetingSessionControllerWorkActive,
 } from "../../../sessions/session-controller.context.js";
-import type { DeliveryContext } from "../../../utils/delivery-context.shared.js";
+import {
+  deliveryContextKey,
+  type DeliveryContext,
+} from "../../../utils/delivery-context.shared.js";
 import {
   hasConsumedRequesterInput,
   isSubagentDeliveryClosed,
@@ -29,6 +34,15 @@ export function needsRequesterSettleFindings(entry: SubagentRunRecord): boolean 
   return entry.delivery?.status !== "delivered";
 }
 
+function isRestartResumePending(entry: InternalSessionEntry): boolean {
+  const marker = entry.resumeAfterRestart;
+  return Boolean(
+    marker &&
+    !isRestartResumeEntryOutOfScope(entry) &&
+    restartResumeMarkerMatchesRun(marker, entry.lifecycleRunId ?? entry.lastRunId),
+  );
+}
+
 export function isRequesterStopped({
   agentId,
   canonicalKey,
@@ -38,12 +52,7 @@ export function isRequesterStopped({
   if (!entry?.abortedLastRun || entry.status === "interrupted") {
     return false;
   }
-  const marker = entry.resumeAfterRestart;
-  if (
-    marker &&
-    !isRestartResumeEntryOutOfScope(entry) &&
-    restartResumeMarkerMatchesRun(marker, entry.lifecycleRunId ?? entry.lastRunId)
-  ) {
+  if (isRestartResumePending(entry)) {
     return false;
   }
   return (
@@ -72,6 +81,7 @@ export function resolveDeliveredYieldWake(params: {
     return "wake";
   }
   const newest = batch.reduce((last, entry) => (isDeliveredAfter(entry, last) ? entry : last));
+  const replyRoute = deliveryContextKey(newest.requesterOrigin);
   const unsettledRunIds = new Set(
     params.requesterRuns.flatMap((entry) =>
       entry.requesterSettleWake && !isRequesterSettleMemberReady(entry) ? [entry.runId] : [],
@@ -86,6 +96,8 @@ export function resolveDeliveredYieldWake(params: {
       !wake.batchRunIds?.some((runId) => unsettledRunIds.has(runId)) &&
       wake.yieldedFinalDeliverable === state.yieldedFinalDeliverable &&
       entry.completionTarget === newest.completionTarget &&
+      deliveryContextKey(entry.requesterOrigin) === replyRoute &&
+      isDeepStrictEqual(entry.requesterOperatorSource, newest.requesterOperatorSource) &&
       entry.expectsCompletionMessage === true &&
       !entry.killIntent &&
       !params.batchRunIds.includes(entry.runId) &&
@@ -107,10 +119,14 @@ export function resolveDeliveredYieldWake(params: {
     return "covered";
   }
   const turnRunId = lifecycleRunId ?? lastRunId;
-  return turnRunId &&
-    !isRequestedBy(turnRunId) &&
-    !params.wakeRunIds.includes(turnRunId) &&
-    isCompetingSessionControllerWorkActive(storePath, [canonicalKey, sessionId], agentId)
+  if (!turnRunId || params.wakeRunIds.includes(turnRunId)) {
+    return "wake";
+  }
+  const identities = [canonicalKey, sessionId];
+  return isRestartResumePending(requesterEntry) ||
+    hasSessionControllerRestartTurn(storePath, identities, agentId) ||
+    (!isRequestedBy(turnRunId) &&
+      isCompetingSessionControllerWorkActive(storePath, identities, agentId))
     ? "wait"
     : "wake";
 }

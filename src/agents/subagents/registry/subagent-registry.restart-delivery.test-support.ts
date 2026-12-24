@@ -197,6 +197,8 @@ export function registerRequesterRestartDeliveryTests<Response>({
   it.each([
     { name: "a later turn answered something else", turn: "later", status: "done", wakes: 1 },
     { name: "a later turn is still running", turn: "later", busy: true, wakes: 1 },
+    { name: "an interrupted turn will resume", turn: "later", resuming: true, wakes: 1 },
+    { name: "the answers go to different places", turn: "later", routes: true, wakes: 2 },
     { name: "the chat is still paused", turn: "yielded", wakes: 1 },
     { name: "the newer result waits for a sibling", turn: "later", sibling: true, wakes: 1 },
     { name: "nothing was delivered", turn: "later", status: "done", delivery: "pending", wakes: 2 },
@@ -207,6 +209,8 @@ export function registerRequesterRestartDeliveryTests<Response>({
       status?: "done";
       delivery?: "pending";
       busy?: boolean;
+      resuming?: boolean;
+      routes?: boolean;
       sibling?: boolean;
     } = scenario;
     const at = (second: number) => Date.now() - 60_000 + second * 1_000;
@@ -227,6 +231,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
       ...(facts.status
         ? { lastRunId: turnRunId, status: facts.status, endedAt: at(10) }
         : { lifecycleRunId: turnRunId, endedAt: facts.busy ? undefined : at(10) }),
+      ...(facts.resuming ? { resumeAfterRestart: { sourceRunId: turnRunId } } : {}),
     });
     for (const [index, child] of children.entries()) {
       await registry.addSubagentRunForTests({
@@ -235,6 +240,9 @@ export function registerRequesterRestartDeliveryTests<Response>({
         childSessionIdentity: await prepareChildSession(child.childSessionKey, `sess-${index}`),
         requesterSessionKey,
         requesterAgentId: "main",
+        ...(facts.routes
+          ? { requesterOrigin: { channel: ["telegram", "discord"][index], to: "dm:operator" } }
+          : {}),
         completionRequesterSessionId: parent.sessionId,
         endedAt: at(0),
         outcome: { status: "ok" },
@@ -269,7 +277,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
         },
       });
     }
-    let endTurn: (() => void) | undefined;
+    let endTurn = facts.resuming ? () => {} : undefined;
     if (facts.busy) {
       const input = reserveSessionControllerSource(requesterSessionKey, {
         policy: { mode: "followup" },
