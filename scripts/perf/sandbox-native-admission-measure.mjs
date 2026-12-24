@@ -350,7 +350,12 @@ async function stop(child = gateway) {
 async function gatewayResources() {
   const lock = JSON.parse(
     readFileSync(
-      path.join(env.OPENCLAW_STATE_DIR, "tmp", `openclaw-${process.getuid()}`, "gateway.state.lock"),
+      path.join(
+        env.OPENCLAW_STATE_DIR,
+        "tmp",
+        `openclaw-${process.getuid()}`,
+        "gateway.state.lock",
+      ),
       "utf8",
     ),
   );
@@ -359,7 +364,10 @@ async function gatewayResources() {
   assert(Number.isSafeInteger(lock.pid) && lock.pid > 0);
   const proc = `/proc/${lock.pid}`;
   const stat = readFileSync(`${proc}/stat`, "utf8");
-  const processStat = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/u);
+  const processStat = stat
+    .slice(stat.lastIndexOf(")") + 2)
+    .trim()
+    .split(/\s+/u);
   assert.equal(Number(processStat[2]), gateway.pid, "Gateway process group changed");
   assert.equal(Number(processStat[19]), lock.startTime, "Gateway process identity changed");
   const reply = await cpuClock.question(`${lock.pid}\n`, { signal: AbortSignal.timeout(5000) });
