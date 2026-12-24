@@ -150,6 +150,8 @@ const run = (bin, args, options = {}) =>
     maxBuffer: 32 * 1024 * 1024,
     ...options,
   });
+const clockTicks = Number(run("getconf", ["CLK_TCK"]));
+assert(Number.isSafeInteger(clockTicks) && clockTicks > 0);
 const execute = (bin, args, options = {}) =>
   promisify(execFile)(bin, args, {
     env,
@@ -343,6 +345,33 @@ async function stop(child = gateway) {
   ]);
   await closed;
 }
+function gatewayResources() {
+  const lock = JSON.parse(
+    readFileSync(
+      path.join(env.OPENCLAW_STATE_DIR, "tmp", `openclaw-${process.getuid()}`, "gateway.state.lock"),
+      "utf8",
+    ),
+  );
+  assert.equal(lock.role, "gateway");
+  assert.equal(lock.port, port);
+  assert(Number.isSafeInteger(lock.pid) && lock.pid > 0);
+  const proc = `/proc/${lock.pid}`;
+  const statFields = (pathname) => {
+    const stat = readFileSync(pathname, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/u);
+  };
+  const processStat = statFields(`${proc}/stat`);
+  assert.equal(Number(processStat[2]), gateway.pid, "Gateway process group changed");
+  assert.equal(Number(processStat[19]), lock.startTime, "Gateway process identity changed");
+  const cpuMs = (stat) => ((Number(stat[11]) + Number(stat[12])) * 1000) / clockTicks;
+  const status = readFileSync(`${proc}/status`, "utf8");
+  const rssMiB = Number(/^VmRSS:\s+(\d+)\s+kB$/mu.exec(status)?.[1]) / 1024;
+  const peakRssMiB = Number(/^VmHWM:\s+(\d+)\s+kB$/mu.exec(status)?.[1]) / 1024;
+  const processCpuMs = cpuMs(processStat);
+  const mainThreadCpuMs = cpuMs(statFields(`${proc}/task/${lock.pid}/stat`));
+  assert([rssMiB, peakRssMiB, processCpuMs, mainThreadCpuMs].every(Number.isFinite));
+  return { processCpuMs, mainThreadCpuMs, rssMiB, peakRssMiB };
+}
 async function turn(sessionKey) {
   const marker = `update-verified-${randomUUID()}`;
   const started = await rpc("chat.send", {
@@ -380,6 +409,7 @@ const counts = (rows) =>
   }, {});
 async function measured(name, sessionKey, expected) {
   const offset = commands().length;
+  const beforeResources = gatewayResources();
   const health = [];
   const sampling = { active: true };
   const sampler = (async () => {
@@ -400,9 +430,11 @@ async function measured(name, sessionKey, expected) {
   const began = performance.now();
   let elapsedMs;
   let rows;
+  let afterResources;
   try {
     await turn(sessionKey);
     elapsedMs = performance.now() - began;
+    afterResources = gatewayResources();
     rows = commands()
       .slice(offset)
       .filter((row) => row.trace === gatewayTrace);
@@ -435,6 +467,10 @@ async function measured(name, sessionKey, expected) {
     ms: elapsedMs,
     counts: counts(rows),
     engineMs: rows.reduce((n, x) => n + x.ms, 0),
+    processCpuMs: afterResources.processCpuMs - beforeResources.processCpuMs,
+    mainThreadCpuMs: afterResources.mainThreadCpuMs - beforeResources.mainThreadCpuMs,
+    rssMiB: afterResources.rssMiB,
+    peakRssMiB: afterResources.peakRssMiB,
     health,
   };
 }
@@ -690,6 +726,7 @@ try {
       await fs.writeFile(path.join(proof, "commands.jsonl"), "");
       await fs.writeFile(path.join(proof, "measure"), "");
       const readyMs = await start(arm, `${arm}-${sample}`);
+      const readyResources = gatewayResources();
       const first = await measured("first", key(0), runtimeFor(key(0)));
       const warm = [];
       for (let n = 0; n < repetitions; n++) {
@@ -703,6 +740,7 @@ try {
         arm,
         sample,
         readyMs,
+        readyResources,
         first,
         warm,
         allCounts: counts(commands().filter((command) => command.trace === gatewayTrace)),
@@ -832,6 +870,16 @@ try {
       readyMs: stats(a.map((x) => x.readyMs)),
       firstMs: stats(a.map((x) => x.first.ms)),
       warmMs: stats(a.flatMap((x) => x.warm.map((y) => y.ms))),
+      readyProcessCpuMs: stats(a.map((x) => x.readyResources.processCpuMs)),
+      readyMainThreadCpuMs: stats(a.map((x) => x.readyResources.mainThreadCpuMs)),
+      firstProcessCpuMs: stats(a.map((x) => x.first.processCpuMs)),
+      firstMainThreadCpuMs: stats(a.map((x) => x.first.mainThreadCpuMs)),
+      warmProcessCpuMs: stats(a.flatMap((x) => x.warm.map((y) => y.processCpuMs))),
+      warmMainThreadCpuMs: stats(a.flatMap((x) => x.warm.map((y) => y.mainThreadCpuMs))),
+      readyRssMiB: stats(a.map((x) => x.readyResources.rssMiB)),
+      firstRssMiB: stats(a.map((x) => x.first.rssMiB)),
+      warmRssMiB: stats(a.flatMap((x) => x.warm.map((y) => y.rssMiB))),
+      peakRssMiB: stats(a.map((x) => x.warm.at(-1).peakRssMiB)),
       firstInspects: stats(a.map((x) => x.first.counts.inspect ?? 0)),
       warmInspects: stats(a.flatMap((x) => x.warm.map((y) => y.counts.inspect ?? 0))),
       healthMs: stats(
@@ -842,7 +890,9 @@ try {
   const regressions = [];
   for (const metric of Object.keys(summary.before ?? {})) {
     for (const quantile of ["median", "p95"]) {
-      if (summary.after[metric][quantile] > summary.before[metric][quantile] * 1.2) {
+      const baseline = summary.before[metric][quantile];
+      const candidate = summary.after[metric][quantile];
+      if (candidate > baseline && candidate >= baseline * 1.2) {
         regressions.push({
           metric,
           quantile,
