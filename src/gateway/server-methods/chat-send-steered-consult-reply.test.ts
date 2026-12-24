@@ -28,6 +28,7 @@ import {
   beginSteeredConsultReply,
   STEERED_CONSULT_DELIVERY_ERROR,
   STEERED_CONSULT_REPLY_TIMEOUT_MS,
+  type SteeredConsultOutcome,
 } from "./chat-send-steered-consult-reply.js";
 
 vi.mock(import("../talk/relay/operations.js"), async (importOriginal) => ({
@@ -67,7 +68,7 @@ const relayCalls = (connId: string, runId: string) =>
 let activeRunCount = 0;
 let activeRun = "active-run-0";
 let ended: string[] = [];
-let deliveryErrors = new Map<string, string | undefined>();
+let outcomes = new Map<string, SteeredConsultOutcome>();
 
 function steer(
   consultRunId: string,
@@ -81,8 +82,8 @@ function steer(
     consultRunId,
     steeredRunId: activeRun,
   });
-  void handle?.submitReply(options.signal ?? new AbortController().signal).then((deliveryError) => {
-    deliveryErrors.set(consultRunId, deliveryError);
+  void handle?.submitReply(options.signal ?? new AbortController().signal).then((outcome) => {
+    outcomes.set(consultRunId, outcome);
     ended.push(consultRunId);
   });
   return handle !== undefined;
@@ -122,7 +123,7 @@ beforeEach(() => {
   resetAgentEventsForTest();
   activeRun = `active-run-${++activeRunCount}`;
   ended = [];
-  deliveryErrors = new Map();
+  outcomes = new Map();
 });
 
 afterEach(() => {
@@ -374,6 +375,8 @@ describe("steered realtime Talk consult reply", () => {
 
   const cancelled = buildRealtimeVoiceAgentCancelProviderResult();
   const failed = { error: RUN_FAILURE_FALLBACK_SUMMARY };
+  const COMPLETED = { kind: "completed" };
+  const ABORTED = { kind: "aborted" };
   const timedOut = { error: renderClassifiedAssistantRequestFailureCopy({ reason: "timeout" }) };
   const timeout = { phase: "end", stopReason: "timeout", timeoutPhase: "provider" };
   describe.each([
@@ -406,6 +409,10 @@ describe("steered realtime Talk consult reply", () => {
 
       expect(submissions("consult-finished")).toHaveLength(1);
       expect(await settledResults("consult-partial")).toEqual([expected]);
+      expect(outcomes.get("consult-finished")).toEqual(COMPLETED);
+      expect(outcomes.get("consult-partial")).toEqual(
+        "error" in expected ? { kind: "error", errorMessage: expected.error } : ABORTED,
+      );
     });
   });
 
@@ -532,8 +539,12 @@ describe("steered realtime Talk consult reply", () => {
   });
 
   it.each([
-    { label: "accepts", accepted: true, expected: undefined },
-    { label: "rejects", accepted: false, expected: STEERED_CONSULT_DELIVERY_ERROR },
+    { label: "accepts", accepted: true, expected: COMPLETED },
+    {
+      label: "rejects",
+      accepted: false,
+      expected: { kind: "error", errorMessage: STEERED_CONSULT_DELIVERY_ERROR },
+    },
   ])("waits until the provider $label the reply", async ({ accepted, expected }) => {
     const submission = createDeferredCore<boolean>();
     vi.mocked(submitTalkRealtimeRelayRunResult).mockReturnValueOnce(submission.promise);
@@ -545,7 +556,7 @@ describe("steered realtime Talk consult reply", () => {
 
     submission.resolve(accepted);
     await settledResults("consult-pending");
-    expect(deliveryErrors.get("consult-pending")).toBe(expected);
+    expect(outcomes.get("consult-pending")).toEqual(expected);
   });
 
   it("does not wait for a pending submission after stop", async () => {
@@ -562,7 +573,7 @@ describe("steered realtime Talk consult reply", () => {
     controller.abort();
     expect(signal.aborted).toBe(true);
     await settledResults("consult-stopped-pending");
-    expect(deliveryErrors.get("consult-stopped-pending")).toBeUndefined();
+    expect(outcomes.get("consult-stopped-pending")).toEqual(COMPLETED);
     submission.resolve(false);
   });
 
@@ -585,7 +596,22 @@ describe("steered realtime Talk consult reply", () => {
       ...(stopped ? [buildRealtimeVoiceAgentCancelProviderResult()] : []),
     ]);
     expect(submissions("consult-waiting").at(-1)?.signal.aborted).toBe(false);
-    expect(deliveryErrors.get("consult-waiting")).toBeUndefined();
+    expect(outcomes.get("consult-waiting")).toEqual(stopped ? ABORTED : COMPLETED);
+  });
+
+  it.each([
+    { label: "stopped", data: { phase: "end", aborted: true }, expected: ABORTED },
+    {
+      label: "failed",
+      data: { phase: "error", error: "provider failed", executionSettled: true },
+      expected: { kind: "error", errorMessage: RUN_FAILURE_FALLBACK_SUMMARY },
+    },
+  ])("reports a $label run even if the provider refuses its notice", async ({ data, expected }) => {
+    vi.mocked(submitTalkRealtimeRelayRunResult).mockResolvedValueOnce(false);
+    steer("consult-refused-notice");
+    emit("lifecycle", data);
+    await settledResults("consult-refused-notice");
+    expect(outcomes.get("consult-refused-notice")).toEqual(expected);
   });
 
   it("drops a held reply on stop after a newer consult took over", async () => {

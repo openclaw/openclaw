@@ -2151,9 +2151,12 @@ describe("talk realtime gateway relay", () => {
   );
 
   it.each([
-    { label: "leaves it to the final", activeRunId: "run-1", sent: 0 },
-    { label: "sends it if no final repeats it", activeRunId: undefined, sent: 1 },
-  ])("$label when the provider cannot confirm later text", async ({ activeRunId, sent }) => {
+    { label: "speaks it while connected", activeRunId: "run-1", played: true, sent: 1 },
+    { label: "keeps it in the final if it stays silent", activeRunId: "run-1", sent: 1 },
+    { label: "leaves it to the final", activeRunId: "run-1", connected: false, sent: 0 },
+    { label: "sends it if no final repeats it", connected: false, sent: 1 },
+  ])("$label when the provider cannot confirm later text", async (options) => {
+    const { activeRunId, connected = true, played = false, sent } = options;
     const fixture = await createSteeredPlaybackFixture(undefined, { confirmsSpeech: false });
     laterCalls = steeredCalls();
     const { signal } = new AbortController();
@@ -2165,9 +2168,10 @@ describe("talk realtime gateway relay", () => {
       activeRunId,
     });
     await vi.advanceTimersByTimeAsync(0);
+    fixture.setConnected(connected);
     await fixture.endResponse();
     await later;
-    await fixture.endResponse();
+    await (played ? fixture.playResponse() : fixture.endResponse());
     await submitResult(fixture.session, "call-1", {
       result: `${LOOKUP_ANSWER}\n\nStorage is fine.`,
     });
@@ -2175,7 +2179,58 @@ describe("talk realtime gateway relay", () => {
     expect(fixture.sendUserMessage).toHaveBeenCalledTimes(sent);
     expect(fixture.submitToolResult).toHaveBeenLastCalledWith(
       "call-1",
-      { result: `${LOOKUP_ANSWER}\n\nStorage is fine.` },
+      { result: played ? "Storage is fine." : `${LOOKUP_ANSWER}\n\nStorage is fine.` },
+      undefined,
+    );
+  });
+
+  it("keeps a reply in a final that the same response waits for", async () => {
+    const fixture = await createSteeredPlaybackFixture();
+    consultCall(fixture.request, "item-next", "next-call", "Check the storage again");
+    consultCall(fixture.request, "item-reply", "reply-call", "And the photos?");
+    await registerRun(fixture.session, "next-call", "run-next");
+    await registerRun(fixture.session, "reply-call", "run-reply");
+    await submitSteeredReply(
+      "Photos are added.",
+      "run-next",
+      undefined,
+      listTalkRealtimeRelayRunCalls("conn-1", "run-reply"),
+    );
+    const final = { result: "Photos are added.\n\nStorage is fine." };
+    await submitResult(fixture.session, "next-call", final);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(fixture.submitToolResult.mock.calls).toEqual([
+      ["reply-call", { result: "Photos are added." }, undefined],
+      ["next-call", final, undefined],
+    ]);
+  });
+
+  it("keeps a reply in the final if its response was cut off before the next one", async () => {
+    const fixture = await createSteeredPlaybackFixture();
+    fixture.speak();
+    consultCall(fixture.request, "item-reply", "reply-call", "And the backup?");
+    await registerRun(fixture.session, "reply-call", "run-reply");
+    const queued = submitSteeredReply("Photos are added.", "run-1");
+    await fixture.acknowledgeAll();
+    await queued;
+    await submitSteeredReply(
+      "The backup is fine.",
+      "run-1",
+      undefined,
+      listTalkRealtimeRelayRunCalls("conn-1", "run-reply"),
+    );
+    fixture.speak();
+    fixture.request?.onClearAudio("barge-in");
+    await fixture.endResponse();
+    await fixture.playResponse();
+    await submitResult(fixture.session, "call-1", {
+      result: "Photos are added.\n\nThe backup is fine.\n\nStorage is fine.",
+    });
+
+    expect(fixture.submitToolResult).toHaveBeenLastCalledWith(
+      "call-1",
+      { result: "The backup is fine.\n\nStorage is fine." },
       undefined,
     );
   });
@@ -2711,6 +2766,8 @@ describe("talk realtime gateway relay", () => {
     await expect(submission).resolves.toBe(expected);
     const signal = fixture.submitUserMessage.mock.lastCall?.[1]?.signal;
     expect(signal?.aborted).toBe(label.startsWith("withdrawn"));
+    playResponse(fixture.session, fixture.bridgeRequest);
+    await vi.advanceTimersByTimeAsync(0);
     expect(fixture.relay.spokenSteeredReplies !== undefined).toBe(spoken);
     if (result) {
       expect(fixture.finals().at(-1)).toMatchObject({
@@ -2903,6 +2960,8 @@ describe("talk realtime gateway relay", () => {
       resetContinuity(captured.request);
     }
     acceptance.resolve();
+    await nextEventLoopTurn();
+    playResponse(session, captured.request);
     await nextEventLoopTurn();
 
     expect(relay.spokenSteeredReplies).toBeUndefined();

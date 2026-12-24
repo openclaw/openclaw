@@ -8,7 +8,7 @@ import {
 const PLAYBACK_ACK_GRACE_MS = 10_000;
 
 type RequestedText = {
-  onUnspoken: () => void;
+  onSpoken: () => void;
   responsesLeft: number;
   hasAudio: boolean;
 };
@@ -89,9 +89,9 @@ export class RelayPlaybackBoundary {
     alreadyResponding: boolean;
     continuesResponse?: boolean;
     framesBefore: number;
-    onUnspoken?: () => void;
+    onSpoken?: () => void;
   }): void {
-    const { alreadyResponding, continuesResponse = false, onUnspoken } = params;
+    const { alreadyResponding, continuesResponse = false, onSpoken } = params;
     this.unheard = true;
     if (this.response) {
       this.response.count += continuesResponse ? 0 : 1;
@@ -99,10 +99,10 @@ export class RelayPlaybackBoundary {
     }
     const { count } =
       this.response ?? this.openResponse(alreadyResponding && !continuesResponse ? 2 : 1);
-    if (onUnspoken) {
+    if (onSpoken) {
       const responsesLeft = continuesResponse ? 1 : count;
       this.unheardTexts.add({
-        onUnspoken,
+        onSpoken,
         responsesLeft,
         hasAudio: responsesLeft === 1 && this.queuedFrames > params.framesBefore,
       });
@@ -128,7 +128,6 @@ export class RelayPlaybackBoundary {
       text.responsesLeft = Math.max(0, text.responsesLeft - responses);
       if (text.responsesLeft === 0 && !text.hasAudio) {
         this.unheardTexts.delete(text);
-        text.onUnspoken();
       }
     }
   }
@@ -168,6 +167,9 @@ export class RelayPlaybackBoundary {
   private heard(): void {
     if (!this.response) {
       this.unheard = false;
+      for (const { onSpoken } of this.unheardTexts) {
+        onSpoken();
+      }
       this.unheardTexts.clear();
     }
   }
@@ -190,6 +192,11 @@ export class RelayPlaybackBoundary {
 
   interrupted(): void {
     if (this.response && this.response.count > 1) {
+      for (const text of this.unheardTexts) {
+        if (text.responsesLeft <= 1) {
+          this.unheardTexts.delete(text);
+        }
+      }
       this.clearAudio();
     } else {
       this.release();
@@ -197,9 +204,6 @@ export class RelayPlaybackBoundary {
   }
 
   release(): void {
-    for (const { onUnspoken } of this.unheardTexts) {
-      onUnspoken();
-    }
     this.unheardTexts.clear();
     this.unheard = false;
     this.openCalls.clear();

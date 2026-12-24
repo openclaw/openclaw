@@ -579,9 +579,9 @@ export async function submitTalkRealtimeRelayRunResult(params: {
         alreadyResponding,
         continuesResponse: awaited,
         framesBefore,
-        onUnspoken:
+        onSpoken:
           spoken && !cut
-            ? rememberSpokenSteeredReply(session, spoken.activeRunId, spoken.text)
+            ? () => rememberSpokenSteeredReply(session, spoken.activeRunId, spoken.text)
             : undefined,
       });
     }
@@ -604,16 +604,15 @@ export async function speakTalkRealtimeRelayLaterText(params: {
       relaySessions.get(session.id) === session &&
       session.toolResultEpoch === epoch;
     await turn.waitForEarlier(session, signal);
-    if (activeRunId && !confirmsRelaySpeech(session)) {
-      return;
-    }
     if (isCurrent()) {
       await session.playback.waitForResponse(signal, session.outputOwnership.phase === "owned");
     }
     if (isCurrent()) {
       await waitForRelayOutput(session, signal);
     }
-    if (!isCurrent()) {
+    const deliverable =
+      !activeRunId || confirmsRelaySpeech(session) || session.bridge.bridge.isConnected();
+    if (!isCurrent() || !deliverable) {
       return;
     }
     const alreadyResponding = session.outputOwnership.phase === "owned";
@@ -635,9 +634,9 @@ export async function speakTalkRealtimeRelayLaterText(params: {
     session.playback.responseRequested({
       alreadyResponding,
       framesBefore,
-      onUnspoken:
+      onSpoken:
         activeRunId && text.length <= FORCED_CONSULT_RESULT_MAX_CHARS
-          ? rememberSpokenSteeredReply(session, activeRunId, text)
+          ? () => rememberSpokenSteeredReply(session, activeRunId, text)
           : undefined,
     });
   };
@@ -652,11 +651,10 @@ function rememberSpokenSteeredReply(
   session: RelaySession,
   activeRunId: string,
   text: string,
-): () => void {
+): void {
   const replies = (session.spokenSteeredReplies ??= new Map<string, Set<string>>());
   const texts = (replies.get(activeRunId) ?? new Set<string>()).add(text);
   replies.set(activeRunId, texts);
-  return () => texts.delete(text);
 }
 
 function trackSteeredReply(

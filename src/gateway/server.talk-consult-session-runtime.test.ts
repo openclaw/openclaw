@@ -942,9 +942,13 @@ it("ends a steered consult without a relay session at once", async () => {
 });
 
 it.each([
-  { data: { phase: "error", error: "provider failed", executionSettled: true }, key: "error" },
-  { data: { phase: "end", aborted: true }, key: "status" },
-])("never speaks unfinished text of a stopped run ($key)", async ({ data, key }) => {
+  {
+    data: { phase: "error", error: "provider failed", executionSettled: true },
+    key: "error",
+    state: "error",
+  },
+  { data: { phase: "end", aborted: true }, key: "status", state: "aborted" },
+])("ends a waiting consult like its active run ($state)", async ({ data, key, state }) => {
   await prepare({});
   relay = await openRelay();
   const active = await startActiveTurn("CLI_FINAL_REPORT");
@@ -952,7 +956,11 @@ it.each([
     const steered = await steerVoiceConsult("STEERED_QUESTION", active.writes);
     emitText(active.runId, "m2", "UNFINISHED_TEXT");
     emitActive(active.runId, "lifecycle", data);
-    await vi.waitFor(() => expect(chatEvents(steered)).toEqual([EMPTY_FINAL]));
+    await vi.waitFor(() => expect(chatEvents(steered)).toEqual([{ state, text: undefined }]));
+    await expect(rpc("agent.wait", { runId: steered, timeoutMs: 0 })).resolves.toMatchObject({
+      status: "error",
+      ...(state === "aborted" ? { stopReason: "aborted" } : {}),
+    });
     expect(providerResults(steered)).toEqual([
       expect.objectContaining({ [key]: expect.any(String) }),
     ]);
