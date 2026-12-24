@@ -66,7 +66,7 @@ import {
 } from "../daemon-cli/shared.js";
 import { inspectServiceRuntimeIntent } from "../daemon-cli/status.runtime-intent.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
-import { quoteCliArg } from "../quote-cli-arg.js";
+import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
 import { resolveNodeGatewayOptions } from "./gateway-options.js";
 
 type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] & {
@@ -471,7 +471,9 @@ export async function runNodeDaemonStatus(opts: NodeDaemonOutputOptions = {}) {
   defaultRuntime.log(`${label("Service:")} ${accent(service.label)} (${serviceStatus})`);
 
   if (command?.programArguments?.length) {
-    defaultRuntime.log(`${label("Command:")} ${infoText(command.programArguments.join(" "))}`);
+    defaultRuntime.log(
+      `${label("Command:")} ${infoText(formatServiceCommand(command.programArguments))}`,
+    );
   }
   if (command?.sourcePath) {
     defaultRuntime.log(`${label("Service file:")} ${infoText(command.sourcePath)}`);
