@@ -1020,6 +1020,7 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
   for (const { operation, outcome } of postgres.statements) {
     const summary = operation + " agent";
     const span = spanNamed(spans, summary)!;
+    expect(spans.indexOf(dispatch)).toBeLessThan(spans.indexOf(span));
     expect(spans.indexOf(database)).toBeLessThan(spans.indexOf(span));
     expect(span.kind).toBe(SpanKind.CLIENT);
     expect(span.parentSpanContext?.spanId).toBe(database.spanContext().spanId);

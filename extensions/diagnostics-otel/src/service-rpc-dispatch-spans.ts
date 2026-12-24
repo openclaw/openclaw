@@ -6,19 +6,54 @@ import {
   type Span,
   type SpanContext,
 } from "@opentelemetry/api";
-import type { DiagnosticTraceContext } from "openclaw/plugin-sdk/diagnostic-runtime";
+import type {
+  DiagnosticEventPrivateData,
+  DiagnosticTraceContext,
+} from "openclaw/plugin-sdk/diagnostic-runtime";
 
 const MAX_LIVE_RPC_DISPATCH_SPANS = 4096;
 const MAX_RETAINED_RPC_DISPATCH_CONTEXTS = 1024;
+const MAX_PENDING_POSTGRES_STATEMENTS = 8192;
+
+type PostgresBatch = NonNullable<DiagnosticEventPrivateData["postgres"]>;
+type LiveDispatch = { span: Span; startedAt: number; postgres?: Array<() => void> };
 
 export type RpcDispatchSpans = ReturnType<typeof createRpcDispatchSpans>;
 
 export function createRpcDispatchSpans() {
-  const live = new Map<string, { span: Span; startedAt: number }>();
+  const live = new Map<string, LiveDispatch>();
+  let pendingStatements = 0;
+  const end = (entry: LiveDispatch, ts: number) => {
+    entry.span.end(ts);
+    entry.postgres?.forEach((record) => record());
+  };
   const retained = new Map<string, SpanContext>();
   const keyOf = (traceContext: DiagnosticTraceContext | undefined) =>
     traceContext?.spanId ? `${traceContext.traceId}:${traceContext.spanId}` : undefined;
   return {
+    end,
+    recordPostgres(
+      traceContext: DiagnosticTraceContext | undefined,
+      batch: PostgresBatch,
+      record: (batch: PostgresBatch) => void,
+    ): void {
+      const key = keyOf(traceContext);
+      const entry = key && live.get(key);
+      const count = batch.statements.length;
+      if (!entry || !count) {
+        record(batch);
+        return;
+      }
+      if (pendingStatements + count > MAX_PENDING_POSTGRES_STATEMENTS) {
+        record({ ...batch, statements: [], dropped: batch.dropped + count });
+        return;
+      }
+      pendingStatements += count;
+      (entry.postgres ??= []).push(() => {
+        pendingStatements -= count;
+        record(batch);
+      });
+    },
     has(traceContext: DiagnosticTraceContext | undefined): boolean {
       const key = keyOf(traceContext);
       return key !== undefined && (live.has(key) || retained.has(key));
@@ -35,13 +70,11 @@ export function createRpcDispatchSpans() {
         }
         live.delete(staleKey);
         stale.span.setStatus({ code: SpanStatusCode.ERROR, message: "completion not observed" });
-        stale.span.end(stale.startedAt);
+        end(stale, stale.startedAt);
       }
       live.set(key, { span, startedAt: ts });
     },
-    take(
-      traceContext: DiagnosticTraceContext | undefined,
-    ): { span: Span; startedAt: number } | undefined {
+    take(traceContext: DiagnosticTraceContext | undefined): LiveDispatch | undefined {
       const key = keyOf(traceContext);
       const entry = key ? live.get(key) : undefined;
       if (key && entry) {
@@ -62,8 +95,8 @@ export function createRpcDispatchSpans() {
       return span ? trace.setSpanContext(ROOT_CONTEXT, span.spanContext()) : undefined;
     },
     endAll(ts: number): void {
-      for (const { span } of live.values()) {
-        span.end(ts);
+      for (const entry of live.values()) {
+        end(entry, ts);
       }
       live.clear();
       retained.clear();

@@ -248,7 +248,14 @@ export function createOperationsRecorders(
           evt.lockHolderOperation,
         );
       }
-      recordDatabaseRequest(runtime, attrs, evt.durationMs, evt.ts, postgres, sqliteParent);
+      const { durationMs, ts } = evt;
+      if (postgres) {
+        dispatchSpans.recordPostgres(traceContext, postgres, (batch) =>
+          recordDatabaseRequest(runtime, attrs, durationMs, ts, batch),
+        );
+      } else {
+        recordDatabaseRequest(runtime, attrs, durationMs, ts, undefined, sqliteParent);
+      }
     },
     "gateway.rpc"(evt, metadata) {
       if (!metadata.trusted || (evt.phase === "response" && evt.firstResponse === false)) {
@@ -324,7 +331,11 @@ export function createOperationsRecorders(
       if (evt.outcome === "error" || evt.outcome === "threw") {
         span.setStatus({ code: SpanStatusCode.ERROR });
       }
-      span.end(liveDispatch ? liveDispatch.startedAt + evt.durationMs : evt.ts);
+      if (liveDispatch) {
+        dispatchSpans.end(liveDispatch, liveDispatch.startedAt + evt.durationMs);
+      } else {
+        span.end(evt.ts);
+      }
     },
     "queue.lane.enqueue"(evt) {
       const attrs = { "openclaw.lane": normalizeDiagnosticLane(evt.lane) };

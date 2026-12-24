@@ -312,23 +312,26 @@ export function createToolAndSystemRecorders(
           typeof value === "boolean" ? String(value) : value;
       }
       const endTimeMs = evt.endedAt ?? evt.ts;
+      const traceContext = metadata.trusted
+        ? runtime.internalOrTrustedTraceContext(evt, metadata)
+        : undefined;
       if (
         metadata.trusted &&
         postgres &&
         evt.name === "session.history.read" &&
         evt.durationMs !== undefined
       ) {
-        recordDatabaseRequest(
-          runtime,
-          { "openclaw.sqlite.kind": "read", "openclaw.sqlite.request_class": "history-page" },
-          evt.durationMs,
-          endTimeMs,
-          postgres,
+        const { durationMs } = evt;
+        dispatchSpans.recordPostgres(traceContext, postgres, (batch) =>
+          recordDatabaseRequest(
+            runtime,
+            { "openclaw.sqlite.kind": "read", "openclaw.sqlite.request_class": "history-page" },
+            durationMs,
+            endTimeMs,
+            batch,
+          ),
         );
       }
-      const traceContext = metadata.trusted
-        ? runtime.internalOrTrustedTraceContext(evt, metadata)
-        : undefined;
       if (traceContext && root === true) {
         const span = runtime.spanWithDuration(
           "openclaw.diagnostic.phase",
