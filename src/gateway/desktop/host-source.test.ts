@@ -754,7 +754,7 @@ describe("provider-owned Gateway desktop", () => {
 
 it("only reports unprobed native sharing for an opted-in, refused implicit VNC port", async () => {
   const probe = unreachable().mockResolvedValue({ kind: "unreachable", connectionRefused: true });
-  const inspect = (config: DesktopHostConfig) =>
+  const inspect = (config: Omit<DesktopHostConfig, "enabled">) =>
     inspectHostDesktop({ config: { enabled: true, ...config } });
   expect((await inspect({ native: true })).status).toEqual({
     enabled: true,
