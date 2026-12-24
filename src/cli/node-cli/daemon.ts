@@ -36,7 +36,7 @@ import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { loadNodeHostConfig } from "../../node-host/config.js";
+import { loadNodeHostConfig, type NodeHostConfig } from "../../node-host/config.js";
 import { canReuseNodeHostDeviceToken } from "../../node-host/gateway-auth.js";
 import { retainNodeHostCloudflareAccessEnv } from "../../node-host/gateway-cloudflare-access.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -95,6 +95,26 @@ function renderNodeServiceStartHints(): string[] {
   });
 }
 
+async function canUseSavedPairing(
+  config: NodeHostConfig | null,
+  { host, port, contextPath, tls, gatewayTarget }: ReturnType<typeof resolveNodeGatewayOptions>,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  if (!config?.gateway || gatewayTarget || port === null) {
+    return false;
+  }
+  const identity = await loadDeviceIdentityIfPresentAsync({ env });
+  return Boolean(
+    identity &&
+    (await canReuseNodeHostDeviceToken({
+      savedGateway: config.gateway,
+      gatewayCandidates: [{ host, port, contextPath, tls: Boolean(tls) }],
+      deviceId: identity.deviceId,
+      env,
+    })),
+  );
+}
+
 export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const { json, stdout, warnings, warn, emit, emitMessage, fail } =
     createDaemonInstallActionContext(opts.json);
@@ -115,17 +135,24 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
   const installEnv: NodeJS.ProcessEnv = {
     ...process.env,
+    OPENCLAW_HOME: process.env.OPENCLAW_HOME,
     OPENCLAW_WRAPPER:
       process.env.OPENCLAW_WRAPPER ?? existingManagedCommand?.environment?.OPENCLAW_WRAPPER,
   };
-  let config = await loadNodeHostConfig(installEnv);
-  if (!config && existingManagedCommand) {
-    installEnv.OPENCLAW_HOME = existingManagedCommand.environment?.OPENCLAW_HOME;
-    config = await loadNodeHostConfig(installEnv);
-  }
+  const installedHome = existingManagedCommand?.environment?.OPENCLAW_HOME;
+  let config = await loadNodeHostConfig();
   let gatewayOptions;
   try {
     gatewayOptions = resolveNodeGatewayOptions(opts, config);
+    if (
+      existingManagedCommand &&
+      installedHome !== installEnv.OPENCLAW_HOME &&
+      !(await canUseSavedPairing(config, gatewayOptions, installEnv))
+    ) {
+      installEnv.OPENCLAW_HOME = installedHome;
+      config = await loadNodeHostConfig(installEnv);
+      gatewayOptions = resolveNodeGatewayOptions(opts, config);
+    }
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
     return;
@@ -297,23 +324,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     delete environment.OPENCLAW_GATEWAY_PASSWORD;
     delete environment.CF_ACCESS_CLIENT_ID;
     delete environment.CF_ACCESS_CLIENT_SECRET;
-  } else if (!opts.authFromEnv) {
-    const savedGateway = (await loadNodeHostConfig(installEnv))?.gateway;
-    const identity = savedGateway
-      ? await loadDeviceIdentityIfPresentAsync({ env: installEnv })
-      : null;
-    if (
-      identity &&
-      (await canReuseNodeHostDeviceToken({
-        savedGateway,
-        gatewayCandidates: [{ host, port, contextPath, tls: Boolean(tls) }],
-        deviceId: identity.deviceId,
-        env: installEnv,
-      }))
-    ) {
-      delete environment.OPENCLAW_GATEWAY_TOKEN;
-      delete environment.OPENCLAW_GATEWAY_PASSWORD;
-    }
+  } else if (!opts.authFromEnv && (await canUseSavedPairing(config, gatewayOptions, installEnv))) {
+    delete environment.OPENCLAW_GATEWAY_TOKEN;
+    delete environment.OPENCLAW_GATEWAY_PASSWORD;
   }
   if (cloudflareAccess && existingManagedCommand) {
     retainNodeHostCloudflareAccessEnv({

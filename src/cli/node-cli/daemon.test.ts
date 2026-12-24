@@ -56,6 +56,8 @@ const mocks = vi.hoisted(() => {
         typeof import("../../commands/daemon-install-runtime-warning.js").emitNodeRuntimeWarning
       >(),
     loadNodeHostConfig: vi.fn(),
+    loadDeviceAuthToken:
+      vi.fn<typeof import("../../infra/device-auth-store.js").loadDeviceAuthTokenReadOnly>(),
     isSystemdUserServiceAvailable: vi.fn<() => Promise<boolean>>(),
     resolveSystemdUserServiceAccount:
       vi.fn<typeof import("../../daemon/systemd.js").resolveSystemdUserServiceAccount>(),
@@ -109,7 +111,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 vi.mock("../../infra/device-identity-async.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/device-identity-async.js")>()),
-  loadDeviceIdentityIfPresentAsync: async () => null,
+  loadDeviceIdentityIfPresentAsync: async () => ({ deviceId: "node-device" }),
+}));
+vi.mock("../../infra/device-auth-store.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/device-auth-store.js")>()),
+  loadDeviceAuthTokenReadOnly: mocks.loadDeviceAuthToken,
 }));
 vi.mock("../../node-host/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../node-host/config.js")>()),
@@ -476,31 +482,30 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
-    { name: "keeps the default home", shell: "shell-home", installed: undefined, node: undefined },
-    { name: "keeps a custom home", shell: undefined, installed: "node-home", node: "node-home" },
-    {
-      name: "moves to a paired home",
-      shell: "shell-home",
-      installed: undefined,
-      node: "shell-home",
-    },
-  ])("on reinstall $name", async ({ shell, installed, node }) => {
+    { name: "keeps the paired default home", shell: "shell-home", paired: undefined },
+    { name: "keeps a paired custom home", installed: "node-home", paired: "node-home" },
+    { name: "moves to a paired home", shell: "shell-home", paired: "shell-home" },
+  ])("on reinstall $name", async ({ shell, installed, paired }) => {
     const home = (name?: string) => name && path.resolve(name);
+    const host = (value?: string) => (value ? `${path.basename(value)}.local` : "default.local");
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
       programArguments: [NODE_RUNTIME_PATH, "node", "run"],
       environment: installed ? { OPENCLAW_HOME: path.resolve(installed) } : {},
     });
-    mocks.loadNodeHostConfig.mockImplementation(async (env: NodeJS.ProcessEnv) =>
-      env.OPENCLAW_HOME === home(node)
-        ? { gateway: { host: "paired-gateway.local", port: 18789 } }
+    mocks.loadNodeHostConfig.mockImplementation(async (env = process.env) => ({
+      gateway: { host: host(env.OPENCLAW_HOME), port: 18789 },
+    }));
+    mocks.loadDeviceAuthToken.mockImplementation(async ({ deviceId, role, env }) =>
+      env?.OPENCLAW_HOME === home(paired)
+        ? { token: `${deviceId}-token`, role, scopes: [], updatedAtMs: 1 }
         : null,
     );
 
     await withEnvAsync({ OPENCLAW_HOME: home(shell) }, () => runNodeDaemonInstall({ force: true }));
 
-    expect(installedPlan().environment?.OPENCLAW_HOME).toBe(home(node));
-    expect(installedCommand()).toContain("paired-gateway.local");
+    expect(installedPlan().environment?.OPENCLAW_HOME).toBe(home(paired));
+    expect(installedCommand()).toContain(host(home(paired)));
   });
 
   it.each([
