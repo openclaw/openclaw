@@ -296,6 +296,20 @@ it("keeps a saved subscription only for eligible models and accounts", () => {
   expect(attempts({ modelId: "chat-latest" })).toEqual([key]);
   expect(attempts({ config: openAIConfig({ apiKey: key }) })).toEqual([key]);
   expect(attempts({ config: openAIConfig({ auth: "api-key" }) })).toEqual([key]);
+  const config: OpenClawConfig = {
+    auth: { profiles: { [key]: { provider: "openai", mode: "api_key" } } },
+  };
+  expect(attempts({ config, order: undefined })).toEqual([profileId]);
+  expect(attempts({ config, order: { openai: [key] } })).toEqual([key]);
+
+  const backup = "openai:backup";
+  const store = authStore({ ...pair(), [backup]: oauth() }, { openai: [key, profileId, backup] });
+  setProfileCooldown(store, profileId);
+  expect(attempts({ authProfileStore: store })).toEqual([backup]);
+  store.usageStats![backup] = { cooldownUntil: Date.now() + 60_000 };
+  expectAuthError({ ...scheduled, authProfileStore: store }).toThrow(
+    expect.objectContaining({ code: AUTH_PROFILE_COOLDOWN_ERROR_CODE }),
+  );
 
   const pending = createOAuthRefreshFence({ profileId, credential: oauth() });
   const withSaved = (credential: AuthProfileCredential) =>

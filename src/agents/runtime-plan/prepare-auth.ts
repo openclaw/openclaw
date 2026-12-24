@@ -319,17 +319,19 @@ export function prepareAgentRuntimeAuth(
     );
   }
   const store = params.authProfileStore;
-  if (lockedProfileId) {
-    const eligibility = store
+  const profileEligibility = (profileId: string) =>
+    store
       ? resolveAuthProfileEligibility({
           cfg: params.config,
           authAliasLookupParams: params,
           store,
           provider: authProfileSelectionProvider,
-          profileId: lockedProfileId,
+          profileId,
           includePendingOAuthRefresh: true,
         })
       : { eligible: false, reasonCode: "profile_missing" as const };
+  if (lockedProfileId) {
+    const eligibility = profileEligibility(lockedProfileId);
     if (!eligibility.eligible) {
       if (
         eligibility.reasonCode !== "provider_mismatch" &&
@@ -557,25 +559,6 @@ export function prepareAgentRuntimeAuth(
     requestTransportOverrides: params.requestTransportOverrides,
   };
   const resolution = resolveProviderModelAuthRoutes(routeParams);
-  if (
-    params.savedSubscriptionProfileId &&
-    !lockedProfileId &&
-    sourcePlan.kind === "automatic" &&
-    selectedConfiguredAuthMode !== "api-key" &&
-    resolution?.kind === "routes" &&
-    resolution.routes.some((route) => route.authRequirement === "subscription")
-  ) {
-    const saved = sourcePlan.orderedProfiles.find(
-      (profile) => profile.profileId === params.savedSubscriptionProfileId,
-    );
-    if (
-      saved &&
-      saved.readiness !== "unavailable" &&
-      resolveProviderModelRouteAuthRequirement(saved.mode, saved.authRequirement) === "subscription"
-    ) {
-      sourcePlan = { kind: "required", reason: "runtime-binding", source: saved };
-    }
-  }
   sourcePlan = retainProviderModelRouteFenceProfiles({
     resolution,
     sourcePlan,
@@ -695,6 +678,36 @@ export function prepareAgentRuntimeAuth(
   }
   if (resolution.kind === "incompatible") {
     throw new Error(resolution.message);
+  }
+  const savedId = params.savedSubscriptionProfileId;
+  if (
+    savedId &&
+    !lockedProfileId &&
+    harnessAllowsAuthProfileForwarding &&
+    sourcePlan.kind === "automatic" &&
+    selectedConfiguredAuthMode !== "api-key" &&
+    resolution.routes.some((route) => route.authRequirement === "subscription")
+  ) {
+    const saved =
+      sourcePlan.orderedProfiles.find((profile) => profile.profileId === savedId) ??
+      (!sourcePlan.profiles.explicitOrder && profileEligibility(savedId).eligible
+        ? resolveProfile(params, savedId)
+        : undefined);
+    const isSubscription = (profile: ProviderModelAuthProfileSource) =>
+      resolveProviderModelRouteAuthRequirement(profile.mode, profile.authRequirement) ===
+      "subscription";
+    if (saved && saved.readiness !== "unavailable" && isSubscription(saved)) {
+      sourcePlan = buildProviderModelAuthSourcePlan({
+        profiles: [
+          saved,
+          ...sourcePlan.orderedProfiles.filter(
+            (profile) => profile.profileId !== savedId && isSubscription(profile),
+          ),
+        ],
+        explicitOrder: sourcePlan.profiles.explicitOrder,
+        allowCooldown: sourcePlan.allowCooldown,
+      });
+    }
   }
   const toPreparedRoute = (route: (typeof resolution.routes)[number]) => ({
     provider: params.provider,
