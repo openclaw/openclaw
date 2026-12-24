@@ -32,7 +32,10 @@ import { resolvePluginMetadataSnapshotAsync } from "../plugins/plugin-metadata-s
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { getPluginRegistryForContext } from "../plugins/runtime/gateway-request-scope.js";
-import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import {
+  runOutsidePluginRuntimeGenerationScope,
+  withPluginRuntimeGenerationScope,
+} from "../plugins/runtime/generation-scope.js";
 import { getPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 import type { RuntimeEnv } from "../runtime.js";
 import {
@@ -53,7 +56,7 @@ import {
   resolveToolFreeCliSetupError,
   SETUP_INFERENCE_REMOTE_TEST_TIMEOUT_MS,
   SETUP_INFERENCE_TEST_TIMEOUT_MS,
-  SetupInferenceCancelledError,
+  throwIfSetupInferenceCancelled,
   type SetupInferenceFailureStatus,
   SetupInferenceOwnerDriftError,
   setupInferenceLog,
@@ -156,9 +159,12 @@ export async function runSetupInferenceTurn(params: {
     ...(params.signal ? { abortSignal: params.signal } : {}),
   };
   try {
-    if (params.signal?.aborted) {
-      throw new SetupInferenceCancelledError();
-    }
+    const assertCurrent = () =>
+      throwIfSetupInferenceCancelled({
+        signal: params.signal,
+        assertCurrent: params.assertSourceCurrent,
+      });
+    assertCurrent();
     registerHiddenSetupInferenceProbeRun(runId, route.agentId, sessionKey);
     const cliError = await resolveToolFreeCliSetupError(route);
     if (cliError) {
@@ -168,6 +174,16 @@ export async function runSetupInferenceTurn(params: {
     if (profileError) {
       return failed("auth", profileError);
     }
+    // The manual wizard can reach this probe without a config write. Prepare
+    // the operator's worker policy outside the candidate's plugin generation.
+    const { captureRuntimeConfigAsyncReader, getRuntimeConfigSnapshot } =
+      await import("../config/io.js");
+    if (!getRuntimeConfigSnapshot()) {
+      await runOutsidePluginRuntimeGenerationScope(() =>
+        captureRuntimeConfigAsyncReader({ assertCurrent })(),
+      );
+    }
+    assertCurrent();
     let result: AgentRunResultView;
     if (route.runner === "cli") {
       const { runCliAgent: runCli } = await import("../agents/cli-runner.js");
@@ -199,9 +215,7 @@ export async function runSetupInferenceTurn(params: {
         modelRun: true,
       });
     }
-    if (params.signal?.aborted) {
-      throw new SetupInferenceCancelledError();
-    }
+    throwIfSetupInferenceCancelled({ signal: params.signal });
     const terminalError = extractAgentRunTerminalError(result);
     if (terminalError) {
       throw new Error(terminalError);

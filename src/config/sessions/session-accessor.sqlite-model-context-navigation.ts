@@ -27,6 +27,7 @@ import {
 import type { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
 import { readLatestActiveBoundaryMetadata } from "./session-accessor.sqlite-reset-window.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
+import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import {
   MODEL_CONTEXT_PAGE_SIZE,
@@ -117,7 +118,7 @@ export function readCompactedModelContextNavigation(
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
   options: {
-    kind: "model" | "messages";
+    kind: "model" | "fork" | "messages";
     prefixToken: string | undefined;
     through?: TranscriptEntryAnchor;
     fence?: ReturnType<typeof resolveSqliteSessionTranscriptReadFence>;
@@ -398,6 +399,16 @@ export function readCompactedModelContextNavigation(
           pending.delete(id);
         }
       }
+      if (kind === "fork") {
+        // Kept tool results can depend on projections saved before the compaction.
+        const anchor = { activePosition: start, id: "", entry: {} };
+        const cached = readCacheTtlProjectionPrefix(projection, anchor)?.entries ?? [];
+        const ids = cached.flatMap(({ id }) => (typeof id === "string" ? [id] : []));
+        const saved = activeRows.where("identity.event_id", "in", ids);
+        for (const row of iterateSqliteQuerySync(database.db, saved)) {
+          pending.set(row.event_id!, row);
+        }
+      }
       if (window.some((row) => row.event_type === "thinking_level_change")) {
         thinking = undefined;
       }
@@ -449,7 +460,7 @@ export function readCompactedModelContextNavigation(
         entry.parentId = entries.at(-1)?.id ?? null;
         entries.push(entry);
       }
-      if (!hasModel) {
+      if (!hasModel || (kind === "fork" && !window.some((row) => row.event_type === "message"))) {
         return undefined;
       }
       if (token !== undefined && !reusePrefix && pending.size === 0 && prefixes) {

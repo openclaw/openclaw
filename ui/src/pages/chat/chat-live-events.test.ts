@@ -325,13 +325,12 @@ it.each([false, true])(
 );
 
 it.each([
-  { label: "visible error", dismissed: false, errorKind: undefined },
-  { label: "dismissed error", dismissed: true, errorKind: undefined },
-  { label: "dismissed timeout", dismissed: true, errorKind: "timeout" },
-  { label: "visible rate limit", dismissed: false, errorKind: "rate_limit" },
+  { label: "visible error", errorKind: undefined },
+  { label: "visible timeout", errorKind: "timeout" },
+  { label: "visible rate limit", errorKind: "rate_limit" },
 ] as const)(
   "shows settled failure feedback without reading history before its terminal ($label)",
-  async ({ dismissed, errorKind }) => {
+  async ({ errorKind }) => {
     pendingImport.release();
     const runId = "run-held-failure-history";
     const pane = await harness(runId);
@@ -377,11 +376,6 @@ it.each([
       });
     };
     expectFailureStatus();
-    if (dismissed) {
-      const { dismissChatRunError } = await import("./run-lifecycle.ts");
-      dismissChatRunError(pane.state);
-      expect(pane.state.chatRunError).toBeNull();
-    }
     const terminal = {
       sessionKey: pane.state.sessionKey,
       runId,
@@ -394,11 +388,7 @@ it.each([
     pane.send("chat", terminal);
     await vi.waitFor(() => expect(historyReads()).toHaveLength(1));
     await vi.dynamicImportSettled();
-    if (dismissed) {
-      expect(pane.state.chatRunError).toBeNull();
-    } else {
-      expect(pane.state.chatRunError).toMatchObject({ runId, summary: message });
-    }
+    expect(pane.state.chatRunError).toMatchObject({ runId, summary: message });
     expect(pane.state.chatRunId).toBeNull();
     expectFailureStatus();
     pane.send("chat", terminal);

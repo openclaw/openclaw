@@ -21,6 +21,7 @@ import {
   createPrometheusMetricStore,
   type PrometheusMetricStore,
 } from "./prometheus-metric-store.js";
+import { recordAuditHealth } from "./service-audit.js";
 import { createControlUiInteractionRecorder } from "./service-control-ui-interactions.js";
 import {
   createGatewayWsMetricsRecorder,
@@ -696,7 +697,16 @@ export function createDiagnosticsPrometheusExporter() {
             exclude: ["log.record", "worker.request", "gateway.ws.event"],
             includePromptStats: false,
           },
-          { includePrivateData: false },
+          {
+            includePrivateData: false,
+            onAuditHealth: enabled
+              ? (event, metadata) => {
+                  if (isInternalDiagnosticEventMetadata(metadata)) {
+                    recordAuditHealth(store, event);
+                  }
+                }
+              : undefined,
+          },
         ),
       ];
       internalDiagnostics = ctx.internalDiagnostics;
