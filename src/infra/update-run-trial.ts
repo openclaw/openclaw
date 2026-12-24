@@ -25,27 +25,44 @@ export async function settleRefusedUpdateRestart(code: string | undefined, run?:
   // The Gateway may also have lost its state workers. The preparing CLI still has a working Node.
   const { runId } = run;
   let release: (() => Promise<void>) | undefined;
+  let disarming = false;
   try {
     const lock = await acquireUpdateLock({ runId, deadlineMs: 10_000 });
     if (!lock.acquired) {
       throw new Error("Another update holds the lock.");
     }
     release = lock.release;
-    const trial = await readTrial();
-    if (trial?.phase !== "pending" || trial.runId !== runId) {
-      throw new Error("The pending update changed.");
-    }
-    // A failed history write must leave the pending trial available for recovery.
-    const failed = await finishUpdateRunAsync(runId, {
+    const assertPending = async () => {
+      const trial = await readTrial();
+      if (trial?.phase !== "pending" || trial.runId !== runId) {
+        throw new Error("The pending update changed.");
+      }
+    };
+    await assertPending();
+    // Startup and retry both merge interrupted outcomes. Clear staged fields before disarming.
+    // Leave the SHA unknown until either cancellation or activation is confirmed.
+    await recordUpdateRunPhaseAsync(runId, "activating", {
+      after: { version: null, buildId: null, ...run.before, sha: null },
+    });
+    // The launcher can start a trial while the CLI waits for SQLite.
+    await assertPending();
+    disarming = true;
+    await removeTrial();
+    return await finishUpdateRunAsync(runId, {
       status: "failed",
       reason,
       nextAction: message,
-      // Finishing merges identities. Clear candidate fields missing from the serving release.
-      after: { version: null, sha: null, buildId: null, ...run.before },
+      after: run.before,
     });
-    await removeTrial();
-    return failed;
   } catch (error) {
+    if (disarming && (await readTrial()) === null) {
+      // With no trial left, Gateway startup needs the dead CLI's lock to settle an interrupted run.
+      release = undefined;
+      throw new Error(
+        `The Gateway stayed online. Restart the Gateway with the current Node.js, then check \`openclaw update status\` before retrying. ${formatErrorMessage(error)}`,
+        { cause: error },
+      );
+    }
     throw new Error(
       `The Gateway stayed online. A prepared update may still activate on restart. Check \`openclaw update status\` before restarting with the current Node.js. ${formatErrorMessage(error)}`,
       { cause: error },
@@ -91,6 +108,8 @@ export async function settleTrialHistory(
   }
   const outcome = trial.outcome;
   const succeeded = outcome.status === "succeeded";
+  // A retained Git trial can still commit after a refusal cleared the staged SHA.
+  const gitSha = record.target.kind === "git" ? record.target.sha : undefined;
   // Older Gateways record no restart fence; fall back to the launcher's measurement.
   const fenceAtMs = record.steps.find((step) => step.step === UPDATE_RESTART_WAIT_STEP)?.endedAtMs;
   const downtimeMs =
@@ -161,6 +180,7 @@ export async function settleTrialHistory(
         ? {
             version: verification?.runningVersion ?? trial.version,
             buildId: verification?.runningBuildId ?? outcome.buildId ?? trial.buildId,
+            ...(gitSha && record.after.sha === null ? { sha: gitSha } : {}),
           }
         : undefined,
       reason: succeeded

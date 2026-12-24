@@ -635,8 +635,9 @@ it.each([
       verdict: "admit",
       warnings: [{ code: "configured-plugin-path-unavailable", message: "Plugin path is absent" }],
     };
+    const target = { kind: "git", sha: "a".repeat(40) } as const;
     const run = await writes.createUpdateRunAsync(
-      { trigger: "cli", origin: { releaseAdmission } },
+      { trigger: "cli", origin: { releaseAdmission }, target, after: { sha: null } },
       options,
     );
     const trial: Trial = {
@@ -671,6 +672,7 @@ it.each([
       status: status === "succeeded" ? "succeeded" : "failed",
       phase: "finished",
       origin: { releaseAdmission },
+      after: { sha: status === "succeeded" ? target.sha : null },
     });
     if (status === "succeeded") {
       expect(finished?.steps.find((step) => step.step === "restarting")).toMatchObject({

@@ -15,6 +15,7 @@ import * as updateRunReader from "../infra/update-run-reader.js";
 import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
 import * as updateWrites from "../infra/update-run-write.async.js";
+import { applyUpdateRunPhase } from "../infra/update-run-write.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import * as stateDatabaseCache from "../state/openclaw-state-db-cache.js";
@@ -1054,17 +1055,34 @@ it.each([
   expect(createRun).not.toHaveBeenCalled();
 });
 
-it.each(["matching", "replaced", "history unavailable", "cleanup failed"])(
+it.each(["matching", "replaced", "history unavailable", "cleanup failed", "trial started"])(
   "handles a refused tagged restart with the pending trial %s",
   async (scenario) => {
     install.kind = "package";
-    const before = { version: "2026.12.18" };
+    const before = { version: "2026.12.18", sha: "b".repeat(40) };
     const run = createUpdateRunRecordFixture(gatewayRunId, {
       phase: "activating",
       status: "running",
       before,
-      after: { version: "2026.12.19", buildId: "new" },
+      after: { version: "2026.12.19", buildId: "new", sha: "a".repeat(40) },
     });
+    const trialRunId = scenario === "replaced" ? "another-run" : run.runId;
+    const trial = await createTrialPending({
+      runId: trialRunId,
+      target: "releases/new/openclaw",
+      previous: "releases/old/openclaw",
+      version: "2026.12.19",
+    });
+    const checkpoint = vi
+      .spyOn(updateWrites, "recordUpdateRunPhaseAsync")
+      .mockImplementation(async (id, phase, patch) => {
+        expect(id).toBe(run.runId);
+        applyUpdateRunPhase(run, phase, patch ?? {});
+        if (scenario === "trial started") {
+          await writeTrial({ ...trial, phase: "trial", attempts: 1 });
+        }
+        return run;
+      });
     const finish = vi
       .spyOn(updateWrites, "finishUpdateRunAsync")
       .mockImplementation(async (id, result) => {
@@ -1078,13 +1096,7 @@ it.each(["matching", "replaced", "history unavailable", "cleanup failed"])(
     if (scenario === "cleanup failed") {
       vi.spyOn(releaseStore, "removeTrial").mockRejectedValueOnce(new Error("cleanup failed"));
     }
-    const trialRunId = scenario === "replaced" ? "another-run" : run.runId;
-    await createTrialPending({
-      runId: trialRunId,
-      target: "releases/new/openclaw",
-      previous: "releases/old/openclaw",
-      version: "2026.12.19",
-    });
+    const lock = vi.spyOn(releaseStore, "acquireUpdateLock");
     vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(run);
     restartReply.mockImplementationOnce(async () => ({
       ok: false,
@@ -1097,17 +1109,37 @@ it.each(["matching", "replaced", "history unavailable", "cleanup failed"])(
       runningRoot: root,
       tag: "2026.12.19",
     });
+    if (scenario === "history unavailable") {
+      try {
+        await expect(update).rejects.toThrow(
+          /Restart the Gateway.*update status.*history unavailable/,
+        );
+        expect(await releaseStore.readTrial()).toBeNull();
+        expect(run.after).toEqual({ version: before.version, buildId: null, sha: null });
+        expect(await releaseStore.readUpdateLock()).toMatchObject({ runId: run.runId });
+      } finally {
+        const held = lock.mock.settledResults[0];
+        if (held?.type === "fulfilled" && held.value.acquired) {
+          await held.value.release();
+        }
+      }
+      return;
+    }
     if (scenario !== "matching") {
-      const replaced = scenario === "replaced";
+      const failed = scenario === "cleanup failed";
       await expect(update).rejects.toThrow(
-        replaced
-          ? "The pending update changed."
-          : new RegExp(
-              `Gateway stayed online.*prepared update.*activate.*openclaw update status.*${scenario}`,
-            ),
+        failed
+          ? /Gateway stayed online.*prepared update.*activate.*openclaw update status.*cleanup failed/
+          : "The pending update changed.",
       );
-      expect(finish).toHaveBeenCalledTimes(replaced ? 0 : 1);
-      expect(await releaseStore.readTrial()).toMatchObject({ runId: trialRunId, phase: "pending" });
+      expect(checkpoint).toHaveBeenCalledTimes(scenario === "replaced" ? 0 : 1);
+      expect(finish).not.toHaveBeenCalled();
+      expect(run.status).toBe("running");
+      expect(await releaseStore.readTrial()).toMatchObject({
+        runId: trialRunId,
+        phase: scenario === "trial started" ? "trial" : "pending",
+      });
+      expect(await releaseStore.readUpdateLock()).toBeNull();
       return;
     }
     await update;
