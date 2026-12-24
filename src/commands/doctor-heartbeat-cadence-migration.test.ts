@@ -267,8 +267,12 @@ describe("heartbeat cadence Doctor cutover", () => {
   it("previews without creating state, identity, or changing the input config", async () => {
     const f = fixture();
     const input = structuredClone(f.cfg);
-    expect(await collectHeartbeatCadenceMigrationFindings(f.cfg, f.env)).toEqual([
-      expect.objectContaining({ requirement: "heartbeat-retirement" }),
+    const env = { ...f.env, OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined };
+    expect(await collectHeartbeatCadenceMigrationFindings(f.cfg, env)).toEqual([
+      expect.objectContaining({
+        requirement: "heartbeat-retirement",
+        fixHint: "Run openclaw --profile work doctor --fix before starting the Gateway.",
+      }),
     ]);
     expect(
       await maybeMigrateHeartbeatCadenceToCron({ cfg: f.cfg, env: f.env, shouldRepair: false }),
@@ -304,15 +308,16 @@ describe("heartbeat cadence Doctor cutover", () => {
       state: snapshot(),
     };
 
-    expect(await collectHeartbeatCadenceMigrationFindings(f.cfg, f.env)).toEqual([
+    const env = { ...f.env, OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined };
+    expect(await collectHeartbeatCadenceMigrationFindings(f.cfg, env)).toEqual([
       expect.objectContaining({
         severity: "warning",
         requirement: "heartbeat-migration-deferred",
         message: expect.stringContaining(
-          "Default cron partition selection is unresolved; cron is paused.",
+          "Default cron partition selection is unresolved; cron is paused. Run openclaw --profile default doctor --fix",
         ),
         fixHint:
-          "Run openclaw doctor --fix in an interactive terminal and complete Select the default cron partition. --yes does not choose a partition.",
+          "Run openclaw --profile default doctor --fix in an interactive terminal and complete Select the default cron partition. --yes does not choose a partition.",
       }),
     ]);
     expect(f.cfg).toEqual(before.config);
@@ -361,10 +366,13 @@ describe("heartbeat cadence Doctor cutover", () => {
       const admission = prepareAutomaticHeartbeatRepair({ nonInteractive: true }, env);
       if (storedState === "invalid-legacy-row") {
         await expect(admission).rejects.toThrow("invalid stored JSON");
-        expect(await collectHeartbeatCadenceMigrationFindings(config, env)).toEqual([
+        const containerEnv = { ...env, OPENCLAW_CONTAINER_HINT: "claw-work" };
+        expect(await collectHeartbeatCadenceMigrationFindings(config, containerEnv)).toEqual([
           expect.objectContaining({
             severity: "error",
             requirement: "heartbeat-retirement-inspection",
+            fixHint:
+              "Resolve the state error and rerun openclaw --container claw-work doctor --fix.",
           }),
         ]);
       } else {
