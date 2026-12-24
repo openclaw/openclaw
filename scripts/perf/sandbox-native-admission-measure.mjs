@@ -362,14 +362,22 @@ async function gatewayResources() {
   const processStat = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/u);
   assert.equal(Number(processStat[2]), gateway.pid, "Gateway process group changed");
   assert.equal(Number(processStat[19]), lock.startTime, "Gateway process identity changed");
-  const processCpuMs =
-    Number(await cpuClock.question(`${lock.pid}\n`, { signal: AbortSignal.timeout(5000) })) / 1e6;
+  const reply = await cpuClock.question(`${lock.pid}\n`, { signal: AbortSignal.timeout(5000) });
+  const [processCpuNs, mainThreadCpuNs] = reply.split(" ").map(Number);
+  assert(
+    [processCpuNs, mainThreadCpuNs].every((value) => Number.isFinite(value) && value > 0),
+    "Gateway CPU measurements require a POSIX process CPU clock and active Linux scheduler accounting",
+  );
   const status = readFileSync(`${proc}/status`, "utf8");
   const rssMiB = Number(/^VmRSS:\s+(\d+)\s+kB$/mu.exec(status)?.[1]) / 1024;
   const peakRssMiB = Number(/^VmHWM:\s+(\d+)\s+kB$/mu.exec(status)?.[1]) / 1024;
-  const mainThreadCpuMs = Number(readFileSync(`${proc}/schedstat`, "utf8").split(" ")[0]) / 1e6;
-  assert([rssMiB, peakRssMiB, processCpuMs, mainThreadCpuMs].every(Number.isFinite));
-  return { processCpuMs, mainThreadCpuMs, rssMiB, peakRssMiB };
+  assert([rssMiB, peakRssMiB].every(Number.isFinite));
+  return {
+    processCpuMs: processCpuNs / 1e6,
+    mainThreadCpuMs: mainThreadCpuNs / 1e6,
+    rssMiB,
+    peakRssMiB,
+  };
 }
 async function turn(sessionKey) {
   const marker = `update-verified-${randomUUID()}`;
@@ -408,7 +416,7 @@ const counts = (rows) =>
   }, {});
 async function measured(name, sessionKey, expected) {
   const offset = commands().length;
-  const beforeResources = await gatewayResources();
+  const beforeResources = cpuClock && (await gatewayResources());
   const health = [];
   const sampling = { active: true };
   const sampler = (async () => {
@@ -433,7 +441,8 @@ async function measured(name, sessionKey, expected) {
   try {
     await turn(sessionKey);
     elapsedMs = performance.now() - began;
-    afterResources = await gatewayResources();
+    sampling.active = false;
+    afterResources = beforeResources && (await gatewayResources());
     rows = commands()
       .slice(offset)
       .filter((row) => row.trace === gatewayTrace);
@@ -466,10 +475,12 @@ async function measured(name, sessionKey, expected) {
     ms: elapsedMs,
     counts: counts(rows),
     engineMs: rows.reduce((n, x) => n + x.ms, 0),
-    processCpuMs: afterResources.processCpuMs - beforeResources.processCpuMs,
-    mainThreadCpuMs: afterResources.mainThreadCpuMs - beforeResources.mainThreadCpuMs,
-    rssMiB: afterResources.rssMiB,
-    peakRssMiB: afterResources.peakRssMiB,
+    ...(afterResources && {
+      processCpuMs: afterResources.processCpuMs - beforeResources.processCpuMs,
+      mainThreadCpuMs: afterResources.mainThreadCpuMs - beforeResources.mainThreadCpuMs,
+      rssMiB: afterResources.rssMiB,
+      peakRssMiB: afterResources.peakRssMiB,
+    }),
     health,
   };
 }
@@ -719,26 +730,34 @@ try {
     managedEntries: (await fs.readdir(path.join(data, "sandboxes"))).length,
     running: saved.filter((x) => x.running).length,
   });
-  cpuClockReader = spawn(
-    "python3",
-    [
-      "-I",
-      "-u",
-      "-c",
-      `import ctypes, os, sys, time
+  if (!values["overlap-only"]) {
+    cpuClockReader = spawn(
+      "python3",
+      [
+        "-I",
+        "-u",
+        "-c",
+        `import ctypes, os, sys, time
 libc = ctypes.CDLL(None)
 for line in sys.stdin:
+    pid = int(line)
     clock = ctypes.c_int()
-    error = libc.clock_getcpuclockid(int(line), ctypes.byref(clock))
+    error = libc.clock_getcpuclockid(pid, ctypes.byref(clock))
     if error:
         raise OSError(error, os.strerror(error))
-    print(time.clock_gettime_ns(clock.value))`,
-    ],
-    { env, stdio: ["pipe", "pipe", "inherit"] },
-  );
-  await once(cpuClockReader, "spawn");
-  cpuClockClosed = once(cpuClockReader, "close");
-  cpuClock = createInterface({ input: cpuClockReader.stdout, output: cpuClockReader.stdin });
+    try:
+        with open(f"/proc/{pid}/schedstat", encoding="ascii") as status:
+            main_ns = int(status.read().split()[0])
+    except FileNotFoundError:
+        main_ns = 0
+    print(time.clock_gettime_ns(clock.value), main_ns)`,
+      ],
+      { env, stdio: ["pipe", "pipe", "inherit"] },
+    );
+    await once(cpuClockReader, "spawn");
+    cpuClockClosed = once(cpuClockReader, "close");
+    cpuClock = createInterface({ input: cpuClockReader.stdout, output: cpuClockReader.stdin });
+  }
   for (let sample = 0; sample < (values["overlap-only"] ? 0 : pairs); sample++) {
     for (const arm of ["before", "after"]) {
       await reset(saved);
@@ -928,11 +947,10 @@ for line in sys.stdin:
 } finally {
   cpuClock?.close();
   cpuClockReader?.stdin.end();
+  const cpuClockKill = cpuClockReader && setTimeout(() => cpuClockReader.kill("SIGKILL"), 1000);
+  cpuClockKill?.unref();
   await stop();
   await stop(mock);
-  if (cpuClockClosed) {
-    await cpuClockClosed;
-  }
   try {
     if (storeVerified) {
       for (const id of runtimeIds()) {
@@ -950,4 +968,8 @@ for line in sys.stdin:
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
     }
   }
+  if (cpuClockClosed) {
+    await cpuClockClosed;
+  }
+  clearTimeout(cpuClockKill);
 }
