@@ -146,6 +146,11 @@ export interface AiTransportHost {
     model?: object;
   }): ModelRequestHeaders | undefined;
   isLocalGenerationModel?(model: Model, responseModel?: string): boolean;
+  /** Remembers the limit in a context rejection. Returns undefined if the error states none. */
+  observeContextRejection?(
+    model: Pick<Model, "id" | "provider" | "api" | "baseUrl">,
+    errorMessage: string,
+  ): { contextWindow: number; inputTokens?: number } | undefined;
   resolveModelRequestTimeoutMs(model: Model): number | undefined;
   requiresManagedTransport(model: Model, scope?: "fetch"): boolean;
   inheritManagedTransport(source: Model, target: Model): Model;

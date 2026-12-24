@@ -34,7 +34,7 @@ See [Idle summary](/reference/prompt-caching#idle-summary) for the full rules.
 - **Before a request that would nearly fill the context window.** The limit is 85% of the window, or the window minus space for the reply if that is smaller. For a 1,000,000-token window, that is 850,000 tokens. This can happen between tool calls; the same turn then continues.
 - **When the history gets very large.** The built-in runtime compacts at about 12.8 MiB or 8,000 entries.
 - **When you send `/compact`.** You can add up to 800 characters of guidance, such as `/compact Focus on the API design decisions`.
-- **When the provider rejects a request as too large.** If a self-hosted or proxy Chat Completions server reports a smaller context limit than expected, OpenClaw first retries within that limit. If the request still does not fit, OpenClaw compacts and retries once. If that also fails, you get an error.
+- **When the provider rejects a request as too large.** If a self-hosted or proxy Chat Completions server states its context limit, OpenClaw first retries with a shorter reply when there appears to be room for one. Otherwise, or if that retry is also rejected, OpenClaw compacts and retries once. If that also fails, you get an error.
 - **When you return to a long, idle chat.** See [Automatic summaries](#automatic-summaries).
 
 If instructions and tools alone nearly fill the window, compaction cannot help. Use fewer tools or a model with a larger window.

@@ -1,4 +1,3 @@
-import { resolveCompletionsRequestWindow } from "@openclaw/ai/internal/openai-completions-compat";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -18,11 +17,10 @@ import {
   formatContextOverflowLimitGuidance,
 } from "../../../shared/assistant-error-format.js";
 import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
-import { declineEngineCompaction, markBoundaryOutputQuotaRetry } from "../../context-pressure.js";
+import { declineEngineCompaction } from "../../context-pressure.js";
 import {
-  extractObservedOverflowContextWindow,
-  extractObservedOverflowInputTokens,
   extractObservedOverflowTokenCount,
+  extractObservedOverflowContextWindow,
   isCompactionFailureError,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import {
@@ -37,13 +35,10 @@ import {
   readModelServingContextWindow,
   readRecordedModelServingContextLimit,
 } from "../../model-serving-context.js";
-import { resolveProviderRequestPolicy } from "../../provider-attribution.js";
-import { getModelProviderRequestRouteFacts } from "../../provider-request-config.js";
 import { compactionEstimateLimit } from "../../sessions/context-token-pressure.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { classifyCompactionReason, isBenignCompactionSkipResult } from "../compact-reasons.js";
 import { runContextEngineMaintenance } from "../context-engine-maintenance.js";
-import { hasOpenAICompletionsOutputLimitOverride } from "../extra-params.js";
 import { log } from "../logger.js";
 import {
   getProviderPromptState,
@@ -84,16 +79,7 @@ type EmbeddedRunOverflowRecoveryOutcome =
     };
 
 type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
-  requestModel?: Pick<
-    Model,
-    "id" | "provider" | "api" | "baseUrl" | "input" | "contextTokens" | "contextWindow"
-  >;
-  requestModelSelection?: { provider: string; modelId: string };
-  adoptServingContextWindow: (
-    route: Pick<Model, "id" | "api" | "baseUrl">,
-    tokens: number,
-    inputTokens?: number,
-  ) => boolean;
+  requestModel?: Pick<Model, "id" | "provider" | "api" | "baseUrl" | "input">;
   aborted: boolean;
   signalOwnedInterruption: boolean;
   promptError: unknown;
@@ -238,27 +224,7 @@ export async function recoverEmbeddedRunOverflow(
   }
   input.assertRecoveryActive();
   const { provider, model } = input.modelSelection;
-  const { requestModel } = input;
   const reportedWindow = extractObservedOverflowContextWindow(errorText);
-  const requestWindow =
-    requestModel?.api === "openai-completions"
-      ? resolveCompletionsRequestWindow(requestModel)
-      : undefined;
-  if (
-    reportedWindow !== undefined &&
-    requestModel?.baseUrl &&
-    reportedWindow < Math.max(input.contextTokenBudget, requestWindow ?? 0)
-  ) {
-    recordLiveServingContextLimit(
-      {
-        id: requestModel.id,
-        api: requestModel.api,
-        baseUrl: requestModel.baseUrl,
-        tokens: reportedWindow,
-      },
-      requestModel.provider,
-    );
-  }
   const statedContextWindow =
     reportedWindow ??
     (input.requestModel && readRecordedModelServingContextLimit(input.requestModel)
@@ -266,6 +232,18 @@ export async function recoverEmbeddedRunOverflow(
       : undefined);
   const contextTokenBudget = Math.min(input.contextTokenBudget, statedContextWindow ?? Infinity);
   if (statedContextWindow !== undefined && statedContextWindow < input.contextTokenBudget) {
+    const requestModel = input.requestModel;
+    if (reportedWindow !== undefined && requestModel?.baseUrl) {
+      recordLiveServingContextLimit(
+        {
+          id: requestModel.id,
+          api: requestModel.api,
+          baseUrl: requestModel.baseUrl,
+          tokens: reportedWindow,
+        },
+        requestModel.provider,
+      );
+    }
     const budget = input.state.compactionRequestBudget;
     if (budget && budget.contextWindow > contextTokenBudget) {
       input.state.compactionRequestBudget = {
@@ -370,30 +348,8 @@ export async function recoverEmbeddedRunOverflow(
   if (isCompactionFailure || input.state.overflowRecoveryAttempted) {
     return surface(isCompactionFailure ? "compaction_failure" : "context_overflow", overflowText);
   }
-  const retry = () => retryFromTranscript(input);
-  const inputTokens = extractObservedOverflowInputTokens(errorText);
-  const windowAdopted =
-    reportedWindow !== undefined &&
-    requestModel?.api === "openai-completions" &&
-    (getModelProviderRequestRouteFacts(requestModel)?.capabilities.usesExplicitProxyLikeEndpoint ??
-      resolveProviderRequestPolicy(requestModel).usesExplicitProxyLikeEndpoint) &&
-    !hasOpenAICompletionsOutputLimitOverride(
-      {
-        cfg: input.runParams.config,
-        ...(input.requestModelSelection ?? { provider, modelId: model }),
-        agentId: input.sessionAgentId,
-      },
-      { ...input.runParams.streamParams },
-    ) &&
-    input.adoptServingContextWindow(requestModel, reportedWindow, inputTokens);
-  if (windowAdopted && input.attemptCompactionCount === 0) {
-    markBoundaryOutputQuotaRetry(input.runParams.runId, { route: requestModel, inputTokens });
-    log.warn(
-      `context overflow detected; retrying ${provider}/${model} within the server's ${reportedWindow}-token limit`,
-    );
-    return await retry();
-  }
   input.state.overflowRecoveryAttempted = true;
+  const retry = () => retryFromTranscript(input);
   if (input.attemptCompactionCount > 0) {
     log.warn(
       `context overflow persisted after in-attempt compaction for ${provider}/${model}; retrying once without another compaction`,

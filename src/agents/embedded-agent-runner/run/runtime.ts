@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { resolveCompletionsRequestWindow } from "@openclaw/ai/internal/openai-completions-compat";
 import { readSourceReplyDeliveryRuntime } from "../../../auto-reply/reply/source-reply-delivery-runtime.js";
 import type { ThinkLevel } from "../../../auto-reply/thinking.shared.js";
 import { resolveMergedModelProviderConfig } from "../../../config/model-provider-config.js";
@@ -12,7 +11,6 @@ import {
 } from "../../admitted-run-context.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../../model-auth-markers.js";
 import { hasSyntheticLocalProviderAuthConfig } from "../../model-auth-provider-config.js";
-import { readModelServingContextWindow } from "../../model-serving-context.js";
 import { withPreparedModelRuntimePluginGenerationScope } from "../../prepared-model-runtime-generation-scope.js";
 import {
   acquirePreparedModelRuntimeSnapshot,
@@ -76,14 +74,6 @@ export async function prepareEmbeddedRunRuntime(
     let attemptedEndpoint = initialSnapshot.effectiveModel.baseUrl;
     let attemptedProfile = initialSnapshot.lastProfileId;
     let attemptedThinking = new Set<ThinkLevel>();
-    type ServingRoute = Pick<ProviderRuntimeModel, "id" | "api" | "baseUrl">;
-    const isSameRoute = (left: ServingRoute, right: ServingRoute) =>
-      left.id === right.id && left.api === right.api && left.baseUrl === right.baseUrl;
-    const initialServingWindow = readModelServingContextWindow(initialSnapshot.effectiveModel);
-    let servingWindow: { route: ServingRoute; tokens: number; inputTokens?: number } | undefined =
-      initialServingWindow === undefined
-        ? undefined
-        : { route: initialSnapshot.effectiveModel, tokens: initialServingWindow };
     const snapshot = () => {
       const current = transport.snapshot();
       const admitted = transport === initial ? current : initial.snapshot();
@@ -98,7 +88,7 @@ export async function prepareEmbeddedRunRuntime(
         attemptedEndpoint = effectiveModel.baseUrl;
         attemptedProfile = current.lastProfileId;
       }
-      const result = {
+      return {
         ...current,
         effectiveModel,
         attemptedThinking,
@@ -109,29 +99,6 @@ export async function prepareEmbeddedRunRuntime(
         authoredContextTokenCap: admitted.authoredContextTokenCap,
         contextWindowInfo: admitted.contextWindowInfo,
         outerContextTokenMeta: admitted.outerContextTokenMeta,
-      };
-      if (
-        servingWindow === undefined ||
-        !isSameRoute(servingWindow.route, effectiveModel) ||
-        admitted.contextTokenBudget === undefined
-      ) {
-        return result;
-      }
-      const { tokens } = servingWindow;
-      return {
-        ...result,
-        effectiveModel: {
-          ...effectiveModel,
-          contextWindow: Math.min(effectiveModel.contextWindow ?? Infinity, tokens),
-          ...(effectiveModel.contextTokens !== undefined && {
-            contextTokens: Math.min(effectiveModel.contextTokens, tokens),
-          }),
-        },
-        ...(tokens < admitted.contextTokenBudget && {
-          contextTokenBudget: tokens,
-          contextWindowInfo: { tokens, source: "model" as const },
-          outerContextTokenMeta: { contextTokens: tokens, contextTokensSource: undefined },
-        }),
       };
     };
     const hasStaticConfiguredTransport = (config: typeof params.config) =>
@@ -176,25 +143,6 @@ export async function prepareEmbeddedRunRuntime(
       getApiKeyInfo: () => transport.getApiKeyInfo(),
       resolveRunAttemptAuthProfileStore: () => transport.resolveRunAttemptAuthProfileStore(),
       snapshot,
-      adoptServingContextWindow: (route: ServingRoute, tokens: number, inputTokens = 0) => {
-        const { contextTokenBudget, effectiveModel } = snapshot();
-        const requestWindow = resolveCompletionsRequestWindow(effectiveModel);
-        // At an unchanged window, only a higher server count can shrink the reply.
-        const previousInputTokens =
-          servingWindow && isSameRoute(servingWindow.route, route)
-            ? (servingWindow.inputTokens ?? 0)
-            : 0;
-        if (
-          !isSameRoute(route, effectiveModel) ||
-          contextTokenBudget === undefined ||
-          requestWindow === undefined ||
-          (tokens >= requestWindow && inputTokens <= previousInputTokens)
-        ) {
-          return false;
-        }
-        servingWindow = { route, tokens: Math.min(tokens, requestWindow), inputTokens };
-        return true;
-      },
       refreshTransportForConnectionError: async () => {
         const current = snapshot();
         const source = current.activePreparedAuthPlan.credentialSource;

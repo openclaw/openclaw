@@ -1,6 +1,5 @@
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
-import { measuredRequestPressure } from "@openclaw/ai/internal/openai";
 import {
   createBoundaryAwareStreamFnForModel,
   resolveWrappedOutputReservation,
@@ -38,11 +37,7 @@ import {
 } from "../../../test-utils/plugin-registration.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
 import { applyAgentCompactionSettingsFromConfig } from "../../agent-settings.js";
-import {
-  clearBoundaryMaintenance,
-  declineEngineCompaction,
-  markBoundaryOutputQuotaRetry,
-} from "../../context-pressure.js";
+import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
 import {
   extractObservedOverflowContextWindow,
   extractObservedOverflowTokenCount,
@@ -2186,26 +2181,6 @@ describe("warm text compaction at the request boundary", () => {
     expect(checkpoint.mock.invocationCallOrder[0]).toBeLessThan(
       compact.mock.invocationCallOrder[0]!,
     );
-  });
-
-  it("lets an output quota retry pass the soft threshold once", async () => {
-    const f = await fixture({ model: { ...model, contextWindow: 8_000 } });
-    const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue({
-      result: { summary: "Earlier exchange", firstKeptEntryId: "kept", tokensBefore: 6_988 },
-      tokensAfter: 2_000,
-    });
-
-    using setPressure = vi.spyOn(measuredRequestPressure, "set");
-    markBoundaryOutputQuotaRetry("warm-run", { route: model, inputTokens: 7_000 });
-    await expect(f.prepareRequest(6_988)).resolves.toBeUndefined();
-    expect(compact).not.toHaveBeenCalled();
-    expect(setPressure).toHaveBeenCalledExactlyOnceWith(model, expect.anything(), 7_000);
-
-    await expect(f.prepareRequest(6_988)).rejects.toMatchObject({
-      name: "RequestBoundaryCompactedSignal",
-    });
-    expect(compact).toHaveBeenCalledOnce();
-    expect(setPressure).toHaveBeenCalledOnce();
   });
 
   it("warns and still compacts when the memory checkpoint fails", async () => {

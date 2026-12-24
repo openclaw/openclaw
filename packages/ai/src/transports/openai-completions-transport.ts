@@ -29,6 +29,7 @@ import { applyResponsesServiceTierPricing } from "../providers/openai-responses-
 import { mapOpenAIStopReason } from "../providers/openai-stop-reason.js";
 import { toOpenAIResponsesToolChoice } from "../providers/openai-tool-projection.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
+import { projectProviderError } from "../utils/provider-error.js";
 import {
   createFirstStreamEventAbortController,
   getFirstStreamEventTimeoutHandler,
@@ -38,7 +39,7 @@ import {
 import { boundResponseBody } from "../utils/streaming-byte-guard.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
-import { prepareModelRequestBody } from "./model-request-body.js";
+import { modelRequestBodyState, prepareModelRequestBody } from "./model-request-body.js";
 import { hasOpenAICompatibleConversationTurn } from "./openai-compatible-conversation-turn.js";
 import { readCompletionsCacheWriteTtl } from "./openai-completions-cache-control.js";
 import {
@@ -50,6 +51,7 @@ import { isAzureOpenAICompatibleHost } from "./openai-completions-host.js";
 import {
   buildOpenAICompletionsRequest,
   resolveCompletionsContextOutputBudget,
+  resolveRejectedOutputCap,
   assertCompletionsPrewarmable,
   withPrewarmOutputCap,
 } from "./openai-completions-params.js";
@@ -479,6 +481,9 @@ export function streamOpenAICompletionsRequest(
               };
             })();
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
+      const outputField = getCompat(model).maxTokensField;
+      // extra_body edits this object in place, so keep the generated cap for comparison.
+      const generatedOutputCap = builtParams[outputField];
       let params = builtParams;
       // Hooks and request policy can replace or mutate the payload after construction.
       const encodeBody = prepareModelRequestBody(options, noTools ? withoutToolFields : undefined);
@@ -510,7 +515,7 @@ export function streamOpenAICompletionsRequest(
           assertOpenAICompletionsPayloadHasConversationTurn(params, model);
         }
       }
-      const contextOutputBudget = resolveCompletionsContextOutputBudget(builtParams, params);
+      let contextOutputBudget = resolveCompletionsContextOutputBudget(builtParams, params);
       const emitReasoning = shouldEmitOpenAICompletionsReasoning(model, options, mode);
       const abort = (firstEventAbort = createFirstStreamEventAbortController(options?.signal));
       const send = async () => {
@@ -553,13 +558,28 @@ export function streamOpenAICompletionsRequest(
         }
       }
       let rejectedField: string | undefined;
-      const { request, response } = await send().catch(async (error: unknown) => {
+      const firstSend = send().catch(async (error: unknown) => {
         rejectedField = findRejectedReasoningField(error, echoedFields);
         if (!rejectedField || reasoningEchoRejected(echoKey(rejectedField))) {
           throw error;
         }
         deleteReasoningField(params.messages, rejectedField);
         return send();
+      });
+      const { request, response } = await firstSend.catch(async (error: unknown) => {
+        const cap =
+          mode === "managed" && params[outputField] === generatedOutputCap
+            ? resolveRejectedOutputCap(model, params, projectProviderError(error).errorMessage)
+            : undefined;
+        if (cap === undefined) {
+          throw error;
+        }
+        params = { ...params, [outputField]: cap };
+        contextOutputBudget = cap;
+        const sent = await send();
+        // Session forks replay the prepared payload, which still has the rejected cap.
+        modelRequestBodyState(options ?? {}).onReplayOverride?.({ [outputField]: cap });
+        return sent;
       });
       const responseStream = {
         async *[Symbol.asyncIterator]() {

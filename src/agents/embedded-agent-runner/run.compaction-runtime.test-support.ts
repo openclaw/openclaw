@@ -329,7 +329,6 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
       };
       return recoverEmbeddedRunOverflow({
         ...input,
-        adoptServingContextWindow: () => false,
         aborted: false,
         signalOwnedInterruption: false,
         promptError,

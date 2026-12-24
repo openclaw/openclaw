@@ -53,7 +53,6 @@ import {
   CHAT_TEMPLATE_KWARGS_KEYS,
   EXTRA_BODY_KEYS,
   createOpenAICompletionsPayloadPolicyWrapper,
-  resolveExtraBodyRecord,
 } from "../openai-completions-payload-policy.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
 import type { AgentRuntimeCachePreference, AgentRuntimeTransport } from "../runtime-plan/types.js";
@@ -120,20 +119,6 @@ export function resolveExtraParams(params: {
       extraParams: merged,
     }) ?? merged;
   return Object.keys(prepared).length > 0 ? prepared : undefined;
-}
-
-export function hasOpenAICompletionsOutputLimitOverride(
-  params: Parameters<typeof resolveExtraParams>[0],
-  extraParamsOverride?: Record<string, unknown>,
-): boolean {
-  const extraBody = resolveExtraBodyRecord(
-    resolveAliasedParamValue(
-      [resolveExtraParams(params), sanitizeExtraParamsOverride(extraParamsOverride)],
-      EXTRA_BODY_KEYS,
-    ),
-    "extra_body",
-  );
-  return extraBody?.max_tokens !== undefined || extraBody?.max_completion_tokens !== undefined;
 }
 
 type CacheRetentionStreamOptions = SimpleStreamOptions & {

@@ -85,7 +85,6 @@ async function withRecovery(
       contextEngine,
       contextTokenBudget: 200_000,
       genericCompactionRecoveryAllowed: true,
-      adoptServingContextWindow: () => false,
       aborted: false,
       signalOwnedInterruption: false,
       promptError,
@@ -124,58 +123,6 @@ async function withRecovery(
     admission.close();
   }
 }
-
-it.each([
-  { provider: "openai", baseUrl: "https://api.openai.com/v1" },
-  {
-    provider: "fixed-quota-proxy",
-    baseUrl: "http://127.0.0.1:1/fixed-quota/v1",
-    params: { extra_body: { max_tokens: 32_768 } },
-  },
-])("compacts first when a retry cannot shrink the quota ($provider)", async (route) => {
-  const { provider, baseUrl, params } = route;
-  const manager = SessionManager.inMemory("/tmp/workspace");
-  await withRecovery(manager, `run-fixed-${provider}`, async (input) => {
-    input.runParams.config = {
-      agents: { defaults: { models: { [`${provider}/fixture-model`]: { params } } } },
-    };
-    const compact = vi.fn<ContextEngine["compact"]>(async () => ({
-      ok: true,
-      compacted: true,
-      result: { summary: "Earlier exchange", tokensBefore: 45_000, tokensAfter: 2_000 },
-    }));
-    input.contextEngine.compact = compact;
-    const adoptServingContextWindow = vi.fn(() => true);
-    const prepareCompactedTranscriptRetry = vi.fn(async () => {});
-    const recovery: RecoveryParams = {
-      ...input,
-      modelSelection: { ...input.modelSelection, provider },
-      attempt: makeAttemptResult(),
-      promptError: new Error("Context window exceeded: maximum context length is 40960 tokens."),
-      requestModel: {
-        id: "fixture-model",
-        provider,
-        api: "openai-completions",
-        baseUrl,
-        input: ["text"],
-        contextWindow: 200_000,
-      },
-      adoptServingContextWindow,
-      prepareCompactedTranscriptRetry,
-    };
-    await expect(recoverEmbeddedRunOverflow(recovery)).resolves.toEqual({ action: "retry" });
-    await expect(recoverEmbeddedRunOverflow(recovery)).resolves.toMatchObject({
-      action: "surface",
-      kind: "context_overflow",
-      userText: expect.stringContaining("Context overflow: prompt too large for the model."),
-    });
-    expect(adoptServingContextWindow).not.toHaveBeenCalled();
-    expect(compact).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ tokenBudget: 40_960 }),
-    );
-    expect(prepareCompactedTranscriptRetry).toHaveBeenCalledOnce();
-  });
-});
 
 it("rejects a changed active transcript without losing a known compaction", async () => {
   const adoptCompactionTranscript = vi.fn(async () => undefined);
@@ -375,7 +322,6 @@ describe("request body too large (#194854)", () => {
     api: "openai-completions",
     baseUrl: "http://127.0.0.1:1/v1",
     input: ["text", "image"],
-    contextWindow: 200_000,
   };
 
   async function seedViewImage(manager: SessionManager, images: number) {

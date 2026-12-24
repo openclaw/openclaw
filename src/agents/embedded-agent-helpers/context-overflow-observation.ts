@@ -62,14 +62,13 @@ const OBSERVED_OVERFLOW_CONTEXT_PATTERNS = [
   /longer than the model'?s context length\s+\(([\d,]+)\s+tokens?\)/i,
   /longer than the maximum model length of\s+([\d,]+)/i,
   /exceeds the max_model_len\s+([\d,]+)/i,
-  /`?inputs`? tokens \+ `?max_new_tokens`? must be <=\s*([\d,]+)/i,
   /"n_ctx"\s*:\s*(\d+)\s*[,}]/i,
 ];
 
-// vLLM's "at least" count is only a lower bound.
+// Newer vLLM reports "at least N input tokens". That is a lower bound, not a count.
 const OBSERVED_OVERFLOW_INPUT_PATTERNS = [
   /([\d,]+)\s+tokens from the input messages/i,
-  /given:\s*([\d,]+)\s+`?inputs`? tokens/i,
+  /input \(([\d,]+)\s+tokens?\) is longer than/i,
   /\(([\d,]+) in the messages,\s*[\d,]+ in the completion\)/i,
 ];
 

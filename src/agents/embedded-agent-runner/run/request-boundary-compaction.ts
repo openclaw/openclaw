@@ -1,5 +1,4 @@
 import { hasMutableModelPayloadHook } from "@openclaw/ai/internal/model-request-body";
-import { measuredRequestPressure } from "@openclaw/ai/internal/openai";
 import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
@@ -14,7 +13,6 @@ import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-
 import {
   deferBoundaryMaintenanceOnce,
   isEngineCompactionDeclined,
-  takeBoundaryOutputQuotaRetry,
 } from "../../context-pressure.js";
 import {
   isIdleSummaryDisabled,
@@ -111,14 +109,6 @@ export function createEngineRequestedCompactionBoundary(params: {
   };
 }
 
-export function applyOutputQuotaRetry(runId: string | undefined, context: Context): boolean {
-  const retry = takeBoundaryOutputQuotaRetry(runId);
-  if (retry?.inputTokens !== undefined) {
-    measuredRequestPressure.set(retry.route, context, retry.inputTokens);
-  }
-  return retry !== undefined;
-}
-
 export function createRequestBoundaryCompaction(params: {
   session: AgentSession;
   contextTokenBudget: number;
@@ -180,7 +170,6 @@ export function createRequestBoundaryCompaction(params: {
     projectedPressure,
     assembledView,
   ) => {
-    const outputQuotaRetry = applyOutputQuotaRetry(params.runId, context);
     if (engineBoundary && params.engineRequest?.owner.info.ownsCompaction) {
       return engineBoundary(
         streamFn,
@@ -477,11 +466,7 @@ export function createRequestBoundaryCompaction(params: {
       outgoing.pressureSource === "provider_context_usage" ? 0 : additionalInputTokens;
     const promptTokens = outgoing.estimatedPromptTokens + unmeasuredInput;
     const overWindow = promptTokens > window;
-    if (
-      !historyGuard.shouldCompact &&
-      !overWindow &&
-      (outputQuotaRetry || conservativeInputTokens < softTriggerTokens)
-    ) {
+    if (!historyGuard.shouldCompact && !overWindow && conservativeInputTokens < softTriggerTokens) {
       return undefined;
     }
     const afterToolResult =

@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/cjk-chars";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { getAiTransportHost } from "../host.js";
 import { convertMessages } from "../openai-completions-messages.js";
 import { measuredRequestPressure, type OpenAICompletionsOptions } from "../provider-options.js";
 import {
@@ -54,7 +55,6 @@ import {
   detectOpenAICompletionsCompat,
   isKnownOpenAIEndpoint,
   isNativeOpenAIEndpoint,
-  resolveCompletionsRequestWindow,
   type ResolvedOpenAICompletionsCompat,
 } from "./openai-completions-compat.js";
 import {
@@ -321,8 +321,36 @@ function resolveProxyContextBudget(
   if (!detection?.capabilities.usesExplicitProxyLikeEndpoint) {
     return undefined;
   }
-  const window = resolveCompletionsRequestWindow(model);
+  const window =
+    asPositiveFiniteNumber(model.contextTokens) ?? asPositiveFiniteNumber(model.contextWindow);
   return window === undefined ? undefined : { window, usable: Math.max(0, window - 1) };
+}
+
+/** Returns a smaller output cap that fits the limit in a server's context rejection. */
+export function resolveRejectedOutputCap(
+  model: OpenAIModeModel,
+  payload: CompletionsRequest,
+  errorMessage: string,
+): number | undefined {
+  const budget = resolveProxyContextBudget(model, detectOpenAICompletionsCompat(model));
+  const rejection = budget && getAiTransportHost().observeContextRejection?.(model, errorMessage);
+  const current = payload[getCompat(model).maxTokensField];
+  if (!budget || !rejection || typeof current !== "number") {
+    return undefined;
+  }
+  const { contextWindow, inputTokens } = rejection;
+  const available =
+    Math.min(budget.usable, contextWindow - 1) -
+    (inputTokens ?? estimateOpenAICompletionsInputTokens(payload));
+  const hasTools = Boolean(payload.tools?.length && payload.tool_choice !== "none");
+  const minimum = minimumCompletionsOutput(model.maxTokens, hasTools);
+  if (available < minimum) {
+    return undefined;
+  }
+  // The estimate can be too low, and there is no server count to check it against.
+  const estimatedCap = Math.floor(Math.min(available, current) / 2);
+  const cap = inputTokens ? available : Math.max(minimum, estimatedCap);
+  return cap < current ? cap : undefined;
 }
 
 function resolveRequestFormat(
