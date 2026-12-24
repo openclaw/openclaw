@@ -36,8 +36,11 @@ function usageWindow(cacheStatus: Record<string, unknown>) {
   };
 }
 
+type GatewayEventStub = { event: string; payload?: unknown };
+
 function makeClient(on30d: (windowRead: number) => unknown) {
   let windowReads = 0;
+  const listeners = new Set<(event: GatewayEventStub) => void>();
   const request = vi.fn(async (method: string, params?: { range?: string }) => {
     if (method !== "sessions.usage") {
       throw new Error(`unexpected method: ${method}`);
@@ -48,7 +51,37 @@ function makeClient(on30d: (windowRead: number) => unknown) {
     windowReads += 1;
     return on30d(windowReads);
   });
-  return { client: { request } as unknown as GatewayBrowserClient, request };
+  const addEventListener = (listener: (event: GatewayEventStub) => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+  const dispatch = (event: GatewayEventStub) => {
+    for (const listener of listeners) {
+      listener(event);
+    }
+  };
+  const client = { request, addEventListener };
+  return {
+    client: client as unknown as GatewayBrowserClient,
+    request,
+    dispatch,
+    listeners,
+  };
+}
+
+function usagePublication(agentId: string, usageUpdatedAt: number): GatewayEventStub {
+  return {
+    event: "chat.metadata.changed",
+    payload: {
+      agentId,
+      usageUpdatedAt,
+      modelCatalogChanged: false,
+      authChanged: false,
+      commandsChanged: false,
+    },
+  };
 }
 
 function cardHost(messageId: string): ChatCommandHost {
@@ -71,10 +104,10 @@ function refreshedCard(messageId: string): Record<string, unknown> | undefined {
   return messages?.find((message) => readSessionMessageIdentity(message)?.id === messageId);
 }
 
-async function runRefresh(options: Omit<Parameters<typeof runUsageCostCardRefresh>[0], "host">) {
-  const pending = runUsageCostCardRefresh({ host: cardHost(options.cardMessageId), ...options });
-  await vi.runAllTimersAsync();
-  await pending;
+function windowReadCount(request: ReturnType<typeof makeClient>["request"]): number {
+  return request.mock.calls.filter(
+    ([, params]) => (params as { range?: string } | undefined)?.range === "30d",
+  ).length;
 }
 
 describe("runUsageCostCardRefresh", () => {
@@ -87,69 +120,152 @@ describe("runUsageCostCardRefresh", () => {
     vi.useRealTimers();
   });
 
-  it("swaps in the fresh card and stops after a single converging read", async () => {
-    const { client, request } = makeClient(() => usageWindow(freshCacheStatus));
-    await runRefresh({
+  it("swaps in the fresh card when the agent-scoped usage publication advances", async () => {
+    const { client, request, dispatch } = makeClient(() => usageWindow(freshCacheStatus));
+    const pending = runUsageCostCardRefresh({
+      host: cardHost("card-1"),
       client,
       sessionKey: "agent:main:main",
-      agentId: undefined,
+      agentId: "main",
       cardMessageId: "card-1",
       isCurrent: () => true,
     });
+    dispatch(usagePublication("main", 1));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pending;
     expect(publishChatSessionProjectionMessages).toHaveBeenCalledTimes(1);
     expect(refreshedCard("card-1")?.content).toContain(formatCost(0.05));
-    const windowReads = request.mock.calls.filter(
-      ([, params]) => (params as { range?: string } | undefined)?.range === "30d",
-    );
-    expect(windowReads).toHaveLength(1);
+    expect(windowReadCount(request)).toBe(1);
   });
 
-  it("keeps waiting through a partial read and converges on the next window", async () => {
-    const { client, request } = makeClient((windowRead) =>
+  it("keeps waiting through a partial read and converges on the next publication", async () => {
+    const { client, request, dispatch } = makeClient((windowRead) =>
       usageWindow(windowRead === 1 ? partialCacheStatus : freshCacheStatus),
     );
-    await runRefresh({
+    const pending = runUsageCostCardRefresh({
+      host: cardHost("card-1"),
       client,
       sessionKey: "agent:main:main",
-      agentId: undefined,
+      agentId: "main",
       cardMessageId: "card-1",
       isCurrent: () => true,
     });
+    dispatch(usagePublication("main", 1));
+    await vi.advanceTimersByTimeAsync(1_000);
+    dispatch(usagePublication("main", 2));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pending;
     expect(publishChatSessionProjectionMessages).toHaveBeenCalledTimes(1);
     expect(refreshedCard("card-1")?.content).toContain(formatCost(0.05));
     expect(refreshedCard("card-1")?.content).not.toContain(
       t("chat.commandResults.usage.costCacheNote", { status: "partial" }),
     );
-    const windowReads = request.mock.calls.filter(
-      ([, params]) => (params as { range?: string } | undefined)?.range === "30d",
-    );
-    expect(windowReads).toHaveLength(2);
+    expect(windowReadCount(request)).toBe(2);
   });
 
   it("leaves the partial card untouched when a refresh read fails", async () => {
-    const { client } = makeClient(() => {
+    const { client, request, dispatch } = makeClient(() => {
       throw new Error("overview read timed out");
     });
-    await runRefresh({
+    const pending = runUsageCostCardRefresh({
+      host: cardHost("card-1"),
       client,
       sessionKey: "agent:main:main",
-      agentId: undefined,
+      agentId: "main",
       cardMessageId: "card-1",
       isCurrent: () => true,
     });
+    dispatch(usagePublication("main", 1));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pending;
     expect(publishChatSessionProjectionMessages).not.toHaveBeenCalled();
+    expect(windowReadCount(request)).toBe(1);
   });
 
   it("does not read or swap when the command is no longer current", async () => {
-    const { client, request } = makeClient(() => usageWindow(freshCacheStatus));
-    await runRefresh({
+    const { client, request, dispatch, listeners } = makeClient(() =>
+      usageWindow(freshCacheStatus),
+    );
+    const pending = runUsageCostCardRefresh({
+      host: cardHost("card-1"),
       client,
       sessionKey: "agent:main:main",
-      agentId: undefined,
+      agentId: "main",
       cardMessageId: "card-1",
       isCurrent: () => false,
     });
+    dispatch(usagePublication("main", 1));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pending;
     expect(publishChatSessionProjectionMessages).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(0);
+  });
+
+  it("ignores usage publications for other agents", async () => {
+    const { client, request, dispatch } = makeClient(() => usageWindow(freshCacheStatus));
+    const pending = runUsageCostCardRefresh({
+      host: cardHost("card-1"),
+      client,
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      cardMessageId: "card-1",
+      isCurrent: () => true,
+    });
+    dispatch(usagePublication("proof-other", 1));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(request).not.toHaveBeenCalled();
+    dispatch(usagePublication("main", 2));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pending;
+    expect(windowReadCount(request)).toBe(1);
+    expect(publishChatSessionProjectionMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores duplicate and stale usage publications", async () => {
+    const { client, request, dispatch } = makeClient((windowRead) =>
+      usageWindow(windowRead === 1 ? partialCacheStatus : freshCacheStatus),
+    );
+    const pending = runUsageCostCardRefresh({
+      host: cardHost("card-1"),
+      client,
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      cardMessageId: "card-1",
+      isCurrent: () => true,
+    });
+    dispatch(usagePublication("main", 5));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(windowReadCount(request)).toBe(1);
+    dispatch(usagePublication("main", 5));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(windowReadCount(request)).toBe(1);
+    dispatch(usagePublication("main", 6));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pending;
+    expect(windowReadCount(request)).toBe(2);
+    expect(publishChatSessionProjectionMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up at the bounded deadline without reading", async () => {
+    const { client, request, dispatch, listeners } = makeClient(() =>
+      usageWindow(freshCacheStatus),
+    );
+    const pending = runUsageCostCardRefresh({
+      host: cardHost("card-1"),
+      client,
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      cardMessageId: "card-1",
+      isCurrent: () => true,
+    });
+    await vi.advanceTimersByTimeAsync(16_000);
+    await pending;
+    expect(request).not.toHaveBeenCalled();
+    expect(publishChatSessionProjectionMessages).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(0);
+    dispatch(usagePublication("main", 1));
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(request).not.toHaveBeenCalled();
   });
 });

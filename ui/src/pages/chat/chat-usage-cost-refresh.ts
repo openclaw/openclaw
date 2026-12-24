@@ -1,11 +1,11 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { refreshUsageCostCard } from "./chat-command-executor.ts";
 import type { ChatCommandHost } from "./chat-commands.ts";
 import { publishChatSessionProjectionMessages } from "./history-merge.ts";
 
-const USAGE_COST_REFRESH_POLL_MS = 250;
-const USAGE_COST_REFRESH_WAIT_MS = [5_000, 10_000] as const;
+const USAGE_COST_REFRESH_BUDGET_MS = 15_000;
 
 export type UsageCostRefreshOptions = {
   host: ChatCommandHost;
@@ -21,38 +21,71 @@ export function runUsageCostCardRefresh(options: UsageCostRefreshOptions): Promi
 }
 
 async function refreshUsageCostCardInBackground(options: UsageCostRefreshOptions): Promise<void> {
-  for (const waitMs of USAGE_COST_REFRESH_WAIT_MS) {
-    if (!(await waitForUsageCostRefresh(options.isCurrent, waitMs))) {
+  const deadline = Date.now() + USAGE_COST_REFRESH_BUDGET_MS;
+  let lastUsageUpdatedAt = 0;
+  let publicationPending = false;
+  let notifyPublication: (() => void) | undefined;
+  const unsubscribe = options.client.addEventListener((event) => {
+    if (event.event !== "chat.metadata.changed") {
       return;
     }
-    let refreshed;
-    try {
-      refreshed = await refreshUsageCostCard(options.client, options.sessionKey, options.agentId);
-    } catch {
+    const publication = asOptionalRecord(event.payload);
+    const publishedAgentId = publication?.agentId;
+    const usageUpdatedAt = publication?.usageUpdatedAt;
+    if (typeof publishedAgentId !== "string" || typeof usageUpdatedAt !== "number") {
       return;
     }
-    if (!options.isCurrent()) {
+    if (options.agentId !== undefined && publishedAgentId !== options.agentId) {
       return;
     }
-    if (!refreshed.fresh) {
-      continue;
+    if (usageUpdatedAt <= lastUsageUpdatedAt) {
+      return;
     }
-    replaceUsageCostCardMessage(options.host, options.cardMessageId, refreshed.content);
-    return;
+    lastUsageUpdatedAt = usageUpdatedAt;
+    publicationPending = true;
+    const notify = notifyPublication;
+    notifyPublication = undefined;
+    notify?.();
+  });
+  try {
+    for (;;) {
+      if (!options.isCurrent() || deadline - Date.now() <= 0) {
+        return;
+      }
+      if (!publicationPending) {
+        const woken = await new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => {
+            notifyPublication = undefined;
+            resolve(false);
+          }, deadline - Date.now());
+          notifyPublication = () => {
+            clearTimeout(timer);
+            resolve(true);
+          };
+        });
+        if (!woken) {
+          return;
+        }
+      }
+      publicationPending = false;
+      let refreshed;
+      try {
+        refreshed = await refreshUsageCostCard(options.client, options.sessionKey, options.agentId);
+      } catch {
+        return;
+      }
+      if (!options.isCurrent()) {
+        return;
+      }
+      if (!refreshed.fresh) {
+        continue;
+      }
+      replaceUsageCostCardMessage(options.host, options.cardMessageId, refreshed.content);
+      return;
+    }
+  } finally {
+    unsubscribe();
   }
-}
-
-async function waitForUsageCostRefresh(isCurrent: () => boolean, waitMs: number): Promise<boolean> {
-  const deadline = Date.now() + waitMs;
-  while (Date.now() < deadline) {
-    if (!isCurrent()) {
-      return false;
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, Math.min(USAGE_COST_REFRESH_POLL_MS, deadline - Date.now()));
-    });
-  }
-  return isCurrent();
 }
 
 function replaceUsageCostCardMessage(

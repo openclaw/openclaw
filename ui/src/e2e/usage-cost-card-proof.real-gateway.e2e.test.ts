@@ -572,6 +572,7 @@ suite.define(() => {
     { timeout: 240_000 },
     async () => {
       const sessionKey = "agent:main:usage-disconnect-proof";
+      let pushPublication: ((payload: Record<string, unknown>) => void) | null = null;
       await getClient().request("sessions.create", {
         key: sessionKey,
         agentId: "main",
@@ -608,6 +609,11 @@ suite.define(() => {
               (ws) => {
                 routedSockets.push(ws);
                 const server = ws.connectToServer();
+                pushPublication = (payload) => {
+                  server.send(
+                    JSON.stringify({ type: "event", event: "chat.metadata.changed", payload }),
+                  );
+                };
                 const requests = new Map<
                   string,
                   { method: string; params: Record<string, unknown> }
@@ -674,6 +680,8 @@ suite.define(() => {
               })
               .toBe(true);
             note("first (partial) card published");
+            pushPublication?.({ agentId: "main", usageUpdatedAt: Date.now() });
+            note("agent-scoped usage publication sent to drive the refresh read");
             await expect.poll(() => held.length, { timeout: 45_000, interval: 250 }).toBe(1);
             note("refresh read in flight and held; disconnecting the gateway socket now");
 
@@ -746,6 +754,7 @@ suite.define(() => {
     async () => {
       const sessionKeyA = "agent:main:usage-switch-proof";
       const sessionKeyB = "agent:main:thread-b-probe";
+      let pushPublication: ((payload: Record<string, unknown>) => void) | null = null;
       await getClient().request("sessions.create", {
         key: sessionKeyA,
         agentId: "main",
@@ -785,6 +794,11 @@ suite.define(() => {
               (url) => String(url.port) === String(instance.port),
               (ws) => {
                 const server = ws.connectToServer();
+                pushPublication = (payload) => {
+                  server.send(
+                    JSON.stringify({ type: "event", event: "chat.metadata.changed", payload }),
+                  );
+                };
                 const requests = new Map<
                   string,
                   { method: string; params: Record<string, unknown> }
@@ -851,6 +865,8 @@ suite.define(() => {
               })
               .toBe(true);
             note("partial card published on thread A");
+            pushPublication?.({ agentId: "main", usageUpdatedAt: Date.now() });
+            note("agent-scoped usage publication sent to drive the refresh read");
             await expect.poll(() => held.length, { timeout: 45_000, interval: 250 }).toBe(1);
             note("refresh read held; switching to thread B");
 
