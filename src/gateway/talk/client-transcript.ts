@@ -1,7 +1,6 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { findSavedAssistantTranscriptReply } from "../../config/sessions/transcript-consult-reply.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import {
   extractAssistantPhaseText,
   omitAssistantFallbackText,
@@ -27,22 +26,12 @@ export async function findTalkConsultReply(
     maxMessages: 32,
     maxBytes: 256 * 1024,
   });
-  for (const message of messages.toReversed()) {
-    if (readSessionTranscriptRunId(message) !== runId) {
-      continue;
-    }
-    // End Talk removes the live caption. Only a reply Chat can show may replace it.
+  // End Talk removes the live caption. Only a reply Chat can show may replace it.
+  return findSavedAssistantTranscriptReply(messages, runId, (message) => {
     const displayed = projectChatDisplayMessage(message);
-    if (displayed?.role !== "assistant") {
-      continue;
-    }
-    const id = asOptionalRecord(displayed["__openclaw"])?.id;
     const text = extractAssistantPhaseText(omitAssistantFallbackText(displayed));
-    if (typeof id === "string" && id && text && stripAssistantInternalScaffolding(text).trim()) {
-      return { id, text };
-    }
-  }
-  return undefined;
+    return text && stripAssistantInternalScaffolding(text).trim() ? text : undefined;
+  });
 }
 
 export async function appendTalkClientTranscript(
