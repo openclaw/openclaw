@@ -1844,19 +1844,23 @@ it("waits for admitted container usage before retiring the generation", async ()
   expect(legacyExists).toBe(false);
 });
 
-it("retains recovered Podman work if the native container store changes", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
-  await registerLegacy("shared", "podman");
-  vi.mocked(retainSharedWorkspaceRuntime).mockImplementationOnce(async (params) => {
-    await retainLegacyRuntime(params);
-    throw new Error("interrupted after runtime retention");
-  });
-  await expect(confirmRecreation()).rejects.toThrow("interrupted after runtime retention");
-  podmanStore = "/different/store";
-  await expect(prepare()).rejects.toThrow("container store changed");
-  expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("recovered");
-});
+it.each(["docker", "podman"] as const)(
+  "retains recovered Podman work if the native store changes with %s configured",
+  async (backend) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    config.agents!.defaults!.sandbox!.backend = backend;
+    await registerLegacy("shared", "podman");
+    vi.mocked(retainSharedWorkspaceRuntime).mockImplementationOnce(async (params) => {
+      await retainLegacyRuntime(params);
+      throw new Error("interrupted after runtime retention");
+    });
+    await expect(confirmRecreation()).rejects.toThrow("interrupted after runtime retention");
+    podmanStore = "/different/store";
+    await expect(prepare()).rejects.toThrow("container store changed");
+    expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("recovered");
+  },
+);
 
 it("retains an incomplete recovery and retries only that exact generation", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
@@ -2050,7 +2054,7 @@ it.each(["docker", "podman"] as const)(
     );
     expect(
       vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "info"),
-    ).toHaveLength(1);
+    ).toHaveLength(backend === "podman" ? 0 : 1);
   },
 );
 
@@ -2121,6 +2125,9 @@ it.each(["docker", "podman"] as const)(
     );
     expect(
       vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "inspect"),
+    ).toHaveLength(2);
+    expect(
+      vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "info"),
     ).toHaveLength(2);
     exposeRoot = true;
     await expect(prepare()).rejects.toThrow("belongs to another or unfinished state owner");

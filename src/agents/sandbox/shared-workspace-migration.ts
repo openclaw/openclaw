@@ -450,7 +450,16 @@ export async function assertLegacySharedWorkspaceRetired(
     const key = backend === "docker" ? target.key : engineKey(engine);
     let selected = engines.get(key);
     if (!selected) {
-      const store = await inventory.engineStore(engine, target, params.signal);
+      const canSkipPodmanStore =
+        backend === "podman" &&
+        configured &&
+        pending.length === 0 &&
+        retained.length === 0 &&
+        registered.every(({ entry }) => entry.workspaceLayoutVersion === 1) &&
+        (await inventory.list(engine, probeSignal())).every(({ cutover }) => cutover);
+      const store = canSkipPodmanStore
+        ? undefined
+        : await inventory.engineStore(engine, target, params.signal);
       selected = { engine, target, store, configured, owners: new Map() };
       engines.set(key, selected);
     } else if (JSON.stringify(selected.target) !== JSON.stringify(target)) {
