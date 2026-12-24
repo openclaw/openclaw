@@ -154,16 +154,26 @@ export function hasDaemonRuntimePinMigrationWork(env: NodeJS.ProcessEnv): boolea
   return !daemonRuntimePinMigrationComplete(env, resolveOpenClawStateSqlitePath(env));
 }
 
-function formatDaemonRuntimePinReadFailure(error: unknown, env: NodeJS.ProcessEnv): string {
-  if (!isSqliteCorruptionError(error)) {
-    return `Failed migrating daemon runtime pins: ${String(error)}`;
-  }
-  return `control/services.sqlite is damaged (${formatErrorMessage(error)}). Stop the Gateway, move that file and any -wal, -shm, or -journal files to another folder, then run "${formatCliCommand("openclaw doctor --fix", env)}". To keep the saved Gateway service settings, put a verified backup of the file in its place first. Otherwise Doctor creates a new database, and you must repeat any "gateway install --runtime" or macOS "gateway stop --disable" choice. The damaged file was left unchanged: ${resolveDaemonRuntimePinStorePath(env)}`;
+function formatDamagedDaemonRuntimePinStore(error: unknown, env: NodeJS.ProcessEnv): string {
+  const retry = `"${formatCliCommand("openclaw doctor --fix", env)}"`;
+  return [
+    `control/services.sqlite is damaged. Stop the Gateway, restore it from a verified backup, then run ${retry}.`,
+    'It holds the runtime choices for Gateway and node services, and the record that keeps a Gateway off after a macOS "gateway stop --disable".',
+    "Without a backup, continue only if this profile has no Gateway or node service installed: move the file and any -wal, -shm, or -journal files to another folder, then run the same command to create a new database.",
+    `The damaged file was left unchanged (${formatErrorMessage(error)}): ${resolveDaemonRuntimePinStorePath(env)}`,
+  ].join(" ");
 }
 
 export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<MigrationMessages> {
-  if (await completeUnshippedDaemonRuntimePinMigrationAsync(env)) {
-    return { changes: [], warnings: [] };
+  try {
+    if (await completeUnshippedDaemonRuntimePinMigrationAsync(env)) {
+      return { changes: [], warnings: [] };
+    }
+  } catch (error) {
+    if (!isSqliteCorruptionError(error)) {
+      throw error;
+    }
+    return { changes: [], warnings: [formatDamagedDaemonRuntimePinStore(error, env)] };
   }
   const sourceState = resolveOpenClawStateSqlitePath(env);
   const migrationComplete = (stateEnv: NodeJS.ProcessEnv) =>
@@ -173,7 +183,14 @@ export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<
       return { changes: [], warnings: [] };
     }
   } catch (error) {
-    return { changes: [], warnings: [formatDaemonRuntimePinReadFailure(error, env)] };
+    return {
+      changes: [],
+      warnings: [
+        isSqliteCorruptionError(error)
+          ? formatDamagedDaemonRuntimePinStore(error, env)
+          : `Failed migrating daemon runtime pins: ${String(error)}`,
+      ],
+    };
   }
   return await withLegacyMigrationStateLock({
     env,

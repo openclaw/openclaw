@@ -29,10 +29,10 @@ If Doctor reports that `control/services.sqlite` is damaged:
 
 1. Stop the Gateway.
 2. Move the file and any `services.sqlite-wal`, `-shm`, or `-journal` files to another folder. Keep them until the repair is done.
-3. If you have a [verified backup](/cli/backup#restore-a-full-archive) of the file, put it in the same place.
+3. Put a [verified backup](/cli/backup#restore-a-full-archive) of the file in the same place.
 4. Run `openclaw doctor --fix`.
 
-Without a backup, Doctor creates a new database. If you chose a runtime with `gateway install --runtime`, or turned the Gateway off on macOS with `gateway stop --disable`, run that command again.
+Skip step 3 only if this profile has no Gateway or node service installed. Doctor then creates a new database. The file holds the runtime choices for Gateway and node services, and the record that keeps a Gateway off after `gateway stop --disable` on macOS. Without that record, Doctor can start a Gateway that you turned off.
 
 ### Retired Tasks and TaskFlow rows
 

@@ -140,7 +140,8 @@ describe("runtime pin migration before service resume", () => {
   ])("names a recovery that unblocks Doctor for $damage", async ({ corrupt }) => {
     await withOpenClawTestState({ label: "runtime-pin-corrupt" }, async (state) => {
       vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(state.stateDir);
-      const { env } = state;
+      const profile = "p".repeat(64);
+      const env = { ...state.env, OPENCLAW_PROFILE: profile };
       withDaemonRuntimePinStore(env, true, () => undefined);
       const storePath = resolveDaemonRuntimePinStorePath(env);
       const damaged = corrupt(fs.readFileSync(storePath));
@@ -162,7 +163,11 @@ describe("runtime pin migration before service resume", () => {
         env,
       );
       expect(fact?.message).toContain("control/services.sqlite is damaged");
-      expect(fact?.message).toContain("move that file and any -wal, -shm, or -journal files");
+      expect(fact?.message).toContain("restore it from a verified backup");
+      expect(fact?.message).toContain(`"openclaw --profile ${profile} doctor --fix"`);
+      expect(refused.warnings[0]).toContain(
+        "only if this profile has no Gateway or node service installed",
+      );
       expect(fs.readFileSync(storePath)).toEqual(damaged);
 
       fs.renameSync(storePath, path.join(state.root, "services.sqlite"));

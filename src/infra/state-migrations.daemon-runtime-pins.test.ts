@@ -301,6 +301,27 @@ describe("daemon runtime pin owner migration", () => {
     expect(fs.existsSync(resolveOpenClawStateSqlitePath(env))).toBe(false);
   });
 
+  it("names the recovery for a damaged local store when shared state uses PostgreSQL", async () => {
+    initializeFreshDaemonRuntimePinMigration(env);
+    const storePath = resolveDaemonRuntimePinStorePath(env);
+    fs.truncateSync(storePath, 100);
+    const damaged = fs.readFileSync(storePath);
+
+    const result = await withDatabaseEngineSelection(
+      {
+        effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+        postgres: { connection: "postgres://unused", schemaPrefix: "pin_damaged" },
+      },
+      () => migrateDaemonRuntimePins(env),
+    );
+
+    expect(result.changes).toEqual([]);
+    expect(result.warnings).toEqual([
+      expect.stringContaining("control/services.sqlite is damaged. Stop the Gateway"),
+    ]);
+    expect(fs.readFileSync(storePath)).toEqual(damaged);
+  });
+
   it("completes pre-pin released schemas without changing shared state", () => {
     const sourceState = resolveOpenClawStateSqlitePath(env);
     const original = gunzipSync(
