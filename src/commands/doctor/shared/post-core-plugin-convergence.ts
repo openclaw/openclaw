@@ -1,13 +1,6 @@
-import fs from "node:fs";
 import path from "node:path";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { readConfigFileSnapshotForWrite } from "../../../config/config.js";
-import { captureConfigRootWriteTarget } from "../../../config/io.write-safety.js";
-import {
-  configRepairMountRefusal,
-  resolveConfigIncludeWriteBoundary,
-} from "../../../config/mutate.js";
-import { resolveIsConfigReadOnly } from "../../../config/paths.js";
 import { applyPluginAutoEnable } from "../../../config/plugin-auto-enable.js";
 import { ensurePluginAllowlisted } from "../../../config/plugins-allowlist.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -27,6 +20,7 @@ import { listManagedPluginNpmRootsForInstallRecords } from "../../../plugins/ins
 import { artifactKey } from "../../../plugins/installs.js";
 import { resolvePluginManifestInstallOwner } from "../../../plugins/manifest-install-owner.js";
 import { loadPluginManifestRegistryCore } from "../../../plugins/manifest-registry.js";
+import type { PluginManifestRecord } from "../../../plugins/manifest-registry.types.js";
 import {
   runPluginPayloadSmokeCheck,
   type PluginPayloadSmokeFailure,
@@ -59,6 +53,12 @@ type PostCoreConvergenceWarning = {
 type PostCoreConvergenceResult = {
   config: OpenClawConfig;
   configChanges: string[];
+  autoEnablement?: {
+    config: OpenClawConfig;
+    configChanges: string[];
+    pluginIds: string[];
+    recheck: (current: OpenClawConfig) => boolean;
+  };
   installedPluginIdRecovery: InstalledPluginIdRecovery;
   changes: string[];
   notices?: PostCoreConvergenceWarning[];
@@ -96,46 +96,6 @@ function formatPeerLinkPackageReadWarning(failure: { error: unknown }): PostCore
   return convergenceNotice(message, [REPAIR_GUIDANCE]);
 }
 
-async function canSavePluginEnablement(
-  id: string,
-  env: NodeJS.ProcessEnv,
-  needsEnablement: (config: OpenClawConfig, id: string) => boolean,
-): Promise<boolean> {
-  if (resolveIsConfigReadOnly(env)) {
-    return false;
-  }
-  try {
-    const { snapshot, writeOptions } = await readConfigFileSnapshotForWrite({
-      skipPluginValidation: true,
-      observe: false,
-    });
-    const boundary = resolveConfigIncludeWriteBoundary({
-      snapshot,
-      nextConfig: enablePluginInConfig(snapshot.sourceConfig, id, { updateChannelConfig: false })
-        .config,
-    });
-    const includeTarget = boundary
-      ? writeOptions.includeFileTargetsForWrite?.[boundary.includePath]
-      : undefined;
-    if (
-      !snapshot.valid ||
-      !needsEnablement(snapshot.sourceConfig, id) ||
-      (snapshot.includedPaths?.length && !includeTarget) ||
-      configRepairMountRefusal(snapshot.path, includeTarget)
-    ) {
-      return false;
-    }
-    captureConfigRootWriteTarget(snapshot.path, fs);
-    for (const file of [snapshot.path, ...(includeTarget ? [includeTarget] : [])]) {
-      await fs.promises.access(file, fs.constants.W_OK);
-      await fs.promises.access(path.dirname(file), fs.constants.W_OK);
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export async function runPostCorePluginConvergence(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -144,6 +104,7 @@ export async function runPostCorePluginConvergence(params: {
   workTimeoutMs?: number | null;
   baselineInstallRecords?: Record<string, PluginInstallRecord>;
   configPersistence?: "caller";
+  autoEnableChannelPlugins?: boolean;
   onCapabilityConsent?: PluginCapabilityConsentHandler;
   beforePersistentEffect?: () => void;
 }): Promise<PostCoreConvergenceResult> {
@@ -322,6 +283,7 @@ async function runPostCorePluginConvergenceWithLease(
   const newPluginIds = (repair.repairedPluginIds ?? []).filter(
     (pluginId) => convergenceBaseline && !Object.hasOwn(convergenceBaseline, pluginId),
   );
+  let autoEnablement: PostCoreConvergenceResult["autoEnablement"];
   if (params.configPersistence === "caller" && newPluginIds.length > 0) {
     const manifestRegistry = loadPluginManifestRegistryCore({
       config,
@@ -333,11 +295,16 @@ async function runPostCorePluginConvergenceWithLease(
       config,
       applyPluginAutoEnable({ config, env, manifestRegistry }).config,
     ];
-    const needsEnablement = (current: OpenClawConfig, id: string) =>
+    const canEnable = (current: OpenClawConfig, manifest: PluginManifestRecord) =>
+      resolvePluginConfigEnablement({ config: current, pluginId: manifest.id, manifest }).mode ===
+        "ready" &&
       scanConfiguredChannelPluginBlockers(current, env, current, {
         manifestRecords: manifestRegistry.plugins,
         ambientEnvTriggers: "suppress",
-      }).some((hit) => hit.pluginId === id && hit.reason === "missing explicit enablement");
+      }).some(
+        (hit) => hit.pluginId === manifest.id && hit.reason === "missing explicit enablement",
+      );
+    const enableCandidates: PluginManifestRecord[] = [];
     for (const manifest of manifestRegistry.plugins) {
       const { id, origin, channels: channelIds } = manifest;
       if (!newPluginIds.includes(resolvePluginManifestInstallOwner(manifest) ?? id)) {
@@ -363,14 +330,35 @@ async function runPostCorePluginConvergenceWithLease(
           ),
         );
       } else if (
-        mode === "ready" &&
+        params.autoEnableChannelPlugins &&
         manifest.trustedOfficialInstall === true &&
-        needsEnablement(config, id) &&
-        (await canSavePluginEnablement(id, env, needsEnablement))
+        manifest.packageName?.startsWith("@openclaw/")
       ) {
-        config = enablePluginInConfig(config, id, { updateChannelConfig: false }).config;
+        enableCandidates.push(manifest);
+      }
+    }
+    const configBeforeEnablement = config;
+    const configChangesBeforeEnablement = [...configChanges];
+    const enabledManifests: PluginManifestRecord[] = [];
+    for (const manifest of enableCandidates) {
+      const { id } = manifest;
+      if (!canEnable(config, manifest)) {
+        continue;
+      }
+      const enabled = enablePluginInConfig(config, id, { updateChannelConfig: false });
+      if (enabled.enabled) {
+        config = enabled.config;
+        enabledManifests.push(manifest);
         configChanges.push(`Enabled plugin "${id}" for its configured channel.`);
       }
+    }
+    if (enabledManifests.length > 0) {
+      autoEnablement = {
+        config: configBeforeEnablement,
+        configChanges: configChangesBeforeEnablement,
+        pluginIds: enabledManifests.map((manifest) => manifest.id),
+        recheck: (current) => enabledManifests.every((manifest) => canEnable(current, manifest)),
+      };
     }
   }
   const smokeRecords = filterRecordsToActive({ cfg: config, records, env });
@@ -433,6 +421,7 @@ async function runPostCorePluginConvergenceWithLease(
   return {
     config,
     configChanges,
+    ...(autoEnablement ? { autoEnablement } : {}),
     installedPluginIdRecovery: recovered.recovery,
     changes: [
       ...(staleManagedNpmBundledPluginRepair?.removedPluginIds.map(

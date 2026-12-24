@@ -149,104 +149,123 @@ describe("plugin management service", () => {
     ]);
   });
 
-  it.each(["batch", "cross-owner", "busy", "wait"] as const)(
-    "validates current package owners before targeted reload: %s",
-    async (mode) => {
-      const acceptedSurface = buildPluginCapabilitySummary({
-        manifest: {},
-        origin: "global",
-      }).declared;
-      const record = (id: string) => ({
-        source: "path",
-        installPath: `/tmp/${id}`,
-        acceptedSurface,
-        acceptedSurfaceHash: computeDeclaredSurfaceHash(acceptedSurface),
-      });
-      const first = metadataSnapshot({
-        enabled: true,
-        id: "first",
-        origin: "global",
-        installRecord: record("first"),
-      });
-      const second = metadataSnapshot({
-        enabled: true,
-        id: "second",
-        origin: "global",
-        installRecord: record("second"),
-      });
-      const config = {
-        plugins: { entries: { first: { enabled: true }, second: { enabled: true } } },
-      };
-      mocks.readConfig.mockResolvedValue(configSnapshot(config));
-      mocks.readPersistedRecords.mockReturnValue({
-        ...first.index.installRecords,
-        ...second.index.installRecords,
-      });
-      mocks.metadata.mockReturnValue({
-        ...first,
-        index: {
-          plugins: [...first.index.plugins, ...second.index.plugins],
-          installRecords: { ...first.index.installRecords, ...second.index.installRecords },
-        },
-        plugins: [...first.plugins, ...second.plugins],
-        byPluginId: new Map([...first.byPluginId, ...second.byPluginId]),
-      });
-      const pinned = mode === "batch" || mode === "cross-owner";
-      const application = {
-        operationId: "reload",
-        generation: 4,
-        pluginIds: mode === "busy" ? ["second"] : ["first", "second"],
-      };
-      const applyRuntime = vi.fn<PluginLifecycleRuntimeApply>(async (request) => {
-        request.assertInvokerOwned?.();
-        expect(request.config).toEqual(config);
-        expect(request.pluginIds).toEqual(["first", "second"]);
-        expect(request.reloadGroups).toEqual(mode === "busy" ? [["first"], ["second"]] : undefined);
-        expect(request.expectedSourceDigests).toEqual(
-          pinned
+  it.each([
+    "batch",
+    "cross-owner",
+    "busy",
+    "wait",
+    "install hashes",
+    "empty digests",
+    "install hashes with wait",
+    "mixed hashes",
+  ] as const)("validates current package owners before targeted reload: %s", async (mode) => {
+    const acceptedSurface = buildPluginCapabilitySummary({
+      manifest: {},
+      origin: "global",
+    }).declared;
+    const record = (id: string) => ({
+      source: "path",
+      installPath: `/tmp/${id}`,
+      acceptedSurface,
+      acceptedSurfaceHash: computeDeclaredSurfaceHash(acceptedSurface),
+    });
+    const first = metadataSnapshot({
+      enabled: true,
+      id: "first",
+      origin: "global",
+      installRecord: record("first"),
+    });
+    const second = metadataSnapshot({
+      enabled: true,
+      id: "second",
+      origin: "global",
+      installRecord: record("second"),
+    });
+    const config = {
+      plugins: { entries: { first: { enabled: true }, second: { enabled: true } } },
+    };
+    mocks.readConfig.mockResolvedValue(configSnapshot(config));
+    mocks.readPersistedRecords.mockReturnValue({
+      ...first.index.installRecords,
+      ...second.index.installRecords,
+    });
+    mocks.metadata.mockReturnValue({
+      ...first,
+      index: {
+        plugins: [...first.index.plugins, ...second.index.plugins],
+        installRecords: { ...first.index.installRecords, ...second.index.installRecords },
+      },
+      plugins: [...first.plugins, ...second.plugins],
+      byPluginId: new Map([...first.byPluginId, ...second.byPluginId]),
+    });
+    const pinned = mode === "batch" || mode === "cross-owner";
+    const application = {
+      operationId: "reload",
+      generation: 4,
+      pluginIds: mode === "busy" ? ["second"] : ["first", "second"],
+    };
+    const applyRuntime = vi.fn<PluginLifecycleRuntimeApply>(async (request) => {
+      request.assertInvokerOwned?.();
+      expect(request.config).toEqual(config);
+      expect(request.pluginIds).toEqual(["first", "second"]);
+      expect(request.reloadGroups).toEqual(mode === "busy" ? [["first"], ["second"]] : undefined);
+      expect(request.reuseAppliedInstall).toBe(mode === "install hashes" ? true : undefined);
+      expect(request.expectedSourceDigests).toEqual(
+        pinned
+          ? {
+              first: "a".repeat(64),
+              second: "b".repeat(64),
+            }
+          : undefined,
+      );
+      return application;
+    });
+    const hashed =
+      pinned ||
+      mode === "install hashes" ||
+      mode === "empty digests" ||
+      mode === "install hashes with wait" ||
+      mode === "mixed hashes";
+    const request: PluginsReloadParams = {
+      waitForDrain: mode === "wait" || mode === "install hashes with wait",
+      plugins: [
+        {
+          pluginId: "first",
+          ...(hashed ? { installHash: hashStableJson(first.index.installRecords.first) } : {}),
+          ...(pinned
             ? {
-                first: "a".repeat(64),
-                second: "b".repeat(64),
-              }
-            : undefined,
-        );
-        return application;
-      });
-      const request: PluginsReloadParams = {
-        waitForDrain: mode === "wait",
-        plugins: !pinned
-          ? [{ pluginId: "first" }, { pluginId: "second" }]
-          : [
-              {
-                pluginId: "first",
-                installHash: hashStableJson(first.index.installRecords.first),
                 sourceDigests:
                   mode === "cross-owner" ? { second: "a".repeat(64) } : { first: "a".repeat(64) },
-              },
-              {
-                pluginId: "second",
-                installHash: hashStableJson(second.index.installRecords.second),
-                sourceDigests: { second: "b".repeat(64) },
-              },
-            ],
-      };
-      const pending = reloadManagedPlugin({ ...request, applyRuntime, env: {} });
-      if (mode === "cross-owner") {
-        await expect(pending).rejects.toThrow("different package owner");
-        expect(applyRuntime).not.toHaveBeenCalled();
-      } else {
-        await expect(pending).resolves.toMatchObject({
-          application,
-          pluginIds: application.pluginIds,
-        });
-        if (mode === "busy") {
-          expect((await pending).application.warnings).toEqual([expect.stringContaining("first")]);
-        }
-        expect(applyRuntime).toHaveBeenCalledOnce();
+              }
+            : mode === "empty digests"
+              ? { sourceDigests: {} }
+              : {}),
+        },
+        {
+          pluginId: "second",
+          ...(hashed && mode !== "mixed hashes"
+            ? { installHash: hashStableJson(second.index.installRecords.second) }
+            : {}),
+          ...(pinned ? { sourceDigests: { second: "b".repeat(64) } } : {}),
+        },
+      ],
+    };
+    const pending = reloadManagedPlugin({ ...request, applyRuntime, env: {} });
+    if (mode === "cross-owner") {
+      await expect(pending).rejects.toThrow("different package owner");
+      expect(applyRuntime).not.toHaveBeenCalled();
+    } else {
+      await expect(pending).resolves.toMatchObject({
+        application,
+        pluginIds: application.pluginIds,
+      });
+      if (mode === "busy") {
+        expect((await pending).application.warnings).toEqual([expect.stringContaining("first")]);
       }
-      expect(mocks.replaceConfig).not.toHaveBeenCalled();
-    },
-  );
+      expect(applyRuntime).toHaveBeenCalledOnce();
+    }
+    expect(mocks.replaceConfig).not.toHaveBeenCalled();
+  });
 
   it.each([
     { origin: "config", retainedRecord: false },

@@ -49,10 +49,16 @@ import {
   loadInstalledPluginIndexInstallRecords,
   readPersistedInstalledPluginIndexInstallRecordsAsync,
 } from "../../../plugins/installed-plugin-index-records.js";
+import { loadPluginManifestRegistryCore } from "../../../plugins/manifest-registry.js";
+import {
+  getOfficialExternalPluginCatalogEntryForPackage,
+  resolveOfficialExternalPluginId,
+} from "../../../plugins/official-external-plugin-catalog.js";
 import type { PluginPayloadSmokeFailure } from "../../../plugins/payload-verification.js";
 import { seedInstalledPluginIndex } from "../../../plugins/test-helpers/installed-plugin-index.js";
 import { writeManagedNpmPlugin } from "../../../plugins/test-helpers/managed-npm-plugin.js";
 import { VERSION } from "../../../version.js";
+import { scanConfiguredChannelPluginBlockers } from "./channel-plugin-blockers.js";
 import { runPostCorePluginConvergence } from "./post-core-plugin-convergence.js";
 
 type Records = Record<string, PluginInstallRecord>;
@@ -495,48 +501,69 @@ describe("runPostCorePluginConvergence", () => {
     expect(result.configChanges).toEqual([]);
   });
 
-  async function convergeDiscord(
+  async function convergeChannel(
     cfg: OpenClawConfig,
     options: {
       alreadyInstalled?: boolean;
-      configFile?: "symlink" | "shared include";
+      autoEnable?: boolean;
       env?: NodeJS.ProcessEnv;
       packageName?: string;
-      savedConfig?: OpenClawConfig;
+      pluginId?: string;
+      channelId?: string;
+      assertCatalogTrust?: boolean;
     } = {},
   ) {
     const stateDir = makeTempDir();
     const configPath = path.join(stateDir, "openclaw.json");
-    const sourcePath = options.configFile ? path.join(stateDir, "source.json") : configPath;
-    writeJson(sourcePath, options.savedConfig ?? cfg);
-    if (options.configFile === "symlink") {
-      fs.symlinkSync(sourcePath, configPath);
-    } else if (options.configFile === "shared include") {
-      writeJson(configPath, { $include: ["./source.json"] });
-    }
+    writeJson(configPath, cfg);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
     const packageName = options.packageName ?? "@openclaw/discord";
-    const installPath = writeManagedNpmPlugin({
-      stateDir,
-      packageName,
-      pluginId: "discord",
-      version: "1.0.0",
-    });
+    const pluginId = options.pluginId ?? "discord";
+    const channelId = options.channelId ?? "discord";
+    const version = "1.0.0";
+    const installPath = writeManagedNpmPlugin({ stateDir, packageName, pluginId, version });
     writeJson(path.join(installPath, "openclaw.plugin.json"), {
-      id: "discord",
-      channels: ["discord"],
+      id: pluginId,
+      channels: [channelId],
       configSchema: { type: "object", properties: { mode: { type: "string" } } },
     });
-    const records: Records = { discord: { source: "npm", spec: packageName, installPath } };
-    mockRepairs(records, { repairedPluginIds: ["discord"] });
+    const record: PluginInstallRecord = {
+      source: "npm",
+      spec: `${packageName}@${version}`,
+      version,
+      installPath,
+    };
+    const records = { [pluginId]: record };
+    const env = {
+      OPENCLAW_STATE_DIR: stateDir,
+      ...bundledEnv(tempDirs.make("openclaw-post-core-bundled-")),
+      ...options.env,
+    };
+    if (options.assertCatalogTrust) {
+      const { plugins } = loadPluginManifestRegistryCore({
+        config: cfg,
+        env,
+        installRecords: records,
+      });
+      expect(plugins.find((plugin) => plugin.id === pluginId)).toMatchObject({
+        packageName,
+        trustedOfficialInstall: true,
+      });
+      expect(
+        scanConfiguredChannelPluginBlockers(cfg, env, cfg, {
+          manifestRecords: plugins,
+          ambientEnvTriggers: "suppress",
+        }),
+      ).toContainEqual(
+        expect.objectContaining({ pluginId, reason: "missing explicit enablement" }),
+      );
+    }
+    mockRepairs(records, { repairedPluginIds: [pluginId] });
     return converge(cfg, {
       configPersistence: "caller",
+      autoEnableChannelPlugins: options.autoEnable ?? true,
       baselineInstallRecords: options.alreadyInstalled ? records : {},
-      env: {
-        OPENCLAW_STATE_DIR: stateDir,
-        ...bundledEnv(tempDirs.make("openclaw-post-core-bundled-")),
-        ...options.env,
-      },
+      env,
     });
   }
 
@@ -544,7 +571,7 @@ describe("runPostCorePluginConvergence", () => {
     "enables a new official plugin for a configured channel (entry %j)",
     async (entry) => {
       const channels = { discord: { token: "fixture" } };
-      const result = await convergeDiscord({
+      const result = await convergeChannel({
         channels,
         ...(entry ? { plugins: { entries: { discord: entry } } } : {}),
       });
@@ -556,10 +583,16 @@ describe("runPostCorePluginConvergence", () => {
       expect(result.configChanges).toEqual([
         'Enabled plugin "discord" for its configured channel.',
       ]);
+      const recheck = result.autoEnablement?.recheck;
+      expect(recheck?.({ channels })).toBe(true);
+      expect(recheck?.({})).toBe(false);
+      expect(
+        recheck?.({ channels, plugins: { entries: { discord: { config: { mode: 1 } } } } }),
+      ).toBe(false);
     },
   );
 
-  it.each<[string, Partial<OpenClawConfig>, Parameters<typeof convergeDiscord>[1]?]>([
+  it.each<[string, Partial<OpenClawConfig>, Parameters<typeof convergeChannel>[1]?]>([
     ["plugins are off", { plugins: { enabled: false } }],
     ["the plugin is denied", { plugins: { deny: ["discord"] } }],
     ["the plugin is off", { plugins: { entries: { discord: { enabled: false } } } }],
@@ -568,31 +601,42 @@ describe("runPostCorePluginConvergence", () => {
     ["only the environment names it", { channels: {} }, { env: { DISCORD_BOT_TOKEN: "fixture" } }],
     ["its settings are invalid", { plugins: { entries: { discord: { config: { mode: 1 } } } } }],
     ["it was already installed", {}, { alreadyInstalled: true }],
-    ["it is not an official package", {}, { packageName: "@fixture/discord" }],
-    ["the config is read-only", {}, { env: { OPENCLAW_CONFIG_READONLY: "1" } }],
-    ["its channel was removed during the install", {}, { savedConfig: {} }],
-    ["the config comes from an include list", {}, { configFile: "shared include" }],
+    ["an update owns the install", {}, { autoEnable: false }],
+    ["it is not an official package", {}, { packageName: "@openclaw/fixture" }],
   ])("does not enable a channel plugin when %s", async (_reason, overrides, options) => {
     const cfg: OpenClawConfig = { channels: { discord: { token: "fixture" } }, ...overrides };
     const before = structuredClone(cfg);
 
-    const result = await convergeDiscord(cfg, options);
+    const result = await convergeChannel(cfg, options);
 
     expect(result.config).toEqual(before);
     expect(result.configChanges).toEqual([]);
   });
 
-  it.skipIf(process.platform === "win32")(
-    "does not enable a channel plugin when the config is a symlink",
-    async () => {
-      const cfg: OpenClawConfig = { channels: { discord: { token: "fixture" } } };
+  it("leaves a catalog-trusted WeCom install disabled", async () => {
+    const packageName = "@wecom/wecom-openclaw-plugin";
+    const entry = expectDefined(
+      getOfficialExternalPluginCatalogEntryForPackage(packageName) ?? undefined,
+      "WeCom catalog entry",
+    );
+    const pluginId = expectDefined(
+      resolveOfficialExternalPluginId(entry) ?? undefined,
+      "WeCom plugin id",
+    );
+    const cfg: OpenClawConfig = {
+      channels: { wecom: { enabled: true, botId: "fixture", secret: "fixture" } },
+    };
+    const result = await convergeChannel(cfg, {
+      packageName,
+      pluginId,
+      channelId: "wecom",
+      assertCatalogTrust: true,
+    });
 
-      const result = await convergeDiscord(cfg, { configFile: "symlink" });
-
-      expect(result.config).toEqual(cfg);
-      expect(result.configChanges).toEqual([]);
-    },
-  );
+    expect(result.config).toEqual(cfg);
+    expect(result.configChanges).toEqual([]);
+    expect(result.installRecords[pluginId]?.version).toBe("1.0.0");
+  });
 
   it("retires payload and record state before repair across two starts", async () => {
     const stateDir = makeTempDir();

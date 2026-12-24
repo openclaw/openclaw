@@ -575,6 +575,10 @@ export async function reloadManagedPlugin(
         ? resolved.map((target) => target.pluginIds)
         : undefined;
     const pluginIds = [...new Set(resolved.flatMap((target) => target.pluginIds))].toSorted();
+    const reuseAppliedInstall =
+      !params.waitForDrain &&
+      targets.length > 0 &&
+      targets.every((target) => target.installHash && target.sourceDigests === undefined);
     const application = await params.applyRuntime({
       config,
       pluginIds,
@@ -582,6 +586,7 @@ export async function reloadManagedPlugin(
       ...(reloadGroups ? { reloadGroups } : {}),
       ...(params.waitForDrain ? { waitForDrain: true, drainSignal: params.signal } : {}),
       ...(expected.size ? { expectedSourceDigests: Object.fromEntries(expected) } : {}),
+      ...(reuseAppliedInstall ? { reuseAppliedInstall: true as const } : {}),
       assertInvokerOwned: beforePersistentApply,
     });
     const applied = reloadGroups

@@ -21,6 +21,7 @@ import {
 } from "../../config/deferred-plugin-migration-config.js";
 import { collectChangedConfigPaths } from "../../config/include-write-boundary.js";
 import type { ConfigWriteOptions } from "../../config/io.js";
+import { ConfigWritePostCommitError } from "../../config/io.write-errors.js";
 import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
@@ -366,6 +367,7 @@ async function updatePluginsAfterCoreUpdateWithLease(
       timeoutMs: params.timeoutMs,
       workTimeoutMs: params.workTimeoutMs,
       configPersistence: "caller",
+      autoEnableChannelPlugins: !params.cohort,
       env: convergenceEnv,
       compatibilityHostVersion: coreVersion ?? undefined,
       baselineInstallRecords: convergenceBaselineRecords,
@@ -477,26 +479,9 @@ async function updatePluginsAfterCoreUpdateWithLease(
       ),
     );
     const installedPluginIdRecovery = convergence.installedPluginIdRecovery;
-    let nextConfig = withoutPluginInstallRecords(pluginConfig);
     if (referenceSource) {
       referenceSource.installedPluginIdRecovery = installedPluginIdRecovery;
-      nextConfig = restoreDoctorConfigEnvRefs(
-        nextConfig,
-        referenceSource,
-        params.configWriteOptions.explicitSetPaths,
-        { appliedPluginIdMigrations },
-      );
     }
-    if (params.restoredAuthoredChannels !== undefined) {
-      nextConfig = {
-        ...nextConfig,
-        channels: structuredClone(params.restoredAuthoredChannels) as OpenClawConfig["channels"],
-      };
-    }
-    setDeferredPluginMigrationConfigFacts(
-      nextConfig,
-      getDeferredPluginMigrationConfigFacts(params.configSnapshot.sourceConfig),
-    );
     const guardedWriteOptions = withUpdateConfigWriteAuthority(
       params.configWriteOptions,
       params.assertCurrent,
@@ -529,89 +514,140 @@ async function updatePluginsAfterCoreUpdateWithLease(
     const baseline = baselineReferences
       ? restoreDoctorConfigEnvRefs(baselineSource, baselineReferences)
       : baselineSource;
-    const changedPaths = collectChangedConfigPaths(baseline, nextConfig).paths;
     const { beforeRecordWrite, beforeCommit } = createPluginRecordPublicationHooks({
       beforeRecordPublication: params.beforeRecordPublication,
       configBeforeCommit: params.configWriteOptions.beforeCommit,
       assertCurrent,
       assertRecoveryCurrent,
     });
-    const recordsOnly =
-      changedPaths.length === 0 &&
-      (await publishPluginRecordsWithoutConfigWrite({
-        previousInstallRecords: pluginInstallRecords,
-        nextInstallRecords,
+    const publish = async (
+      config: OpenClawConfig,
+      recheckEnablement?: (current: OpenClawConfig) => boolean,
+    ) => {
+      let nextConfig = withoutPluginInstallRecords(config);
+      if (referenceSource) {
+        nextConfig = restoreDoctorConfigEnvRefs(
+          nextConfig,
+          referenceSource,
+          params.configWriteOptions.explicitSetPaths,
+          { appliedPluginIdMigrations },
+        );
+      }
+      if (params.restoredAuthoredChannels !== undefined) {
+        nextConfig = {
+          ...nextConfig,
+          channels: structuredClone(params.restoredAuthoredChannels) as OpenClawConfig["channels"],
+        };
+      }
+      setDeferredPluginMigrationConfigFacts(
         nextConfig,
-        deferredPluginMigrations: params.configWriteOptions.deferredPluginMigrations,
-        assertConfigPathForWrite: params.configWriteOptions.assertConfigPathForWrite,
-        assertCurrent,
-        beforeCommit,
-      }));
-    if (!recordsOnly) {
-      await transformConfigFileWithRetry({
-        writeOptions: {
-          ...mutationWriteOptions,
-          observe: false,
+        getDeferredPluginMigrationConfigFacts(params.configSnapshot.sourceConfig),
+      );
+      const changedPaths = collectChangedConfigPaths(baseline, nextConfig).paths;
+      const recordsOnly =
+        changedPaths.length === 0 &&
+        (await publishPluginRecordsWithoutConfigWrite({
+          previousInstallRecords: pluginInstallRecords,
+          nextInstallRecords,
+          nextConfig,
+          deferredPluginMigrations: params.configWriteOptions.deferredPluginMigrations,
+          assertConfigPathForWrite: params.configWriteOptions.assertConfigPathForWrite,
           assertCurrent,
           beforeCommit,
-          inputBase: "source",
-          skipPluginValidation: true,
-        },
-        transform: (current, { snapshot }) => {
-          const currentReferences = prepareDoctorConfigReferenceSource(snapshot);
-          const currentConfig = currentReferences
-            ? restoreDoctorConfigEnvRefs(current, currentReferences)
-            : current;
-          const candidate = structuredClone(currentConfig);
-          for (const changedPath of changedPaths) {
-            const before = getConfigValueAtPath(baseline, changedPath);
-            const after = getConfigValueAtPath(nextConfig, changedPath);
-            const value = getConfigValueAtPath(currentConfig, changedPath);
-            const parentChanged = changedPath.slice(0, -1).some((_, index) => {
-              const parent = changedPath.slice(0, index + 1);
-              return (
-                isRecord(getConfigValueAtPath(baseline, parent)) &&
-                !isRecord(getConfigValueAtPath(currentConfig, parent))
+        }));
+      if (!recordsOnly) {
+        await transformConfigFileWithRetry({
+          writeOptions: {
+            ...mutationWriteOptions,
+            observe: false,
+            assertCurrent,
+            beforeCommit,
+            inputBase: "source",
+            skipPluginValidation: true,
+          },
+          transform: (current, { snapshot }) => {
+            if (recheckEnablement && !recheckEnablement(current)) {
+              throw new ConfigMutationConflictError(
+                "Channel plugin enablement changed during installation.",
+                { retryable: false },
               );
+            }
+            const currentReferences = prepareDoctorConfigReferenceSource(snapshot);
+            const currentConfig = currentReferences
+              ? restoreDoctorConfigEnvRefs(current, currentReferences)
+              : current;
+            const candidate = structuredClone(currentConfig);
+            for (const changedPath of changedPaths) {
+              const before = getConfigValueAtPath(baseline, changedPath);
+              const after = getConfigValueAtPath(nextConfig, changedPath);
+              const value = getConfigValueAtPath(currentConfig, changedPath);
+              const parentChanged = changedPath.slice(0, -1).some((_, index) => {
+                const parent = changedPath.slice(0, index + 1);
+                return (
+                  isRecord(getConfigValueAtPath(baseline, parent)) &&
+                  !isRecord(getConfigValueAtPath(currentConfig, parent))
+                );
+              });
+              if (
+                !isDeepStrictEqual(value, after) &&
+                (parentChanged || !isDeepStrictEqual(value, before))
+              ) {
+                throw new PluginFinalizationConfigConflictError(changedPath);
+              }
+              if (after === undefined) {
+                unsetConfigValueAtPath(candidate, [...changedPath]);
+              } else {
+                setConfigValueAtPath(candidate, changedPath, structuredClone(after));
+              }
+            }
+            setDeferredPluginMigrationConfigFacts(
+              candidate,
+              getDeferredPluginMigrationConfigFacts(nextConfig),
+            );
+            return { nextConfig: candidate };
+          },
+          commit: async ({ nextConfig: candidate, baseHash, writeOptions }) => {
+            const { configWrite } = await commitPluginInstallRecordsWithConfig({
+              beforePersistentEffect: beforeRecordWrite,
+              previousInstallRecords: pluginInstallRecords,
+              nextInstallRecords,
+              nextConfig: candidate,
+              baseHash,
+              writeOptions,
             });
-            if (
-              !isDeepStrictEqual(value, after) &&
-              (parentChanged || !isDeepStrictEqual(value, before))
-            ) {
-              throw new PluginFinalizationConfigConflictError(changedPath);
-            }
-            if (after === undefined) {
-              unsetConfigValueAtPath(candidate, [...changedPath]);
-            } else {
-              setConfigValueAtPath(candidate, changedPath, structuredClone(after));
-            }
-          }
-          setDeferredPluginMigrationConfigFacts(
-            candidate,
-            getDeferredPluginMigrationConfigFacts(nextConfig),
-          );
-          return { nextConfig: candidate };
-        },
-        commit: async ({ nextConfig: candidate, baseHash, writeOptions }) => {
-          const { configWrite } = await commitPluginInstallRecordsWithConfig({
-            beforePersistentEffect: beforeRecordWrite,
-            previousInstallRecords: pluginInstallRecords,
-            nextInstallRecords,
-            nextConfig: candidate,
-            baseHash,
-            writeOptions,
-          });
-          return {
-            config: configWrite.nextConfig,
-            persistedHash: configWrite.persistedHash,
-            persistedSourceConfig: configWrite.persistedSourceConfig,
-            afterWrite: configWrite.afterWrite,
-          };
-        },
+            return {
+              config: configWrite.nextConfig,
+              persistedHash: configWrite.persistedHash,
+              persistedSourceConfig: configWrite.persistedSourceConfig,
+              afterWrite: configWrite.afterWrite,
+            };
+          },
+        });
+      }
+    };
+    const { autoEnablement } = convergence;
+    let configChanges = convergence.configChanges;
+    try {
+      await publish(pluginConfig, autoEnablement?.recheck);
+    } catch (error) {
+      if (
+        !autoEnablement ||
+        error instanceof AggregateError ||
+        error instanceof ConfigWritePostCommitError
+      ) {
+        throw error;
+      }
+      assertCurrent();
+      await publish(autoEnablement.config);
+      configChanges = autoEnablement.configChanges;
+      warnings.push({
+        reason: "plugin-enablement-not-saved",
+        message: `Installed ${autoEnablement.pluginIds.map((id) => `"${id}"`).join(", ")} but could not turn it on in the config. If you want to use it, check its channel and plugin settings, then set ${autoEnablement.pluginIds.map((id) => `plugins.entries.${id}.enabled=true`).join(", ")}.`,
+        guidance: [],
       });
     }
     if (!params.json) {
-      for (const change of convergence.configChanges) {
+      for (const change of configChanges) {
         runtime.log(theme.muted(change));
       }
     }
