@@ -78,7 +78,6 @@ export function getEnvAssignmentError(argv: string[]): string | undefined {
       ? Object.fromEntries(envAssignmentKeys.map((key) => [key, "1"]))
       : undefined;
   const envAssignmentDiagnostics = inspectHostExecEnvOverrides({
-    scope: "host-exec",
     overrides: envAssignmentOverrides,
     blockPathOverrides: true,
   });
@@ -97,7 +96,6 @@ function buildSystemRunPrepareCoverageEnv(params: {
   env?: Record<string, string> | null;
 }): SystemRunPrepareEnv {
   const diagnostics = inspectHostExecEnvOverrides({
-    scope: "host-exec",
     overrides: params.env ?? undefined,
     blockPathOverrides: true,
   });
@@ -117,7 +115,6 @@ function buildSystemRunPrepareCoverageEnv(params: {
   return {
     ok: true,
     env: sanitizeHostExecEnv({
-      scope: "host-exec",
       overrides: envOverrides,
       blockPathOverrides: true,
     }),

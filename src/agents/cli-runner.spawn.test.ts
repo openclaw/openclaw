@@ -1091,54 +1091,6 @@ describe("runCliAgent spawn path", () => {
     }
   });
 
-  it.for([
-    {
-      name: "injects skill env overrides into CLI child env and restores host env",
-      compact: false,
-      expectedChildKey: "skill-secret",
-    },
-    {
-      name: "does not inject skill env overrides into control operations",
-      compact: true,
-      expectedChildKey: undefined,
-    },
-  ])("$name", async ({ compact, expectedChildKey }, { onTestFinished }) => {
-    vi.stubEnv("CLI_SKILL_API_KEY", undefined);
-    onTestFinished(() => void vi.unstubAllEnvs());
-    supervisorSpawnMock.mockImplementationOnce(async (...args: unknown[]) => {
-      const input = (args[0] ?? {}) as { env?: Record<string, string> };
-      expect(input.env?.CLI_SKILL_API_KEY).toBe(expectedChildKey);
-      return createManagedRun({
-        ...createSuccessfulProcessExit(),
-        stdout: CLAUDE_OK_JSONL,
-      });
-    });
-
-    const context = buildPreparedCliRunContext({
-      config: {
-        skills: {
-          entries: {
-            envskill: { apiKey: "skill-secret" }, // pragma: allowlist secret
-          },
-        },
-      },
-      skillsSnapshot: {
-        prompt: "",
-        skills: [{ name: "envskill", primaryEnv: "CLI_SKILL_API_KEY" }],
-      },
-    });
-    if (compact) {
-      context.params.controlOperation = "compact";
-      context.backendResolved.manualCompaction = {
-        input: "arg",
-        buildPrompt: () => "/compact",
-        validateOutput: () => ({ ok: true }),
-      };
-    }
-    await executePreparedCliRun(context);
-    expect(process.env.CLI_SKILL_API_KEY).toBeUndefined();
-  });
-
   it.for(["compact", "ordinary", "revoked"] as const)(
     "retires only the compacted owner's warm process before execution: %s",
     async (mode, { onTestFinished }) => {

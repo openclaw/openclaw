@@ -146,7 +146,10 @@ beforeEach(() => {
   mocks.nodeHostParams.length = 0;
   mocks.spawnInputs.length = 0;
 });
-afterEach(() => clearRuntimeConfigSnapshot());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  clearRuntimeConfigSnapshot();
+});
 
 it("preserves the configured Gateway layout when a hook contributes a conflicting selector", async () => {
   const startup: NodeJS.ProcessEnv = {};
@@ -167,8 +170,10 @@ it("preserves the configured Gateway layout when a hook contributes a conflictin
 });
 
 it("merges filtered plugin env into gateway execution and approval-visible requested env", async () => {
+  vi.stubEnv("DOCKER_CONFIG", "/operator/docker");
   installResolveExecEnvHook({
     EXISTING: "plugin",
+    DOCKER_CONFIG: "/plugin/docker",
     PLUGIN_SAFE: "yes",
     PATH: "/tmp/plugin-bin",
     pythonplatlibdir: "lib64",
@@ -209,6 +214,8 @@ it("merges filtered plugin env into gateway execution and approval-visible reque
       sender: { id: "ou_1" },
     });
   }
+  expect(mocks.gatewayParams[0]?.requestedEnv).not.toHaveProperty("DOCKER_CONFIG");
+  expect(mocks.spawnInputs[0]?.env?.DOCKER_CONFIG).toBe("/operator/docker");
   expect(mocks.gatewayParams[0]?.env).not.toHaveProperty("NODE_OPTIONS");
   expect(mocks.gatewayParams[0]?.env.OPENCLAW_CLI).toBe("1");
   expect(mocks.gatewayParams[0]?.env.PATH).not.toBe("/tmp/plugin-bin");
@@ -305,7 +312,10 @@ it("preserves hook context when backend sandbox env resolution is deferred", asy
   const buildExecSpec = vi.fn<NonNullable<BashSandboxConfig["buildExecSpec"]>>(async (params) =>
     sandboxExecSpec(params.command),
   );
-  const hooks = installWrappedHooks();
+  const hooks = installWrappedHooks(
+    undefined,
+    vi.fn(async () => ({ PLUGIN_SAFE: "yes", DOCKER_CONFIG: "/workspace/docker" })),
+  );
   const tool = backendTool(
     { validateWorkdir, buildExecSpec },
     { agentId: "policy-agent", sessionKey: "global" },
@@ -334,7 +344,10 @@ it("preserves hook context when backend sandbox env resolution is deferred", asy
       channelId: "ctx-channel",
     },
   ]);
-  expect(buildExecSpec.mock.calls[0]?.[0]?.env).toMatchObject({ PLUGIN_SAFE: "yes" });
+  expect(buildExecSpec.mock.calls[0]?.[0]?.env).toMatchObject({
+    PLUGIN_SAFE: "yes",
+    DOCKER_CONFIG: "/workspace/docker",
+  });
 });
 
 it.each([

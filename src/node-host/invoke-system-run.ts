@@ -265,7 +265,6 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
     return invalid(assignmentError);
   }
   const envOverrideDiagnostics = inspectHostExecEnvOverrides({
-    scope: "host-exec",
     overrides: opts.params.env ?? undefined,
     blockPathOverrides: true,
   });
@@ -289,7 +288,6 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
     opts.params.executionContext ? ["OPENCLAW_CHANNEL_CONTEXT", SUBAGENT_EXEC_ENV_VAR] : [],
     () =>
       sanitizeHostExecEnv({
-        scope: "host-exec",
         overrides: envOverrides,
         blockPathOverrides: true,
       }),

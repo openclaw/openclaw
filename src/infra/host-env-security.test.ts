@@ -107,11 +107,8 @@ it("keeps the node service Python layout and rejects host overrides", () => {
   const baseEnv = { PYTHONPLATLIBDIR: "lib64", PYTHONUNBUFFERED: "1" };
   expectEnv(baseEnv, baseEnv);
   const serviceEnv = { ...baseEnv, OPENCLAW_SERVICE_KIND: "node" };
-  expect(sanitizeHostExecEnv({ scope: "host-exec", baseEnv: serviceEnv }).PYTHONPLATLIBDIR).toBe(
-    "lib64",
-  );
+  expect(sanitizeHostExecEnv({ baseEnv: serviceEnv }).PYTHONPLATLIBDIR).toBe("lib64");
   const result = sanitizeHostExecEnvWithDiagnostics({
-    scope: "host-exec",
     baseEnv: serviceEnv,
     overrides: { pythonplatlibdir: "lib" },
   });
@@ -120,9 +117,9 @@ it("keeps the node service Python layout and rejects host overrides", () => {
 });
 
 it("reports blocked and invalid requested overrides", () => {
-  const blockedKeys = ["CARGO_REGISTRIES_CRATES_IO_INDEX", "PATH"];
+  const blockedKeys = ["CARGO_REGISTRIES_CRATES_IO_INDEX", "DOCKER_CONFIG", "PATH"];
   const result = sanitizeHostExecEnvWithDiagnostics({
-    baseEnv: { PATH: "/usr/bin:/bin" },
+    baseEnv: { DOCKER_CONFIG: "/operator", PATH: "/usr/bin:/bin" },
     overrides: {
       ...Object.fromEntries(blockedKeys.map((key) => [key, "untrusted"])),
       SAFE_KEY: "ok",
@@ -132,6 +129,7 @@ it("reports blocked and invalid requested overrides", () => {
   expect(result.rejectedOverrideBlockedKeys).toEqual(blockedKeys);
 
   expect(result.rejectedOverrideInvalidKeys).toEqual(["BAD-KEY"]);
+  expect(result.env.DOCKER_CONFIG).toBe("/operator");
   expect(result.env).toMatchObject({ SAFE_KEY: "ok", PATH: "/usr/bin:/bin" });
   expect(result.env.CARGO_REGISTRIES_CRATES_IO_INDEX).toBeUndefined();
 });
@@ -407,7 +405,7 @@ it("keeps generated macOS host env policy in sync with shared JSON policy", () =
   const policyPath = path.join(repoRoot, "src/infra/host-env-security-policy.json");
 
   const rawPolicy = JSON.parse(fs.readFileSync(policyPath, "utf8"));
-  const policy = loadHostEnvSecurityPolicy(rawPolicy, "host-exec");
+  const policy = loadHostEnvSecurityPolicy(rawPolicy);
   const generatedSource = readRepoFile(
     repoRoot,
     "apps/macos/Sources/OpenClaw/HostEnvSecurityPolicy.generated.swift",

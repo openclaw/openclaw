@@ -4,9 +4,9 @@ import type { SystemRunExecutionContext } from "../../packages/gateway-protocol/
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { ExecHost } from "../infra/exec-approvals.js";
 import {
+  isBlockedHostRequestOverride,
   isDangerousHostEnvOverrideVarName,
   isDangerousHostEnvVarName,
-  isHostExecOnlyBlockedKey,
   normalizeHostOverrideEnvVarKey,
   sanitizeHostExecEnvWithDiagnostics,
 } from "../infra/host-env-security.js";
@@ -26,7 +26,7 @@ import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginHookChannelContext } from "../plugins/hook-types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
-import { getActiveSkillEnvOverlay } from "../skills/runtime/env-overrides.js";
+import type { SkillEnv } from "../skills/runtime/env-overrides.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { stripMalformedXmlArgValueSuffixFromKeys } from "./agent-tools.params.js";
@@ -111,6 +111,8 @@ function filterPluginExecEnv(
   rawEnv: Record<string, string>,
   host: ExecHost,
 ): Record<string, string> | undefined {
+  const blocksOverride =
+    host === "sandbox" ? isDangerousHostEnvOverrideVarName : isBlockedHostRequestOverride;
   const env: Record<string, string> = {};
   for (const [rawKey, value] of Object.entries(rawEnv)) {
     const key = normalizeHostOverrideEnvVarKey(rawKey);
@@ -119,11 +121,10 @@ function filterPluginExecEnv(
     }
     const upperKey = key.toUpperCase();
     if (
-      (host !== "sandbox" && isHostExecOnlyBlockedKey(upperKey)) ||
       upperKey === "PATH" ||
       upperKey === OPENCLAW_CLI_ENV_VAR ||
       isDangerousHostEnvVarName(upperKey) ||
-      isDangerousHostEnvOverrideVarName(upperKey)
+      blocksOverride(upperKey)
     ) {
       continue;
     }
@@ -404,6 +405,7 @@ export function resolvePreparedExecEnvironment(params: {
   localProcessEnv?: Readonly<Record<string, string>>;
   localToolEnv?: Readonly<Record<string, string>>;
   scratchEnv?: Record<string, string>;
+  skillEnv?: SkillEnv;
   warnings: string[];
 }): {
   env: Record<string, string>;
@@ -416,7 +418,7 @@ export function resolvePreparedExecEnvironment(params: {
   if (params.localProcessEnv && params.host !== "gateway") {
     throw new Error(LOCAL_INSTALLATION_TARGET_UNSUPPORTED);
   }
-  const hostEnv = mergeProcessEnv([getActiveSkillEnvOverlay(), process.env]);
+  const hostEnv = mergeProcessEnv([params.skillEnv, process.env]);
   const inheritedBaseEnv = omitGatewayIdentityEnv(coerceEnv(hostEnv));
   const executionContext: SystemRunExecutionContext = {
     senderId: normalizeOptionalString(params.channelContext?.sender?.id),
@@ -434,7 +436,7 @@ export function resolvePreparedExecEnvironment(params: {
   const storeEnvResult = params.storeEnv
     ? sanitizeHostExecEnvWithDiagnostics({
         baseEnv: {},
-        overrides: params.storeEnv,
+        configuredOverrides: params.storeEnv,
         blockPathOverrides: true,
       })
     : undefined;
@@ -468,18 +470,6 @@ export function resolvePreparedExecEnvironment(params: {
   const untrustedExecutionEnv: Record<string, string> | undefined = hasStoreEnv
     ? { ...storeEnv, ...executionOverrides }
     : executionOverrides;
-  const configuredGatewayEnv: Record<string, string> = {};
-  if (params.host === "gateway" && storeEnv && untrustedExecutionEnv) {
-    for (const [key, value] of Object.entries(storeEnv)) {
-      if (
-        isHostExecOnlyBlockedKey(key.toUpperCase()) &&
-        !Object.hasOwn(executionOverrides ?? {}, key)
-      ) {
-        configuredGatewayEnv[key] = value;
-        delete untrustedExecutionEnv[key];
-      }
-    }
-  }
   const requestedEnv: Record<string, string> | undefined =
     hasStoreEnv || params.storeSecretEnv || explicitEnv
       ? { ...storeEnv, ...params.storeSecretEnv, ...explicitEnv }
@@ -488,9 +478,9 @@ export function resolvePreparedExecEnvironment(params: {
     params.host === "sandbox"
       ? null
       : sanitizeHostExecEnvWithDiagnostics({
-          scope: "host-exec",
           baseEnv: inheritedBaseEnv,
-          overrides: untrustedExecutionEnv,
+          configuredOverrides: storeEnv,
+          overrides: executionOverrides,
           blockPathOverrides: true,
         });
   if (
@@ -597,7 +587,6 @@ export function resolvePreparedExecEnvironment(params: {
       : undefined;
   const executionEnv = mergeProcessEnv([
     env,
-    configuredGatewayEnv,
     params.host === "gateway" ? params.localToolEnv : undefined,
     preparedEnv,
     routingEnv,

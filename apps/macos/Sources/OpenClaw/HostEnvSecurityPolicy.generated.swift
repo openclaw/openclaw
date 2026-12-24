@@ -389,6 +389,7 @@ enum HostEnvSecurityPolicy {
         "DATABASE_URL",
         "DENO_DIR",
         "DOCKER_CERT_PATH",
+        "DOCKER_CONFIG",
         "DOCKER_CONTEXT",
         "DOCKER_HOST",
         "DOCKER_TLS_VERIFY",

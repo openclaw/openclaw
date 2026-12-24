@@ -28,22 +28,21 @@ function derivePolicyArrays(policy) {
     ]),
     blockedInheritedPrefixes: sortUniqueUppercase(blockedInheritedPrefixes),
     blockedKeys: sortUniqueUppercase(blockedEverywhereKeys),
-    blockedOverrideKeys: sortUniqueUppercase(blockedOverrideOnlyKeys),
+    blockedOverrideKeys: sortUniqueUppercase([
+      ...blockedOverrideOnlyKeys,
+      ...(policy.blockedRequestOnlyKeys ?? []),
+    ]),
     blockedPrefixes: sortUniqueUppercase(blockedPrefixes),
     blockedOverridePrefixes: sortUniqueUppercase(blockedOverridePrefixes),
   };
 }
 
-export function loadHostEnvSecurityPolicy(
-  rawPolicy = HOST_ENV_SECURITY_POLICY_JSON,
-  scope = "shared",
-) {
-  const blockedHostExecOnlyKeys = sortUniqueUppercase(rawPolicy.blockedHostExecOnlyKeys ?? []);
+export function loadHostEnvSecurityPolicy(rawPolicy = HOST_ENV_SECURITY_POLICY_JSON) {
   const derived = derivePolicyArrays(rawPolicy);
   return Object.freeze({
-    blockedHostExecOnlyKeys,
     blockedEverywhereKeys: Object.freeze(rawPolicy.blockedEverywhereKeys ?? []),
     blockedOverrideOnlyKeys: Object.freeze(rawPolicy.blockedOverrideOnlyKeys ?? []),
+    blockedRequestOnlyKeys: sortUniqueUppercase(rawPolicy.blockedRequestOnlyKeys ?? []),
     allowedInheritedOverrideOnlyKeys: Object.freeze(
       rawPolicy.allowedInheritedOverrideOnlyKeys ?? [],
     ),
@@ -52,10 +51,7 @@ export function loadHostEnvSecurityPolicy(
     blockedPrefixes: derived.blockedPrefixes,
     blockedOverridePrefixes: derived.blockedOverridePrefixes,
     blockedKeys: derived.blockedKeys,
-    blockedOverrideKeys:
-      scope === "host-exec"
-        ? sortUniqueUppercase([...derived.blockedOverrideKeys, ...blockedHostExecOnlyKeys])
-        : derived.blockedOverrideKeys,
+    blockedOverrideKeys: derived.blockedOverrideKeys,
   });
 }
 

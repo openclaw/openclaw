@@ -86,7 +86,7 @@ it.each([
     expect(sanitation?.baseEnv).not.toBe(process.env);
     expect(sanitation?.baseEnv).toMatchObject(getDefaultEnvironment());
     if (env) {
-      expect(sanitation?.overrides).toStrictEqual(env);
+      expect(sanitation?.configuredOverrides).toStrictEqual(env);
     }
     expect(resolve.mock.calls[0]?.[0]?.env).toBe(sanitized);
     expect(resolve.mock.calls[0]?.[0]?.allowShellFallback).toBe(true);

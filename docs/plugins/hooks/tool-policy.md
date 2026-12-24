@@ -380,6 +380,10 @@ These keys are dropped:
   the hook to [trusted startup settings](/tools/exec#python-environments-uv)
   or select a Python interpreter packaged for the required library layout.
 
+For Gateway and node commands, OpenClaw also drops `DOCKER_CONFIG` from hook
+results. Set it in the execution host's launcher environment instead. Sandbox
+commands can still use a hook-provided `DOCKER_CONFIG` inside the container.
+
 The remaining variables appear in approval and audit records and are sent to node hosts.
 
 ### Tool result persistence
