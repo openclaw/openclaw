@@ -83,6 +83,27 @@ it("keeps empty Custom command arguments when the editor is committed", async ()
   );
 });
 
+it.each(["x\ny", "x\r\ny", "x\ry"])(
+  "keeps multiline command arguments in Raw settings (%j)",
+  async (first) => {
+    const { page, runtimeConfig } = createTalkMutationHarness();
+    const args = [first, "x", "y"];
+    page.configObject = splitProviderConfig("tts-local-cli", { "tts-local-cli": { args } });
+    const editor = () =>
+      page.querySelector<HTMLTextAreaElement>('textarea[aria-label="Arguments (one per line)"]');
+    await waitForSolid(() => expect(editor()?.value).toBeTruthy());
+    const box = editor()!;
+    expect(box.readOnly).toBe(true);
+    expect(box.value).toBe(args.map((arg) => JSON.stringify(arg)).join("\n"));
+    expect(page.textContent).toContain("Raw tab of Advanced settings");
+    for (const edit of ["x\nchanged\nx\ny", "x\ny", "x\ny\nx\ny\nz", ""]) {
+      box.value = edit;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    expect(runtimeConfig.patchForm).not.toHaveBeenCalled();
+  },
+);
+
 function mountSplitProvider(provider: string) {
   const harness = createTalkMutationHarness({
     catalogRequest: (_, catalog) => ({
