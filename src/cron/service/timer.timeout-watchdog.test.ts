@@ -12,6 +12,7 @@ import {
   requestActiveCronJobCancellation,
 } from "../active-jobs.js";
 import { resolveCronRecoveryFailureDetail } from "../isolated-agent/run-finalize.js";
+import { emitAgentEvent } from "../../infra/agent-events.js";
 import { readCronRunRecordsForTests } from "../run-history.test-support.js";
 import { saveCronStore } from "../store.js";
 import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-support.js";
@@ -431,6 +432,55 @@ it("keeps timed-out cron runs from being overwritten by late cancellation", asyn
     resetActiveCronTaskRunsForTests();
   }
 });
+
+it.each([false, true])(
+  "reports a pending exec approval in the timeout error (resolved before deadline: %s)",
+  async (resolved) => {
+    resetActiveCronTaskRunsForTests();
+    const job = agentJob(`approval-wait-timeout-${resolved}`, 1);
+    const agentRunId = `agent-run-approval-${resolved}`;
+    const runner = pendingRunner(({ onExecutionStarted }) =>
+      onExecutionStarted?.({ ...attribution(job.id), runId: agentRunId }),
+    );
+    const { state, advance } = await fixture(job, {
+      runIsolatedAgentJob: runner.run,
+    });
+    const timer = onTimer(state);
+    try {
+      await runner.started.promise;
+      const emitApproval = (phase: "waiting-approval" | "approval-resolved") =>
+        emitAgentEvent({
+          runId: agentRunId,
+          sessionId: "sess-attrib",
+          stream: "lifecycle",
+          data: { phase, approvalId: "approval-1" },
+        });
+      emitApproval("waiting-approval");
+      if (resolved) {
+        emitApproval("approval-resolved");
+      }
+      await advance(1_010);
+      await timer;
+      await settleRunner(state, job, runner);
+      const [record] = readCronRunRecordsForTests(job.id);
+      expect(record).toMatchObject({ status: "timed_out" });
+      expect(record?.error).toContain(
+        "cron: job execution timed out (last phase: tool-execution-started)",
+      );
+      if (resolved) {
+        expect(record?.error).not.toContain("while waiting for exec approval");
+      } else {
+        expect(record?.error).toContain("while waiting for exec approval");
+      }
+      expect(requireJob(state, job.id).state.lastErrorReason).toBe("timeout");
+    } finally {
+      stop(state);
+      runner.result.resolve(done);
+      await drain(timer, runner.result.promise);
+      resetActiveCronTaskRunsForTests();
+    }
+  },
+);
 
 it.each([false, true])(
   "retries a timed-out one-shot only without reported effects (effects: %s)",
