@@ -227,7 +227,7 @@ Code's `terminal_reason` semantics. OpenClaw reports a reply-less `result` with
 | `toolAvailabilityEnforcement`           | Declare whether exact tool caps are enforced in argv or execution staging         |
 | `projectNativeToolAuthority`            | Map the observed native tool list to standard OpenClaw capabilities for cron caps |
 | `sideQuestionToolMode`                  | Declare disabled native tools for side-question calls                             |
-| `isolatedCompletionSystemPromptFileArg` | Replace instead of append the system prompt for isolated utility completions      |
+| `isolatedCompletionSystemPromptFileArg` | Replace instead of append the system prompt for tool-free isolated completions    |
 | `bundleMcp` / `bundleMcpMode`           | Opt into OpenClaw's loopback MCP tool bridge                                      |
 | `ownsNativeCompaction`                  | Backend owns its own automatic compaction; OpenClaw defers                        |
 | `manualCompaction`                      | Atomic command, transport, and positive-acknowledgement contract                  |

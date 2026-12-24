@@ -313,9 +313,10 @@ export async function executePreparedCliRun(
   }
   const manualCompaction =
     params.controlOperation === "compact" ? backendResolved.manualCompaction : undefined;
-  const isolatedSystemPromptFileArg = params.isolatedCompletion
-    ? backendResolved.isolatedCompletionSystemPromptFileArg
-    : undefined;
+  const isolatedSystemPromptFileArg =
+    params.isolatedCompletion && !params.cliToolAvailability?.native.length
+      ? backendResolved.isolatedCompletionSystemPromptFileArg
+      : undefined;
   const invocationBackend = manualCompaction
     ? {
         ...backend,
@@ -407,7 +408,7 @@ export async function executePreparedCliRun(
     await context.preparedBackend.beforeExecution?.();
     if (localProcess && sendSystemPrompt) {
       systemPromptFile = await writeCliSystemPromptFile({
-        backend,
+        backend: invocationBackend,
         systemPrompt: sendSystemPrompt,
       });
     }
@@ -801,7 +802,7 @@ export async function executePreparedCliRun(
           }
           // Compaction may be queued behind a turn that replaces the prefix.
           const systemPromptArg = resolveSystemPromptUsage({
-            backend,
+            backend: invocationBackend,
             isNewSession: isNew || resendSystemPromptForSoftResume,
             systemPrompt:
               // The cached prefix belongs to a local process. A paired session may share its ID.

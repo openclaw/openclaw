@@ -575,7 +575,19 @@ it.each([
   },
 );
 
-it("isolated completions replace Claude Code's prompt with their instruction", async () => {
+it.each([
+  { name: "replaces Claude Code's prompt", flag: "--system-prompt-file" },
+  {
+    name: "stages the replacement for an inline-only backend",
+    inline: true,
+    flag: "--system-prompt-file",
+  },
+  {
+    name: "keeps Claude Code's prompt for native web search",
+    native: ["WebSearch"],
+    flag: "--append-system-prompt-file",
+  },
+])("isolated completion $name", async ({ flag, inline, native = [] }) => {
   const { dir } = fixture.session;
   vi.stubEnv("HOME", dir);
   const config: OpenClawConfig = {
@@ -586,7 +598,7 @@ it("isolated completions replace Claude Code's prompt with their instruction", a
   let launch: { argv: string[]; systemPrompt: string } | undefined;
   supervisorSpawnMock.mockImplementationOnce(async (spawn) => {
     const argv = spawn.mode === "child" ? spawn.argv : [];
-    const file = argv.indexOf("--system-prompt-file") + 1;
+    const file = argv.indexOf(flag) + 1;
     launch = { argv, systemPrompt: file ? fs.readFileSync(argv[file] ?? "", "utf8") : "" };
     return createManagedRun({
       ...createSuccessfulProcessExit(),
@@ -602,17 +614,22 @@ it("isolated completions replace Claude Code's prompt with their instruction", a
     executionMode: "side-question",
     isolatedCompletion: true,
     disableTools: true,
-    cliToolAvailability: { native: [], openClaw: [] },
+    cliToolAvailability: { native, openClaw: [] },
   });
+  if (inline) {
+    context.preparedBackend.backend.systemPromptFileArg = undefined;
+    context.preparedBackend.backend.systemPromptArg = "--append-system-prompt";
+  }
   try {
     await executePreparedCliRun(context);
   } finally {
     await context.preparedBackend.cleanup?.();
   }
 
-  // Appended, Claude Code's coding-agent prompt frames the title request and the
-  // model answers or executes the source message instead of naming it.
   expect(launch?.systemPrompt).toBe("Return only a short title.");
-  expect(launch?.argv).not.toContain("--append-system-prompt-file");
-  expect(launch?.argv[(launch?.argv.indexOf("--tools") ?? 0) + 1]).toBe("");
+  expect(launch?.argv.filter((arg) => arg.includes("system-prompt"))).toEqual([
+    flag,
+    expect.stringMatching(/system-prompt\.md$/),
+  ]);
+  expect(launch?.argv[(launch?.argv.indexOf("--tools") ?? 0) + 1]).toBe(native.join(","));
 });
