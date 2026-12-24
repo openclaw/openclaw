@@ -6,7 +6,6 @@ import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { hasGatewayServiceLauncherOverride } from "../daemon/service-types.js";
-import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import {
   compareOpenClawReleaseVersions,
@@ -18,9 +17,13 @@ export async function readNodeServiceRuntime(
   env: NodeJS.ProcessEnv,
   version: string,
 ) {
+  let executable: string | undefined;
   const command = await resolveNodeService().readCommand(env, {
     requireEffective: true,
     inspectStateIdentity: true,
+    onEffectiveExecutable: (value) => {
+      executable = value;
+    },
   });
   if (
     !command ||
@@ -34,6 +37,7 @@ export async function readNodeServiceRuntime(
   const { programArguments: argv, workingDirectory: cwd } = command;
   const [node = "", entry = ""] = argv;
   if (
+    executable !== node ||
     !path.isAbsolute(node) ||
     !isNodeRuntime(node) ||
     !path.isAbsolute(entry) ||
@@ -42,16 +46,16 @@ export async function readNodeServiceRuntime(
   ) {
     return undefined;
   }
-  const stateDir = withUserPathBaseDirectory(cwd && (await fs.realpath(cwd)), () => {
-    const serviceEnv = mergeGatewayServiceEnv(resolveServiceManagerEnv(env), command);
-    if (
-      serviceEnv.OPENCLAW_WRAPPER?.trim() ||
-      serviceEnv.NODE_OPTIONS?.trim() ||
-      !parseInvocation(argv.slice(2), serviceEnv)
-    ) {
-      return null;
-    }
-    return resolveNodeHostLauncherStateDir(argv, mergeProcessEnv([serviceEnv]), !cwd);
+  const serviceEnv = mergeGatewayServiceEnv(resolveServiceManagerEnv(env), command);
+  if (
+    serviceEnv.OPENCLAW_WRAPPER?.trim() ||
+    serviceEnv.NODE_OPTIONS?.trim() ||
+    !parseInvocation(argv.slice(2), serviceEnv)
+  ) {
+    return undefined;
+  }
+  const stateDir = resolveNodeHostLauncherStateDir(argv, mergeProcessEnv([serviceEnv]), {
+    workingDirectory: cwd && (await fs.realpath(cwd)),
   });
   if (!stateDir) {
     return undefined;

@@ -67,7 +67,7 @@ export async function previewNodeRuntime(
       return `${managed} To update this node, use its profile and state directory.`;
     }
     if (stateSchema === undefined) {
-      return unknown;
+      return "Next node start: unknown. The target package metadata lacks the state database version. Verify the release metadata before updating.";
     }
     return plan === "switch"
       ? installed
