@@ -371,12 +371,14 @@ export async function pruneOrphanedPostgresCaptures(
           params.retained?.set(directory, schema);
           continue;
         }
+        const parent = path.dirname(directory);
         const retired = retiringPostgresCapturePath(directory, schema);
         const pending = await fs.lstat(retired).catch(ignoreMissingPath);
         if (pending) {
           if (!pending.isDirectory()) {
             throw new Error(`Unexpected PostgreSQL retirement path: ${retired}`);
           }
+          await syncPostgresCaptureParent(parent);
           for (const file of ["manifest.json", "anchor.sqlite"]) {
             await params.assertCurrent();
             await fs.unlink(path.join(retired, file)).catch(ignoreMissingPath);
@@ -384,7 +386,6 @@ export async function pruneOrphanedPostgresCaptures(
           await params.assertCurrent();
           await fs.rmdir(retired);
         }
-        const parent = path.dirname(directory);
         if (pending || (await fs.lstat(parent).catch(ignoreMissingPath))) {
           await syncPostgresCaptureParent(parent);
         }

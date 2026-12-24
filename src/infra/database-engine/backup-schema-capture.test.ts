@@ -1046,6 +1046,10 @@ it.skipIf(!connection).each(["retirement sync failed", "ENOTSUP"])(
           }),
         ).rejects.toThrow(failure);
         expect(await schemaExists(seeded.client, old.schema)).toBe(true);
+        const retired = databaseBackup.retiringPostgresCapturePath(old.directory, old.schema);
+        const recovered = seeded.state.path("recovered", path.basename(old.directory));
+        await fs.cp(retired, recovered, { recursive: true });
+        expect((await verifyMatchedPostgresBackup(recovered, "exact")).schema).toBe(old.schema);
       } finally {
         refuse.mockRestore();
       }
