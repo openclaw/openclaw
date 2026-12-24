@@ -2,7 +2,11 @@ import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createApiKeyCredential } from "../auth-profiles/credential-fixtures.test-support.js";
-import { createOAuthRefreshFence } from "../auth-profiles/oauth-refresh-marker.js";
+import {
+  createFailedOAuthRefreshFence,
+  createOAuthRefreshFence,
+} from "../auth-profiles/oauth-refresh-marker.js";
+import type { AuthProfileCredential } from "../auth-profiles/types.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../failover/error.js";
 import { resolveAgentHarnessPreparedAuthSupport } from "../harness/support.js";
 import { providerConfig } from "../model-auth.fixtures.test-support.js";
@@ -275,6 +279,30 @@ it.each([
   ],
 ] satisfies [string, () => Params, RegExp | string][])("%s", (_name, fixture, error) => {
   expectAuthError(fixture()).toThrow(error);
+});
+
+it("keeps a saved subscription only for eligible models and accounts", () => {
+  const profileId = "openai:chatgpt";
+  const key = "openai:platform";
+  const scheduled = {
+    savedSubscriptionProfileId: profileId,
+    profiles: pair(),
+    order: { openai: [key, profileId] },
+  };
+  const attempts = (overrides: Params) =>
+    prepare({ ...scheduled, ...overrides }).attempts.map((attempt) => attempt.profileId);
+
+  expect(attempts({})).toEqual([profileId]);
+  expect(attempts({ modelId: "chat-latest" })).toEqual([key]);
+  expect(attempts({ config: openAIConfig({ apiKey: key }) })).toEqual([key]);
+  expect(attempts({ config: openAIConfig({ auth: "api-key" }) })).toEqual([key]);
+
+  const pending = createOAuthRefreshFence({ profileId, credential: oauth() });
+  const withSaved = (credential: AuthProfileCredential) =>
+    attempts({ profiles: { [key]: apiKey(), [profileId]: credential } });
+  expect(withSaved(pending)).toEqual([profileId]);
+  expect(withSaved(createFailedOAuthRefreshFence(pending))).toEqual([key]);
+  expect(withSaved(apiKey())[0]).toBe(key);
 });
 
 it("does not defer identity-only login to native Codex", () => {

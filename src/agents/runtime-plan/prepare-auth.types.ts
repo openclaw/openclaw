@@ -24,6 +24,7 @@ export type PrepareAgentRuntimeAuthPlanParams = {
   metadataSnapshot?: PluginMetadataSnapshot;
   authProfileStore?: AuthProfileStore;
   sessionAuthProfileId?: string;
+  savedSubscriptionProfileId?: string;
   requiredAuthProfileId?: string;
   sessionAuthProfileSource?: "auto" | "user" | "user-link";
   allowAuthProfileFallback?: boolean;

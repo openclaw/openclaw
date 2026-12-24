@@ -20,11 +20,13 @@ export function resolveCronLegacyPinnedProfileId(
 }
 
 export function resolveCronSavedSubscriptionId(
-  job: Pick<CronStoredJob, "inferenceBinding"> | undefined,
+  job: Pick<CronStoredJob, "inferenceBinding" | "payload" | "runtimeAuthority">,
   provider: string,
 ): string | undefined {
-  const binding = job?.inferenceBinding;
-  return provider === "openai" &&
+  const binding = job.inferenceBinding;
+  return job.payload.kind === "agentTurn" &&
+    !job.runtimeAuthority &&
+    provider === "openai" &&
     binding?.provider === provider &&
     binding.source === "auto" &&
     binding.authRequirement === "subscription"

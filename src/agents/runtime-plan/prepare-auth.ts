@@ -557,6 +557,25 @@ export function prepareAgentRuntimeAuth(
     requestTransportOverrides: params.requestTransportOverrides,
   };
   const resolution = resolveProviderModelAuthRoutes(routeParams);
+  if (
+    params.savedSubscriptionProfileId &&
+    !lockedProfileId &&
+    sourcePlan.kind === "automatic" &&
+    selectedConfiguredAuthMode !== "api-key" &&
+    resolution?.kind === "routes" &&
+    resolution.routes.some((route) => route.authRequirement === "subscription")
+  ) {
+    const saved = sourcePlan.orderedProfiles.find(
+      (profile) => profile.profileId === params.savedSubscriptionProfileId,
+    );
+    if (
+      saved &&
+      saved.readiness !== "unavailable" &&
+      resolveProviderModelRouteAuthRequirement(saved.mode, saved.authRequirement) === "subscription"
+    ) {
+      sourcePlan = { kind: "required", reason: "runtime-binding", source: saved };
+    }
+  }
   sourcePlan = retainProviderModelRouteFenceProfiles({
     resolution,
     sourcePlan,

@@ -75,6 +75,7 @@ export type RunEmbeddedAgentParams = Pick<
   sandboxSessionKey?: string;
   sandboxAgentId?: string;
   trigger?: EmbeddedRunTrigger;
+  savedSubscriptionProfileId?: string;
   scheduledRuntimeAuthority?: CronRuntimeAuthority;
   scheduledRuntimeAuthorityRecoveryRequired?: boolean;
   memoryFlushWritePath?: string;

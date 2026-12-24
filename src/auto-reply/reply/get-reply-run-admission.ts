@@ -16,7 +16,6 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
-  resolveCronSavedSubscriptionId,
 } from "../../cron/inference-binding.js";
 import { transferredCronAuthContext } from "../../cron/owner-transfer-account.js";
 import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
@@ -452,7 +451,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         modelId: model,
         agentId,
         configuredProfileId: selectedProfileId,
-        savedSubscriptionProfileId: resolveCronSavedSubscriptionId(job, provider),
         agentDir,
         reader:
           providedReplyOperation?.key === authSessionKey

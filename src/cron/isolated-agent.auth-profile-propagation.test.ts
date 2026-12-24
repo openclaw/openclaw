@@ -150,44 +150,26 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     await state.cleanup();
   });
 
-  it.each([
-    { scenario: "user pin", saved: platformId, expected: platformId },
-    { scenario: "subscription", saved: subscriptionId, expected: subscriptionId },
-    { scenario: "API-only model", saved: subscriptionId, expected: platformId },
-    { scenario: "reused ID", saved: subscriptionId, expected: platformId },
-  ])("resolves a saved account for $scenario", async ({ scenario, saved, expected }) => {
-    const model = scenario === "API-only model" ? "chat-latest" : "gpt-5.5";
-    const userPin = scenario === "user pin";
-    const cfg = config(userPin ? `openai/${model}@${subscriptionId}` : `openai/${model}`);
-    const current = scenario === "reused ID" ? apiKey() : oauth();
-    cfg.auth!.profiles![subscriptionId] = { provider: "openai", mode: current.type };
-    await saveProfiles({ [platformId]: apiKey(), [subscriptionId]: current });
-    h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "openai", model });
+  it("honors an explicit legacy account pin over changed defaults", async () => {
+    await saveProfiles({ [platformId]: apiKey(), [subscriptionId]: oauth() });
     const { resolveSessionAuthSelection } = await vi.importActual<
       typeof import("../agents/auth-profiles/session-override.js")
     >("../agents/auth-profiles/session-override.js");
     h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
     h.runEmbeddedAgentMock.mockImplementation(async (request: AgentRequest) => {
       expect(request).toMatchObject({
-        authProfileId: expected,
-        authProfileIdSource: saved === expected ? "user" : "auto",
+        authProfileId: platformId,
+        authProfileIdSource: "user",
+        allowAuthProfileFallback: false,
       });
-      if (saved === expected) {
-        expect(request.allowAuthProfileFallback).toBe(false);
-      }
       request.userTurnTranscriptRecorder?.markBlocked();
       return { payloads: [{ text: "pinned account" }], meta: { agentMeta: {} } };
     });
 
     const result = await runWithConfig(
-      cfg,
+      config(`openai/gpt-4.1@${subscriptionId}`),
       makeAuthJob({
-        inferenceBinding: {
-          source: userPin ? "user" : "auto",
-          provider: "openai",
-          profileId: saved,
-          authRequirement: userPin ? "api-key" : "subscription",
-        },
+        inferenceBinding: { source: "user", provider: "openai", profileId: platformId },
       }),
     );
     expect(result.status, result.error).toBe("ok");

@@ -1,5 +1,4 @@
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
-import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import {
   matchesSessionAuthProfileOverrideSnapshot,
   resolveSessionAuthProfileOverrideSource,
@@ -33,7 +32,6 @@ import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js"
 import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import { resolveModelRouteIntent } from "../model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
-import { resolveOpenAIModelRoutes } from "../openai-model-routes.js";
 import { authProfilesLog } from "./constants.js";
 import { createSelectedAuthProfileUnavailableError } from "./selection-error.js";
 import { resolveSessionAuthProfilePreference } from "./selection-preference.js";
@@ -574,7 +572,6 @@ export async function resolveSessionAuthSelection(params: {
   modelId: string;
   agentId: string;
   configuredProfileId?: string;
-  savedSubscriptionProfileId?: string;
   nativeAuthProfileIds?: readonly string[];
   agentDir: string;
   reader?: SessionEntryCohortReader;
@@ -611,27 +608,6 @@ export async function resolveSessionAuthSelection(params: {
     sessionProfileId: rotatedProfileId,
     sessionProfileSource: rotatedSource,
   });
-  const saved = params.savedSubscriptionProfileId;
-  if (
-    saved &&
-    preference?.source !== "user" &&
-    store?.profiles[saved]?.provider === params.provider &&
-    profileAuthRequirement({ cfg, store, profileId: saved }) === "subscription" &&
-    resolveMergedModelProviderConfig(cfg, params.provider)?.auth !== "api-key"
-  ) {
-    const routes = resolveOpenAIModelRoutes({
-      config: cfg,
-      provider: params.provider,
-      modelId,
-      agentId: params.agentId,
-    });
-    if (
-      routes?.kind === "routes" &&
-      routes.routes.some((route) => route.authRequirement === "subscription")
-    ) {
-      return { profileId: saved, source: "user", routeRequirement: "subscription" };
-    }
-  }
   if (!preference) {
     return undefined;
   }
