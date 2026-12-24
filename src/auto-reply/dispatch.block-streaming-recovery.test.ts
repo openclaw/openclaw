@@ -103,6 +103,7 @@ it.for([
   "deferred-rejection",
   "mixed",
   "concurrent",
+  "timeout-first",
   "timeout-media",
   "late-media",
   "ambiguous-media",
@@ -117,7 +118,8 @@ it.for([
   "dispatchInboundMessageWithBufferedDispatcher settles %s streamed blocks before final suppression",
   { timeout: testTimeoutMs },
   async (scenario, { signal }) => {
-    const timesOut = scenario === "timeout-media" || scenario === "late-media";
+    const firstTimeout = scenario === "timeout-first";
+    const timesOut = firstTimeout || scenario === "timeout-media" || scenario === "late-media";
     const fallback = scenario.startsWith("fallback-");
     const fallbackDirect = scenario.startsWith("fallback-direct-");
     const fallbackRejected = fallback && scenario.endsWith("-rejected");
@@ -130,7 +132,7 @@ it.for([
     const streaming = !directMedia && !fallbackDirect;
     const responseText = directMedia
       ? mediaCaption
-      : timesOut || uncertainMedia
+      : (timesOut && !firstTimeout) || uncertainMedia
         ? `${finalText}\nMEDIA:${finalMediaUrl}`
         : finalText;
     const state = await createOpenClawTestState({
@@ -342,17 +344,21 @@ it.for([
                 blockStarted.resolve();
                 await releaseBlock.promise;
               }
-              if (uncertainMedia ? payload.mediaUrls?.includes(finalMediaUrl) : blocks === 2) {
+              if (
+                uncertainMedia
+                  ? payload.mediaUrls?.includes(finalMediaUrl)
+                  : blocks === (firstTimeout ? 1 : 2)
+              ) {
                 if (timesOut) {
                   const latestDeadline = () =>
                     timers?.mock.calls.findLast(([, ms]) => ms === blockReplyTimeoutMs);
                   const deadline = latestDeadline();
                   if (!deadline) {
-                    throw new Error("Second block delivery deadline was not armed");
+                    throw new Error("Block delivery deadline was not armed");
                   }
                   deadline[0]();
                   await setImmediate();
-                  if (scenario === "timeout-media") {
+                  if (scenario !== "late-media") {
                     const receiptDeadline = latestDeadline();
                     if (!receiptDeadline || receiptDeadline === deadline) {
                       throw new Error("Late receipt deadline was not armed");
@@ -447,6 +453,12 @@ it.for([
       const receipt = result.settledReceipt;
       const finalAttempts = attempted.filter((call) => call.kind === "final");
       const deliveredMedia = delivered.filter((call) => call.mediaUrls?.length);
+      if (firstTimeout) {
+        expect(blocks).toBe(1);
+        expect(finalAttempts).toEqual([{ kind: "final", text: expect.stringContaining("resend") }]);
+        expect(receipt?.counts.final.delivered).toBe(1);
+        return;
+      }
       expect(blocks).toBeGreaterThanOrEqual(directMedia ? 1 : 2);
       if (directMedia) {
         expect(toolRequestBodies[0]).toContain('"fixture_media"');
