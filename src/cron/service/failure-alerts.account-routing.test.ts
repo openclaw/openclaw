@@ -616,6 +616,24 @@ it("keeps the topic when a muted report never named the old chat", async () => {
   });
 });
 
+it("uses the configured alert topic when the report has the same default", async () => {
+  await withCronGatewayState(async (fixture) => {
+    const route = { channel: tg, to: b, threadId: 88 };
+    fixture.state.deps.cronConfig = { delivery: route, failureAlert: { enabled: true, ...route } };
+    const report = { mode: "announce" as const };
+    const input = makeCronJob({
+      id: crypto.randomUUID(),
+      declarationKey: crypto.randomUUID(),
+      delivery: { ...report, failureDestination: { ...report, channel: tg, to: c } },
+      failureAlert: { after: 1, threadId: 41 },
+    });
+    const job = await fixture.cron.add(input);
+    await fixture.cron.add({ ...input, delivery: report, failureAlert: undefined });
+    const saved = expectDefined(await readJob(fixture, job.id), "saved job");
+    expect(resolveFailureAlert(fixture.state, saved)).toMatchObject(route);
+  });
+});
+
 it("drops the topic of another channel when the new route has no address yet", async () => {
   await withCronGatewayState(async (fixture) => {
     const report = { mode: "announce" as const, channel: "slack", to: "channel:C123" };

@@ -457,7 +457,7 @@ export function prepareDeclaredFailureAlert(
       ((destination && "threadId" in destination) ||
         (resolveCronFailureAlertDefaults(defaults)?.to &&
           ownTopic != null &&
-          String(ownTopic) !== String(report.threadId)) ||
+          String(ownTopic) !== String(delivery?.threadId)) ||
         (newAlert.channel === "telegram" &&
           ADDRESS_TOPIC.test(stripPrefixes(newAlert.to ?? "", ["telegram", "tg", "group"]))) ||
         !sameFailureAlertRecipient(report, newAlert)) &&
