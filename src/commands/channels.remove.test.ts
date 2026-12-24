@@ -475,6 +475,13 @@ describe("channelsRemoveCommand", () => {
     expect(unknownRefusal).toContain("channels remove --agent <id> --channel <id> --account <id>");
     expect(unknownRefusal).toContain("openclaw --profile default agents list");
     expect(unknownRefusal).not.toContain("--agent oops");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({ agent: "oops\nEVIL" }, runtime, { hasFlags: false });
+    const controlRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(controlRefusal).toContain('"oops\\nEVIL" is not a configured agent');
+    expect(controlRefusal).not.toContain("\n");
   });
 
   it("does not fall back to `main` for an unrepresentable --agent when main is in the roster", async () => {
@@ -530,6 +537,26 @@ describe("channelsRemoveCommand", () => {
     expect(unknownRefusal).toContain("openclaw --profile default channels remove --agent <id>");
     expect(unknownRefusal).not.toContain("--agent oops");
     expect(unknownRefusal).not.toContain("--agent research");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({ agent: "" }, runtime, { hasFlags: false });
+    const blankRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(blankRefusal).toContain(
+      "openclaw --profile default channels remove --agent <id> --channel <id> --account <id>",
+    );
+    expect(blankRefusal).toContain("--agent must not be blank");
+    expect(blankRefusal).not.toContain("--agent research");
+
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
+    await channelsRemoveCommand({}, runtime, { hasFlags: false });
+    const bareRefusal = runtime.error.mock.calls[0]?.[0];
+    expect(bareRefusal).toContain(
+      "openclaw --profile default channels remove --channel <id> --account <id>",
+    );
+    expect(bareRefusal).toContain("openclaw --profile default channels list to find");
+    expect(bareRefusal).not.toContain("installed only in another agent's workspace");
   });
 
   it("refuses a fresh no-op deletion result before runtime, lifecycle, or config effects", async () => {
