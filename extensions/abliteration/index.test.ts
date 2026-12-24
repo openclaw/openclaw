@@ -50,13 +50,42 @@ it("publishes the default model in the static catalog without credentials", asyn
   const provider = await registerSingleProviderPlugin(plugin);
   const catalog = await provider.staticCatalog?.run({} as never);
   assert(catalog && "provider" in catalog, "Missing static Abliteration catalog");
-  expect(catalog.provider.models[0]?.id).toBe("abliterated-model-large-flash");
+  expect(catalog.provider.models.map(({ id }) => id)).toEqual([
+    "abliterated-model-large-flash",
+    "abliterated-model-large-flash-v2",
+    "arlen-1",
+    "abliterated-model-large-v2",
+    "abliterated-model",
+    "abliterated-model-large",
+  ]);
+  expect(
+    catalog.provider.models.find((model) => model.id === "abliterated-model-large-flash-v2"),
+  ).toMatchObject({
+    input: ["text", "image"],
+    contextWindow: 1_048_576,
+    maxTokens: 262_144,
+    cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0 },
+  });
+  expect(catalog.provider.models.find((model) => model.id === "arlen-1")).toMatchObject({
+    input: ["text", "image"],
+    contextWindow: 1_048_576,
+    maxTokens: 1_048_576,
+    cost: { input: 3, output: 10, cacheRead: 0.3, cacheWrite: 0 },
+  });
 });
 
 it("sends native reasoning efforts and cache keys through Chat Completions", () => {
   const provider = buildAbliterationProvider();
   for (const [id, reasoning, effort] of [
     ["abliterated-model-large-flash", "off", "none"],
+    ["arlen-1", "off", "none"],
+    ["arlen-1", "low", "low"],
+    ["arlen-1", "high", "high"],
+    ["arlen-1", "max", "max"],
+    ["abliterated-model-large-flash-v2", "off", "none"],
+    ["abliterated-model-large-flash-v2", "low", "low"],
+    ["abliterated-model-large-flash-v2", "high", "high"],
+    ["abliterated-model-large-flash-v2", "max", "max"],
     ["abliterated-model-large-v2", "high", "high"],
     ["abliterated-model-large-v2", "off", "low"],
     ["abliterated-model-large-v2", "medium", "low"],
