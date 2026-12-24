@@ -1,3 +1,4 @@
+import { isMainThread } from "node:worker_threads";
 import { engineGreatest } from "../../infra/database-engine/scalar.js";
 import { executeSqliteQuerySync, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { carryTranscriptUsageAcrossRewriteInTransaction } from "../../infra/session-cost-usage-write-through.js";
@@ -22,7 +23,7 @@ import { retainSessionActorDeferredRewrite } from "./session-actor-transaction.j
 import { withSessionActorTranscriptRewrite } from "./session-actor-transcript-publication.worker.js";
 import { modelContextPageWriteScope } from "./session-model-context-pages.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
-import { updateSessionTranscriptFtsTextInTransaction } from "./session-transcript-fts.js";
+import { prepareSessionTranscriptFtsTextUpdate } from "./session-transcript-fts.js";
 import {
   markSessionTranscriptIndexDirtyInTransaction,
   sessionTranscriptIndexNeedsReconcile,
@@ -80,6 +81,7 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       const effect = transcriptRewriteProjectionEffect(row.expectedEventJson, row.eventJson);
       if (
         typeof effect === "object" &&
+        !isMainThread &&
         rewrites.length === 1 &&
         admissionUnchanged &&
         !options.legacyTextStorage
@@ -205,7 +207,10 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
         priorWorkspace.commit(generation);
       }
       if (textUpdate) {
-        updateSessionTranscriptFtsTextInTransaction(database.db, resolved.sessionId, textUpdate);
+        prepareSessionTranscriptFtsTextUpdate(database.db)({
+          sessionId: resolved.sessionId,
+          ...textUpdate,
+        });
       } else if (!keepProjection) {
         if (options.legacyTextStorage) {
           markSessionTranscriptIndexDirtyInTransaction(database.db, resolved.sessionId);
