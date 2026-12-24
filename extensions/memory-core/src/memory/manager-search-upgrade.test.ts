@@ -1045,3 +1045,20 @@ it("fails strict media indexing on an empty index when local preparation refuses
     process.exitCode = exitCode;
   }
 });
+
+it("forwards deep status cancellation to cold embedding provider preparation", async () => {
+  fixture.createConfig({ provider: "local", fallback: "none" });
+  const controller = new AbortController();
+  using create = vi
+    .spyOn(embeddings, "createEmbeddingProvider")
+    .mockImplementationOnce(async () => {
+      controller.abort(new Error("status interrupted"));
+      throw controller.signal.reason;
+    });
+  await runMemoryStatus(
+    { agent: "main", deep: true },
+    { runInBackgroundContext: runInMemoryTestBackgroundContext },
+    controller.signal,
+  );
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }));
+});

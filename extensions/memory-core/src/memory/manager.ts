@@ -246,7 +246,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   }) {
     super(
       params.maintenanceSource?.automaticRebuildNotice,
-      params.purpose === "cli" ? params.signal : undefined,
+      params.purpose === "cli" || params.purpose === "status" ? params.signal : undefined,
     );
     this.managerRegistry = params.managerRegistry;
     const effectiveSettings = resolveEffectiveMemorySearchSettings(params.settings);
