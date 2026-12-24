@@ -43,7 +43,7 @@ API. OpenClaw supports it with the official `@openclaw/synthetic-provider` plugi
     registered:
 
     ```bash
-    openclaw models list --provider synthetic
+    openclaw models list --refresh --provider synthetic
     ```
 
     Earlier releases set `synthetic/hf:MiniMaxAI/MiniMax-M3`, which Synthetic no
@@ -55,6 +55,14 @@ API. OpenClaw supports it with the official `@openclaw/synthetic-provider` plugi
 
     ```bash
     openclaw models set synthetic/syn:large:text
+    ```
+
+    This changes the default for agents without their own model. If an agent sets
+    `agents.entries.<id>.model`, change that too. If it also lists fallbacks, set
+    `agents.entries.<id>.model.primary` instead:
+
+    ```bash
+    openclaw config set agents.entries.<id>.model synthetic/syn:large:text
     ```
 
   </Step>

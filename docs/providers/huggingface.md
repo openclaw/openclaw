@@ -59,7 +59,15 @@ agent has its own list. With `models.mode: "replace"`, first add
 openclaw models set huggingface/deepseek-ai/DeepSeek-V4.1-Flash
 ```
 
-The command may warn that this model is not in the local catalog. The choice is still
+This changes the default for agents without their own model. If an agent sets
+`agents.entries.<id>.model`, change that too. If it also lists fallbacks, set
+`agents.entries.<id>.model.primary` instead:
+
+```bash
+openclaw config set agents.entries.<id>.model huggingface/deepseek-ai/DeepSeek-V4.1-Flash
+```
+
+`openclaw models set` may warn that this model is not in the local catalog. The choice is still
 saved. To see the model in the live list, run
 `openclaw models list --refresh --provider huggingface`.
 
