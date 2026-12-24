@@ -664,6 +664,11 @@ it("keeps only OpenRouter's public settings pages in provider details", () => {
   ).toBe("Add 10 credits: https://openrouter.ai/settings/credits");
   expect(detail("See https://openrouter.ai/settings/keys/private")).toBe("See [url]");
   expect(detail("See https://openrouter.ai.example/settings/credits")).toBe("See [url]");
+  expect(detail("See https://openrouter.ai/settings/privacy-preview")).toBe("See [url]");
+  expect(detail("See https://openrouter.ai/settings/privacy/private")).toBe("See [url]");
+  expect(detail("Change https://openrouter.ai/settings/privacy, then retry")).toBe(
+    "Change https://openrouter.ai/settings/privacy, then retry",
+  );
 });
 
 it.each([

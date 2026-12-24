@@ -210,10 +210,14 @@ export function createModelSetup(
     }
     iconLoader.reconcile();
     firstRun.start();
+    const { client, phase } = context.gateway.snapshot;
+    // Without admin access or on an older Gateway no search runs, so there is nothing to wait for.
+    const cannotDetect = routeData() !== undefined && phase === "connected" && !canUseSetup(client);
     const next = {
       unresolved: firstRun.unresolved,
       detected:
         reported.detected ||
+        cannotDetect ||
         (state.detectionRequest === null && state.pageState.phase !== "loading"),
       candidates:
         state.pageState.phase === "ready" ? state.pageState.result.candidates : reported.candidates,

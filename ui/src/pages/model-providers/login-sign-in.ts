@@ -22,7 +22,7 @@ import type {
   ModelSetupWizardCompletion,
   ModelSetupWizardRunner,
 } from "../model-setup/wizard-runner.ts";
-import type { LoginChoice } from "./login-providers.ts";
+import { findFreeStart, type LoginChoice } from "./login-providers.ts";
 
 type LoginScope = {
   context: ApplicationContext;
@@ -242,10 +242,14 @@ export function createLoginSignIn(
       return;
     }
     const allowSetup = recovery.selectModel ?? host.allowSetup();
-    const selected = host
-      .loginProviders(undefined, authStatus)
-      .flatMap((group) => group.choices)
-      .find((choice) => choice.id === recovery.authChoice);
+    const freeStart = findFreeStart(authStatus);
+    const selected =
+      freeStart?.id === recovery.authChoice
+        ? freeStart
+        : host
+            .loginProviders(undefined, authStatus)
+            .flatMap((group) => group.choices)
+            .find((choice) => choice.id === recovery.authChoice);
     if (selected) {
       adopt(selected, allowSetup);
     }

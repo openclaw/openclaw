@@ -273,18 +273,20 @@ describe("guided provider catalog", () => {
   });
 
   describe("without AI on this computer", () => {
-    function start(selectValues: string[]) {
+    function start(selectValues: string[], savesAccount = true) {
       const prompter = createWizardPrompter({}, { selectValues });
       const activate = vi.fn<Parameters<typeof runManualStage>[0]["activate"]>();
+      const saved = (id: string) => ({
+        kind: `saved-auth:fixture%3A${id}` as const,
+        modelRef: `fixture/${id}`,
+        label: "Saved fixture sign-in",
+        detail: `fixture/${id}`,
+        recommended: false,
+        credentials: true,
+      });
       const refreshSavedCandidates = vi.fn(async () => [
-        {
-          kind: "saved-auth:fixture%3Afree" as const,
-          modelRef: "fixture/free",
-          label: "Saved fixture sign-in",
-          detail: "fixture/free",
-          recommended: false,
-          credentials: true,
-        },
+        saved("older"),
+        ...(savesAccount && activate.mock.calls.length > 0 ? [saved("free")] : []),
       ]);
       const run = () =>
         runManualStage({
@@ -352,6 +354,18 @@ describe("guided provider catalog", () => {
       expect(notes[0]).toContain("training");
       expect(notes[1]).toContain("Fixture free models");
       expect(notes[1]).toContain("Daily limit reached.");
+    });
+
+    it("never retries with an older account that may cost money", async () => {
+      const h = start(["free", "free"], false);
+      h.activate
+        .mockResolvedValueOnce({ ok: false, status: "rate_limit", error: "Daily limit reached." })
+        .mockResolvedValueOnce(connected);
+      await expect(h.run()).resolves.toContain("Connected");
+      expect(h.activate).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ kind: "provider-auth", authChoice: "fixture-free" }),
+      );
     });
 
     it("lists providers only after the person says they have one", async () => {

@@ -35,8 +35,10 @@ function startHarness() {
         quickApiKeySetup: true,
         loginOptions: [
           loginOption("example/browser", "example", "Example sign-in", "oauth", { featured: true }),
-          loginOption("example/free", "example", "Example free models", "oauth", { free: true }),
         ],
+        freeStart: loginOption("example/free", "example", "Example free models", "oauth", {
+          free: true,
+        }),
       }),
       capability("plan", {
         loginOptions: [
@@ -251,6 +253,90 @@ it("keeps the first-run page in place when its data arrives", async () => {
     load();
     await waitForSolid(() => expect(container.querySelector(question)).not.toBeNull());
     expect(content()).toBe(before);
+  } finally {
+    unmount();
+  }
+});
+
+it.each([
+  ["asks once nothing is found", false],
+  ["skips the question when AI is found", true],
+])("waits for the search for AI before asking: %s", async (_case, found) => {
+  const { context, request } = startHarness();
+  context.gateway.snapshot.hello!.features!.methods!.push("openclaw.setup.detect");
+  const originalRequest = request.getMockImplementation()!;
+  const search = Promise.withResolvers<void>();
+  request.mockImplementation(async (method, ...args) => {
+    const response = await originalRequest(method, ...args);
+    if (method !== "openclaw.setup.detect") {
+      return response;
+    }
+    await search.promise;
+    return found
+      ? {
+          ...(response as object),
+          candidates: [
+            {
+              kind: "claude-cli",
+              label: "Claude Code",
+              detail: "Signed in",
+              modelRef: "anthropic/fixture",
+              recommended: true,
+              credentials: true,
+            },
+          ],
+        }
+      : response;
+  });
+  const { container, load, unmount } = mountFirstRunPage(context);
+  try {
+    load();
+    await waitForSolid(() =>
+      expect(request.mock.calls.map(([method]) => method)).toContain("openclaw.setup.detect"),
+    );
+    await waitForSolid(() =>
+      expect(request.mock.calls.map(([method]) => method)).toContain("models.authStatus"),
+    );
+    flush();
+    expect(container.querySelector(question)).toBeNull();
+    expect(container.querySelector(".model-providers__loading")).not.toBeNull();
+    expect(container.querySelector(catalogProvider("example"))).toBeNull();
+
+    search.resolve();
+    await waitForSolid(() =>
+      expect(container.querySelector(found ? catalogProvider("example") : question)).not.toBeNull(),
+    );
+    expect(container.querySelector(question) === null).toBe(found);
+  } finally {
+    unmount();
+  }
+});
+
+it("does not repeat the free sign-in among the local models", async () => {
+  const { context, request } = startHarness();
+  context.gateway.snapshot.hello!.features!.methods!.push("openclaw.setup.detect");
+  const originalRequest = request.getMockImplementation()!;
+  request.mockImplementation(async (method, ...args) => {
+    const response = await originalRequest(method, ...args);
+    return method === "openclaw.setup.detect"
+      ? {
+          ...(response as object),
+          authOptions: [
+            { id: "example/free", label: "Example free models", kind: "oauth", featured: true },
+            { id: "example/other", label: "Example other setup", kind: "oauth", featured: true },
+          ],
+        }
+      : response;
+  });
+  const { container, load, unmount } = mountFirstRunPage(context);
+  try {
+    load();
+    await waitForSolid(() => expect(container.querySelector(question)).not.toBeNull());
+    [...container.querySelectorAll<HTMLElement>(`${question} button`)]
+      .find((button) => button.textContent?.includes("Run a model on this computer"))!
+      .click();
+    await waitForSolid(() => expect(container.textContent).toContain("Example other setup"));
+    expect(container.textContent).not.toContain("Example free models");
   } finally {
     unmount();
   }

@@ -47,7 +47,9 @@ export function resolveModelProviderCapabilities(params: {
     }
     const current = capabilities.get(provider);
     const apiKeySupported = choice.methodId === "api-key";
-    const options = loginOptions.get(provider) ?? [];
+    const declared = loginOptions.get(provider) ?? [];
+    const freeStart = declared.find((option) => option.free);
+    const options = declared.filter((option) => !option.free);
     const hasKeyChoices = options.some(
       (option) => option.kind === "secret" && option.requiresSetup,
     );
@@ -76,6 +78,7 @@ export function resolveModelProviderCapabilities(params: {
       ...(groupId ? { groupId } : {}),
       ...(current?.featured || choice.onboardingFeatured === true ? { featured: true } : {}),
       ...(providerLoginOptions.length > 0 ? { loginOptions: providerLoginOptions } : {}),
+      ...(freeStart ? { freeStart } : {}),
     });
   }
   return {

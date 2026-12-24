@@ -31,6 +31,11 @@ export type LoginProvider = {
   featured?: true;
 };
 
+export function findFreeStart(authStatus?: ModelAuthStatusResult | null): LoginChoice | undefined {
+  const capability = authStatus?.providerCapabilities?.find((entry) => entry.freeStart);
+  return capability?.freeStart && { ...capability.freeStart, authProvider: capability.provider };
+}
+
 export function buildLoginProviders({
   providers,
   pluginId,

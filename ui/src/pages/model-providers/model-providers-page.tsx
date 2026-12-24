@@ -6,7 +6,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import type { ModelSetupFirstRunState } from "../model-setup/model-setup-owner.ts";
 import { isSavedSignIn } from "../model-setup/state.ts";
 import { modelCatalogRef } from "./data.ts";
-import { buildLoginProviders } from "./login-providers.ts";
+import { buildLoginProviders, findFreeStart } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
 import { modelProvidersFirstRun, type ModelProvidersRouteData } from "./route.ts";
@@ -64,29 +64,32 @@ export function ModelProvidersContent(props: {
     detected: false,
     candidates: [],
   });
-  const resultsBelow = createMemo<boolean | undefined>((placed) => {
-    if (placed !== undefined) {
-      return placed;
-    }
-    const view = current().props;
-    return showProviderDetails() && !view.loading ? !firstRunState().detected : undefined;
-  });
-  const firstRunSetup = (asksHowToStart: () => boolean) => (
-    <Loading>
-      <FirstRunModelSetup
-        discoveryOpen={firstRunDiscovery()}
-        agentLabel={discoveryData().agentLabel}
-        credentialChoices={discoveryData().credentialChoices}
-        onFirstRunState={setFirstRunState}
-        resultsBelow={resultsBelow() === true}
-        hiddenSignInProviderId={asksHowToStart() ? freeStart()?.id : undefined}
-        onClose={() => {
-          setFirstRunDiscovery(false);
-          current().props.onRefresh();
-        }}
-      />
-    </Loading>
-  );
+  const firstRunSetup = (asksHowToStart: () => boolean, findingAi: () => boolean) => {
+    const resultsBelow = createMemo<boolean | undefined>((placed) => {
+      if (placed !== undefined) {
+        return placed;
+      }
+      return showProviderDetails() && !current().props.loading && !findingAi()
+        ? !firstRunState().detected
+        : undefined;
+    });
+    return (
+      <Loading>
+        <FirstRunModelSetup
+          discoveryOpen={firstRunDiscovery()}
+          agentLabel={discoveryData().agentLabel}
+          credentialChoices={discoveryData().credentialChoices}
+          onFirstRunState={setFirstRunState}
+          resultsBelow={resultsBelow() === true}
+          hiddenSignInProviderId={asksHowToStart() ? freeStart()?.id : undefined}
+          onClose={() => {
+            setFirstRunDiscovery(false);
+            current().props.onRefresh();
+          }}
+        />
+      </Loading>
+    );
+  };
   const agentFailuresOnly = createMemo(() => {
     const failures = current().cards.filter((card) => card.catalogStatus === "unavailable");
     return (
@@ -101,13 +104,8 @@ export function ModelProvidersContent(props: {
     }),
   );
   const freeStart = createMemo(() => {
-    for (const { label, choices } of catalogProviders()) {
-      const choice = choices.find((entry) => entry.free);
-      if (choice) {
-        return { id: choice.authProvider, label, choice };
-      }
-    }
-    return undefined;
+    const choice = findFreeStart(props.controller.mutations.authStatus());
+    return choice && { id: choice.authProvider, label: choice.groupLabel ?? choice.label, choice };
   });
   // A saved sign-in with the free provider is not a finished setup: its first reply can still fail.
   const aiFound = () =>
@@ -162,7 +160,7 @@ export function ModelProvidersContent(props: {
             }
           }}
           freeProvider={freeStart()}
-          aiAlreadyFound={resultsBelow() === false && aiFound()}
+          aiAlreadyFound={props.firstRun && !firstRunState().detected ? undefined : aiFound()}
           onStartFree={() => {
             // Straight to the sign-in, also when an earlier attempt already saved an account.
             const free = freeStart();

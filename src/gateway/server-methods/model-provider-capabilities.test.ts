@@ -76,6 +76,17 @@ it("offers each Qwen plan and region instead of an unqualified key", () => {
   ]);
 });
 
+it("keeps the free start out of the sign-in list that existing clients show", () => {
+  const capability = bundledCapabilities(["openrouter"], {}).find(
+    (entry) => entry.provider === "openrouter",
+  );
+  expect(capability?.freeStart).toMatchObject({ kind: "oauth", free: true });
+  expect(capability?.loginOptions?.length).toBeGreaterThan(0);
+  expect(capability?.loginOptions?.map((option) => option.id)).not.toContain(
+    capability?.freeStart?.id,
+  );
+});
+
 it("offers llmman a quick API-key setup", () => {
   expect(bundledCapabilities(["llmman"], {})).toMatchObject([
     { provider: "llmman", apiKeySupported: true, quickApiKeySetup: true },

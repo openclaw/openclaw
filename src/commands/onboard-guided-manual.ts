@@ -206,6 +206,11 @@ export async function runManualStage(params: {
       candidate && !candidate.modelTarget && savedRetryKinds.has(candidate.kind)
         ? parseProviderModelRef(splitTrailingAuthProfile(candidate.modelRef).model)
         : undefined;
+    const savedBefore = new Set(
+      startingFree && !savedFreeSignIn
+        ? (await params.refreshSavedCandidates?.())?.map((entry) => entry.kind)
+        : undefined,
+    );
     const outcome = await runWizardStepWithBackFromFirstPrompt(
       params.prompter,
       async (stepPrompter, lockBack) => {
@@ -251,11 +256,15 @@ export async function runManualStage(params: {
       ];
     }
     if (startingFree) {
-      // Another try checks the saved account again. Only a refused account needs a new sign-in.
+      // Another try checks the account this sign-in saved, never an older one that may cost money.
+      // Only a refused account needs a new sign-in.
       savedFreeSignIn =
         result.status === "auth"
           ? undefined
-          : (await params.refreshSavedCandidates?.())?.findLast((entry) => entry.credentials);
+          : (savedFreeSignIn ??
+            (await params.refreshSavedCandidates?.())?.find(
+              (entry) => entry.credentials && !savedBefore.has(entry.kind),
+            ));
     } else if (candidate?.kind.startsWith("saved-auth:")) {
       savedRetryKinds.add(candidate.kind);
     } else if (!candidate && params.refreshSavedCandidates) {

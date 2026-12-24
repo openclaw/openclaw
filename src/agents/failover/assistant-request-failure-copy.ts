@@ -373,9 +373,12 @@ function readTimeoutWatchdogDetail(raw: string): string | undefined {
     : undefined;
 }
 
-/** Public pages a provider sends people to. A query string can identify the account, so it goes. */
+/**
+ * Public pages a provider sends people to. A query string can identify the account, so it goes.
+ * The address must end there: a longer path is some other page and stays redacted.
+ */
 const PUBLIC_SETTINGS_ADDRESS =
-  /( claude\.ai\/settings\/usage |https:\/\/openrouter\.ai\/settings\/(?:credits|privacy)\b)(?:\?\S*)?/u;
+  /( claude\.ai\/settings\/usage |https:\/\/openrouter\.ai\/settings\/(?:credits|privacy)(?=[?\s"'\\]|[.,;:)]+(?:\s|$)|$))(?:\?[^\s"'\\]*)?/u;
 
 function addressSuffix(raw: string): string {
   const address = PUBLIC_SETTINGS_ADDRESS.exec(raw)?.[1]?.trim();

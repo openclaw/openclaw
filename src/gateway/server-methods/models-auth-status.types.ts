@@ -78,6 +78,8 @@ export type ModelProviderCapability = {
   groupId?: string;
   featured?: true;
   loginOptions?: import("../../plugins/provider-login-options.js").ProviderLoginOption[];
+  /** Setup only: clients explain its limits first and check a reply. Sign-in lists leave it out. */
+  freeStart?: import("../../plugins/provider-login-options.js").ProviderLoginOption;
 };
 
 export type PersonalModelAccountStatus = {

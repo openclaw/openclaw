@@ -239,18 +239,20 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   // A link to one provider or AI already found on this Gateway skips the question. Once asked, it
   // stays until a model is selected: a saved sign-in whose first reply failed is not a finished
   // setup, also after a reload.
-  const needsStart = createMemo<boolean>((asked) => {
-    const free = props.freeProvider;
-    if (!free || props.providerQuery || props.agentModelRef) {
-      return false;
-    }
-    const unfinished = () =>
-      first() === true ||
-      (first() === false &&
-        props.firstRunSetup !== undefined &&
-        props.cards.every((card) => card.id === free.id || !isProviderUsable(card)));
-    return asked === true || (!props.aiAlreadyFound && unfinished());
-  });
+  const canStartFree = () =>
+    props.freeProvider !== undefined && !props.providerQuery && !props.agentModelRef;
+  const unfinished = () =>
+    first() === true ||
+    (first() === false &&
+      props.firstRunSetup !== undefined &&
+      props.cards.every((card) => card.id === props.freeProvider?.id || !isProviderUsable(card)));
+  const needsStart = createMemo<boolean>(
+    (asked) =>
+      canStartFree() && (asked === true || (props.aiAlreadyFound === false && unfinished())),
+  );
+  // Asking before the search ends could send someone away from AI they already have.
+  const findingAi = () =>
+    canStartFree() && !needsStart() && props.aiAlreadyFound === undefined && unfinished();
   const settingUp = () => first() === true || needsStart();
   const canAskHowToStart = () => needsStart() && !props.error;
   const asksHowToStart = createMemo(() => canAskHowToStart() && startAnswer() === undefined);
@@ -280,7 +282,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           answer === "api-key"
             ? provider.apiKeyProviders.length > 0 ||
               provider.choices.some((choice) => choice.kind === "secret")
-            : provider.choices.some((choice) => choice.kind !== "secret" && !choice.free),
+            : provider.choices.some((choice) => choice.kind !== "secret"),
         )
       : props.catalogProviders;
   });
@@ -339,7 +341,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     <>
       <SettingsPage carapace>
         {props.accountRecovery}
-        {props.firstRunSetup?.(asksHowToStart)}
+        {props.firstRunSetup?.(asksHowToStart, findingAi)}
         <Show when={signedInNoModels()}>
           <InlineAlert tone="warning" role="status" data-model-readiness="no-models">
             {t("modelProviders.readiness.signedInNoModels")}
@@ -349,7 +351,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           {defaults()}
         </Show>
         <Show
-          when={first() !== undefined}
+          when={first() !== undefined && !findingAi()}
           fallback={
             <div class="model-providers__loading">
               <SettingsLoadingSkeleton rows={2} />

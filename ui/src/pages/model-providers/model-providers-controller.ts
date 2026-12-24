@@ -737,13 +737,12 @@ export function createModelProviders(
       discovery: {
         agentLabel,
         credentialChoices:
-          data.authStatus?.providerCapabilities?.flatMap(
-            (provider) =>
-              provider.loginOptions?.map((option) =>
-                option.kind === "secret" && option.requiresSetup
-                  ? decodeURIComponent(option.id.slice(option.id.indexOf("/") + 1))
-                  : option.id,
-              ) ?? [],
+          data.authStatus?.providerCapabilities?.flatMap(({ loginOptions = [], freeStart }) =>
+            (freeStart ? [...loginOptions, freeStart] : loginOptions).map((option) =>
+              option.kind === "secret" && option.requiresSetup
+                ? decodeURIComponent(option.id.slice(option.id.indexOf("/") + 1))
+                : option.id,
+            ),
           ) ?? [],
       },
     };
