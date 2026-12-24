@@ -2055,6 +2055,25 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
+  it("does not queue checking speech behind a blocking native answer", async () => {
+    const fixture = await createForcedConsultFixture([]);
+    consultCall(fixture.bridgeRequest, "native-item", "native-call", "Can you check this?");
+    void fixture.submit(WORKING_RESULT, { willContinue: true });
+    const final = fixture.submit({ result: "Original task complete" });
+    fixture.bridgeRequest?.onResponseDone?.({ status: "completed" });
+    await vi.advanceTimersByTimeAsync(0);
+    fixture.bridgeRequest?.onResponseDone?.({ status: "completed" });
+    await final;
+    expect(fixture.sendUserMessage).not.toHaveBeenCalledWith(
+      expect.stringContaining("Briefly tell the person"),
+    );
+    const delivered = [
+      ...fixture.sendUserMessage.mock.calls.map(([text]) => String(text)),
+      ...fixture.submitToolResult.mock.calls.map(([, result]) => JSON.stringify(result)),
+    ];
+    expect(delivered.filter((text) => text.includes("Original task complete"))).toHaveLength(1);
+  });
+
   it("delivers a waiting middle answer when a blocking native call arrives late", async () => {
     const fixture = await createForcedConsultFixture([]);
     fixture.bridgeRequest?.onTranscript?.("assistant", "An earlier line", false);
