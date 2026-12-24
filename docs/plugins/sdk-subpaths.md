@@ -340,7 +340,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | Subpath | Key exports |
     | --- | --- |
     | `plugin-sdk/browser-cdp` | `parseBrowserHttpUrl`, `redactCdpUrl` |
-    | `plugin-sdk/browser-config` | Browser default-profile constants, CDP URL parsing and redaction, `movePathToTrash`, and the `ResolvedBrowserConfig`, `ResolvedBrowserTabCleanupConfig`, and `BrowserControlAuth` types. It does not export browser config or browser-control auth resolvers |
+    | `plugin-sdk/browser-config` | Default-profile constants, CDP URL parsing/redaction, `movePathToTrash`, and browser config/auth types (no resolvers) |
     | `plugin-sdk/agent-harness-completion` | [Native completion delivery](/plugins/sdk-runtime/background-work#native-harness-completion-delivery) for official harness plugins |
     | `plugin-sdk/agent-harness-session-runtime` | Binding leases, generation admission, initialization rollback, transactional deletion, and switch history for official harness plugins |
     | `plugin-sdk/agent-harness-attempt-runtime` | Execution/settlement deadlines, cancellation, and event publication for official harness plugins |
