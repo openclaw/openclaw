@@ -169,7 +169,7 @@ Each role in `gateway.roles.definitions` sets which sessions a person can touch,
 
 Assign roles with the `users.setRole` Gateway method. See [Named operator roles](/gateway/operator-scopes#named-operator-roles) for the full policy and [Permission modes](/gateway/permission-modes) for per-session tool posture. To admit and expire individual outside guests, see [Invite guests](#invite-guests).
 
-With `sessions.others: "view"`, a person can read every shared session, including tool output. Keep sensitive work in draft sessions. With `"invited"`, they see only sessions where the creator or an administrator selects them in an @mention. To combine both, add an invitation ceiling to a `"view"` or `"suggest"` role; the person participates only where invited, up to that ceiling:
+With `sessions.others: "view"`, a person can read every shared session, including tool output. Drafts limit session visibility, not access through unsandboxed commands. A role's [required sandbox](/gateway/operator-scopes#sandbox-requirement) blocks that access for covered session commands; [exclusions apply](/gateway/operator-scopes#sandbox-exclusions). With `"invited"`, they see only sessions where the creator or an administrator selects them in an @mention. To combine both, add an invitation ceiling to a `"view"` or `"suggest"` role; the person participates only where invited, up to that ceiling:
 
 ```json5 validate=false
 {
