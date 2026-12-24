@@ -2080,6 +2080,27 @@ it("admits a workspace when the Gateway namespace proves a foreign legacy mount 
   expect(vi.mocked(retainSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
 
+it.each([
+  { source: "/daemon-data/sandboxes", retained: true },
+  { source: "/daemon-data", retained: true },
+  { source: "/daemon-private", retained: false },
+])(
+  "compares a legacy bind with the visible nested Gateway mount ($source)",
+  async ({ source, retained }) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    await registerLegacy("agent:other:main", "docker", false, { workspaceDir: agentWorkspace });
+    mounts[0]!.Source = source;
+    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+      { type: "bind", source: "/daemon-data", destination: state.root, writable: true },
+      { type: "bind", source: "/daemon-private", destination: root, writable: true },
+    ]);
+    expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+    expect(legacyExists).toBe(retained);
+    expect(vi.mocked(retainSharedWorkspaceRuntime)).toHaveBeenCalledTimes(retained ? 0 : 1);
+  },
+);
+
 it("requires original-owner recovery for an unregistered daemon-side alias", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();

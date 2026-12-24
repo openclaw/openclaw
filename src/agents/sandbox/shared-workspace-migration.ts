@@ -352,6 +352,7 @@ export async function assertLegacySharedWorkspaceRetired(
       );
     }
     const sources = [requestedSource];
+    const workspaceViews = [requestedWorkspace];
     for (const mount of namespace ?? []) {
       if (
         mount.destination !== requestedWorkspace &&
@@ -361,6 +362,7 @@ export async function assertLegacySharedWorkspaceRetired(
           throw new Error("The requested workspace contains an uninspectable Gateway mount.");
         }
         sources.push(getSandboxHostPathPolicyKey(mount.source));
+        workspaceViews.push(mount.destination);
       }
     }
     const runtimeSource = (source: string) => getSandboxHostPathPolicyKey(source);
@@ -374,8 +376,24 @@ export async function assertLegacySharedWorkspaceRetired(
             mount.destination,
             path.posix.relative(mount.source, source),
           );
-          if (await overlaps(gatewayPath, requestedWorkspace)) {
-            return true;
+          if (daemonSource(gatewayPath) !== runtimeSource(source)) {
+            continue;
+          }
+          for (const workspace of workspaceViews) {
+            if (
+              (await isSandboxHostPathInside(
+                gatewayPath,
+                workspace,
+                gatewayMount(workspace)?.destination,
+              )) ||
+              (await isSandboxHostPathInside(
+                workspace,
+                gatewayPath,
+                gatewayMount(gatewayPath)?.destination,
+              ))
+            ) {
+              return true;
+            }
           }
         }
       }
