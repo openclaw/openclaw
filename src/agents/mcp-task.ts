@@ -101,23 +101,15 @@ export function createFollowedMcpTask(params: {
     try {
       await params.cancel(signal).catch(() => undefined);
       for (;;) {
-        try {
-          task = await params.get(signal);
-        } catch (error) {
-          if (signal.aborted || isRefusal(error)) {
-            throw error;
-          }
-        }
+        task = await params.get(signal).catch(() => task);
         if (!["working", "input_required"].includes(task.status)) {
           return;
         }
         const pace = Math.max(task.pollIntervalMs ?? 0, MIN_POLL_INTERVAL_MS);
-        await sleepWithAbort(Math.min(pace, CANCEL_CONFIRMATION_MS / 2), signal);
+        await sleepWithAbort(Math.min(pace, CANCEL_CONFIRMATION_MS - 1_000), signal);
       }
     } catch (error) {
-      throw signal.aborted
-        ? new Error("the server did not report in time that the job ended")
-        : error;
+      throw new Error("the server did not report in time that the job ended", { cause: error });
     }
   };
   const cancel = () => runInDetachedAsyncContext(stop);

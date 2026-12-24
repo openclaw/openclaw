@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { ProtocolError } from "@modelcontextprotocol/client";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -38,6 +39,7 @@ import { createFollowedMcpTask } from "./mcp-task.js";
 import { createAgentRunRestartAbortError } from "./run-termination.js";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   resetProcessRegistryForTests();
   resetGatewayWorkAdmission();
@@ -258,13 +260,15 @@ it.each(["answers", "unconfirmed"] as const)(
 it.each(["reports the end", "limits the pace", "keeps working", "does not answer"] as const)(
   "takes a cancelled job as stopped only when the server %s",
   async (server) => {
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, "timeout").mockImplementation(() =>
-      timeout(server === "limits the pace" ? 5_000 : 50),
-    );
+    vi.useFakeTimers();
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const limit = new AbortController();
+      setTimeout(() => limit.abort(), ms);
+      return limit.signal;
+    });
     let asked = Date.now();
     const task = createFollowedMcpTask({
-      handle: { taskId: "job", status: "working", pollIntervalMs: 800 },
+      handle: { taskId: "job", status: "working", pollIntervalMs: 8_000 },
       get: async (signal) => {
         if (server === "does not answer") {
           await new Promise((_, reject) => {
@@ -272,10 +276,10 @@ it.each(["reports the end", "limits the pace", "keeps working", "does not answer
           });
         }
         if (server === "limits the pace") {
-          const early = Date.now() - asked < 750;
+          const early = Date.now() - asked < 8_000;
           asked = Date.now();
           if (early) {
-            throw new Error("Too many requests");
+            throw new ProtocolError(-32000, "Too many requests");
           }
         }
         return { taskId: "job", status: server === "keeps working" ? "working" : "cancelled" };
@@ -286,8 +290,11 @@ it.each(["reports the end", "limits the pace", "keeps working", "does not answer
       retired: new AbortController().signal,
     });
     const outcome = expect(task.cancel());
-    await (server === "reports the end" || server === "limits the pace"
-      ? outcome.resolves.toBeUndefined()
-      : outcome.rejects.toThrow(/did not report in time/));
+    const settled =
+      server === "reports the end" || server === "limits the pace"
+        ? outcome.resolves.toBeUndefined()
+        : outcome.rejects.toThrow(/did not report in time/);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await settled;
   },
 );
