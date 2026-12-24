@@ -326,6 +326,13 @@ export function createAgentLifecycleTerminalBackstop(params: {
           });
         }
       }
+      if (
+        !observedBackendStart &&
+        terminationFields.stopReason === "aborted" &&
+        data.stopReason === "aborted"
+      ) {
+        data.executionStarted ??= false;
+      }
       if (observedBackendStart && data.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON) {
         data.executionStarted ??= true;
       }

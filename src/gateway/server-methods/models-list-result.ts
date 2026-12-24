@@ -26,9 +26,12 @@ import {
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createModelSpeedPolicyResolver } from "../../agents/model-fast-mode.js";
 import {
+  nativeRuntimeRejectsAudio,
   selectedAccountAudioInput,
+  selectedRuntimeRejectsRecording,
   createConfiguredInputLookup,
   supportsRecordingInput,
+  supportsRecordingRuntime,
 } from "../../agents/model-input.js";
 import {
   omitCliRuntimeAliasTwins,
@@ -58,6 +61,7 @@ import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
 import { getRuntimeConfigSourceSnapshot } from "../../config/config.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
+import { resolveModelProviderCapabilities } from "../../plugins/provider-login-options.js";
 import { resolveProviderModelCatalogId } from "../../plugins/provider-model-routes.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withCurrentReadAuthority } from "../../shared/current-read-authority.js";
@@ -72,7 +76,6 @@ import {
   previewSessionCatalogEntry,
   resolveSessionCatalogProfiles,
 } from "./chat-metadata-session-projection.js";
-import { resolveModelProviderCapabilities } from "./model-provider-capabilities.js";
 import { createModelsListProviderFilter, listDecisionModels } from "./models-list-capabilities.js";
 import { readModelsListCatalog } from "./models-list-catalog.js";
 import {
@@ -539,9 +542,10 @@ export async function prepareModelsListResult({
         const projectedAvailability = evaluation.availability;
         const runtimeId = preparedEntry.agentRuntime.id;
         const speedPolicy = fastMode(entry, evaluation, runtimeId);
-        const nativeTiers = preparedCatalog
+        const nativeVariant = preparedCatalog
           .variantsOf(entry)
-          ?.find((variant) => variant.nativeRuntime === runtimeId)?.compat?.supportedServiceTiers;
+          ?.find((variant) => variant.nativeRuntime === runtimeId);
+        const nativeTiers = nativeVariant?.compat?.supportedServiceTiers;
         const projectedTiers = projectModelServiceTiers({
           config: cfg,
           agentId,
@@ -584,8 +588,17 @@ export async function prepareModelsListResult({
           entry,
           route ?? entry,
         );
+        const nativeDenied =
+          selectedRuntimeRejectsRecording(decisions, runtimeId, credential) ||
+          nativeRuntimeRejectsAudio(
+            nativeVariant,
+            route ?? entry,
+            evaluation.selectedProfileId,
+            decisions,
+          );
         const recording =
-          runtimeId === "openclaw" &&
+          !nativeDenied &&
+          supportsRecordingRuntime(runtimeId) &&
           (pinnedProfileId === undefined || pinnedProfileId === evaluation.selectedProfileId) &&
           supportsRecordingInput(entry, route, {
             cfg,
@@ -595,7 +608,7 @@ export async function prepareModelsListResult({
           });
         const deniedInput =
           !recording &&
-          (accountAudio === false || entry.inference?.audioInput === false) &&
+          (nativeDenied || accountAudio === false || entry.inference?.audioInput === false) &&
           preparedEntry.input?.includes("audio")
             ? preparedEntry.input.filter((modality) => modality !== "audio")
             : undefined;

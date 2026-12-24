@@ -98,6 +98,9 @@ function prepareOfflineShell() {
   }
   if (!offlinePreparation) {
     offlinePreparation = (async () => {
+      if (await caches.match(OFFLINE_SHELL_URL, { cacheName: CACHE_NAME })) {
+        return;
+      }
       const deadline = Date.now() + 60_000;
       while (await waitForForeground(deadline)) {
         const controller = new AbortController();

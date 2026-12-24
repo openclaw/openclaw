@@ -318,7 +318,7 @@ extension OpenClawChatViewModel {
 
     func clearActiveSessionRunIndicatorIfLatestUserAnswered() {
         guard self.hasActiveSessionRunWithoutChatSnapshot,
-              !Self.hasUnansweredLatestUser(in: self.messages)
+              !Self.hasUnansweredLatestUser(in: self.conversationMessages)
         else { return }
         self.updateActiveSessionRunWithoutChatSnapshot(false)
     }

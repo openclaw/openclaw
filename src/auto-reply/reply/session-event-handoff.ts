@@ -10,6 +10,7 @@ import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
+import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -211,6 +212,7 @@ export function enqueueSessionEventForHost(
   let readmittedReceipt: SessionEventReceipt | undefined;
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
+  let queuedInputSignal: AbortSignal | undefined;
   let conversationResultCommitted: true | undefined;
   let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
@@ -436,7 +438,11 @@ export function enqueueSessionEventForHost(
       try {
         await settleUserTurnPendingInput(
           inputRecorder,
-          operation?.abortSignal ?? signal,
+          // A restart cancels waiting input before it has a turn; its saved row must stay queued.
+          operation?.abortSignal ??
+            (queuedInputSignal && isAgentRunRestartAbortReason(queuedInputSignal.reason)
+              ? queuedInputSignal
+              : signal),
           failure,
           isDeletionBlocked?.(),
           "cancelled",
@@ -850,6 +856,7 @@ export function enqueueSessionEventForHost(
               );
               assertInputCurrent();
               inputRecorder = recorder;
+              queuedInputSignal = sourceSignal;
             } catch (error) {
               await settleUserTurnPendingInput(
                 recorder,

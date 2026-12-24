@@ -27,7 +27,7 @@ export function resolveNativeWebSearch(ctx: ProviderNativeWebSearchPolicyContext
     ctx.provider === "clawrouter" &&
     ctx.config?.tools?.web?.search?.enabled !== false &&
     (!searchProvider || searchProvider === "auto" || searchProvider === "openai") &&
-    ctx.api === "openai-responses" &&
+    (ctx.api === "openai-responses" || ctx.api === "anthropic-messages") &&
     route?.api === ctx.api &&
     route.baseUrl === ctx.baseUrl &&
     route.hostedWebSearch === true

@@ -27,10 +27,12 @@ Swarm collectors and ordinary children do not use each other's slots.
 
 ### Delivery backlog
 
-If a result cannot be delivered, OpenClaw keeps it and does not block new work.
-The Gateway logs a warning when 25 or more deliveries are suspended. Automatic
-delivery ends after seven days, and required completions then post a failure
-notice in the requester conversation.
+If the model runtime changes during initial preparation of a parent continuation,
+OpenClaw can make up to three preparation attempts. These attempts keep the
+original timeout and respect Stop. They do not repeat a turn that has started.
+
+If delivery still fails, OpenClaw saves the result in the requester conversation
+when possible instead of scheduling more delivery retries. New work is not blocked.
 
 Use `/subagents info <runId>` to see the captured result, delivery status, and
 original error. `cleanup: "delete"` and session cleanup can still remove the run

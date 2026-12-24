@@ -7,6 +7,12 @@ export const CONTROL_UI_BOOT_COLORS = [
   "muted",
   "border",
   "bg-elevated",
+  "popover",
+  "popover-foreground",
+  "primary",
+  "primary-foreground",
+  "accent",
+  "accent-foreground",
 ];
 
 export const CONTROL_UI_THEME_BOOT = `(() => {
@@ -25,6 +31,12 @@ export const CONTROL_UI_THEME_BOOT = `(() => {
       if (!raw || raw.length > 65536) return;
       palette = JSON.parse(raw);
       if (palette.theme !== saved.theme) return;
+      if (saved.theme.startsWith("user/")) {
+        const config = JSON.parse(root.dataset.openclawBootstrapConfig || "null");
+        const profile = config?.preferences?.profileId;
+        if (palette.profileId !== profile) return;
+        if (profile && key !== "openclaw.control.settings.v1:" + location.origin.replace("http", "ws") + script.dataset.base) return;
+      }
     }
     let mode = palette?.fixedMode || saved.themeMode;
     if (mode !== "light" && mode !== "dark") {
@@ -34,6 +46,7 @@ export const CONTROL_UI_THEME_BOOT = `(() => {
     const style = document.createElement("style");
     style.id = "openclaw-custom-theme";
     style.dataset.bootScope = key;
+    if (palette.profileId) style.dataset.bootProfile = palette.profileId;
     if (palette.fixedMode) style.dataset.fixedMode = mode;
     document.head.append(style);
     const sheet = style.sheet;

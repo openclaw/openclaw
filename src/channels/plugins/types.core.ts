@@ -512,6 +512,7 @@ export type ChannelMessagingAdapter = {
       input: string;
       normalized: string;
       preferredKind?: ChannelDirectoryEntryKind | "channel";
+      messageAction?: ChannelMessageActionName;
     }) => Promise<{
       to: string;
       kind: ChannelDirectoryEntryKind | "channel";

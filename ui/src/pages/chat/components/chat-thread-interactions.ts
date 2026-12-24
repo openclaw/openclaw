@@ -28,6 +28,7 @@ import type {
   ChatSelectionSource,
   ChatStreamSegment,
   MessageGroup,
+  ChatRunError,
 } from "../../../lib/chat/chat-types.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
@@ -212,6 +213,9 @@ export type ChatThreadProps = Omit<
       provider: string,
     ) => ModelProviderSettingsAction | undefined;
     onRefreshRunFailure?: (runId: string) => void;
+    onRefresh?: () => void | Promise<unknown>;
+    fallbackRunError?: ChatRunError;
+    readUsageLimitDetails?: (runId: string | undefined) => (() => void) | undefined;
     failureActionsRunId?: string;
     failureRetirement?: (runId: string) => "inline" | "hidden" | undefined;
     onDismissPendingInput?: (inputId: string) => void;
@@ -273,6 +277,7 @@ type TranscriptInteractionProps = Pick<
   | "onForkMessage"
   | "onFocusComposer"
   | "onAddToChat"
+  | "applicationContext"
   | "resolveHomeAgentSelection"
   | "onCompanionSelection"
   | "onNewSessionSelection"
@@ -512,11 +517,13 @@ export function handleTranscriptPointerUp(
     return;
   }
   const sourceNode = event.currentTarget instanceof Node ? event.currentTarget : null;
+  const dockedHome = props.resolveHomeAgentSelection?.(sourceNode);
   handleChatSelectionPointerUp(event, {
     paneId: props.paneId,
     onAddToChat: props.onAddToChat,
-    onAddToHomeAgent: props.resolveHomeAgentSelection?.(sourceNode),
-    onAskSideChat: (selection, anchorRect) => props.onCompanionSelection?.(selection, anchorRect),
+    onAddToHomeAgent: dockedHome,
+    applicationContext: props.applicationContext,
+    onAskSideChat: dockedHome ? undefined : props.onCompanionSelection,
     onAskNewSession: (selection) => props.onNewSessionSelection?.(selection),
   });
 }

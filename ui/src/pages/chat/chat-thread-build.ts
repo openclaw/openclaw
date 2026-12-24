@@ -1,13 +1,11 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
-import { isExecLikeToolName } from "../../../../src/agents/tool-error-summary.ts";
 import {
   type ContextHandoffFact,
   readContextHandoffFact,
 } from "../../../../src/shared/context-handoff-fact.js";
 import { readModelFallbackNotice } from "../../../../src/shared/model-fallback-notice.js";
-import { normalizeToolApprovalNote } from "../../../../src/shared/tool-approval-reviews.js";
 import { t } from "../../i18n/index.ts";
 import {
   type ChatItem,
@@ -102,7 +100,6 @@ import {
 import { readProjectedContinuation, safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { readNoticeContent } from "./system-notice-kinds.ts";
-import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 
 export type { BuildChatItemsProps } from "./chat-thread-build.types.ts";
 
@@ -189,35 +186,6 @@ export function buildChatItems(
     props.showToolCalls ||
     hasHandoffToolCall(message) ||
     extractToolCardsCached(message).some(toolCardNeedsUserAction);
-  const approvalKeys = new Set<string>();
-  function approvalNotice(message: unknown, itemKey: string): ChatItem | undefined {
-    const card = extractToolCardsCached(message).find(
-      (entry) => asRecord(entry.details)?.approvalNote && isExecLikeToolName(entry.name),
-    );
-    const note = normalizeToolApprovalNote(asRecord(card?.details)?.approvalNote);
-    if (!note) {
-      return undefined;
-    }
-    const key =
-      card?.runId && card.callId
-        ? `approval:${buildToolStreamIdentity(card.runId, card.callId)}`
-        : `${itemKey}:approval`;
-    if (approvalKeys.has(key)) {
-      return undefined;
-    }
-    approvalKeys.add(key);
-    return {
-      kind: "notice",
-      key,
-      text: t(
-        note.decision === "deny"
-          ? "chat.systemNotice.commandDenied"
-          : "chat.systemNotice.commandAllowed",
-        { note: note.text },
-      ),
-      timestamp: rawMessageTimestamp(message) ?? Date.now(),
-    };
-  }
   const automation =
     props.projectAutomations &&
     (history.some(hasAutomationActivity) || tools.some(hasAutomationActivity))
@@ -298,6 +266,25 @@ export function buildChatItems(
       });
     }
   };
+  const formatSizes = (before: number | undefined, after: number | undefined) =>
+    before !== undefined && after !== undefined
+      ? { before: formatCompactTokenCount(before), after: formatCompactTokenCount(after) }
+      : undefined;
+  const addIdleCompacted = (
+    key: string,
+    timestamp: number,
+    sizes: ReturnType<typeof formatSizes>,
+  ) =>
+    items.push({
+      kind: "notice",
+      key,
+      timestamp,
+      icon: "arrowLeftRight",
+      label: sizes
+        ? t("chat.systemNotice.idleCompactedTokens", sizes)
+        : t("chat.systemNotice.idleCompacted"),
+      text: "",
+    });
   for (const [i, item] of historyItems.entries()) {
     const { message: msg, key: itemKey } = item;
     const record = asRecord(msg);
@@ -313,23 +300,15 @@ export function buildChatItems(
       // The view records the prompt it replaced; the reply recording it reports the prompt sent.
       const before = handoff?.promptTokensBefore;
       const after = before === undefined ? undefined : promptTokens(record!);
-      const sizes =
-        before !== undefined && after !== undefined
-          ? { before: formatCompactTokenCount(before), after: formatCompactTokenCount(after) }
-          : undefined;
+      const sizes = formatSizes(before, after);
       // A cold return of the same model has no change to relabel; its turn gets its own line.
       if (handoff?.idle && !handoffs.has("idle")) {
         handoffs.set("idle", handoff);
-        items.push({
-          kind: "notice",
-          key: `notice:context-handoff:${itemKey}`,
-          timestamp: rawMessageTimestamp(msg) ?? Date.now(),
-          icon: "arrowLeftRight",
-          label: sizes
-            ? t("chat.systemNotice.idleCompactedTokens", sizes)
-            : t("chat.systemNotice.idleCompacted"),
-          text: "",
-        });
+        addIdleCompacted(
+          `notice:context-handoff:${itemKey}`,
+          rawMessageTimestamp(msg) ?? Date.now(),
+          sizes,
+        );
       } else if (handoff && !handoffs.has(handoff.route)) {
         const matchesLive =
           live?.route === handoff.route && readChatThreadMessageIdentity(msg)?.runId === live.runId;
@@ -437,6 +416,16 @@ export function buildChatItems(
       if (typeof marker?.id !== "string") {
         facts?.indexedDividers.push(msg);
       }
+      // A summary applied on an idle return explains the reply that follows, so it stays in view.
+      if (marker?.idle === true) {
+        addIdleCompacted(
+          `notice:${activity.key}`,
+          activity.timestamp,
+          formatSizes(activity.tokensBefore, activity.tokensAfter),
+        );
+        hasPersistedCompaction ||= matchesLive;
+        continue;
+      }
       items.push({
         ...activity,
         compactionId: activity.key,
@@ -472,12 +461,6 @@ export function buildChatItems(
     }
 
     const isToolResult = normalized.role.toLowerCase() === "toolresult";
-    if (isToolResult && asRecord(raw.details)?.approvalNote) {
-      const notice = approvalNotice(msg, itemKey);
-      if (notice) {
-        items.push(notice);
-      }
-    }
     const source = isToolResult ? extractChatMessagePreview(msg) : null;
     if (source) {
       const first = claimCanvas(msg, source, facts);
@@ -549,6 +532,16 @@ export function buildChatItems(
     );
   if (mode === "history") {
     return group(items);
+  }
+  const fallback = props.fallbackRunError;
+  if (fallback && !searchFiltering) {
+    items.push({
+      kind: "notice",
+      key: `fallback-run-error:${fallback.runId ?? "local"}`,
+      timestamp: timestampAfterVisibleItems(items, 0),
+      text: fallback.summary,
+      fallbackRunError: fallback,
+    });
   }
   const currentRunId =
     props.runId ??
@@ -798,14 +791,6 @@ export function buildChatItems(
     toolItems.map((tool) => tool.projection),
   );
   for (const { projection, runId, afterSend } of toolItems) {
-    const notice = approvalNotice(projection.item.message, projection.item.key);
-    if (notice) {
-      projections.push({
-        item: notice,
-        bounds: projection.bounds ?? resolveProjectionBounds(runId, afterSend),
-        predecessorKey: projection.item.key,
-      });
-    }
     const views = pluginInlineViewItems(projection.item, inlineInvocations);
     let index =
       props.showToolCalls && views.length

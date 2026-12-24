@@ -888,6 +888,30 @@ describe("finalizeSetupWizard", () => {
     expectNoteContains(prompter, "service install exploded", "Gateway");
   });
 
+  it("skips Gateway checks when service startup, health and UI are skipped", async () => {
+    const prompter = createLaterPrompter();
+    const requestWelcome = vi.fn<typeof requestOnboardingWelcome>();
+
+    const result = await finalize("quickstart", {
+      opts: { installDaemon: false, skipHealth: true, skipUi: true },
+      prompter,
+      requestWelcome,
+    });
+
+    expect(result).toEqual({ launchedTui: false });
+    expectNoCalls(
+      probeGatewayReachable,
+      waitForGatewayReachable,
+      healthCommand,
+      startOnboardingGatewayProcess,
+      requestWelcome,
+      runTui,
+    );
+    expectNoteNotContains(prompter, "Gateway: not detected");
+    expectNoteNotContains(prompter, "Gateway: reachable");
+    expect(prompter.outro).not.toHaveBeenCalled();
+  });
+
   it("waits for the installed Gateway without a health check or a second probe", async () => {
     const prompter = createLaterPrompter();
     await finalize("quickstart", { opts: { installDaemon: true, skipHealth: true }, prompter });

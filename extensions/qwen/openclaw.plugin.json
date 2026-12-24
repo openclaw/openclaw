@@ -1,6 +1,9 @@
 {
   "id": "qwen",
   "categories": ["models"],
+  "homepage": "https://www.qwencloud.com/",
+  "privacyPolicyUrl": "https://www.qwencloud.com/legal/privacy",
+  "termsOfServiceUrl": "https://www.qwencloud.com/legal/agreement",
   "activation": {
     "onStartup": false
   },
