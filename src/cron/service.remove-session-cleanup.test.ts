@@ -2,6 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { SessionsDeleteParams } from "../../packages/gateway-protocol/src/schema/sessions.js";
+import { addSession } from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   applySessionEntryLifecycleMutation,
@@ -164,6 +167,29 @@ describe("CronService.remove session cleanup", () => {
       undefined,
       { entry: { sessionId: "run-session" } },
       { entry: { sessionId: "other-session" } },
+    ]);
+  });
+
+  it("stops the commands its runs left running", async () => {
+    onTestFinished(resetProcessRegistryForTests);
+    const { cron, job, sessionKey } = await setup("commands-session");
+    const start = (scopeKey: string) => {
+      const command = createProcessSessionFixture({ id: scopeKey, backgrounded: true });
+      command.scopeKey = scopeKey;
+      command.adopted = { stop: async () => ({ status: "stopped" }) };
+      addSession(command);
+      return command;
+    };
+    const left = [`${sessionKey}:run:first`, `${sessionKey}:run:second`, `${sessionKey}:trigger`];
+    const commands = [...left, "agent:main:cron:other-job:run:first"].map(start);
+
+    await cron.remove(job.id);
+
+    expect(commands.map((command) => command.cancellationRequested)).toEqual([
+      true,
+      true,
+      true,
+      undefined,
     ]);
   });
 
