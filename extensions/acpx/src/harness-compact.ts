@@ -30,6 +30,7 @@ export async function sendAcpCompact(params: {
   focus?: string;
   signal?: AbortSignal;
   assertActive: () => void;
+  onCompactDispatched?: () => Promise<void> | void;
 }): Promise<AgentHarnessCompactResult> {
   const { label, signal, assertActive } = params;
   const stopped: AgentHarnessCompactResult = {
@@ -61,6 +62,11 @@ export async function sendAcpCompact(params: {
       failure: { reason: "unsupported_harness_compaction" },
     };
   }
+  if (signal?.aborted) {
+    assertActive();
+    return stopped;
+  }
+  await params.onCompactDispatched?.();
   let reported: number | undefined;
   let denied = false;
   const turn: AcpRuntimeTurnInput &

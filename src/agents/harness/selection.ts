@@ -67,6 +67,7 @@ import {
   assertAgentHarnessExecutionEnvironment,
   describeAgentHarnessToolPolicyBlock,
   isSystemAgentOnlyAllowlist,
+  prepareAgentHarnessNativeToolPolicies,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   resolvePluginHarnessToolPolicies,
   type ResolvedPluginHarnessToolPolicies,
@@ -523,7 +524,60 @@ export async function runAgentHarnessAttempt(
       "Native session runtime changed before dispatch. Reattach the original native session before retrying.";
     throw new AgentHarnessPreflightError(message, { desktopMessage: message });
   }
-  if (internalParams.contextEngineLogicalTurnLease) {
+  let harnessOwnsSessionContext = false;
+  if (typeof harness.resolveSessionContextOwner === "function") {
+    const assertCurrent = resolveAdmittedRunActiveAssertion(
+      internalParams.admittedRunContext,
+      internalParams.abortSignal,
+    );
+    const ownerToolPolicyParams =
+      !selection.builtIn && readRunExecutionGrant(internalParams)?.permissionCeiling
+        ? {
+            ...internalParams,
+            ...projectToolGrant(narrowToolsAllowToSenderCeiling(readToolGrant(internalParams))),
+          }
+        : internalParams;
+    const nativeToolPolicies = selection.builtIn
+      ? undefined
+      : await prepareAgentHarnessNativeToolPolicies(ownerToolPolicyParams, harness);
+    assertCurrent?.();
+    const hostOpenClawAuthority =
+      (Boolean(internalParams.systemAgentTool) || isHostScopedAgentToolActive("openclaw")) &&
+      isSystemAgentOnlyAllowlist(ownerToolPolicyParams.toolsAllow);
+    const nativeToolPolicyRestricted =
+      Boolean(nativeToolPolicies?.toolPolicyRestricted) && !hostOpenClawAuthority;
+    harnessOwnsSessionContext =
+      (await harness.resolveSessionContextOwner({
+        config: internalParams.config,
+        agentId: resolveSessionAgentId({
+          config: internalParams.config,
+          agentId: internalParams.agentId,
+          sessionKey: internalParams.sessionKey,
+        }),
+        sessionId: internalParams.sessionId,
+        sessionKey: internalParams.sessionKey,
+        workspaceDir: internalParams.workspaceDir,
+        ...(nativeToolPolicies
+          ? {
+              nativeToolSurface: nativeToolPolicyRestricted ? "host-isolated" : "unrestricted",
+              ...(nativeToolPolicies.safeDeniedToolNames.length > 0
+                ? {
+                    pluginHarnessToolPolicySafeDeniedTools: nativeToolPolicies.safeDeniedToolNames,
+                  }
+                : {}),
+            }
+          : {}),
+        abortSignal: internalParams.abortSignal,
+        assertCurrent,
+      })) === "native";
+    assertCurrent?.();
+  }
+  if (harnessOwnsSessionContext) {
+    internalParams = {
+      ...internalParams,
+      contextEngine: undefined,
+    };
+  } else if (internalParams.contextEngineLogicalTurnLease) {
     const effective = await beginContextEngineLogicalTurn({
       lease: internalParams.contextEngineLogicalTurnLease,
       host: {
@@ -760,6 +814,7 @@ export async function runAgentHarnessAttempt(
   }
   const admission = internalParams.userTurnTranscriptRecorder?.getAdmissionReceipt();
   if (
+    !harnessOwnsSessionContext &&
     internalParams.onContextEngineTurnCandidate &&
     admission &&
     result.contextEngineTerminalAnchor
