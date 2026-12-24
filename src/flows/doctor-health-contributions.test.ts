@@ -197,7 +197,6 @@ const mocks = vi.hoisted(() => ({
       typeof value === "object" && value !== null && !Array.isArray(value),
   ),
   shortenHomePath: vi.fn((p: string) => p),
-  formatCliCommand: vi.fn((cmd: string) => cmd),
   findInstalledSystemdGatewayScope: vi.fn<
     (typeof import("../daemon/systemd.js"))["findInstalledSystemdGatewayScope"]
   >(async () => ({
@@ -602,10 +601,6 @@ vi.mock("../utils.js", async (importOriginal) => {
     shortenHomePath: mocks.shortenHomePath,
   };
 });
-
-vi.mock("../cli/command-format.js", () => ({
-  formatCliCommand: mocks.formatCliCommand,
-}));
 
 function requireDoctorContribution(id: string) {
   const contribution = resolveDoctorHealthContributions().find((entry) => entry.id === id);
