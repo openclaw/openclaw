@@ -192,7 +192,7 @@ openclaw message send --channel discord \
   timestamp, same field as `--reply-to`).
 - `--force-document`: preserve original image bytes on Slack, or send
   images/GIFs/videos as documents on Telegram and WhatsApp, to avoid channel
-  compression.
+  compression. On WhatsApp, also send audio as a document.
 - `--silent` (Telegram, Discord): send without a notification.
 - `--gif-playback` (WhatsApp only): treat video media as GIF playback.
 
