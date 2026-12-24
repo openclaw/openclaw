@@ -1,9 +1,13 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import type { Compilable } from "kysely";
+import { note } from "../../packages/terminal-core/src/note.js";
 import { listSessionEntryKeysReadOnly } from "../config/sessions/session-accessor.js";
 import { publishSessionEntryCacheInvalidation } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { attachSessionEntrySnapshots } from "../config/sessions/session-entry-snapshot-values.js";
 import { sessionEntrySnapshotColumns } from "../config/sessions/session-entry-snapshots.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   executeSqliteQuerySync,
@@ -91,7 +95,7 @@ export async function repairReservedIncognitoSessionKeys(params: {
   ].map((target) => ({
     target,
     databaseOptions: resolveTargetSqliteOptions(target, params.env),
-    keys: { referenced: new Set<string>(), stored: new Set<string>() },
+    keys: { referenced: new Set<string>(), stored: new Map<string, Set<string>>() },
   }));
   const sharedState = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
     (database) => readReservedIncognitoKeyRepairState(database.db),
@@ -99,8 +103,9 @@ export async function repairReservedIncognitoSessionKeys(params: {
   );
   const journalRenames = sharedState?.renames ?? [];
   const occupiedKeys = sharedState?.occupiedKeys ?? new Set<string>();
-  const currentSessions = new Set<string>();
-  const formerSessions = new Set<string>();
+  const journalSourceByTarget = new Map(journalRenames.map((item) => [item.to, item.from]));
+  const currentSessions = new Map<string, Set<string>>();
+  const formerSessions = new Map<string, Set<string>>();
   let hasPostgresAgent = agentEngineInput() !== undefined;
   let inspectionFailed = false;
   for (const { target, databaseOptions, keys } of targets) {
@@ -113,7 +118,7 @@ export async function repairReservedIncognitoSessionKeys(params: {
           hasPostgresAgent ||= isPostgresSqlConnection(database.db);
           return {
             occupied: collectOccupiedSessionKeys(database.db),
-            stored: listStoredIncognitoKeys(database.db),
+            stored: listStoredSessionGenerations(database.db),
           };
         }, databaseOptions);
       },
@@ -124,9 +129,14 @@ export async function repairReservedIncognitoSessionKeys(params: {
     } else if (operation.value.found) {
       const { occupied, stored } = operation.value.value;
       const sessions = target.formerDirectory ? formerSessions : currentSessions;
-      for (const key of stored) {
-        keys.stored.add(key);
-        sessions.add(key);
+      for (const { session_key: storedKey, session_id: sessionId } of stored) {
+        const key = target.formerDirectory
+          ? storedKey
+          : (journalSourceByTarget.get(storedKey) ?? storedKey);
+        if (isIncognitoSessionKey(key)) {
+          addSessionGeneration(keys.stored, key, sessionId);
+          addSessionGeneration(sessions, key, sessionId);
+        }
       }
       for (const key of occupied) {
         occupiedKeys.add(key);
@@ -180,18 +190,47 @@ export async function repairReservedIncognitoSessionKeys(params: {
     { env: params.env },
     { operationLabel: "doctor.rename-reserved-incognito-shared-state-keys" },
   );
+  const unresolvedSessions = new Set<string>();
   for (const { target, databaseOptions, keys } of targets) {
     const storeRenames = target.formerDirectory
-      ? renames.filter(({ from }) => keys.referenced.has(from) && !keys.stored.has(from))
+      ? renames.filter(({ from }) => keys.referenced.has(from))
       : renames;
     if (target.formerDirectory && storeRenames.length === 0) {
       continue;
     }
-    const renameMap = new Map(storeRenames.map((item) => [item.from, item.to]));
+    const keepsKey = (key: string) => Boolean(target.formerDirectory) && keys.stored.has(key);
+    const resolveReference: SessionReferenceResolver = (key, sessionId, sessionKey) => {
+      const renamed = sharedRenameMap.get(key);
+      if (!renamed) {
+        return key;
+      }
+      const local = keepsKey(key) ? key : renamed;
+      if (sessionId === undefined || !formerSessions.has(key)) {
+        return local;
+      }
+      if (sessionId !== null) {
+        if (keys.stored.get(key)?.has(sessionId)) {
+          return local;
+        }
+        if (currentSessions.get(key)?.has(sessionId)) {
+          return renamed;
+        }
+        if (formerSessions.get(key)?.has(sessionId)) {
+          return key;
+        }
+      }
+      unresolvedSessions.add(sessionKey);
+      return local;
+    };
     const wasOpen = isOpenClawAgentDatabaseOpen(target.sqlitePath);
     try {
       runOpenClawAgentWriteTransaction(
-        (database) => applyReservedIncognitoKeyRenameColumns(database, storeRenames),
+        (database) =>
+          applyReservedIncognitoKeyRenameColumns(database, storeRenames, {
+            keepsKey,
+            matchesSessionId: (key) => formerSessions.has(key),
+            resolveReference,
+          }),
         databaseOptions,
         {
           operationLabel: "doctor.rename-reserved-incognito-session-keys",
@@ -218,13 +257,21 @@ export async function repairReservedIncognitoSessionKeys(params: {
           env: params.env,
           storePath: target.storePath,
         }),
-        transform: (entry) => rewriteSessionEntryKeyFields(entry, renameMap),
+        transform: (entry, sessionKey) =>
+          rewriteSessionEntryKeyFields(entry, sessionKey, resolveReference),
       });
     } finally {
       if (!wasOpen) {
         await closeOpenClawAgentDatabaseByPathAsync(target.sqlitePath);
       }
     }
+  }
+  if (unresolvedSessions.size > 0) {
+    const examples = [...unresolvedSessions].toSorted().slice(0, 3).join(", ");
+    note(
+      `- Could not match the saved parent of ${unresolvedSessions.size} session(s) by session ID, so their links stay within their own database: ${examples}${unresolvedSessions.size > 3 ? ", ..." : ""}`,
+      "Doctor warnings",
+    );
   }
   runOpenClawStateWriteTransaction(
     (database) => deleteRepairJournal(database.db),
@@ -257,9 +304,29 @@ function planReservedIncognitoKeyRenames(
   });
 }
 
+type SessionReferenceResolver = (
+  key: string,
+  sessionId: string | null | undefined,
+  sessionKey: string,
+) => string;
+
+function addSessionGeneration(
+  sessions: Map<string, Set<string>>,
+  key: string,
+  sessionId: string,
+): void {
+  const generations = sessions.get(key) ?? new Set<string>();
+  sessions.set(key, generations.add(sessionId));
+}
+
 function applyReservedIncognitoKeyRenameColumns(
   database: OpenClawAgentDatabase,
   renames: readonly ReservedKeyRename[],
+  references: {
+    keepsKey: (key: string) => boolean;
+    matchesSessionId: (key: string) => boolean;
+    resolveReference: SessionReferenceResolver;
+  },
 ): void {
   if (renames.length === 0) {
     return;
@@ -280,7 +347,18 @@ function applyReservedIncognitoKeyRenameColumns(
           ]),
         ),
     ).rows;
-    updateSessionKeyColumns(database.db, rename);
+    if (references.matchesSessionId(rename.from)) {
+      resolveSessionReferenceColumns(database.db, rename, references.resolveReference);
+    }
+    if (!references.keepsKey(rename.from)) {
+      updateSessionKeyColumns(
+        database.db,
+        rename,
+        references.matchesSessionId(rename.from)
+          ? SESSION_IDENTITY_COLUMNS
+          : [...SESSION_IDENTITY_COLUMNS, ...SESSION_REFERENCE_COLUMNS],
+      );
+    }
     for (const sessionKey of new Set([rename.to, ...affected.map((row) => row.session_key)])) {
       publishSessionEntryCacheInvalidation(database, { sessionKey });
     }
@@ -300,15 +378,22 @@ export function listReservedIncognitoKeys(database: EngineConnection): string[] 
 }
 
 export function listStoredIncognitoKeys(database: EngineConnection): string[] {
+  return listStoredSessionGenerations(database)
+    .map((row) => row.session_key)
+    .filter(isIncognitoSessionKey);
+}
+
+function listStoredSessionGenerations(
+  database: EngineConnection,
+): Array<{ session_key: string; session_id: string }> {
   const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database);
-  return [
-    db.selectFrom("session_nodes").select("session_key"),
-    db.selectFrom("session_windows").select("session_key").distinct(),
-  ].flatMap((query) =>
-    executeSqliteQuerySync(database, query)
-      .rows.map((row) => row.session_key)
-      .filter(isIncognitoSessionKey),
-  );
+  return executeSqliteQuerySync(
+    database,
+    db
+      .selectFrom("session_nodes")
+      .select(["session_key", "current_session_id as session_id"])
+      .union(db.selectFrom("session_windows").select(["session_key", "session_id"])),
+  ).rows;
 }
 
 function collectOccupiedSessionKeys(database: EngineConnection): Set<string> {
@@ -357,24 +442,35 @@ function collectOccupiedSessionKeys(database: EngineConnection): Set<string> {
   return keys;
 }
 
-function updateSessionKeyColumns(database: EngineConnection, rename: ReservedKeyRename): void {
+const SESSION_IDENTITY_COLUMNS = [
+  ["session_windows", "session_key"],
+  ["session_nodes", "session_key"],
+  ["session_entry_snapshots", "session_key"],
+  ["conversation_deliveries", "source_session_key"],
+  ["session_members", "session_key"],
+  ["board_tabs", "session_key"],
+  ["board_widgets", "session_key"],
+  ["heartbeat_outcomes", "session_key"],
+  ["heartbeat_outcomes", "run_session_key"],
+] as const;
+
+const SESSION_REFERENCE_COLUMNS = [
+  ["session_windows", "parent_session_key"],
+  ["session_windows", "spawned_by"],
+  ["session_nodes", "parent_session_key"],
+  ["session_nodes", "spawned_by"],
+  ["session_nodes", "fork_source_session_key"],
+] as const;
+
+function updateSessionKeyColumns(
+  database: EngineConnection,
+  rename: ReservedKeyRename,
+  columns: ReadonlyArray<
+    (typeof SESSION_IDENTITY_COLUMNS)[number] | (typeof SESSION_REFERENCE_COLUMNS)[number]
+  >,
+): void {
   const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database);
-  for (const [table, column] of [
-    ["session_windows", "session_key"],
-    ["session_windows", "parent_session_key"],
-    ["session_windows", "spawned_by"],
-    ["session_nodes", "session_key"],
-    ["session_entry_snapshots", "session_key"],
-    ["session_nodes", "parent_session_key"],
-    ["session_nodes", "spawned_by"],
-    ["session_nodes", "fork_source_session_key"],
-    ["conversation_deliveries", "source_session_key"],
-    ["session_members", "session_key"],
-    ["board_tabs", "session_key"],
-    ["board_widgets", "session_key"],
-    ["heartbeat_outcomes", "session_key"],
-    ["heartbeat_outcomes", "run_session_key"],
-  ] as const) {
+  for (const [table, column] of columns) {
     executeSqliteQuerySync(
       database,
       db.updateTable(table).set(column, rename.to).where(column, "=", rename.from),
@@ -382,14 +478,125 @@ function updateSessionKeyColumns(database: EngineConnection, rename: ReservedKey
   }
 }
 
-function rewriteSessionEntryKeyFields<T>(value: T, renames: ReadonlyMap<string, string>): T {
-  visitSessionEntryKeyFields(value, (record, key) => {
-    const current = record[key];
-    if (typeof current === "string") {
-      record[key] = renames.get(current) ?? current;
+function resolveSessionReferenceColumns(
+  database: EngineConnection,
+  { from }: ReservedKeyRename,
+  resolveReference: SessionReferenceResolver,
+): void {
+  const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database);
+  const windows = executeSqliteQuerySync(
+    database,
+    db
+      .selectFrom("session_windows")
+      .leftJoin("session_nodes", "session_nodes.session_key", "session_windows.session_key")
+      .select([
+        "session_windows.session_id",
+        "session_windows.session_key",
+        "session_windows.parent_session_key",
+        "session_windows.spawned_by",
+        "entry_json",
+      ])
+      .where((eb) =>
+        eb.or([
+          eb("session_windows.parent_session_key", "=", from),
+          eb("session_windows.spawned_by", "=", from),
+        ]),
+      ),
+  ).rows;
+  for (const row of windows) {
+    const ids = readSessionReferenceIds(safeParseJsonRecord(row.entry_json ?? ""));
+    for (const [column, sessionId] of [
+      ["parent_session_key", ids.parent],
+      ["spawned_by", ids.spawner],
+    ] as const) {
+      if (row[column] !== from) {
+        continue;
+      }
+      executeSqliteQuerySync(
+        database,
+        db
+          .updateTable("session_windows")
+          .set(column, resolveReference(from, sessionId, row.session_key))
+          .where("session_id", "=", row.session_id),
+      );
     }
+  }
+  const nodes = executeSqliteQuerySync(
+    database,
+    db
+      .selectFrom("session_nodes")
+      .select([
+        "session_key",
+        "parent_session_key",
+        "spawned_by",
+        "fork_source_session_key",
+        "entry_json",
+      ])
+      .where((eb) =>
+        eb.or([
+          eb("parent_session_key", "=", from),
+          eb("spawned_by", "=", from),
+          eb("fork_source_session_key", "=", from),
+        ]),
+      ),
+  ).rows;
+  for (const row of nodes) {
+    const ids = readSessionReferenceIds(safeParseJsonRecord(row.entry_json));
+    for (const [column, sessionId] of [
+      ["parent_session_key", ids.parent],
+      ["spawned_by", ids.spawner],
+      ["fork_source_session_key", ids.forkSource],
+    ] as const) {
+      if (row[column] !== from) {
+        continue;
+      }
+      executeSqliteQuerySync(
+        database,
+        db
+          .updateTable("session_nodes")
+          .set(column, resolveReference(from, sessionId, row.session_key))
+          .where("session_key", "=", row.session_key),
+      );
+    }
+  }
+}
+
+function readSessionReferenceIds(entry: Record<string, unknown> | undefined) {
+  const parentKey = entry?.parentSessionKey ?? entry?.spawnedBy;
+  const sameParent = parentKey === (entry?.spawnedBy ?? parentKey);
+  const parent = readStringValue(entry?.parentSessionId);
+  const spawner = readStringValue(entry?.spawnedBySessionId);
+  return {
+    parent: parent ?? (sameParent ? spawner : undefined) ?? null,
+    spawner: spawner ?? (sameParent ? parent : undefined) ?? null,
+    forkSource:
+      (isRecord(entry?.forkSource) ? readStringValue(entry.forkSource.sessionId) : undefined) ??
+      null,
+  };
+}
+
+function rewriteSessionEntryKeyFields(
+  entry: SessionEntry,
+  sessionKey: string,
+  resolveReference: SessionReferenceResolver,
+): SessionEntry {
+  const ids = readSessionReferenceIds({ ...entry });
+  visitSessionEntryKeyFields(entry, (record, key) => {
+    const current = record[key];
+    if (typeof current !== "string") {
+      return;
+    }
+    const sessionId =
+      key === "parentSessionKey"
+        ? ids.parent
+        : key === "spawnedBy"
+          ? ids.spawner
+          : record === entry.forkSource
+            ? ids.forkSource
+            : undefined;
+    record[key] = resolveReference(current, sessionId, sessionKey);
   });
-  return value;
+  return entry;
 }
 
 function collectSessionEntryKeyFields(value: unknown, keys: Set<string>): void {

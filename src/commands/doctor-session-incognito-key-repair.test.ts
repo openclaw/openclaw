@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as notes from "../../packages/terminal-core/src/note.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   databasePath,
@@ -36,6 +37,7 @@ function readEntry(sql: ReturnType<typeof sessionSqlFixture>, key: string): unkn
   return JSON.parse(row.entry_json);
 }
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await closeAgentDatabases();
   closeAgentHandles();
@@ -132,6 +134,80 @@ describe("doctor reserved incognito session key repair", () => {
           .db.prepare("SELECT parent_session_key FROM session_nodes WHERE session_key = ?")
           .get(child.key),
       ).toEqual({ parent_session_key: parent });
+    }
+    expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 0, repaired: 0 });
+  });
+
+  it("matches links by session ID when both databases store the reserved key", async () => {
+    const { stateDir, env } = createState("openclaw-doctor-incognito-generations-");
+    const note = vi.spyOn(notes, "note").mockImplementation(() => {});
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    const parent = "agent:scribe:dashboard:incognito-closed";
+    const renamed = "agent:scribe:dashboard:legacy-incognito-closed";
+    const claim = (directory: string, key: string) => ({
+      databaseAgentId: "scribe",
+      databasePath: databasePath(stateDir, directory),
+      key,
+    });
+    seedClaim({ ...claim("former", parent), entry: { sessionId: "historical", updatedAt: 1 } });
+    seedClaim({ ...claim("scribe", parent), entry: { sessionId: "current", updatedAt: 1 } });
+    const children = ["former", "scribe"].flatMap((directory) => {
+      const local = directory === "former" ? parent : renamed;
+      return [
+        { id: "current", expected: renamed },
+        { id: "historical", expected: parent },
+        { id: "unknown", expected: local },
+        { id: undefined, expected: local },
+      ].map(({ id, expected }) => ({
+        target: claim(directory, `agent:scribe:${directory}-${id ?? "unrecorded"}`),
+        id,
+        expected,
+      }));
+    });
+    for (const { id, target } of children) {
+      seedClaim({
+        ...target,
+        entry: {
+          sessionId: target.key,
+          updatedAt: 1,
+          parentSessionKey: parent,
+          spawnedBy: parent,
+          ...(id && {
+            parentSessionId: id,
+            spawnedBySessionId: id,
+            ...(id !== "historical" && { forkSource: { sessionKey: parent, sessionId: id } }),
+          }),
+        },
+      });
+    }
+    const params = { cfg: { agents: { entries: { scribe: {} } } }, env };
+
+    expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 1, repaired: 1 });
+
+    expect(readClaim(claim("former", parent))?.entry.sessionId).toBe("historical");
+    expect(readClaim(claim("scribe", renamed))?.entry.sessionId).toBe("current");
+    expect(note).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("4 session(s)"),
+      "Doctor warnings",
+    );
+    for (const { expected, id, target } of children) {
+      expect(readClaim(target)?.entry, target.key).toMatchObject({
+        parentSessionKey: expected,
+        spawnedBy: expected,
+        ...(id && id !== "historical" && { forkSource: { sessionKey: expected, sessionId: id } }),
+      });
+      expect(
+        openAgentDatabase({ agentId: "scribe", env, path: target.databasePath })
+          .db.prepare(
+            "SELECT parent_session_key, spawned_by, fork_source_session_key FROM session_nodes WHERE session_key = ?",
+          )
+          .get(target.key),
+        target.key,
+      ).toEqual({
+        parent_session_key: expected,
+        spawned_by: expected,
+        fork_source_session_key: id && id !== "historical" ? expected : null,
+      });
     }
     expect(await repairKeys({ ...params, apply: true })).toEqual({ found: 0, repaired: 0 });
   });

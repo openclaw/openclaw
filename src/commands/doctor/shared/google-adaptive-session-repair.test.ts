@@ -6,11 +6,16 @@ import { upsertAuthProfileAsync } from "../../../agents/auth-profiles/profiles.j
 import { resolveConfiguredThinkingDefaultCore } from "../../../agents/model-thinking-default-core.js";
 import { createConfigIO } from "../../../config/io.factory.js";
 import {
+  readClaim,
+  seedClaim,
+} from "../../../config/sessions/legacy-main-session-migration.test-support.js";
+import {
   loadSessionEntryReadOnly,
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -21,6 +26,7 @@ import {
   planAutomaticConfigRepair,
 } from "./automatic-config-repair.js";
 import { maybeRepairCodexSessionRoutes } from "./codex-route-session-repair.js";
+import { repairGoogleAdaptiveConfig } from "./google-adaptive-config-repair.js";
 import { repairGoogleAdaptiveSessionEntry } from "./google-adaptive-session-repair.js";
 
 const states: OpenClawTestState[] = [];
@@ -582,6 +588,106 @@ describe("google adaptive session and persisted config migration", () => {
       await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
     }
   });
+
+  it.each([
+    { name: "defers", authProfileOverride: "google:api" },
+    { name: "does not defer", authProfileOverride: undefined },
+    {
+      name: "does not defer",
+      authProfileOverride: "google:api",
+      modelOverride: "gemini-3.1-flash-lite",
+    },
+  ])(
+    "$name the config migration when a former directory with an outdated key pins $authProfileOverride and $modelOverride",
+    async ({ authProfileOverride, modelOverride }) => {
+      const state = await makeState("google-adaptive-former-");
+      const configPath = path.join(state.stateDir, "openclaw.json");
+      const model = "google/gemini-3.5-flash-lite";
+      const cfg: OpenClawConfig = {
+        gateway: { port: 19_001 },
+        models: {
+          providers: {
+            google: {
+              baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+              api: "google-generative-ai",
+              models: [],
+            },
+          },
+        },
+        agents: {
+          defaults: {
+            model,
+            thinkingDefault: "adaptive",
+            models: { [model]: { params: { thinking: "adaptive" } } },
+          },
+          entries: { main: {} },
+        },
+      };
+      await fs.writeFile(configPath, JSON.stringify(cfg), "utf8");
+      const agentDir = resolveAgentDir(cfg, "main", state.env);
+      await upsertAuthProfileAsync({
+        profileId: "google:sub",
+        credential: {
+          type: "oauth",
+          provider: "google",
+          access: "sub-access",
+          refresh: "sub-refresh",
+          expires: Date.now() + 3_600_000,
+        },
+        agentDir,
+      });
+      await upsertAuthProfileAsync({
+        profileId: "google:api",
+        credential: { type: "api_key", provider: "google", key: "test-api-key" },
+        agentDir,
+      });
+      const former = path.join(state.agentDir("former"), "openclaw-agent.sqlite");
+      const claims = ["agent:main:retained", "legacy-main-conflict-1"].map((key) => ({
+        databaseAgentId: "main",
+        databasePath: former,
+        key,
+      }));
+      for (const claim of claims) {
+        seedClaim({
+          ...claim,
+          entry: {
+            sessionId: claim.key,
+            updatedAt: 1,
+            ...(authProfileOverride && { authProfileOverride }),
+            ...(modelOverride && { providerOverride: "google", modelOverride }),
+          },
+        });
+      }
+      const claimsBefore = claims.map(readClaim);
+      await closeOpenClawAgentDatabasesAsync(state.root);
+      const thinking = (config: OpenClawConfig) =>
+        config.agents?.defaults?.models?.[model]?.params?.thinking;
+
+      const repair = await repairGoogleAdaptiveConfig(cfg, { env: state.env });
+      const deferred = authProfileOverride !== undefined && !modelOverride;
+      expect(repair.warnings ?? []).toEqual(deferred ? [expect.stringContaining(former)] : []);
+      expect(thinking(repair.config)).toBe(deferred ? "adaptive" : "high");
+
+      const before = await readSnapshot(state, configPath);
+      const plan = await planAutomaticConfigRepair(before, undefined, state.env);
+      expect(
+        plan?.snapshot.warnings.filter(({ message }) => message.includes(former)),
+      ).toHaveLength(deferred ? 1 : 0);
+      await commitAutomaticConfigRepair(plan!, before);
+      const saved = await readSnapshot(state, configPath);
+      expect(saved.config.agents?.defaults?.modelPolicy?.allow).toEqual([model]);
+      expect(thinking(saved.config)).toBe(deferred ? "adaptive" : "high");
+      expect(await planAutomaticConfigRepair(saved, undefined, state.env)).toBeNull();
+      expect(claims.map(readClaim)).toEqual(claimsBefore);
+
+      if (deferred) {
+        await closeOpenClawAgentDatabasesAsync(state.root);
+        await fs.rename(state.agentDir("former"), path.join(state.root, "former-backup"));
+        const { after } = await repairStoredConfig(state, configPath);
+        expect(thinking(after.config)).toBe("high");
+      }
+    },
+  );
 
   it("preserves shared per-model adaptive entries for agents with different Google routes even outside their primary/fallback chain", async () => {
     const state = await makeState("google-adaptive-shared-map-");

@@ -655,6 +655,7 @@ export async function collectDoctorPreviewNotes(params: {
 
   const { repairGoogleAdaptiveConfig } = await import("./google-adaptive-config-repair.js");
   const googleAdaptivePreview = await repairGoogleAdaptiveConfig(params.cfg, { env });
+  warnings.push(...(googleAdaptivePreview.warnings ?? []));
   if (googleAdaptivePreview.changes.length > 0) {
     warnings.push(
       `Saved "adaptive" thinking on affected Google models should be migrated to preserve prior thinking levels. Run "${params.doctorFixCommand}" to migrate automatically.`,

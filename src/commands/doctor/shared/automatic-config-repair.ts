@@ -149,7 +149,7 @@ async function planConfigRepair(
       : { config: normalized, changes: [] };
   const googleAdaptive = pluginContracts
     ? await repairGoogleAdaptiveConfig(primary.config, { env })
-    : { config: primary.config, changes: [] };
+    : { config: primary.config, changes: [], warnings: undefined };
   const config = backupDiscovery
     ? tryProjectRetiredHeartbeatConfig(googleAdaptive.config)
     : googleAdaptive.config;
@@ -230,7 +230,10 @@ async function planConfigRepair(
       config: runtimeConfig,
       warnings: [
         ...validation.warnings,
-        ...(migration.warnings ?? []).map((message) => ({ path: "", message })),
+        ...[...(migration.warnings ?? []), ...(googleAdaptive.warnings ?? [])].map((message) => ({
+          path: "",
+          message,
+        })),
       ],
       valid: true,
       issues: [],

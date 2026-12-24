@@ -780,7 +780,7 @@ function migrateGoogleAdaptiveConfig(params: {
 export async function repairGoogleAdaptiveConfig(
   cfg: OpenClawConfig,
   options?: { env?: NodeJS.ProcessEnv },
-): Promise<{ config: OpenClawConfig; changes: string[] }> {
+): Promise<{ config: OpenClawConfig; changes: string[]; warnings?: string[] }> {
   const agents = asObjectRecord(cfg.agents);
   if (!agents || !hasAnyAdaptiveConfigCandidate(agents)) {
     return { config: cfg, changes: [] };
@@ -808,5 +808,23 @@ export async function repairGoogleAdaptiveConfig(
   }
   const authStores = await preloadGoogleAdaptiveAuthStores(cfg, env, agentIds);
   const resolveRoute = createGoogleAdaptiveRouteResolver({ cfg, env, authStores });
-  return migrateGoogleAdaptiveConfig({ cfg, resolveRoute });
+  const migration = migrateGoogleAdaptiveConfig({ cfg, resolveRoute });
+  if (migration.changes.length === 0) {
+    return migration;
+  }
+  const { listDeferredGoogleAdaptiveStores } = await import("./codex-route-session-repair.js");
+  const deferredStores = await listDeferredGoogleAdaptiveStores({
+    cfg: migration.config,
+    preMigrationCfg: cfg,
+    env,
+  });
+  return deferredStores.length === 0
+    ? migration
+    : {
+        config: cfg,
+        changes: [],
+        warnings: [
+          `Kept "adaptive" thinking for Google models in the config: sessions in ${deferredStores.join(", ")} still inherit it, and Doctor cannot update that database because it is under a former agent directory and has outdated session keys. Other repairs continue. To finish the migration, back up that agent directory, move it out of the state directory, and rerun openclaw doctor --fix.`,
+        ],
+      };
 }
