@@ -351,7 +351,9 @@ export async function installGatewayTerminalCli(params: {
         throw error;
       }
       warn(
-        "OpenClaw is installed, but PATH setup could not finish. If PATH was saved, sign out and back in before opening a terminal. Run it now from PowerShell with:\n" +
+        "OpenClaw is installed, but PATH setup could not finish: " +
+          String(error) +
+          "\nIf PATH was saved, sign out and back in before opening a terminal. Run it now from PowerShell with:\n" +
           `& ${quotePowerShellArg(terminal)}`,
       );
     }
