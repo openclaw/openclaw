@@ -345,7 +345,9 @@ function mergeModelArrays(
           command,
         );
         merged[existingIndex] = row.value;
-        suppliedPaths.push(...row.suppliedPaths);
+        for (const suppliedPath of row.suppliedPaths) {
+          suppliedPaths.push(suppliedPath);
+        }
         continue;
       }
       indexById.set(id, merged.length);
@@ -417,7 +419,9 @@ function mergeConfigValue(
         ) {
           const merged = mergeModelArrays(current, value, mergePathSegments(childPath), command);
           frame.target[key] = merged.value;
-          suppliedPaths.push(...merged.suppliedPaths);
+          for (const suppliedPath of merged.suppliedPaths) {
+            suppliedPaths.push(suppliedPath);
+          }
         } else if (
           Object.hasOwn(frame.target, key) &&
           isPlainRecord(current) &&
