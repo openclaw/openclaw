@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import {
   For,
-  type Accessor,
   Show,
   createMemo,
   createSignal,
@@ -22,7 +21,11 @@ import type { OverlayPlacement } from "./overlay-anchor.ts";
 import { createOverlay } from "./overlay-lifecycle.ts";
 import type { OverlayNativeAdapter } from "./overlay-types.ts";
 import { createPickerPhoneSheet } from "./select-picker-phone-sheet.tsx";
-import { PickerOptionContent, PickerTriggerContent } from "./select-picker-presentation.tsx";
+import {
+  PickerOptionContent,
+  type PickerRenderers,
+  PickerTriggerContent,
+} from "./select-picker-presentation.tsx";
 import { pickerSearchInputProps } from "./select-picker-search.ts";
 import type { PickerOption, PickerParams, PickerGroup } from "./select-picker-types.ts";
 import type { PickerWindowRow } from "./select-picker-window.tsx";
@@ -50,15 +53,7 @@ const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("
 export function PickerContent<Option extends PickerOption>(props: {
   params: PickerParams<Option>;
   host: HTMLElement;
-  renderers?: {
-    trigger?: (attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>) => JSX.Element;
-    option?: (
-      attributes: Accessor<JSX.HTMLAttributes<HTMLDivElement>>,
-      option: Accessor<Option>,
-    ) => JSX.Element;
-    menuClass?: JSX.ClassValue;
-    header?: JSX.Element;
-  };
+  renderers?: PickerRenderers<Option>;
 }) {
   const id = `openclaw-picker-${++nextId}`;
   const contentId = `${id}-content`;
@@ -518,8 +513,9 @@ export function PickerContent<Option extends PickerOption>(props: {
       </Show>
     );
   };
+  // Keep this out of the spread attributes: a pending save can delay a spread ref past onSettled.
+  const triggerRef = (element: HTMLButtonElement) => (trigger = element);
   const triggerAttributes = (): JSX.ButtonHTMLAttributes<HTMLButtonElement> => ({
-    ref: (element) => (trigger = element),
     onKeyDown: handleKeydown,
     "data-menu-trigger": id,
     id: triggerId(),
@@ -553,13 +549,14 @@ export function PickerContent<Option extends PickerOption>(props: {
         when={props.renderers?.trigger}
         fallback={
           <PickerTriggerContent
+            triggerRef={triggerRef}
             attributes={triggerAttributes}
             selected={selected}
             params={props.params}
           />
         }
       >
-        {(render) => <>{render()(triggerAttributes)}</>}
+        {(render) => <>{render()(triggerAttributes, triggerRef)}</>}
       </Show>
       <div
         {...menu.content()}

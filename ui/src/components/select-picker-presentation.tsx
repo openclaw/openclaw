@@ -3,6 +3,19 @@ import { createMemo, Show, type Accessor } from "solid-js";
 import type { PickerOption, PickerParams } from "./select-picker-types.ts";
 import { Icon } from "./solid/icon.tsx";
 
+export type PickerRenderers<Option extends PickerOption> = {
+  trigger?: (
+    attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>,
+    triggerRef: (element: HTMLButtonElement) => void,
+  ) => JSX.Element;
+  option?: (
+    attributes: Accessor<JSX.HTMLAttributes<HTMLDivElement>>,
+    option: Accessor<Option>,
+  ) => JSX.Element;
+  menuClass?: JSX.ClassValue;
+  header?: JSX.Element;
+};
+
 function Leading<Option extends PickerOption>(props: {
   option?: Option;
   params: PickerParams<Option>;
@@ -41,12 +54,13 @@ export function PickerOptionContent<Option extends PickerOption>(props: {
 }
 
 export function PickerTriggerContent<Option extends PickerOption>(props: {
+  triggerRef: (element: HTMLButtonElement) => void;
   attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>;
   selected: Accessor<Option | undefined>;
   params: PickerParams<Option>;
 }) {
   return (
-    <button {...props.attributes()}>
+    <button ref={props.triggerRef} {...props.attributes()}>
       <Show when={props.params.variant === "submenu"}>
         <span class="picker-select__name">{props.params.label}</span>
       </Show>

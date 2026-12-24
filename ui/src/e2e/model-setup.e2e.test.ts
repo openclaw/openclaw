@@ -1,6 +1,7 @@
 // Control UI tests cover guided model setup against a mocked Gateway.
 import { expect, it } from "vitest";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
+import { selectPickerValue } from "../test-helpers/select-picker-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
   activated,
@@ -29,6 +30,62 @@ const suite = createControlUiE2eSuite({
 const prepareOptions = localPrepareOptions();
 
 suite.define(() => {
+  it("submits endpoint compatibility after entering a custom endpoint API key", async () => {
+    await suite.withPage(
+      setupContext({ reducedMotion: "reduce", viewport: { height: 900, width: 1280 } }),
+      async ({ page }) => {
+        const gateway = await installSetupGateway(page, {
+          featureMethods: [rpc.detect, rpc.auth, rpc.next, rpc.cancel],
+          methodResponses: {
+            [rpc.detect]: makeDetection({
+              authOptions: [
+                {
+                  id: "custom-api-key",
+                  label: "Custom OpenAI/Anthropic-compatible endpoint",
+                  kind: "custom",
+                  featured: false,
+                },
+              ],
+            }),
+            [rpc.auth]: runningWizard(),
+            [rpc.next]: {
+              sequence: [
+                runningStep("url", "text", "API Base URL"),
+                runningStep("key", "text", "API Key", { sensitive: true }),
+                runningStep("compatibility", "select", "Endpoint compatibility", {
+                  options: [
+                    { value: "openai", label: "OpenAI-compatible" },
+                    { value: "openai-responses", label: "OpenAI Responses-compatible" },
+                    { value: "anthropic", label: "Anthropic-compatible" },
+                  ],
+                }),
+                activated("custom/test-model"),
+              ],
+            },
+          },
+        });
+        await openModelSetup(page, suite.server.baseUrl);
+        await page.locator('[data-auth-choice="custom-api-key"]').getByRole("button").click();
+        const wizard = page.locator(".model-setup-wizard");
+        for (const [label, value] of [
+          ["API Base URL", "https://endpoint.example/v1"],
+          ["API Key", "fake-custom-api-key"],
+        ] as const) {
+          const input = wizard.getByLabel(label, { exact: true });
+          await input.fill(value);
+          await input.press("Enter");
+        }
+        await wizard.locator('[role="alert"], .picker-select__trigger').first().waitFor();
+        expect(await wizard.locator('[role="alert"]').count()).toBe(0);
+        await selectPickerValue(wizard.locator("openclaw-select-picker"), "2");
+        await button(wizard, "Continue").click();
+        await gateway.waitForRequest(rpc.next, {
+          match: { answer: { stepId: "compatibility", value: "anthropic" } },
+        });
+      },
+    );
+  });
+
   it("completes device-code sign-in from its verified activation result", async () => {
     await suite.withPage(
       setupContext({ reducedMotion: "reduce", viewport: { height: 900, width: 1280 } }),
