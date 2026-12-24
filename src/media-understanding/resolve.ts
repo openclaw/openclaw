@@ -225,10 +225,11 @@ export function resolveModelEntries(params: {
   });
   const preferred = config?.preferredModel?.trim();
   if (preferred) {
+    const pinned = Boolean(params.modelOverride);
     entries.sort(
       (left, right) =>
-        preferredMediaModelRank(right.entry, preferred) -
-        preferredMediaModelRank(left.entry, preferred),
+        preferredMediaModelRank(right.entry, preferred, pinned) -
+        preferredMediaModelRank(left.entry, preferred, pinned),
     );
   }
   if (params.modelOverride) {
@@ -253,27 +254,31 @@ export function resolveModelEntries(params: {
   return entries;
 }
 
-function preferredMediaModelRank(entry: MediaUnderstandingModelConfig, preferred: string): number {
+function preferredMediaModelRank(
+  entry: MediaUnderstandingModelConfig,
+  preferred: string,
+  pinned = false,
+): number {
   if (entry.type === "cli" || entry.command) {
-    return preferred === `cli:${entry.command ?? ""}` ? 5 : 0;
+    return preferred === `cli:${entry.command ?? ""}` ? 6 : 0;
   }
   const model = entry.model?.trim();
   if (!model) {
-    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 5 : 0;
+    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 6 : 0;
   }
   const configuredProvider = entry.provider?.trim() ?? "";
   if (preferred === `${configuredProvider}/${model}`) {
-    return 5;
+    return 6;
   }
   const provider = normalizeMediaExecutionProviderId(configuredProvider);
   const slash = preferred.indexOf("/");
   if (slash !== -1 && normalizeMediaExecutionProviderId(preferred.slice(0, slash)) === provider) {
     const match = mediaModelMatchRank(provider, model, preferred.slice(slash + 1));
     if (match) {
-      return 2 + match;
+      return 3 + match;
     }
   }
-  return mediaModelMatchRank(provider, model, preferred);
+  return !pinned && preferred === model ? 3 : mediaModelMatchRank(provider, model, preferred);
 }
 
 export function resolveConcurrency(cfg: OpenClawConfig): number {
