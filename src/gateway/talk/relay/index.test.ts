@@ -2483,6 +2483,7 @@ describe("talk realtime gateway relay", () => {
     const final = { result: `Photos are added.\n\n${LOOKUP_ANSWER}\n\nStorage is fine.` };
     void submitResult(fixture.session, "next-call", final);
     await vi.advanceTimersByTimeAsync(0);
+    await fixture.acknowledgeAll();
     expect(fixture.submitToolResult.mock.calls).toEqual([["next-call", final, undefined]]);
 
     for (let responses = 0; responses < 3; responses += 1) {
@@ -2493,6 +2494,43 @@ describe("talk realtime gateway relay", () => {
       ["steered-call", DELIVERED_RESULT, { suppressResponse: true }],
     ]);
   });
+
+  it.each([
+    { label: "failed", status: "failed", played: true },
+    { label: "stayed incomplete", status: "incomplete", played: true },
+    { label: "was never confirmed as played", status: "completed", played: false },
+  ] as const)(
+    "speaks queued texts if the early final's response $label",
+    async ({ status, played }) => {
+      const fixture = await createSteeredPlaybackFixture();
+      consultCall(fixture.request, "item-next", "next-call", "Check the storage again");
+      await registerRun(fixture.session, "next-call", "run-next");
+      const { signal } = new AbortController();
+      const calls = steeredCalls();
+      fixture.speak();
+      void submitSteeredReply("Photos are added.", "run-next", signal, calls);
+      void speakTalkRealtimeRelayLaterText({
+        calls,
+        text: LOOKUP_ANSWER,
+        signal,
+        activeRunId: "run-next",
+      });
+      const final = { result: `Photos are added.\n\n${LOOKUP_ANSWER}\n\nStorage is fine.` };
+      void submitResult(fixture.session, "next-call", final);
+      await fixture.acknowledgeAll();
+      expect(fixture.submitToolResult.mock.calls).toEqual([["next-call", final, undefined]]);
+
+      fixture.speak();
+      await fixture.endResponse(status);
+      await (played ? fixture.acknowledgeAll() : vi.advanceTimersByTimeAsync(12_000));
+      expect(fixture.submitToolResult.mock.calls.slice(1)).toEqual([
+        ["steered-call", { result: "Photos are added." }, undefined],
+      ]);
+      await fixture.playResponse();
+      expect(fixture.submitUserMessage).toHaveBeenCalledOnce();
+      expect(fixture.submitUserMessage.mock.calls[0]?.[0]).toContain(LOOKUP_ANSWER);
+    },
+  );
 
   it("keeps its own notice when the client reports the outcome first", async () => {
     const fixture = await createSteeredPlaybackFixture();

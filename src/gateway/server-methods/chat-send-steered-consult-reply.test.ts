@@ -361,6 +361,16 @@ describe("steered realtime Talk consult reply", () => {
     expect(second?.signal.aborted).toBe(true);
   });
 
+  it("still speaks finished later text if the active run fails", async () => {
+    steer("consult-later");
+    preamble("p1", "end", LOOKUP);
+    preamble("p2", "end", ANSWER);
+    emit("lifecycle", { phase: "error", error: "provider failed", executionSettled: true });
+    await settledResults("consult-later");
+    expect(laterTexts("consult-later")).toEqual([expect.objectContaining({ text: ANSWER })]);
+    expect(laterTexts("consult-later")[0]?.signal.aborted).toBe(false);
+  });
+
   it("falls back to the active run's final answer, or submits nothing", async () => {
     steer("consult-final");
     emitText("m1", "All done.");
@@ -616,19 +626,36 @@ describe("steered realtime Talk consult reply", () => {
     notice.reject(new Error("offline"));
   });
 
-  it("reports a stopped run without waiting for its withdrawn reply", async () => {
-    const submission = createDeferredCore<boolean>();
-    vi.mocked(submitTalkRealtimeRelayRunResult).mockReturnValueOnce(submission.promise);
-    steer("consult-withdrawn");
-    emitText("m1", "An answer.");
-    emit("tool", { phase: "start" });
-    await vi.waitFor(() => expect(submissions("consult-withdrawn")).toHaveLength(1));
-    emit("lifecycle", { phase: "end", aborted: true });
+  it.each([
+    {
+      label: "stopped",
+      data: { phase: "end", aborted: true },
+      result: cancelled,
+      expected: ABORTED,
+    },
+    {
+      label: "failed",
+      data: { phase: "error", error: "provider failed", executionSettled: true },
+      result: failed,
+      expected: { kind: "error", errorMessage: RUN_FAILURE_FALLBACK_SUMMARY },
+    },
+  ])(
+    "reports a $label run without waiting for its withdrawn reply",
+    async ({ data, result, expected }) => {
+      const submission = createDeferredCore<boolean>();
+      vi.mocked(submitTalkRealtimeRelayRunResult).mockReturnValueOnce(submission.promise);
+      steer("consult-withdrawn");
+      emitText("m1", "An answer.");
+      emit("tool", { phase: "start" });
+      await vi.waitFor(() => expect(submissions("consult-withdrawn")).toHaveLength(1));
+      emit("lifecycle", data);
 
-    expect((await settledResults("consult-withdrawn")).at(-1)).toEqual(cancelled);
-    expect(outcomes.get("consult-withdrawn")).toEqual(ABORTED);
-    submission.resolve(true);
-  });
+      expect((await settledResults("consult-withdrawn")).at(-1)).toEqual(result);
+      expect(submissions("consult-withdrawn")[0]?.signal.aborted).toBe(true);
+      expect(outcomes.get("consult-withdrawn")).toEqual(expected);
+      submission.resolve(true);
+    },
+  );
 
   it("drops a held reply on stop after a newer consult took over", async () => {
     const submission = createDeferredCore<boolean>();

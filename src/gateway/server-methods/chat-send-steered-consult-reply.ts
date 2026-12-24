@@ -34,6 +34,8 @@ type SteeredConsultReply =
   | { kind: "error"; errorMessage: string }
   | { kind: "aborted" };
 
+type ActiveRunFailure = Extract<SteeredConsultReply, { kind: "error" | "aborted" }>;
+
 type Waiter = {
   registeredAt: number;
   activeRunSpeaksFinal: boolean;
@@ -70,7 +72,7 @@ function awaitSteeredConsultReply(
     activeRunSpeaksFinal: boolean;
     onReplyText: () => void;
     onLaterText: (text: string) => void;
-    onActiveRunAborted: () => void;
+    onActiveRunFailed: (failure: ActiveRunFailure) => void;
   },
 ): { reply: Promise<SteeredConsultReply>; cancel: () => void } {
   let watch = watches.get(activeRunId);
@@ -127,8 +129,8 @@ function awaitSteeredConsultReply(
     settle: (result) => {
       remove();
       settleReply(result);
-      if (result.kind === "aborted") {
-        options.onActiveRunAborted();
+      if (result.kind !== "ended") {
+        options.onActiveRunFailed(result);
       }
     },
   };
@@ -309,6 +311,8 @@ export function beginSteeredConsultReply(params: {
   const activeRunSpeaksFinal = resolveClientVoiceRunBinding(steeredRunId) !== undefined;
   const spokenRunId = activeRunSpeaksFinal ? steeredRunId : undefined;
   const laterTextStop = new AbortController();
+  const replyStop = new AbortController();
+  let failure: ActiveRunFailure | undefined;
   let turn: ReturnType<typeof reserveTalkRealtimeRelaySpeech> | undefined;
   const { reply, cancel: endWait } = awaitSteeredConsultReply(steeredRunId, {
     activeRunSpeaksFinal,
@@ -323,7 +327,13 @@ export function beginSteeredConsultReply(params: {
         ...(spokenRunId ? { activeRunId: spokenRunId } : {}),
       });
     },
-    onActiveRunAborted: () => laterTextStop.abort(),
+    onActiveRunFailed: (result) => {
+      failure = result;
+      replyStop.abort();
+      if (result.kind === "aborted") {
+        laterTextStop.abort();
+      }
+    },
   });
   const cancel = () => {
     laterTextStop.abort();
@@ -338,7 +348,7 @@ export function beginSteeredConsultReply(params: {
     let withdrawn: Promise<unknown> | undefined;
     if (settled.kind === "text") {
       const { text } = settled;
-      const signal = AbortSignal.any([abortSignal, laterTextStop.signal]);
+      const signal = AbortSignal.any([abortSignal, replyStop.signal]);
       const submission = submitTalkRealtimeRelayRunResult({
         calls,
         signal,
@@ -361,7 +371,7 @@ export function beginSteeredConsultReply(params: {
       }
       withdrawn = submission.catch(() => {});
     }
-    const failed = settled.kind === "error" ? settled : undefined;
+    const failed = failure?.kind === "error" ? failure : undefined;
     const noticeTurn = failed && reserveTalkRealtimeRelaySpeech(calls);
     const releaseTurn = () => noticeTurn?.release();
     void submitTalkRealtimeRelayRunResult({

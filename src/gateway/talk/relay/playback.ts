@@ -74,7 +74,8 @@ export class RelayPlaybackBoundary {
   }
 
   waitForRequestedSpeech(signal?: AbortSignal): Promise<void> | undefined {
-    return this.waitForResponse(signal) ?? ((this.unheard && this.wait(signal)) || undefined);
+    const pending = this.waitForResponse(signal) ?? (this.unheard && this.wait(signal));
+    return pending ? pending.then(() => this.waitForRequestedSpeech(signal)) : undefined;
   }
 
   toolCalled(callId: string): void {
