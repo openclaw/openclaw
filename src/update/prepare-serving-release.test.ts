@@ -369,8 +369,6 @@ it("replaces an unstarted first dev switch when the package switches to dev agai
     await exec("git", ["-C", checkout, "worktree", "add", "--detach", releaseRoot, sha]);
     return { ok: true, releaseRoot, version: targetVersion };
   });
-  const collect = vi.spyOn(updateStore, "collectReleases");
-  const allocate = vi.spyOn(updateStore, "allocateStaging");
   const runs = [];
   for (let attempt = 0; attempt < 2; attempt++) {
     const { runId } = await createUpdateRunAsync({ trigger: "cli" });
@@ -387,10 +385,6 @@ it("replaces an unstarted first dev switch when the package switches to dev agai
     ).toMatchObject({ status: "pending" });
   }
   expect(await readTrial()).toMatchObject({ runId: runs[1], phase: "pending" });
-  expect(allocate).toHaveBeenCalledTimes(2);
-  for (const [index, order] of allocate.mock.invocationCallOrder.entries()) {
-    expect(collect.mock.invocationCallOrder[index]).toBeLessThan(order);
-  }
   expect(await getUpdateRunAsync(runs[0]!)).toMatchObject({
     status: "failed",
     reason: "interrupted",

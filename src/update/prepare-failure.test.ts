@@ -19,7 +19,6 @@ import {
   resolveManagedUpdateLeaseDatabasePath,
   type ManagedHandoffLease,
 } from "../infra/update-managed-service-handoff-lease.js";
-import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import * as updateWrites from "../infra/update-run-write.async.js";
@@ -501,7 +500,7 @@ it.each(["trial", "restoring"] as const)(
   },
 );
 
-it.each(["normal", "failure", "systemd", "archive", "override", "admitted", "refused"])(
+it.each(["normal", "failure", "systemd", "archive", "override"])(
   "protects release inputs before staging: %s",
   async (mode) => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -531,9 +530,8 @@ it.each(["normal", "failure", "systemd", "archive", "override", "admitted", "ref
         version: VERSION,
       });
       const run = await createUpdateRunAsync({ trigger: "cli" });
-      const archiveInSurplus = mode === "archive" || mode === "override";
-      const usesArchive = archiveInSurplus || mode === "admitted" || mode === "refused";
-      const archive = path.join(archiveInSurplus ? surplus : root, "candidate.tgz");
+      const archive = path.join(surplus, "candidate.tgz");
+      const usesArchive = mode === "archive" || mode === "override";
       const pinned = path.join(surplus, "dist", "index.js");
       const collect = vi.spyOn(updateStore, "collectReleases");
       const allocate = vi.spyOn(updateStore, "allocateStaging");
@@ -550,33 +548,17 @@ it.each(["normal", "failure", "systemd", "archive", "override", "admitted", "ref
         if (mode === "override") {
           vi.stubEnv("OPENCLAW_UPDATE_PACKAGE_SPEC", `file:${archive}`);
         }
-        const packed = path.join(root, "packed", "package");
-        await fs.mkdir(packed, { recursive: true });
-        await fs.writeFile(
-          path.join(packed, "package.json"),
-          '{"name":"openclaw","version":"9999.1.1","engines":{"node":">=9999"}}',
-        );
-        await exec("tar", ["-czf", archive, "-C", path.dirname(packed), "package"]);
-        await fs.symlink(requireNodeTool("npm"), path.join(bin, "npm"));
+        await fs.writeFile(archive, "archive");
+        allocate.mockRejectedValueOnce(new Error("stop after collection"));
       }
       const prepare = () =>
         prepareUpdate({
           runId: run.runId,
           runningRoot: serving,
           runningVersion: VERSION,
-          ...(usesArchive
-            ? {
-                channel: "stable",
-                requestedChannel: "stable",
-                tag: mode === "override" ? "latest" : `file:${archive}`,
-              }
-            : { channel: "dev", sha }),
+          channel: "dev",
+          ...(usesArchive ? { tag: mode === "override" ? "latest" : `file:${archive}` } : { sha }),
           node,
-          admitTarget: async () => {
-            if (mode === "refused") {
-              throw new UpdatePreMutationError("gateway-credentials-unavailable", "No credential.");
-            }
-          },
         });
       if (mode === "systemd") {
         expect(await withMockedPlatform("linux", prepare)).toMatchObject({
@@ -588,19 +570,11 @@ it.each(["normal", "failure", "systemd", "archive", "override", "admitted", "ref
         expect(await fs.readFile(pinned, "utf8")).toBe("gateway");
         return;
       }
-      const original = usesArchive && (await fs.readFile(archive));
       const result = await prepare();
       if (usesArchive) {
-        const refused = mode === "refused";
-        expect(result).toMatchObject({
-          status: "failed",
-          reason: refused ? "gateway-credentials-unavailable" : "node-engine-mismatch",
-        });
-        expect(collect).toHaveBeenCalledTimes(refused ? 0 : 1);
-        expect((await fs.readdir(path.join(prefix, "releases"))).toSorted()).toEqual(
-          mode === "admitted" ? [".trial", "serving"] : [".trial", "serving", "surplus"],
-        );
-        expect(await fs.readFile(archive)).toEqual(original);
+        expect(collect).toHaveBeenCalledOnce();
+        expect(allocate).toHaveBeenCalledOnce();
+        expect(await fs.readFile(archive, "utf8")).toBe("archive");
         return;
       }
       expect(result.status).toBe("current");

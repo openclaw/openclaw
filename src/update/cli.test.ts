@@ -13,7 +13,6 @@ import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as gatewayCall from "../gateway/call.js";
-import { GatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
@@ -861,16 +860,16 @@ async function configureGatewayToken(
 }
 
 it.each([
-  { cause: "a missing variable", expected: /needs .*UPDATE_TEST_GATEWAY_TOKEN/ },
+  { cause: "a missing variable", expected: /variable UPDATE_TEST_GATEWAY_TOKEN is missing/ },
   {
     cause: "a missing variable on the first dev switch",
     options: { channel: "dev", firstDevSwitch: {} } as const,
-    expected: /needs .*UPDATE_TEST_GATEWAY_TOKEN/,
+    expected: /variable UPDATE_TEST_GATEWAY_TOKEN is missing/,
   },
   {
     cause: "a missing variable outside the provider allowlist",
     secrets: { providers: { default: { source: "env", allowlist: ["OTHER"] } } },
-    expected: /needs .*UPDATE_TEST_GATEWAY_TOKEN/,
+    expected: /variable UPDATE_TEST_GATEWAY_TOKEN is missing/,
   },
   {
     cause: "an unconfigured provider",
@@ -881,20 +880,13 @@ it.each([
     cause: "a reference the provider does not allow",
     token: { source: "env", provider: "default", id: "UPDATE_TEST_GATEWAY_TOKEN" },
     secrets: { providers: { default: { source: "env", allowlist: ["OTHER"] } } },
-    expected: /its secret provider does not allow that secret/,
-  },
-  {
-    cause: "a secret the provider does not have",
-    error: new GatewaySecretRefUnavailableError("gateway.auth.token"),
-    expected: /could not be resolved\.\nFix: add the secret to its secret provider/,
+    expected:
+      /variable UPDATE_TEST_GATEWAY_TOKEN is missing, empty or not allowed by its secret provider/,
   },
 ])(
   "explains $cause before the Gateway update saves a channel",
-  async ({ cause, token, secrets, options, error: failure, expected }) => {
+  async ({ cause, token, secrets, options, expected }) => {
     const config = await configureGatewayToken(token, secrets);
-    if (failure) {
-      vi.spyOn(gatewayCall, "prepareLocalGatewayRestartConnection").mockRejectedValue(failure);
-    }
     const error = await runReleaseUpdateCli({
       json: true,
       restart: true,
@@ -908,8 +900,11 @@ it.each([
     expect(message).toMatch(/No new version was activated\. gateway\.auth\.token/);
     expect(message).toMatch(expected);
     expect(message).toContain("--no-restart");
+    expect(message).not.toContain("***");
     expect(message).not.toContain("OPENCLAW_GATEWAY_TOKEN");
-    expect(message.includes("UPDATE_TEST_GATEWAY_TOKEN")).toBe(cause.includes("missing variable"));
+    expect(message.includes("UPDATE_TEST_GATEWAY_TOKEN")).toBe(
+      cause !== "an unconfigured provider",
+    );
     expect(sent).toEqual([]);
     expect(prepared).toEqual([]);
     expect(await config.read()).toBe(config.raw);
@@ -949,37 +944,6 @@ it.each([
   },
 );
 
-it.each([
-  { cause: "a missing variable", expected: "needs the environment variable" },
-  {
-    cause: "an unconfigured provider",
-    token: { source: "env", provider: "unconfigured", id: "UPDATE_TEST_GATEWAY_TOKEN" },
-    expected: "check that the secret provider is configured",
-  },
-])(
-  "says that plugins were updated but the Gateway was not restarted because of $cause",
-  async ({ token, expected }) => {
-    await configureGatewayToken(token);
-    prepareReply.mockImplementationOnce(async () => ({
-      status: "current",
-      version: VERSION,
-      pluginsChanged: true,
-    }));
-    const error = await runReleaseUpdateCli({
-      json: true,
-      restart: true,
-      runningRoot: root,
-      tag: VERSION,
-      yes: true,
-    }).catch((caught: unknown) => caught);
-
-    const message = formatErrorMessage(error);
-    expect(message).toContain("Plugin maintenance completed, but the Gateway was not restarted.");
-    expect(message).toContain(expected);
-    expect(sent).toEqual([]);
-  },
-);
-
 it.each(["before", "during"] as const)(
   "stops an update whose time runs out %s the credential lookup",
   async (when) => {
@@ -1015,6 +979,42 @@ it.each(["before", "during"] as const)(
     expect(await config.read()).toBe(config.raw);
   },
 );
+
+it.each([
+  { path: "a current release", tag: VERSION },
+  { path: "a Gateway request", tag: undefined },
+])("restores the channel when time runs out while it is saved for $path", async ({ tag }) => {
+  const config = await configureGatewayToken("test-token");
+  const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
+  const saved: unknown[] = [];
+  vi.useFakeTimers({ toFake: ["Date"] });
+  mutateConfig.mockImplementation(async (params) => {
+    const result = await actual.mutateConfigFileWithRetry(params);
+    saved.push(JSON.parse(await config.read()).update?.channel);
+    vi.setSystemTime(Date.now() + 5_000);
+    return result;
+  });
+  if (tag) {
+    prepareReply.mockImplementationOnce(async (params) => {
+      await params.admitTarget?.(true);
+      return { status: "current", version: VERSION, pluginsChanged: false };
+    });
+  }
+
+  await expect(
+    runReleaseUpdateCli({
+      json: true,
+      restart: true,
+      runningRoot: root,
+      channel: "beta",
+      tag,
+      yes: true,
+      timeoutMs: 5_000,
+    }),
+  ).rejects.toMatchObject({ reason: "timeout" });
+  expect(saved).toEqual(["beta", undefined]);
+  expect(sent).toEqual([]);
+});
 
 it.each(["succeeded", "refused", "failed", "local-failed", "rolled-back"] as const)(
   "leaves openclaw.json untouched after %s when --channel already matches storedChannel",
@@ -1110,6 +1110,21 @@ it.each([true, false])(
   },
 );
 
+it("does not open the failure menu when only the Gateway credential is missing", async () => {
+  const reason = "gateway-credentials-unavailable";
+  prepareReply.mockResolvedValueOnce({
+    status: "failed",
+    reason,
+    message: reason,
+    record: createUpdateRunRecordFixture(gatewayRunId, { status: "failed", reason }),
+  });
+  vi.spyOn(terminal, "isTerminalInteractive").mockReturnValue(true);
+  const select = vi.spyOn(prompts, "select").mockResolvedValue("dismiss");
+  await runReleaseUpdateCli({ json: false, restart: true, runningRoot: root, tag: VERSION });
+  expect(select).not.toHaveBeenCalled();
+  expect(process.exitCode).toBe(1);
+});
+
 it("offers recovery before exiting a failed interactive tagged update", async () => {
   const reason = "database-schema-preflight";
   prepareReply.mockResolvedValueOnce({
@@ -1127,17 +1142,8 @@ it("offers recovery before exiting a failed interactive tagged update", async ()
   expect(process.exitCode).toBe(1);
 });
 
-it.each([
-  { cause: "a missing variable", value: undefined, fix: "Fix: set UPDATE_TEST_GATEWAY_TOKEN." },
-  {
-    cause: "a redaction placeholder",
-    token: { source: "env", provider: "default", id: "UPDATE_TEST_GATEWAY_TOKEN" },
-    value: REDACTED_SENTINEL,
-    fix: "resolves to a redaction placeholder. Run openclaw doctor --fix",
-  },
-])("prints the fix for $cause without offering recovery actions", async ({ token, value, fix }) => {
-  await configureGatewayToken(token);
-  vi.stubEnv("UPDATE_TEST_GATEWAY_TOKEN", value);
+it("prints the missing credential without offering recovery actions", async () => {
+  await configureGatewayToken();
   prepareReply.mockImplementationOnce(async (params) => {
     const refusal: unknown = await params.admitTarget?.(false).catch((error: unknown) => error);
     const { reason, message } = refusal as UpdatePreMutationError; // SAFETY: the credential refuses this update.
@@ -1152,9 +1158,27 @@ it.each([
   const select = vi.spyOn(prompts, "select").mockResolvedValue("dismiss");
   const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
   await runReleaseUpdateCli({ json: false, restart: true, runningRoot: root, tag: VERSION });
-  expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(fix));
+  expect(error).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("variable UPDATE_TEST_GATEWAY_TOKEN is missing"),
+  );
   expect(select).not.toHaveBeenCalled();
   expect(process.exitCode).toBe(1);
+});
+
+it("keeps the repair advice for a redacted Gateway credential", async () => {
+  const config = await configureGatewayToken({
+    source: "env",
+    provider: "default",
+    id: "UPDATE_TEST_GATEWAY_TOKEN",
+  });
+  vi.stubEnv("UPDATE_TEST_GATEWAY_TOKEN", REDACTED_SENTINEL);
+
+  await expect(
+    runReleaseUpdateCli({ json: true, restart: true, runningRoot: root, channel: "beta" }),
+  ).rejects.toThrow("resolves to a redaction placeholder. Run openclaw doctor --fix");
+  expect(sent).toEqual([]);
+  expect(prepared).toEqual([]);
+  expect(await config.read()).toBe(config.raw);
 });
 
 it.each([undefined, "beta"] as const)(

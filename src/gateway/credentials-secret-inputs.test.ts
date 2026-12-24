@@ -202,29 +202,15 @@ describe("resolveGatewayCredentialsWithSecretInputs provider errors", () => {
     { name: "missing", env: {}, names: true },
     { name: "empty", env: { GATEWAY_TOKEN_VARIABLE: "" }, names: true },
     {
-      name: "missing and not allowed",
-      env: {},
+      name: "not allowed",
+      env: { GATEWAY_TOKEN_VARIABLE: "hidden-value" },
       allowlist: ["OTHER"],
-      names: false,
-      reason: "policy-denied",
+      names: true,
     },
-    {
-      name: "set but not allowed",
-      env: { GATEWAY_TOKEN_VARIABLE: "gateway-token-canary" },
-      allowlist: ["OTHER"],
-      names: false,
-      reason: "policy-denied",
-    },
-    {
-      name: "missing from an unconfigured provider",
-      env: {},
-      provider: "other",
-      names: false,
-      reason: "provider-unavailable",
-    },
+    { name: "missing from an unconfigured provider", env: {}, provider: "other", names: false },
   ])(
-    "names the variable only when setting it is enough ($name)",
-    async ({ env, allowlist, provider = "default", names, reason }) => {
+    "names the environment variable but never its value ($name)",
+    async ({ env, allowlist, provider = "default", names }) => {
       const id = "GATEWAY_TOKEN_VARIABLE";
       const error = await resolveGatewayCredentialsWithSecretInputs({
         config: {
@@ -240,11 +226,9 @@ describe("resolveGatewayCredentialsWithSecretInputs provider errors", () => {
       }).catch((caught: unknown) => caught);
 
       expect(error).toBeInstanceOf(GatewaySecretRefUnavailableError);
-      expect(error).toHaveProperty("missingEnvVar", names ? id : undefined);
-      expect(error).toHaveProperty("reason", reason);
-      const { message } = error as GatewaySecretRefUnavailableError;
-      expect(message.includes("does not allow that secret")).toBe(reason === "policy-denied");
-      expect(message).not.toMatch(/GATEWAY_TOKEN_VARIABLE|OTHER|canary/);
+      const { message } = error as Error;
+      expect(message.includes(`environment variable ${id} is missing`)).toBe(names);
+      expect(message).not.toContain("hidden-value");
     },
   );
 

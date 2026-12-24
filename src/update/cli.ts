@@ -39,7 +39,6 @@ import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
-import { isSecretResolutionError } from "../secrets/resolve-errors.js";
 import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-cache.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
@@ -386,6 +385,10 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     restartConnection ??= opts.restart && !current ? await connectBeforeUpdate() : undefined;
     requireUpdateBudget(deadline);
     await saveChannel(opts.channel ?? opts.storedChannel);
+    if (remainingUpdateBudget(deadline) === 0) {
+      await restoreChannel();
+      throw deadline.expired;
+    }
   };
   let request: Awaited<ReturnType<typeof requestGatewayUpdate>> = null;
   if (opts.restart && !prepareLocally) {
@@ -493,7 +496,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       if (
         !followedActivation &&
         !opts.yes &&
-        !["interrupted", "gateway-credentials-unavailable"].includes(record.reason ?? "") &&
+        record.reason !== "interrupted" &&
+        record.reason !== "gateway-credentials-unavailable" &&
         isTerminalInteractive() &&
         process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1"
       ) {
@@ -541,22 +545,12 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       : 1;
 }
 
-function explainCredentialError(error: unknown): string {
-  const unavailable = isGatewaySecretRefUnavailableError(error);
-  if (!unavailable && !isSecretResolutionError(error)) {
-    throw error;
-  }
-  if (!unavailable || error.reason) {
-    return error.message;
-  }
-  return error.missingEnvVar
-    ? `${error.path} needs the environment variable ${error.missingEnvVar}, which is missing or empty in this shell.\nFix: set ${error.missingEnvVar}.`
-    : `${error.path} is a secret reference that could not be resolved.\nFix: add the secret to its secret provider or correct the reference.`;
-}
-
 const connectBeforeUpdate = () =>
   prepareLocalGatewayRestartConnection().catch((error: unknown) => {
-    const text = `No new version was activated. ${explainCredentialError(error)}\nThen run the update again. Or rerun now with --no-restart to apply the update the next time the Gateway starts.`;
+    if (!isGatewaySecretRefUnavailableError(error)) {
+      throw error;
+    }
+    const text = `No new version was activated. ${error.message}\nThen run the update again. Or rerun now with --no-restart to apply the update the next time the Gateway starts.`;
     throw new UpdatePreMutationError("gateway-credentials-unavailable", text);
   });
 
@@ -794,11 +788,12 @@ async function updateWithoutGateway(
   }
   if ((opts.tag || pin) && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
     await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
-      const text =
-        error === deadline.expired
-          ? "the Gateway restart could not be confirmed before the update timeout. Run `openclaw update status` before retrying the restart."
-          : `the Gateway was not restarted. ${explainCredentialError(error)}\nThen restart the Gateway to load the updated plugins.`;
-      throw new Error(`Plugin maintenance completed, but ${text}`);
+      if (error === deadline.expired) {
+        throw new Error(
+          "Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run `openclaw update status` before retrying the restart.",
+        );
+      }
+      throw error;
     });
   }
   return await getUpdateRunAsync(runId);

@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { SecretRef } from "../config/types.secrets.js";
 import {
   createGatewayCredentialPlan,
   type GatewayCredentialPlan,
@@ -33,27 +34,19 @@ export class GatewaySecretRefUnavailableError extends Error {
   readonly code = GATEWAY_SECRET_REF_UNAVAILABLE_ERROR_CODE;
   readonly path: string;
 
-  constructor(
-    path: string,
-    readonly reason?: "provider-unavailable" | "policy-denied",
-    readonly missingEnvVar?: string,
-  ) {
+  constructor(path: string, reason?: "provider-unavailable", ref?: SecretRef) {
     const messageLines =
       reason === "provider-unavailable"
         ? [
             `${path} is configured as a secret reference, but this process could not read it from its secret provider.`,
             "Fix: check that the secret provider is configured, working, and accessible to this command.",
           ]
-        : reason === "policy-denied"
-          ? [
-              `${path} is configured as a secret reference, but its secret provider does not allow that secret.`,
-              "Fix: use a secret the provider allows, or ask whoever manages the provider to allow this one.",
-            ]
-          : [
-              `${path} is configured as a secret reference but is unavailable in this command path.`,
-              "Fix: set OPENCLAW_GATEWAY_TOKEN/OPENCLAW_GATEWAY_PASSWORD, pass explicit --token/--password,",
-              "or run a gateway command path that resolves secret references before credential selection.",
-            ];
+        : [
+            `${path} is configured as a secret reference but is unavailable in this command path.`,
+            ref?.source === "env"
+              ? `Fix: the environment variable ${ref.id} is missing, empty or not allowed by its secret provider in this process. Set or allow it, or pass explicit --token/--password, if the command accepts them.`
+              : "Fix: set OPENCLAW_GATEWAY_TOKEN/OPENCLAW_GATEWAY_PASSWORD, pass explicit --token/--password,\nor run a gateway command path that resolves secret references before credential selection.",
+          ];
     super(messageLines.join("\n"));
     this.name = "GatewaySecretRefUnavailableError";
     this.path = path;
