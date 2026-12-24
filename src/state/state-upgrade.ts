@@ -422,12 +422,6 @@ export async function upgradeStateDirectory(params: {
         const migrationPaths = new Set(
           dataMigrations.flatMap((owner) => (owner.prepareBackup ? owner.databasePaths : [])),
         );
-        const heartbeatFiles = new Set(
-          listAgentIds(config)
-            .map((agentId) => resolveAgentWorkspaceDir(config, agentId, env))
-            .filter((directory) => isUpgradeRestorePath(stateDir, directory))
-            .map((directory) => path.join(directory, "HEARTBEAT.md")),
-        );
         const restoreTargets = skipMigration
           ? []
           : [
@@ -436,7 +430,13 @@ export async function upgradeStateDirectory(params: {
               ),
               ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
               ...(heartbeatMigration && !restore?.existing
-                ? [...heartbeatFiles]
+                ? [
+                    ...new Set(
+                      listAgentIds(config).map((agentId) =>
+                        path.join(resolveAgentWorkspaceDir(config, agentId, env), "HEARTBEAT.md"),
+                      ),
+                    ),
+                  ]
                     .filter(
                       (file) =>
                         fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
@@ -470,8 +470,9 @@ export async function upgradeStateDirectory(params: {
             new Set([
               ...inventory.targets.map((target) => target.path),
               snapshot.path,
-              ...heartbeatFiles,
-              ...(restore?.existing?.files.map((file) => file.live) ?? []),
+              ...(restore?.existing?.files
+                .map((file) => file.live)
+                .filter((file) => path.basename(file) !== "HEARTBEAT.md") ?? []),
             ]),
             {
               config,

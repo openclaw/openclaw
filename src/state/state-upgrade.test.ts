@@ -334,7 +334,7 @@ it("rolls back a trial when two agents share the workspace with HEARTBEAT.md", a
   });
 });
 
-it("removes older recovery copies of HEARTBEAT.md and starts when the file returns during a trial", async () => {
+it("keeps older copies of HEARTBEAT.md and starts when the file returns during a trial", async () => {
   await withOpenClawTestState({ label: "heartbeat-cleanup" }, async (state) => {
     const outside = state.path("elsewhere");
     const f = await createHeartbeatFixture(state, { guestWorkspace: outside });
@@ -349,8 +349,32 @@ it("removes older recovery copies of HEARTBEAT.md and starts when the file retur
     fs.writeFileSync(live, "New text.");
     fs.writeFileSync(state.configPath, f.authored);
     await expect(f.upgrade()).resolves.toBeUndefined();
-    expect(fs.existsSync(`${live}.pre-2026.12.10`)).toBe(false);
+    expect(fs.readFileSync(`${live}.pre-2026.12.10`, "utf8")).toBe("old copy");
     expect(fs.readFileSync(own, "utf8")).toBe("my copy");
+  });
+});
+
+it("rolls back to the current HEARTBEAT.md when a copy from the same version is left over", async () => {
+  await withOpenClawTestState({ label: "heartbeat-leftover" }, async (state) => {
+    const f = await createHeartbeatFixture(state);
+    const { live, content } = f.files[0]!;
+    const copies = () =>
+      fs
+        .readdirSync(path.dirname(live))
+        .filter((name) => name.startsWith("HEARTBEAT.md.pre-"))
+        .map((name) => fs.readFileSync(path.join(path.dirname(live), name), "utf8"));
+    const first = await f.startTrial("heartbeat-leftover-first");
+    await f.upgrade();
+    await writeTrial({ ...first, phase: "committed" }, resolvePrefix(state.env));
+    expect(copies()).toEqual([content]);
+
+    fs.writeFileSync(live, "New text.");
+    fs.writeFileSync(state.configPath, f.authored);
+    const second = await f.startTrial("heartbeat-leftover-second");
+    await f.upgrade();
+    expect(copies()).toEqual(["New text."]);
+    await f.rollBack(second);
+    expect(fs.readFileSync(live, "utf8")).toBe("New text.");
   });
 });
 
