@@ -35,7 +35,7 @@ Inbound attachments need an OpenClaw host that provides `runtime.channel.media.d
 
    Keep `--feature response`: without it, outbound replies fail with 401. Repair an existing bot with `./occ talk:bot:state --feature webhook --feature response --feature reaction <botId> 1`.
 
-2. Enable the bot in the target room settings.
+2. For each room where you want the bot, enable it in the room settings.
 3. Configure OpenClaw (`nc-talk` and `nc` work as channel aliases):
 
    ```bash
@@ -46,9 +46,23 @@ Inbound attachments need an OpenClaw host that provides `runtime.channel.media.d
 
    `--url` and `--token` are aliases for `--base-url` and `--secret`. Use `--secret-file /path/to/nextcloud-talk-secret` for a file-backed secret, or set `NEXTCLOUD_TALK_BOT_SECRET` (default account only).
 
-4. Check `openclaw channels status --probe`; start the Gateway if it is offline. If you changed the service environment, restart the Gateway.
+4. To use direct messages, create a separate Nextcloud user with an app password and set it as OpenClaw's API account. If you skip this step, OpenClaw treats a DM as a room message, so by default you get no pairing code and no reply. Text messages in rooms do not need this account.
 
-Minimal config:
+   ```bash
+   openclaw config set channels.nextcloud-talk.apiUser "<api-user>"
+   openclaw config set channels.nextcloud-talk.apiPassword "<app-password>"
+   ```
+
+   For a file-backed password, set `apiPasswordFile` instead of `apiPassword`.
+
+   Then, in Talk:
+
+   - Start a one-to-one conversation with that API user, enable the bot in its settings, and send your DMs there. By default, the first message returns a pairing code to [approve](#access-control-dms). OpenClaw cannot recognize a one-to-one conversation that the API user is not in.
+   - If the bot is also in private rooms, consider adding the API user to them. OpenClaw now looks up those rooms too, and Nextcloud can throttle repeated failed lookups, which delays messages. As a member, the API user can read those rooms.
+
+5. Check `openclaw channels status --probe`; start the Gateway if it is offline. If you changed the service environment, restart the Gateway.
+
+Minimal config (for DMs, also set the API account from step 4):
 
 ```json5
 {
@@ -65,7 +79,7 @@ Minimal config:
 
 ## Notes
 
-- Set `apiUser` + `apiPassword` so OpenClaw can tell DMs from rooms. Without them, every conversation is treated as a room. Attachments also need this API account.
+- Receiving attachments and sending native files also need the API account from step 4, including in rooms.
 - With `webhookPublicUrl` also set, `openclaw channels status` checks the bot and warns when the `response` feature is missing.
 - For a Nextcloud host on a trusted private network, set `channels.nextcloud-talk.network.dangerouslyAllowPrivateNetwork: true`.
 - Webhook requests are signed with the bot secret; invalid signatures are rejected and rate limited. A `200` response means the message was stored, not that the sender is allowed.
