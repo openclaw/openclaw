@@ -5651,28 +5651,14 @@ class ChatComposerLayoutTest {
     composeRule.onNodeWithContentDescription(nativeString("Paused")).assertIsDisplayed()
     assertEquals(savedCard, viewModel.chatProgressCard.value)
 
-    composeRule.runOnIdle {
-      controller.handleGatewayEvent(
-        "sessions.changed",
-        """{"session":{"key":"${controller.sessionKey.value}","status":null,"startedAt":null,"hasActiveRun":false,"activeRunIds":[]}}""",
-      )
-    }
     withChatSendRequests(responseGate = CompletableDeferred()) { requests ->
       composerEditor().performTextReplacement("Start another task")
       composeRule.onNodeWithContentDescription(nativeString("Send")).performClick()
       composeRule.waitUntil {
         composeRule.runOnIdle { requests.isNotEmpty() && viewModel.pendingRunCount.value > 0 }
       }
-      composeRule.onNodeWithContentDescription(nativeString("Paused")).assertIsDisplayed()
+      composeRule.onNodeWithContentDescription(nativeString("Paused")).assertDoesNotExist()
       assertEquals(savedCard, viewModel.chatProgressCard.value)
-
-      composeRule.runOnIdle {
-        controller.handleGatewayEvent(
-          "sessions.changed",
-          """{"session":{"key":"${controller.sessionKey.value}","status":"done","hasActiveRun":false,"activeRunIds":[]}}""",
-        )
-      }
-      composeRule.onNodeWithContentDescription(nativeString("Paused")).assertIsDisplayed()
       val runId =
         requests
           .single()

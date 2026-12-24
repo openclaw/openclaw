@@ -68,21 +68,17 @@ class ChatScreenTest {
     assertTrue(progressCardIsComplete(completed, hasActiveRun = true))
     assertFalse(progressCardIsComplete(paused, hasActiveRun = false))
 
-    assertTrue(progressCardIsPaused(paused, hasActiveRun = false, session = null))
-    assertFalse(progressCardIsPaused(paused, hasActiveRun = true, session = null))
-    assertFalse(progressCardIsPaused(note, hasActiveRun = false, session = null))
-    assertFalse(progressCardIsPaused(completed, hasActiveRun = false, session = null))
+    assertTrue(progressCardIsPaused(paused, activeRunCount = 0, session = null))
+    assertFalse(progressCardIsPaused(paused, activeRunCount = 1, session = null))
+    assertFalse(progressCardIsPaused(note, activeRunCount = 0, session = null))
+    assertFalse(progressCardIsPaused(completed, activeRunCount = 0, session = null))
+    val pending = note.copy(steps = listOf(ChatPlanStep("Later", ChatPlanStepStatus.Pending)))
+    assertFalse(progressCardIsPaused(pending, activeRunCount = 0, session = null))
 
     val session = ChatSessionEntry(key = "agent:main:main", updatedAtMs = 2L, status = "done", startedAt = 2L, hasActiveSubagentRun = true)
-    assertFalse(progressCardIsPaused(paused, hasActiveRun = false, session = session))
-    assertFalse(progressCardIsPaused(paused, hasActiveRun = false, session = session.copy(status = "queued")))
-
-    val submitted = session.copy(status = "done", hasActiveSubagentRun = false)
-    assertFalse(progressCardIsPaused(paused, hasActiveRun = true, session = submitted))
-    assertFalse(progressCardIsPaused(paused, hasActiveRun = true, session = submitted.copy(status = "queued")))
-    assertTrue(progressCardIsPaused(paused, hasActiveRun = false, session = submitted.copy(status = "queued")))
-    val running = submitted.copy(status = "running", startedAt = 2L)
-    assertFalse(progressCardIsPaused(paused, hasActiveRun = true, session = running))
+    assertFalse(progressCardIsPaused(paused, activeRunCount = 0, session = session))
+    assertTrue(progressCardIsPaused(paused, activeRunCount = 0, session = session.copy(hasActiveSubagentRun = false)))
+    assertFalse(progressCardIsPaused(paused, activeRunCount = 1, session = session.copy(hasActiveSubagentRun = false)))
   }
 
   @Test

@@ -1231,7 +1231,7 @@ internal fun ChatScreen(
         }
       },
       progressCard = progressCard,
-      progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.hasConfirmedRun, activeSession) } == true,
+      progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
       readValue = { inputDrafts[composerOwner] },
       onValueChange = {
         if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
@@ -3265,11 +3265,11 @@ internal fun progressCardIsComplete(
 
 internal fun progressCardIsPaused(
   card: ChatProgressCard,
-  hasActiveRun: Boolean,
+  activeRunCount: Int,
   session: ChatSessionEntry?,
 ): Boolean =
   card.steps.any { it.status == ChatPlanStepStatus.InProgress } &&
-    !hasActiveRun &&
+    activeRunCount == 0 &&
     session?.hasActiveSubagentRun != true
 
 @Composable

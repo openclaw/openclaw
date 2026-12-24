@@ -3740,18 +3740,6 @@ class ChatController internal constructor(
       selectedActiveRunPresentationState.value =
         ChatActiveRunPresentation(
           count = activeCount,
-          hasConfirmedRun =
-            hasUnknownAdvertisedRun || liveAdvertisedRunIds.isNotEmpty() ||
-              (
-                hasCurrentHistorySnapshot(_sessionKey.value) &&
-                  latestAppliedRunSnapshot?.pendingInputIds?.any { telemetry[it]?.terminal != true } == true
-              ) ||
-              liveLocalRunIds.any { runId ->
-                telemetry[runId]?.terminal == false || latestAppliedRunSnapshot?.runId == runId ||
-                  pendingRunProjectionsByRunId[runId]?.let {
-                    it.owner == currentChatComposerRoutingOwner() && it.outboxItem.status == ChatOutboxStatus.Accepted
-                  } == true
-              },
           runId = selectedRunId,
           clockKey = clockKey,
           outputTokens = selectedRunId?.let { telemetry[it]?.outputTokens },
@@ -3829,35 +3817,14 @@ class ChatController internal constructor(
       }
     }
 
-  private fun hasCurrentQueuedInput(runId: String): Boolean = hasCurrentHistorySnapshot(_sessionKey.value) && latestAppliedRunSnapshot?.pendingInputIds?.contains(runId) == true
-
-  private fun retireQueuedRunConfirmation(
-    runIds: Set<String>,
-    owner: ChatComposerOwner?,
-  ) {
+  private fun retireRunTelemetry(runId: String) {
     synchronized(gatewayScopeApplyLock) {
-      if (owner == null || owner != currentChatComposerRoutingOwner() || !hasCurrentHistorySnapshot(_sessionKey.value)) return
-      val snapshot = latestAppliedRunSnapshot ?: return
-      val remaining = snapshot.pendingInputIds - runIds
-      if (remaining == snapshot.pendingInputIds) return
-      latestAppliedRunSnapshot = snapshot.copy(pendingInputIds = remaining)
-      publishRunPresentation()
-    }
-  }
-
-  private fun retireRunTelemetry(
-    runId: String,
-    owner: ChatComposerOwner? = currentChatComposerRoutingOwner(),
-  ) {
-    synchronized(gatewayScopeApplyLock) {
-      if (owner == null || owner != currentChatComposerRoutingOwner()) return
       synchronized(liveRunTelemetryLock) {
         val current = liveRunTelemetryByRunId[runId]
         val terminalAt = current?.terminalAtHistoryRequest ?: historyRequestSequence.get()
         liveRunTelemetryByRunId[runId] =
           current?.copy(terminalAtHistoryRequest = terminalAt) ?: LiveRunTelemetryState(highestSequence = 0L, terminalAtHistoryRequest = terminalAt)
       }
-      retireQueuedRunConfirmation(setOf(runId), owner)
     }
   }
 
@@ -3907,10 +3874,7 @@ class ChatController internal constructor(
       val stillProjected =
         optimisticMessagesByRunId.containsKey(runId) &&
           synchronized(pendingRuns) { runId in pendingRuns }
-      if (stillProjected) {
-        publishRunPresentation()
-        return
-      }
+      if (stillProjected) return
 
       optimisticMessagesByRunId[runId] = optimisticMessage
       unresolvedRepliesByRunId[runId] = optimisticMessage
@@ -5100,7 +5064,7 @@ class ChatController internal constructor(
                           pendingSettingsMutations.containsKey(sessionSettingsKey(sessionKey)),
                     )
                   latestAppliedRunSnapshot =
-                    HistoryRunSnapshot(requestSequence, snapshotRunId, history.pendingInputIds.filterNotTo(mutableSetOf(), ::hasTerminalRunTelemetry))
+                    HistoryRunSnapshot(requestSequence, snapshotRunId, history.pendingInputIds)
                 }
                 resolvePersistedReplies(history.messages)
                 prunePersistedOptimisticMessages(history.messages)
@@ -6515,9 +6479,6 @@ class ChatController internal constructor(
         sameOutboxSession(row.sessionKey, history.sessionKey) &&
           (row.ownerAgentId ?: resolveAgentIdFromMainSessionKey(row.sessionKey)) == ownerAgentId
       }
-    val owner = ChatComposerOwner(gatewayId, ownerAgentId, normalizeRequestedSessionKey(history.sessionKey))
-
-    fun inputRunIds(row: ChatOutboxItem): Set<String> = setOf(row.id, acknowledgedRunIdByRowId[row.id] ?: row.id)
     var changed = false
     val confirmed = history.persistedOutboxAttempts(sessionRows).toMutableMap()
     for (row in sessionRows) {
@@ -6526,21 +6487,12 @@ class ChatController internal constructor(
       }
     }
     if (confirmed.isNotEmpty()) {
-      val settledRunIds =
-        sessionRows
-          .filter { it.id in confirmed }
-          .map(::inputRunIds)
-          .filter { ids -> ids.none { it in history.pendingInputIds || it == inFlightRunId } }
-          .flatten()
-          .toSet()
       changed = confirmDeliveredOutboxAttempts(confirmed)
-      retireQueuedRunConfirmation(settledRunIds, owner)
     }
     for (row in sessionRows) {
       if (row.id in confirmed || row.status == ChatOutboxStatus.Stopped) continue
       if (row.id in history.stoppedInputIds) {
         if ((updateOutboxStatusOrNull(row, ChatOutboxStatus.Stopped, null) ?: 0) > 0) {
-          retireQueuedRunConfirmation(inputRunIds(row), owner)
           unconfirmedSightings.remove(row.id)
           acknowledgedRunIdByRowId.remove(row.id)
           changed = true
@@ -6568,7 +6520,6 @@ class ChatController internal constructor(
           rearmOutboxRecovery()
           _healthOk.value = false
         } else {
-          if (persisted > 0) retireQueuedRunConfirmation(inputRunIds(row), owner)
           unconfirmedSightings.remove(row.id)
           acknowledgedRunIdByRowId.remove(row.id)
           changed = true
@@ -6749,7 +6700,7 @@ class ChatController internal constructor(
   ) {
     val runId = projection.outboxItem.id
     if (locallyOwnedRun(runId) || locallyOwnedRun(ackRunId)) return
-    pendingRunProjectionsByRunId[runId] = projection.copy(outboxItem = projection.outboxItem.copy(status = ChatOutboxStatus.Accepted))
+    pendingRunProjectionsByRunId[runId] = projection
     armPendingRunProjectionDeadline(runId)
     projectPendingRun(runId)
     // Chat events for this turn arrive under the acknowledged run id; mirroring the direct
@@ -6768,7 +6719,7 @@ class ChatController internal constructor(
     terminalSuccess: Boolean = false,
   ) {
     synchronized(gatewayScopeApplyLock) {
-      if (terminalSuccess) retireRunTelemetry(runId, owner)
+      if (terminalSuccess) retireRunTelemetry(runId)
       clearPendingRun(runId, owner = owner)
       removeOptimisticMessage(runId)
       unresolvedRepliesByRunId.remove(runId)
@@ -6879,16 +6830,10 @@ class ChatController internal constructor(
           acknowledgedRunIdByRowId.remove(item.id)
           return OutboxSendOutcome.Sent
         }
-        if (ack.isTerminal) retireQueuedRunConfirmation(setOf(item.id, ackRunId ?: item.id), projection.owner)
         if (direct != null) {
           if (accepted && ackRunId != null && ackRunId != item.id) acknowledgedRunIdByRowId[item.id] = ackRunId
           val actualRunId = ackRunId ?: item.id
-          if (!ack.isTerminal) {
-            pendingRunProjectionsByRunId.computeIfPresent(item.id) { _, current ->
-              current.copy(outboxItem = current.outboxItem.copy(status = ChatOutboxStatus.Accepted))
-            }
-            projectPendingRun(item.id)
-          }
+          if (!ack.isTerminal) projectPendingRun(item.id)
           if (actualRunId != item.id) transferRunOwnership(item.id, actualRunId, direct.projection.optimisticMessage)
           if (ack.isTerminal) {
             settleOutboxRun(actualRunId, direct.projection.owner, terminalSuccess = ack.isTerminalSuccess)
@@ -7059,7 +7004,6 @@ class ChatController internal constructor(
         // This is proof of delivery, not a user/assistant pair that history will eventually contain.
         val question = projection.optimisticMessage
         val ownedRunId = question.runId ?: runId
-        retireQueuedRunConfirmation(setOf(runId, ownedRunId, projection.outboxItem.id), owner)
         optimisticMessagesByRunId.remove(ownedRunId)
         unresolvedRepliesByRunId.remove(ownedRunId)
         if (runLifecycleOwner?.identity == ChatRunOwner(owner, ownedRunId)) runLifecycleOwner = null
@@ -7138,7 +7082,6 @@ class ChatController internal constructor(
             state == "final" && payload["message"].asObjectOrNull()?.get("role").asStringOrNull() == "assistant"
           val resolvesWithoutReply = state != "final" || !terminalHasAssistantMessage
           val wasTimedOut = runId != null && timedOutRunIds.remove(runId)
-          if (runId != null) retireRunTelemetry(runId)
           if (runId != null && runId == lastHandledTerminalRunId) return
           if (runId != null && !isOwned && !wasTimedOut) {
             val hasLocalRun =
@@ -7157,7 +7100,10 @@ class ChatController internal constructor(
             return
           }
           if (ownsDiagnostic) runLifecycleOwner = runLifecycleOwner?.copy(awaitingCanonicalTerminal = false)
-          if (runId != null) lastHandledTerminalRunId = runId
+          if (runId != null) {
+            lastHandledTerminalRunId = runId
+            retireRunTelemetry(runId)
+          }
           publishAssistantReplyFinalized(
             payload = payload,
             runId = runId,
@@ -7202,7 +7148,7 @@ class ChatController internal constructor(
               terminalWithoutReplyRunIds.add(runId)
             }
           } else {
-            terminalRunIds.forEach { retireRunTelemetry(it) }
+            terminalRunIds.forEach(::retireRunTelemetry)
             clearPendingRuns(clearOptimisticMessages = false, clearRunTelemetry = false)
           }
           if (runId == null) clearLiveRunUi()
@@ -7465,8 +7411,7 @@ class ChatController internal constructor(
         ?.takeIf { phase == "end" || phase == "error" }
     val terminalWasLocal = terminalRunId?.let(::isLocallyOwnedRun) == true
     val terminalWasAdvertised = terminalRunId?.let { it in advertisedRunIds() } == true
-    val terminalWasQueued = eventKey == _sessionKey.value && terminalRunId?.let(::hasCurrentQueuedInput) == true
-    val settlesSelectedRun = terminalRunId != null && (terminalWasLocal || terminalWasAdvertised || terminalWasQueued)
+    val settlesSelectedRun = terminalRunId != null && (terminalWasLocal || terminalWasAdvertised)
     val applied =
       synchronized(gatewayScopeApplyLock) {
         if (eventKey == _sessionKey.value && "label" in eventObject) rememberSelectedManualTitle(entry, entry.key, eventOwner)
@@ -7481,7 +7426,7 @@ class ChatController internal constructor(
     acknowledgeUnreadIfNeeded(applied.key, applied, requireActive = true)
     if (!settlesSelectedRun) return
     val settledRunId = terminalRunId
-    if (terminalWasQueued || !entry.hasActiveRunMetadata) retireRunTelemetry(settledRunId)
+    if (!entry.hasActiveRunMetadata) retireRunTelemetry(settledRunId)
     if (terminalWasLocal) {
       clearPendingRun(settledRunId)
     } else {
@@ -7515,7 +7460,7 @@ class ChatController internal constructor(
 
   private fun isLocallyOwnedRun(runId: String): Boolean = synchronized(pendingRuns) { runId in pendingRuns } || unresolvedRepliesByRunId.containsKey(runId)
 
-  private fun ownsLiveRunTelemetry(runId: String): Boolean = isLocallyOwnedRun(runId) || runId in advertisedRunIds() || hasCurrentQueuedInput(runId)
+  private fun ownsLiveRunTelemetry(runId: String): Boolean = isLocallyOwnedRun(runId) || runId in advertisedRunIds()
 
   private fun handleAgentEvent(payloadJson: String) {
     val payload = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return
@@ -7548,9 +7493,14 @@ class ChatController internal constructor(
         }
 
         "end", "error" -> {
-          val accepted = sequence == null || applyLiveRunLifecycle(lifecycleRunId, sequence, terminal = true)
+          val accepted =
+            if (sequence == null) {
+              retireRunTelemetry(lifecycleRunId)
+              true
+            } else {
+              applyLiveRunLifecycle(lifecycleRunId, sequence, terminal = true)
+            }
           if (!accepted) return
-          retireRunTelemetry(lifecycleRunId)
           if (isLocallyOwnedRun(lifecycleRunId)) {
             clearPendingRun(lifecycleRunId)
           } else {
@@ -7677,7 +7627,7 @@ class ChatController internal constructor(
     val normalizedRunId = runId?.trim()?.takeIf(String::isNotEmpty)
     if (normalizedRunId != null && normalizedRunId != lastHandledTerminalRunId) {
       lastHandledTerminalRunId = normalizedRunId
-      retireRunTelemetry(normalizedRunId, owner)
+      retireRunTelemetry(normalizedRunId)
       publishAssistantReplyFinalized(
         payload = payload,
         runId = normalizedRunId,

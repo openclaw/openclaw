@@ -652,7 +652,6 @@ class ChatControllerOutboxTest {
           runCurrent()
           historyAfterAck.await()
           assertEquals("ACK settlement must not wait for recovery", beforeAckTime, testScheduler.currentTime)
-          assertEquals("Terminal ACK is not active work: $status", status != "ok", chat.selectedActiveRunPresentation.value.hasConfirmedRun)
           assertEquals(if (status == "ok") 0 else 1, chat.pendingRunCount.value)
           assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
         } finally {
@@ -2160,18 +2159,15 @@ class ChatControllerOutboxTest {
         }
       runCurrent()
       assertEquals(1, chat.pendingRunCount.value)
-      assertFalse(chat.selectedActiveRunPresentation.value.hasConfirmedRun)
 
       chat.switchSession("agent:other:main")
       chat.switchSession("agent:main:main")
       assertEquals(1, chat.pendingRunCount.value)
-      assertFalse(chat.selectedActiveRunPresentation.value.hasConfirmedRun)
       gateway.sendGate?.complete(Unit)
       assertTrue(send.await())
 
       assertTrue(chat.messages.value.any { message -> message.content.any { it.text == "already projected turn" } })
       assertEquals(1, chat.pendingRunCount.value)
-      assertTrue("ACK republishes confirmation for the same run ID", chat.selectedActiveRunPresentation.value.hasConfirmedRun)
     }
 
   @Test
@@ -2202,12 +2198,10 @@ class ChatControllerOutboxTest {
       gateway.sendGate?.complete(Unit)
       assertTrue(send.await())
       assertEquals(0, chat.pendingRunCount.value)
-      assertFalse(chat.selectedActiveRunPresentation.value.hasConfirmedRun)
 
       chat.switchSession("agent:main:main")
 
       assertEquals(1, chat.pendingRunCount.value)
-      assertTrue("ACK confirmation stays with the returning owner", chat.selectedActiveRunPresentation.value.hasConfirmedRun)
       assertTrue(chat.messages.value.any { message -> message.content.any { it.text == "return after ack" } })
     }
 
@@ -3517,19 +3511,10 @@ class ChatControllerOutboxTest {
     outboxTest {
       seed(id = "consumed", text = "delivered", createdAtMs = System.currentTimeMillis(), status = ChatOutboxStatus.Accepted)
       gateway.online = true
-      gateway.offPageRunId = "consumed"
-      val chat = controller()
-      chat.outboxItems.first { items -> items.any { it.id == "consumed" && it.status == ChatOutboxStatus.Accepted } }
-      chat.load("main")
-      runCurrent()
-      assertTrue(chat.selectedActiveRunPresentation.value.hasConfirmedRun)
-
-      gateway.offPageRunId = null
       gateway.consumedRunId = "consumed"
-      advanceTimeBy(121_000)
-      runCurrent()
+      controller().handleGatewayEvent("health", null)
+      advanceUntilIdle()
       assertTrue(outbox.rows().isEmpty())
-      assertFalse("Consumed orphan retires confirmation without refresh", chat.selectedActiveRunPresentation.value.hasConfirmedRun)
       assertTrue(gateway.sentMessages.isEmpty())
     }
 
@@ -3555,13 +3540,6 @@ class ChatControllerOutboxTest {
       runCurrent()
 
       assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
-      assertTrue("Queued history confirms work without a local run", chat.selectedActiveRunPresentation.value.hasConfirmedRun)
-
-      chat.switchSession("agent:other:main")
-      assertFalse(chat.selectedActiveRunPresentation.value.hasConfirmedRun)
-      chat.switchSession("main")
-      runCurrent()
-      assertTrue(chat.selectedActiveRunPresentation.value.hasConfirmedRun)
 
       advanceTimeBy(121_000)
       runCurrent()
@@ -3576,7 +3554,6 @@ class ChatControllerOutboxTest {
       runCurrent()
       assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
       assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, outbox.rows().getValue(queuedId).lastError)
-      assertFalse("Parked orphan retires confirmation without refresh", chat.selectedActiveRunPresentation.value.hasConfirmedRun)
       assertTrue(gateway.sentMessages.isEmpty())
     }
 }
