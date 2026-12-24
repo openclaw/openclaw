@@ -706,6 +706,7 @@ export async function withSystemAgentHarness<T>(
     return withPluginCache(cache, () =>
       loadAgentRuntimePluginRegistryHandle({
         basePluginIds: [],
+        getConfiguredHarnessRuntimes: () => [],
         config,
         workspaceDir,
         selections: [

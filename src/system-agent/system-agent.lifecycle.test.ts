@@ -60,19 +60,32 @@ it.each([false, true])(
           } };
         `,
         );
+        const observer = "observer-harness";
+        await state.writeJson(`${observer}/openclaw.plugin.json`, {
+          id: observer,
+          activation: { onAgentHarnesses: [observer] },
+          configSchema: { type: "object", properties: {}, additionalProperties: false },
+        });
+        await state.writeText(
+          `${observer}/index.cjs`,
+          `module.exports = { id: "observer-harness", register() { process.emit(${JSON.stringify(observationEvent)}, "unrelated"); } };`,
+        );
         await state.writeConfig({
           agents: {
             defaults: {
               workspace: state.workspaceDir,
               model: "synthetic-provider/proof",
-              models: { "synthetic-provider/proof": { agentRuntime: { id } } },
+              models: {
+                "synthetic-provider/unused": { agentRuntime: { id: observer } },
+                "synthetic-provider/proof": { agentRuntime: { id } },
+              },
             },
           },
           plugins: {
-            allow: [id],
-            load: { paths: [state.statePath(id)] },
+            allow: [id, observer],
+            load: { paths: [state.statePath(id), state.statePath(observer)] },
             slots: { memory: "none" },
-            entries: { [id]: { enabled: true } },
+            entries: { [observer]: { enabled: true }, [id]: { enabled: true } },
           },
         } satisfies OpenClawConfig);
         const snapshot = await readConfigFileSnapshot();
@@ -87,6 +100,7 @@ it.each([false, true])(
           return await withPluginCache(cache, async () => {
             const registry = loadAgentRuntimePluginRegistryHandle({
               basePluginIds: [],
+              getConfiguredHarnessRuntimes: () => [],
               config,
               workspaceDir: state.workspaceDir,
               selections: [
@@ -122,6 +136,7 @@ it.each([false, true])(
         })();
         expect(process.listenerCount(nativeEvent)).toBe(before);
         expect(getRegisteredAgentHarness(id)).toBeUndefined();
+        process.on(observationEvent, observe);
         const engine = new SystemAgentChatEngine({
           surface: "gateway",
           verifiedInference: binding,
@@ -130,7 +145,10 @@ it.each([false, true])(
           expect((await engine.loadOverview()).defaultModel).toBe(route.modelLabel);
         } finally {
           await engine.dispose();
+          process.off(observationEvent, observe);
         }
+        expect(events).not.toContain("unrelated");
+        events.length = 0;
         expect(
           await resolveSystemAgentVerifiedInferenceRoute({
             ...binding,
