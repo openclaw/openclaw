@@ -3,7 +3,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { backupRestoreCommand } from "../commands/backup-restore.js";
 import { backupCreateCommand } from "../commands/backup.js";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
@@ -571,3 +571,20 @@ it.each(["full archive capture", "SQLite snapshot"] as const)(
     });
   },
 );
+
+// The Windows legacy path limit rejects a staging directory whose full name
+// crosses 260 characters. `mkdtemp` forwards its prefix to libuv unchanged, so
+// the trajectory staging prefix has to be namespaced the way `mkdir`,
+// `copyFile` and `rm` already are.
+describe.runIf(process.platform === "win32")("Windows legacy path limit", () => {
+  it("stages trajectory logs from a repository path beyond the limit", async () => {
+    const fixture = await createColdFixture();
+    const repository = path.join(fixture.root, ...Array(8).fill("long-snapshot-repository"));
+    const stagingPrefix = path.join(repository, ".trajectory-backup-");
+    // `mkdtemp` appends six random characters before the OS sees the path.
+    expect(stagingPrefix.length + "abcdef".length).toBeGreaterThanOrEqual(260);
+    const provider = createLocalSqliteSnapshotProvider({ repositoryPath: repository });
+    const snapshot = await provider.create({ path: fixture.sourcePath, identity });
+    expect((await provider.verify(snapshot.ref)).ok).toBe(true);
+  });
+});

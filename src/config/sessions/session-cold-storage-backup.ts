@@ -78,7 +78,9 @@ export async function prepareSessionArchiveSnapshot(sourceStorePath: string, sta
   };
   const stageOnce = async () => {
     await cleanup();
-    const directory = await fs.mkdtemp(path.join(stagingRoot, ".trajectory-backup-"));
+    const directory = await fs.mkdtemp(
+      path.toNamespacedPath(path.join(stagingRoot, ".trajectory-backup-")),
+    );
     const logs = path.join(directory, "logs");
     try {
       await fs.mkdir(logs, { mode: 0o700 });
