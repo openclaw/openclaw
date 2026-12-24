@@ -312,7 +312,7 @@ async function runGuidedOnboardingFlow(
       // With a free start, the manual stage asks one question instead of listing what is missing.
       if (!detection.authOptions.some((option) => option.free)) {
         await prompter.note(t("wizard.guided.foundNothing"), t("wizard.guided.detectedTitle"));
-        await noteRecommendedInstalls(prompter, detection);
+        await noteRecommendedInstalls(prompter, detection.recommendedInstalls);
       }
     } else {
       const candidates = detection.candidates.map((candidate) =>

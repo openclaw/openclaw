@@ -293,7 +293,14 @@ describe("guided provider catalog", () => {
                 free: true,
               },
             ],
-            recommendedInstalls: [],
+            prepareOptions: [{ id: "fixture-local", label: "Fixture local" }],
+            recommendedInstalls: ["fixture-local", "fixture-cli"].map((id) => ({
+              id,
+              label: id,
+              hint: "Fixture tool",
+              website: `https://${id}.example/`,
+              icon: `https://${id}.example/icon.png`,
+            })),
             workspace: "/tmp/fixture-workspace",
             setupComplete: false,
           },
@@ -341,6 +348,17 @@ describe("guided provider catalog", () => {
       expect(h.activate).toHaveBeenCalledWith(
         expect.objectContaining({ authChoice: "fixture-api-key" }),
       );
+    });
+
+    it.each([
+      ["subscription", "fixture-cli", "fixture-local"],
+      ["local", "fixture-local", "fixture-cli"],
+    ])("suggests only the tools that fit %s", async (answer, suggested, other) => {
+      const h = start([answer, "skip"]);
+      await expect(h.run()).resolves.toBeNull();
+      const notes = vi.mocked(h.prompter.note).mock.calls.map(([message]) => message);
+      expect(notes).toEqual([expect.stringContaining(suggested)]);
+      expect(notes[0]).not.toContain(other);
     });
 
     it("leaves setup without AI when skipped", async () => {

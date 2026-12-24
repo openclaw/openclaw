@@ -28,13 +28,13 @@ const SETUP_FAILURE_REASON_KEYS: Record<SetupInferenceFailureStatus, string> = {
 
 export async function noteRecommendedInstalls(
   prompter: WizardPrompter,
-  detection: Pick<SetupInferenceDetection, "recommendedInstalls">,
+  installs: SetupInferenceDetection["recommendedInstalls"],
 ): Promise<void> {
-  if (detection.recommendedInstalls.length === 0) {
+  if (installs.length === 0) {
     return;
   }
   await prompter.note(
-    detection.recommendedInstalls
+    installs
       .map(({ label, hint, website }) =>
         t("wizard.guided.recommendedInstall", { label, hint, website }),
       )
@@ -133,8 +133,14 @@ export async function runManualStage(params: {
           t("wizard.guided.freeStartTitle"),
         );
       } else {
+        const localChoices = new Set(detection.prepareOptions?.map((option) => option.id));
         if (start !== "api-key") {
-          await noteRecommendedInstalls(params.prompter, detection);
+          await noteRecommendedInstalls(
+            params.prompter,
+            detection.recommendedInstalls.filter(
+              (install) => localChoices.has(install.id) === (start === "local"),
+            ),
+          );
         }
         const allowedChoices =
           start === "api-key"
@@ -143,7 +149,7 @@ export async function runManualStage(params: {
                 ...CORE_AUTH_CHOICE_OPTIONS.map((option) => option.value),
               ])
             : start === "local"
-              ? new Set(detection.prepareOptions?.map((option) => option.id))
+              ? localChoices
               : undefined;
         const picked = await runWizardStepWithBackFromFirstPrompt(
           params.prompter,
