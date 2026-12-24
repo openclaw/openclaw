@@ -417,9 +417,10 @@ const dispatchAdvances = [
   })),
 ];
 it.each(
-  dispatchAdvances.flatMap((scenario) =>
+  dispatchAdvances.flatMap(({ advance, action }) =>
     (["worker-turn", "remote-exec"] as const).map((executionMode) => ({
-      ...scenario,
+      advance,
+      action,
       executionMode,
     })),
   ),
