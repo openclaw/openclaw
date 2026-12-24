@@ -83,6 +83,9 @@ it.each(["subagents", "sessions_spawn"])(
       earlierResultCount: 1,
     };
     client.invokeGatewayTool.mockResolvedValueOnce(response({ content: [], details }));
+    client.invokeGatewayTool.mockResolvedValueOnce(
+      response({ content: [], details: { status: "error", error: "denied" } }),
+    );
     try {
       const { tools } = runtime.compactTools(createWorkerGatewayToolProxies(surface, client), {
         prepared: { preserveToolNames: [] },
@@ -90,7 +93,7 @@ it.each(["subagents", "sessions_spawn"])(
       const exec = tools.find((tool) => tool.name === "exec")!;
       const wait = tools.find((tool) => tool.name === "wait")!;
       const first = await exec.execute("cell", {
-        code: `const result = await ${name}({}); await yield_control(); text(result.status);`,
+        code: `const result = await ${name}({}); await ${name}({}); await yield_control(); text(result.status);`,
       });
       expect(first.details).toMatchObject({ status: "waiting" });
       const last = await wait.execute("resume", { runId: resultDetails(first).runId });

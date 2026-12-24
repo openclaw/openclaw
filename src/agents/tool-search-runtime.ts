@@ -740,7 +740,14 @@ export class ToolSearchRuntime {
         (entry.id === "openclaw:core:sessions_spawn" ||
           (entry.id === "openclaw:core:subagents" && acceptedResult.details.action === "list"))
       ) {
-        this.gatewaySubagentNotice = readGatewaySubagentNotice(acceptedResult.details);
+        const notice = readGatewaySubagentNotice(acceptedResult.details);
+        if (
+          notice !== undefined ||
+          (acceptedResult.details.status !== "error" &&
+            acceptedResult.details.status !== "forbidden")
+        ) {
+          this.gatewaySubagentNotice = notice;
+        }
       }
       if (
         result === acceptedResult &&
