@@ -1531,6 +1531,7 @@ it("retains partial delivery from unknown MCP outcome", async () => {
         to: "chat123",
         text: message,
         mediaUrls: ["https://example.com/photo.png"],
+        partialDelivery: true,
       }),
     ],
   });
