@@ -42,6 +42,7 @@ import type {
 } from "./session-model-context-compacted.test-support.js";
 import * as pages from "./session-model-context-pages.js";
 import { MODEL_CONTEXT_PAGE_SIZE } from "./session-model-context-pages.js";
+import { collectSessionPendingBackgroundResultRequests } from "./session-model-context-read.js";
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
@@ -1321,6 +1322,62 @@ it("skips compacted history before the first reply after a compaction", () =>
     for (const result of actual) {
       expect(result.navigationRows).toBeLessThan(20);
     }
+  }));
+
+it("does not carry a used background result as pending into a fork", () =>
+  withOpenClawTestState({ label: "compacted-used-result" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "used-result",
+      sessionKey: "agent:main:used-result",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          const add = (id: string, event: Record<string, unknown>) => {
+            append({ id, parentId, timestamp, ...event });
+            parentId = id;
+          };
+          const message = (id: string, value: Record<string, unknown>) =>
+            add(id, { type: "message", message: { role: "assistant", timestamp: 1, ...value } });
+          message("question", { role: "user", content: "Question" });
+          message("reply", { provider: "openai", model: "latest", content: "Answer" });
+          add("thinking", { type: "thinking_level_change", thinkingLevel: "high" });
+          message("result", {
+            provider: "openclaw",
+            model: "automation-result",
+            content: [{ type: "text", text: "Used result" }],
+            excludeFromContext: true,
+            openclawModelPlacement: "pending",
+          });
+          add("placement", {
+            type: "custom",
+            customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+            data: { afterEntryId: "reply", resultEntryIds: ["result"] },
+          });
+          add("compaction", {
+            type: "compaction",
+            summary: "Summary",
+            firstKeptEntryId: "compaction",
+            tokensBefore: 1000,
+          });
+        },
+      },
+    ]);
+    const [actual] = await readWorker({ scope, requests: [{ mode: "fork" }] });
+    const { events } = JSON.parse(actual!.json);
+    const ids = events.map((event: { id: string }) => event.id);
+    expect(ids).toEqual([...new Set(ids)]);
+    expect(ids).toContain("result");
+    expect(collectSessionPendingBackgroundResultRequests(events)).toEqual([]);
+    expect(actual!.json).not.toContain("Used result");
+    expect(buildSessionContext(events).thinkingLevel).toBe("high");
   }));
 
 it("keeps the inference source when a delivery mirror displaces the reply from the page", () =>

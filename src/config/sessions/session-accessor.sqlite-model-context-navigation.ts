@@ -423,31 +423,29 @@ export function readCompactedModelContextNavigation(
         }
       };
       loadRows(window.filter((row) => row.event_seq !== seq));
-      // No reply since the compaction: carry the earlier model, and for forks the last messages.
-      const earlier = new Map(pending);
+      // No reply since the compaction: carry the earlier model, and for forks all rows after it.
+      const tail = thinking ? new Map(pending).set(thinking.event_id, thinking) : new Map(pending);
       const isMessage = (entry: ContextEntry) => entry.type === "message";
       const loaded = [...rows.values()].map(({ entry }) => entry);
       const forkTail = kind === "fork" && !loaded.some(isMessage);
       if (forkTail || !loaded.some(isModelContextSource)) {
         const candidates = activeRows
           .where("active.active_position", "<", start)
-          .where("identity.event_type", "in", ["message", "model_change"])
+          .where("identity.event_type", "is not", null)
           .clearOrderBy()
           .orderBy("active.active_position", "desc");
         for (const row of iterateSqliteQuerySync(database.db, candidates)) {
           const [candidate] = readRows(row.event_seq - 1, row.event_seq);
           const isSource = candidate !== undefined && isModelContextSource(candidate.entry);
           if (forkTail || isSource) {
-            earlier.set(row.event_id!, row);
+            tail.set(row.event_id!, row);
           }
           if (isSource && (!forkTail || isMessage(candidate.entry))) {
             break;
           }
         }
       }
-      const carried = [...(thinking ? [thinking] : []), ...earlier.values()].toSorted(
-        (left, right) => left.active_position - right.active_position,
-      );
+      const carried = [...tail.values()].toSorted((a, b) => a.active_position - b.active_position);
       loadRows(carried);
       const retained = [...carried, ...window];
       const fenceParent = fence ? rows.get(window.at(-1)!.event_seq)?.entry : undefined;
