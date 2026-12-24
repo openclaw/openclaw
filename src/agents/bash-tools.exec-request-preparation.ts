@@ -6,6 +6,7 @@ import type { ExecHost } from "../infra/exec-approvals.js";
 import {
   isDangerousHostEnvOverrideVarName,
   isDangerousHostEnvVarName,
+  isHostExecOnlyBlockedKey,
   normalizeHostOverrideEnvVarKey,
   sanitizeHostExecEnvWithDiagnostics,
 } from "../infra/host-env-security.js";
@@ -463,6 +464,18 @@ export function resolvePreparedExecEnvironment(params: {
   const untrustedExecutionEnv: Record<string, string> | undefined = hasStoreEnv
     ? { ...storeEnv, ...executionOverrides }
     : executionOverrides;
+  const configuredGatewayEnv: Record<string, string> = {};
+  if (params.host === "gateway" && storeEnv && untrustedExecutionEnv) {
+    for (const [key, value] of Object.entries(storeEnv)) {
+      if (
+        isHostExecOnlyBlockedKey(key.toUpperCase()) &&
+        !Object.hasOwn(executionOverrides ?? {}, key)
+      ) {
+        configuredGatewayEnv[key] = value;
+        delete untrustedExecutionEnv[key];
+      }
+    }
+  }
   const requestedEnv: Record<string, string> | undefined =
     hasStoreEnv || params.storeSecretEnv || explicitEnv
       ? { ...storeEnv, ...params.storeSecretEnv, ...explicitEnv }
@@ -471,6 +484,7 @@ export function resolvePreparedExecEnvironment(params: {
     params.host === "sandbox"
       ? null
       : sanitizeHostExecEnvWithDiagnostics({
+          scope: "host-exec",
           baseEnv: inheritedBaseEnv,
           overrides: untrustedExecutionEnv,
           blockPathOverrides: true,
@@ -579,6 +593,7 @@ export function resolvePreparedExecEnvironment(params: {
       : undefined;
   const executionEnv = mergeProcessEnv([
     env,
+    configuredGatewayEnv,
     params.host === "gateway" ? params.localToolEnv : undefined,
     preparedEnv,
     routingEnv,

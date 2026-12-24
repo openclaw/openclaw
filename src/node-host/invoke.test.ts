@@ -657,6 +657,7 @@ describe("node host invoke", () => {
 
   it.runIf(process.platform !== "win32").each([
     { env: { PATH: "/tmp/mismatch" }, blocked: "PATH" },
+    { env: { PYTHONPLATLIBDIR: "lib64" }, blocked: "PYTHONPLATLIBDIR" },
     { env: { GIT_PAGER: "cat; id" }, blocked: "GIT_PAGER" },
   ])("validates forwarded env overrides in system.run.prepare: $env", async ({ env, blocked }) => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-prepare-env-"));

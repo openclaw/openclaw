@@ -75,6 +75,7 @@ export function buildSystemRunPrepareCoverageEnv(params: {
   env?: Record<string, string> | null;
 }): SystemRunPrepareEnv {
   const diagnostics = inspectHostExecEnvOverrides({
+    scope: "host-exec",
     overrides: params.env ?? undefined,
     blockPathOverrides: true,
   });
@@ -93,7 +94,11 @@ export function buildSystemRunPrepareCoverageEnv(params: {
   });
   return {
     ok: true,
-    env: sanitizeHostExecEnv({ overrides: envOverrides, blockPathOverrides: true }),
+    env: sanitizeHostExecEnv({
+      scope: "host-exec",
+      overrides: envOverrides,
+      blockPathOverrides: true,
+    }),
   };
 }
 

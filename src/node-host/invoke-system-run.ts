@@ -263,6 +263,7 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
       ? Object.fromEntries(envAssignmentKeys.map((key) => [key, "1"]))
       : undefined;
   const envAssignmentDiagnostics = inspectHostExecEnvOverrides({
+    scope: "host-exec",
     overrides: envAssignmentOverrides,
     blockPathOverrides: true,
   });
@@ -272,6 +273,7 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
     );
   }
   const envOverrideDiagnostics = inspectHostExecEnvOverrides({
+    scope: "host-exec",
     overrides: opts.params.env ?? undefined,
     blockPathOverrides: true,
   });
@@ -293,7 +295,12 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   }
   const env = withHostExecInheritedEnvOmitted(
     opts.params.executionContext ? ["OPENCLAW_CHANNEL_CONTEXT", SUBAGENT_EXEC_ENV_VAR] : [],
-    () => sanitizeHostExecEnv({ overrides: envOverrides, blockPathOverrides: true }),
+    () =>
+      sanitizeHostExecEnv({
+        scope: "host-exec",
+        overrides: envOverrides,
+        blockPathOverrides: true,
+      }),
   );
   const validatedApprovalSource: ExecHostRequest["approvalSource"] = approvalSource ?? undefined;
   const execution = { sessionKey, runId, commandText, suppressNotifyOnExit };

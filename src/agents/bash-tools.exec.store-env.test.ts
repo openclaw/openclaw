@@ -216,6 +216,7 @@ it("runs exact no-pager requests with empty rather than executable pager values"
 
 it.each([
   [{ PATH: "/explicit/bin" }, /Security Violation: Custom 'PATH' variable is forbidden/],
+  [{ PYTHONPLATLIBDIR: "lib64" }, /Environment variable 'PYTHONPLATLIBDIR' is forbidden/],
   [{ LD_DEBUG: "1" }, /Security Violation: Environment variable 'LD_DEBUG' is forbidden/],
   [
     { HTTPS_PROXY: "http://proxy.example.test:8080", NODE_TLS_REJECT_UNAUTHORIZED: "0" },
@@ -235,9 +236,11 @@ it.each([
 it.runIf(process.platform !== "win32")(
   "strips dangerous inherited env vars from host execution",
   async () => {
+    vi.stubEnv("PYTHONPLATLIBDIR", "lib64");
     vi.stubEnv("SSLKEYLOGFILE", "/tmp/openclaw-ssl-keys.log");
     await runGateway({ command: "printf '%s' \"${SSLKEYLOGFILE:-}\"" });
     expect(mocks.spawnInputs[0]?.env).not.toHaveProperty("SSLKEYLOGFILE");
+    expect(mocks.spawnInputs[0]?.env).not.toHaveProperty("PYTHONPLATLIBDIR");
   },
 );
 
@@ -250,21 +253,29 @@ it("rejects /approve nested in shell wrappers", async () => {
 });
 
 it("reuses a lazy exec instance's store snapshot and refreshes it for a new run", async () => {
-  await writeEntries({ AWS_REGION: "us-west-2" }, [
+  await writeEntries({ AWS_REGION: "us-west-2", PYTHONPLATLIBDIR: "lib64" }, [
     { name: "INTERNAL_VALUE", value: "not-for-subprocesses" },
   ]);
   const tool = lazyTool();
 
   await execute(tool, "code-mode-first", "echo one");
+  await expect(
+    tool.execute("override-layout", {
+      command: "echo ok",
+      env: { PYTHONPLATLIBDIR: "lib" },
+    }),
+  ).rejects.toThrow(/PYTHONPLATLIBDIR/);
   await writeEntries({ AWS_REGION: "eu-west-1" });
   await execute(tool, "code-mode-nested", "echo two");
 
   expect(mocks.gatewayParams).toHaveLength(2);
   for (const params of mocks.gatewayParams) {
+    expect(params.env.PYTHONPLATLIBDIR).toBe("lib64");
     expect(params.env.AWS_REGION).toBe("us-west-2");
     expect(params.env).not.toHaveProperty("INTERNAL_VALUE");
   }
   await execute(lazyTool(), "code-mode-next-run", "echo three");
+  expect(mocks.gatewayParams.at(-1)?.env.PYTHONPLATLIBDIR).toBe("lib64");
   expect(mocks.gatewayParams.at(-1)?.env.AWS_REGION).toBe("eu-west-1");
 });
 

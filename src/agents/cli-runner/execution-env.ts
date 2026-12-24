@@ -47,7 +47,6 @@ export function resolveCliChildEnv(
   );
   const backendEnv = { ...configuredBackendEnv, ...preparedBackendEnv };
   const env = sanitizeHostExecEnv({
-    scope: "configured-launch",
     baseEnv: mergeProcessEnv([getActiveSkillEnvOverlay(), process.env, defaults]),
     blockPathOverrides: true,
   });
@@ -75,7 +74,6 @@ export function resolveCliChildEnv(
     Object.assign(
       env,
       sanitizeHostExecEnv({
-        scope: "configured-launch",
         baseEnv: {},
         overrides: backendEnv,
         blockPathOverrides: true,

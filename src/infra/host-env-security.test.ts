@@ -104,8 +104,11 @@ describe("sanitizeHostExecEnv", () => {
 });
 
 it("removes inherited Python layout settings and rejects host overrides", () => {
+  const baseEnv = { PYTHONPLATLIBDIR: "lib64", PYTHONUNBUFFERED: "1" };
+  expectEnv(baseEnv, baseEnv);
   const result = sanitizeHostExecEnvWithDiagnostics({
-    baseEnv: { PYTHONPLATLIBDIR: "lib64", PYTHONUNBUFFERED: "1" },
+    scope: "host-exec",
+    baseEnv,
     overrides: { pythonplatlibdir: "lib" },
   });
   expect(result.env).toEqual({ OPENCLAW_CLI: "1", PYTHONUNBUFFERED: "1" });
