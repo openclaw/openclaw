@@ -2279,6 +2279,7 @@ src/state/config-machine-state-async.ts
 src/state/config-machine-state-row.ts
 src/state/config-machine-state-write.ts
 src/state/config-machine-state.ts
+src/state/continuation-effect-blocked-error.ts
 src/state/creator-namespace-migration.ts
 src/state/json-predicate-fields.ts
 src/state/openclaw-agent-board-schema.ts
