@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildExternalRunFailureReply } from "../../auto-reply/reply/agent-runner-failure-reply.js";
@@ -1549,6 +1553,56 @@ it("retains confirmed implicit reply current-target evidence", async () => {
     ],
   });
 });
+it.each([
+  { change: "rewritten", arrives: true },
+  { change: "unchanged", arrives: false },
+])(
+  "delivers a repeated $change file from the final answer: $arrives",
+  async ({ change, arrives }) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cli-sent-media-"));
+    onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "report.txt");
+    await fs.writeFile(file, "first version\n");
+    const digest = createHash("sha256").update("first version\n").digest("hex");
+    const result = await captureMessage(
+      {
+        action: "send",
+        channel: TEST_MESSAGE_CHANNEL,
+        target: "chat123",
+        message: "Here is the report.",
+        media: file,
+      },
+      {
+        ok: true,
+        details: {
+          messageDelivery: {
+            status: "settled",
+            partialDelivery: false,
+            createdThreadIds: [],
+            [Symbol.for("openclaw.messageDelivery.sentMediaDigests")]: new Map([[file, digest]]),
+          },
+        },
+      },
+    );
+    if (change === "rewritten") {
+      await fs.writeFile(file, "second version\n");
+    }
+    const { replyPayloads } = await buildReplyPayloads({
+      payloads: [{ text: "Here is the report.", mediaUrls: [file] }],
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      replyToMode: "off",
+      messageProvider: TEST_MESSAGE_CHANNEL,
+      originatingTo: "chat123",
+      messagingToolSentTexts: result.messagingToolSentTexts,
+      messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+      messagingToolSentTargets: result.messagingToolSentTargets,
+    });
+    expect(replyPayloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
+      arrives ? [file] : [],
+    );
+  },
+);
 it("retains text and media evidence for repeated implicit sends", async () => {
   const mediaReply = { text: "implicit reply", mediaUrl: "https://example.com/implicit.png" };
   const result = await captureMessage(
