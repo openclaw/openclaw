@@ -38,10 +38,11 @@ import {
 } from "../infra/clawhub-packages.js";
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { pathExists } from "../infra/fs-safe.js";
 import type { ExtractedArchiveVerification } from "../infra/install-flow.js";
 import type { TimedInstallModeOptions } from "../infra/install-mode-options.js";
 import { withInstallActivity } from "../infra/install-progress.js";
-import { isPrereleaseSemverVersion } from "../infra/npm-registry-spec.js";
+import { isExactSemverVersion, isPrereleaseSemverVersion } from "../infra/npm-registry-spec.js";
 import {
   comparePackageUpdateVersions,
   isPackageVersionDowngrade,
@@ -522,17 +523,19 @@ async function resolveNewestCompatiblePackageVersion(
   params: Parameters<typeof resolveCompatiblePackageVersion>[0] & {
     spec: string;
     runtimeVersion: string;
-    installedVersion?: string;
+    installedVersion: string | null | undefined;
     logger?: PluginInstallLogger;
   },
 ): ReturnType<typeof resolveCompatiblePackageVersion> {
-  const { runtimeVersion } = params;
+  const { runtimeVersion, installedVersion } = params;
   const selected = await resolveCompatiblePackageVersion(params);
   const requested = params.requestedVersion?.toLowerCase();
   if (
     !selected.ok ||
     (requested && requested !== "latest") ||
-    !normalizeOpenClawVersionBase(runtimeVersion)
+    !normalizeOpenClawVersionBase(runtimeVersion) ||
+    installedVersion === null ||
+    (installedVersion !== undefined && !isExactSemverVersion(installedVersion))
   ) {
     return selected;
   }
@@ -581,7 +584,7 @@ async function resolveNewestCompatiblePackageVersion(
   const candidates = versions
     .filter((version) => !isPrereleaseSemverVersion(version))
     .filter((version) => comparePackageUpdateVersions(version, selected.version) < 0)
-    .filter((version) => !isPackageVersionDowngrade(params.installedVersion, version))
+    .filter((version) => !isPackageVersionDowngrade(installedVersion, version))
     .toSorted(comparePackageUpdateVersions)
     .toReversed();
   for (const version of candidates) {
@@ -620,8 +623,8 @@ async function resolveReplacedPluginVersion(
     "expectedPluginId" | "extensionsDir" | "installedVersion" | "mode"
   >,
   detail: ClawHubPackageDetail,
-): Promise<string | undefined> {
-  if (params.installedVersion || params.mode !== "update") {
+): Promise<string | null | undefined> {
+  if (params.installedVersion !== undefined || params.mode !== "update") {
     return params.installedVersion;
   }
   const pluginId =
@@ -629,12 +632,16 @@ async function resolveReplacedPluginVersion(
     normalizeOptionalString(detail.package?.runtimeId) ??
     normalizeOptionalString(detail.package?.capabilities?.runtimeId);
   if (!pluginId || validatePluginId(pluginId)) {
-    return undefined;
+    return null;
   }
   const installPath = resolvePluginInstallDir(pluginId, params.extensionsDir);
+  if (!(await pathExists(installPath))) {
+    return undefined;
+  }
   return (
     (await readInstalledPackageVersion(installPath)) ??
-    readInstalledBundleVersion(installPath, pluginId)
+    readInstalledBundleVersion(installPath, pluginId) ??
+    null
   );
 }
 
@@ -653,7 +660,7 @@ export async function installPluginFromClawHub(
       confirmInstall?: (warning?: string) => boolean | Promise<boolean>;
       requireClawHubTrust?: boolean;
       retainInstalled?: { record: PluginInstallRecord; installPath: string };
-      installedVersion?: string;
+      installedVersion?: string | null;
     },
 ): Promise<
   | ({

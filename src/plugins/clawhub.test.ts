@@ -730,21 +730,36 @@ it.each([
   expect(mocks.listVersions).toHaveBeenCalledTimes(requested ? 0 : 2);
 });
 
-it.each(["package.json", ".cursor-plugin/plugin.json"])(
-  "keeps a newer installed version from %s when a replacement install would fall back below it",
-  async (manifest) => {
+it.each([
+  ["a newer package.json version", "package.json", "2026.3.22-beta.1", "demo", undefined],
+  ["a newer bundle version", ".cursor-plugin/plugin.json", "2026.3.22-beta.1", "demo", undefined],
+  [
+    "a copy the registry does not identify",
+    "package.json",
+    "2026.3.22-beta.1",
+    undefined,
+    undefined,
+  ],
+  ["a copy without a comparable version", "package.json", "local", "demo", undefined],
+  ["a copy without a version", "package.json", undefined, "demo", undefined],
+  ["nothing when the target is empty", undefined, undefined, "demo", "2026.3.21"],
+])(
+  "keeps %s when a replacement install would fall back",
+  async (_name, manifest, version, runtimeId, installed) => {
     const { archivePath } = await createClawHubArchive({});
     const extensionsDir = path.dirname(archivePath);
-    const manifestPath = path.join(extensionsDir, "demo", manifest);
-    await fs.mkdir(path.dirname(manifestPath), { recursive: true });
-    await fs.writeFile(manifestPath, JSON.stringify({ name: "demo", version: "2026.3.22-beta.1" }));
+    if (manifest) {
+      const manifestPath = path.join(extensionsDir, "demo", manifest);
+      await fs.mkdir(path.dirname(manifestPath), { recursive: true });
+      await fs.writeFile(manifestPath, JSON.stringify({ name: "demo", version }));
+    }
     mocks.latestVersion.mockReturnValue("2026.3.23");
-    mockPackage({ runtimeId: "demo" });
-    mocks.fetchVersion.mockImplementation(async ({ version }: { version: string }) =>
+    mockPackage({ runtimeId });
+    mocks.fetchVersion.mockImplementation(async (request: { version: string }) =>
       clawHubVersionMetadata({
-        version,
+        version: request.version,
         sha256hash: DEMO_ARCHIVE_SHA256,
-        compatibility: { pluginApiRange: `>=${version}` },
+        compatibility: { pluginApiRange: `>=${request.version}` },
       }),
     );
     mocks.listVersions.mockResolvedValue({
@@ -752,13 +767,17 @@ it.each(["package.json", ".cursor-plugin/plugin.json"])(
       nextCursor: null,
     });
     const result = await installDemo({ mode: "update", extensionsDir });
-    expectInstallFailureFields(
-      result,
-      errors.INCOMPATIBLE_PLUGIN_API,
-      'Plugin "demo" requires plugin API >=2026.3.23, but this OpenClaw runtime exposes 2026.3.22. Upgrade OpenClaw or choose an explicit compatible plugin version.',
-    );
-    expect(mocks.listVersions).toHaveBeenCalledOnce();
-    expectUnused(mocks.download);
+    if (installed) {
+      expect(result.ok).toBe(true);
+      expect(downloadCall().version).toBe(installed);
+    } else {
+      expectInstallFailureFields(
+        result,
+        errors.INCOMPATIBLE_PLUGIN_API,
+        'Plugin "demo" requires plugin API >=2026.3.23, but this OpenClaw runtime exposes 2026.3.22. Upgrade OpenClaw or choose an explicit compatible plugin version.',
+      );
+      expectUnused(mocks.download);
+    }
   },
 );
 

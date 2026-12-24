@@ -257,13 +257,14 @@ it.each([
 it.each([
   ["bare spec", "clawhub:demo", "2026.12.14-beta.1", "error"],
   ["@latest", "clawhub:demo@latest", "2026.12.14-beta.1", "error"],
+  ["unknown version", "clawhub:demo", undefined, "error"],
   ["older install", "clawhub:demo", "2026.12.12", "updated"],
 ] as const)(
   "never falls back below the installed ClawHub version: %s",
   async (_name, spec, installed, status) => {
     await withPluginState("clawhub-fallback-floor", async (state) => {
       vi.stubEnv("OPENCLAW_COMPATIBILITY_HOST_VERSION", "2026.12.14");
-      const entriesFor = (version: string) => ({
+      const entriesFor = (version: string | undefined) => ({
         ...DEMO_PLUGIN_ARCHIVE_ENTRIES,
         "package.json": JSON.stringify({
           name: "demo",
