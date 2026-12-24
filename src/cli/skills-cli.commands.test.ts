@@ -264,19 +264,17 @@ describe("skills cli commands", () => {
     ["install . --global --agent main --json", "Use either --global or --agent, not both.", true],
     ["install . --json", "source install disabled in test", true],
     ["install blocked --json", "Blocked", true, 1],
-    ["install qa --json", "ClawHub review required. Retry interactively without --json.", true, 1],
     ["update", "Provide a skill slug or use --all.", false],
     ["update --json", "Provide a skill slug or use --all.", true],
     ["update calendar --all --json", "Use either a skill slug or --all.", true],
     ["verify weather --global --agent main", "Use either --global or --agent, not both.", true],
   ])("preserves terminal failures for %s", async (argv, message, json, installs = 0) => {
     setTty(true);
-    mocks.install.mockImplementation(async ({ slug, confirmInstall }) => {
-      if (slug === "blocked") {
-        return { ok: false, code: "clawhub_download_blocked", warning: "Audit", error: "Blocked" };
-      }
-      expect(await confirmInstall("Review")).toBe(false);
-      return { ok: false, error: "Install cancelled." };
+    mocks.install.mockResolvedValue({
+      ok: false,
+      code: "clawhub_download_blocked",
+      warning: "Audit",
+      error: "Blocked",
     });
     const exit = new ExitError(1);
     await runtime.exit.withImplementation(
@@ -403,7 +401,11 @@ describe("skills cli commands", () => {
     mocks.install.mockResolvedValue(installedCalendar());
     await run("install calendar --json");
     expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(installedCalendar());
-    expect(await mocks.install.mock.calls[0]?.[0].confirmInstall()).toBe(true);
+    const call = mocks.install.mock.calls[0]?.[0];
+    expect(call?.confirmInstall).toBeUndefined();
+    call?.logger?.warn("Audit notice");
+    expect(runtime.error).toHaveBeenCalledWith("Audit notice");
+    expect(runtime.log).not.toHaveBeenCalled();
   });
   it("keeps a local install from refreshing a configured remote Gateway", async () => {
     mocks.config.mockReturnValue({ gateway: { mode: "remote" } });

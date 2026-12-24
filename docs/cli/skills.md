@@ -69,8 +69,8 @@ By default, skills are installed into the agent's workspace `skills/` directory.
 
 Pass `--json` before or after `install` for `ok`, `slug`, `targetDir`, and `version`
 (ClawHub) or `source` (Git or local). Failures return `{ ok: false, error }` and exit 1.
-Even on a TTY, JSON mode skips prompts and refuses installs that require trust
-confirmation or have unacknowledged install-policy warnings.
+JSON mode writes audit notices to stderr, skips interactive prompts, keeps blocked
+verdicts terminal, and follows the non-interactive install-policy warning rules.
 
 | Source                            | What it installs                                                                                   |
 | --------------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -197,7 +197,7 @@ The Control UI Skills page shows **Missing files** for the same problems, and
 OpenClaw checks trust before it downloads a community ClawHub skill:
 
 - Malicious or blocked releases are refused.
-- Releases flagged for review print a link to the ClawHub audit. JSON installs stop when confirmation is required.
+- Releases flagged for review print a link to the ClawHub audit, then continue.
 - GitHub-backed skills with an unfinished scan need `--force-install`.
 - Official ClawHub publishers and bundled skills skip this check.
 
