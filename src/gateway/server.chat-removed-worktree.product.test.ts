@@ -485,15 +485,21 @@ describe.each([
             return;
           }
         }
-        await client.request("chat.send", {
+        const run = await client.request<{ runId: string }>("chat.send", {
           sessionKey,
           message: "Continue after the scheduled check.",
           deliver: false,
           idempotencyKey: randomUUID(),
         });
-        await vi.waitFor(() => expect(requests).toHaveLength(requestsBeforeRemoval + 3), {
-          timeout: 30_000,
-        });
+        // Finish the run before the next case uses this Gateway.
+        expect(
+          await client.request(
+            "agent.wait",
+            { runId: run.runId, timeoutMs: 30_000 },
+            { timeoutMs: 35_000 },
+          ),
+        ).toMatchObject({ status: "ok" });
+        expect(requests).toHaveLength(requestsBeforeRemoval + 3);
         const turns = requests.slice(requestsBeforeRemoval);
         expect(turns[0]).toContain("Run the scheduled check.");
         expect(turns[1]).toContain("Run the scheduled check.");
@@ -565,6 +571,14 @@ describe.each([
             expect(slotRefused).toHaveBeenCalledOnce();
             expect(requests.at(-1)).toContain("Run the scheduled check.");
             expect(requests.at(-1)!.split("workspace was recreated")).toHaveLength(2);
+            // Finish the run before the next case uses this Gateway.
+            await vi.waitFor(
+              async () =>
+                expect(await client.request("cron.runs", { id: job.id })).toMatchObject({
+                  entries: [{ status: "ok" }],
+                }),
+              { timeout: 30_000, interval: 100 },
+            );
             return;
           }
           if (mode === "scheduled-restore-interrupt") {
