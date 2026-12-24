@@ -121,6 +121,7 @@ function isOperatorOwnedStreamingUsageRoute(params: {
       : undefined;
   if (
     !owners ||
+    owners.modelCatalogProviders.has(provider) ||
     owners.providerRequests?.get(provider)?.openAICompletions?.supportsStreamingUsage !== undefined
   ) {
     return false;

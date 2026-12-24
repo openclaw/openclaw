@@ -27,6 +27,11 @@ const byteplus: Route = {
   api: "openai-completions",
   baseUrl: "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
 };
+const fireworks: Route = {
+  provider: "fireworks",
+  api: "openai-completions",
+  baseUrl: "https://api.fireworks.ai/inference/v1",
+};
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const listed = {
   id: "listed-model",
@@ -101,6 +106,19 @@ const metadataSnapshot = createPluginMetadataSnapshotFixture({
         providers: { [byteplus.provider]: { openAICompletions: { supportsStreamingUsage: true } } },
       },
     },
+    {
+      id: "fireworks",
+      providers: [fireworks.provider],
+      modelCatalog: {
+        providers: {
+          [fireworks.provider]: {
+            api: fireworks.api,
+            baseUrl: fireworks.baseUrl,
+            models: [listed],
+          },
+        },
+      },
+    },
   ],
 });
 
@@ -128,6 +146,7 @@ describe.each(Object.entries(entryPoints))("operator streaming usage: %s", (_, r
   it.each([
     ["a provider-declared endpoint", chutes, true],
     ["a provider with its own streaming-usage policy", byteplus, false],
+    ["a provider with a manifest model catalog", fireworks, true],
   ] as const)("leaves the catalog in charge on %s", (_label, route, saved) => {
     const live = liveRow(route);
 
@@ -158,31 +177,36 @@ describe("operator streaming usage with captured plugin metadata", () => {
   const live = liveRow(litellm);
   const optOut = configured({ supportsUsageInStreaming: false });
 
-  it.each([
-    [
-      "generated provider merge",
+  it("keeps the captured provider policy in the generated provider merge", () => {
+    const merged = withMetadata(
       () =>
         mergeProviderModels(
           { api: live.api, baseUrl: live.baseUrl, models: [listed] },
           { api: live.api, baseUrl: live.baseUrl, apiKey: "key", models: [optOut] },
           { providerId: litellm.provider, owners: captured },
-        ).models[0]?.compat?.supportsUsageInStreaming,
-    ],
-    [
-      "discovered row override",
-      () =>
-        applyConfiguredProviderOverrides({
-          provider: litellm.provider,
-          modelId: listed.id,
-          discoveredModel: live,
-          providerConfig: { api: live.api, baseUrl: live.baseUrl, models: [optOut] },
-          manifestAlias: { provider: litellm.provider },
-          providerMetadataOwners: captured,
-          runtimeHooks,
-        })?.compat?.supportsUsageInStreaming,
-    ],
-  ])("follows the captured provider policy in the %s", (label, resolve) => {
-    expect(withMetadata(() => entryPoints[label]?.(optOut, live))).toBe(false);
-    expect(withMetadata(resolve)).not.toBe(false);
+        ).models,
+    );
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.compat?.supportsUsageInStreaming).toBeUndefined();
+    expect(withMetadata(() => entryPoints["generated provider merge"]?.(optOut, live))).toBe(false);
+  });
+
+  it("keeps the captured provider policy in the discovered row override", () => {
+    const resolved = withMetadata(() =>
+      applyConfiguredProviderOverrides({
+        provider: litellm.provider,
+        modelId: listed.id,
+        discoveredModel: live,
+        providerConfig: { api: live.api, baseUrl: live.baseUrl, models: [optOut] },
+        manifestAlias: { provider: litellm.provider },
+        providerMetadataOwners: captured,
+        runtimeHooks,
+      }),
+    );
+
+    assert(resolved);
+    expect(resolved.compat?.supportsUsageInStreaming).toBeUndefined();
+    expect(withMetadata(() => entryPoints["discovered row override"]?.(optOut, live))).toBe(false);
   });
 });
