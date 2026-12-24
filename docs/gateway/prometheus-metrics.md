@@ -43,6 +43,19 @@ the scrape output for each series. Plugin metric families
 - `openclaw_agent_run_registry_queued_leases` (gauge, 1): Queued leases on resident agent run contexts.
 - `openclaw_agent_run_registry_removals_total` (counter, 2): Agent run contexts removed by clear or stale sweep.
 - `openclaw_agent_run_registry_replacements_total` (counter, 1): Agent run contexts displaced by a new installation.
+- `openclaw_audit_buffered_run_starts` (gauge, 1): Buffered run starts not yet accepted by the audit writer.
+- `openclaw_audit_oldest_buffered_start_seconds` (gauge, 1): Oldest buffered run start age; a long-running run is not necessarily an audit failure.
+- `openclaw_audit_pending_run_terminals` (gauge, 1): Run terminals awaiting audit outcome settlement.
+- `openclaw_audit_writer_in_flight_rows` (gauge, 1): Audit row units in a worker operation awaiting its result.
+- `openclaw_audit_writer_maintenance_errors_total` (counter, 1): Reported audit maintenance errors.
+- `openclaw_audit_writer_oldest_pending_seconds` (gauge, 1): Oldest unresolved audit queue admission age; not database persistence latency.
+- `openclaw_audit_writer_pending_requests` (gauge, 1): Audit writer requests awaiting a terminal disposition, including in-flight work.
+- `openclaw_audit_writer_pending_rows` (gauge, 1): Audit writer row units awaiting a terminal disposition, including in-flight work.
+- `openclaw_audit_writer_retries_total` (counter, 1): Audit writer backoff schedules, including maintenance.
+- `openclaw_audit_writer_retrying` (gauge, 1): Audit writers waiting for retry backoff.
+- `openclaw_audit_writer_rows_total` (counter, 8): Process audit writer row units by queue disposition; not persisted or lost database rows.
+- `openclaw_audit_writer_unknown_outcomes_total` (counter, 1): Audit worker attempts with an unknown outcome; not lost records.
+- `openclaw_audit_writers` (gauge, 1): Current audit writers in this process.
 - `openclaw_chat_history_requests_total` (counter, 128): Successful chat history requests by request shape and response outcome.
 - `openclaw_chat_history_resets_total` (counter, 128): Successful chat history replies that made the client reload, by request shape and reason.
 - `openclaw_chat_history_response_bytes_total` (counter, 128): Encoded successful chat history response bytes by request shape and response outcome.
