@@ -805,7 +805,7 @@ describe("checkpoint compaction", () => {
     },
   );
 
-  async function sendCold(
+  async function requestCold(
     messages: AgentMessage[],
     options: {
       api?: "openai-completions" | "anthropic-messages";
@@ -858,8 +858,12 @@ describe("checkpoint compaction", () => {
       options: {},
       promptTokens: options.promptTokens ?? 100_000,
     });
-    await run({ cold });
-    return sent;
+    const { details } = await run({ cold });
+    return { sent, details };
+  }
+
+  async function sendCold(...args: Parameters<typeof requestCold>) {
+    return (await requestCold(...args)).sent;
   }
 
   const toolCall = (name: string, timestamp: number) =>
@@ -885,20 +889,47 @@ describe("checkpoint compaction", () => {
     ["overlong", "x".repeat(201), 100_000],
     ["command", "git status --short", 100_000],
     ["path", "./build.sh", 100_000],
+    ["superseded", "bad name", 100_000],
+    ["placeholder only", "bad name", 100_000],
     ["leading space", " exec", 100_000, "exec"],
     ["over budget", "x".repeat(16_000), 3_000],
   ] as const)(
     "sanitizes cold tool names before fitting history (%s)",
-    async (_, name, promptTokens, expectedName?: string) => {
+    async (scenario, name, promptTokens, expectedName?: string) => {
       const first = { role: "user", content: "Check status.", timestamp: 1 } as const;
-      const last = { role: "user", content: "Continue.", timestamp: 4 } as const;
-      const history = [first, toolCall(name, 2), toolOutput(name, "BAD_RESULT", 3), last];
+      const placeholder = {
+        ...toolOutput(name, LEGACY_MISSING_TOOL_RESULT_TEXT, 3),
+        isError: true,
+      };
+      const output = toolOutput(name, "STATUS", 4);
+      const tail = [
+        { role: "user", content: "Continue.", timestamp: 5 } as const,
+        toolCall("read", 6),
+        toolOutput("read", "FILE", 7),
+      ];
+      const history = [
+        first,
+        toolCall(name, 2),
+        ...(scenario === "superseded" || scenario === "placeholder only" ? [placeholder] : []),
+        ...(scenario === "placeholder only" ? [] : [output]),
+        ...tail,
+      ];
       const stored = structuredClone(history);
-      const sent = await sendCold(history, { api: "anthropic-messages", promptTokens });
+      const { sent, details } = await requestCold(
+        history,
+        scenario === "superseded"
+          ? { compat: { strictMessageKeys: true } }
+          : { api: "anthropic-messages", promptTokens },
+      );
       expect(sent.slice(0, -1)).toEqual(
-        expectedName ? [first, toolCall(expectedName, 2), stored[2], last] : [first, last],
+        expectedName ? [first, toolCall(expectedName, 2), output, ...tail] : [first, ...tail],
       );
       expect(history).toEqual(stored);
+      if (expectedName || scenario === "placeholder only") {
+        expect(details).not.toHaveProperty("qualityDegraded");
+      } else {
+        expect(details).toMatchObject({ qualityDegraded: true });
+      }
     },
   );
 

@@ -566,7 +566,7 @@ type NativeToolReplay = (
   assistant: Extract<AgentMessage, { role: "assistant" }>,
 ) => boolean;
 
-function omitMalformedToolCalls(history: HistoryEntry[]): HistoryEntry[] {
+function omitMalformedToolCalls(history: HistoryEntry[]) {
   const sanitized = history.map((entry) => {
     const [message] = sanitizeToolCallInputs([entry.message]);
     if (message === entry.message) {
@@ -576,10 +576,11 @@ function omitMalformedToolCalls(history: HistoryEntry[]): HistoryEntry[] {
     return message && { id: entry.id, message: stripThinkingBlocksFromMessage(message) };
   });
   if (sanitized.every((entry, index) => entry === history[index])) {
-    return history;
+    return { history, droppedOutput: false };
   }
   const facts = history.map(({ message }) => collectToolPairingMessageFact(message));
-  for (const { startIndex, occurrences } of classifyToolPairingFacts(facts)) {
+  let droppedOutput = false;
+  for (const { startIndex, endIndex, occurrences } of classifyToolPairingFacts(facts)) {
     if (sanitized[startIndex] === history[startIndex]) {
       continue;
     }
@@ -588,10 +589,18 @@ function omitMalformedToolCalls(history: HistoryEntry[]): HistoryEntry[] {
     for (const { id, name, result } of occurrences) {
       if (result && !kept.some((call) => call.id === id && call.name === name?.trim())) {
         sanitized[result.index] = undefined;
+        droppedOutput ||= !result.synthetic;
+        facts.slice(startIndex + 1, endIndex).forEach((row, offset) => {
+          const owner =
+            row?.role === "toolResult" && resolveLegacyToolResultId(row.id, row.name, occurrences);
+          if (owner === id) {
+            sanitized[startIndex + 1 + offset] = undefined;
+          }
+        });
       }
     }
   }
-  return sanitized.filter((entry) => entry !== undefined);
+  return { history: sanitized.filter((entry) => entry !== undefined), droppedOutput };
 }
 
 function isPlaceholderResult(message: AgentMessage): boolean {
@@ -741,7 +750,7 @@ export function createColdCheckpointRequest(params: {
         : [];
     },
   );
-  const history = omitMalformedToolCalls(projected);
+  const { history, droppedOutput } = omitMalformedToolCalls(projected);
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
@@ -800,7 +809,7 @@ export function createColdCheckpointRequest(params: {
       );
       retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
     }
-    return dropped ? { ...response, historyDropped: true } : response;
+    return dropped || droppedOutput ? { ...response, historyDropped: true } : response;
   };
 }
 
