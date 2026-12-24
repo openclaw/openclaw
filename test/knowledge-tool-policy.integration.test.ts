@@ -493,10 +493,13 @@ it.each([
   ["changed words", "Load tests need staging data.", false],
   ["joined lines", "The sync moved to Tuesdays. Lesson: load tests need production data", false],
   ["a dropped sign", "Load tests stop at 5 °C.", false],
+  ["a dropped negation", "Share load tests.", false],
+  ["a negation left on the previous line", "Publish load tests.", false],
+  ["a dropped condition", "Load tests are allowed.", false],
 ])("saves only the note’s own wording for a quotation with %s", async (_, quotation, matches) => {
   const lesson = "load tests need production data, not synthetic rows";
   const { f, runSelected, checkpoints, key, file } = await openImport(
-    `- The sync moved to Tuesdays.\n- Lesson: ${lesson}; staging missed a slow query.\n- Load tests stop at -5 °C.\n`,
+    `- The sync moved to Tuesdays.\n- Lesson: ${lesson}; staging missed a slow query.\n- Load tests stop at -5 °C.\n- Do not share load tests.\n- Do not\n  publish load tests.\n- Policy: load tests are allowed only with approval.\n`,
   );
   const complete = vi
     .spyOn(await import("../src/agents/isolated-completion.js"), "runIsolatedCompletion")

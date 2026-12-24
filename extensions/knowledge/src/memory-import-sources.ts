@@ -286,6 +286,40 @@ const extractedItem = Type.Object(
 
 const PUNCTUATION = ".,;:!?'\"“”‘’";
 
+const FORMATTING = /["'“”‘’*_>\s]/u;
+
+function isMidSentence(source: string, start: number, end: number) {
+  let left = start - 1;
+  while (left >= 0 && FORMATTING.test(source.charAt(left))) {
+    left--;
+  }
+  let right = end;
+  while (right < source.length && FORMATTING.test(source.charAt(right))) {
+    right++;
+  }
+  const lineOf = (index: number) =>
+    source.slice(source.lastIndexOf("\n", index) + 1, index + 1).trimStart();
+  const breaks = (gap: string) =>
+    /\n[ \t]*\*\s/u.test(gap) ? Infinity : gap.split("\n").length - 1;
+  const breaksBefore = breaks(source.slice(left + 1, start));
+  const breaksAfter = breaks(source.slice(end, right));
+  const startsMid =
+    /[\p{L}\p{N},)\]]/u.test(source.charAt(left)) &&
+    !/^(?:\d+\)|[-*+] \[.\])$/u.test(lineOf(left)) &&
+    (breaksBefore === 0 ||
+      (breaksBefore === 1 &&
+        /\p{Ll}/u.test(source.charAt(start)) &&
+        !lineOf(left).startsWith("#")));
+  const endsMid =
+    !/[.!?]/u.test(source.charAt(end - 1)) &&
+    (breaksAfter === 0
+      ? /[\p{L}\p{N},:([–—-]/u.test(source.charAt(right))
+      : breaksAfter === 1 &&
+        /[\p{Ll},([–—]/u.test(source.charAt(right)) &&
+        !lineOf(end - 1).startsWith("#"));
+  return startsMid || endsMid;
+}
+
 function sourcePassage(source: string, quotation: string) {
   if (source.includes(quotation)) {
     return quotation;
@@ -298,7 +332,11 @@ function sourcePassage(source: string, quotation: string) {
     `(?<=(?:^|\\s)[${PUNCTUATION}]*)${words.map(escapeRegExp).join(`(?:[^\\S\\r\\n\\u2028\\u2029]|[${PUNCTUATION}])+`)}[.!?]?(?=[${PUNCTUATION}]*(?:\\s|$))`,
     "giu",
   );
-  const found = new Set(Array.from(source.matchAll(passage), ([text]) => text));
+  const found = new Set(
+    Array.from(source.matchAll(passage))
+      .filter(({ 0: text, index }) => !isMidSentence(source, index, index + text.length))
+      .map(([text]) => text),
+  );
   return found.size === 1 ? [...found][0] : undefined;
 }
 
