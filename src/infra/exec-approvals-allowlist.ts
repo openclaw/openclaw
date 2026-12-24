@@ -810,6 +810,10 @@ async function resolveSegmentSatisfaction(params: {
   return skillAllow ? "skills" : null;
 }
 
+function mayConvertGitShellArgument(word: string): boolean {
+  return /[:/]/u.test(word) && !/^(?:[a-z]:[\\/]|(?:\w+=)?[.\w~]+\/)[^:]*$/iu.test(word);
+}
+
 async function evaluateShellWrapperInlineCommand(params: {
   inlineCommand: string;
   posix: boolean;
@@ -827,6 +831,7 @@ async function evaluateShellWrapperInlineCommand(params: {
     : undefined;
   if (
     argv === null ||
+    argv?.slice(1).some(mayConvertGitShellArgument) ||
     (argv?.[0] && expandHomePrefix(argv[0], { env: params.context.env }) !== argv[0])
   ) {
     return null;
@@ -1471,6 +1476,9 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
     return undefined;
   }
   const carriedTailArgv = argv.slice(argvIndex + 1);
+  if (isWindowsPlatform(params.platform) && carriedTailArgv.some(mayConvertGitShellArgument)) {
+    return undefined;
+  }
   const carriedName = normalizeExecutableToken(carriedExecutable);
   if (isDispatchWrapperExecutable(carriedName) || isShellWrapperExecutable(carriedName)) {
     return undefined;

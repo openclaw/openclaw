@@ -626,11 +626,23 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     }
   });
 
-  it("respects Zsh assignment-style expansion only for unquoted arguments with the option enabled", async () => {
+  it("respects Zsh word expansion only for unquoted arguments with the option enabled", async () => {
     const cwd = makeExecApprovalsTempDir();
     simulateInstalledShell(makeExecutable(cwd, "zsh"));
     const pattern = makeExecutable(cwd, "tool");
     for (const [flags, word, allowed, literal = word] of [
+      [["-c", "-boRC_QUOTES"], "'a''b'", false, "ab"],
+      [["-c", "-bo", "RC_QUOTES"], "'a''b'", false, "ab"],
+      [["-cboRC_QUOTES"], "'a''b'", false, "ab"],
+      [["-c", "-boNO_RC_QUOTES"], "'a''b'", true, "ab"],
+      [["-c", "-b"], "'a''b'", true, "ab"],
+      [["-o", "EXTENDED_GLOB", "-c"], "^main", false],
+      [["-c", "-boEXTENDED_GLOB"], "^main", false],
+      [["--extended-glob", "-c"], "blue#", false],
+      [["-o", "EXTENDED_GLOB", "-c"], "'^main'", true, "^main"],
+      [["-o", "EXTENDED_GLOB", "-c"], "\\^main", true, "^main"],
+      [["-o", "EXTENDED_GLOB", "+o", "EXTENDED_GLOB", "-c"], "^main", true],
+      [["-c"], "^main", true],
       [["-coMAGIC_EQUAL_SUBST"], "dest=~/out", false],
       [["-o", "magic_equal_subst", "-c"], "dest=~/out", false],
       [["--magic-equal-subst", "-c"], "dest=~/out", false],
@@ -648,7 +660,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
         cwd,
         env: makePathEnv(cwd),
         shellArgv: ["zsh", "-f", ...flags, command],
-        allowlist: [{ pattern, argPattern: "^" + literal + "$" }],
+        allowlist: [{ pattern, argPattern: "^" + literal.replace("^", "\\^") + "$" }],
       });
       expect(result.allowlistSatisfied, [...flags, command].join(" ")).toBe(allowed);
     }

@@ -1078,18 +1078,24 @@ describe("mutable file operand binding", () => {
         const file = path.join(cwd, "rules.sed");
         await fsp.writeFile(file, "p");
         vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockResolvedValue(false);
-        const shellCommand = '"$0" "$@"';
-        const prepare = (flag: string, ...args: string[]) =>
+        const forward = (shell: string, flag: string, shellCommand: string, ...args: string[]) =>
           prepareSystemRunMutableFileBinding({
             command: {
               kind: "argv",
-              argv: ["/bin/sh", flag, shellCommand, "/usr/bin/sed", ...args, "input.txt"],
+              argv: [shell, flag, shellCommand, "/usr/bin/sed", ...args, "input.txt"],
               shellCommand,
             },
             cwd,
           });
+        const prepare = (flag: string, ...args: string[]) =>
+          forward("/bin/sh", flag, '"$0" "$@"', ...args);
+        const withTerminator = (shell: string) =>
+          forward(shell, "-c", 'exec -- "$0" "$@"', "-frules.sed");
         await expect(prepare("-lc", "-frules.sed")).resolves.toMatchObject({ ok: false });
+        await expect(withTerminator("/bin/dash")).resolves.toMatchObject({ ok: false });
+        await expect(withTerminator("/bin/sh")).resolves.toMatchObject({ ok: false });
         for (const result of [
+          await withTerminator("/bin/bash"),
           await prepare("-c", "-f", "rules.sed"),
           await prepare("-c", "-frules.sed"),
           await prepare("-lc", `-f${file}`),
@@ -1392,6 +1398,8 @@ describe("mutable file operand binding", () => {
       const file = path.join(cwd, "one.test.mjs");
       fs.writeFileSync(file, "");
       fs.writeFileSync(path.join(cwd, "other.mjs"), "");
+      const group = "@(one).test.mjs";
+      fs.writeFileSync(path.join(cwd, group), "");
       for (const flags of [
         ["--test"],
         ["--test", "--test-name-pattern=smoke"],
@@ -1414,6 +1422,7 @@ describe("mutable file operand binding", () => {
         ["--test-name-pattern", "smoke", "--import", "./other.mjs", "./one.test.mjs"],
         ["--test-skip-pattern", "slow", "--import", "./other.mjs", "./one.test.mjs"],
         ["--test-skip-pattern=slow", "./one.test.mjs", "./other.mjs"],
+        ["--test-skip-pattern=slow", group],
         ["--test-reporter=./other.mjs", "./one.test.mjs"],
         ["./one.test.mjs", "other.mjs"],
         ["*.mjs"],

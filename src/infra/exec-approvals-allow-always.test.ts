@@ -61,6 +61,12 @@ it("uses POSIX literal words when installed Git Bash delegates an inline grant",
       ["blue", false, "blue", `./en\\v.exe ${absolute}`],
       ["blue", false, "blue", `./env.exe ./env.exe ${absolute}`],
       ["blue", true, "blue"],
+      ["--output=/c/sample", false, "--output=/c/sample"],
+      ["'/tmp/report'", false, "/tmp/report"],
+      ["-I/c/include", false, "-I/c/include"],
+      ["'/c/one:/c/two'", false, "/c/one:/c/two"],
+      ["C:/sample", true, "C:/sample"],
+      ["--output=blue", true, "--output=blue"],
       ["blue", false, "blue", "\\~/tool.exe"],
       ["blue", false, "blue", "'~/tool.exe'"],
       ["*.txt", false, "*.txt"],
@@ -119,28 +125,37 @@ it("uses POSIX literal words when installed Git Bash delegates an inline grant",
     for (const receiver of [shell, path.join(runtime, "bash.exe")]) {
       for (const word of ["*.txt", "s?mple.txt", "[s]ample.txt", "{sample,other}.txt", "ok"]) {
         const inner = [receiver, script, word];
-        const argv = [shell, "-c", inner.map((arg) => `'${arg.replaceAll("\\", "/")}'`).join(" ")];
-        const analysis = {
-          ok: true,
-          segments: [
-            { raw: argv.join(" "), argv, resolution: makeMockCommandResolution({ execution }) },
-          ],
-        };
-        const context = { cwd: root, platform: "win32", safeBins: new Set<string>(), analysis };
-        for (const [granted, expected] of [
-          [[script, word], word === "ok" || receiver !== shell],
-          [inner, true],
-          [argv, true],
-        ] as const) {
-          const rule = {
-            pattern: granted[0],
-            argPattern: buildCwdBoundHashedArgPattern([...granted], root, "win32"),
-            source: "allow-always" as const,
+        const context = { cwd: root, platform: "win32", safeBins: new Set<string>() };
+        for (const operand of [script, "./argv.sh"]) {
+          const nested = [receiver, operand, word];
+          const argv = [
+            shell,
+            "-c",
+            nested.map((arg) => `'${arg.replaceAll("\\", "/")}'`).join(" "),
+          ];
+          const analysis = {
+            ok: true,
+            segments: [
+              { raw: argv.join(" "), argv, resolution: makeMockCommandResolution({ execution }) },
+            ],
           };
-          expect(
-            (await evaluateExecAllowlist({ ...context, allowlist: [rule] })).allowlistSatisfied,
-            JSON.stringify(granted),
-          ).toBe(expected);
+          const stable = !operand.startsWith("/");
+          for (const [granted, expected] of [
+            [[script, word], stable && (word === "ok" || receiver !== shell)],
+            [nested, stable],
+            [argv, true],
+          ] as const) {
+            const rule = {
+              pattern: granted[0],
+              argPattern: buildCwdBoundHashedArgPattern([...granted], root, "win32"),
+              source: "allow-always" as const,
+            };
+            expect(
+              (await evaluateExecAllowlist({ ...context, analysis, allowlist: [rule] }))
+                .allowlistSatisfied,
+              JSON.stringify(granted),
+            ).toBe(expected);
+          }
         }
         const direct = await analyzeArgvCommand({ argv: inner, cwd: root });
         const scriptRule = {
@@ -232,7 +247,7 @@ it("preserves script grants for physical installed Git for Windows shells", asyn
         allowlist: [rule],
       });
       expect(result.allowlistSatisfied, shell).toBe(allowed);
-      const inline = [shells[0]!, script, "", "report", " ", ""]
+      const inline = [shells[0]!, "./job.sh", "", "report", " ", ""]
         .map((token) => `"${token}"`)
         .join(" ");
       const outerArgv = [shell, "-c", inline];
@@ -720,6 +735,11 @@ it.skipIf(process.platform === "win32")(
     expect(await f.allowed(alternate, entries)).toBe(true);
     expect(await f.allowed(alternate, [{ pattern: other }])).toBe(false);
     await f.expectAllowed("pwsh -NoProfile -File '~/job.ps1' tail", entries, true);
+    f.write("-alternate.ps1");
+    const ambiguous = await f.analyze([pwsh, "-NoProfile", "-alternate.ps1", ...file]);
+    expect(await f.allowed(ambiguous, entries)).toBe(false);
+    expect(await f.patterns(ambiguous)).toEqual([]);
+    await f.reject("pwsh -NoProfile -alternate.ps1 -File '~/job.ps1' tail", entries);
     for (const flag of ["-WorkingDirectory", "-wd", "-ConfigurationFile", "-SettingsFile"]) {
       const switched = [pwsh, "-NoProfile", flag, "/other", ...file];
       const moved = await f.analyze(switched);
@@ -1364,7 +1384,9 @@ it("rejects startup shell inline payloads for persistence and inline-chain fallb
 });
 
 it.each([
-  { command: 'sh -c \'exec -- "$0" "$1"\' touch {marker}', expected: true },
+  { command: 'bash -c \'exec -- "$0" "$1"\' touch {marker}', expected: true },
+  { command: 'sh -c \'exec -- "$0" "$1"\' touch {marker}', expected: false },
+  { command: 'sh -c \'exec "$0" "$1"\' touch {marker}', expected: true },
   { command: 'sh -c "exec\n$0 \\"$1\\"" touch {marker}', expected: false },
 ])("does not persist partial positional argv carriers: $command", async ({ command, expected }) => {
   if (process.platform === "win32") {

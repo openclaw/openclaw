@@ -38,6 +38,12 @@ const POWERSHELL_COMMAND_FLAGS = [
 const POWERSHELL_FILE_FLAGS = expandPowerShellSwitchPrefixForms("file", "f");
 const POWERSHELL_INLINE_FILE_FLAGS = new Set(POWERSHELL_FILE_FLAGS);
 const POWERSHELL_NO_PROFILE_FLAGS = new Set(expandPowerShellSwitchPrefixForms("noprofile", "nop"));
+const POWERSHELL_SWITCHES = new Set([
+  ...POWERSHELL_NO_PROFILE_FLAGS,
+  ...expandPowerShellSwitchPrefixForms("nologo", "nol"),
+  ...expandPowerShellSwitchPrefixForms("noninteractive", "noni"),
+  ...expandPowerShellSwitchForms(["sta", "mta"]),
+]);
 const POWERSHELL_UNREVIEWED_STARTUP_FLAGS = new Set([
   ...expandPowerShellSwitchPrefixForms("configurationfile", "conf"),
   ...expandPowerShellSwitchPrefixForms("configurationname", "config"),
@@ -118,6 +124,8 @@ export function createShellOptionScanner(argv: readonly string[], posix = true) 
   const shell = normalizeExecutableToken(argv[0] ?? "");
   let shOptionLetters = false;
   let magicEqualSubst = false;
+  let extendedGlob = false;
+  let changesQuoting = false;
   let prefixEnd = 1;
   if (shell === "bash" || shell === "sh") {
     while (prefixEnd < argv.length) {
@@ -147,7 +155,7 @@ export function createShellOptionScanner(argv: readonly string[], posix = true) 
       (token === "+" && (shell === "zsh" || shell === "ksh" || shell === "mksh")) ||
       (shell === "zsh" && /^[+-][^-o]*-$/u.test(token));
     let enabledOption: string | undefined;
-    if (shell === "zsh" && !terminator) {
+    if (shell === "zsh" && (!terminator || batch)) {
       const named = /^(?:[+-]-|[+-][^-o]*o)(.*)$/u.exec(token);
       if (named) {
         const name = (named[1] || argv[index + 1] || "").toLowerCase().replaceAll(/[_-]/gu, "");
@@ -159,10 +167,20 @@ export function createShellOptionScanner(argv: readonly string[], posix = true) 
           shOptionLetters = enabled;
         } else if (option === "magicequalsubst") {
           magicEqualSubst = enabled;
+        } else if (option === "extendedglob") {
+          extendedGlob = enabled;
+        } else if (option === "rcquotes") {
+          changesQuoting = enabled;
         }
       }
     }
-    return { token, terminator, enabledOption, magicEqualSubst };
+    return {
+      token,
+      terminator,
+      enabledOption,
+      changesQuoting,
+      zshExpansion: magicEqualSubst || extendedGlob,
+    };
   };
 }
 
@@ -287,14 +305,13 @@ function scanInlineCommand(
   positionalIndex?: number;
   unsafeStartup?: boolean;
   changesQuoting?: boolean;
-  magicEqualSubst?: boolean;
+  zshExpansion?: boolean;
   postCommandOptions?: boolean;
   keywordMode?: boolean;
 } {
   let startup: PosixStartup = null;
   let keywordMode = false;
   let unsafeStartup = false;
-  let changesQuoting = false;
   const noteOption = (token: string, index: number, enabledOption?: string) => {
     if (
       (shell === "bash" || shell === "sh") &&
@@ -306,7 +323,6 @@ function scanInlineCommand(
     ) {
       keywordMode = true;
     }
-    changesQuoting ||= enabledOption === "rcquotes";
     const shortFlags = token.startsWith("-") ? shortOptionFlags(token, shell) : "";
     if (
       token === "--interactive" ||
@@ -360,8 +376,8 @@ function scanInlineCommand(
           command: trimShellBoundaryWhitespace(combined.attachedCommand) || null,
           valueTokenIndex: i,
           keywordMode,
-          changesQuoting,
-          magicEqualSubst: option.magicEqualSubst,
+          changesQuoting: option.changesQuoting,
+          zshExpansion: option.zshExpansion,
           startup,
           unsafeStartup,
         };
@@ -398,8 +414,8 @@ function scanInlineCommand(
         valueTokenIndex,
         startup,
         unsafeStartup,
-        changesQuoting,
-        magicEqualSubst: option.magicEqualSubst,
+        changesQuoting: option.changesQuoting,
+        zshExpansion: option.zshExpansion,
         postCommandOptions: commandIndex !== firstValue,
         keywordMode,
       };
@@ -466,7 +482,7 @@ export function parseShellPositionalCarrier(command: string) {
     }
     slots.push({ position, quoted: Boolean(match?.[1]) });
   }
-  return slots.length ? { slots, execOptions: start === 1 } : null;
+  return slots.length ? { slots, execOptions: start === 1, execTerminator: start === 2 } : null;
 }
 
 export function resolveShellPositionalTarget(
@@ -482,6 +498,8 @@ export function resolveShellPositionalTarget(
   const token = argv[index];
   if (
     !token ||
+    (carrier.execTerminator &&
+      !["bash", "zsh"].includes(normalizeExecutableToken(argv[0] ?? ""))) ||
     (execOptions && token.startsWith("-")) ||
     (!slots[0]?.quoted && /[\s*?[]/u.test(token))
   ) {
@@ -496,7 +514,10 @@ export function resolveShellPositionalTarget(
 
 function scanPowerShellCommand(argv: string[]) {
   return scanInlineCommand(argv, POWERSHELL_INLINE_COMMAND_FLAGS, {
-    isOptionToken: isPowerShellOptionToken,
+    isOptionToken: (token) => {
+      const flag = normalizeLowercaseStringOrEmpty(token);
+      return POWERSHELL_SWITCHES.has(flag) || POWERSHELL_UNREVIEWED_STARTUP_FLAGS.has(flag);
+    },
     restValueFlags: POWERSHELL_INLINE_REST_COMMAND_FLAGS,
     stopAtFirstNonOption: true,
     valueOptions: POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES,
@@ -513,6 +534,7 @@ export function resolvePowerShellFileInvocation(argv: string[]) {
   const argvIndex = valueTokenIndex ?? positionalIndex;
   if (
     argvIndex === undefined ||
+    (valueTokenIndex === null && isPowerShellOptionToken(argv[argvIndex] ?? "")) ||
     (valueTokenIndex !== null && !isPowerShellInlineFileCommandFlag(argv[argvIndex - 1] ?? "")) ||
     !argv[argvIndex] ||
     argv[argvIndex] === "-"

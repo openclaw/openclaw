@@ -171,8 +171,15 @@ export function resolveNodeEntry(
         return "command-text";
       }
       const argvIndex = token === "--" ? i + 1 : i;
-      if (test && (argvIndex !== argv.length - 1 || /[*?[{}]/u.test(argv[argvIndex] ?? ""))) {
-        return null;
+      if (test) {
+        const file = argv[argvIndex] ?? "";
+        if (
+          argvIndex !== argv.length - 1 ||
+          /[*?[{}]|[!+@]\(/u.test(file) ||
+          (process.platform !== "win32" && file.includes("\\"))
+        ) {
+          return null;
+        }
       }
       return { argvIndex, check };
     }
