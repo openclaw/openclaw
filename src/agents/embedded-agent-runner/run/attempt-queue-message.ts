@@ -28,13 +28,9 @@ import type {
   EmbeddedAgentQueueMessageOptions,
   EmbeddedAgentQueueMessageResult,
 } from "../run-state.js";
-import { SESSIONS_YIELD_ABORT_REASON } from "./attempt-sessions-yield.js";
 import type { EmbeddedAttemptSteeringAdmission } from "./attempt-steering-admission.js";
 
-type SteeringClosure = Pick<
-  EmbeddedAttemptSteeringAdmission,
-  "closedSignal" | "withdrawnYieldMail"
->;
+type SteeringClosure = Pick<EmbeddedAttemptSteeringAdmission, "closedSignal" | "withdrawnMail">;
 
 type EmbeddedAgentActiveSessionSteerTarget = {
   agent?: Partial<
@@ -95,7 +91,7 @@ function notifyQueueObserver(callback: (() => void) | undefined): void {
 async function cancelQueuedSteeringMessage(
   activeSession: EmbeddedAgentActiveSessionSteerTarget,
   queueIdentity: string,
-  withdrawnYieldMail?: UserMessage[],
+  withdrawnMail?: UserMessage[],
 ): Promise<boolean> {
   const cancelSteeringMessage = activeSession.agent?.cancelSteeringMessage;
   if (!cancelSteeringMessage) {
@@ -116,7 +112,7 @@ async function cancelQueuedSteeringMessage(
     log.warn(`failed to retire queued steering display entry: ${String(error)}`);
   }
   if (message.role === "user") {
-    withdrawnYieldMail?.push(message);
+    withdrawnMail?.push(message);
   }
   return true;
 }
@@ -185,15 +181,15 @@ async function steerWithTranscriptLifecycle(
       runtimeReason: MessageInjectionRuntimeReason,
     ) => {
       acceptanceOpen = false;
-      const yieldMail =
+      // The sender already has its receipt; a yield or compaction restart saves this mail.
+      const mail =
         runtimeReason === "steering_closed" &&
         accepted &&
         waitForTranscriptCommit === false &&
-        admission?.closedSignal.reason === SESSIONS_YIELD_ABORT_REASON &&
         userTurnTranscriptRecorder?.message?.provenance?.sourceTool === "sessions_send"
-          ? admission.withdrawnYieldMail
+          ? admission?.withdrawnMail
           : undefined;
-      cancellation ??= cancelQueuedSteeringMessage(activeSession, queueIdentity, yieldMail).then(
+      cancellation ??= cancelQueuedSteeringMessage(activeSession, queueIdentity, mail).then(
         async (removed) => {
           if (!removed) {
             await steering.catch((error: unknown) => {

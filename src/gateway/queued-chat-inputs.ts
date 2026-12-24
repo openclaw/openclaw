@@ -364,6 +364,7 @@ export async function continueSessionQueuedInputs(
     }
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
     let dispatchAttempted = false;
+    let awaitingAdmission = true;
     let recoveringScriptWake = false;
     try {
       if (owedKind && typeof owedText === "string") {
@@ -482,6 +483,9 @@ export async function continueSessionQueuedInputs(
               message,
               requestHash: row.request_hash,
             },
+            onAdmitted: () => {
+              awaitingAdmission = false;
+            },
             requestFingerprint: row.request_hash.startsWith("request:")
               ? row.request_hash.slice(8)
               : row.request_hash,
@@ -542,6 +546,7 @@ export async function continueSessionQueuedInputs(
         undefined,
         error,
         dispatchAttempted ? "failed" : "restart-unrecoverable",
+        awaitingAdmission && !recoveringScriptWake && !owedKind,
       );
       if (endCause === undefined) {
         context.logGateway.warn(

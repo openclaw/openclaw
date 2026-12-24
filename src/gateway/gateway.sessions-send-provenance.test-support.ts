@@ -75,7 +75,7 @@ type Outbound = { to: string; text: string; accountId?: string };
 export type RunResult = { runId?: string; status?: string; error?: unknown };
 type ModelRequest = { tools: string[]; output: unknown };
 export type ProofModelRequest = ModelRequest & {
-  sessionCreateParameters?: unknown;
+  toolParameters: Record<string, unknown>;
   modelInput: string;
   prompt: string;
   result?: Record<string, unknown>;
@@ -272,16 +272,14 @@ async function startProviderAndSink() {
         respond(response, undefined, "REPLY_SKIP");
         return;
       }
-      let sessionCreateParameters: unknown;
+      const toolParameters: Record<string, unknown> = {};
       const modelRequest = {
         output: toolOutput(body),
         tools: (Array.isArray(body.tools) ? body.tools : []).flatMap((tool) => {
           if (!isRecord(tool) || typeof tool.name !== "string") {
             return [];
           }
-          if (tool.name === "sessions_create") {
-            sessionCreateParameters = tool.parameters;
-          }
+          toolParameters[tool.name] = tool.parameters;
           return [tool.name];
         }),
       };
@@ -289,7 +287,7 @@ async function startProviderAndSink() {
       if (script) {
         const reply = await script.respond({
           ...modelRequest,
-          sessionCreateParameters,
+          toolParameters,
           modelInput: lastUserText(body, true),
           prompt,
           result: toolResult(body),

@@ -54,6 +54,7 @@ export function createChatPaneRetryTimer(
       props.selectedSession?.sessionModelRevision,
       props.selectedSession?.modelProvider,
       props.selectedSession?.model,
+      props.selectedSession?.agentRuntime?.id,
       props.selectedSession?.status,
       props.selectedSession?.abortedLastRun === true,
       props.runError?.kind,

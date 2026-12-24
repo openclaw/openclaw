@@ -12,6 +12,7 @@ import {
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as cleanupBaselineModule from "./cleanup-baseline.js";
 import * as libraryModule from "./library.js";
 import { undoWorkshopReview, workshopReviewRunId } from "./review-undo.js";
 import { getWorkshopRuntime, setWorkshopRuntime } from "./runtime.js";
@@ -29,6 +30,7 @@ const { run, scoped } = useWorkshopPluginScope();
 const lib = scoped(libraryModule);
 const { resolveWorkshopSkillsDir } = scoped(skillsRootModule);
 const { archiveUnusedWorkshopSkills } = scoped(unusedArchiveModule);
+const { noteUnusedArchiveTurn } = scoped(cleanupBaselineModule);
 
 let state: OpenClawTestState;
 let ctx: libraryModule.WorkshopMutationContext;
@@ -536,7 +538,15 @@ describe("archiveUnusedWorkshopSkills", () => {
   const archiveUnused = (cfg = config, now = Date.now() + 31 * DAY_MS) =>
     archiveUnusedWorkshopSkills(cfg, "main", now);
   const createNamed = (name: string) => create("1. Do it.", name, `${name} steps`);
-  beforeEach(() => {
+  const baselineStore = () =>
+    run(() =>
+      getWorkshopRuntime().state.openKeyedStoreV2<{ sinceMs: number }>({
+        namespace: "unused-archive-baseline",
+        retention: "retained",
+      }),
+    );
+  beforeEach(async () => {
+    await baselineStore().register("main", { sinceMs: 0 });
     ctx = { config, agentId: "main", actor: "agent" };
     liveConfig = config;
     usageTracked = true;
@@ -706,12 +716,25 @@ describe("archiveUnusedWorkshopSkills", () => {
     expect(changes.map(({ skillName }) => skillName)).toEqual([liveSkillName]);
   });
 
+  it("archives old unused skills and preserves used ones on the Codex runtime", async () => {
+    const createdAtMs = Date.now();
+    await createNamed("stale");
+    await createNamed("used");
+    usage.set(canonicalizePath(skillPath("used", "SKILL.md")), {
+      useCount: 1,
+      lastUsedAtMs: createdAtMs + 20 * DAY_MS,
+    });
+    const archived = await archiveUnused(agentConfig("codex"), createdAtMs + 31 * DAY_MS);
+    expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+    expect(await liveNames()).toEqual(["used"]);
+  });
+
   it.each(["runtime", "sandbox", "tracking", "learning"] as const)(
     "fails closed at the %s guard",
     async (guard) => {
       await createNamed("stale");
       const cfg = agentConfig(
-        guard === "runtime" ? "codex" : "openclaw",
+        guard === "runtime" ? "claude-cli" : "openclaw",
         guard === "sandbox" ? "non-main" : undefined,
       );
       if (guard === "tracking") {
@@ -724,4 +747,95 @@ describe("archiveUnusedWorkshopSkills", () => {
       expect(await liveNames()).toEqual(["stale"]);
     },
   );
+
+  it("keeps existing skills for 30 days after cleanup first runs for the agent", async () => {
+    await baselineStore().delete("main");
+    await createNamed("stale");
+    const firstPassMs = Date.now() + 60 * DAY_MS;
+    expect(await archiveUnused(config, firstPassMs)).toEqual([]);
+    expect(await archiveUnused(config, firstPassMs + 29 * DAY_MS)).toEqual([]);
+    const archived = await archiveUnused(config, firstPassMs + 31 * DAY_MS);
+    expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+  });
+
+  it.each([
+    { label: "another harness", turn: { agentHarnessId: "claude-cli" } },
+    { label: "an unlabeled harness", turn: {} },
+    { label: "a sandboxed Codex turn", turn: { agentHarnessId: "codex", sandboxed: true } },
+  ])("restarts the observation window after $label", async ({ turn }) => {
+    await baselineStore().delete("main");
+    await createNamed("stale");
+    const codex = agentConfig("codex");
+    const startMs = Date.now() + 60 * DAY_MS;
+    await noteUnusedArchiveTurn("main", { agentHarnessId: "codex" }, startMs);
+    expect(await archiveUnused(codex, startMs)).toEqual([]);
+    const gapMs = startMs + 45 * DAY_MS;
+    await noteUnusedArchiveTurn("main", turn, gapMs);
+    await noteUnusedArchiveTurn("main", { agentHarnessId: "codex" }, gapMs + DAY_MS);
+    expect(await archiveUnused(codex, gapMs + DAY_MS)).toEqual([]);
+    expect(await archiveUnused(codex, gapMs + 29 * DAY_MS)).toEqual([]);
+    const archived = await archiveUnused(codex, gapMs + 31 * DAY_MS);
+    expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+  });
+
+  it("keeps the observation window across observed turns", async () => {
+    await baselineStore().delete("main");
+    await createNamed("stale");
+    const startMs = Date.now() + 60 * DAY_MS;
+    await noteUnusedArchiveTurn("main", { agentHarnessId: "openclaw" }, startMs);
+    await noteUnusedArchiveTurn("main", { agentHarnessId: "codex" }, startMs + 20 * DAY_MS);
+    const archived = await archiveUnused(config, startMs + 31 * DAY_MS);
+    expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+  });
+
+  it.each(["maintenance", "observed turn"])(
+    "restarts a failed gap reset on recovery through %s",
+    async (recovery) => {
+      await createNamed("stale");
+      const codex = agentConfig("codex");
+      const gapMs = Date.now() + 60 * DAY_MS;
+      const recoveredMs = gapMs + 45 * DAY_MS;
+      const runtime = run(() => getWorkshopRuntime());
+      const outage = vi.spyOn(runtime.state, "openKeyedStoreV2").mockImplementation(() => {
+        throw new Error("baseline unavailable");
+      });
+      try {
+        await expect(
+          noteUnusedArchiveTurn("main", { agentHarnessId: "claude-cli" }, gapMs),
+        ).rejects.toThrow("baseline unavailable");
+        expect(await archiveUnused(codex, gapMs)).toEqual([]);
+      } finally {
+        outage.mockRestore();
+      }
+      if (recovery === "observed turn") {
+        await noteUnusedArchiveTurn("main", { agentHarnessId: "codex" }, recoveredMs);
+      }
+      expect(await archiveUnused(codex, recoveredMs)).toEqual([]);
+      expect(await archiveUnused(codex, recoveredMs + 29 * DAY_MS)).toEqual([]);
+      const archived = await archiveUnused(codex, recoveredMs + 31 * DAY_MS);
+      expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+    },
+  );
+
+  it("archives nothing when the cleanup baseline cannot be stored", async () => {
+    await createNamed("stale");
+    const runtime = run(() => getWorkshopRuntime());
+    run(() =>
+      setWorkshopRuntime({
+        ...runtime,
+        state: {
+          ...runtime.state,
+          openKeyedStoreV2: () => {
+            throw new Error("Plugin keyed storage is unavailable.");
+          },
+        },
+      }),
+    );
+    try {
+      expect(await archiveUnused()).toEqual([]);
+      expect(await liveNames()).toEqual(["stale"]);
+    } finally {
+      run(() => setWorkshopRuntime(runtime));
+    }
+  });
 });

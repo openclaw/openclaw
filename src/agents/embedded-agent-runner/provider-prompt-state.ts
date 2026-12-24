@@ -25,6 +25,7 @@ import type {
 } from "../../sessions/session-fork-context.types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
+import type { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import {
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
@@ -66,6 +67,7 @@ export type ProviderPromptState = {
   persistentReasoning?: PersistentResponsesTurn;
   lastAttempt?: ProviderPromptSnapshot;
   lastRejected?: ProviderPromptSnapshot;
+  policyDenial?: AgentHarnessModelRequestPolicyError;
 };
 
 export const checkpointSummaryRequest = new AsyncLocalStorage<true>();
@@ -108,7 +110,8 @@ export function readSettledTurnRequest(attempt: {
   return prepared &&
     isToolChoiceCacheNeutral(attempt.model.api) &&
     prepared.model.provider === attempt.model.provider &&
-    prepared.model.id === attempt.model.id
+    (prepared.model.wireModelId ?? prepared.model.id) ===
+      (attempt.model.wireModelId ?? attempt.model.id)
     ? prepared.body
     : undefined;
 }
@@ -307,7 +310,7 @@ async function recordProviderPrompt(params: {
   const scope = stableStringify({
     provider: params.model.provider,
     api: params.model.api,
-    model: params.model.id,
+    model: params.model.wireModelId ?? params.model.id,
     baseUrl: params.model.baseUrl,
     effectiveContextTokenBudget: params.effectiveContextTokenBudget,
   });

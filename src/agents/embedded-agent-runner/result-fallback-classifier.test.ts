@@ -777,6 +777,31 @@ describe("classifyEmbeddedRunnerResultForModelFallback", () => {
     });
   });
 
+  it("sends a refusal after settled tools to the next model despite delivered progress", () => {
+    const refused = safetyRefusalResult({ category: "bio" }, { replayInvalid: true });
+    const result = {
+      ...refused,
+      messagingToolSentTexts: ["Still working on it."],
+      meta: { ...refused.meta, providerRefusalHandoff: true as const },
+    };
+    const params = {
+      provider: "claude-proxy",
+      model: "claude-opus",
+      hasDirectlySentBlockReply: true,
+      hasBlockReplyPipelineOutput: true,
+    };
+    expect(classifyEmbeddedRunnerResultForModelFallback({ ...params, result })).toMatchObject({
+      code: "PROVIDER_REFUSAL",
+      preserveResultOnExhaustion: true,
+    });
+    expect(
+      classifyEmbeddedRunnerResultForModelFallback({
+        ...params,
+        result: { ...result, meta: { ...result.meta, aborted: true } },
+      }),
+    ).toBeNull();
+  });
+
   it("leaves the exported harness classifier's terminal refusal contract unchanged", () => {
     expect(
       classify(

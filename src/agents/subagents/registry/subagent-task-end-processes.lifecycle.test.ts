@@ -343,6 +343,63 @@ it.skipIf(process.platform === "win32")(
   60_000,
 );
 
+it.skipIf(process.platform === "win32").each([
+  { name: "holds an unbound follow-up for its own command", held: true },
+  { name: "ends a bound follow-up", bound: true, held: false },
+  { name: "ends a follow-up when the command belongs to another task", other: true, held: false },
+])(
+  "a plain reply $name",
+  async ({ bound, other, held }) => {
+    vi.spyOn(bindings, "listSessionBindingsBySessionAsync").mockResolvedValue(
+      bound ? [{ status: "active" } as bindings.SessionBindingRecord] : [],
+    );
+    const runId = "plain-followup";
+    const childSessionKey = `agent:main:subagent:${runId}`;
+    const storePath = await writeChildSession(fixture.stateDir, childSessionKey, runId, "revision");
+    await registerSubagentRun({
+      runId,
+      childSessionKey,
+      childAgentId: "main",
+      sessionEntry: loadSessionEntry({ storePath, sessionKey: childSessionKey }),
+      requesterSessionKey: parentKey,
+      requesterAgentId: "main",
+      requesterDisplayKey: parentKey,
+      task: "Wait for the second command",
+      cleanup: "keep",
+      spawnMode: "session",
+      expectsCompletionMessage: false,
+    });
+    const pids = await startChildProcesses(childSessionKey, runId);
+    try {
+      const command = liveInScope(childSessionKey).find((session) => !session.independentService)!;
+      Object.assign(command, {
+        agentId: "main",
+        resumesYieldedRun: true,
+        notifyOnExit: true,
+        notifyOnExitEmptySuccess: true,
+        notifySessionTarget: {},
+        ...(other ? { startedByTaskRunId: "another-task" } : {}),
+      });
+      lifecycle(runId, childSessionKey, {
+        phase: "end",
+        terminalReply: { disposition: "visible", text: "Early answer" },
+      });
+      await vi.waitFor(() => {
+        const entry = subagentRuns.get(runId);
+        expect(entry?.pauseReason).toBe(held ? "sessions_yield" : undefined);
+        expect(entry?.execution.endedAt).toBeDefined();
+      });
+      await fixture.settle();
+      expect(liveInScope(childSessionKey).includes(command)).toBe(Boolean(held || bound || other));
+    } finally {
+      for (const pid of pids.filter(isPidAlive)) {
+        process.kill(pid, "SIGKILL");
+      }
+    }
+  },
+  60_000,
+);
+
 it("a later publication of an ended child's row leaves a replacement session's processes", async () => {
   if (process.platform === "win32") {
     return;

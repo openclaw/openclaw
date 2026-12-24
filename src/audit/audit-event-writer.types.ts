@@ -20,5 +20,5 @@ export type AuditWriterRequest =
   | { type: "record-execution-decision-work"; work: ExecutionDecisionWork };
 
 export type AuditWriterResult =
-  | { status: "settled"; deleted?: number; error?: string }
+  | { status: "settled"; deleted?: number; error?: string; unconfirmed?: true }
   | { status: "retry" };

@@ -44,7 +44,7 @@ Shell command to run.
 </ParamField>
 
 <ParamField path="workdir" type="string" default="cwd">
-Working directory. Relative paths start at the session's default directory. `~` is not expanded.
+Working directory. Relative paths start at the session's default directory. `~` is not expanded. If the default directory was deleted, set an absolute path to an existing directory.
 </ParamField>
 
 <ParamField path="env" type="object">

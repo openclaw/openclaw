@@ -51,6 +51,7 @@ import { setSessionToolResultSpill } from "../../sessions/session-tool-result-pr
 import type { SpillOwner } from "../../sessions/tools/private-temp-file.js";
 import { invalidateComputerFrameIfMissing } from "../../tools/computer-tool-shared.js";
 import { resolveAttemptWorkspaceSandbox } from "../../workspace-sandbox.js";
+import { appendRecreatedNotice } from "../../worktrees/recreated-notice.js";
 import { isCacheTtlEligibleProvider, readLastCacheTtlTimestamp } from "../cache-ttl.js";
 import { log } from "../logger.js";
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
@@ -63,7 +64,7 @@ import {
   pruneExpiredCacheTtlToolResults,
   resolveCacheTtlPruningSettings,
 } from "../tool-result-truncation.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "../utils.js";
+import { prepareEmbeddedThinking } from "../utils.js";
 import { publishEmbeddedRequestContext } from "./attempt-context-accounting.js";
 import { buildLoopPromptCacheInfo } from "./attempt-context-engine-helpers.js";
 import { resolveModelPromptText } from "./attempt-llm-boundary.js";
@@ -88,11 +89,10 @@ type PreparedProviderRuntimePluginHandle = ProviderRuntimePluginHandle & {
 
 export type EmbeddedAttemptSetup = Awaited<ReturnType<typeof prepareEmbeddedAttemptSetup>>;
 
-export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptParams) {
+export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptInternalParams) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.initialize");
-  const providerThinkingLevel = mapThinkingLevelForProvider(params.thinkLevel, params.model);
-  const agentCoreThinkingLevel = mapThinkingLevel(providerThinkingLevel);
-  const proactiveSubagentOrchestration = params.thinkLevel === "ultra";
+  const thinking =
+    params.preparedThinking ?? prepareEmbeddedThinking(params.thinkLevel, params.model);
   ensureGlobalUndiciEnvProxyDispatcher();
   ensureGlobalUndiciDispatcherStreamTimeouts({
     timeoutMs: Math.max(params.timeoutMs, DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
@@ -174,6 +174,7 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
     }
     throw error;
   });
+  params.runtimeContextFragments = appendRecreatedNotice(params, workspace.workspaceNotice);
   phases.mark("attempt.setup.finalize");
   const { effectiveWorkspace } = workspace;
 
@@ -212,7 +213,7 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
   prepStages.mark("workspace-sandbox");
 
   return {
-    agentCoreThinkingLevel,
+    ...thinking,
     ...workspace,
     emitCorePluginToolStageSummary,
     emitPrepStageSummary,
@@ -222,8 +223,6 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
     recordPrepWait: (name: string, startedAt: number) => {
       prepWaits.set(name, Math.max(0, Date.now() - startedAt));
     },
-    proactiveSubagentOrchestration,
-    providerThinkingLevel,
   };
 }
 
@@ -355,7 +354,7 @@ export function installEmbeddedAttemptContextGuards(input: {
           }
         : {}),
       getPrePromptMessageCount: input.getPrePromptMessageCount,
-      retryAdmission: attempt.resumeAfterEngineCompaction
+      retryAdmission: attempt.preserveActiveTurn
         ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()
         : undefined,
       getCurrentUserIdempotencyKey: () =>

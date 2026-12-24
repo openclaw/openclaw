@@ -72,6 +72,24 @@ describe("setup activation credentials and configuration", () => {
     expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
   });
 
+  it("keeps a new key on the selected agent when there is no default agent", async () => {
+    const setup = await fixture({ authMethod: "api_key", addProviderDuringLogin: true });
+    assert(setup.config.agents);
+    setup.config.agents.ownership = "explicit";
+    setup.config.agents.entries = { ops: {}, research: { model: modelRef } };
+    await writeConfig(setup, setup.config);
+    const result = await setup.activate("api-key", true, {
+      agentId: "research",
+      apiKey: credential.key,
+    });
+    expect(result).toMatchObject({ ok: true });
+    const saved = (await readSnapshot()).sourceConfig;
+    const profile = setup.readProfile(resolveAgentDir(saved, "research"));
+    assert(profile);
+    expect(saved.agents?.entries?.research?.model).toBe(`${modelRef}@${profile[0]}`);
+    expect(saved.models?.providers?.openai?.apiKey).toBeUndefined();
+  });
+
   it("restores a first config write when its activation is not applied", async () => {
     const setup = await fixture({ authMethod: "api_key" });
     delete setup.config.meta;

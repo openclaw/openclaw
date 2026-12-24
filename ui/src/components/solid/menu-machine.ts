@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import { createEffect, createMemo, createSignal, lazyModule, onSettled } from "solid-js";
 import {
   isStaleChunkImportError,
   retryControlUiImport,
@@ -15,6 +15,8 @@ import {
 } from "./menu-form-controls.ts";
 import type { MenuKeySource, PendingMenuHover, PendingMenuIntent } from "./menu-navigation.ts";
 import type { MenuNavigationOptions, MenuRuntime } from "./menu-runtime.ts";
+
+export const menuNavigation = lazyModule(() => import("./menu-navigation.ts"));
 
 export type { MenuNavigationOptions } from "./menu-runtime.ts";
 
@@ -116,7 +118,7 @@ export function useMenuMachine(
     setError(undefined);
     try {
       const { createMenuRuntime, adoptNativeMenuInput, replayMenuIntents } =
-        await retryControlUiImport(() => import("./menu-navigation.ts"));
+        await retryControlUiImport(menuNavigation);
       if (!mounted) {
         return;
       }

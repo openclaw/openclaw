@@ -422,12 +422,16 @@ async function deleteGatewaySessionInScope(
       published = true;
       onDeleted?.(response);
       if (deletion.deleted) {
-        emitSessionsChanged(context, {
-          sessionKey: target.canonicalKey,
-          sessionId: deletion.deletedSessionId,
-          agentId: target.agentId,
-          reason: "delete",
-        });
+        emitSessionsChanged(
+          context,
+          {
+            sessionKey: target.canonicalKey,
+            sessionId: deletion.deletedSessionId,
+            agentId: target.agentId,
+            reason: "delete",
+          },
+          { rowAlreadyPublished: true },
+        );
         emitSessionsChanged(context, { reason: "delete" }, { preparedPublication: true });
       }
       return response;

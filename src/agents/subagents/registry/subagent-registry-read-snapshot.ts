@@ -205,11 +205,6 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
       preparedPayloads.set(runId, entry);
     }
   }
-  for (const runId of evicted.keys()) {
-    if (isSubagentRunPayloadEvicted(preparedPayloads.get(runId)!)) {
-      throw new Error("Retained subagent payload is unavailable");
-    }
-  }
   const missingAtPreparation = new Set(
     [...selectedRunIds].filter((runId) => !preparedPayloads.has(runId) && !inMemoryRuns.has(runId)),
   );
@@ -268,6 +263,10 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
             return false;
           }
           const entry = full.get(runId);
+          const evictedEntry = evicted.get(runId);
+          if (entry && entry === evictedEntry) {
+            throw new Error("Retained subagent payload is unavailable");
+          }
           return entry ? isSubagentRunPayloadEvicted(entry) : !missingAtPreparation.has(runId);
         })
       ) {

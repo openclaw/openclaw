@@ -27,6 +27,10 @@ Open **Plugins** in the Control UI, or `/plugins` under the configured base path
 | `/settings/plugins`                                    | The searchable installed inventory. Its **Advanced** tab has the global loading policy, allow and deny lists, load paths, and capability slots |
 | `/settings/plugins/<plugin-id>`                        | One plugin's configuration, effective access, and **Lifecycle** actions (source, version, **Reload**, uninstall)                               |
 
+The filter button beside the settings gear narrows the catalog. Choose one or more capabilities to show plugins that have all of them, or **Official only** for official plugins. The button shows how many filters are active, and **Clear filters** removes them. Featured and Trending are separate shelves, so choosing one turns **Official only** off.
+
+Filters are part of the address, so you can link to them. Use `/plugins?category=web&capabilities=web-fetch` to find web plugins that can fetch pages. Separate capabilities with commas to require all of them, and add `intent=official` for official plugins only. Unknown capabilities are ignored. Results normally continue as you scroll. When a scan pauses with more pages available, choose **Show more** to resume. If the first page times out before returning a cursor, choose **Try again**. If results are incomplete, retry a failed capability check or remove a filter the registry doesn’t support. A card notes when only the published release, not your installed copy, is verified to match.
+
 **Installed plugins** shows up to 12 plugins, starting with those that are enabled or
 need attention. Choose **Show all** for the rest.
 
@@ -175,6 +179,15 @@ directory is not copied or overwritten.
 If a new plugin needs configuration, OpenClaw installs it disabled. Set
 `plugins.entries.<id>.config`, then run `openclaw plugins enable <id>`. If an existing config
 entry is invalid, the install fails without rewriting it.
+
+A plugin that is ready to use becomes the default for the tools it serves when you install it
+from the Control UI, or with `openclaw plugins install` while the Gateway is running: web
+search, the `web_fetch` fallback, image, video, and music generation, and text-to-speech. The
+install result names what it replaced and how to switch back, or why a default was left
+alone. For these installs outside chat, a default that several agents share changes only if
+the provider is ready for all of them; an install from a chat card checks only that
+conversation's agent. The `/plugins install` chat command and installs made while the Gateway
+is stopped leave defaults unchanged.
 
 A package can contain several plugins. It is installed once, each ready child is enabled, and
 children you disabled stay disabled. Control each child through `plugins.entries.<child-id>`,

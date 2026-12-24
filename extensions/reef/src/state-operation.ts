@@ -54,6 +54,7 @@ export function requestReefReview(
   store: number,
   maxEntries: number,
   review: ReviewRequest,
+  recipient?: ReefReviewRecord["recipient"],
 ): ReviewApproval | undefined {
   const key = review.approvalDigest;
   const current = parseReefReviewRecord(tx.lookup(store, key));
@@ -66,7 +67,7 @@ export function requestReefReview(
   if (evicted !== undefined) {
     tx.delete(store, evicted);
   }
-  tx.set(store, key, { review });
+  tx.set(store, key, recipient ? { review, recipient } : { review });
   return undefined;
 }
 

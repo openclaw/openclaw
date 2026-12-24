@@ -40,6 +40,7 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   "forceDirectMessageTool" | "toolsEnabled" | "isRawModelRun"
 > & {
   abortSignal?: AbortSignal;
+  subagentResultSource?: Parameters<typeof createCodeModeTools>[0]["subagentResultSource"];
   executeTool?: ToolSearchCatalogToolExecutor;
   presentation?: AgentToolSurfacePresentation;
   forceMessageTool?: boolean;
@@ -70,6 +71,8 @@ type PreparedPlan = Pick<
         typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan
       >["toolSearchProfileDefaults"]
     | undefined;
+  agentScope?: Pick<AgentToolSurfacePlanParams, "agentId" | "config">;
+  toolSearchEnabledOverride?: boolean;
   exactGrantDisabledControls?: boolean;
 };
 
@@ -112,11 +115,12 @@ export function createPreparedAgentHarnessToolSurfaceRuntime(
 }
 
 export function createAgentHarnessToolSurfaceRuntimeFromPlan(
-  params: AgentHarnessToolSurfaceRuntimeParams,
+  input: AgentHarnessToolSurfaceRuntimeParams,
   plan: PreparedPlan,
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority,
   resolvePreserveToolNames?: (runtimeToolAllowlist: string[] | undefined) => string[],
 ) {
+  const params = plan.agentScope ? { ...input, ...plan.agentScope } : input;
   const presentation = params.presentation;
   if (params.supportsDeferredToolCalls === false && plan.toolSearchConfig.mode === "directory") {
     plan.toolSearchConfig = boundPreparedToolSearchConfig({
