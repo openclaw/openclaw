@@ -188,18 +188,16 @@ export async function hydrateChatHistory(
     currentTurn?.sessionId === recovered?.turn?.sessionId
       ? currentTurn
       : (recovered?.turn ?? currentTurn);
-  const cursorRead = readChatHistoryCursor(state) !== undefined;
-  const captureRun = () =>
-    captureChatHistoryRun(state, isCurrent) ??
-    (cursorRead &&
+  const settled = () =>
     turn &&
-    isCurrent() &&
     !state.chatRunId &&
     state.currentSessionId === turn.sessionId &&
     readRuns()[turn.runId]?.status === "completed" &&
-    hasCompletedReply(state.chatMessages, turn.runId)
-      ? turn
-      : undefined);
+    hasCompletedReply(state.chatMessages, turn.runId);
+  const cursorRead = readChatHistoryCursor(state) !== undefined;
+  const captureRun = () =>
+    captureChatHistoryRun(state, isCurrent) ??
+    (cursorRead && turn && isCurrent() && settled() ? turn : undefined);
   const originalLeaf = state.chatDisplayedLeafEntryId;
   const originalCursor = state.chatHistoryCursor;
   let recovery: ChatHistoryRecovery | undefined;
@@ -783,12 +781,6 @@ export async function hydrateChatHistory(
     }
     const timedOutTurn =
       err instanceof GatewayProtocolRequestTimeoutError && err.method === method ? turn : undefined;
-    const settled = () =>
-      timedOutTurn &&
-      !state.chatRunId &&
-      state.currentSessionId === timedOutTurn.sessionId &&
-      readRuns()[timedOutTurn.runId]?.status === "completed" &&
-      hasCompletedReply(state.chatMessages, timedOutTurn.runId);
     if (
       timedOutTurn &&
       (!isCurrent() ||
