@@ -128,9 +128,10 @@ setupRunAttemptTestHooks();
 it.each([
   { turn: "policy-restricted", listed: true, deferred: true },
   { turn: "policy-restricted", listed: false, deferred: false },
+  { turn: "collector", listed: true, deferred: true },
 ])(
   "keeps tools callable with same-connection discovery ($turn, listed: $listed)",
-  async ({ listed, deferred }) => {
+  async ({ turn, listed, deferred }) => {
     const params = createTestParams();
     const harness = createStartedThreadHarness(async (method) => {
       if (method === "model/list") {
@@ -142,9 +143,13 @@ it.each([
       return undefined;
     });
     const tool = createRuntimeDynamicTool("lookup_record");
-    const { run } = await startTool(tool, {
+    const catalog = Array.from({ length: 1260 }, (_, index) =>
+      createRuntimeDynamicTool(`svc${index % 3}__operation_with_a_long_name_${index}`),
+    );
+    const { run } = await startTool(turn === "collector" ? [tool, ...catalog] : tool, {
       harness,
       pluginHarnessToolPolicyRestricted: true,
+      swarmCollector: turn === "collector",
       clock: true,
     });
     await run.waitForTurnAccepted();
@@ -152,7 +157,7 @@ it.each([
       ?.params as CodexThreadStartParams;
     const tools = flattenCodexDynamicToolFunctions(start.dynamicTools ?? []);
     const catalogTools = tools.filter(({ name }) => /^svc\d__|^lookup_record$/u.test(name));
-    expect(catalogTools).toHaveLength(1);
+    expect(catalogTools).toHaveLength(turn === "collector" ? 1261 : 1);
     expect(catalogTools.every(({ deferLoading }) => deferLoading === true)).toBe(deferred);
     const result = await harness.handleServerRequest({
       id: "discovered-call",
