@@ -27,6 +27,8 @@ export type SessionTranscriptUsageSnapshot = {
   totalTokens?: number;
   totalTokensFresh?: boolean;
   costUsd?: number;
+  /** Some usage has no known price, so no total is reported. */
+  costPartial?: true;
 };
 
 type TranscriptUsageSource = "sqlite" | "artifact";
@@ -43,7 +45,10 @@ function extractTranscriptUsageSnapshot(
     return null;
   }
   const usageRaw = isRecord(record.usage)
-    ? (record.usage as UsageLike & { cost?: { total?: unknown }; costUsd?: unknown })
+    ? (record.usage as UsageLike & {
+        cost?: { total?: unknown; status?: unknown };
+        costUsd?: unknown;
+      })
     : undefined;
   const usage = normalizeUsage(usageRaw);
   const normalizedUsage = usage ?? {};
@@ -64,6 +69,8 @@ function extractTranscriptUsageSnapshot(
         : typeof usageRaw?.cost?.total === "number" && Number.isFinite(usageRaw.cost.total)
           ? usageRaw.cost.total
           : usageRaw?.costUsd;
+  const costPartial =
+    usageRaw?.cost?.status === "partial" || usageRaw?.cost?.status === "unavailable";
   const hasMeaningfulUsage =
     hasNonzeroUsage(usage) ||
     typeof totalTokens === "number" ||
@@ -96,7 +103,11 @@ function extractTranscriptUsageSnapshot(
         ? { contextUsage: normalizedUsage.contextUsage }
         : {}),
     ...(typeof totalTokens === "number" ? { totalTokens, totalTokensFresh: true } : {}),
-    ...(typeof costUsd === "number" && Number.isFinite(costUsd) ? { costUsd } : {}),
+    ...(costPartial
+      ? { costPartial }
+      : typeof costUsd === "number" && Number.isFinite(costUsd)
+        ? { costUsd }
+        : {}),
   };
 }
 
@@ -166,6 +177,9 @@ export function createSessionTranscriptUsageAccumulator(source: TranscriptUsageS
     if (aggregate.usageReport?.state !== "unavailable" && snapshot.usageReport) {
       aggregate.usageReport = snapshot.usageReport;
     }
+    if (snapshot.costPartial) {
+      aggregate.costPartial = true;
+    }
     if (snapshot.modelProvider) {
       aggregate.modelProvider = snapshot.modelProvider;
     }
@@ -200,6 +214,9 @@ export function createSessionTranscriptUsageAccumulator(source: TranscriptUsageS
       if (typeof value === "number") {
         aggregate[field] = value;
       }
+    }
+    if (aggregate.costPartial) {
+      delete aggregate.costUsd;
     }
     if (
       source === "artifact" &&
