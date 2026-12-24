@@ -7,7 +7,9 @@ import {
   createPrivateSqliteDirectory,
   resolvePrivateSqliteSnapshotStagingRoot,
 } from "../infra/sqlite-private-directory.js";
+import { withOpenClawAgentDatabaseAsync } from "../state/openclaw-agent-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { trajectoryLogPath } from "../trajectory/runtime-log.js";
 import { createLocalSqliteSnapshotProvider } from "./local-repository.js";
 import { createGenericSnapshot, withDatabase } from "./local-repository.test-support.js";
@@ -17,6 +19,14 @@ const MAX_PATH = 260;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const privateTempRoot =
   process.platform === "win32" ? resolvePrivateSqliteSnapshotStagingRoot() : undefined;
+
+const agentStates: Awaited<ReturnType<typeof createOpenClawTestState>>[] = [];
+
+afterEach(async () => {
+  for (const state of agentStates.splice(0)) {
+    await state.cleanup();
+  }
+});
 
 async function fixture(sql = "") {
   const tempDir = tempDirs.make("openclaw-snapshot-windows-", privateTempRoot);
@@ -31,6 +41,27 @@ async function fixture(sql = "") {
 }
 const stagingPath = (root: string, prefix: string) =>
   path.join(root, `${prefix}${"0".repeat(36)}`, SNAPSHOT_SQLITE_FILENAME);
+
+async function createAgentFixture() {
+  const state = await createOpenClawTestState({ layout: "state-only", scenario: "minimal" });
+  agentStates.push(state);
+  const privateRootPath = path.join(state.root, "agent-private");
+  await createPrivateSqliteDirectory(privateRootPath);
+  const sourcePath = path.join(privateRootPath, "openclaw-agent.sqlite");
+  await withOpenClawAgentDatabaseAsync({ agentId: "main", path: sourcePath }, (database) => {
+    database.db
+      .prepare(
+        "INSERT INTO session_nodes (session_key, current_session_id, updated_at, entry_json, archived_at) VALUES (?, ?, 1, ?, NULL)",
+      )
+      .run("agent:main:windows-long-trajectory", "windows-long-trajectory", "{}");
+    database.db
+      .prepare(
+        "INSERT INTO session_windows (session_id, session_key, created_at, updated_at) VALUES (?, ?, 1, 1)",
+      )
+      .run("windows-long-trajectory", "agent:main:windows-long-trajectory");
+  });
+  return { privateRootPath, sourcePath };
+}
 
 describe.runIf(process.platform === "win32")("local SQLite snapshot repository on Windows", () => {
   it("uses Desktop ACL modules when an inherited Core-only module shadows them", async () => {
@@ -90,31 +121,14 @@ describe.runIf(process.platform === "win32")("local SQLite snapshot repository o
   });
 
   it("stages a trajectory log from a repository path beyond MAX_PATH", async () => {
-    const { privateRootPath } = await fixture();
-    const sourcePath = path.join(privateRootPath, "source.sqlite");
+    const { privateRootPath, sourcePath } = await createAgentFixture();
     const sessionId = "windows-long-trajectory";
-    const event = { type: "session.ended", sessionId, payload: "x".repeat(120) };
-    withDatabase(sourcePath, (source) => {
-      source.exec(
-        "CREATE TABLE session_windows (session_id TEXT PRIMARY KEY, session_key TEXT NOT NULL);",
-      );
-      source
-        .prepare("INSERT INTO session_windows (session_id, session_key) VALUES (?, ?)")
-        .run(sessionId, `agent:main:${sessionId}`);
-      source.exec(
-        `CREATE TABLE trajectory_runtime_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, run_id TEXT, event_json TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (session_id, seq));`,
-      );
-      source
-        .prepare(
-          "INSERT INTO trajectory_runtime_events (session_id, seq, run_id, event_json, created_at) VALUES (?, ?, ?, ?, ?)",
-        )
-        .run(sessionId, 0, "run-1", JSON.stringify(event), 1);
-    });
+    const logOnly = { type: "session.ended", sessionId, payload: `log-only-${"x".repeat(120)}` };
     const logPath = trajectoryLogPath(sourcePath, sessionId);
     await fs.mkdir(path.dirname(logPath), { recursive: true });
     await fs.writeFile(
       logPath,
-      `${JSON.stringify({ sessionId })}\n${JSON.stringify({ seq: 0, runId: "run-1", at: 1, observed: 1, bytes: 1 })}\t${JSON.stringify(event)}\n`,
+      `${JSON.stringify({ sessionId })}\n${JSON.stringify({ seq: 0, runId: "run-1", at: 1, observed: 1, bytes: 1 })}\t${JSON.stringify(logOnly)}\n`,
     );
 
     const repositoryPath = path.join(privateRootPath, ...Array(8).fill("long-snapshot-repository"));
@@ -123,7 +137,10 @@ describe.runIf(process.platform === "win32")("local SQLite snapshot repository o
       MAX_PATH,
     );
     const provider = createLocalSqliteSnapshotProvider({ repositoryPath });
-    const snapshot = await createGenericSnapshot(provider, sourcePath, "windows-long-trajectory");
+    const snapshot = await provider.create({
+      path: sourcePath,
+      identity: { role: "agent", agentId: "main" },
+    });
     await expect(provider.verify(snapshot.ref)).resolves.toMatchObject({ ok: true });
 
     const restoredPath = path.join(privateRootPath, "restored.sqlite");
@@ -131,11 +148,10 @@ describe.runIf(process.platform === "win32")("local SQLite snapshot repository o
     const restored = withDatabase(restoredPath, (database) =>
       database
         .prepare("SELECT event_json FROM trajectory_runtime_events WHERE session_id = ?")
-        .get(sessionId),
+        .all(sessionId),
     );
-    expect(JSON.parse(String((restored as { event_json?: string }).event_json))).toMatchObject({
-      type: "session.ended",
-      sessionId,
-    });
+    expect(
+      restored.map((row) => JSON.parse(String((row as { event_json?: string }).event_json))),
+    ).toContainEqual(expect.objectContaining({ type: "session.ended", sessionId }));
   });
 });
