@@ -83,10 +83,10 @@ export function openClawIdMenuIdentity(status: OpenClawIdStatusResult) {
       : null;
   }
   if (account) {
-    const unlinkedV2 = status.protocol?.active === null && status.protocol.offered === "v2";
+    const beforeV2 = status.protocol?.active !== "v2" && status.protocol?.offered === "v2";
     const local = identity?.kind === "local" ? identity : null;
-    const email = unlinkedV2 ? account.email : local?.accountEmail;
-    const name = unlinkedV2 ? account.name : local?.accountName;
+    const email = beforeV2 ? account.email : local?.accountEmail;
+    const name = beforeV2 ? account.name : local?.accountName;
     return {
       name: name || email || t("openclawId.accountFallback"),
       detail: email ? `${email} · ${t("openclawId.localOperator")}` : t("openclawId.localOperator"),

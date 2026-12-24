@@ -50,7 +50,7 @@ describe("verified account profile RPC boundary", () => {
     [false, "fails"],
     [false, "ready"],
   ])(
-    "records only the verified profile (invalid nonce=%s, setup=%s)",
+    "records only a verified profile, and none while setup is ready (invalid nonce=%s, setup=%s)",
     async (invalidNonce, setup) => {
       issuer.invalidNonce = invalidNonce;
       const claw = await linkedClaw();
@@ -102,7 +102,7 @@ describe("verified account profile RPC boundary", () => {
         });
         expect(complete.mock.calls[0]![0]).toBe(!invalidNonce);
         expect((await claw.store.read())?.owner_profile).toEqual(
-          invalidNonce
+          invalidNonce || setup === "ready"
             ? undefined
             : {
                 sub: "acct-owner",
