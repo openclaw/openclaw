@@ -25,6 +25,7 @@ it("reconciles persisted voice while preserving the live tail", async () => {
   const props = createChatProps({
     transcript,
     paneId: "talk-reconciliation",
+    chatBubbleMode: true,
     assistantName: "Assistant",
     realtimeTalkActive: true,
     messages: [],
@@ -48,6 +49,12 @@ it("reconciles persisted voice while preserving the live tail", async () => {
   });
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelectorAll(".agent-chat__voice-turn").length).toBe(3);
+  const firstCorners = () => [
+    getComputedStyle(fixture!.querySelector(".chat-group.user .chat-bubble")!).borderTopRightRadius,
+    getComputedStyle(fixture!.querySelector(".chat-group.assistant .chat-bubble")!)
+      .borderTopLeftRadius,
+  ];
+  const liveCorners = firstCorners();
   props.messages = [
     {
       role: "user",
@@ -64,6 +71,8 @@ it("reconciles persisted voice while preserving the live tail", async () => {
   transcript.scrollToEnd();
   await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(2);
   expect(fixture.querySelectorAll(".agent-chat__voice-turn")).toHaveLength(1);
+  expect(firstCorners()).toEqual(["4px", "4px"]);
+  expect(liveCorners).toEqual(firstCorners());
   const renderedMessages = [...fixture.querySelectorAll(".chat-text")]
     .map((element) => element.textContent)
     .join("\n");
