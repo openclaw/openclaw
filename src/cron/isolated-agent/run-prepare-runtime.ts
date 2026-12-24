@@ -159,6 +159,7 @@ export async function resolveCronAuthSelection(params: {
   modelId: string;
   agentRuntime: string;
   configuredProfileId?: string;
+  savedSubscriptionProfileId?: string;
   agentDir: string;
   cronSession: MutableCronSession;
   sessionKey: string;
@@ -175,6 +176,7 @@ export async function resolveCronAuthSelection(params: {
     provider: params.provider,
     modelId: params.modelId,
     ...(params.configuredProfileId ? { configuredProfileId: params.configuredProfileId } : {}),
+    savedSubscriptionProfileId: params.savedSubscriptionProfileId,
     nativeAuthProfileIds,
     agentDir: params.agentDir,
     sessionEntry: params.cronSession.sessionEntry,

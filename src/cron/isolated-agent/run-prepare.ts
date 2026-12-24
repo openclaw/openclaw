@@ -33,6 +33,7 @@ import { cronExecutionActor } from "../human-owner.js";
 import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
+  resolveCronSavedSubscriptionId,
 } from "../inference-binding.js";
 import { transferredCronAuthContext } from "../owner-transfer-account.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
@@ -600,12 +601,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           resolvedModelSelection.modelSource === "payload" ? selectedProfileId : undefined;
         const legacyProfileId = jobProfileId
           ? undefined
-          : resolveCronLegacyPinnedProfileId(input.job, provider, {
-              cfg: admittedConfig,
-              agentId,
-              modelId: model,
-              configuredProfileId: selectedProfileId,
-            });
+          : resolveCronLegacyPinnedProfileId(input.job, provider);
         const selectAuth = (configuredProfileId: string | undefined) =>
           resolveCronAuthSelection({
             agentId,
@@ -613,6 +609,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             provider,
             modelId: model,
             agentRuntime: effectiveAgentRuntime,
+            savedSubscriptionProfileId: resolveCronSavedSubscriptionId(input.job, provider),
             ...(configuredProfileId ? { configuredProfileId } : {}),
             agentDir,
             cronSession,

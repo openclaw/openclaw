@@ -98,7 +98,7 @@ If a job needs fresh authorization, `openclaw automations status` shows a `reaut
 
 ### Inference account continuity
 
-Scheduled runs follow chat account order and fallbacks. Older jobs keep their saved ChatGPT account unless you choose another. Removing it restores normal selection, which may use a paid API key.
+Scheduled runs follow chat account order and fallbacks. Older jobs keep their saved ChatGPT sign-in if the model supports it and you haven't chosen another account. Removing it restores normal selection, which may use a paid API key.
 
 Main-session events use the session model. Tool and delivery accounts are separate.
 
