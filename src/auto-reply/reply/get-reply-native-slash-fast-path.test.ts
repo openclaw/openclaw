@@ -193,6 +193,7 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
   it.each([
     ["/queue collect please help", 'Unexpected argument "please" for /queue.'],
     ["/exec host=node please", 'Unexpected argument "please" for /exec.'],
+    ["/model fable --ſession", 'Unexpected argument "--ſession" for /model.'],
     ["/model openai/gpt-5.5 -slow", 'Unexpected argument "-slow" for /model.'],
   ])("rejects trailing prose instead of dropping native command %s", async (command, expected) => {
     const { result } = await resolveNativeDirectiveCommand(command);

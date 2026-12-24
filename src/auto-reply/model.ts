@@ -16,14 +16,12 @@ const MODEL_RUNTIME_VALUE_PATTERN = String.raw`[A-Za-z0-9_.:-]+`;
 const MODEL_SCOPE_OPTION_PATTERN = String.raw`(?:--session|-s|--agent|-a|--global|-g)(?=$|\s)`;
 const MODEL_OPTION_PATTERN = String.raw`(?:(?:${MODEL_SCOPE_OPTION_PATTERN}|--runtime)(?=$|\s)|runtime=|harness=)`;
 const MODEL_RUNTIME_OPTION_PATTERN = String.raw`(?:--runtime|runtime=|harness=)\s*((?!${MODEL_OPTION_PATTERN})${MODEL_RUNTIME_VALUE_PATTERN})`;
-const MODEL_TRAILING_OPTIONS_PATTERN = String.raw`(?:(?:\s+(?:--runtime|runtime=|harness=)\s*((?!${MODEL_OPTION_PATTERN})${MODEL_RUNTIME_VALUE_PATTERN}))(\s+${MODEL_SCOPE_OPTION_PATTERN})?|(\s+${MODEL_SCOPE_OPTION_PATTERN})(?:\s+(?:--runtime|runtime=|harness=)\s*((?!${MODEL_OPTION_PATTERN})${MODEL_RUNTIME_VALUE_PATTERN}))?)?`;
-const MODEL_OPTIONS_ONLY_DIRECTIVE_PATTERN = new RegExp(
-  String.raw`(?<!\S)\/model(?=$|\s|:)\s*:?\s*(?:${MODEL_RUNTIME_OPTION_PATTERN}(\s+${MODEL_SCOPE_OPTION_PATTERN})?|(${MODEL_SCOPE_OPTION_PATTERN})(?:\s+${MODEL_RUNTIME_OPTION_PATTERN})?)`,
+const MODEL_DIRECTIVE_PATTERN = /(?<!\S)\/model(?=$|\s|:)(?:\s*:)?/i;
+const MODEL_OPTION_START = new RegExp(String.raw`^\s*${MODEL_OPTION_PATTERN}`, "i");
+const MODEL_REFERENCE = new RegExp(String.raw`^\s*(${MODEL_REF_PATTERN})`, "u");
+const MODEL_OPTIONS = new RegExp(
+  String.raw`^\s*(?:${MODEL_RUNTIME_OPTION_PATTERN}(\s+${MODEL_SCOPE_OPTION_PATTERN})?|(${MODEL_SCOPE_OPTION_PATTERN})(?:\s+${MODEL_RUNTIME_OPTION_PATTERN})?)`,
   "i",
-);
-const MODEL_DIRECTIVE_PATTERN = new RegExp(
-  String.raw`(?<!\S)\/model(?=$|\s|:)(?:\s*:)?(?:\s*((?!${MODEL_OPTION_PATTERN})${MODEL_REF_PATTERN}))?${MODEL_TRAILING_OPTIONS_PATTERN}`,
-  "iu",
 );
 
 const MODEL_SCOPE_OPTIONS = new Map<string, ModelSelectionScope>([
@@ -60,8 +58,28 @@ export function extractModelDirective(
     return { cleaned: "", scopeConflict: false, hasDirective: false };
   }
 
-  const modelDirectiveMatch = MODEL_DIRECTIVE_PATTERN.exec(body);
-  const modelReference = modelDirectiveMatch?.[1];
+  const modelMatch = MODEL_DIRECTIVE_PATTERN.exec(body);
+  const aliases = normalizeStringEntries(options?.aliases);
+  const match =
+    modelMatch ??
+    (aliases.length
+      ? new RegExp(
+          String.raw`(?<!\S)\/(${aliases.map(escapeRegExp).join("|")})(?=$|\s|:)(?:\s*:)?`,
+          "i",
+        ).exec(body)
+      : null);
+  if (!match) {
+    return { cleaned: body, scopeConflict: false, hasDirective: false };
+  }
+  let end = match.index + match[0].length;
+  const rest = body.slice(end);
+  const reference =
+    modelMatch && !MODEL_OPTION_START.test(rest) ? MODEL_REFERENCE.exec(rest) : null;
+  const modelReference = reference?.[1];
+  end += reference?.[0].length ?? 0;
+  const tail = body.slice(end);
+  const flags = (modelMatch && !reference) || /^\s/.test(tail) ? MODEL_OPTIONS.exec(tail) : null;
+  end += flags?.[0].length ?? 0;
   const quotedModel = modelReference?.startsWith('"')
     ? QUOTED_MODEL_PREFIX_RE.exec(modelReference)?.[0]
     : undefined;
@@ -71,43 +89,15 @@ export function extractModelDirective(
   if (
     (quotedModel !== undefined && !QUOTED_ATOM_RE.test(quotedModel)) ||
     (quotedProfile !== undefined && !QUOTED_ATOM_RE.test(quotedProfile)) ||
-    (modelDirectiveMatch?.index !== undefined &&
+    (modelMatch &&
       (!modelReference || modelReference.endsWith("@")) &&
-      body
-        .slice(modelDirectiveMatch.index + modelDirectiveMatch[0].length)
-        .trimStart()
-        .startsWith('"'))
+      body.slice(end).trimStart().startsWith('"'))
   ) {
     return { cleaned: body, scopeConflict: false, hasDirective: false };
   }
-  const modelOptionsOnlyMatch =
-    quotedProfile === undefined ? MODEL_OPTIONS_ONLY_DIRECTIVE_PATTERN.exec(body) : null;
-  const modelMatch = modelOptionsOnlyMatch ?? modelDirectiveMatch;
-
-  const aliases = normalizeStringEntries(options?.aliases);
-  const aliasMatch =
-    modelMatch || aliases.length === 0
-      ? null
-      : new RegExp(
-          String.raw`(?<!\S)\/(${aliases.map(escapeRegExp).join("|")})(?=$|\s|:)(?:\s*:)?${MODEL_TRAILING_OPTIONS_PATTERN}`,
-          "i",
-        ).exec(body);
-
-  const match = modelMatch ?? aliasMatch;
-  const raw = modelOptionsOnlyMatch ? undefined : match?.[1]?.trim();
-  const rawRuntime = (
-    modelOptionsOnlyMatch
-      ? (modelOptionsOnlyMatch[1] ?? modelOptionsOnlyMatch[4])
-      : (match?.[2] ?? match?.[5])
-  )?.trim();
-  const scope = MODEL_SCOPE_OPTIONS.get(
-    (modelOptionsOnlyMatch
-      ? (modelOptionsOnlyMatch[2] ?? modelOptionsOnlyMatch[3])
-      : (match?.[3] ?? match?.[4])
-    )
-      ?.trim()
-      .toLowerCase() ?? "",
-  );
+  const raw = modelReference ?? match[1];
+  const rawRuntime = flags?.[1] ?? flags?.[4];
+  const scope = MODEL_SCOPE_OPTIONS.get((flags?.[2] ?? flags?.[3])?.trim().toLowerCase() ?? "");
 
   let rawModel = raw;
   let rawProfile: string | undefined;
@@ -125,12 +115,8 @@ export function extractModelDirective(
     rawProfile = split.profile;
   }
 
-  const cleaned = match
-    ? removeDirectiveSpan(body, match.index, match.index + match[0].length)
-    : body;
-  const scopeConflict = match
-    ? ADDITIONAL_MODEL_SCOPE_PATTERN.test(body.slice(match.index + match[0].length))
-    : false;
+  const cleaned = removeDirectiveSpan(body, match.index, end);
+  const scopeConflict = ADDITIONAL_MODEL_SCOPE_PATTERN.test(body.slice(end));
   if (
     modelMatch &&
     rawModel &&
@@ -149,8 +135,8 @@ export function extractModelDirective(
     return { cleaned: body, scopeConflict: false, hasDirective: false };
   }
 
-  if (match && options?.onRemove) {
-    removeDirectiveSpan(body, match.index, match.index + match[0].length, options.onRemove);
+  if (options?.onRemove) {
+    removeDirectiveSpan(body, match.index, end, options.onRemove);
   }
   return {
     cleaned,
@@ -159,7 +145,7 @@ export function extractModelDirective(
     rawRuntime,
     scope,
     scopeConflict,
-    hasDirective: Boolean(match),
-    ...(match ? { source: modelMatch ? ("model" as const) : ("alias" as const) } : {}),
+    hasDirective: true,
+    source: modelMatch ? "model" : "alias",
   };
 }

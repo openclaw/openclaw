@@ -28,6 +28,7 @@ async function resolveTextSlashDirective(
     native?: boolean;
     authorized?: boolean;
     admin?: boolean;
+    asMessage?: boolean;
   } = {},
 ) {
   const { native = false, authorized = true, admin = true } = options;
@@ -44,6 +45,9 @@ async function resolveTextSlashDirective(
     GatewayClientScopes: admin ? ["operator.admin"] : [],
     SessionKey: sessionKey,
   });
+  if (options.asMessage) {
+    ctx.CommandTurn = { kind: "normal", source: "message", authorized: false };
+  }
   const sessionEntry = { sessionId: "session-1", updatedAt: 1 };
   await replaceSessionEntry({ sessionKey, storePath }, sessionEntry);
   const read = () => loadExactSessionEntry({ sessionKey, storePath })?.entry;
@@ -68,6 +72,26 @@ async function resolveTextSlashDirective(
   );
   return { result, read, storedBefore };
 }
+
+it.each([
+  ["--ſession", false],
+  ["--ſession", true],
+  ["-ſ", false],
+  ["--runtime K", false],
+] as const)(
+  "rejects unconsumed model options before changing the session: %s, as message: %s",
+  async (arg, asMessage) => {
+    const { result, read, storedBefore } = await resolveTextSlashDirective(
+      `/model openai/gpt-5.5 ${arg}`,
+      { asMessage },
+    );
+    expect(result).toMatchObject({
+      kind: "reply",
+      reply: { text: `Unexpected argument "${arg.split(" ")[0]}" for /model.` },
+    });
+    expect(read()).toEqual(storedBefore);
+  },
+);
 
 const codeTask = "Please inspect this code:\n```python\nif True:\n    print('a  b')\n```";
 it("ignores mixed model information metadata without persisting it", async () => {

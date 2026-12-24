@@ -3,6 +3,9 @@ import { extractModelDirective } from "./model.js";
 
 describe("extractModelDirective", () => {
   it.each([
+    ["fable --ſession", "fable", undefined, "--ſession"],
+    ["数学 -ſ", "数学", undefined, "-ſ"],
+    ["模型 --runtime K", "模型", undefined, "--runtime K"],
     ["-s opus", undefined, undefined, "opus"],
     ['"openrouter/free"', "openrouter/free", undefined, ""],
     ["lab/模型２ --runtime codex", "lab/模型２", "codex", ""],
@@ -38,6 +41,15 @@ describe("extractModelDirective", () => {
       rawRuntime: "auto",
       scope: undefined,
       scopeConflict: false,
+      cleaned: "",
+    });
+  });
+
+  it("keeps ASCII options case-insensitive after a Unicode name", () => {
+    expect(extractModelDirective("/MODEL 数学 --SeSSion --RUNTIME codex")).toMatchObject({
+      rawModel: "数学",
+      scope: "session",
+      rawRuntime: "codex",
       cleaned: "",
     });
   });

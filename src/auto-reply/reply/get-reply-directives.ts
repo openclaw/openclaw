@@ -279,6 +279,16 @@ export async function resolveReplyDirectives(params: {
   const cleanStatus = (text: string, onRemove?: DirectiveRemoval) =>
     canInterpretMessageDirectives ? stripInlineStatus(text, onRemove).cleaned : text;
   let directives = parseDirectives(directiveCommandText);
+  // A text channel can deliver /model without a typed command. Preserve inline
+  // tasks, but route leftover options through the same check as native commands.
+  if (
+    canInterpretMessageDirectives &&
+    directives.hasModelDirective &&
+    !directives.command &&
+    /^\s*(?:--?\S|runtime=|harness=)/i.test(directives.cleaned)
+  ) {
+    directives.command = { name: "model", unconsumedArguments: directives.cleaned };
+  }
   const rawModel = directives.rawModelDirective?.trim();
   if (
     canInterpretMessageDirectives &&
