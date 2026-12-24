@@ -309,6 +309,19 @@ it("sorts without dropping the search or changing the selected project", async (
   }
 });
 
+it("marks a selected workspace even when its saved path uses different separators", async () => {
+  const fixture = createRepositoryFixture();
+  fixture.request.mockResolvedValue({ projects: [] });
+  prepareCatalog(fixture, true);
+  const workspace = "C:\\Work\\Console";
+  vi.spyOn(fixture.state, "workspacePath").mockReturnValue(workspace);
+  vi.spyOn(fixture.state, "folder", "get").mockReturnValue("c:/work/console/");
+  const view = mountCatalog(fixture, undefined, workspace);
+  await waitForSolid(() =>
+    expect(view.getByRole("button", { name: "Console" }).getAttribute("aria-pressed")).toBe("true"),
+  );
+});
+
 it("distinguishes same-root workspaces when only their path matches", async () => {
   const fixture = createRepositoryFixture();
   const projects = ["main", "work"].map((agentId) => ({

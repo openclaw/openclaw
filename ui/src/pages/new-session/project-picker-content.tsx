@@ -27,7 +27,12 @@ import { createIntersectionObserver } from "../../lib/reactive/observers.ts";
 import { SessionMenuItem } from "./cloud-target-view.tsx";
 import { findBrowsableDeviceFolderHost } from "./device-placement.ts";
 import type { BrowserProjectRegistration } from "./draft-place-browser.ts";
-import { isAbsolutePath, isKnownWorkspacePath, parentFolderDisplayName } from "./path.ts";
+import {
+  isAbsolutePath,
+  isKnownWorkspacePath,
+  parentFolderDisplayName,
+  sameAbsolutePath,
+} from "./path.ts";
 import { PickerNavigation, pickerOptionRef } from "./picker-navigation.ts";
 import { createPickerScrollRef, PickerSkeleton } from "./picker.tsx";
 import { PlaceBrowser } from "./place-browser.tsx";
@@ -192,7 +197,7 @@ export function ProjectPickerContent(props: ProjectChipProps) {
         "operator.write",
       );
     return {
-      folder,
+      selectedFolder: sameAbsolutePath(folder, workspace) ? workspace : folder,
       workspace,
       cloneInput,
       query,
@@ -545,7 +550,7 @@ export function ProjectPickerContent(props: ProjectChipProps) {
                             ? props.params.place.browser.remoteProject?.cloneUrl === row.url
                             : !props.params.place.freshWorkspace &&
                               !props.params.place.browser.projectId &&
-                              view().folder === row.folder,
+                              view().selectedFolder === row.folder,
                         title: row.kind === "repository" ? row.url : row.folder,
                         onSelect: () => {
                           const selected = recent();
