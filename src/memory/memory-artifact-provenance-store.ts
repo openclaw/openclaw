@@ -193,13 +193,47 @@ async function preserveMemoryArtifactResourceMappingQuarantine(
         : -1;
       const observationSequence = await allocateMemoryArtifactObservationSequence();
       // The V1 protection follows the resource; the historical write does not.
+      const historyPath = (record: MemoryArtifactProvenanceObservation) =>
+        record.historyPath !== undefined
+          ? record.historyPath
+          : previousHostRoot
+            ? path.join(previousHostRoot, current.relativePath)
+            : null;
+      const previous = current.pendingWrite?.previous;
+      const historyCreatedAt = current.historyCreatedAt ?? entry.createdAt;
+      // Recovery retires live authority, not the writes that memory forget must still find.
+      // Capture the original observations before filtering or assigning the new sequence.
+      if (entry.key === `${workspaceKey}:${sha256Hex(current.relativePath)}`) {
+        const historical = (record: MemoryArtifactProvenanceObservation) => ({
+          ...toPublicProvenance(record),
+          historyPath: historyPath(record),
+        });
+        await history.registerIfAbsent(
+          remappedHistoryKey(workspaceKey, current.relativePath, current.reservationId),
+          {
+            version: 1,
+            workspaceKey,
+            relativePath: current.relativePath,
+            reservationId: current.reservationId,
+            historyCreatedAt,
+            ...historical(current),
+            ...(current.ownProvenanceAbsent ? { ownProvenanceAbsent: true } : {}),
+            ...(current.inheritedQuarantines
+              ? { inheritedQuarantines: current.inheritedQuarantines.map(historical) }
+              : {}),
+            ...(current.pendingWrite && previous
+              ? {
+                  pendingWrite: {
+                    beforeHash: current.pendingWrite.beforeHash,
+                    previous: historical(previous),
+                  },
+                }
+              : {}),
+          },
+        );
+      }
       const pinned = (record: MemoryArtifactProvenanceObservation) => ({
-        historyPath:
-          record.historyPath !== undefined
-            ? record.historyPath
-            : previousHostRoot
-              ? path.join(previousHostRoot, current.relativePath)
-              : null,
+        historyPath: historyPath(record),
         observationSequence,
       });
       const ownCurrent =
@@ -208,7 +242,6 @@ async function preserveMemoryArtifactResourceMappingQuarantine(
       const inheritedQuarantines = current.inheritedQuarantines
         ?.filter((record) => isMemoryArtifactObservationCurrent(record, recoverySequence))
         .map((record) => Object.assign({}, record, pinned(record)));
-      const previous = current.pendingWrite?.previous;
       const {
         ownProvenanceAbsent: _absent,
         inheritedQuarantines: _inherited,
@@ -218,7 +251,7 @@ async function preserveMemoryArtifactResourceMappingQuarantine(
       const value: StoredMemoryArtifactProvenance = {
         ...base,
         ...pinned(base),
-        historyCreatedAt: base.historyCreatedAt ?? entry.createdAt,
+        historyCreatedAt,
         ...(!ownCurrent ? { ownProvenanceAbsent: true } : {}),
         ...(inheritedQuarantines?.length ? { inheritedQuarantines } : {}),
         ...(current.pendingWrite
@@ -232,14 +265,6 @@ async function preserveMemoryArtifactResourceMappingQuarantine(
             }
           : {}),
       };
-      // An absent destination can retire the live row before publish, including on failure.
-      // Keep old writes outside the authority and lifetime of the new mapping.
-      if (entry.key === `${workspaceKey}:${sha256Hex(current.relativePath)}`) {
-        await history.registerIfAbsent(
-          remappedHistoryKey(workspaceKey, current.relativePath, current.reservationId),
-          value,
-        );
-      }
       const result = await store.compareAndApply(entry.key, observation.comparison, {
         operation: "update",
         action: "set",

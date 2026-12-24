@@ -55,7 +55,9 @@ async function resolveAddress(params: CopyTarget): Promise<MemoryArtifactAddress
   } else {
     const resource = await prepareAgentWorkspaceMemoryResourceById(resourceId, workspaceDir);
     if (!resource) {
-      throw new WorkspaceAccessUnavailableError("Workspace memory resource changed");
+      throw new WorkspaceAccessUnavailableError(
+        "Workspace memory resource changed; start its workspace provider first",
+      );
     }
     hostRoot = resource.hostRoot;
   }

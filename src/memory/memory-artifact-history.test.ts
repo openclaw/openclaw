@@ -23,6 +23,7 @@ import {
 } from "./memory-artifact-history.js";
 import { remappedHistoryKey, resourceWorkspaceKey } from "./memory-artifact-identity.js";
 import { listMemoryArtifactProvenance } from "./memory-artifact-provenance-deprecated.js";
+import { readMemoryArtifactProvenanceObservation } from "./memory-artifact-provenance.js";
 
 afterEach(() => resetPluginStateStoreForTests());
 const store = (namespace: string) =>
@@ -586,6 +587,63 @@ it.each(["replace", "retire"] as const)(
     }),
 );
 
+it("keeps pre-recovery V1 observations as history only after a physical remap", () =>
+  withStateDirEnv("memory-history-recovery-", async ({ stateDir }) => {
+    const workspaceDir = path.join(stateDir, "workspace");
+    const hostRoot = path.join(workspaceDir, "memory", "old");
+    const id = randomUUID();
+    const resourceKey = resourceWorkspaceKey("", id);
+    const relativePath = "USER.md";
+    const previous = observation("previous");
+    const inherited = observation("inherited");
+    await store("workspace-resource-identities").register(resourceKey, {
+      version: 1,
+      id,
+      hostRoot,
+    });
+    await store(`workspace-resource-${resourceKey}`).register(key(resourceKey, relativePath), {
+      ...row(resourceKey, relativePath, "own"),
+      observationSequence: 3,
+      pendingWrite: {
+        beforeHash: previous.fileHash,
+        previous: { ...previous, observationSequence: 2 },
+      },
+      inheritedQuarantines: [{ ...inherited, observationSequence: 1 }],
+    });
+    const retained = (namespace: string) =>
+      createCorePluginStateKeyedStore<unknown>({
+        ownerId: "core:memory-artifact-provenance",
+        namespace,
+        retention: "retained",
+      });
+    const cutoff = { version: 1, sequence: 4 };
+    await retained("observation-sequence").register("current", cutoff);
+    await retained("workspace-host-retirements").register(
+      resourceWorkspaceKey(path.join(hostRoot, relativePath), null),
+      cutoff,
+    );
+    declareAgentWorkspaceAccess(workspaceDir, { version: 1, id, hostRoot: workspaceDir });
+    const history = () => listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null });
+    const writes = [observation("own"), previous, inherited];
+    const expected = writes.map((provenance) => ({
+      relativePath: "memory/old/USER.md",
+      provenance,
+    }));
+    expect(await history()).toEqual(expected);
+    await admitAgentWorkspaceMemoryResource(id);
+    for (const { fileHash } of writes) {
+      expect(
+        await readMemoryArtifactProvenanceObservation({
+          workspaceDir,
+          resourceId: id,
+          relativePath,
+          fileHash,
+        }),
+      ).toBeUndefined();
+    }
+    expect(await history()).toEqual(expected);
+  }));
+
 it("reads earlier bounded and retained remap history together without duplicating retries", () =>
   withStateDirEnv("memory-archive-", async ({ stateDir }) => {
     const id = randomUUID();
@@ -747,7 +805,7 @@ it("refuses undeclared and duplicate physical destinations before publication", 
     await expect(admitAgentWorkspaceMemoryResource(id)).rejects.toThrow("not declared");
     await expect(
       withAgentWorkspaceMemoryCopy({ version: 1, copies: [copy], publish }),
-    ).rejects.toThrow("resource changed");
+    ).rejects.toThrow("resource changed; start its workspace provider first");
     for (const resourceId of [id, peerId]) {
       declareAgentWorkspaceAccess(path.join(tempRoot, resourceId), {
         version: 1,
