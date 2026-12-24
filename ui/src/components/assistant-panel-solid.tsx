@@ -51,7 +51,7 @@ defineSolidBridge<AssistantPanelProps, Methods>(
       minimizeRequestId: { default: 0, type: Number },
       store: { default: undefined, attribute: false },
     },
-    propertyChanged: (host) => controls.get(host)?.inputsChanged(),
+    propertyChanged: (host, key) => controls.get(host)?.inputsChanged(key),
     methods: {
       openSession: (host, params, activation) =>
         controls.get(host)?.openSession(params, activation),

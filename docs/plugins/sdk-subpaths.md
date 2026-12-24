@@ -54,7 +54,7 @@ dock?: {
 
 - Check `host.dock` before presenting a dock action. `label` is the dock tab title.
 - `openSession` replaces Home, Ask OpenClaw, or a previously docked conversation. `close()` does not restore it.
-- Navigation keeps the dock open. Chat and Dashboard hide it temporarily when they show the same session and agent. On desktop, full-screen Home also hides it in chat windows wider than 640 px and narrower than 840 px.
+- On iPad, selecting another chat closes the sheet. On desktop, navigation keeps the dock open. Chat and Dashboard hide it temporarily when they show the same session and agent. Full-screen Home also hides it in desktop chat windows wider than 640 px and narrower than 840 px.
 - `openSessionKey` is the session key your plugin opened, or `null`, including while hidden. `host.subscribe(...)` listeners fire when it changes.
 - Docking grants no additional session access. Read-only viewers get the read-only composer, and a session the viewer cannot open shows an error.
 
