@@ -748,7 +748,8 @@ describe("browser server-context ensureBrowserAvailable", () => {
     await expect(promise).rejects.toThrow(
       "Chrome advertised a debugger endpoint that the browser SSRF policy rejected",
     );
-    await expect(promise).rejects.toThrow("Point browser.profiles.advertised.cdpUrl");
+    await expect(promise).rejects.toThrow("Point cdpUrl at");
+    await expect(promise).rejects.toThrow("(browser.profiles.advertised.cdpUrl)");
 
     expectNoProcessChanges();
   });

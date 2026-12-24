@@ -1,4 +1,4 @@
-import { redactCdpUrl, type CdpBlockReason } from "../cdp.helpers.js";
+import { formatCdpBlockRemedy, redactCdpUrl } from "../cdp.helpers.js";
 import { countAriaSnapshotNodes } from "../cdp.js";
 import { getChromeMcpPid, probeChromeMcpSnapshot } from "../chrome-mcp.js";
 import { getBrowserExecutableError } from "../chrome.executable-probe.js";
@@ -82,34 +82,6 @@ async function withProfilesServiceMutation(params: {
     withBasicRequestAdmission(params.req, () =>
       params.run(createBrowserProfilesService(params.ctx)),
     ),
-  );
-}
-
-function formatCdpBlockRemedy(reason: CdpBlockReason, profileName?: string): string {
-  if (reason === "blocklist") {
-    return (
-      "The hostname matches browser.ssrfPolicy.blockedHostnames. Remove it from that list " +
-      "if this endpoint is trusted."
-    );
-  }
-  if (reason === "authority-change") {
-    return (
-      `Chrome advertises a debugger endpoint with a different authority than the configured ` +
-      `cdpUrl${profileName ? ` (browser.profiles.${profileName}.cdpUrl)` : ""}. Point cdpUrl at ` +
-      "the endpoint Chrome actually advertises, or allow the discovered authority change via " +
-      "browser.ssrfPolicy."
-    );
-  }
-  if (reason === "allowlist") {
-    return (
-      "The hostname is denied by a hostname allowlist on this OpenClaw install. " +
-      "Review the gateway hostname allowlist policy for this endpoint."
-    );
-  }
-  return (
-    "Add the host to browser.ssrfPolicy.allowedHostnames, or set " +
-    "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
-    "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy."
   );
 }
 

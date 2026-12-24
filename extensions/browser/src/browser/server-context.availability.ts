@@ -16,6 +16,7 @@ import {
   appendCdpPath,
   classifyCdpFailure,
   fetchJson,
+  formatCdpBlockRemedy,
   normalizeCdpHttpBaseForJsonEndpoints,
   redactCdpUrl,
   type CdpBlockReason,
@@ -193,32 +194,8 @@ export function createProfileAvailability({
       signal,
     );
   };
-  const formatPolicyRemedy = (reason: CdpBlockReason): string => {
-    if (reason === "blocklist") {
-      return (
-        `The hostname matches browser.ssrfPolicy.blockedHostnames. Remove it from that list ` +
-        "if this endpoint is trusted."
-      );
-    }
-    if (reason === "allowlist") {
-      return (
-        "The hostname is denied by a hostname allowlist on this OpenClaw install. " +
-        "Review the gateway hostname allowlist policy for this endpoint."
-      );
-    }
-    if (reason === "authority-change") {
-      return (
-        `Chrome advertises a debugger endpoint with a different authority than the configured ` +
-        `cdpUrl. Point browser.profiles.${profile.name}.cdpUrl at the endpoint Chrome actually ` +
-        "advertises, or allow the discovered authority change via browser.ssrfPolicy."
-      );
-    }
-    return (
-      `Add the host to browser.ssrfPolicy.allowedHostnames, ` +
-      "or set browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
-      "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy."
-    );
-  };
+  const formatPolicyRemedy = (reason: CdpBlockReason): string =>
+    formatCdpBlockRemedy(reason, profile.name);
   const policyPhaseText = (diagnostic: ChromeCdpDiagnostic): string =>
     !diagnostic.ok && diagnostic.code === "websocket_ssrf_blocked"
       ? "Chrome advertised a debugger endpoint that the browser SSRF policy rejected " +

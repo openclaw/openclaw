@@ -401,6 +401,38 @@ export async function closeTrackedCdpTarget(
 
 export type CdpBlockReason = "private" | "blocklist" | "allowlist" | "authority-change";
 
+/**
+ * Single mapping from a policy-block reason to the operator remedy. Status,
+ * attachment errors, and Doctor all render the same remedy for a given reason.
+ */
+export function formatCdpBlockRemedy(reason: CdpBlockReason, profileName?: string): string {
+  if (reason === "blocklist") {
+    return (
+      "The hostname matches browser.ssrfPolicy.blockedHostnames. Remove it from that list " +
+      "if this endpoint is trusted."
+    );
+  }
+  if (reason === "authority-change") {
+    return (
+      `Chrome advertises a debugger endpoint with a different authority than the configured ` +
+      `cdpUrl${profileName ? ` (browser.profiles.${profileName}.cdpUrl)` : ""}. Point cdpUrl at ` +
+      "the endpoint Chrome actually advertises, or allow the discovered authority change via " +
+      "browser.ssrfPolicy."
+    );
+  }
+  if (reason === "allowlist") {
+    return (
+      "The hostname is denied by a hostname allowlist on this OpenClaw install. " +
+      "Review the gateway hostname allowlist policy for this endpoint."
+    );
+  }
+  return (
+    "Add the host to browser.ssrfPolicy.allowedHostnames, or set " +
+    "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
+    "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy."
+  );
+}
+
 export type CdpFailureClassification =
   | { kind: "policy-blocked"; reason: CdpBlockReason }
   | { kind: "dns"; terminal: boolean }
