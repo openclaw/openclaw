@@ -291,6 +291,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   GatewayUiCommandTarget?: GatewayUiCommandTarget;
   GatewayRunToolBindings?: Readonly<Record<string, unknown>>;
   ApprovalReviewerDeviceId?: string;
+  ReadsRunInWebChat?: boolean;
   MessageThreadId?: string | number;
   TransportThreadId?: string | number;
   NativeChannelId?: string;

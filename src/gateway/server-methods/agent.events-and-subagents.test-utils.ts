@@ -156,22 +156,32 @@ describe("gateway agent handler", () => {
       isControlUiVisible: false,
       lifecycleGeneration: "test-generation",
       replyOwnedByPeerSession: false,
+      webChatMayJoinPeerRun: false,
     });
   });
 
   it.each([
-    { source: "agent:main:peer", owned: true },
+    { source: "agent:main:peer", owned: true, joins: true },
     { source: "agent:main:main", owned: false },
-  ])("records whether a sessions_send run answers $source", async ({ source, owned }) => {
-    primeMainAgentRun({ cfg: mocks.loadConfigReturn });
+    { source: "agent:ops:peer", owned: true, joins: true },
+    { source: "agent:ops:send-only", owned: true, visibility: "agent" as const },
+    { source: "agent:main:poster", owned: true, deliver: true },
+  ])("records who a sessions_send run from $source answers", async (row) => {
+    const { source, owned, joins, visibility, deliver } = row;
+    const cfg = { ...mocks.loadConfigReturn, tools: { sessions: { visibility } } };
+    primeMainAgentRun({ cfg });
     mocks.registerAgentRunContext.mockClear();
-    const runId = `test-peer-delivery-${owned}`;
+    const runId = `test-peer-delivery-${source}`;
     await withSessionSendDelivery(
       {
         delivery: {
           version: 1,
           runId,
-          source: { agentId: "main", sessionKey: source, sessionId: "peer-session-id" },
+          source: {
+            agentId: source.split(":")[1]!,
+            sessionKey: source,
+            sessionId: "peer-session-id",
+          },
           target: {
             agentId: "main",
             sessionKey: "agent:main:main",
@@ -181,13 +191,21 @@ describe("gateway agent handler", () => {
           message: "peer task",
         },
       },
-      () => invokeAgent(mainAgentParams("peer task", runId), { reqId: runId }),
+      () =>
+        invokeAgent(
+          {
+            ...mainAgentParams("peer task", runId),
+            ...(deliver ? { deliver, channel: "telegram", to: "123" } : {}),
+          },
+          { reqId: runId },
+        ),
     );
     await waitForAgentCommandCall();
-    expect(mocks.registerAgentRunContext).toHaveBeenCalledWith(
-      runId,
-      expect.objectContaining({ replyOwnedByPeerSession: owned }),
-    );
+    const recorded = mocks.registerAgentRunContext.mock.calls.find(([id]) => id === runId)?.[1];
+    expect(recorded).toMatchObject({
+      replyOwnedByPeerSession: owned,
+      webChatMayJoinPeerRun: joins === true,
+    });
   });
 
   it("allows backend internal runs without a persisted session row", async () => {

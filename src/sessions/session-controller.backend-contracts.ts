@@ -74,6 +74,7 @@ type GuardedQueueMessageOptions = ReplyBackendQueueMessageOptions & {
 
 export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
   requesterToolAuthority?: ReplyToolAuthorityRequester;
+  readsRunInWebChat?: boolean;
   waitForAutomation?: boolean;
   canAdmit?: () => boolean;
   toolAuthorityPreparation?: ReplyToolAuthorityPreparation & {

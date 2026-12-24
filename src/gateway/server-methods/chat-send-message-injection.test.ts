@@ -1096,6 +1096,12 @@ describe("createChatSendMessageInjectionStarter", () => {
     );
   });
 
+  it("tells the running task that its reader is in web chat", async () => {
+    const params = makeSteerStarterParams({ body: "also add carrot" });
+    Object.assign(params.turn.ctx, { ReadsRunInWebChat: true });
+    await expectSteer(params, "also add carrot", { readsRunInWebChat: true });
+  });
+
   it("keeps the base text untouched when no document context was rendered", async () => {
     await createChatSendMessageInjectionStarter(makeSteerStarterParams({ body: "plain steer" }))();
 

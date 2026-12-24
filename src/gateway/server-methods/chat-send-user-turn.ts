@@ -26,6 +26,7 @@ import type {
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { PreparedSkillLibrarySession } from "../../skills/library/selection.js";
 import {
+  INTERNAL_MESSAGE_CHANNEL,
   isBrowserOperatorUiClient,
   isOperatorUiClient,
   isWebchatClient,
@@ -240,7 +241,7 @@ export function prepareChatSendUserTurn(params: {
     | "systemInputProvenance"
     | "systemProvenanceReceipt"
     | "toolBindings"
-  >;
+  > & { p: Pick<NormalizedChatSendRequest["p"], "useTalkSettings"> };
   session: Pick<PreparedChatSendSession, "agentId" | "clientRunId" | "sessionKey"> &
     Partial<Pick<PreparedChatSendSession, "cfg">>;
   admission: Pick<AdmittedChatSend, "originatingRoute"> & Partial<AdmittedChatSend>;
@@ -324,6 +325,8 @@ export function prepareChatSendUserTurn(params: {
       : undefined;
   const { originatingChannel, originatingTo, accountId, messageThreadId, explicitDeliverRoute } =
     admission.originatingRoute;
+  const externalInput =
+    !request.systemInputProvenance || request.systemInputProvenance.kind === "external_user";
   const creation = resolveOperatorSessionCreation(client);
   admission.assertWorkAdmissionCurrent?.();
   const sandbox = session.cfg ? resolveCreatorSandbox(session.cfg, creation) : undefined;
@@ -362,6 +365,11 @@ export function prepareChatSendUserTurn(params: {
     MessageSid: session.clientRunId,
     SessionCreation: { ...creation, ...(sandbox ? { sandbox } : {}) },
     ...resolveChatSendCallerContext(client, request.clientInfo, originatingChannel),
+    ReadsRunInWebChat:
+      externalInput &&
+      originatingChannel === INTERNAL_MESSAGE_CHANNEL &&
+      request.clientInfo?.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+      request.p.useTalkSettings !== true,
     GatewayRunToolBindings: request.toolBindings,
     TurnGrant: admission.operatorAuthority?.grant,
     GatewayUiCommandTarget: gatewayUiCommandTarget,
@@ -371,8 +379,6 @@ export function prepareChatSendUserTurn(params: {
   }
   const recoveredRequester = readQueuedChatInputAdmission(session.clientRunId)?.requesterProfile;
   const requester = client?.authenticatedUserProfile;
-  const externalInput =
-    !request.systemInputProvenance || request.systemInputProvenance.kind === "external_user";
   if (recoveredRequester && externalInput) {
     bindRequesterProfile(ctx, {
       ...recoveredRequester,
