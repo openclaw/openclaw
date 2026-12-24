@@ -297,6 +297,7 @@ export async function applyStagedWorkerWorkspace(
     };
     params.assertCurrent?.();
     await params.journal.begin?.(journal, snapshot.publicationPack?.slice());
+    let filesWritten = false;
     try {
       params.onPhase?.("apply");
       const temporary = await prepareWorkspaceTemporaryDirectory("openclaw-workspace-apply-input-");
@@ -323,6 +324,7 @@ export async function applyStagedWorkerWorkspace(
           },
           filesystemAuthority,
         );
+        filesWritten = true;
       } finally {
         await fs.rm(temporary, { recursive: true, force: true });
       }
@@ -341,13 +343,15 @@ export async function applyStagedWorkerWorkspace(
       }
       params.assertCurrent?.();
       try {
-        await removeCutOffWorkspaceFiles({
-          root,
-          stagingRoot: params.stagingRoot,
-          baseNodes,
-          appliedEntries,
-          assertCurrent: filesystemAuthority.assertCurrent,
-        });
+        if (!filesWritten) {
+          await removeCutOffWorkspaceFiles({
+            root,
+            stagingRoot: params.stagingRoot,
+            baseNodes,
+            appliedEntries,
+            assertCurrent: filesystemAuthority.assertCurrent,
+          });
+        }
         await recoverWorkerWorkspaceReconciliation({
           root: params.root,
           journal,

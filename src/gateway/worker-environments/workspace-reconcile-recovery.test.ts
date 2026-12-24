@@ -366,7 +366,10 @@ describe("worker workspace reconciliation recovery", () => {
     await expect(fs.access(path.join(local, "added.pdf"))).rejects.toThrow();
   });
 
-  it("undoes a failed apply that left a cut-off file behind", async () => {
+  it.each([
+    { name: "restores a file cut off by a failed write", duringWrite: true },
+    { name: "keeps a file shortened after a finished write", duringWrite: false },
+  ])("$name", async ({ duringWrite }) => {
     await gitInit(local);
     const baseFiles = { "a.txt": Buffer.from("old a"), "b.txt": Buffer.from("old b") };
     await writeWorkspaceFiles(local, baseFiles);
@@ -376,6 +379,7 @@ describe("worker workspace reconciliation recovery", () => {
       "b.txt": Buffer.from("new b, much longer"),
     });
     const abort = vi.fn();
+    const shorten = () => fs.writeFile(path.join(local, "b.txt"), "new b,");
 
     await expect(
       applyWorkspace({
@@ -383,16 +387,21 @@ describe("worker workspace reconciliation recovery", () => {
         stagingRoot: staged,
         base,
         current: await manifestFor(staged),
+        begin: duringWrite ? shorten : undefined,
         abort,
         publishAcceptedManifest: async () => {
-          await fs.truncate(path.join(local, "b.txt"), 6);
-          throw new Error("disk full");
+          await shorten();
+          throw new Error("publication failed");
         },
       }),
-    ).rejects.toThrow("disk full");
+    ).rejects.toThrow(duringWrite ? "b.txt" : "rollback needs recovery");
 
-    expect(abort).toHaveBeenCalledOnce();
-    await expectWorkspaceFiles(local, baseFiles);
+    expect(abort).toHaveBeenCalledTimes(duringWrite ? 1 : 0);
+    if (duringWrite) {
+      await expectWorkspaceFiles(local, baseFiles);
+    } else {
+      expect(await fs.readFile(path.join(local, "b.txt"), "utf8")).toBe("new b,");
+    }
   });
 
   it("ignores derived paths in a journal created before the exclusion", async () => {
