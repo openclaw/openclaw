@@ -494,7 +494,7 @@ export function createSessionRowProjectionFixture(params: {
     get disclosureRevision() {
       return disposed ? undefined : revisions.disclosure();
     },
-    selectedGlobalStore: () => undefined,
+    selectedSessionStore: () => undefined,
     physicalPaths: (locator) => [locator],
     state: {
       get revision() {

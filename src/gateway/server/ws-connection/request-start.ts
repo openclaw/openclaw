@@ -29,6 +29,7 @@ import { resolveScopedAbortKey } from "../../server-methods/sessions-abort-targe
 import type { GatewayContextResolver } from "../../server-methods/types.js";
 import {
   browserSessionQueueEffect,
+  sessionMutationPatch,
   sessionQueueTargetPolicy,
 } from "../../session-method-policy.js";
 import {
@@ -263,6 +264,7 @@ type BrowserRequestStart = {
   release?: () => void;
   onStart?: () => void;
   onQueueClearApplied?: () => void;
+  onLabelCommitted?: () => void;
 };
 
 type BrowserReceipt = {
@@ -271,6 +273,7 @@ type BrowserReceipt = {
   targets?: BrowserQueueTarget[];
   scopedStop?: boolean;
   executingExact?: boolean;
+  labelStore?: string | null;
   waitsOnlyForObservers?: (parked: Set<BrowserReceipt>) => boolean;
   refreshExact?: () => boolean;
   effect?: ReturnType<typeof browserSessionQueueEffect>;
@@ -317,18 +320,18 @@ function singleSessionQueueTargetKey(
 type BrowserQueueTarget = {
   key: string;
   observerKey: string;
-  globalStore?: string;
+  store?: string;
 };
 
 function queueTargetsOverlap(a: BrowserQueueTarget, b: BrowserQueueTarget) {
-  return a.key === b.key && (!a.globalStore || !b.globalStore || a.globalStore === b.globalStore);
+  return a.key === b.key && (!a.store || !b.store || a.store === b.store);
 }
 
 function sameBrowserTarget(a: BrowserQueueTarget, b: BrowserQueueTarget) {
   return (
     a.key === b.key &&
     a.observerKey === b.observerKey &&
-    (a.key !== "global" || (a.globalStore !== undefined && a.globalStore === b.globalStore))
+    (a.key !== "global" || (a.store !== undefined && a.store === b.store))
   );
 }
 
@@ -337,7 +340,7 @@ function browserQueueTarget(
   key: string | undefined,
   agentId: string | undefined,
   resolveGatewayContext: GatewayContextResolver | undefined,
-  chatSend = false,
+  purpose?: "send" | "label",
   sourceStore?: string,
 ): BrowserQueueTarget | undefined {
   if (!key) {
@@ -349,7 +352,7 @@ function browserQueueTarget(
   }
   const canonicalKey = resolveSessionStoreKey({
     cfg,
-    sessionKey: chatSend ? resolveChatSendSessionKey(cfg, key, selected.agentId) : key,
+    sessionKey: purpose === "send" ? resolveChatSendSessionKey(cfg, key, selected.agentId) : key,
     storeAgentId: selected.agentId,
   });
   if (canonicalKey === "global" && cfg.session?.scope !== "global") {
@@ -359,21 +362,22 @@ function browserQueueTarget(
     key: canonicalKey,
     observerKey: resolveSessionSubscriptionKey(canonicalKey, selected.agentId),
   };
-  if (canonicalKey === "global") {
+  if (canonicalKey === "global" || purpose === "label") {
     const configured = resolveSessionStorePathCore(cfg.session?.store, selected);
     const locator = sourceStore ?? configured;
     const store = resolveUnsuffixedSqliteTargetFromSessionStorePath(locator);
+    const direct = store.agentId || store.shared;
+    const projection =
+      !direct || purpose === "label"
+        ? getSessionRowProjection(resolveGatewayContext?.())
+        : undefined;
     const path =
-      store.agentId || store.shared
-        ? store.path
-        : getSessionRowProjection(resolveGatewayContext?.())?.selectedGlobalStore(
-            cfg,
-            locator,
-            selected.agentId,
-          );
+      projection || !direct
+        ? projection?.selectedSessionStore(cfg, locator, selected.agentId, canonicalKey)
+        : store.path;
     if (path) {
       const fixed = !isPerAgentSessionStoreConfig(cfg.session?.store) && locator === configured;
-      target.globalStore =
+      target.store =
         getSqliteDatabaseAdmissionSourceForPath(path)?.canonicalPath ??
         (store.agentId || (store.shared && fixed) ? path : undefined);
     }
@@ -385,6 +389,7 @@ function browserQueueReceipt(
   method: string,
   rawKey: string | undefined,
   params: Record<string, unknown> | undefined,
+  writesLabel: boolean,
   getConfig: () => OpenClawConfig,
   resolveGatewayContext?: GatewayContextResolver,
 ): BrowserReceipt {
@@ -404,7 +409,7 @@ function browserQueueReceipt(
       sessionAbort ? resolveScopedAbortKey({ cfg, key: rawKey, agentId }) : rawKey,
       agentId,
       resolveGatewayContext,
-      method === "chat.send",
+      method === "chat.send" ? "send" : writesLabel ? "label" : undefined,
     );
     const needsRunOwnerMatch =
       sessionAbort &&
@@ -434,7 +439,7 @@ function browserQueueReceipt(
             identity.sessionKey,
             identity.agentId,
             resolveGatewayContext,
-            false,
+            undefined,
             identity.storePath,
           );
           if (runTarget) {
@@ -500,6 +505,7 @@ export function createBrowserStopOrder() {
       return null;
     }
     const stop = request.method === "sessions.abort" || request.method === "chat.abort";
+    const writesLabel = sessionMutationPatch(request.method, params)?.label !== undefined;
     const receipt: BrowserReceipt =
       !effect || effect === "messages"
         ? browserQueueReceipt(
@@ -508,10 +514,14 @@ export function createBrowserStopOrder() {
               ? normalizeOptionalString(params?.key)
               : singleSessionQueueTargetKey(request.method, params),
             params,
+            writesLabel,
             getConfig,
             resolveGatewayContext,
           )
         : {};
+    if (writesLabel) {
+      receipt.labelStore = receipt.targets?.[0]?.store ?? null;
+    }
     receipt.effect = effect;
     receipt.independentRead = policy.independentRead;
     const scopedWrite = !stop && !effect && receipt.targets !== undefined;
@@ -525,7 +535,17 @@ export function createBrowserStopOrder() {
       (request.method === "chat.abort" &&
         typeof params?.sessionKey === "string" &&
         (params.runId === undefined || params.discardPendingInput === true));
+    const sharesLabelStore = (earlier: BrowserReceipt) =>
+      writesLabel &&
+      earlier.labelStore !== undefined &&
+      (!receipt.labelStore ||
+        !earlier.labelStore ||
+        receipt.config !== earlier.config ||
+        receipt.labelStore === earlier.labelStore);
     const overlaps = (earlier: BrowserReceipt) => {
+      if (sharesLabelStore(earlier)) {
+        return true;
+      }
       if (ordinaryStop && earlier.effect === "messages") {
         return true;
       }
@@ -585,7 +605,12 @@ export function createBrowserStopOrder() {
     };
     const waiting = (parked?: Set<BrowserReceipt>) =>
       dependencies.some((earlier) => {
-        if (!before.has(earlier) || (startOnly && earlier.started) || parked?.has(earlier)) {
+        if (
+          !before.has(earlier) ||
+          (earlier.started &&
+            (startOnly || (earlier.labelStore !== undefined && !sharesLabelStore(earlier)))) ||
+          parked?.has(earlier)
+        ) {
           return false;
         }
         if (!dependsOnExact) {
@@ -645,12 +670,13 @@ export function createBrowserStopOrder() {
       onStart: () => {
         const queuedExact = receipt.refreshExact?.();
         receipt.refreshExact = undefined;
-        if (removesQueuedInput || queuedExact) {
+        if (removesQueuedInput || queuedExact || writesLabel) {
           receipt.started = true;
         } else {
           release();
         }
       },
+      onLabelCommitted: writesLabel ? release : undefined,
       onQueueClearApplied: removesQueuedInput || receipt.refreshExact ? release : undefined,
       release,
     };

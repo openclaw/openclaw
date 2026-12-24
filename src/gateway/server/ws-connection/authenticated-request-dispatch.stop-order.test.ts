@@ -870,6 +870,96 @@ async function saturatePreparations(requests: Promise<void>[]) {
   }
 }
 
+it.each([
+  ["same agent", "agent:main:beta", undefined, { label: "Backlog" }],
+  ["shared store", beta, "shared.sqlite", { label: null, icon: "book" }],
+  ["unknown store", beta, "{agentId}/../sessions.json", { label: "Backlog", autoLabel: "Inbox" }],
+] as const)("orders label reuse through commit: %s", async (_, target, store, patch) => {
+  const config = { ...twoAgentConfig, session: { store } };
+  const dispatch = browser("viewer", {
+    buildRequestContext: () => ({ getRuntimeConfig: () => config }),
+  });
+  const preparation = createEnteredGate();
+  const commit = createEnteredGate();
+  const cleanup = createEnteredGate();
+  const starts: string[] = [];
+  handle.mockImplementation(async ({ req, respond, onSessionLabelCommitted }) => {
+    if (req.id.startsWith("hold-")) {
+      respond(true);
+      await preparation.hold();
+    } else {
+      starts.push(req.id);
+      if (req.id === "rename") {
+        await commit.hold();
+        onSessionLabelCommitted?.();
+        await cleanup.hold();
+      }
+    }
+  });
+  const requests: Promise<void>[] = [];
+  try {
+    await saturatePreparations(requests);
+    requests.push(
+      dispatch("observe", "sessions.messages.subscribe", { key, includeApprovals: true }),
+      dispatch("rename", "sessions.patch", { key, ...patch }),
+      dispatch("claim", "sessions.patch", { key: target, label: "Planning" }),
+      dispatch("auto-title", "sessions.patch", { key: "agent:main:gamma", autoLabel: "Planning" }),
+    );
+    await dispatch("parked", "health");
+    expect([...starts]).toEqual(["auto-title", "parked"]);
+    preparation.release();
+    await commit.entered;
+    await dispatch("writing", "health");
+    expect([...starts]).toEqual(["auto-title", "parked", "observe", "rename", "writing"]);
+    commit.release();
+    await cleanup.entered;
+    await dispatch("committed", "health");
+    expect(starts.slice(-2)).toEqual(["claim", "committed"]);
+  } finally {
+    preparation.release();
+    commit.release();
+    cleanup.release();
+    await Promise.all(requests);
+  }
+});
+
+it.each([
+  ["sessions.patchMany", "sessions.patch"],
+  ["sessions.patch", "sessions.patchMany"],
+] as const)("orders a %s label release before a %s claim", async (releaseMethod, claimMethod) => {
+  const dispatch = browser("viewer", {
+    buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
+  });
+  const commit = createEnteredGate();
+  const starts: string[] = [];
+  handle.mockImplementation(async ({ req, onSessionLabelCommitted }) => {
+    starts.push(req.id);
+    if (req.id === "release") {
+      await commit.hold();
+      onSessionLabelCommitted?.();
+    }
+  });
+  const rename = (id: string, method: string, target: string, label: string | null) =>
+    dispatch(
+      id,
+      method,
+      method === "sessions.patchMany"
+        ? { targets: [{ key: target }], patch: { label } }
+        : { key: target, label },
+    );
+  const earlier = rename("release", releaseMethod, key, null);
+  await commit.waitForEntry(earlier, "earlier label write did not start");
+  const later = rename("claim", claimMethod, "agent:main:beta", "Planning");
+  try {
+    await dispatch("other", "health");
+    expect([...starts]).toEqual(["release", "other"]);
+  } finally {
+    commit.release();
+    await Promise.all([earlier, later]);
+  }
+  expect(starts.at(-1)).toBe("claim");
+});
+
 const globalConfig = {
   agents: { entries: { main: {}, work: {} } },
   session: { scope: "global" },

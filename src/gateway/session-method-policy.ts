@@ -412,14 +412,18 @@ export function isAgentRunStartMethod(method: string, requestParams: unknown): b
   );
 }
 
-export function isSessionArchiveMutation(method: string, requestParams: unknown): boolean {
+export function sessionMutationPatch(method: string, requestParams: unknown) {
   const patch =
     method === "sessions.patchMany" && isRecord(requestParams)
       ? requestParams.patch
       : method === "sessions.patch"
         ? requestParams
         : undefined;
-  return isRecord(patch) && typeof patch.archived === "boolean";
+  return isRecord(patch) ? patch : undefined;
+}
+
+export function isSessionArchiveMutation(method: string, requestParams: unknown): boolean {
+  return typeof sessionMutationPatch(method, requestParams)?.archived === "boolean";
 }
 
 export function isParticipantPublicationMethod(method: string, params: unknown): boolean {
