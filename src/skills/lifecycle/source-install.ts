@@ -17,9 +17,11 @@ import {
   loadSingleSkillDirectory,
   type LocalSkillLoadDiagnostic,
 } from "../loading/local-loader.js";
+import { readSkillSourceInstall } from "../loading/skill-entry-metadata.js";
 import { resolveSkillDiscoveryLimits } from "../loading/skill-root-discovery.js";
+import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
 import { installExtractedSkillRoot } from "./archive-install.js";
-import { validateRequestedSkillSlug } from "./install-paths.js";
+import { resolveWorkspaceSkillInstallDir, validateRequestedSkillSlug } from "./install-paths.js";
 import { recordSkillSourceInstall, type SkillSourceOrigin } from "./source-install-metadata.js";
 
 const log = createSubsystemLogger("skills");
@@ -46,6 +48,28 @@ type InstalledSkillSource = {
   source: "path" | "git";
   git?: SkillSourceOrigin["git"];
 };
+
+function keepsOriginalSkillName(params: {
+  workspaceDir: string;
+  slug: string;
+  originalName: string | undefined;
+  config?: OpenClawConfig;
+}): boolean {
+  const targetDir = resolveWorkspaceSkillInstallDir(params.workspaceDir, params.slug);
+  const installed = readSkillSourceInstall(targetDir);
+  if (!params.originalName || installed?.slug !== params.slug || installed.name) {
+    return false;
+  }
+  return !loadSkillRootRecords({
+    dir: path.dirname(targetDir),
+    source: "openclaw-workspace",
+    config: params.config,
+    onDiagnostic: () => {},
+  }).some(
+    ({ skill }) =>
+      skill.name === params.originalName && path.basename(skill.baseDir) !== params.slug,
+  );
+}
 
 async function installLocalSkillDir(
   params: Omit<SkillSourceInstallParams, "spec"> & {
@@ -97,6 +121,16 @@ async function installLocalSkillDir(
   if (access && !access.recordSkillSourceInstall) {
     throw new Error("Remote workspace skill source tracking is unavailable");
   }
+  const name =
+    requestedSlug &&
+    !keepsOriginalSkillName({
+      workspaceDir: params.workspaceDir,
+      slug,
+      originalName: normalizeOptionalString(loaded.frontmatter.name),
+      config,
+    })
+      ? requestedSlug
+      : undefined;
   const recordInstall = access?.recordSkillSourceInstall ?? recordSkillSourceInstall;
   const install = await installExtractedSkillRoot({
     workspaceDir: params.workspaceDir,
@@ -139,6 +173,7 @@ async function installLocalSkillDir(
       source: params.source,
       spec: params.sourceSpec,
       slug,
+      ...(name ? { name } : {}),
       installedAt: Date.now(),
       ...(params.git ? { git: params.git } : {}),
     },
