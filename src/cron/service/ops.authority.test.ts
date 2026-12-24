@@ -7,6 +7,7 @@ import { readCronJobScratchState } from "../scratch-store.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "../service.test-harness.js";
 import { loadCronStore } from "../store.js";
 import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
+import { applyJobPatch } from "./jobs.js";
 import { add, remove, update, updateWithPrecondition } from "./ops-mutations.js";
 import { writeScratch } from "./ops-read.js";
 import { createOkIsolatedCronStateFactory } from "./ops.test-support.js";
@@ -164,7 +165,9 @@ describe("scheduled tool policy provenance", () => {
     const before = await loadCronStore(storePath);
     const payload = { kind: "agentTurn" as const, message: "Changed during assignment" };
     const patch = { ownerProfileId: "recipient", payload };
-    const revision = resolveCronOperatorExecutionRevision({ ...before.jobs[0]!, ...patch });
+    const requested = structuredClone(before.jobs[0]!);
+    applyJobPatch(requested, patch);
+    const revision = resolveCronOperatorExecutionRevision(requested);
     const options = (profileId: string, executionRevision = revision): CronUpdateOptions => ({
       operatorSource: source(profileId),
       operatorSourceCaptured: true,

@@ -3127,6 +3127,42 @@ it.each(["owner only", "form echo"] as const)(
   },
 );
 
+it("discards the previous account before validating a full-form administrator takeover", async () => {
+  await withSharedOwner(async ({ cron, context, stateDir, source, admin, rpc, readJobs }) => {
+    const original = expectDefined(profileWriter("former").authenticatedUserProfile, "former");
+    const { snapshot } = await recoveryFixture(stateDir, original.profileId, {
+      context,
+      config: context.getRuntimeConfig(),
+    });
+    const pin = `personal:${original.profileId}:11111111-1111-1111-1111-111111111111`;
+    const job = await cron.add(
+      {
+        ...jobInput,
+        payload: {
+          kind: "agentTurn",
+          message: "Read notes",
+          model: `fixture/model@${pin}`,
+          fallbacks: [`fixture/fallback@${pin}`],
+        },
+      },
+      ownedBy(original.profileId, { ...source, snapshot }),
+    );
+    await rpc(admin, {
+      id: job.id,
+      expectedConfigRevision: resolveCronJobConfigRevision(job),
+      executionAccount: "self",
+      patch: { name: job.name, enabled: false, payload: job.payload },
+    });
+    expect((await readJobs()).jobs[0]).toMatchObject({
+      ownerProfileId: "gateway-owner",
+      enabled: false,
+      useTransferredOwnerAccount: true,
+      payload: { model: "fixture/model", fallbacks: ["fixture/fallback"], message: "Read notes" },
+      operatorSource: { source: { snapshot: { profileId: "gateway-owner" } } },
+    });
+  });
+});
+
 it("lets the original requester edit execution while assigning a paused job", async () => {
   await withSharedOwner(async ({ cron, context, stateDir, source, rpc, readJobs }) => {
     const original = expectDefined(profileWriter("former").authenticatedUserProfile, "former");

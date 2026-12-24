@@ -846,7 +846,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
         { client, context, signal },
-        retiresOwnerAuthority && patch.payload?.kind === "agentTurn"
+        (retiresOwnerAuthority || useOwnAccount) && patch.payload?.kind === "agentTurn"
           ? nextJob.payload
           : patch.payload,
       );

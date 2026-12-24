@@ -688,7 +688,7 @@ export function refreshCodexNativeMcpPolicyContext(
   policy: ResolvedCodexPluginsPolicy,
 ): PluginAppPolicyContext | undefined {
   const bound = context?.nativeMcp;
-  if (!bound && !policy.enabled) {
+  if (!bound && !policy.enabled && !Object.keys(context?.apps ?? {}).length) {
     return context;
   }
   const plugins = (bound?.plugins ?? []).flatMap((entry) => {

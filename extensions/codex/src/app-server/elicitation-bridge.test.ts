@@ -23,6 +23,17 @@ async function handleCodexAppServerElicitationRequest(
   const result = await routeCodexAppServerElicitationRequest({
     paramsForRun: createParams(),
     ...codexTestTurnIds(),
+    ...(!params.pluginAppPolicyContext && !params.computerUse
+      ? {
+          getActiveMcpToolCall: (server: string) => ({
+            id: "ordinary",
+            server,
+            tool: "show",
+            arguments: {},
+            pluginId: null,
+          }),
+        }
+      : {}),
     ...params,
   });
   return result.kind === "handled" ? result.response : undefined;
@@ -324,6 +335,35 @@ describe("Codex app-server elicitation bridge", () => {
     },
   );
 
+  it("rejects native plugins without a policy and asks once for an unverified origin", async () => {
+    const requestParams = buildCurrentCodexApprovalElicitation({ serverName: "native" }, {});
+    const common = { requestParams, autoApproveMcpTools: true };
+    const item = { id: "call", server: "native", tool: "write", arguments: {} };
+    await expect(
+      handleCodexAppServerElicitationRequest({
+        ...common,
+        getActiveMcpToolCall: () => ({ ...item, pluginId: "outside@fixture" }),
+      }),
+    ).resolves.toMatchObject({ action: "decline" });
+    expectNoApproval();
+    mockApprovalDecision("plugin:unverified", "deny");
+    await expect(
+      handleCodexAppServerElicitationRequest({
+        ...common,
+        getActiveMcpToolCall: () => undefined,
+      }),
+    ).resolves.toMatchObject({ action: "decline" });
+    expect(approvalRequest().allowedDecisions).toEqual(["allow-once", "deny"]);
+    expectApprovalRoundtrip();
+    await expect(
+      handleCodexAppServerElicitationRequest({
+        ...common,
+        getActiveMcpToolCall: () => ({ ...item, pluginId: null }),
+      }),
+    ).resolves.toMatchObject({ action: "accept" });
+    expectApprovalRoundtrip();
+  });
+
   it("requires dedicated Computer Use consent even when its native policy allows actions", async () => {
     const computerUse = {
       mcpServerName: "cua_repl",
@@ -493,6 +533,13 @@ describe("Codex app-server elicitation bridge", () => {
           },
         },
         autoApproveMcpTools: fullPermission,
+        getActiveMcpToolCall: (server) => ({
+          id: "linear-call",
+          server,
+          tool: "write",
+          arguments: {},
+          pluginId: null,
+        }),
         projectedMcpServers: projectedMode
           ? { linear: { default_tools_approval_mode: projectedMode } }
           : undefined,
@@ -571,7 +618,10 @@ describe("Codex app-server elicitation bridge", () => {
           },
         },
       },
-      getActiveMcpToolCall: () => activeItem,
+      getActiveMcpToolCall: (_server, scope) =>
+        scope === "approval-origin" && activeItem
+          ? { ...activeItem, pluginId: testCase.computerUse ? "computer-use@fixture" : null }
+          : activeItem,
       ...(testCase.computerUse
         ? { computerUse: { mcpServerName: server, pluginName: "computer-use" } }
         : {}),
@@ -585,7 +635,10 @@ describe("Codex app-server elicitation bridge", () => {
       expect(request?.isMcpToolApprovalActive?.()).toBe(false);
     }
     expect(result?.action).toBe("accept");
-    if (!testCase.prompt) {
+    if (testCase.missingItem) {
+      expect(result?._meta).toBeNull();
+      expect(request?.allowedDecisions).toEqual(["allow-once", "deny"]);
+    } else if (!testCase.prompt) {
       expect(result?._meta).toEqual({ persist: testCase.sessionOnly ? "session" : "always" });
     }
   });

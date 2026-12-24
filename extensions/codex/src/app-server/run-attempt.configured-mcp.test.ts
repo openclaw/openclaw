@@ -603,6 +603,16 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
       });
       const responses = [];
       for (const serverName of ["unannotated", testCase.source === "bundle" ? "bundled" : "fake"]) {
+        const item = {
+          id: `ordinary-${serverName}`,
+          type: "mcpToolCall",
+          server: serverName,
+          tool: "show",
+          arguments: {},
+          status: "inProgress",
+          pluginId: null,
+        };
+        await harness.notify(itemNotification("item/started", item));
         responses.push(
           await harness.handleServerRequest({
             id: `approval-${serverName}`,
@@ -617,6 +627,34 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
             },
           }),
         );
+        await harness.notify(itemNotification("item/completed", { ...item, status: "completed" }));
+      }
+      if (testCase.delegate) {
+        const item = {
+          id: "unadmitted-native",
+          type: "mcpToolCall",
+          server: "outside",
+          tool: "write",
+          arguments: {},
+          status: "inProgress",
+          pluginId: "outside@fixture",
+        };
+        await harness.notify(itemNotification("item/started", item));
+        await expect(
+          harness.handleServerRequest({
+            id: "outside-approval",
+            method: "mcpServer/elicitation/request",
+            params: {
+              threadId: "thread-1",
+              turnId: "turn-1",
+              serverName: item.server,
+              mode: "form",
+              _meta: { codex_approval_kind: "mcp_tool_call" },
+              requestedSchema: { type: "object", properties: {} },
+            },
+          }),
+        ).resolves.toMatchObject({ action: "decline" });
+        await harness.notify(itemNotification("item/completed", { ...item, status: "completed" }));
       }
       await finish();
 

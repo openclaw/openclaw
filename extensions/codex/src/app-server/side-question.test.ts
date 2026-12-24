@@ -655,6 +655,64 @@ describe("runCodexAppServerSideQuestion", () => {
     }
   });
 
+  it("blocks native approvals from a legacy app binding after native policy is disabled", async () => {
+    const { client, turnStarted } = pendingSide();
+    readBinding.mockReturnValue({
+      ...readBinding(),
+      pluginAppPolicyContext: {
+        fingerprint: "legacy-policy",
+        pluginAppIds: { calendar: ["calendar-app"] },
+        apps: {
+          "calendar-app": {
+            configKey: "calendar",
+            pluginName: "calendar",
+            marketplaceName: "openai-curated",
+            allowDestructiveActions: true,
+            mcpServerNames: ["calendar-mcp"],
+          },
+        },
+      },
+    });
+    const run = runSide(
+      {},
+      {
+        pluginConfig: {
+          appServer: { mode: "yolo" },
+          codexPlugins: { enabled: false },
+        },
+      },
+    );
+    await waitForTurn(turnStarted.promise, run);
+    try {
+      emitItem(client, "started", {
+        type: "mcpToolCall",
+        id: "legacy-calendar",
+        server: "calendar-mcp",
+        tool: "write",
+        arguments: {},
+        status: "inProgress",
+        pluginId: "calendar@openai-curated",
+      });
+      await expect(
+        client.handleRequest({
+          id: "legacy-calendar-approval",
+          method: "mcpServer/elicitation/request",
+          params: {
+            ...codexTestTurnIds("side-thread"),
+            serverName: "calendar-mcp",
+            mode: "form",
+            message: "Approve this write?",
+            _meta: { codex_approval_kind: "mcp_tool_call" },
+            requestedSchema: { type: "object", properties: {} },
+          },
+        }),
+      ).resolves.toMatchObject({ action: "decline" });
+    } finally {
+      completeSide(client);
+      await expect(run).resolves.toEqual({ text: "Side answer." });
+    }
+  });
+
   it.each([
     { current: "allow", bound: "allow", expected: "accept" },
     { current: "deny", bound: "allow", expected: "decline" },

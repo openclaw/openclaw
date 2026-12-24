@@ -116,7 +116,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
   const meta = isJsonObject(requestParams["_meta"]) ? requestParams["_meta"] : undefined;
   const serverName = readNonBlankString(requestParams.serverName);
   const activePluginId =
-    serverName && (params.pluginAppPolicyContext?.nativeMcp || params.computerUse)
+    serverName && serverName !== CODEX_APPS_SERVER_NAME
       ? params.getActiveMcpToolCall?.(serverName, "approval-origin")?.pluginId
       : undefined;
   const isComputerUseServer =
@@ -185,11 +185,15 @@ export async function routeCodexAppServerElicitationRequest(params: {
           params.projectedMcpServers?.[serverName],
         )
       : undefined;
-    if (!requiresMcpCodexToolApproval({ mode, fullPermission: params.autoApproveMcpTools })) {
+    const unverifiedOrigin = serverName !== CODEX_APPS_SERVER_NAME && activePluginId === undefined;
+    if (
+      !unverifiedOrigin &&
+      !requiresMcpCodexToolApproval({ mode, fullPermission: params.autoApproveMcpTools })
+    ) {
       params.paramsForRun.hostCapabilities.assertActive();
       return handled(buildElicitationResponse(approvalPrompt, "approved-once"));
     }
-    if (mode === "prompt") {
+    if (mode === "prompt" || unverifiedOrigin) {
       approvalPrompt.allowedDecisions = ["allow-once", "deny"];
     } else if (
       serverName &&
@@ -277,7 +281,7 @@ function resolvePluginElicitation(params: {
   if (
     serverName &&
     serverName !== CODEX_APPS_SERVER_NAME &&
-    (context?.nativeMcp || params.computerUse)
+    (context?.nativeMcp || params.computerUse || params.activePluginId !== undefined)
   ) {
     const pluginId = params.activePluginId;
     if (pluginId === null) {
@@ -303,8 +307,8 @@ function resolvePluginElicitation(params: {
       }
       return { kind: "decline", reason: "unverified_native_plugin_policy" };
     }
-    if (params.computerUse && pluginId !== undefined) {
-      return { kind: "decline", reason: "computer_use_origin_mismatch" };
+    if (pluginId !== undefined) {
+      return { kind: "decline", reason: "native_plugin_not_enabled" };
     }
   }
 
