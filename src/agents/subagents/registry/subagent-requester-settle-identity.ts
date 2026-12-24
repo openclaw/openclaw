@@ -15,23 +15,33 @@ import {
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
 
-export function buildRequesterSettleWakeIdentity(params: {
+type RequesterSettleWakeBatch = {
   requesterSessionKey: string;
-  requesterAgentId?: string;
   batchRunIds: readonly string[];
   rearmGeneration?: number;
   pause?: boolean;
-  retainedWake?: Pick<RequesterSettleWakeState, "attemptCount" | "yieldedFinalDeliverable"> &
-    Partial<Pick<RequesterSettleWakeState, "status" | "nextAttemptAt">>;
-  hasPrivateCompletion?: boolean;
-}): { batchKey: string; runId: string; retainedRunId?: string } {
-  const batchKey = [
-    `requester-settle:${params.requesterAgentId ?? "unknown"}:${params.requesterSessionKey}:${params.batchRunIds.toSorted().join(",")}`,
+};
+
+export function prepareRequesterSettleWakeBatchKey(params: RequesterSettleWakeBatch) {
+  const suffix = [
+    `${params.requesterSessionKey}:${params.batchRunIds.toSorted().join(",")}`,
     params.rearmGeneration === undefined ? undefined : `yield-${params.rearmGeneration}`,
     params.pause ? "pause" : undefined,
   ]
     .filter(Boolean)
     .join(":");
+  return (agentId?: string) => `requester-settle:${agentId ?? "unknown"}:${suffix}`;
+}
+
+export function buildRequesterSettleWakeIdentity(
+  params: RequesterSettleWakeBatch & {
+    requesterAgentId?: string;
+    retainedWake?: Pick<RequesterSettleWakeState, "attemptCount" | "yieldedFinalDeliverable"> &
+      Partial<Pick<RequesterSettleWakeState, "status" | "nextAttemptAt">>;
+    hasPrivateCompletion?: boolean;
+  },
+): { batchKey: string; runId: string; retainedRunId?: string } {
+  const batchKey = prepareRequesterSettleWakeBatchKey(params)(params.requesterAgentId);
   const previousAttempt = Math.max(0, (params.retainedWake?.attemptCount ?? 0) - 1);
   const nextAttempt =
     params.retainedWake?.status === "pending" && params.retainedWake.nextAttemptAt !== undefined;
@@ -46,56 +56,94 @@ export function buildRequesterSettleWakeIdentity(params: {
   const runId = attemptRunId(
     nextAttempt ? (params.retainedWake?.attemptCount ?? 0) : previousAttempt,
   );
-  const previousRunId = attemptRunId(previousAttempt);
+  const previousRunId = nextAttempt && separateAttempts ? attemptRunId(previousAttempt) : runId;
   const retainedRunId = nextAttempt && previousRunId !== runId ? previousRunId : undefined;
   return { batchKey, runId, retainedRunId };
 }
 
-export function isRequesterSettleWakeForRun(params: {
-  entry: SubagentRunRecord;
-  runId: string;
+type RequesterSettleWakeScope = {
   requesterSessionKey: string;
   requesterAgentId?: string;
   runsById: ReadonlyMap<string, SubagentRunRecord>;
-}): boolean {
-  const { entry, requesterSessionKey, requesterAgentId } = params;
-  const wake = entry.requesterSettleWake;
-  if (!wake) {
-    return false;
-  }
-  const pauseNotice = isSubagentPausedByYield(entry) && wake.pauseNotice;
-  const batchRunIds = pauseNotice
-    ? [entry.runId]
-    : wake.batchRunIds?.filter((id) => {
-        const member = params.runsById.get(id);
-        return (
-          member?.requesterSettleWake !== undefined &&
-          member.requesterSessionKey === entry.requesterSessionKey &&
-          member.requesterAgentId === entry.requesterAgentId &&
-          member.requesterStorePath === entry.requesterStorePath &&
-          member.requesterSettleWake.rearmGeneration === wake.rearmGeneration
-        );
+};
+
+export function isRequesterSettleWakeForRun(
+  params: RequesterSettleWakeScope & {
+    entry: SubagentRunRecord;
+    runId: string;
+  },
+): boolean {
+  return createRequesterSettleWakeMatcher(params)(params.entry, params.runId);
+}
+
+export function createRequesterSettleWakeMatcher(params: RequesterSettleWakeScope) {
+  const { requesterSessionKey, requesterAgentId, runsById } = params;
+  const batches = new Map<
+    string,
+    {
+      batchRunIds: string[];
+      wake: RequesterSettleWakeState;
+      admitted: string;
+    }
+  >();
+  return (entry: SubagentRunRecord, runId: string): boolean => {
+    const wake = entry.requesterSettleWake;
+    if (
+      !wake ||
+      entry.requesterSessionKey !== requesterSessionKey ||
+      (entry.requesterAgentId && entry.requesterAgentId !== requesterAgentId) ||
+      !isSameSubagentRun(runsById.get(entry.runId), entry)
+    ) {
+      return false;
+    }
+    const pauseNotice = isSubagentPausedByYield(entry) && wake.pauseNotice;
+    const batchRunIds = pauseNotice
+      ? [entry.runId]
+      : wake.batchRunIds?.filter((id) => {
+          const member = runsById.get(id);
+          return (
+            member?.requesterSettleWake !== undefined &&
+            member.requesterSessionKey === entry.requesterSessionKey &&
+            member.requesterAgentId === entry.requesterAgentId &&
+            member.requesterStorePath === entry.requesterStorePath &&
+            member.requesterSettleWake.rearmGeneration === wake.rearmGeneration
+          );
+        });
+    if (!batchRunIds?.includes(entry.runId)) {
+      return false;
+    }
+    const firstRunId = batchRunIds[0]!;
+    const previous = !pauseNotice ? batches.get(firstRunId) : undefined;
+    let admitted: string;
+    if (
+      previous &&
+      previous.wake.attemptCount === wake.attemptCount &&
+      previous.wake.status === wake.status &&
+      (previous.wake.nextAttemptAt !== undefined) === (wake.nextAttemptAt !== undefined) &&
+      previous.wake.yieldedFinalDeliverable === wake.yieldedFinalDeliverable &&
+      previous.wake.rearmGeneration === wake.rearmGeneration &&
+      isDeepStrictEqual(previous.batchRunIds, batchRunIds)
+    ) {
+      admitted = previous.admitted;
+    } else {
+      const identity = buildRequesterSettleWakeIdentity({
+        requesterSessionKey,
+        requesterAgentId,
+        batchRunIds,
+        rearmGeneration: wake.rearmGeneration,
+        pause: Boolean(pauseNotice),
+        retainedWake: wake,
+        hasPrivateCompletion: batchRunIds.some(
+          (id) => runsById.get(id)?.completionTarget === "parent",
+        ),
       });
-  if (
-    entry.requesterSessionKey !== requesterSessionKey ||
-    (entry.requesterAgentId && entry.requesterAgentId !== requesterAgentId) ||
-    !isSameSubagentRun(params.runsById.get(entry.runId), entry) ||
-    !batchRunIds?.includes(entry.runId)
-  ) {
-    return false;
-  }
-  const identity = buildRequesterSettleWakeIdentity({
-    requesterSessionKey,
-    requesterAgentId,
-    batchRunIds,
-    rearmGeneration: wake.rearmGeneration,
-    pause: Boolean(pauseNotice),
-    retainedWake: wake,
-    hasPrivateCompletion: batchRunIds.some(
-      (runId) => params.runsById.get(runId)?.completionTarget === "parent",
-    ),
-  });
-  return params.runId === (identity.retainedRunId ?? identity.runId);
+      admitted = identity.retainedRunId ?? identity.runId;
+      if (!pauseNotice) {
+        batches.set(firstRunId, { batchRunIds, wake, admitted });
+      }
+    }
+    return runId === admitted;
+  };
 }
 
 export function isSubagentObligationRetired(entry: SubagentRunRecord): boolean {
