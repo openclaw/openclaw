@@ -1,14 +1,59 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import { Show } from "solid-js";
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { MarkdownHtml } from "../../components/solid/markdown-html.tsx";
+import { SessionLink } from "../../components/solid/session-link.tsx";
 import { t } from "../../i18n/index.ts";
 import { registerChatNoticeContentEnglish } from "../../i18n/locales/en-chat-notice-content.ts";
 import type { ChatGuardianNotice, ChatItem } from "../../lib/chat/chat-types.ts";
+import { elementRef } from "../../lib/reactive/element-ref.ts";
+import { t as reactiveT } from "../../lib/reactive/i18n.ts";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
+import { detectTextDirection } from "../../lib/text-direction.ts";
+import { registerChatSearchTextBlock } from "./components/chat-search-highlight.ts";
 
 registerChatNoticeContentEnglish();
 
 type Notice = Omit<Extract<ChatItem, { kind: "notice" }>, "kind" | "key" | "timestamp">;
+
+export function NoticeBody(props: { text: string }) {
+  const undelivered = () =>
+    /^(OpenClaw did not deliver a message this chat sent to )(.+) \(runId [^)\r\n]+\)(.*)$/su.exec(
+      props.text,
+    );
+  return (
+    <Show
+      when={undelivered()}
+      keyed
+      fallback={
+        <MarkdownHtml
+          ref={elementRef(registerChatSearchTextBlock)}
+          class="chat-text chat-notice__body"
+          dir={detectTextDirection(props.text)}
+          markdown={props.text}
+          options={{ codeBlockChrome: "none" }}
+        />
+      }
+    >
+      {(notice) => (
+        <div
+          ref={elementRef(registerChatSearchTextBlock)}
+          class="chat-text chat-notice__body"
+          dir={detectTextDirection(props.text)}
+        >
+          <p>
+            {notice[1]}
+            <Show when={parseAgentSessionKey(notice[2])} fallback={reactiveT("tabs.chat")}>
+              <SessionLink sessionKey={notice[2]} label={reactiveT("tabs.chat")} />
+            </Show>
+            {notice[3]}
+          </p>
+        </div>
+      )}
+    </Show>
+  );
+}
 
 function failure(text: string, description: string): Notice {
   return { failure: true, text, description };

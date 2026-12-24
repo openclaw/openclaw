@@ -470,7 +470,7 @@ it.each(["absent", "investigation"])(
   },
 );
 
-it("does not prepare excluded pinned archives for an ordinary active list", async () => {
+it("does not prepare excluded pinned archives for active lists or key searches", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const pinnedKey = "agent:main:harness:row-native:excluded";
     replaceSessionEntrySync(
@@ -502,6 +502,8 @@ it("does not prepare excluded pinned archives for an ordinary active list", asyn
       const result = await listProjectedSessions({ projection, opts: { archived: false } });
       expect(result.sessions.map((row) => row.key)).toEqual([activeKey]);
       expect(result.totalCount).toBe(1);
+      const found = await listProjectedSessions({ projection, opts: { search: activeKey } });
+      expect(found.sessions.map((row) => row.key)).toEqual([activeKey]);
       expect(reads).not.toContain(pinnedKey);
       expect(ownership).not.toHaveBeenCalled();
     });

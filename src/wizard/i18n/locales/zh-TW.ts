@@ -692,12 +692,23 @@ export const zh_TW = {
       allowFromPrompt: "Telegram allowFrom（數字傳送者 ID）",
       allowlistTitle: "Telegram 允許清單",
       botToken: "Telegram bot token",
+      linkCheckFailed:
+        "Telegram 無法檢查你的訊息：{reason}\n如果提示需要等待，請稍後再試。如果有其他程式正在使用此機器人，請先停止該程式。你也可以略過，稍後使用配對碼。",
+      linkConfirm:
+        "剛才是 {account}。這是你自己的帳號嗎？只有它可以私訊 @{bot}。它還可以在群組中使用此機器人；如果你的 Gateway 有公開的 HTTPS 位址，它還可以從 Telegram 開啟並控制 OpenClaw。",
+      linkNoReply: "未收到 Telegram 的有效回覆。",
+      linkNotSeen:
+        "OpenClaw 尚未收到你的「開始」訊息。請開啟連結並再次點按「開始」，或略過並稍後使用配對碼。",
+      linkOffer: "現在將你自己的 Telegram 帳號連接到 @{bot} 嗎？",
+      linkOpen: "用手機掃描 QR code，或開啟此連結，然後點按「開始」：\n{url}",
+      linkPrompt: "在 Telegram 中開啟 @{bot} 並點按「開始」，然後在此繼續。",
+      linkQueueFull: "此機器人已有太多待處理訊息，因此暫時看不到你的訊息。",
+      linkTapped: "我已點按「開始」",
+      linkTitle: "連接你的 Telegram 帳號",
       tokenEnvPrompt: "偵測到 TELEGRAM_BOT_TOKEN。使用環境變數？",
-      tokenEnvTip: "提示：也可以在環境變數中設定 TELEGRAM_BOT_TOKEN。",
-      tokenHelpCopyToken: "3) 複製 token（格式類似 123456:ABC...）",
-      tokenHelpNewBot: "2) 執行 /newbot（或 /mybots）",
-      tokenHelpOpenBotFather: "1) 打開 Telegram 並與 @BotFather 對話",
-      tokenHelpWebApp: "偏好圖形介面？BotFather 網頁應用程式：{url}（建立 bot 後複製 token）",
+      tokenHelpCreate: "2) 建立 bot，複製 token 並貼到這裡",
+      tokenHelpNewBot: "偏好聊天？傳送 /newbot 給 @BotFather",
+      tokenHelpOpenBotFather: "1) 開啟 BotFather：{url}",
       tokenInputPrompt: "輸入 Telegram bot token",
       tokenKeepPrompt: "Telegram token 已設定。保留目前值？",
       userIdHelpGetUpdates:

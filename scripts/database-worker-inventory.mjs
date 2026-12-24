@@ -1955,6 +1955,17 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/gateway/session-group-membership.read.ts",
+    [
+      {
+        tier: "W",
+        operations: ["readSessionGroupMembership"],
+        evidence:
+          "Runtime callers are session-group-catalog.kernel.ts in the shared-state worker and openclaw-state-read-handlers.ts in the read worker; other callers are tests.",
+      },
+    ],
+  ],
+  [
     "src/gateway/session-group-catalog.kernel.ts",
     [
       {

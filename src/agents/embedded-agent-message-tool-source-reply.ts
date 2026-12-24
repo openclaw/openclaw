@@ -1,6 +1,8 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNonEmptyString, readStringValue } from "@openclaw/normalization-core/string-coerce";
+import { isSyntheticMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.types.js";
+import type { ToolResultMessage } from "../llm/types.js";
 import {
   pluginBroadcastHasDelivery,
   pluginEnvelopeHas,
@@ -198,5 +200,42 @@ export function isDeliveredMessageToolOnlySourceReplyResult(params: {
   return (
     params.deliveryConfirmed ??
     (deliveryFact ? deliveryFact.status === "settled" : isDeliveredMessagingToolResult(params))
+  );
+}
+
+/**
+ * Whether a tool batch that no reply followed ended its turn with a final `message` send. Reads only
+ * what model history keeps: delivery details are stripped there, so a suppressed send counts too. A
+ * batch that also yielded resumes on its children; one cut off before a sibling's result is unfinished.
+ */
+export function endsTurnWithFinalSend(
+  assistant: { content: readonly unknown[] },
+  results: readonly ToolResultMessage[],
+): boolean {
+  const settled = results.filter((result) => !isSyntheticMissingToolResult(result));
+  const byCall = new Map(settled.map((result) => [result.toolCallId, result]));
+  const calls = assistant.content.flatMap((block) => {
+    const call = asOptionalRecord(block);
+    return call?.type === "toolCall"
+      ? [{ args: asOptionalRecord(call.arguments), result: byCall.get(String(call.id)) }]
+      : [];
+  });
+  return (
+    calls.every(({ result }) => result && result.toolName !== "sessions_yield") &&
+    calls.some(
+      ({ args, result }) =>
+        result !== undefined &&
+        !result.isError &&
+        normalizeToolPolicyName(result.toolName) === "message" &&
+        // A preview or a removed reaction reaches nobody; a reaction is the whole reply only when it says so.
+        args?.dryRun !== true &&
+        args?.remove !== true &&
+        (isMessageToolSourceReplyActionName(args?.action) ||
+          (args?.final === true && args.emoji !== "")) &&
+        resolveMessageToolSourceReplyFinal(args, true, {
+          assistantMessage: assistant,
+          toolCallId: result.toolCallId,
+        }),
+    )
   );
 }
