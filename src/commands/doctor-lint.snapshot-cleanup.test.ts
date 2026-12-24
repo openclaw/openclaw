@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createCliTtyMock } from "../cli/test-runtime-capture.js";
+import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { flushLogger, getLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -81,6 +82,11 @@ it.each([true, false])(
   },
 );
 
+const readLogs = (stateDir: string) =>
+  listDirectoryTreeStrictSync(stateDir)
+    .filter(({ relativePath }) => relativePath.endsWith(".log"))
+    .map(({ relativePath }) => fs.readFileSync(path.join(stateDir, relativePath), "utf8"));
+
 it("keeps file logs out of the temporary state copy", async () => {
   await withOpenClawTestState({ prefix: "doctor-lint-log-" }, async (state) => {
     setLoggerOverride({ level: "info" });
@@ -89,14 +95,14 @@ it("keeps file logs out of the temporary state copy", async () => {
         getLogger().warn("inspection diagnostic");
         await flushLogger();
         const stateDir = env.OPENCLAW_STATE_DIR!;
-        expect(fs.existsSync(path.join(stateDir, "logs"))).toBe(false);
+        expect(readLogs(stateDir)).toEqual([]);
         return stateDir;
       }),
     );
     getLogger().warn("later diagnostic");
     await flushLogger();
     expect(fs.existsSync(copy)).toBe(false);
-    expect(fs.readdirSync(state.statePath("logs"))).toHaveLength(1);
+    expect(readLogs(state.stateDir)).toEqual([expect.stringContaining("later diagnostic")]);
   });
 });
 
@@ -130,8 +136,8 @@ it("keeps warnings from checks that return to the source state", async () => {
         await flushLogger();
       }),
     );
-    const [file] = fs.readdirSync(state.statePath("logs"));
-    const log = fs.readFileSync(state.statePath("logs", file!), "utf8");
+    const [log, ...others] = readLogs(state.stateDir);
+    expect(others).toEqual([]);
     expect(log).toContain("source diagnostic");
     expect(log).not.toContain("private diagnostic");
   });
