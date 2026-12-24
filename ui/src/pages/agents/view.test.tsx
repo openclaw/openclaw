@@ -328,7 +328,12 @@ describe("renderAgents", () => {
 });
 
 describe("renderAgentChannels", () => {
-  function renderChannelStatus(accounts: ChannelAccountSnapshot[]) {
+  it("distinguishes a missing channel report from a successful empty account list", () => {
+    expect(renderChannelStatus(undefined, true).label).toBe(t("common.unknown"));
+    expect(renderChannelStatus([], true).label).toBe(t("agents.channels.noAccounts"));
+  });
+
+  function renderChannelStatus(accounts: ChannelAccountSnapshot[] | undefined, partial = false) {
     const container = document.createElement("div");
     mountSolid(
       AgentChannels,
@@ -349,7 +354,8 @@ describe("renderAgentChannels", () => {
             channelOrder: ["discord"],
             channelLabels: { discord: "Discord" },
             channels: {},
-            channelAccounts: { discord: accounts },
+            partial,
+            channelAccounts: accounts ? { discord: accounts } : {},
             channelDefaultAccountId: { discord: "default" },
           },
           channelsRead: null,
