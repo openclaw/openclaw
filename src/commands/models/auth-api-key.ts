@@ -5,7 +5,9 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import { listAgentIds } from "../../agents/agent-scope.js";
 import {
+  ensureAuthProfileStoreAsync,
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
+  externalCliDiscoveryForProviderAuth,
   isProfileInCooldown,
   resolveAuthProfileOrder,
   resolvePersistedAuthProfileOwnerAgentDirAsync,
@@ -15,6 +17,7 @@ import {
   prepareCandidateAuthProfileCredentialRead,
 } from "../../agents/auth-profiles/candidate-stores.js";
 import { resolveDefaultTokenProfileId } from "../../agents/auth-profiles/identity.js";
+import { resolveAuthProfileOrderWithMetadata } from "../../agents/auth-profiles/order.js";
 import { resolveSharedAuthStorePath } from "../../agents/auth-profiles/path-resolve.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
 import { isSharedAuthProfileWrite } from "../../agents/auth-profiles/shared-store-bootstrap.js";
@@ -285,10 +288,27 @@ export async function saveModelProviderApiKey(params: {
     configChanged && !(application.claimed && (await application.result) === "applied")
       ? `API key saved, but the Gateway has not confirmed applying the provider settings. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply them.`
       : undefined;
+  let orderWarning: string | undefined;
+  if (agentOnly) {
+    const { profileIds, hasExplicitOrder } = resolveAuthProfileOrderWithMetadata({
+      cfg: config,
+      store: await ensureAuthProfileStoreAsync(params.agentDir, {
+        externalCli: externalCliDiscoveryForProviderAuth({ cfg: config, provider }),
+      }),
+      provider,
+      readinessMode: "read-only",
+    });
+    const others = profileIds.filter((id) => id !== profileId);
+    if (others.length > 0 && !(hasExplicitOrder && profileIds[0] === profileId)) {
+      const command = `openclaw models auth order set --provider ${provider} --agent ${params.agentId} ${[profileId, ...others].join(" ")}`;
+      orderWarning = `${params.agentId} can still use ${others.join(", ")} instead of this key. To use this key first, stop the Gateway, run \`${formatRecoveryCommand(command)}\` and start the Gateway again.`;
+    }
+  }
   const warning = [
     overridesSharedKey
       ? `Saved for ${params.agentId} only. Other agents keep the shared key.`
       : undefined,
+    orderWarning,
     applyWarning,
   ]
     .filter(Boolean)

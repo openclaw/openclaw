@@ -432,6 +432,28 @@ it.each<[string, OpenClawConfig]>([
   expect((await readConfig()).models).toEqual(config.models);
 });
 
+it("says when another account can be used instead of one agent's new key", async () => {
+  severalAgents();
+  await seedKey("sample:a", "shared-a");
+  await seedKey("sample:b", "shared-b");
+  const saveOwn = () => save("writer-key", undefined, { keepSharedKey: true });
+  const { profileId, warning } = await saveOwn();
+  const other = profileId === "sample:a" ? "sample:b" : "sample:a";
+  expect(warning).toContain(`writer can still use ${other} instead of this key.`);
+  expect(warning).toContain(
+    `models auth order set --provider sample --agent writer ${profileId} ${other}`,
+  );
+  const target = { agentDir: agentDir("writer"), provider: "sample" };
+  await setAuthProfileOrder({ ...target, order: [profileId, other] });
+  expect((await saveOwn()).warning ?? "").not.toContain("instead of this key");
+  await replaceCredential("sample:plan", { type: "token", provider: "sample", token: "plan" });
+  await setAuthProfileOrder({ ...target, order: ["sample:plan"] });
+  expect((await saveOwn()).warning).toContain("writer can still use sample:plan");
+  expect(loadPersistedAuthProfileStore(target.agentDir)?.order).toEqual({
+    sample: ["sample:plan"],
+  });
+});
+
 it("saves nothing for one agent when config binds the provider to a shared key", async () => {
   severalAgents(boundConfig("sample:existing"));
   await seedKey("sample:existing", "shared-key");
