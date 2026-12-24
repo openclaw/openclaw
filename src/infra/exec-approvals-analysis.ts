@@ -100,6 +100,7 @@ export function buildEnforcedShellCommand(params: {
     return { ok: false, reason: "unsupported platform" };
   }
 
+  let nativeShell = false;
   const rebuilt = rebuildWindowsShellCommandFromSource({
     command: params.command,
     renderSegment: (_raw, segmentIndex) => {
@@ -111,13 +112,11 @@ export function buildEnforcedShellCommand(params: {
       if (!argv) {
         return { ok: false, reason: "segment execution plan unavailable" };
       }
-      return renderWindowsQuotedArgv(
-        argv,
-        Boolean(
-          segment.resolution?.execution.resolvedRealPath &&
-          /^(?:bash|sh)\.exe$/i.test(path.win32.basename(argv[0] ?? "")),
-        ),
+      nativeShell = Boolean(
+        segment.resolution?.execution.resolvedRealPath &&
+        /^(?:bash|sh)\.exe$/i.test(path.win32.basename(argv[0] ?? "")),
       );
+      return renderWindowsQuotedArgv(argv, nativeShell);
     },
   });
   if (!rebuilt.ok) {
@@ -126,5 +125,10 @@ export function buildEnforcedShellCommand(params: {
   if (rebuilt.segmentCount !== params.segments.length) {
     return { ok: false, reason: "segment count mismatch" };
   }
-  return { ok: true, command: rebuilt.command };
+  return {
+    ok: true,
+    command: nativeShell
+      ? `$PSNativeCommandArgumentPassing='Legacy'; ${rebuilt.command}`
+      : rebuilt.command,
+  };
 }
