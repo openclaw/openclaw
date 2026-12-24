@@ -135,6 +135,19 @@ it("rejects non-string mimeType on text content blocks in Stage 1", () => {
   );
 });
 
+it("rejects unknown sibling fields alongside string mimeType on text content blocks in Stage 1", () => {
+  const wire = {
+    content: [{ type: "text", text: "hello", mimeType: "text/markdown", other: "retained?" }],
+    isError: false,
+  };
+  expect(() => mcpCallToolResultSchema["~standard"].validate(wire)).toThrow(
+    McpSdkCompatibilityError,
+  );
+  expect(() => mcpCallToolResultSchema["~standard"].validate(wire)).toThrow(
+    expect.objectContaining({ code: "MCP_SDK_RESULT_UNREPRESENTABLE", method: "tools/call" }),
+  );
+});
+
 it("rejects nested fields that a v1 schema would silently strip", () => {
   const content = {
     type: "text" as const,
