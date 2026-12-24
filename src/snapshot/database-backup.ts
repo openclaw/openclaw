@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import {
   createConfigReadError,
   createInvalidConfigError,
@@ -27,8 +26,8 @@ import { withSessionColdBackupCustody } from "../infra/session-cold-backup-custo
 import type { SqliteSnapshotValidator } from "../infra/sqlite-snapshot.types.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
 import {
-  assertPostgresRestoreVersion,
   PostgresRetirementDeferredError,
+  verifyPostgresCaptureOnConnection,
 } from "./database-backup-core.worker.js";
 import type { BackupTask, Capture, Restore } from "./database-backup.operations.js";
 import type { PostgresExportEnvelope } from "./export-envelope.js";
@@ -306,40 +305,10 @@ export async function verifyPostgresCaptureRows(
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
-  const { schema, source, verification } = manifest;
-  if (!schema) {
-    throw new Error("Expected a PostgreSQL server capture.");
-  }
   const { withDatabasePortConnection } = await import("../infra/database-engine/port-provider.js");
-  const { loadDatabasePortDescriptor } =
-    await import("../infra/database-engine/port-provider-descriptor.js");
-  const { admitDatabasePortDescriptor, inspectDatabasePort } =
-    await import("../infra/database-engine/port.worker.js");
-  const descriptor = await loadDatabasePortDescriptor(source.owner, config, {
-    version: source.schemaVersion,
-  });
-  assertPostgresRestoreVersion(descriptor, manifest);
   await withDatabasePortConnection(
     config,
-    async (db) => {
-      const endpoint = { engine: "postgres" as const, db, namespace: schema };
-      const admitted = await admitDatabasePortDescriptor(
-        endpoint,
-        descriptor,
-        manifest.activeFragments,
-      );
-      signal?.throwIfAborted();
-      const { catalog: _catalog, ...actual } = await inspectDatabasePort(
-        endpoint,
-        admitted,
-        source.storeId,
-        true,
-        !verification.digest,
-      );
-      if (!isDeepStrictEqual(actual, verification)) {
-        throw new Error("PostgreSQL capture data differs from its manifest.");
-      }
-    },
+    (db) => verifyPostgresCaptureOnConnection(db, manifest, config, signal),
     undefined,
     {
       signal,
@@ -361,7 +330,7 @@ export async function prunePostgresSchemaCaptures(
   let singleConnection = false;
   return withDatabasePortConnection(
     config,
-    (client) => pruneOrphanedPostgresCaptures(client, params, singleConnection),
+    (client) => pruneOrphanedPostgresCaptures(client, params, { singleConnection, config }),
     undefined,
     {
       signal: params.signal,

@@ -4,8 +4,10 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Client } from "pg";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PortDescriptor } from "../infra/database-engine/port-descriptor.js";
 import {
+  admitDatabasePortDescriptor,
   materializeDatabasePort,
   inspectDatabasePort,
   readDatabasePortAllocations,
@@ -322,22 +324,58 @@ export class PostgresRetirementDeferredError extends Error {
   }
 }
 
-async function matchesCaptureFiles(
+export async function verifyPostgresCaptureOnConnection(
+  db: Client,
+  manifest: PostgresExportEnvelope,
+  config?: OpenClawConfig,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
+  const { schema, source, verification } = manifest;
+  if (!schema) {
+    throw new Error("Expected a PostgreSQL server capture.");
+  }
+  const { loadDatabasePortDescriptor } =
+    await import("../infra/database-engine/port-provider-descriptor.js");
+  const descriptor = await loadDatabasePortDescriptor(source.owner, config, {
+    version: source.schemaVersion,
+  });
+  assertPostgresRestoreVersion(descriptor, manifest);
+  const endpoint = { engine: "postgres" as const, db, namespace: schema };
+  const admitted = await admitDatabasePortDescriptor(
+    endpoint,
+    descriptor,
+    manifest.activeFragments,
+  );
+  signal?.throwIfAborted();
+  const { catalog: _catalog, ...actual } = await inspectDatabasePort(
+    endpoint,
+    admitted,
+    source.storeId,
+    true,
+    !verification.digest,
+  );
+  if (!isDeepStrictEqual(actual, verification)) {
+    throw new Error("PostgreSQL capture data differs from its manifest.");
+  }
+}
+
+async function matchedCaptureManifest(
   capturePath: string,
   directory: string,
   schema: string,
   storeId: string,
 ) {
   const envelope = await readSnapshotExportEnvelope(capturePath, path.basename(directory));
-  return (
-    envelope.engine === "postgres" &&
+  return envelope.engine === "postgres" &&
     envelope.manifest.schema === schema &&
     envelope.manifest.source.storeId === storeId &&
     isDeepStrictEqual(
       envelope.manifest.artifacts["anchor.sqlite"],
       await artifact(path.join(capturePath, "anchor.sqlite")),
     )
-  );
+    ? envelope.manifest
+    : undefined;
 }
 
 async function matchesDeferredStore(
@@ -366,7 +404,9 @@ async function matchesDeferredStore(
     return markedStoreId === storeId;
   }
   return capturePath
-    ? matchesCaptureFiles(capturePath, directory, schema, storeId).catch(() => undefined)
+    ? matchedCaptureManifest(capturePath, directory, schema, storeId)
+        .then(Boolean)
+        .catch(() => undefined)
     : undefined;
 }
 
@@ -473,7 +513,7 @@ export async function pruneOrphanedPostgresCaptures(
     protectedSchemas?: readonly string[];
     warn?: (directory: string, error: unknown) => void;
   },
-  singleConnection = false,
+  { singleConnection, config }: { singleConnection?: boolean; config?: OpenClawConfig } = {},
 ) {
   const manualOnly = params.manualOnly ?? (singleConnection ? "capacity" : undefined);
   const assertCurrent = async () => {
@@ -585,13 +625,17 @@ export async function pruneOrphanedPostgresCaptures(
           if (pending && !pending.isDirectory()) {
             throw new Error(`Unexpected PostgreSQL retirement path: ${retired}`);
           }
-          if (
-            pending &&
-            capture.retiring !== true &&
-            ((await fs.readdir(retired)).includes(".pending") ||
-              !(await matchesCaptureFiles(retired, directory, schema, params.storeId)))
-          ) {
-            throw new Error("Staged PostgreSQL recovery files do not match the marked capture");
+          if (pending && capture.retiring !== true) {
+            const manifest = await matchedCaptureManifest(
+              retired,
+              directory,
+              schema,
+              params.storeId,
+            );
+            if (!manifest || (await fs.readdir(retired)).includes(".pending")) {
+              throw new Error("Staged PostgreSQL recovery files do not match the marked capture");
+            }
+            await verifyPostgresCaptureOnConnection(client, manifest, config, params.signal);
           }
           await syncPostgresCaptureParent(parent);
           if (capture.retiring !== true) {

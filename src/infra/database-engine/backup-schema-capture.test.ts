@@ -1729,30 +1729,40 @@ it.skipIf(!connection)(
     }),
 );
 
-it.skipIf(!connection)("keeps an unverified staged capture unmarked until the anchor matches", () =>
-  withSeededWorkboard(async (seeded) => {
-    const old = await captureDoctorServer(seeded);
-    const staged = expectedRetirementPath(old.directory, old.schema);
-    await fs.rename(old.directory, staged);
-    const anchor = path.join(staged, "anchor.sqlite");
-    const original = await fs.readFile(anchor);
-    await fs.appendFile(anchor, "changed");
-    const saved = await captureDoctorServer(seeded);
-    expect(await schemaExists(seeded.client, old.schema)).toBe(true);
-    expect(saved.cleanupWarnings).toEqual([expect.stringContaining(staged)]);
-    expect(
-      (
-        await seeded.client.query(
-          "SELECT obj_description(to_regnamespace($1), 'pg_namespace')::json #>> '{openclawCapture,retiring}' AS retiring",
-          [old.schema],
-        )
-      ).rows,
-    ).toEqual([{ retiring: null }]);
-    expect((await fs.readdir(staged)).toSorted()).toEqual(["anchor.sqlite", "manifest.json"]);
-    await fs.writeFile(anchor, original);
-    expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
-    expect(await schemaExists(seeded.client, old.schema)).toBe(false);
-  }),
+it.skipIf(!connection).each(["anchor", "server copy"])(
+  "keeps an unverified staged capture unmarked until the %s matches",
+  (part) =>
+    withSeededWorkboard(async (seeded) => {
+      const old = await captureDoctorServer(seeded);
+      const staged = expectedRetirementPath(old.directory, old.schema);
+      await fs.rename(old.directory, staged);
+      const anchor = path.join(staged, "anchor.sqlite");
+      const original = await fs.readFile(anchor);
+      if (part === "anchor") {
+        await fs.appendFile(anchor, "changed");
+      } else {
+        await seeded.client.query(`UPDATE "${old.schema}".workboard_cards SET title = 'Changed'`);
+      }
+      const saved = await captureDoctorServer(seeded);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(true);
+      expect(saved.cleanupWarnings).toEqual([expect.stringContaining(staged)]);
+      expect(
+        (
+          await seeded.client.query(
+            "SELECT obj_description(to_regnamespace($1), 'pg_namespace')::json #>> '{openclawCapture,retiring}' AS retiring",
+            [old.schema],
+          )
+        ).rows,
+      ).toEqual([{ retiring: null }]);
+      expect((await fs.readdir(staged)).toSorted()).toEqual(["anchor.sqlite", "manifest.json"]);
+      if (part === "anchor") {
+        await fs.writeFile(anchor, original);
+      } else {
+        await seeded.client.query(`UPDATE "${old.schema}".workboard_cards SET title = 'Captured'`);
+      }
+      expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(false);
+    }),
 );
 
 it.skipIf(!connection)("finishes a partially removed retired capture on retry", () =>
