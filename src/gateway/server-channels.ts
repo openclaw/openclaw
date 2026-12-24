@@ -172,7 +172,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     getLoadedChannelPluginEntryById(channelId, getPluginRegistry())?.plugin;
   const channelStores = new Map<ChannelId, ChannelRuntimeStore>();
   const restarts = new Map<string, RetrySupervisor>();
-  const manuallyStopped = new Set<string>();
+  const manuallyStopped = new Map<string, "configured" | "ambient" | "removed">();
   const recoveryStopTimedOut = new Set<string>();
   const pendingAutoRestarts = new Set<string>();
   let autostartSuppression: ChannelAutostartSuppression | null = null;
@@ -437,7 +437,12 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
         if (explicitlyDisabled) {
           releaseRouteHandoff(store, id);
         }
-        if (!preserveManualStop && !store.stops.has(id)) {
+        const channelConfigured = getRuntimeConfig().channels?.[channelId] !== undefined;
+        if (!channelConfigured && manuallyStopped.get(rKey) === "configured") {
+          manuallyStopped.set(rKey, "removed");
+        }
+        const channelReadded = channelConfigured && manuallyStopped.get(rKey) === "removed";
+        if ((!preserveManualStop || channelReadded) && !store.stops.has(id)) {
           manuallyStopped.delete(rKey);
         }
         for (;;) {
@@ -954,7 +959,10 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       Array.from(knownIds, async (id): Promise<ChannelAccountStopOutcome> => {
         const rKey = restartKey(channelId, id);
         if (manual) {
-          manuallyStopped.add(rKey);
+          manuallyStopped.set(
+            rKey,
+            cfg.channels?.[channelId] === undefined ? "ambient" : "configured",
+          );
         }
         restarts.get(rKey)?.cancel();
         const currentStop = store.stops.get(id);

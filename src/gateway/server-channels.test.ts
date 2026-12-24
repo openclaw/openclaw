@@ -181,6 +181,37 @@ function stayRunning({ abortSignal }: ChannelGatewayContext<TestAccount>) {
   return waitForAbort(abortSignal);
 }
 
+function setupManualStopReload(initialConfig: OpenClawConfig, alwaysConfigured = false) {
+  let config = initialConfig;
+  const startAccount = vi.fn(stayRunning);
+  const manager = setupChannel(
+    {
+      startAccount,
+      resolveAccount: (cfg) => {
+        const discord = cfg.channels?.discord;
+        return {
+          configured: Boolean(discord?.token || discord?.accounts?.[DEFAULT_ACCOUNT_ID]?.token),
+        };
+      },
+      isConfigured: (account) => alwaysConfigured || account.configured === true,
+    },
+    { getRuntimeConfig: () => config },
+  );
+
+  async function reload(nextConfig: OpenClawConfig) {
+    config = nextConfig;
+    await manager.stopChannel("discord", undefined, { manual: false, routeHandoff: true });
+    const outcomes = await manager.startChannel("discord", undefined, {
+      reason: "config-reload",
+      preserveManualStop: true,
+    });
+    await flushMicrotasks();
+    return outcomes.get(DEFAULT_ACCOUNT_ID);
+  }
+
+  return { manager, startAccount, reload };
+}
+
 function registerDiscordRoute(
   options: Omit<
     Parameters<typeof registerPluginHttpRoute>[0],
@@ -2230,6 +2261,119 @@ describe("server-channels auto restart", () => {
       expect(manager.isManuallyStopped("discord", DEFAULT_ACCOUNT_ID)).toBe(false);
     },
   );
+
+  const configWithChannelToken: OpenClawConfig = {
+    channels: { discord: { dmPolicy: "pairing", token: "test-token" } },
+  };
+  const configWithAccountToken: OpenClawConfig = {
+    channels: { discord: { dmPolicy: "pairing", accounts: { default: { token: "test-token" } } } },
+  };
+
+  it.each([
+    {
+      scenario: "account becomes unconfigured",
+      alwaysConfigured: false,
+      removalReason: "unconfigured",
+    },
+    {
+      scenario: "account stays configured",
+      alwaysConfigured: true,
+      removalReason: "manual-stop",
+    },
+  ])(
+    "restarts when channel settings return ($scenario)",
+    async ({ alwaysConfigured, removalReason }) => {
+      const { manager, startAccount, reload } = setupManualStopReload(
+        configWithChannelToken,
+        alwaysConfigured,
+      );
+
+      await manager.startChannel("discord");
+      await flushMicrotasks();
+      expect(startAccount).toHaveBeenCalledOnce();
+      expect(manager.isManuallyStopped("discord", DEFAULT_ACCOUNT_ID)).toBe(false);
+
+      await manager.stopChannel("discord");
+      expect(startAccount).toHaveBeenCalledOnce();
+      expect(manager.isManuallyStopped("discord", DEFAULT_ACCOUNT_ID)).toBe(true);
+
+      expect(await reload({})).toStrictEqual({ status: "skipped", reason: removalReason });
+      expect(startAccount).toHaveBeenCalledOnce();
+      expect(manager.isManuallyStopped("discord", DEFAULT_ACCOUNT_ID)).toBe(true);
+
+      await reload(configWithChannelToken);
+      expect(startAccount).toHaveBeenCalledTimes(2);
+      expect(manager.isManuallyStopped("discord", DEFAULT_ACCOUNT_ID)).toBe(false);
+    },
+  );
+
+  it.each([
+    {
+      change: "channel token edits",
+      initial: configWithChannelToken,
+      reloads: [
+        { channels: { discord: { dmPolicy: "allowlist", token: "test-token" } } },
+        { channels: { discord: { dmPolicy: "allowlist" } } },
+        { channels: { discord: { dmPolicy: "allowlist", token: "new-token" } } },
+      ] satisfies OpenClawConfig[],
+      alwaysConfigured: false,
+    },
+    {
+      change: "account token edits",
+      initial: configWithAccountToken,
+      reloads: [
+        {
+          channels: {
+            discord: { dmPolicy: "allowlist", accounts: { default: { token: "test-token" } } },
+          },
+        },
+        { channels: { discord: { dmPolicy: "allowlist", accounts: { default: {} } } } },
+        {
+          channels: {
+            discord: { dmPolicy: "allowlist", accounts: { default: { token: "new-token" } } },
+          },
+        },
+      ] satisfies OpenClawConfig[],
+      alwaysConfigured: false,
+    },
+    {
+      change: "account entry removal and restoration",
+      initial: configWithAccountToken,
+      reloads: [
+        {
+          channels: {
+            discord: { dmPolicy: "pairing", accounts: { default: { token: "new-token" } } },
+          },
+        },
+        { channels: { discord: { dmPolicy: "pairing" } } },
+        configWithAccountToken,
+      ] satisfies OpenClawConfig[],
+      alwaysConfigured: false,
+    },
+    {
+      change: "initial channel setup",
+      initial: {},
+      reloads: [{}, configWithChannelToken],
+      alwaysConfigured: true,
+    },
+  ])("keeps an account stopped through $change", async ({ initial, reloads, alwaysConfigured }) => {
+    const { manager, startAccount, reload } = setupManualStopReload(initial, alwaysConfigured);
+
+    await manager.startChannel("discord");
+    await flushMicrotasks();
+    expect(startAccount).toHaveBeenCalledOnce();
+    expect(manager.isManuallyStopped("discord", DEFAULT_ACCOUNT_ID)).toBe(false);
+
+    await manager.stopChannel("discord");
+    expect(startAccount).toHaveBeenCalledOnce();
+    expect(manager.isManuallyStopped("discord", DEFAULT_ACCOUNT_ID)).toBe(true);
+
+    for (const config of reloads) {
+      expect(await reload(config)).toMatchObject({ status: "skipped" });
+      expect(startAccount).toHaveBeenCalledOnce();
+      expect(manager.isManuallyStopped("discord", DEFAULT_ACCOUNT_ID)).toBe(true);
+    }
+  });
 
   it.each(["manager", "registration", "disabled"] as const)(
     "resolves the full channel startup runtime only from its active owner (%s)",
