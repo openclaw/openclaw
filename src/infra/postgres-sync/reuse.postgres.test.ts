@@ -3,11 +3,13 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
 import { postgresStoreNamespace } from "../database-engine/postgres-schema.js";
+import type { PostgresStatementBatch } from "../diagnostic-process-types.js";
 import {
   readSqliteDatabasePendingScopedWriteToken as pendingToken,
   readSqliteDatabaseScopedWriteToken as token,
   withSqliteDatabaseWriteScope,
 } from "../sqlite-database-admission.js";
+import { currentSqliteOperationTiming, withSqliteReaderOwner } from "../sqlite-reader-lifecycle.js";
 import { PostgresSyncConnection } from "./connection.js";
 import { usePostgresTestHarness } from "./postgres.test-support.js";
 
@@ -347,7 +349,22 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
 
     expect(select("SELECT * FROM t WHERE id > ?")).toEqual([{ id: 1 }]);
     await admin.query(`ALTER TABLE "${own}".t ADD COLUMN note text`);
-    expect(select("SELECT * FROM t WHERE id > ?")).toEqual([{ id: 1, note: null }]);
+    const batch: PostgresStatementBatch = { statements: [], dropped: 0 };
+    const result = withSqliteReaderOwner({ ownerKind: "main", operation: "select" }, () => {
+      currentSqliteOperationTiming()!.transactions.postgres = {
+        trace: {
+          traceparent: "00-11111111111111111111111111111111-2222222222222222-01",
+          comment: false,
+        },
+        batch,
+      };
+      return select("SELECT * FROM t WHERE id > ?");
+    });
+    expect(result).toEqual([{ id: 1, note: null }]);
+    expect(batch.statements.map(({ operation, outcome }) => [operation, outcome])).toEqual([
+      ["SELECT", "error"],
+      ["SELECT", "ok"],
+    ]);
     await admin.query(`ALTER TABLE "${own}".t DROP COLUMN note`);
     const all = () => transaction(db, () => db.prepare("SELECT * FROM t WHERE id > ?").all(0));
     expect(all).toThrow(expect.objectContaining({ code: "0A000" }));

@@ -65,7 +65,11 @@ export type SqliteReaderDiagnostics = {
   activeReaders: SqliteReaderDiagnostic[];
 };
 
-export type PostgresOperationTrace = { trace: PostgresTrace; batch: PostgresStatementBatch };
+export type PostgresOperationTrace = {
+  trace: PostgresTrace;
+  batch: PostgresStatementBatch;
+  used?: true;
+};
 
 type SqliteOperationTransactions = {
   count: number;

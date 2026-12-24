@@ -64,7 +64,11 @@ function statementOperation(command: string | undefined) {
     : "OTHER";
 }
 
+type Submission = string | pg.QueryConfig<unknown[]>;
+type SubmitQuery = (query: Submission) => Promise<QueryResult | QueryResult[]>;
+
 function createStatementCache(client: pg.Client) {
+  const submitQuery: SubmitQuery = (query) => client.query(query);
   // SAFETY: pinned pg 8.23.1 records each ParseComplete name here; the PostgreSQL test proves it.
   const { parsedStatements } = client.connection as typeof client.connection & {
     parsedStatements: Record<string, string>;
@@ -84,6 +88,7 @@ function createStatementCache(client: pg.Client) {
       parameters: readonly unknown[],
       singleStatement = false,
       traceparent?: string,
+      submit: SubmitQuery = submitQuery,
     ): Promise<QueryResult | QueryResult[]> {
       if (traceparent && /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/u.test(traceparent)) {
         const config = {
@@ -91,10 +96,10 @@ function createStatementCache(client: pg.Client) {
           values: [...parameters],
           queryMode: singleStatement ? "extended" : undefined,
         };
-        return client.query(config);
+        return submit(config);
       }
       if (parameters.length === 0 && !singleStatement) {
-        return client.query(sql);
+        return submit(sql);
       }
       let name = names.get(sql);
       if (name === undefined) {
@@ -115,7 +120,7 @@ function createStatementCache(client: pg.Client) {
       const autocommit = client.getTransactionStatus() === "I";
       const config = { name, text: sql, values: [...parameters] };
       try {
-        return await client.query(config);
+        return await submit(config);
       } catch (error) {
         if (parsedStatements[name] === undefined) {
           names.delete(sql);
@@ -132,7 +137,7 @@ function createStatementCache(client: pg.Client) {
           throw error;
         }
         await deallocate(name);
-        return client.query(config);
+        return submit(config);
       }
     },
     async reset() {
@@ -278,12 +283,18 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   }
 
   function submit(request: QueryRequest, batch?: PostgresStatementBatch) {
-    return batch && request.trace
-      ? tracedQuery(request, request.trace, batch)
-      : statements.query(request.sql, request.parameters, data.readOnly);
+    const { sql, parameters, trace } = request;
+    return statements.query(
+      sql,
+      parameters,
+      data.readOnly,
+      trace?.comment ? trace.traceparent : undefined,
+      batch && trace ? (config) => tracedQuery(config, request, trace, batch) : undefined,
+    );
   }
 
   async function tracedQuery(
+    config: Submission,
     request: QueryRequest,
     trace: NonNullable<QueryRequest["trace"]>,
     batch: PostgresStatementBatch,
@@ -307,24 +318,23 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       }
       start = end;
     };
-    const completed = ({ text }: { text: string }) => record(text.split(" ", 1)[0], "ok");
+    let commandCompleted = false;
+    const completed = ({ text }: { text: string }) => {
+      commandCompleted = true;
+      record(text.split(" ", 1)[0], "ok");
+    };
     if (multi) {
       client.connection.on("commandComplete", completed);
     }
     try {
-      const results = await statements.query(
-        sql,
-        parameters,
-        data.readOnly,
-        trace.comment ? trace.traceparent : undefined,
-      );
-      if (!Array.isArray(results) && !batch.statements.length && !batch.dropped) {
+      const results = await client.query(config);
+      if (!Array.isArray(results) && !commandCompleted) {
         record(results.command, "ok");
       }
       return results;
     } catch (error) {
       record(
-        batch.statements.length ? undefined : /^\s*([a-z]+)\b/iu.exec(sql)?.[1]?.toUpperCase(),
+        commandCompleted ? undefined : /^\s*([a-z]+)\b/iu.exec(sql)?.[1]?.toUpperCase(),
         "error",
       );
       throw error;

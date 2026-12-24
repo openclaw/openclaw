@@ -15,6 +15,14 @@ export function createSqliteWorkerBackend(input: {
   const statement = db.prepare("SELECT current_query() AS sql, ?::int AS value");
   return {
     execute(command) {
+      if (command.input === "connect-failure") {
+        const missing = new URL(input.connection);
+        missing.pathname = "/" + input.schema + "_missing";
+        return new PostgresSyncConnection(missing.href, input.schema, anchor, input.schema).close();
+      }
+      if (command.input === "sqlite") {
+        return anchor.prepare("SELECT 1 AS value").get()?.value;
+      }
       if (command.input === "read-only") {
         const reader = new PostgresSyncConnection(
           input.connection,

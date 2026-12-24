@@ -694,7 +694,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       reply.timing = timing;
     }
     reply.transactionCount = transactions?.count ?? 0;
-    if (transactions?.postgres?.batch.statements.length) {
+    if (transactions?.postgres?.used) {
       reply.postgresStatements = transactions.postgres.batch;
     }
     if (reply.ok) {

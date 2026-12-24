@@ -47,6 +47,14 @@ import { runPostgresTransactionSync } from "./transaction.js";
 
 const MAX_TRACED_STATEMENTS_PER_REQUEST = 1024;
 
+function tracePostgresOperation() {
+  const postgres = currentSqliteOperationTiming()?.transactions.postgres;
+  if (postgres) {
+    postgres.used = true;
+  }
+  return postgres;
+}
+
 export class PostgresSyncConnection implements PostgresSqlConnection {
   isOpen = true;
   isTransaction = false;
@@ -87,6 +95,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   }
 
   private connect(): PostgresBridge {
+    tracePostgresOperation();
     const idle = this.reuseKey ? takeIdlePostgresBridge(this.reuseKey) : undefined;
     const bridge =
       idle?.bridge ??
@@ -192,6 +201,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (this.mainThread && request.operation !== "close" && request.operation !== "release") {
       assertEngineStoreExecutionAllowed();
     }
+    const postgres = request.operation === "connect" ? undefined : tracePostgresOperation();
     this.assertOpen();
     const bridge = this.bridge ?? this.connect();
     this.outcomeUnknown = outcomeUnknown;
@@ -214,10 +224,6 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         (retainedIdle && Date.now() - this.lastResponseAt >= POSTGRES_IDLE_VALIDATION_MS));
     bridge.inTransaction = undefined;
     this.idleCheckout = undefined;
-    const postgres =
-      request.operation === "query"
-        ? currentSqliteOperationTiming()?.transactions.postgres
-        : undefined;
     if (postgres && request.operation === "query") {
       request.trace = {
         ...postgres.trace,

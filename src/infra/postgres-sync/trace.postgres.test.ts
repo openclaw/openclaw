@@ -105,6 +105,16 @@ it.skipIf(!connection)(
       expect(JSON.stringify(events)).not.toMatch(
         /current_query|pg_prepared_statements|private-value|not;a;command/,
       );
+      events.length = 0;
+      await expect(traced(false, "connect-failure")).rejects.toThrow(
+        /PostgreSQL connection failed/,
+      );
+      expect(await traced(false, "sqlite")).toBe(1);
+      await waitForDiagnosticEventsDrained();
+      expect(events).toEqual([
+        { traceparent: `00-${exported.traceId}-${exported.spanId}-01`, statements: [], dropped: 0 },
+        undefined,
+      ]);
       await store.close();
     } finally {
       stop();
